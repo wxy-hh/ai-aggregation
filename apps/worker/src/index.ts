@@ -7,8 +7,8 @@ import {
 } from '@repo/db';
 import { getRedisConnectionSummary } from '@repo/shared/server';
 import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo/redis';
-import { ragIndexWorker } from './workers/rag-index';
-import { memoryIndexWorker } from './workers/memory-index';
+import { ragIndexWorker } from './workers/rag-index.js';
+import { memoryIndexWorker } from './workers/memory-index.js';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
 import {
   channelBriefingWorker,
