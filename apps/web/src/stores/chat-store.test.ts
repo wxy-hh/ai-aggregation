@@ -1063,3 +1063,206 @@ describe('重连状态（ADR-0061 / 工单 04）', () => {
     }
   });
 });
+
+describe('Attach 统一收尾（StreamEventApplier / Q5）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+  });
+
+  it('重放 done 后：running 工具归一、running 计划收敛、streaming 产物收尾、usage 落盘', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    // 响应注入：构造「工具已开始但无结果、计划步骤 running、产物 streaming 无 end」的重放前置
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-finalize","resumed":true}\n\n',
+        'data: {"type":"tool_call","call":{"id":"c1","name":"web_fetch","argsSummary":"抓取"}}\n\n',
+        'data: {"type":"plan_created","plan":{"id":"p1","title":"任务","steps":[{"id":"s1","title":"步骤一","status":"pending"}]}}\n\n',
+        'data: {"type":"plan_step_update","stepId":"s1","status":"completed"}\n\n',
+        'data: {"type":"artifact_start","artifact":{"id":"a1","type":"markdown","title":"交付物"}}\n\n',
+        'data: {"type":"text-delta","text":"完整回答"}\n\n',
+        'data: {"type":"done","usage":{"inputTokens":5,"outputTokens":7,"totalTokens":12,"estimated":false}}\n\n',
+      ])
+    );
+    useChatStore.setState({
+      activeConversationId: 'conv-finalize',
+      messages: [
+        { id: 'a1', role: 'assistant', content: '半截', isStreaming: false, runPending: true, runId: 'run-finalize' },
+      ],
+    });
+
+    try {
+      await useChatStore.getState().attachAgentRun('run-finalize', 'a1');
+      const m = useChatStore.getState().messages.find((x) => x.id === 'a1')!;
+      expect(m.content).toBe('完整回答');
+      expect(m.isStreaming).toBe(false);
+      expect(m.toolCalls?.[0]?.status).toBe('failed');
+      expect(m.plan?.steps[0]?.status).toBe('completed');
+      expect(m.usage?.totalTokens).toBe(12);
+      expect(useChatStore.getState().artifacts.find((a) => a.id === 'a1')?.status).not.toBe('streaming');
+    } finally {
+      resetConversationPort();
+    }
+  });
+
+  it('410 不可用时保留半截消息并标记 runUnavailable，绝不空删（ADR-0061 §5 / Q5）', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '任务已不可用，可重新执行', code: 'RUN_UNAVAILABLE' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    useChatStore.setState({
+      activeConversationId: 'conv-410',
+      messages: [
+        { id: 'a1', role: 'assistant', content: '半截内容', isStreaming: false, runPending: true, runId: 'run-410' },
+      ],
+    });
+
+    try {
+      await useChatStore.getState().attachAgentRun('run-410', 'a1');
+      const list = useChatStore.getState().messages.filter((m) => m.id === 'a1');
+      expect(list).toHaveLength(1);
+      expect(list[0].content).toBe('半截内容');
+      expect(list[0].runUnavailable).toBe(true);
+      expect(list[0].stopped).toBe(true);
+      expect(list[0].failed).not.toBe(true);
+      expect(list[0].isStreaming).toBe(false);
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('双来源真实入口一致性（P-W1 / Q2）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    mockedCheckAndWarnLowBalance.mockReset();
+    resetState();
+  });
+
+  const sequence = (resumed: boolean) => [
+    `data: {"type":"run_attached","runId":"run-dual","resumed":${resumed}}\n\n`,
+    'data: {"type":"reasoning-delta","text":"思考片段"}\n\n',
+    'data: {"type":"text-delta","text":"正文"}\n\n',
+    'data: {"type":"text-delta","text":"正文续写"}\n\n',
+    'data: {"type":"tool_call","call":{"id":"c1","name":"web_fetch","argsSummary":"抓取"}}\n\n',
+    'data: {"type":"tool_result","callId":"c1","name":"web_fetch","status":"success","summary":"已抓取"}\n\n',
+    'data: {"type":"plan_created","plan":{"id":"p1","title":"任务","steps":[{"id":"s1","title":"步骤一","status":"pending"}]}}\n\n',
+    'data: {"type":"plan_step_update","stepId":"s1","status":"completed"}\n\n',
+    'data: {"type":"artifact_start","artifact":{"id":"a1","type":"markdown","title":"交付物"}}\n\n',
+    'data: {"type":"artifact_delta","id":"a1","delta":"产物正文"}\n\n',
+    'data: {"type":"artifact_end","id":"a1","status":"complete"}\n\n',
+    'data: {"type":"done","usage":{"inputTokens":5,"outputTokens":7,"totalTokens":12,"estimated":false}}\n\n',
+  ];
+
+  /** 取最终 assistant 消息的可比领域字段（排除连接层运行态与真实推理时长白名单） */
+  const comparable = () => {
+    const m = useChatStore.getState().messages.find((x) => x.role === 'assistant')!;
+    return {
+      content: m.content,
+      toolCalls: m.toolCalls,
+      plan: m.plan,
+      artifactIds: m.artifactIds,
+      usage: m.usage,
+      isStreaming: m.isStreaming ?? false,
+      failed: m.failed ?? false,
+      stopped: m.stopped ?? false,
+      reasoningContent: m.reasoningContent,
+      citations: m.citations,
+      artifacts: useChatStore.getState().artifacts.map((a) => ({
+        id: a.id,
+        type: a.type,
+        content: a.content,
+        status: a.status,
+        versions: a.versions?.length ?? 0,
+      })),
+    };
+  };
+
+  it('同一事件序列经实时 sendMessage 与重放 attachAgentRun 后，可比字段一致、白名单区分', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+
+    // 实时入口：真实 sendMessage → streamChatResponse → 共享编排器(live)。
+    // TC01-3 半边（实时 reasoningDurationMs > 0）：对 reasoningTiming 的纯函数时钟做 spy，
+    // 仅在本用例内把 Date.now 推进——首个 reasoning-delta 记 startedAt、
+    // 首个 text-delta 冻结时长，两者之间的时钟差即为推理时长（不污染其他用例）
+    const realNow = Date.now();
+    let clock = realNow;
+    const clockSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    mockedAuthFetch.mockImplementationOnce(async () => {
+      const frames = sequence(false);
+      const encoder = new TextEncoder();
+      let index = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (index >= frames.length) {
+            controller.close();
+            return;
+          }
+          // 每帧推进 50ms，模拟帧间真实间隔（推理时长因此为 50 而非 0）
+          clock += 50;
+          controller.enqueue(encoder.encode(frames[index]));
+          index += 1;
+        },
+      });
+      return new Response(stream, {
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+    useChatStore.setState({ input: '问题', activeConversationId: 'conv-dual' });
+    const liveOutcome = await useChatStore.getState().sendMessage();
+    // 流结束即恢复真实时钟，重放侧与后续断言不受 spy 影响
+    clockSpy.mockRestore();
+    const live = comparable();
+    const liveMsg = useChatStore.getState().messages.find((x) => x.role === 'assistant')!;
+    // TC01-3 半边：实时来源推理真实发生，时长为大于 0 的数值
+    expect(liveMsg.reasoningDurationMs).toBeGreaterThan(0);
+    // TC01-4 半边：实时来源不因共享编排器凭空新增 Attach 专有连接字段（字段本身不得出现，false 也不算）。
+    // stopUnconfirmed 除外——它是实时 stop 流程自己的字段（5s 兜底写 true、终态确认时清 false），不属于 Attach 专有集
+    for (const field of ['runPending', 'runUnavailable', 'runReconnectFailed', 'reconnectingAttempt'] as const) {
+      expect(field in liveMsg).toBe(false);
+    }
+
+    // 重放入口：真实 attachAgentRun → resumeAgentRun → 共享编排器(replay)
+    resetState();
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse(sequence(true)));
+    useChatStore.setState({
+      activeConversationId: 'conv-dual',
+      // Q4 已知缺陷拆出：重放前显式清空产物池，使两来源从同一干净基线起步
+      artifacts: [],
+      messages: [
+        { id: 'a-dual', role: 'assistant', content: '半截', isStreaming: false, runPending: true, runId: 'run-dual' },
+      ],
+    });
+    await useChatStore.getState().attachAgentRun('run-dual', 'a-dual');
+    const replay = comparable();
+
+    expect(liveOutcome).toBe('sent');
+    expect(JSON.stringify(replay)).toBe(JSON.stringify(live));
+    // 白名单：重放不伪造推理时长、不产生连接层运行态标记
+    const replayMsg = useChatStore.getState().messages.find((x) => x.role === 'assistant')!;
+    expect(replayMsg.reasoningDurationMs).toBeUndefined();
+    // TC01-4 另半边：重放收尾后五个连接字段全部清空复位（Attach 生命周期合法持有，终态须归位）
+    expect(replayMsg.reconnectingAttempt).toBeUndefined();
+    expect(replayMsg.runPending).toBe(false);
+    expect(replayMsg.runUnavailable).toBe(false);
+    expect(replayMsg.runReconnectFailed).toBe(false);
+    expect(replayMsg.stopUnconfirmed).toBe(false);
+
+    resetConversationPort();
+  });
+});
