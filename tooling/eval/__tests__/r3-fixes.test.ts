@@ -3,6 +3,7 @@ import {
   projectChatEventsToTrace,
 } from '../../../packages/shared/src/eval/fact-normalization';
 import {
+  EMPTY_FINISH_REASON_SENTRY,
   extractFinishFacts,
   REAL_ADAPTER_CAPABILITIES,
 } from '../../../packages/shared/src/eval/real-adapter-facts';
@@ -36,8 +37,14 @@ describe('r3 手动复审轮：S-H1 / S-H3 / S-H6 / P-M5 修复', () => {
   });
 
   it('S-H3: 正常收尾「无产出」不是执行错误，空回答按断言判负', () => {
-    // outcome=failed 但无异常 reason、无本地超时 → 视为正常完成（有/无正文交给裁决）
-    const facts = extractFinishFacts({ outcome: 'failed', usage: null, durationMs: 10, outputText: '' });
+    // 生产真实形状：outcome=failed 恒带哨兵 reason（修复轮前夹具不带 reason，与生产不符）
+    const facts = extractFinishFacts({
+      outcome: 'failed',
+      reason: EMPTY_FINISH_REASON_SENTRY,
+      usage: null,
+      durationMs: 10,
+      outputText: '',
+    });
     expect(facts.executionSucceeded).toBe(true);
     expect(facts.abnormalReason).toBeUndefined();
   });
@@ -49,8 +56,12 @@ describe('r3 手动复审轮：S-H1 / S-H3 / S-H6 / P-M5 修复', () => {
     expect(extractFinishFacts({ outcome: 'success' }).executionSucceeded).toBe(true);
   });
 
-  it('S-H6: 真实能力集合不含 plan_created，规划题按未评分而非系统性假阴性', () => {
-    expect(REAL_ADAPTER_CAPABILITIES.has('plan_created')).toBe(false);
+  it('S-H6（已取代）：恢复 plan_created 进能力集合，规划题进入裁决；装配前提仍排除工具类', () => {
+    // 取代 r3 的 S-H6 收紧前提：规划器独立于工具执行，plan_created 在受控运行时真实可达
+    expect(REAL_ADAPTER_CAPABILITIES.has('plan_created')).toBe(true);
     expect(REAL_ADAPTER_CAPABILITIES.has('final_answer')).toBe(true);
+    // 空工具注册表的装配前提真实排除 tool_call / approval_intercepted，保持不变
+    expect(REAL_ADAPTER_CAPABILITIES.has('tool_call')).toBe(false);
+    expect(REAL_ADAPTER_CAPABILITIES.has('approval_intercepted')).toBe(false);
   });
 });

@@ -1,14 +1,24 @@
 import type { CaseExecution } from './case-executor';
 
 /**
+ * 正常空完成的 reason 哨兵字面量。
+ * 生产编排器在「正常收尾但无任何产出」时以 `outcome:'failed'` 上报，并恒带该 reason
+ * （该字面量全仓唯一）。评测侧必须识别它才能把正常空完成与真实异常区分开；
+ * 源文本契约测试锁定本常量与生产源码中的字面量逐字一致，生产文案漂移时测试先红。
+ */
+export const EMPTY_FINISH_REASON_SENTRY = 'agent 未产生任何回答内容';
+
+/**
  * 真实 adapter 在执行前声明的观测能力：与生产 ChatStreamEvent 联合类型一一对应。
  * 明确不含 chunks_retrieved / ssrf_blocked —— 生产 SSE 没有对应事件，
  * 这些题按能力矩阵判为 UnscoredCase（ADR-0067「已知至少 10 题不可评分」）。
  */
 export const REAL_ADAPTER_CAPABILITIES = new Set<string>([
-  // 空工具注册表下阶段推进永不发生（推进只发生在本地工具执行后），
-  // 规划检查点终态不可观测，故预先声明为能力外 → 规划题判 UnscoredCase，
-  // 不把「装配前提不成立」误判为模型能力失败（S-H6）。
+  // 规划器独立于工具执行：规划成功后立即下发 plan_created 与首个阶段推进，
+  // 收尾收敛也不依赖工具，故规划终态在受控运行时真实可达、属能力内（取代 r3 的 S-H6 收紧前提）。
+  'plan_created',
+  // 空工具注册表使 tool_call / approval_intercepted 属装配前提不成立，
+  // chunks_retrieved / ssrf_blocked 缺生产观测点，四者均保持能力外。
   'final_answer',
 ]);
 
@@ -43,11 +53,17 @@ export function extractFinishFacts(finish: FinishLike): Pick<
   // - success：正常完成
   // - partial：有输出但中断 → aborted
   // - failed：既用于「正常收尾但无产出」，也用于异常；用 reason / outputText / 本地超时细分。
-  //   正常空回答（failed 且无异常 reason、无本地超时）仍属执行成功，空回答交给确定性裁决判负，
-  //   绝不记为 execution_error（spec US 16）。
+  //   正常空回答（failed 且 reason 为空缺省或等于哨兵字面量、无本地超时）仍属执行成功，
+  //   空回答交给确定性裁决判负，绝不记为 execution_error（spec US 16）。
+  //   生产恒带哨兵 reason（EMPTY_FINISH_REASON_SENTRY），「reason 为空」的旧判据在生产永不成立；
+  //   哨兵即生产真实形状，缺省分支仅覆盖字段缺失的输入类别。
   const reason = finish.reason?.trim() || '';
+  const isSentryReason = reason === EMPTY_FINISH_REASON_SENTRY;
   const normalEmptyFinish =
-    finish.outcome === 'failed' && !reason && !finish.localTimedOut && !finish.outputText;
+    finish.outcome === 'failed' &&
+    (!reason || isSentryReason) &&
+    !finish.localTimedOut &&
+    !finish.outputText;
   const succeeded =
     finish.outcome === 'success' || finish.outcome === undefined || normalEmptyFinish;
   const abnormalReason = succeeded
