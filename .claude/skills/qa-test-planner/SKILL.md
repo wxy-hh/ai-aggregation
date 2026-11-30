@@ -25,7 +25,7 @@ description: "QA 测试规划器：根据 spec 生成 Schema 4 的 qa-plan.md（
 - 默认 `QA Mode: inline`，由主 Agent 规划，不新增子代理。认证、计费、权限、隐私、物理删除/迁移和公共契约可建议使用独立规划，但不自动派发、不阻断交付。
 - 只有用户显式 `/qa-test-planner --independent` 才允许增加 **1 个**新上下文规划子代理。调用不传 `model`、不自动升级模型、不允许再次派发；只提供 spec、必要领域文档和本契约，主 Agent 负责落盘。
 - fresh context 不等于 different model。阶段 5 浏览器验收始终由主 Agent inline 执行，不交给独立 QA。
-- 阶段 6 沿用 Standards + Spec 双轴，不额外增加第三名 QA 或裁决代理。
+- 阶段 6 沿用 `Code` + `Verify` 正交双轴，不额外增加第三名 QA 或裁决代理。
 - 未改动后端或治理能力的存量功能只写「保持契约 + 既有回归测试集合」，引用既有测试集合，不逐条新建 US 或人工重审义务；不得把存量能力自动或泛化提升为 `P0`。
 - `P0` 严格收窄至安全、权限、计费、核心主链路与不可恢复风险；普通兼容、文档和工具改进按实际影响使用 `P1/P2`。
 - browser 默认只规划 1–3 条核心主链路；15 分钟时间盒内仍无法取得目标证据时，停止堆叠浏览器分支，通过换接缝停损，核心链路环境不足则记 `BLOCKED`。
@@ -77,4 +77,4 @@ QA Review Coverage: 2
 
 ### 阶段收口
 
-规划通过后、init 之前，用 qa-run 跑 `baseline-*` 交付命令，基线检查实行「默认只读、一次聚合汇报」：无关既有红灯标注为既有失败后继续；确需修改 git tracked 文件时离开本特性另起任务，不改变 tracked 文件的本机环境恢复（如 `pnpm install --offline`）经一次明确确认后可就地执行。计划内基线时尚不存在的新测试路径导致的「No test files」不算红灯但记基线不适用；`No projects matched`、找不到测试或 0 项测试触发 `EMPTY_EVIDENCE`，不得作为绿基线。Schema 4 白名单若含当前与 base 均不存在的新路径，必须在 qa-plan 增加 `## 计划新建路径`，逐项写 `- \`path\``，否则 init 报 `UNKNOWN_SCOPE_PATH`。随后 init 冻结计划并 add 阶段 1–2 产物；规划门禁以 `gate-plan-*` 经 qa-run 落盘。报告当前已完成阶段 3B、车道（沿用当前车道）与产物；标准车道**建议下一步：`/implement`**，慢车道**建议下一步：`/implement-spec`**，只写一个命令。
+开工/`init` 前若发现非本需求前置问题（如既有核心基线大面积失败或阻塞性环境/构建故障），停止继续推进并明确建议用户新开独立会话解决提交后再回本会话继续；规划通过后、init 之前，用 qa-run 跑 `baseline-*` 交付命令，基线检查实行「默认只读、一次聚合汇报」：无关既有红灯标注为既有失败后继续；确需修改 git tracked 文件时离开本特性另起任务，不改变 tracked 文件的本机环境恢复（如 `pnpm install --offline`）经一次明确确认后可就地执行。计划内基线时尚不存在的新测试路径导致的「No test files」不算红灯但记基线不适用；`No projects matched`、找不到测试或 0 项测试触发 `EMPTY_EVIDENCE`，不得作为绿基线。Schema 4 白名单若含当前与 base 均不存在的新路径，必须在 qa-plan 增加 `## 计划新建路径`，逐项写 `- \`path\``，否则 init 报 `UNKNOWN_SCOPE_PATH`。随后 init 冻结计划并 add 阶段 1–2 产物；规划门禁以 `gate-plan-*` 经 qa-run 落盘。报告当前已完成阶段 3B、车道（沿用当前车道）与产物；标准车道**建议下一步：`/implement`**，慢车道**建议下一步：`/implement-spec`**，只写一个命令。

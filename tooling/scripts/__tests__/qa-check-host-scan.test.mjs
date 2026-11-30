@@ -281,8 +281,8 @@ function reportWith(method) {
     method,
     '',
     '## 三档分流',
-    '| 编号 | 档位 | 处置状态 | 轮次轨迹 | 验证证据 | 理由 |',
-    '| --- | --- | --- | --- | --- | --- |',
+    '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
     '',
     '无发现',
     '',
@@ -316,10 +316,10 @@ async function reviewRepo(t, method, { receiptHost = 'Claude Code' } = {}) {
   spawnSync(process.execPath, [QA_CHECK, 'acceptance', feature], { cwd: dir, encoding: 'utf8' });
   run([REVIEW_PACKAGE, 'collect', feature]);
   await writeFile(path.join(feature, 'review-report.md'), reportWith(method));
-  await writeDeep(path.join(feature, 'review', 'r1-standards.md'), '规范轴：无发现\n');
-  await writeDeep(path.join(feature, 'review', 'r1-spec-axis.md'), '需求轴：无发现\n');
-  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'standards', '--file', 'review/r1-standards.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
-  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'spec', '--file', 'review/r1-spec-axis.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
+  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
+  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
   return { dir, feature };
 }
 

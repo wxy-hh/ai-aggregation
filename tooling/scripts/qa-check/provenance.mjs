@@ -71,7 +71,7 @@ function transcriptPrompt(entries) {
 
 function transcriptBinding(entries) {
   // 允许 prompt 中的绑定行带缩进或反引号；不要求行首，避免把说明性引用误判为无绑定
-  return transcriptPrompt(entries).match(/QA_REVIEW_BINDING:\s*(\S+\|r\d+\|(?:standards|spec))/m)?.[1] ?? null;
+  return transcriptPrompt(entries).match(/QA_REVIEW_BINDING:\s*(\S+\|r\d+\|(?:code|verify))/m)?.[1] ?? null;
 }
 
 /** 子代理转录中的 nonce；精确定位本轮审查 */
@@ -154,8 +154,16 @@ export function receiptRelative(reportRelative) {
 }
 
 function reportAxis(reportRelative) {
-  return reportRelative.endsWith('-standards.md') ? 'standards' : 'spec';
+  if (reportRelative.endsWith('-code.md')) return 'code';
+  if (reportRelative.endsWith('-verify.md')) return 'verify';
+  return null;
 }
+
+const PROVENANCE_AXES = new Set(['code', 'verify']);
+const PROVENANCE_FILE_SUFFIX = {
+  code: 'code',
+  verify: 'verify',
+};
 
 export async function readSourceReceipt(featureDir, reportRelative) {
   const relative = receiptRelative(reportRelative);
@@ -176,7 +184,7 @@ export async function readSourceReceipt(featureDir, reportRelative) {
     && typeof receipt.feature === 'string'
     && typeof receipt.round === 'string'
     && typeof receipt.axis === 'string'
-    && (receipt.axis === 'standards' || receipt.axis === 'spec')
+    && PROVENANCE_AXES.has(receipt.axis)
     && typeof receipt.nonce === 'string'
     && (receipt.reviewerKind === 'subagent' || receipt.reviewerKind === 'external-session')
     && typeof receipt.host === 'string'
@@ -196,7 +204,7 @@ async function receiptAxisCheck(featureDir, reportRelative, challenge) {
   const checked = await readSourceReceipt(featureDir, reportRelative);
   if (!checked.receipt) return { ...checked, hash, state: checked.problem === 'missing' ? 'missing' : 'malformed' };
   const { receipt } = checked;
-  const round = reportRelative.match(/r(\d+)-(?:standards|spec-axis)\.md$/)?.[1];
+  const round = reportRelative.match(/r(\d+)-(?:code|verify)\.md$/)?.[1];
   if (receipt.nonce !== challenge.nonce) return { ...checked, hash, state: 'stale' };
   if (receipt.feature !== challenge.feature) return { ...checked, hash, state: 'mismatch', reason: '特性路径' };
   if (receipt.round !== `r${round}`) return { ...checked, hash, state: 'mismatch', reason: '轮次' };
@@ -235,11 +243,12 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
   const notes = [];
   const findingTimes = new Map();
   const reusedByAxis = new Map(reused.map((item) => [item.axis, item]));
-  if (!latestFiles?.standards || !latestFiles?.spec) {
+  const pairNames = ['code', 'verify'];
+  if (!latestFiles?.[pairNames[0]] || !latestFiles?.[pairNames[1]]) {
     notes.push('来源核验：未核验（人工）');
     return { issues, notes, findingTimes };
   }
-  const axes = [['standards', latestFiles.standards], ['spec', latestFiles.spec]];
+  const axes = pairNames.map((name) => [name, latestFiles[name]]);
   const results = new Map();
   if (manifest && challenge.treeDigest !== manifest.treeDigest) {
     issues.push(issue(
@@ -266,18 +275,22 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
       const hash = report === null ? null : sha256(report);
       const valid = Boolean(
         checked.receipt
-        && checked.receipt.treeDigest === challenge.treeDigest
+        && (reusedItem.allowCrossTree || checked.receipt.treeDigest === challenge.treeDigest)
         && hash
         && checked.receipt.sha256 === hash,
       );
       results.set(axis, { ...checked, hash, state: valid ? 'ok' : 'mismatch' });
       if (valid) {
-        notes.push(`来源核验：${relative} 沿用第 r${reusedItem.round} 轮原文（与当前审查包同一 treeDigest，且该轴无待复核编号）。`);
+        notes.push(
+          reusedItem.allowCrossTree
+            ? `来源核验：${relative} 沿用第 r${reusedItem.round} 轮原文（requiredAxes 未触发重审，已凭新树全量测试通过安全沿用）。`
+            : `来源核验：${relative} 沿用第 r${reusedItem.round} 轮原文（与当前审查包同一 treeDigest，且该轴无待复核编号）。`,
+        );
       } else {
         issues.push(issue(
           'REVIEW_RAW_MISSING',
           'BLOCKED',
-          `${relative} 无法复用于当前审查包（treeDigest 或原文哈希不一致）。`,
+          `${relative} 无法复用于当前审查包（凭据或原文哈希不一致）。`,
           '重新 collect 后对该轴做增量复审；不要手改凭据。',
         ));
       }
@@ -315,8 +328,8 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
   }
 
   // 声明与凭据均为非 Claude Code 宿主时，Claude 转录核验不适用，按自述凭据（弱）处理
-  const bothReceipt = results.get('standards')?.state === 'ok' && results.get('spec')?.state === 'ok';
-  const receiptHosts = ['standards', 'spec'].map((axis) => results.get(axis)?.receipt?.host);
+  const bothReceipt = results.get(pairNames[0])?.state === 'ok' && results.get(pairNames[1])?.state === 'ok';
+  const receiptHosts = pairNames.map((axis) => results.get(axis)?.receipt?.host);
   const skipTranscriptScan = Boolean(
     declaredHost && !declaredHost.claude
     && bothReceipt
@@ -415,7 +428,8 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
     }
   }
   for (const row of rows ?? []) {
-    const round = Number(row.trajectory.match(/\br(\d+)\b/)?.[1]);
+    const roundStr = row.foundRound || row.trajectory;
+    const round = Number(String(roundStr ?? '').match(/\br(\d+)\b/)?.[1]);
     if (!Number.isFinite(round)) continue;
     const axis = axisOf(row.id);
     const time = transcriptTimes.get(`${challenge.feature}|r${round}|${axis}`);
@@ -423,7 +437,7 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
       findingTimes.set(row.id, time);
       continue;
     }
-    const relative = `review/r${round}-${axis === 'standards' ? 'standards' : 'spec-axis'}.md`;
+    const relative = `review/r${round}-${PROVENANCE_FILE_SUFFIX[axis] ?? axis}.md`;
     const checked = await readSourceReceipt(featureDir, relative);
     if (checked.receipt) {
       const parsed = Date.parse(checked.receipt.completedAt);
@@ -431,7 +445,7 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
     }
   }
 
-  const bothStrong = strong.has('standards') && strong.has('spec');
+  const bothStrong = strong.has(pairNames[0]) && strong.has(pairNames[1]);
   const hasUnreusedStrong = axes.some(([axis]) => !reusedByAxis.has(axis) && strong.has(axis));
   if (!skipTranscriptScan && scanned.readable && scanned.sessionFiles.length > 0 && !invokedCodeReview && !hasUnreusedStrong) {
     const claimedClaudeSubagent = axes.some(([axis]) => {
@@ -455,9 +469,10 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
 }
 
 export async function currentReviewCompletedAt(featureDir, latestFiles) {
-  if (!latestFiles?.standards || !latestFiles?.spec) return null;
+  const pair = [latestFiles?.code, latestFiles?.verify];
+  if (!pair[0] || !pair[1]) return null;
   const times = [];
-  for (const relative of [latestFiles.standards, latestFiles.spec]) {
+  for (const relative of pair) {
     const checked = await readSourceReceipt(featureDir, relative);
     const time = Date.parse(checked.receipt?.completedAt ?? '');
     if (!Number.isFinite(time)) return null;

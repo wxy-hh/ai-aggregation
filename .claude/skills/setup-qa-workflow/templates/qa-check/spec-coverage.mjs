@@ -3,12 +3,14 @@ import { builtinModules } from 'node:module';
 import path from 'node:path';
 import { QA_DIR, inScope, sha256, sha256FileOrNull } from '../review-package.mjs';
 import {
+  PREDICATE_KEYWORDS,
   SPEC_REVIEW_CHECKLIST_FILE,
   SPEC_REVIEW_CHECKLIST_V2,
   SPEC_REVIEW_CHECKLIST_VERSION,
   SPEC_REVIEW_SKELETON_FILE,
   SUPPORTED_CHECKLIST_VERSIONS,
   isRequiredSpecRow,
+  normalizeCoverageVerdict,
   parseSpecReviewChecklist,
   parseSpecReviewCoverage,
   specReviewChecklistDocument,
@@ -30,8 +32,8 @@ import {
 import { importedSpecifiers, inPageSegmentEnd, maskStringLiterals, stripComments } from './script-scan.mjs';
 import { readSourceReceipt } from './provenance.mjs';
 
-const HIGH_RISK_PATH_PATTERN = /(?:^|\/)(?:auth|permission|billing|pay|quota|privacy|security|token|session|secret|credential)(?:[./_-]|$)/i;
-const HIGH_RISK_TEXT_PATTERN = /认证|鉴权|权限|隐私|安全|计费|扣费|账单|配额|支付|密码|令牌|会话|未登录|越权/;
+const HIGH_RISK_PATH_PATTERN = /(?:^|\/)(?:auth|permission|billing|pay|quota|privacy|security|secret|credential)(?:[./_-]|$)/i;
+const HIGH_RISK_TEXT_PATTERN = /认证|鉴权|权限|隐私|安全|计费|扣费|账单|配额|支付|密码|未登录|越权/;
 const NODE_BUILTIN_SET = new Set([...builtinModules, ...builtinModules.map((name) => `node:${name}`)]);
 const BUILTIN_FS_OR_CHILD_PATTERN = /^(?:node:)?(?:fs(?:\/.*)?|child_process(?:\/.*)?)$/;
 const STATIC_SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
@@ -44,8 +46,9 @@ const TS_ESM_EXT_MAP = new Map([
 const ENV_ACCESS_RE = /\b(?:process|Deno|Bun)\.env\b|\bimport\.meta\.env\b/;
 const DYNAMIC_IMPORT_RE = /\bimport\s*\(/;
 const CREATE_REQUIRE_RE = /\b(?:createRequire|require\.resolve)\b/;
-const RUNTIME_INJECTION_RE = /\b(?:vi|jest|mock)\.(?:stubEnv|stubGlobal|doMock|mock)\b|\b(?:globalThis|global)\s*\[|\bObject\.defineProperty\s*\(\s*(?:globalThis|global)\b|\bReflect\.set\s*\(\s*(?:globalThis|global)\b|\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.runIn/;
-const EXTERNAL_IO_CALL_RE = /\b(?:readFile|readFileSync|readdir|readdirSync|spawn|spawnSync|exec|execSync|execFile|execFileSync)\s*\(/;
+const RUNTIME_INJECTION_RE = /\b(?:vi|jest|mock)\.(?:stubEnv|stubGlobal|doMock)\b|\b(?:globalThis|global)\s*\[|\bObject\.defineProperty\s*\(\s*(?:globalThis|global)\b|\bReflect\.set\s*\(\s*(?:globalThis|global)\b|\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.runIn/;
+const MOCK_CALL_RE = /\b(?:vi|jest|mock)\.mock\s*\(/g;
+const EXTERNAL_IO_CALL_RE = /(?<!\.)\b(?:readFile|readFileSync|readdir|readdirSync|spawn|spawnSync|exec|execSync|execFile|execFileSync)\s*\(|\b(?:fs|fsp|promises|child_process|cp)\.(?:readFile|readFileSync|readdir|readdirSync|spawn|spawnSync|exec|execSync|execFile|execFileSync)\s*\(/;
 
 /** 执行记录备注中的「不重跑：<理由>」；理由为空时返回 null */
 export function noRerunReason(row) {
@@ -256,32 +259,146 @@ async function findNearestTsConfig(root, startAbsDir, env) {
   return null;
 }
 
-function extractStaticModuleSpecifiers(stripped, masked) {
-  const staticSpecs = [];
-  const dynamicRequires = [];
-  const staticImportRe = /\b(?:import|export)\s+(?:type\s+)?(?:[^;'"()]*?\bfrom\s*)?(['"])([^'"\r\n]+)\1/g;
-  for (const match of stripped.matchAll(staticImportRe)) {
-    if (masked[match.index] !== ' ') staticSpecs.push(match[2]);
+function parseNamedSpecifiersList(clauseBody) {
+  const items = [];
+  for (const rawItem of clauseBody.split(',')) {
+    const trimmed = rawItem.trim();
+    if (!trimmed || /^type\s+/.test(trimmed)) continue;
+    const asMatch = trimmed.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+    if (asMatch) {
+      items.push({ remote: asMatch[1], local: asMatch[2] });
+    } else if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(trimmed)) {
+      items.push({ remote: trimmed, local: trimmed });
+    } else {
+      return null;
+    }
   }
+  return items;
+}
+
+function extractStaticModuleSpecifiers(stripped, masked) {
+  const imports = [];
+  const dynamicRequires = [];
+  const bySpec = new Map();
+  const pushImport = (spec, { full = false, names = [], isStarExport = false, namespaceExportNames = [], reexportEntries = [] } = {}) => {
+    let entry = bySpec.get(spec);
+    if (!entry) {
+      entry = {
+        spec,
+        full: false,
+        names: new Set(),
+        isStarExport: false,
+        namespaceExportNames: new Set(),
+        reexportEntries: [],
+      };
+      bySpec.set(spec, entry);
+      imports.push(entry);
+    }
+    if (full) entry.full = true;
+    if (isStarExport) entry.isStarExport = true;
+    for (const name of names) entry.names.add(name);
+    for (const name of namespaceExportNames) entry.namespaceExportNames.add(name);
+    for (const item of reexportEntries) entry.reexportEntries.push(item);
+  };
+
+  // 1) 副作用导入：import 'mod'
+  for (const match of stripped.matchAll(/\bimport\s*(['"])([^'"\r\n]+)\1/g)) {
+    if (masked[match.index] !== ' ') pushImport(match[2], { full: true });
+  }
+
+  // 2) 带 from 的静态 import / export 语句（严格排除跨语句匹配与纯 type 导入/导出）
+  const fromRe = /\b(import|export)\s+((?:(?!\b(?:import|export)\b)[^;'"`()=])*?)\bfrom\s*(['"])([^'"\r\n]+)\3/g;
+  for (const match of stripped.matchAll(fromRe)) {
+    if (masked[match.index] === ' ') continue;
+    const kind = match[1];
+    const clause = match[2].trim();
+    const spec = match[4];
+    if (!clause || /[;'"`()=]/.test(clause) || /\b(?:import|export)\b/.test(clause)) continue;
+    if (/^type\b(?:\s*\{|\s+[A-Za-z_$*])/.test(clause)) continue;
+
+    if (kind === 'export' && clause === '*') {
+      pushImport(spec, { full: true, isStarExport: true });
+      continue;
+    }
+    const nsExportMatch = kind === 'export' ? clause.match(/^\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/) : null;
+    if (nsExportMatch) {
+      pushImport(spec, { full: true, namespaceExportNames: [nsExportMatch[1]] });
+      continue;
+    }
+
+    const braceMatch = clause.match(/^\{([\s\S]*)\}$/);
+    if (braceMatch) {
+      const parsed = parseNamedSpecifiersList(braceMatch[1]);
+      if (parsed === null) {
+        pushImport(spec, { full: true });
+      } else if (parsed.length === 0) {
+        // 仅含 type 具名导入/导出时完全忽略
+        continue;
+      } else if (kind === 'export') {
+        pushImport(spec, {
+          full: false,
+          names: parsed.map((item) => item.remote),
+          reexportEntries: parsed.map((item) => ({ remote: item.remote, exported: item.local })),
+        });
+      } else {
+        pushImport(spec, { full: false, names: parsed.map((item) => item.remote) });
+      }
+      continue;
+    }
+
+    // 默认导入、命名空间导入或混合默认+具名导入按全量依赖处理
+    pushImport(spec, { full: true });
+  }
+
   for (const match of masked.matchAll(/\brequire\s*\(/g)) {
     const start = match.index + match[0].length;
     const end = inPageSegmentEnd(masked, start);
     const arg = stripped.slice(start, end).trim();
     const literal = arg.match(/^(['"])([^'"\r\n]+)\1$/);
-    if (literal) staticSpecs.push(literal[2]);
+    if (literal) pushImport(literal[2], { full: true });
     else dynamicRequires.push(arg || '<empty>');
   }
-  return { staticSpecs: [...new Set(staticSpecs)], dynamicRequires };
+
+  return {
+    imports,
+    staticSpecs: imports.map((item) => item.spec),
+    dynamicRequires,
+  };
 }
 
-function findStaticInvalidationReasons(relPath, masked, staticSpecs, dynamicRequires) {
+function hasNonStaticEntryMock(stripped, masked) {
+  for (const match of masked.matchAll(MOCK_CALL_RE)) {
+    const start = match.index + match[0].length;
+    const end = inPageSegmentEnd(masked, start);
+    let depth = 0;
+    let splitAt = end;
+    for (let i = start; i < end; i += 1) {
+      const ch = masked[i];
+      if (ch === '(' || ch === '[' || ch === '{') depth += 1;
+      else if (ch === ')' || ch === ']' || ch === '}') depth -= 1;
+      else if (ch === ',' && depth === 0) {
+        splitAt = i;
+        break;
+      }
+    }
+    const firstArg = stripped.slice(start, splitAt).trim();
+    if (!/^(['"])[^'"\r\n]+\1$/.test(firstArg)) return true;
+  }
+  return false;
+}
+
+function findStaticInvalidationReasons(relPath, stripped, masked, staticSpecs, dynamicRequires, { isEntryFile = false } = {}) {
   const reasons = [];
   if (ENV_ACCESS_RE.test(masked)) reasons.push(`${relPath} 存在环境变量读取（process.env / import.meta.env）`);
   if (DYNAMIC_IMPORT_RE.test(masked)) reasons.push(`${relPath} 存在动态 import() 调用`);
   if (dynamicRequires.length || CREATE_REQUIRE_RE.test(masked)) {
     reasons.push(`${relPath} 存在非静态 require 或动态模块加载`);
   }
-  if (RUNTIME_INJECTION_RE.test(masked)) reasons.push(`${relPath} 存在运行时动态注入或全局可变态修改`);
+  const hasMockCall = new RegExp(MOCK_CALL_RE.source).test(masked);
+  const mockInvalid = hasMockCall && (!isEntryFile || hasNonStaticEntryMock(stripped, masked));
+  if (RUNTIME_INJECTION_RE.test(masked) || mockInvalid) {
+    reasons.push(`${relPath} 存在运行时动态注入或全局可变态修改`);
+  }
   if (staticSpecs.some((spec) => BUILTIN_FS_OR_CHILD_PATTERN.test(spec)) || EXTERNAL_IO_CALL_RE.test(masked)) {
     reasons.push(`${relPath} 存在外部文件读取或子进程调用`);
   }
@@ -369,6 +486,126 @@ async function resolveStaticSpecifier(root, fromAbs, fromRel, specifier, env) {
   return { kind: 'unresolved', reason: `${fromRel} 无法解析未声明的模块或路径别名 ${specifier}` };
 }
 
+function isPureReexportBarrel(stripped) {
+  const remaining = stripped
+    .replace(/\bimport\s+type\s+(?:[^;'"()]*?\bfrom\s*)?(['"])[^'"\r\n]+\1\s*;?/g, '')
+    .replace(/\bexport\s+type\s+\{[^}]*\}\s*(?:from\s*(['"])[^'"\r\n]+\1)?\s*;?/g, '')
+    .replace(/\bexport\s+\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?\s+from\s*(['"])[^'"\r\n]+\1\s*;?/g, '')
+    .replace(/\bexport\s*\{[^}]*\}\s*from\s*(['"])[^'"\r\n]+\1\s*;?/g, '')
+    .trim();
+  return remaining.length === 0;
+}
+
+/** 递归收集模块及嵌套星号再导出的运行时导出符号集合，遇到无法静态穷举的语法时标记 opaque */
+async function collectRuntimeExports(root, absPath, relPath, env, seen = new Set(), depth = 0) {
+  const raw = await readFile(absPath, 'utf8').catch(() => null);
+  if (raw === null) return { names: new Set(), opaque: true };
+
+  const stripped = stripComments(raw);
+  const masked = maskStringLiterals(stripped);
+  const extracted = extractStaticModuleSpecifiers(stripped, masked);
+  const names = new Set();
+  let opaque = false;
+
+  for (const match of stripped.matchAll(/\bexport\s+(?:declare\s+)?(?:async\s+)?(?:function\*?|const|let|var|class|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    names.add(match[1]);
+  }
+  if (/\bexport\s+(?:const|let|var)\s*[[{]/.test(stripped)) {
+    opaque = true;
+  }
+  if (/\bexport\s+default\b/.test(stripped)) {
+    names.add('default');
+  }
+  for (const match of stripped.matchAll(/\bexport\s*\{([^}]*)\}(?!\s*from)/g)) {
+    const parsed = parseNamedSpecifiersList(match[1]);
+    if (!parsed) {
+      opaque = true;
+      break;
+    }
+    for (const item of parsed) names.add(item.local);
+  }
+  for (const imp of extracted.imports) {
+    for (const item of imp.reexportEntries) names.add(item.exported);
+    for (const nsName of imp.namespaceExportNames ?? []) names.add(nsName);
+    if (!imp.isStarExport) continue;
+    if (depth >= 6) {
+      opaque = true;
+      continue;
+    }
+    const resolved = await resolveStaticSpecifier(root, absPath, relPath, imp.spec, env);
+    if (resolved.kind !== 'file') {
+      opaque = true;
+      continue;
+    }
+    if (seen.has(resolved.relPath)) continue;
+    const sub = await collectRuntimeExports(
+      root,
+      resolved.absPath,
+      resolved.relPath,
+      env,
+      new Set([...seen, relPath]),
+      depth + 1,
+    );
+    for (const name of sub.names) names.add(name);
+    if (sub.opaque) opaque = true;
+  }
+  return { names, opaque };
+}
+
+/** 按具名导入清单解析纯再导出桶文件的实际目标模块，存在歧义或无法穷举时 fail-closed 返回 null */
+async function resolveBarrelTargets(root, absPath, relPath, imports, env, neededNames) {
+  const exportMap = new Map();
+  const ambiguous = new Set();
+  let opaque = false;
+  const recordExport = (exportedName, entry) => {
+    const existing = exportMap.get(exportedName);
+    if (existing && (existing.spec !== entry.spec || existing.targetName !== entry.targetName || existing.full !== entry.full)) {
+      ambiguous.add(exportedName);
+      return;
+    }
+    exportMap.set(exportedName, entry);
+  };
+
+  for (const imp of imports) {
+    if (imp.reexportEntries.length || imp.namespaceExportNames?.size) {
+      for (const item of imp.reexportEntries) {
+        recordExport(item.exported, { spec: imp.spec, targetName: item.remote, full: false });
+      }
+      for (const nsName of imp.namespaceExportNames ?? []) {
+        recordExport(nsName, { spec: imp.spec, targetName: null, full: true });
+      }
+      if (!imp.isStarExport) continue;
+    }
+    if (imp.isStarExport) {
+      const resolved = await resolveStaticSpecifier(root, absPath, relPath, imp.spec, env);
+      if (resolved.kind !== 'file') {
+        opaque = true;
+        continue;
+      }
+      const sub = await collectRuntimeExports(root, resolved.absPath, resolved.relPath, env, new Set([relPath]), 1);
+      if (sub.opaque) opaque = true;
+      for (const name of sub.names) {
+        recordExport(name, { spec: imp.spec, targetName: name, full: false });
+      }
+      continue;
+    }
+    opaque = true;
+  }
+
+  if (opaque) return null;
+  const bySpec = new Map();
+  for (const needed of neededNames) {
+    if (ambiguous.has(needed)) return null;
+    const target = exportMap.get(needed);
+    if (!target) return null;
+    if (!bySpec.has(target.spec)) bySpec.set(target.spec, { full: false, names: new Set() });
+    const entry = bySpec.get(target.spec);
+    if (target.full) entry.full = true;
+    else if (target.targetName) entry.names.add(target.targetName);
+  }
+  return [...bySpec.entries()].map(([spec, info]) => ({ spec, full: info.full, names: info.names }));
+}
+
 /**
  * 分析单元入口测试及其静态导入闭包，遇到无法静态排除的动态/环境/外部 I/O 条件时 fail-closed 返回 closureHash: null
  */
@@ -385,8 +622,41 @@ export async function analyzeStaticImportClosure(root, entryFiles, workspaceCach
   }
   const env = await getWorkspaceEnv(root, workspaceCache);
   const visited = new Set();
+  const entrySet = new Set();
+  const nodeStates = new Map();
   const extraFiles = new Set();
   const queue = [];
+
+  const enqueue = (relPath, absPath, { full = true, names = null } = {}) => {
+    visited.add(relPath);
+    let state = nodeStates.get(relPath);
+    if (!state) {
+      state = {
+        parsed: null,
+        fullEnqueued: false,
+        fullTraversed: false,
+        enqueuedNames: new Set(),
+        traversedNames: new Set(),
+      };
+      nodeStates.set(relPath, state);
+    }
+    if (full) {
+      if (state.fullEnqueued) return;
+      state.fullEnqueued = true;
+      queue.push({ relPath, absPath, full: true, names: null });
+      return;
+    }
+    const freshNames = [];
+    for (const name of names ?? []) {
+      if (!state.fullEnqueued && !state.enqueuedNames.has(name)) {
+        state.enqueuedNames.add(name);
+        freshNames.push(name);
+      }
+    }
+    if (freshNames.length) {
+      queue.push({ relPath, absPath, full: false, names: new Set(freshNames) });
+    }
+  };
 
   for (const rel of entryFiles) {
     const absPath = path.resolve(root, rel);
@@ -395,32 +665,64 @@ export async function analyzeStaticImportClosure(root, entryFiles, workspaceCach
       invalidationReasons.push(`${rel} 不存在或越出仓库范围`);
       continue;
     }
-    if (!visited.has(normRel)) {
-      visited.add(normRel);
-      queue.push({ relPath: normRel, absPath });
-    }
+    entrySet.add(normRel);
+    enqueue(normRel, absPath, { full: true });
   }
 
   while (queue.length) {
-    const { relPath, absPath } = queue.shift();
-    const content = await readFile(absPath, 'utf8').catch(() => null);
-    if (content === null) {
-      invalidationReasons.push(`${relPath} 无法读取源码`);
-      continue;
+    const item = queue.shift();
+    const { relPath, absPath } = item;
+    const state = nodeStates.get(relPath);
+    if (!state.parsed) {
+      const content = await readFile(absPath, 'utf8').catch(() => null);
+      if (content === null) {
+        invalidationReasons.push(`${relPath} 无法读取源码`);
+        continue;
+      }
+      const stripped = stripComments(content);
+      const masked = maskStringLiterals(stripped);
+      const extracted = extractStaticModuleSpecifiers(stripped, masked);
+      invalidationReasons.push(...findStaticInvalidationReasons(
+        relPath,
+        stripped,
+        masked,
+        extracted.staticSpecs,
+        extracted.dynamicRequires,
+        { isEntryFile: entrySet.has(relPath) },
+      ));
+      state.parsed = {
+        stripped,
+        imports: extracted.imports,
+        pureBarrel: isPureReexportBarrel(stripped),
+      };
     }
-    const stripped = stripComments(content);
-    const masked = maskStringLiterals(stripped);
-    const { staticSpecs, dynamicRequires } = extractStaticModuleSpecifiers(stripped, masked);
-    invalidationReasons.push(...findStaticInvalidationReasons(relPath, masked, staticSpecs, dynamicRequires));
+
+    if (state.fullTraversed) continue;
+
+    let selectedImports = null;
+    if (!item.full && state.parsed.pureBarrel && item.names?.size) {
+      const pendingNames = [...item.names].filter((n) => !state.traversedNames.has(n));
+      if (!pendingNames.length) continue;
+      const narrowed = await resolveBarrelTargets(root, absPath, relPath, state.parsed.imports, env, pendingNames);
+      if (narrowed) {
+        for (const n of pendingNames) state.traversedNames.add(n);
+        selectedImports = narrowed;
+      }
+    }
+
+    if (!selectedImports) {
+      selectedImports = state.parsed.imports;
+      state.fullTraversed = true;
+    }
 
     let usesExternal = false;
-    for (const spec of staticSpecs) {
-      const resolved = await resolveStaticSpecifier(root, absPath, relPath, spec, env);
+    for (const imp of selectedImports) {
+      const resolved = await resolveStaticSpecifier(root, absPath, relPath, imp.spec, env);
       if (resolved.kind === 'file') {
-        if (!visited.has(resolved.relPath)) {
-          visited.add(resolved.relPath);
-          queue.push({ relPath: resolved.relPath, absPath: resolved.absPath });
-        }
+        enqueue(resolved.relPath, resolved.absPath, {
+          full: imp.full,
+          names: imp.full ? null : imp.names,
+        });
       } else if (resolved.kind === 'unresolved') {
         invalidationReasons.push(resolved.reason);
       } else if (resolved.kind === 'external') {
@@ -488,7 +790,86 @@ function unitLogsFreshAndPassing(bucket, rowByKey, evidenceByRow, context) {
   return true;
 }
 
-/** 按过程脚本或测试文件聚合并生成 reviewUnits（支持 untouched 抽检与双轨静态闭包哈希继承） */
+function normalizeAnchorTitle(text) {
+  return String(text ?? '').replace(/[`'"‘’“”]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/** 确定性计算必审单元源码精确锚点（path:line），供 Verify 轴骨架预填，避免 :1 敷衍与手工查找 */
+async function findUnitAnchor(root, featureDir, bucket, rowByKey) {
+  const candidates = [...bucket.sourceCandidates];
+  if (!candidates.length || bucket.rows.every((r) => r.seam === 'static')) return null;
+  const isScripted = bucket.rows.some((r) => SCRIPTED_SEAMS.has(r.seam));
+  const baseDir = isScripted ? featureDir : root;
+  if (!baseDir) return null;
+
+  for (const rel of candidates) {
+    const content = await readFile(path.resolve(baseDir, rel), 'utf8').catch(() => null);
+    if (!content) continue;
+    const lines = content.split(/\r?\n/);
+
+    if (isScripted) {
+      const tags = bucket.rows.map((r) => `[${r.id}]`);
+      const isCodeLine = (idx) => {
+        const trimmed = (lines[idx] ?? '').trim();
+        return Boolean(trimmed) && !/^(?:\/\/|\/\*|\*|\*\/|#|import\b)/.test(trimmed);
+      };
+      const hasWindowPredicate = (idx) => {
+        const start = Math.max(0, idx - 5);
+        const end = Math.min(lines.length - 1, idx + 5);
+        for (let k = start; k <= end; k += 1) {
+          if (isCodeLine(k) && PREDICATE_KEYWORDS.test(lines[k])) return true;
+        }
+        return false;
+      };
+      // 第一优先：命中非注释且非 import 的 [TCxx-n] 行，且其 ±5 行有效代码窗内含真实断言谓词
+      for (let i = 1; i < lines.length; i += 1) {
+        if (isCodeLine(i) && tags.some((tag) => lines[i].includes(tag)) && hasWindowPredicate(i)) {
+          return `${rel}:${i + 1}`;
+        }
+      }
+      // 第二优先：退回全文件首个有效断言谓词行（跳过空行、注释行与 import 语句）
+      for (let i = 1; i < lines.length; i += 1) {
+        if (isCodeLine(i) && PREDICATE_KEYWORDS.test(lines[i])) {
+          return `${rel}:${i + 1}`;
+        }
+      }
+      if (lines.length === 1 && isCodeLine(0) && PREDICATE_KEYWORDS.test(lines[0])) return `${rel}:1`;
+      continue;
+    }
+
+    const titles = [];
+    for (const row of bucket.rows) {
+      const [caseId, num] = row.id.split('-');
+      const binding = rowByKey.get(`${caseId}:${num}`)?.binding ?? '';
+      const match = binding.match(/^`[^`]+`\s*›\s*(.+)$/);
+      if (match) titles.push(normalizeAnchorTitle(match[1]));
+    }
+    let startIdx = -1;
+    for (const title of titles) {
+      startIdx = lines.findIndex(
+        (line) => /\b(?:it|test|describe)\s*(?:\.[A-Za-z]+)?\s*\(/.test(line) && normalizeAnchorTitle(line).includes(title),
+      );
+      if (startIdx < 0) startIdx = lines.findIndex((line) => normalizeAnchorTitle(line).includes(title));
+      if (startIdx >= 0) break;
+    }
+    const scanStart = startIdx >= 0 ? startIdx + 1 : 1;
+    for (let i = scanStart; i < Math.min(lines.length, scanStart + 120); i += 1) {
+      if (startIdx >= 0 && /^\s*(?:it|test)\s*(?:\.[A-Za-z]+)?\s*\(/.test(lines[i])) break;
+      const trimmed = lines[i].trim();
+      if (!trimmed || /^(?:\/\/|\/\*|\*|\*\/|#|import\b)/.test(trimmed)) continue;
+      if (PREDICATE_KEYWORDS.test(trimmed)) return `${rel}:${i + 1}`;
+    }
+    if (startIdx >= 1) return `${rel}:${startIdx + 1}`;
+    for (let i = 1; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed || /^(?:\/\/|\/\*|\*|\*\/|#|import\b)/.test(trimmed)) continue;
+      if (PREDICATE_KEYWORDS.test(trimmed)) return `${rel}:${i + 1}`;
+    }
+  }
+  return null;
+}
+
+/** 按过程脚本或测试文件聚合并生成 reviewUnits（支持 untouched 抽检、双轨静态闭包哈希继承与精确预锚） */
 export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKey, context, { maxInheritRound = Infinity } = {}) {
   const rowIndex = new Map(table.map((row) => [row.id, row]));
   const grouped = new Map();
@@ -509,15 +890,18 @@ export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKe
 
   const priorVerified = [];
   const reviewEntries = await readdir(path.join(featureDir, REVIEW_DIR)).catch(() => []);
-  const specRounds = reviewEntries
-    .map((name) => name.match(/^r(\d+)-spec-axis\.md$/)?.[1])
-    .filter(Boolean)
-    .map(Number)
-    .filter((round) => round <= maxInheritRound)
-    .sort((left, right) => left - right);
+  const roundMap = new Map();
+  for (const name of reviewEntries) {
+    const m = name.match(/^r(\d+)-(verify)\.md$/);
+    if (!m) continue;
+    const round = Number(m[1]);
+    if (round > maxInheritRound) continue;
+    roundMap.set(round, `${REVIEW_DIR}/${name}`);
+  }
+  const specRounds = [...roundMap.keys()].sort((left, right) => left - right);
 
   for (const round of specRounds) {
-    const specRel = `${REVIEW_DIR}/r${round}-spec-axis.md`;
+    const specRel = roundMap.get(round);
     const checked = await readSourceReceipt(featureDir, specRel);
     if (!checked.receipt) continue;
     const specText = await readFile(path.join(featureDir, specRel), 'utf8').catch(() => '');
@@ -529,7 +913,7 @@ export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKe
     }
     const verifiedIds = new Set(
       coverage.rows
-        .filter((item) => item.verdict === '已核实' && item.change !== '变更不成立')
+        .filter((item) => normalizeCoverageVerdict(item.verdict) === '已核实' && item.change !== '变更不成立')
         .flatMap((item) => item.ids),
     );
     const snapChecklistPath = path.join(featureDir, QA_DIR, 'round-snapshots', `r${round}`, 'feature', SPEC_REVIEW_CHECKLIST_FILE);
@@ -610,7 +994,7 @@ export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKe
         );
         if (matchedUnit) {
           verificationStatus = 'inherited';
-          inheritedFrom = matchedUnit.inheritedFrom ?? `r${prior.round}-spec@${sourceHash.slice(0, 12)}`;
+          inheritedFrom = matchedUnit.inheritedFrom ?? `r${prior.round}-verify@${sourceHash.slice(0, 12)}`;
           riskReason = '代码、证据与断言自上轮已核实后未发生实质变化';
           break;
         }
@@ -639,7 +1023,7 @@ export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKe
         );
         if (matchedUnit) {
           verificationStatus = 'inherited';
-          inheritedFrom = matchedUnit.inheritedFrom ?? `r${prior.round}-spec@${closure.closureHash.slice(0, 12)}`;
+          inheritedFrom = matchedUnit.inheritedFrom ?? `r${prior.round}-verify@${closure.closureHash.slice(0, 12)}`;
           riskReason = '低风险单元的测试文件、静态导入闭包实现源码与断言未变且当前覆盖通过';
           break;
         }
@@ -653,6 +1037,10 @@ export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKe
       if (verificationStatus === 'sampled') targetRow.samplingReason = riskReason;
     }
 
+    const anchor = verificationStatus === 'required'
+      ? await findUnitAnchor(context.root, featureDir, bucket, rowByKey)
+      : null;
+
     reviewUnits.push({
       unitId: bucket.unitId,
       rowIds,
@@ -663,6 +1051,7 @@ export async function buildReviewUnits(featureDir, table, evidenceByRow, rowByKe
       assertionHash,
       ...(closure ? { closureHash: closure.closureHash } : {}),
       ...(closure?.invalidationReasons.length ? { closureInvalidationReasons: closure.invalidationReasons } : {}),
+      ...(anchor ? { anchor } : {}),
       verificationStatus,
       ...(inheritedFrom ? { inheritedFrom } : {}),
     });
@@ -683,7 +1072,7 @@ export function reconciliationDocument(table) {
   return [
     '# 对账表',
     '',
-    '由 qa-check acceptance 生成，请勿手改；Spec 轴审查者逐行核对实测值或绑定是否证明冻结断言。',
+    '由 qa-check acceptance 生成，请勿手改；Verify 轴审查者逐行核对实测值或绑定是否证明冻结断言。',
     '',
     ...reconciliationLines(table),
     '',
@@ -694,7 +1083,7 @@ export function reconciliationDocument(table) {
 export async function reconciliationIssues(
   featureDir,
   table,
-  { checklistRequired = false, checklistVersion = SPEC_REVIEW_CHECKLIST_VERSION, reviewUnits, evidenceTree, qaPlanDigest } = {},
+  { checklistRequired = false, checklistVersion = SPEC_REVIEW_CHECKLIST_VERSION, reviewUnits, evidenceTree, qaPlanDigest, screenshots } = {},
 ) {
   const issues = [];
   const saved = await readFile(path.join(featureDir, RECONCILIATION_FILE), 'utf8').catch(() => null);
@@ -703,16 +1092,20 @@ export async function reconciliationIssues(
       'RECONCILIATION_STALE',
       'FAIL',
       saved === null ? `缺少 ${RECONCILIATION_FILE}。` : `${RECONCILIATION_FILE} 与按当前执行记录计算的对账表不一致。`,
-      '重跑 qa-check acceptance 生成最新对账表，再重新 collect 并按增量复审交给 Spec 轴核对。',
+      '重跑 qa-check acceptance 生成最新对账表，再重新 collect 并按增量复审交给 Verify 轴核对。',
     ));
   }
   const savedChecklist = await readFile(path.join(featureDir, SPEC_REVIEW_CHECKLIST_FILE), 'utf8').catch(() => null);
   let savedEvidenceTree = evidenceTree;
+  let savedScreenshots = screenshots;
   if (savedChecklist !== null) {
     try {
       const parsedSaved = JSON.parse(savedChecklist);
       if (typeof parsedSaved?.evidenceTree === 'string' && parsedSaved.evidenceTree) {
         savedEvidenceTree = parsedSaved.evidenceTree;
+      }
+      if (!savedScreenshots && parsedSaved?.screenshots && typeof parsedSaved.screenshots === 'object') {
+        savedScreenshots = parsedSaved.screenshots;
       }
     } catch {
       // 解析失败时交由下文字符串比对触发 SPEC_REVIEW_CHECKLIST_STALE
@@ -723,6 +1116,7 @@ export async function reconciliationIssues(
     reviewUnits,
     evidenceTree: savedEvidenceTree,
     qaPlanDigest,
+    screenshots: savedScreenshots,
   });
   if ((checklistRequired && savedChecklist === null) || (savedChecklist !== null && savedChecklist !== expectedChecklist)) {
     issues.push(issue(
@@ -746,8 +1140,9 @@ export async function checkSpecCoverage(context, featureDir, plan, manifest, raw
         throw new Error('manifest 的清单版本或路径不受支持');
       }
       const checklist = parseSpecReviewChecklist(await readFile(path.join(featureDir, SPEC_REVIEW_CHECKLIST_FILE), 'utf8'));
-      if (raw.latest?.spec) {
-        const specReview = await readFile(path.join(featureDir, raw.latest.spec), 'utf8');
+      const verifyRawRel = raw.latest?.verify ?? raw.latest?.spec;
+      if (verifyRawRel) {
+        const specReview = await readFile(path.join(featureDir, verifyRawRel), 'utf8');
         issues.push(...await specReviewCoverageIssues(context.root, featureDir, checklist, specReview, { snapshotRoot }));
       }
     } catch (error) {
@@ -785,6 +1180,7 @@ export async function writeAcceptanceArtifacts(featureDir, report) {
       reviewUnits: report.reviewUnits,
       evidenceTree: report.evidenceTree,
       qaPlanDigest: report.qaPlanDigest,
+      screenshots: report.screenshots,
     });
     await writeFile(checklistTarget, checklistJson);
     if (checklistVersion === SPEC_REVIEW_CHECKLIST_V2) {

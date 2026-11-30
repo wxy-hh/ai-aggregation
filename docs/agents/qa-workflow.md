@@ -1,6 +1,6 @@
 # 研发与真实浏览器验收闭环工作流 (QA & Browser Testing Workflow)
 
-本规范组合规格、TDD、真实验收和独立双轴审查。原则：Agent 自述不算证据；机器只对机械可修的缺口硬失败，语义判断集中到对账表与分流表交给人工终审。
+本规范组合规格、TDD、真实验收和独立正交双轴审查（`Code` + `Verify`）。原则：Agent 自述不算证据；机器只对机械可修的缺口硬失败，语义判断集中到对账表与分流表交给人工终审。
 
 ## 一、核心闭环
 
@@ -11,7 +11,7 @@
        └─[3B. 测试规划] /qa-test-planner → qa-plan.md → qa-check plan → init 建基线并冻结计划
 [4. 实现] /implement（标准）或 /implement-spec（慢）+ add（按需）+ TDD + qa-run → 单元、集成与静态检查
 [5. 真实验收] 按接缝执行 → qa-check acceptance（输出对账表）
-[6. 双轴审查] collect → 调用 /code-review → review/ 原文落盘 → 三档分流 → 增量复审，自动上限 1 轮（r2，超限入 WAITING_HUMAN）
+[6. 双轴审查] collect（含 assertion-slices/symbol-index）→ 调用 /code-review → review/r<n>-{code,verify}.md → 7 列分流表 → requiredAxes 增量复审（≤1 轮，r2 超限入 WAITING_HUMAN）
 [7. 交付收口] 最终交付验证 → qa-check review（机器校验通过）→ 人工终审清单
 ```
 
@@ -21,7 +21,7 @@
 
 | 车道 | 判定 | 路线 |
 | --- | --- | --- |
-| 快车道 | 文案、样式、非核心小修 | `/implement`（不跑审查；非核心不建 qa-plan，核心小改按下文补精简 qa-plan 与阶段 5） |
+| 快车道 | 文案、样式、非核心小修 | `/implement`（走轻量单轴 `Code` 收尾，直审 diff、无状态封存；非核心不建 qa-plan，核心小改按下文补精简 qa-plan 与阶段 5） |
 | 标准车道 | 独立功能，涉及模块少，串行可完成 | `/grill-with-docs` → `/to-spec` → `/qa-test-planner` → `/implement` |
 | 慢车道 | 跨多模块的复杂业务或大功能，或需要并行调度多个实现子代理 | `/grill-with-docs` → `/to-spec` → `/to-tickets` → `/qa-test-planner` → `/implement-spec` |
 
@@ -43,7 +43,7 @@
 2. 默认 inline 规划、单会话串行实现，不自动增加规划或实现代理、选择或升级模型；显式独立规划最多 1 个，显式并行实现最多 2 个。阶段 6 的两个审查子代理不属于可选实现代理。控制单批审查交付面，不一次性捆审多个高风险独立主题；外部顾问 / Advisor 只在设计冻结前寻找核心反例，截断、不可用或额度耗尽时不自动重取；推进过程中状态变化只写一行中文。
 3. Worktree 不隔离数据库、Redis、端口、上游额度或测试账号，高耦合任务回退串行。
 4. `qa-check.mjs` 的 `CURRENT_SCHEMA = 4`，只接受 Schema 4；其他或未声明的 Schema 报 `UNSUPPORTED_SCHEMA`，按 Schema 4 结构重建，不迁移历史产物。
-5. 「自述凭据（弱）」只防跨轮串包与漏执行，不防恶意主代理自导自演；弱档下人工终审需重点对照 `review/` 原文、分流表与默认驳回清单，或按需用 `/retro` 抽查宿主原生会话。
+5. 「自述凭据（弱）」只防跨轮串包与漏执行，不防恶意主代理自导自演；弱档下人工终审需重点对照 `review/` 原文与结构化 7 列分流表，或按需用 `/retro` 抽查宿主原生会话。
 6. 审查来源统一实行宿主无关的 challenge 单轨凭据协议（ADR-0048、ADR-0065、OPT-14）：`collect` 发放 challenge，子代理自写原文并由 `review-package seal` 生成 `.source.json`，`qa-check` 按证据分级——同 nonce 的 Claude Code 转录为「转录（强）」，只有凭据为「自述凭据（弱）」，都没有为「未核验（人工）」；若 Claude Code 主会话目录可读且存在本项目主会话转录，却无 `code-review` 调用也无同 nonce 子代理转录而自称为 Claude `subagent`，阻断为 `REVIEW_PROVENANCE_UNVERIFIED`。只读探索型代理不能担任审查者；Codex 等无子代理宿主由用户手动另开独立会话或终端审查，用同一 nonce seal，主代理不得自动启动无头审查者。缺少或损坏 `_qa/review-challenge.json` 时直接阻断为 `MISSING_REVIEW_CHALLENGE`；个人级同名技能检测在 plan 与 review 执行，流程技能同名且内容不同时 BLOCKED。
 
 ## 四、特性目录（Schema 4）
@@ -52,11 +52,11 @@
 .scratch/<feature>/
 ├── spec.md、qa-plan.md、review-report.md   # 给人看的三份文档
 ├── issues/        # 拆票时才有
-├── review/        # r<n>-standards.md、r<n>-spec-axis.md 与同名 .source.json；子代理自写原文，新协议不得改原文或重算凭据
+├── review/        # r<n>-code.md、r<n>-verify.md 与同名 .source.json；子代理自写原文，新协议不得改原文或重算凭据
 ├── scripts/       # browser/api 过程脚本与 helper
 ├── evidence/      # qa-run 日志
 ├── screenshots/   # 每个 TC 一张验收截图
-└── _qa/           # scope.json、prechange/、review-package.*、review-challenge.json、reconciliation.md、spec-review-checklist.json、spec-review-skeleton.md、debug/，禁止手改
+└── _qa/           # scope.json、prechange/、review-package.*、review-challenge.json、reconciliation.md、spec-review-checklist.json、spec-review-skeleton.md、review-context/（assertion-slices.md、symbol-index.md）、debug/，禁止手改
 ```
 
 ## 五、阶段执行规范
@@ -106,13 +106,13 @@ QA Review Coverage: 2
 - 交付验证原样复制 spec 的 `## 交付命令`，可追加不可删减；仅 `QA Kind: fix` 时每个 TC 在 `## 修复前复现` 引用同 argv、更早且 tree 不同的红日志，`QA Kind: feature` 不设修复前复现日志门禁；所有 QA Kind 的阶段 4 TDD 垂直切片红灯证据要求不变。
 - `qa-plan.md` 只测产品外部可观察行为；禁止把 `qa-check` 结果、截图独立性、`review/`、`review-report.md` 或 `handoff.md` 合规性写成元用例（TC），也不得在 `scripts/` 自写元校验脚本。
 - 计划变更不得新增冻结断言之外的呈现要求（如「某几项同屏」）；确需新要求时追加断言。
-- 规划后经 qa-run 落盘门禁（标签 `gate-plan-*`），再跑 `baseline-*` 交付命令。基线检查实行「默认只读、一次聚合汇报」：无关既有红灯标注为既有失败后继续；确需修改 git tracked 文件时离开本特性另起任务，不改变 tracked 文件的本机环境恢复（如 `pnpm install --offline`）经一次明确确认后可就地执行；计划内基线时尚不存在的新测试路径导致的「No test files」不算红灯但记基线不适用。`No projects matched`、找不到测试或 0 项测试会触发 `EMPTY_EVIDENCE`，不得当绿基线。随后 `review-package init` 建基线并冻结计划；Schema 4 白名单中当前与 base 均不存在的路径必须在 `## 计划新建路径` 逐项声明，否则 `UNKNOWN_SCOPE_PATH`。阶段 1–2 产物按提示 add，共用目录白名单写到具体文件。删改既有断言、Seam、Covers 或交付命令须在 `## 计划变更` 说明。
+- 规划后经 qa-run 落盘门禁（标签 `gate-plan-*`），再跑 `baseline-*` 交付命令。开工/`init` 前若发现非本需求的前置问题（如既有核心基线大面积失败、与本特性无关的阻塞性环境或构建故障），停止继续在本会话推进，明确建议用户新开独立会话解决并提交后再回本会话继续；基线检查实行「默认只读、一次聚合汇报」：无关既有红灯标注为既有失败后继续；确需修改 git tracked 文件时离开本特性另起任务，不改变 tracked 文件的本机环境恢复（如 `pnpm install --offline`）经一次明确确认后可就地执行；计划内基线时尚不存在的新测试路径导致的「No test files」不算红灯但记基线不适用。`No projects matched`、找不到测试或 0 项测试会触发 `EMPTY_EVIDENCE`，不得当绿基线。随后 `review-package init` 建基线并冻结计划；Schema 4 白名单中当前与 base 均不存在的路径必须在 `## 计划新建路径` 逐项声明，否则 `UNKNOWN_SCOPE_PATH`。阶段 1–2 产物按提示 add，共用目录白名单写到具体文件。删改既有断言、Seam、Covers 或交付命令须在 `## 计划变更` 说明。
 
 ### 3. 实现（阶段 4）
 
 - 已有 `_qa/scope.json` 时不再 init；没有时在改第一行代码前 init。需要扩大范围时运行 `node tooling/scripts/review-package.mjs add .scratch/<feature> -- <路径...>`。
 - 单文件测试使用 `pnpm --filter @repo/web test "<相对 apps/web 的路径>"`；含 `[id]` 的路径必须加引号。
-- 每个垂直切片遵循 TDD 红绿循环；写码前先用 qa-run 落盘见证断言失败的红灯（推荐标签 `red-<切片或工单>`），绿灯不可替代；隔离 worktree 中的红绿日志合并前复制回主工作区。命令证据统一使用 `node tooling/scripts/qa-run.mjs .scratch/<feature> <标签> -- <命令>`（过程脚本可用 `--script <path>`，ego-browser 脚本优先用 `--executor ego-browser --script <path>` 淘汰双文件包装），同名不可覆盖；同 argv、同 tree、exit 0 日志可复用。qa-run 自身错误统一带 `[qa-run][ERROR]` 前缀；必须检查本次命令退出状态，禁止用管道过滤后只读旧日志 exit 代替本次结果。进入阶段 5 前必须完成一次 `node tooling/scripts/qa-preflight.mjs .scratch/<feature>` 并清除 ERROR；WARN 须逐项核对，不替代语义复核。
+- 每个垂直切片遵循 TDD 红绿循环；写码前先用 qa-run 落盘见证断言失败的红灯（推荐标签 `red-<切片或工单>`），绿灯不可替代；隔离 worktree 中的红绿日志合并前复制回主工作区。命令证据统一使用 `node tooling/scripts/qa-run.mjs .scratch/<feature> <标签> -- <命令>`（过程脚本可用 `--script <path>`，ego-browser 脚本优先用 `--executor ego-browser --script <path>` 淘汰双文件包装），同名不可覆盖；同 argv、同 tree、exit 0 日志可复用。qa-run 自身错误统一带 `[qa-run][ERROR]` 前缀；必须检查本次命令退出状态，禁止用管道过滤后只读旧日志 exit 代替本次结果。进入阶段 5 前必须完成一次 `node tooling/scripts/qa-preflight.mjs .scratch/<feature>` 并清除 ERROR（含伪断言 `PSEUDO_ASSERTION`、条件跳过标记 `CONDITIONAL_MARKER_SKIP`、交付命令不一致、7 列分流格式缺漏）；WARN 须逐项核对，不替代语义复核。
 - unit/integration 的 PASS 行在「绑定」列写 `` `<测试文件>` › <用例标题> ``（文件相对仓库根，标题取源码叶子标题，参数化按源码字面写法）；绑定写错只改执行记录，不重跑。测试夹具优先使用共享强类型契约和有出处的生产形状样本；不跨 app 强引内部构造器，也不规定所有低风险测试都走真实工厂。
 
 ### 4. 真实验收（阶段 5）
@@ -124,7 +124,7 @@ QA Review Coverage: 2
 - **过程脚本**：放在 `scripts/` 并经 qa-run 以脚本路径运行。每条冻结断言先硬断言，再输出 `[TC01-1] PASS 实测：<观察值>`；失败输出 `[TC01-1] FAIL <原因>` 并非零退出。只打印成功文本不算断言。
 - **真实链路冒烟**：触及核心链路时至少一条 browser 用例走真实登录、真实输入与真实后端，只断言本次新产生的用户可见终态（如流式结束、无错误态、控制台无报错），不断言模型非确定性分支，后者由 integration 证明。响应注入（替换或拦截网络响应）只在本次改了对应渲染代码时补充构造前端前置或故障态，备注写明「响应注入」、断言只写端侧结果，不得替代真实链路冒烟。
 - **真实输入**：使用真实输入事件；页面内 `dispatchEvent`、`.click()`、`.focus()`、`.value` 赋值只用于读取状态或构造前置条件，并在备注写明。
-- **截图**：每个 TC 独立截图，数值在脚本内严格断言。视觉断言先冻结 **VisualTarget**（语义区域 + 稳定定位器），几何硬断言与目标区域截图必须指向同一对象，不得换成标题、状态卡或整页；代表点未遮挡、边界与滚动尺寸按断言硬检查。helper 提供 `captureTargetGeometry` 时，它要求 probe 返回同一 target 与有效矩形，断言成功后优先调用同一元素的 `locator.screenshot()`；元素截图失败才退化为完整视口 PNG 按实际 DPR 裁剪。未提供时按同一契约自写，移动视口同样在 finally 复位。截图仍由 Spec 轴按冻结断言与 VisualTarget 复核。
+- **截图**：每个 TC 独立截图，数值在脚本内严格断言。视觉断言先冻结 **VisualTarget**（语义区域 + 稳定定位器），几何硬断言与目标区域截图必须指向同一对象，不得换成标题、状态卡或整页；代表点未遮挡、边界与滚动尺寸按断言硬检查。helper 提供 `captureTargetGeometry` 时，它要求 probe 返回同一 target 与有效矩形，断言成功后优先调用同一元素的 `locator.screenshot()`；元素截图失败才退化为完整视口 PNG 按实际 DPR 裁剪。未提供时按同一契约自写，移动视口同样在 finally 复位。截图仍由 `Verify` 轴按冻结断言与 VisualTarget 复核；`acceptance` 同步检验截图字节与 PNG 元数据，空白/全透明截图报 `BLANK_SCREENSHOT`，含窄屏/移动断点的 browser 用例缺窄视口截图报 `MISSING_NARROW_VIEWPORT`（允许 DPR=2 竖屏裁剪与小元素裁切）。
 - **环境不足**：DOM、真实交互或移动几何无法验证时记 BLOCKED，或经计划变更转人工；不得用低接缝证据替代 browser。
 - **异步与失败**：等待水合后的可操作元素，不用 `networkidle`；等待成功或明确失败终态并设上限，保留失败截图与 Console/网络证据，修复后重跑原断言。
 
@@ -132,25 +132,24 @@ QA Review Coverage: 2
 
 **证据过期**：执行记录引用的 qa-run 日志 tree 与当前代码不一致时，acceptance 报 `STALE_EVIDENCE`（BLOCKED）。核心实现变化须换新标签重跑受影响验收；能确认仅为非行为文档变化时，在该行备注写「不重跑：<理由>」放行，对账表标注该理由由人工终审核对；理由为空仍阻塞。
 
-### 5. 双轴审查（阶段 6）
+### 5. 正交双轴审查（阶段 6 · ADR-0069）
 
-`code-review` 使用本仓内聚的单一中文指令，按下列项目规则执行：
+`code-review` 采用「`Code`（规格一致性 + 编码与设计规范）+ `Verify`（测试与证据真实性 + 对账覆盖）」正交双轴拆分，并由本仓单一中文指令按下列项目规则执行：
 
-1. **collect 与不可变快照**：运行 `node tooling/scripts/review-package.mjs collect .scratch/<feature> -- <路径白名单>`。collect 默认运行 `qa-preflight` 与 2 秒只读可封存性预检：核对 `_qa/spec-review-checklist.json` 中的 `evidenceTree` 与剔除 `## 交付验证` 后的 `qaPlanDigest` 同当前一致，并要求存在同 `evidenceTree` 的完整 `gate-acceptance-*.log`（仅含合法 `ASSERTION_BLOCKED` 的新鲜阻塞计划放行，`FAIL`/`STALE_EVIDENCE`、旧清单或无含真实断言谓词的候选一律报 `PACKAGE_INVALID` 阻断，不派发审查；可用 `--skip-preflight` 仅跳过 `qa-preflight`）；**不在 `collect` 内重跑 acceptance 覆写 `_qa/`**。collect 生成轻量不可变快照 `_qa/round-snapshots/r<n>/`（含 SHA-256 manifest）、搬家 Rename 折叠与全量基线 diff、`r2+` 相邻快照间机器差分 `_qa/review-package-delta.diff` 及 `< 3 KB` `_qa/review-brief.md`，并扫描全历史原文（含未 `seal`）写入 `reservedIds`/`nextIds` 至 `_qa/review-challenge.json`，同步写入含 `qaArtifactsDigest` 的 manifest 与 `specReviewChecklist`。超默认自动上限（`r3+`）时 collect 默认拒绝并提示进入 `WAITING_HUMAN`，仅人工显式 `--allow-manual-round` 放行。再次 collect 换 nonce，旧凭据失效；范围外属于本任务先 add 再 collect，其他记 `## 范围说明`；禁 `git add -N` 或自动 commit。
-2. **双轴、错误路由与冻结屏障**：用 Skill 工具调用 `code-review`，参数写明特性目录与轮次（派发、编号、封存只在技能内，不要用 Agent 工具自行派审查子代理）。
-   - **全输入双轴终态屏障**：双轴派发后至两轴全达终态前，严禁编辑任何代码、测试、`spec.md`、`scope.json`、`qa-plan.md`、术语或脚本/截图；若 live 工作区偏离当轮快照，子代理仍可基于快照完成 `seal` 留证，但 `qa-check` 必判该轮 **`SUPERSEDED`**（`BLOCKED`）。
-   - **封存与三类错误路由**：有 challenge 时子代理基于当轮不可变快照自写 `review/` 原文并运行 `review-package seal` 生成 `.source.json`（拦截无编号、编号撞号 `FINDING_ID_COLLISION`、漏复核、对账或 `±5` 行谓词缺口），返回 `QA_REVIEW_RECEIPT: <nonce>|<sha256>`。错误只分三类：**`REVIEWER_EDITABLE`**（行号/表格错，同轮最多重试 **1 次** `seal`）、**`PACKAGE_INVALID`**（候选/快照/失鲜包错，审查者立刻停交主代理重建包）、**`INFRA_UNAVAILABLE`**（429/配额/宿主失败，立刻停交用户，禁换模型禁重派）。
-   - **Spec 对账**：`Coverage: 1` 五列逐项复制；`Coverage: 2` 四列基于按脚本/测试分组的 `reviewUnits` 响应必审/失效单元并写 `## 抽检范围`（未实质改动源码的存量回归机检+抽检，安全/权限/计费/`changed`/非 PASS 永不降级，`r2+` 同哈希自动继承且支持回查全量快照基线；依 `ADR-0068`，低风险 `unit`/`integration` 单元在测试文件、静态导入闭包实现源码 `closureHash` 与断言均未变且当前树覆盖通过时允许继承，日志换名或无关全局 tree 变化不单独归零，安全/权限/隐私/计费含闭包路径、`changed`、`browser`/`api`、非 `PASS` 与「不重跑」永不降级，命中环境变量读取、动态 `import()`、非静态 `require`、运行时注入、外部文件读取/子进程或无法解析模块等不可静态排除影响时强制失效回退 `required`，并受「只改实现、未改测试」变异盲测零误继承约束）；全版本命中 `±5` 行测试/断言谓词（封堵 `:1`）并归一化路径，变更项判 `变更成立`/`变更不成立`。
-   - **单轴复用与隔离**：`r1` 双轴齐全；`r2` 审查包 `treeDigest` 未变且仅修改分流或轨迹文字时只需有待复核编号的轴产出原文，另一轴沿用同一 `treeDigest` 旧轮次（执行记录、绑定、日志或截图变化时 Spec 轴必须复审，过程脚本变化时 Standards 与 Spec 双轴必须复审）；审查子代理只读静态核对，不重跑测试套件、`typecheck`、`lint` 或启动服务，不得读取同轮另一轴原文，也不得跨特性读取其他 `.scratch/` 目录；后台或子代理报超时/`no_final_message` 时，先核对同名 `.source.json` 与原文 SHA-256 哈希是否匹配当前 nonce，匹配即作为唯一封存真源认领（`axes` 仅辅助指标），发现已有凭据时禁止重派、禁止手改 `_qa/`。
-3. **编号含义**：Standards `[S-H<n>]`（可用性/无障碍/明文禁令与真实行为/生命周期/竞态缺陷）、`[S-J<n>]`（视觉配方与可维护性建议，不做前缀机器硬锁）；Spec `[P-M<n>]`（缺失/部分实现）、`[P-W<n>]`（实现有误）、`[P-X<n>]`（范围蔓延）；无发现写「无发现」，不带编号。测试使用生产不存在事件或形状导致假绿（含用实现声明代替真实可观测结果）按所属轴归 `[P-W<n>]` 或 `[S-H<n>]`，不得归作 `S-J`。跨轮同编号复用不同语义报 `FINDING_ID_COLLISION`。新发现优先用 `## S-H1` 或 `## [S-H1]` 这类标题主编号，历史行首方括号继续兼容；标题中段和正文引用不登记，方括号编号引用仅可作为复审响应，无方括号正文提及不算响应。
-4. **三档分流与自动骨架**：两轴落盘后可用 `node tooling/scripts/review-package.mjs scaffold-report .scratch/<feature>` 自动预生成无漏项 `review-report.md` 骨架（含 `审查方式：宿主=<宿主名>；`、`## 三档分流`、`## 默认驳回`、`## 修复尝试记录`、`## 范围说明`）。先分流再修，真实阻断与可维护性 `S-J` 分批不捆绑；分流表是唯一流程状态源，不改写 `review/` 原文。
-   - `S-H`、`P-M`、`P-W` 默认本次修，改档须写理由，驳回引用 ADR 或契约。
-   - S-J 默认驳回且不必进表（进 `## 默认驳回` 列编号与原文位置，不强制逐条理由）；确需修、转专项或单列风险才进表，仅在只动已触及范围及配套测试且不扩行为时改为本次修。
-   - `P-X` 默认本次修（撤回越界改动）；转专项写明证据、本次不修依据与跟踪位置；范围外既改记入 `## 范围说明`。
-   - 「已修」行验证证据写修复后 `evidence/` 或 `screenshots/` 路径或 `静态：<理由>`，日志 `started` 须晚于对应缺陷审查返回。
-5. **增量复审与 1 轮自动上限（`ADR-0066`）**：有本次修，或有 `S-H`、`P-M`、`P-W` 驳回/转专项时重新 collect 做增量复审，**自动上限 1 轮（`r2`）**。复审默认提供 `review-brief.md`、`review-package-delta.diff`、不可变全量快照基线（按需回查交互）、审查者自己历次原文、spec、待复核编号与理由及 QA 产物变化（Spec 轴另给当前截图，不给修复尝试记录）。对上轮本次修判 `已修`/`未修`/`修错`，对改档判 `改档成立`/`改档不成立`（不成立改为本次修，不得再次改档），新发现只针对本轮修复改过的文件且严格接续登记器 `nextIds`。上轮待复审编号须出现在对应轴其后一轮原文中，否则 `BLOCKED`（`FINDING_NOT_REREVIEWED`）。修复前必读修复尝试记录，不重复失败改法。
+1. **collect 与预组装上下文**：运行 `node tooling/scripts/review-package.mjs collect .scratch/<feature> -- <路径白名单>`。collect 默认运行 `qa-preflight` 与 2 秒只读可封存性预检：核对 `_qa/spec-review-checklist.json` 中的 `evidenceTree` 与剔除 `## 交付验证` 后的 `qaPlanDigest` 同当前一致，并要求存在同 `evidenceTree` 的完整 `gate-acceptance-*.log`（仅含合法 `ASSERTION_BLOCKED` 的新鲜阻塞计划放行，`FAIL`/`STALE_EVIDENCE`、旧清单或无含真实断言谓词的候选一律报 `PACKAGE_INVALID` 阻断，不派发审查；可用 `--skip-preflight` 仅跳过 `qa-preflight`）；**不在 `collect` 内重跑 acceptance 覆写 `_qa/`**。collect 生成轻量不可变快照 `_qa/round-snapshots/r<n>/`（含 SHA-256 manifest）、搬家 Rename 折叠与 `-U8` 上下文窗口的全量基线 diff、`r2+` 相邻快照间 `-U8` 机器差分 `_qa/review-package-delta.diff`、`< 3 KB` `_qa/review-brief.md`（带精确链接指针），以及预组装包 `_qa/review-context/assertion-slices.md`（为全部 `required` 未继承单元并排展示冻结断言、目标源码切片与 PNG 机器元数据，每切片封顶 120 行）和 `_qa/review-context/symbol-index.md`（16 KB 封顶的词法符号索引）；同步扫描全历史原文写入 `reservedIds`/`nextIds`、`requiredAxes` 至 `_qa/review-challenge.json`，写入含 `qaArtifactsDigest` 的 manifest 与 `specReviewChecklist`。超默认自动上限（`r3+`）时 collect 默认拒绝并提示进入 `WAITING_HUMAN`，仅人工显式 `--allow-manual-round` 放行。再次 collect 换 nonce，旧凭据失效；范围外属于本任务先 add 再 collect，其他记 `## 范围说明`；禁 `git add -N` 或自动 commit。
+2. **双轴派发、宿主无关 PNG 核查与冻结屏障**：用 Skill 工具调用 `code-review`，参数写明特性目录与轮次（派发、编号、封存只在技能内，不要用 Agent 工具自行派审查子代理）。
+   - **全输入双轴终态屏障**：必审双轴派发后至全部必审轴达终态前，严禁编辑任何代码、测试、`spec.md`、`scope.json`、`qa-plan.md`、术语或脚本/截图；若 live 工作区偏离当轮快照，子代理仍可基于快照完成 `seal` 留证，但 `qa-check` 必判该轮 **`SUPERSEDED`**（`BLOCKED`）。
+   - **封存与三类错误路由**：有 challenge 时子代理基于当轮不可变快照自写 `review/r<n>-{code,verify}.md` 并运行 `review-package seal` 生成 `.source.json`（记录 `dispatchedAt`/`completedAt`/`wallClockMs`；不再要求子代理自跑 `diff`/`shasum` 验快照；拦截无编号、编号撞号 `FINDING_ID_COLLISION`、漏复核、对账或 `±5` 行谓词缺口，允许剥离文末 `## 可选建议（不阻断）` 与容错解析带备注的对账结论），返回 `QA_REVIEW_RECEIPT: <nonce>|<sha256>`。错误只分三类：**`REVIEWER_EDITABLE`**（行号/表格错，同轮最多重试 **1 次** `seal`）、**`PACKAGE_INVALID`**（候选/快照/失鲜包错，审查者立刻停交主代理重建包）、**`INFRA_UNAVAILABLE`**（429/配额/宿主失败，立刻停交用户，禁换模型禁重派）。
+   - **宿主无关 PNG 核查（严禁探测宿主能力）**：不探测宿主能力也不强制思考档位；原生视觉模型按需目检关键截图与 VisualTarget；纯文本模型**不得尝试读取二进制 PNG 大图**，直接依据 `_qa/review-context/assertion-slices.md` 与 `_qa/spec-review-checklist.json` 中的机器 PNG 元数据（像素宽高、非透明像素方差、`blank` 判定、SHA-256）核验并声明「纯文本模型未目检原图，已依据机器元数据核验」。
+   - **Verify 对账与 ADR-0068 继承**：`Coverage: 1` 五列逐项复制；`Coverage: 2` 四列基于分组 `reviewUnits` 响应 `required` / 失效单元，直接复用 `_qa/spec-review-skeleton.md` 预填的 `path:line`（极简一句话反证说明），`inherited` 与 `sampled` 免重填并补充 `## 抽检范围`。依 `ADR-0068` 修正版，低风险 `unit`/`integration` 单元在测试文件、静态导入闭包（含多级 `export *` / 递归 barrel 导出与多行字符串字面量还原）实现源码 `closureHash` 与断言均未变且当前树覆盖通过时允许继承（同步覆盖 `scripts/` 与多格式参数化绑定）；安全/权限/隐私/计费含闭包路径、`changed`、`browser`/`api`、非 `PASS` 与「不重跑」永不降级，命中环境变量/动态导入/外部 I/O/未解析模块等不可静态排除影响时强制 fail-closed 回退 `required`，并受「只改实现、未改测试」变异盲测零误继承约束；全版本命中 `±5` 行真实谓词（封堵 `:1` 敷衍）并判 `变更成立`/`变更不成立`/`不适用`。
+   - **单轴路由与跨树复用**：`r1` 强制 `code` + `verify` 双轴；`r2+` 按 `_qa/review-challenge.json` 中的 `requiredAxes` 精准单轴或双轴增量复审。当仅修改分流文字且 `treeDigest` 未变时复用无待复核项的另一轴；当 `r2+` 仅修改生产源码、而 `verify` 相关产物（测试文件、`qa-plan.md`、`scripts/`、`screenshots/`、`evidence/`、`_qa/reconciliation.md`）未变且 `verify` 无待复核编号时，允许跨树沿用 `r1` 的 `verify` 结论；反之仅修改测试或 `verify` 相关产物、生产源码与 `spec.md` 未变且 `code` 无待复核编号时，允许跨树沿用 `r1` 的 `code` 结论（执行记录/绑定/日志/截图或过程脚本变化时 `verify` 必复审，不牵连 `code` 轴）。审查子代理只读静态核对，不重跑测试套件、`typecheck`、`lint` 或启动服务，不得读取同轮另一轴原文，也不得跨特性读取其他 `.scratch/` 目录；后台或子代理报超时/`no_final_message` 时，先核对同名 `.source.json` 与原文 SHA-256 哈希是否匹配当前 nonce，匹配即作为唯一封存真源认领，发现已有凭据时禁止重派、禁止手改 `_qa/`。
+3. **编号含义与可选建议**：`Code` 轴阻断编号 `[C<n>]`（可用性/无障碍/UI 红线、真实行为/生命周期/竞态/安全缺陷、Spec 缺失/实现错误/范围蔓延、明确当前成本的生产代码静态坏味道）；`Verify` 轴阻断编号 `[V<n>]`（测试使用生产不存在事件或形状导致假绿、条件跳过、用注释/声明冒充可观测结果、过程脚本真实性/对账/VisualTarget 违规）；无发现写「无发现」（不带编号）。非阻断的代码品味、命名或测试组织偏好统一放入文末 `## 可选建议（不阻断）`（每轴最多 3 条一句话），不编号、不进分流表、不触发复审。跨轮同编号复用不同语义报 `FINDING_ID_COLLISION`。新发现优先用 `## C1` / `## [C1]` 或 `## V1` / `## [V1]` 标题主编号，历史行首方括号兼容。
+4. **结构化 7 列分流表与自动骨架**：必审轴落盘后可用 `node tooling/scripts/review-package.mjs scaffold-report .scratch/<feature>` 生成 `审查方式：宿主=<宿主名>；` 行与 7 列分流表骨架（`编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由`），并按需补写 `## 修复尝试记录` 与 `## 范围说明`。先分流再修，不改写 `review/` 原文。
+   - `[C<n>]`、`[V<n>]` 均默认 `本次修`；改档须写理由，驳回引用 ADR 或契约；范围外既改记入 `## 范围说明`。
+   - `本次修` 在修完后须填非空 `证据与理由`（修复后 `evidence/`、`screenshots/` 路径或 `静态：<理由>`），否则下轮 `collect` 直接报 **`INCOMPLETE_TRIAGE`** 拦截；日志 `started` 须晚于对应缺陷审查返回。
+5. **增量复审与 1 轮自动上限（`ADR-0066`）**：有本次修，或有 `C<n>`/`V<n>` 驳回/转专项时重新 collect，按 `requiredAxes` 做增量复审，**自动上限 1 轮（`r2`）**。复审默认提供 `review-brief.md`、`-U8` `_qa/review-package-delta.diff`、`assertion-slices.md`、`symbol-index.md`、不可变全量快照基线、审查者自己历次原文、spec、变更文件与 QA 产物变化及全量待复核编号与理由（`Verify` 轴另附 PNG 元数据/截图；不传入实现者的修复尝试记录）。对上轮本次修判 `已修`/`未修`/`修错`，对改档判 `改档成立`/`改档不成立`（不成立改为本次修，不得再次改档），新发现严格接续 `nextIds`。上轮待复审编号须出现在对应轴其后一轮原文中，否则 `BLOCKED`（`FINDING_NOT_REREVIEWED`）。修复前必读修复尝试记录，不重复失败改法。
 6. **正式暂停终态（`WAITING_HUMAN` / `PACKAGE_INVALID` / `WAITING_INFRA`）与停手白名单**：`r2` 后仍有未修、修错、改档不成立或漏复审时，停止自动修复，照常执行阶段 7，`qa-check review` 输出 `BLOCKED`（`UNRESOLVED_FINDINGS`；若将最新轮首次提出且未经独立复审的发现错标「已修」则报 `UNREVIEWED_FIX_CLAIM`）及正式暂停终态 **`WAITING_HUMAN`** 与人工决策包摘要；双轴结论分歧时应在 `review-report.md` 写入 `## 双轴分歧对照` 表格由决策包并列呈现。进入 `WAITING_HUMAN` 停手白名单后仅允许更新 `qa-plan.md` 的 `## 交付验证` 与 `review-report.md` 的状态登记、人工裁决、范围说明及 `## 双轴分歧对照`，禁止改源码、测试、`## 执行记录` 或把未复审发现标为已修。包错停在 **`PACKAGE_INVALID`**、基础设施失败停在 **`WAITING_INFRA`**，均不为拿 PASS 改表。人工在理由列写裁决，或显式授权 `--allow-manual-round` 追加修复轮。
-7. **合法暂停**：未实际调用或拿不到两份真实独立返回时保持“待独立审查”；宿主无独立上下文能力时，collect 后只交付审查包，不运行最终 `qa-check review`，由独立会话或人工接续，不自动重试或提出 commit。外部会话必须由用户启动，主代理不得自动启动无头审查者。
+7. **合法暂停与手动审查**：未实际调用或拿不到必审轴真实独立返回时保持“待独立审查”；宿主无独立上下文能力时，collect 后只交付审查包，不运行最终 `qa-check review`，由独立会话或人工接续，不自动重试或提出 commit。外部会话必须由用户启动，主代理不得自动启动无头审查者。普通手动代码审查（无 `.scratch/<feature>`）只调用 `code-review` 的 `Code` 轴（按需补充 `Verify`），直接汇报 findings 与可选建议，不做 QA 状态封存。
 
 ### 6. 交付验证（阶段 7）
 
@@ -167,7 +166,7 @@ QA Review Coverage: 2
 
 1. 对账表逐行：状态、冻结原文／当前断言与实测值、失败或阻塞原因、用例标题是否一致，实际谓词能否证伪；「非真实输入」行的模拟输入只用于前置条件；「响应注入」行的断言只写端侧结果，核心链路另有真实链路冒烟。
 2. 截图支撑对应断言：结果非空，目标元素在画面内，没有矛盾内容。
-3. 分流表与默认驳回清单逐条：对照 `qa-check review` 的「原文核对」段与两轴原文确认真实发现没有漏进对应清单、处置状态忠实于原文；改档成立的驳回与转专项理由确实成立；未修、修错、改档不成立条目做出裁决（接受现状或授权追加修复轮），裁决写入理由列，不改变 BLOCKED 结果。
+3. 结构化 7 列分流表逐条：对照 `qa-check review` 的「原文核对」段与必审轴原文确认真实发现没有漏进分流表、处置状态忠实于原文；改档成立的驳回与转专项理由确实成立；未修、修错、改档不成立条目做出裁决（接受现状或授权追加修复轮），裁决写入证据与理由列，不改变 BLOCKED 结果。
 4. 检查器给出的转录 NOTE：到对应子代理转录核对原文、轮次与事件时间；不核对模型。
 5. 推翻既有 ADR、评测结论或默认值时有依据；收益主张有效果证据。
 

@@ -1,12 +1,21 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { emptyEvidenceReason, formatCommand, parseRunLog, splitShellWords } from '../qa-run.mjs';
-import { QA_DIR, computeQaArtifactsDigest, inScope, sha256, sha256FileOrNull } from '../review-package.mjs';
+import {
+  QA_DIR,
+  computeQaArtifactsDigest,
+  computeRequiredAxesForFeature,
+  extractChangedFilesFromDiff,
+  inScope,
+  sha256,
+  sha256FileOrNull,
+} from '../review-package.mjs';
 import {
   REREVIEW_STATUS_PATTERN,
   hasNoFinding,
   parseFindingDefinitions,
   parseFindingResponses,
+  parseTriageTable,
   rawHasFindingOrNoFinding,
   splitMarkdownRow,
 } from '../qa-spec-review.mjs';
@@ -32,42 +41,9 @@ import { checkSpecCoverage } from './spec-coverage.mjs';
 
 const RAW_EXCERPT_LIMIT = 80;
 
-/** 解析 ## 三档分流 表格：按表头定位编号、档位、处置状态、轮次轨迹、验证证据与理由列 */
+/** 解析 ## 三档分流 表格（复用 qa-spec-review.parseTriageTable 结构化 7 列格式） */
 function parseTriage(reportText) {
-  const body = markdownSection(reportText, /^## 三档分流\s*$/);
-  if (body === null) return null;
-  const lines = body.split(/\r?\n/);
-  const rows = [];
-  let evidenceColumn = false;
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!lines[index].includes('|')) continue;
-    const headers = splitMarkdownRow(lines[index]);
-    const column = (name) => headers.findIndex((cell) => cell.includes(name));
-    const tierIndex = column('档位');
-    if (tierIndex < 0) continue;
-    const idIndex = column('编号');
-    const finalIndex = headers.findIndex((cell) => cell.includes('处置状态') || cell.includes('最终状态'));
-    const trajectoryIndex = column('轮次轨迹');
-    const reasonIndex = column('理由');
-    const evidenceIndex = column('验证证据');
-    if (evidenceIndex >= 0) evidenceColumn = true;
-    let rowIndex = index + 1;
-    for (; rowIndex < lines.length && lines[rowIndex].includes('|'); rowIndex += 1) {
-      const cells = splitMarkdownRow(lines[rowIndex]);
-      if (cells.every((cell) => /^:?-{3,}:?$/.test(cell.replaceAll(' ', '')))) continue;
-      const cell = (position) => (position >= 0 ? cells[position]?.trim() ?? '' : '');
-      rows.push({
-        id: cell(idIndex).replace(/^\[|\]$/g, ''),
-        tier: cell(tierIndex),
-        final: cell(finalIndex),
-        trajectory: cell(trajectoryIndex),
-        reason: cell(reasonIndex),
-        evidence: cell(evidenceIndex),
-      });
-    }
-    index = rowIndex - 1;
-  }
-  return { body, rows, evidenceColumn };
+  return parseTriageTable(reportText);
 }
 
 function triageIssues(triage) {
@@ -84,7 +60,7 @@ function triageIssues(triage) {
     : [issue('INVALID_TRIAGE', 'FAIL', `三档分流的档位“${row.tier || '空'}”无效，只能是本次修、转专项或驳回`)]);
 }
 
-/** 列出 review/ 下的审查原文，按轮次分组：{ round: { standards, spec } } */
+/** 列出 review/ 下的审查原文，按轮次分组：{ round: { code, verify } } */
 export async function readReviewRounds(featureDir) {
   let entries;
   try {
@@ -94,11 +70,11 @@ export async function readReviewRounds(featureDir) {
   }
   const rounds = new Map();
   for (const entry of entries) {
-    const match = entry.match(/^r(\d+)-(standards|spec-axis)\.md$/);
+    const match = entry.match(/^r(\d+)-(code|verify)\.md$/);
     if (!match) continue;
     const round = Number(match[1]);
     if (!rounds.has(round)) rounds.set(round, {});
-    rounds.get(round)[match[2] === 'standards' ? 'standards' : 'spec'] = `${REVIEW_DIR}/${entry}`;
+    rounds.get(round)[match[2]] = `${REVIEW_DIR}/${entry}`;
   }
   return rounds;
 }
@@ -112,25 +88,26 @@ async function reviewPackageTree(featureDir) {
   }
 }
 
-async function reusableAxis(featureDir, rounds, latest, axis, requiredIds) {
+async function reusableAxis(featureDir, rounds, latest, axis, requiredIds, { allowCrossTree = false } = {}) {
   if (requiredIds.some((id) => axisOf(id) === axis)) return null;
   const tree = await reviewPackageTree(featureDir);
-  if (!tree) return null;
+  if (!tree && !allowCrossTree) return null;
   for (let round = latest - 1; round >= 1; round -= 1) {
     const relative = rounds.get(round)?.[axis];
     if (!relative) continue;
     const checked = await readSourceReceipt(featureDir, relative);
-    if (checked.receipt?.treeDigest !== tree) continue;
+    if (!allowCrossTree && checked.receipt?.treeDigest !== tree) continue;
+    if (!checked.receipt) continue;
     const content = await readFile(path.join(featureDir, relative), 'utf8').catch(() => null);
     if (content === null) continue;
     if (sha256(content) !== checked.receipt.sha256) continue;
-    return { relative, round, receipt: checked.receipt };
+    return { relative, round, receipt: checked.receipt, allowCrossTree };
   }
   return null;
 }
 
 async function roundRaws(featureDir, files) {
-  return Promise.all([files.standards, files.spec].filter(Boolean).map(async (relative) => {
+  return Promise.all([files.code, files.verify].filter(Boolean).map(async (relative) => {
     const text = await readFile(path.join(featureDir, relative), 'utf8');
     return { relative, text };
   }));
@@ -157,22 +134,24 @@ async function rawIndex(featureDir, rounds) {
   return { last, collisions, firstRound: firstRoundById };
 }
 
-function rereviewTarget(row) {
-  const matches = [...row.trajectory.matchAll(/\br(\d+)\b/g)];
-  if (!matches.length) return null;
-  const last = matches.at(-1);
-  const trailing = row.trajectory.slice(last.index + last[0].length);
-  const following = matches.length === 1 || /未修|修错|改档不成立|本次修|转专项|驳回/.test(trailing);
-  return { round: Number(last[1]), following };
+function rereviewTarget(row, indexFirstRound) {
+  const revMatch = String(row.reviewRound ?? '').match(/^r(\d+)$/);
+  if (revMatch) {
+    const following = !row.final;
+    return { round: Number(revMatch[1]), following };
+  }
+  const foundMatch = String(row.foundRound ?? '').match(/^r(\d+)$/);
+  const foundNum = foundMatch ? Number(foundMatch[1]) : indexFirstRound;
+  return foundNum ? { round: foundNum, following: true } : null;
 }
 
 async function rereviewMissing(featureDir, rounds, index, rows) {
   const missing = [];
   for (const row of rows) {
     if (!index.last.has(row.id)) continue;
-    const target = rereviewTarget(row);
+    const target = rereviewTarget(row, index.firstRound.get(row.id)?.round);
     if (!target) {
-      missing.push(`${row.id}（轮次轨迹未指明复审锚点）`);
+      missing.push(`${row.id}（未指明复审发现轮与复核轮）`);
       continue;
     }
     const next = [...rounds.keys()]
@@ -185,7 +164,10 @@ async function rereviewMissing(featureDir, rounds, index, rows) {
     const relative = rounds.get(next)[axisOf(row.id)];
     const text = relative ? await readFile(path.join(featureDir, relative), 'utf8') : '';
     const responseIds = new Set(parseFindingResponses(text).map((finding) => finding.id));
-    if (!responseIds.has(row.id)) missing.push(`${row.id}（r${next} ${axisOf(row.id) === 'standards' ? 'Standards' : 'Spec'} 原文未出现）`);
+    if (!responseIds.has(row.id)) {
+      const label = { code: 'Code', verify: 'Verify' }[axisOf(row.id)] ?? axisOf(row.id);
+      missing.push(`${row.id}（r${next} ${label} 原文未出现）`);
+    }
   }
   return missing;
 }
@@ -200,7 +182,7 @@ function lastRawLines(index, rows) {
   });
 }
 
-async function reviewRawIssues(featureDir, triage) {
+async function reviewRawIssues(featureDir, triage, { manifest = null, context = null } = {}) {
   const issues = [];
   const notes = [];
   const rounds = await readReviewRounds(featureDir);
@@ -210,10 +192,11 @@ async function reviewRawIssues(featureDir, triage) {
   if (latest !== null && latest > 2) {
     notes.push(`审查轮次已达 r${latest}，超出自动复审 1 轮上限（r1 首审 + r2 增量复审）；应停止自动修复并交人工裁决（WAITING_HUMAN）。`);
   }
+  const index = await rawIndex(featureDir, rounds);
   const rows = triage?.rows ?? [];
   const requiredIds = rows.filter((row) => {
     if (row.tier !== '本次修' && !DEFAULT_FIX_PREFIXES.some((prefix) => row.id.startsWith(prefix))) return false;
-    const target = rereviewTarget(row);
+    const target = rereviewTarget(row, index.firstRound.get(row.id)?.round);
     if (!target) return false;
     const next = [...rounds.keys()]
       .filter((round) => (target.following ? round > target.round : round >= target.round))
@@ -221,22 +204,46 @@ async function reviewRawIssues(featureDir, triage) {
     return next === currentRound;
   }).map((row) => row.id);
 
+  const pairNames = ['code', 'verify'];
+  let expectedRequiredAxes = null;
+  if (latest !== null && latest > 1) {
+    const prevSnapRoot = path.join(featureDir, QA_DIR, 'round-snapshots', `r${latest - 1}`);
+    const hasPrevSnap = (await stat(path.join(prevSnapRoot, 'repo')).catch(() => null))?.isDirectory();
+    if (hasPrevSnap && context?.root) {
+      const deltaText = await readFile(path.join(featureDir, QA_DIR, 'review-package-delta.diff'), 'utf8').catch(() => '');
+      const deltaFiles = extractChangedFilesFromDiff(deltaText, context.root, [path.join(prevSnapRoot, 'repo')]);
+      const computed = await computeRequiredAxesForFeature({
+        root: context.root,
+        feature: featureDir,
+        roundNum: latest,
+        prevSnapRootDir: prevSnapRoot,
+        deltaChangedFiles: deltaFiles,
+        triage,
+      });
+      expectedRequiredAxes = new Set(computed.requiredAxes);
+    } else if (Array.isArray(manifest?.requiredAxes)) {
+      expectedRequiredAxes = new Set(manifest.requiredAxes);
+    }
+  }
+
   const effectiveFiles = latestFiles ? { ...latestFiles } : null;
   const reused = [];
   if (latest !== null && latest > 1) {
-    for (const axis of ['standards', 'spec']) {
+    for (const axis of pairNames) {
       if (effectiveFiles?.[axis]) continue;
-      const candidate = await reusableAxis(featureDir, rounds, latest, axis, requiredIds);
+      if (expectedRequiredAxes && expectedRequiredAxes.has(axis)) continue;
+      const allowCrossTree = Boolean(expectedRequiredAxes && !expectedRequiredAxes.has(axis));
+      const candidate = await reusableAxis(featureDir, rounds, latest, axis, requiredIds, { allowCrossTree });
       if (!candidate) continue;
       effectiveFiles[axis] = candidate.relative;
       reused.push({ axis, ...candidate });
     }
   }
   const rawHint = `在最新审查包（collect）之后用 Skill 工具调用 code-review 重新审查，由独立审查者自写原文并运行 review-package seal 生成 .source.json 到 ${REVIEW_DIR}/；不要用 Agent 工具自行派审查子代理，也不要由主 Agent 代写或改写原文。`;
-  if (!effectiveFiles?.standards || !effectiveFiles?.spec) {
+  if (!effectiveFiles?.[pairNames[0]] || !effectiveFiles?.[pairNames[1]]) {
     const missing = latest === null
       ? `${REVIEW_DIR}/ 下没有审查原文`
-      : `第 r${latest} 轮缺少 ${[!effectiveFiles?.standards && 'standards', !effectiveFiles?.spec && 'spec-axis'].filter(Boolean).join('、')} 原文，且该轴没有与当前审查包同一 treeDigest 的可复用旧轮次`;
+      : `第 r${latest} 轮缺少 ${pairNames.filter((name) => !effectiveFiles?.[name]).join('、')} 原文，且该轴不满足自动沿用条件`;
     issues.push(issue('REVIEW_RAW_MISSING', 'BLOCKED', `${missing}。`, rawHint));
   }
 
@@ -255,7 +262,6 @@ async function reviewRawIssues(featureDir, triage) {
     }
   }
 
-  const index = await rawIndex(featureDir, rounds);
   if (index.collisions.length) {
     issues.push(issue(
       'FINDING_ID_COLLISION',
@@ -280,7 +286,7 @@ async function reviewRawIssues(featureDir, triage) {
     issues.push(issue(
       'DEFAULT_FIX_WITHOUT_REASON',
       'FAIL',
-      `S-H、P-M、P-W 类发现默认本次修，以下编号改档但理由为空：${unexplained.join('、')}。`,
+      `阻断发现默认本次修，以下编号改档但理由为空：${unexplained.join('、')}。`,
       '改为本次修，或在理由列写明转专项或驳回的依据（驳回须引 ADR 或契约）。',
     ));
   }
@@ -302,7 +308,7 @@ async function reviewRawIssues(featureDir, triage) {
       'FINDING_NOT_REREVIEWED',
       'BLOCKED',
       `以下待复审编号没有出现在对应轴其后一轮的审查原文中：${missing.join('、')}。`,
-      'collect 后用 Skill 工具调用 code-review 做增量复审，复审输入须列出这些编号；S-* 由 Standards 轴、P-* 由 Spec 轴复核。格式问题不得成为修改原文的理由。',
+      'collect 后用 Skill 工具调用 code-review 做增量复审，复审输入须列出这些编号，由对应轴独立复核。',
     ));
   }
   const unreviewedFixRows = latest === null
@@ -317,7 +323,7 @@ async function reviewRawIssues(featureDir, triage) {
     ));
   }
   const baseUnresolvedRows = rows
-    .filter((row) => (row.tier === '本次修' && (!row.final || row.final === '—')) || /^(未修|修错|改档不成立)$/.test(row.final));
+    .filter((row) => (row.tier === '本次修' && (!row.final || row.final === '—' || row.final === '待修')) || /^(未修|修错|改档不成立)$/.test(row.final));
   const seenUnresolved = new Set(baseUnresolvedRows.map((row) => row.id));
   const unresolvedRows = [
     ...baseUnresolvedRows,
@@ -363,7 +369,7 @@ async function fixEvidenceProblem(featureDir, reference, raisedAt) {
     if (log.exit !== 0) return `${location.relative} 退出码为 ${log.exit}`;
     const started = Date.parse(log.started ?? '');
     if (raisedAt !== undefined && Number.isFinite(started) && started <= raisedAt) {
-      return `${location.relative} 的 started 早于轮次轨迹所指的缺陷审查返回`;
+      return `${location.relative} 的 started 早于缺陷审查返回`;
     }
   }
   return null;
@@ -384,12 +390,12 @@ async function fixVerificationIssues(featureDir, rows, evidenceColumn, findingTi
       if (!staticReason[1].trim()) problems.push(`${row.id}（静态理由为空）`);
       continue;
     }
-    const references = evidenceReferences(text);
-    if (!references.valid) {
+    const pathsToCheck = [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+    if (!pathsToCheck.length) {
       problems.push(`${row.id}（${text ? '验证证据不是反引号文件路径' : '验证证据为空'}）`);
       continue;
     }
-    for (const reference of references.paths) {
+    for (const reference of pathsToCheck) {
       const problem = await fixEvidenceProblem(featureDir, reference, findingTimes.get(row.id));
       if (problem) problems.push(`${row.id}（${problem}）`);
     }
@@ -416,9 +422,9 @@ function parseAxisConflicts(reportText) {
     if (!lines[index].includes('|')) continue;
     const headers = splitMarkdownRow(lines[index]);
     const topicIndex = headers.findIndex((cell) => /编号|议题/.test(cell));
-    const standardsIndex = headers.findIndex((cell) => /Standards/i.test(cell));
-    const specIndex = headers.findIndex((cell) => /Spec/i.test(cell));
-    if (topicIndex < 0 || standardsIndex < 0 || specIndex < 0) continue;
+    const codeIndex = headers.findIndex((cell) => /Code/i.test(cell));
+    const verifyIndex = headers.findIndex((cell) => /Verify/i.test(cell));
+    if (topicIndex < 0 || codeIndex < 0 || verifyIndex < 0) continue;
     const questionIndex = headers.findIndex((cell) => /裁决|问题/.test(cell));
     for (let rowIndex = index + 1; rowIndex < lines.length && lines[rowIndex].includes('|'); rowIndex += 1) {
       const cells = splitMarkdownRow(lines[rowIndex]);
@@ -428,8 +434,8 @@ function parseAxisConflicts(reportText) {
       if (!topic) continue;
       items.push({
         topic,
-        standards: cell(standardsIndex),
-        spec: cell(specIndex),
+        code: cell(codeIndex),
+        verify: cell(verifyIndex),
         question: cell(questionIndex),
       });
     }
@@ -448,7 +454,7 @@ function reviewReportIssues(reportText, triage) {
       'SELF_REVIEW',
       'BLOCKED',
       '审查方式为自查。',
-      '中大型改动需要独立于实现者的 Standards 与 Spec 审查（子代理、独立会话或人工）；无法提供时保持 BLOCKED，由人工决定。',
+      '中大型改动需要独立于实现者的 Code 与 Verify 审查（子代理、独立会话或人工）；无法提供时保持 BLOCKED，由人工决定。',
     ));
   }
   issues.push(...triageIssues(triage));
@@ -673,7 +679,7 @@ export async function checkReview(featureDir, plan, context, earlier) {
   }
   const triage = reportText ? parseTriage(reportText) : null;
   if (reportText) issues.push(...reviewReportIssues(reportText, triage));
-  const raw = await reviewRawIssues(featureDir, triage);
+  const raw = await reviewRawIssues(featureDir, triage, { manifest, context });
   issues.push(...raw.issues);
   notes.push(...(raw.notes ?? []));
 
@@ -771,7 +777,8 @@ export async function checkReview(featureDir, plan, context, earlier) {
         round: `r${raw.latestRoundNum}`,
         unresolved: raw.unresolvedRows.map((row) => {
           const loc = raw.index?.last.get(row.id)?.location;
-          return `${row.id}（${row.tier || '未定档'} / ${row.final || '未填'} / ${row.trajectory || '无轨迹'}${loc ? ` @ ${loc}` : ''}）`;
+          const trace = `${row.foundRound || '?'}${row.reviewRound && row.reviewRound !== '—' ? `→${row.reviewRound}` : ''}`;
+          return `${row.id}（${row.tier || '未定档'} / ${row.final || '未填'} / ${trace}${loc ? ` @ ${loc}` : ''}）`;
         }),
         ...(conflicts.length ? { conflicts } : {}),
         nextCommand: `node tooling/scripts/review-package.mjs collect ${featureRel} --allow-manual-round`,

@@ -28,9 +28,9 @@ export const CHALLENGE_FILE = 'review-challenge.json';
 export const SOURCE_RECEIPT_SUFFIX = '.source.json';
 export const SCRIPTED_SEAMS = new Set(['browser', 'api']);
 export const BOUND_SEAMS = new Set(['unit', 'integration']);
-export const DEFAULT_FIX_PREFIXES = ['S-H', 'P-M', 'P-W'];
+export const DEFAULT_FIX_PREFIXES = ['C', 'V'];
 export const NO_RERUN_PATTERN = /不重跑[:：]\s*(\S.*)$/;
-export const DISPOSITION_VALUES = new Set(['', '—', '已修', '未修', '修错', '改档成立', '改档不成立', '驳回', '转专项']);
+export const DISPOSITION_VALUES = new Set(['', '—', '待修', '已修', '未修', '修错', '改档成立', '改档不成立', '驳回', '转专项']);
 export const STAGE_ARTIFACT_PATTERN = /^(?:GLOSSARY\.md|CONTEXT\.md|docs\/adr\/.+)$/;
 export const BASELINE_HINT = '基线之前的执行不能作为本轮证据；建立基线后换新标签用 qa-run 重新运行，并更新证据路径。';
 export const RECONCILIATION_FILE = `${QA_DIR}/reconciliation.md`;
@@ -94,9 +94,11 @@ export function markdownSection(markdown, headingPattern) {
   return lines.slice(start + 1, end).join('\n');
 }
 
-/** 编号前缀对应的审查轴：S-* 为 Standards，P-* 为 Spec */
+/** 编号前缀对应的审查轴：C->code，V->verify */
 export function axisOf(id) {
-  return id.startsWith('S-') ? 'standards' : 'spec';
+  if (/^C\d+$/.test(id)) return 'code';
+  if (/^V\d+$/.test(id)) return 'verify';
+  return null;
 }
 
 export async function gitRoot(directory) {
@@ -364,9 +366,19 @@ export function parsePlan(markdown) {
   let section = '';
 
   for (const [lineIndex, line] of markdown.split(/\r?\n/).entries()) {
-    const caseHeading = line.match(/^###\s+(TC\d+)\b/);
+    const caseHeading = line.match(/^###\s+(TC\d+)\b(.*)$/);
     if (caseHeading) {
-      currentCase = { id: caseHeading[1], priority: null, covers: [], seam: null, target: null, assertions: [] };
+      currentCase = {
+        id: caseHeading[1],
+        title: caseHeading[2].replace(/^[:：\s-]+/, '').trim(),
+        priority: null,
+        covers: [],
+        seam: null,
+        target: null,
+        preamble: '',
+        preambleLines: [],
+        assertions: [],
+      };
       cases.push(currentCase);
       inAssertions = false;
       section = '';
@@ -400,6 +412,8 @@ export function parsePlan(markdown) {
         if (assertion) {
           currentCase.assertions.push({ number: Number(assertion[1]), text: assertion[2].trim() });
         }
+      } else if (!priority && !covers && !seam && !target && !/^#{1,4}\s/.test(line) && line.trim()) {
+        currentCase.preambleLines.push(line.trim());
       }
     }
 
@@ -429,6 +443,10 @@ export function parsePlan(markdown) {
     } else if (section === '计划变更') {
       planChanges.push(line);
     }
+  }
+  for (const testCase of cases) {
+    testCase.preamble = testCase.preambleLines.join('\n').trim();
+    delete testCase.preambleLines;
   }
   return {
     schema: Number(markdown.match(/^QA Schema:\s*(\d+)\s*$/m)?.[1] ?? NaN),

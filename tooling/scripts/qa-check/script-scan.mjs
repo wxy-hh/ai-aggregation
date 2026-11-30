@@ -180,7 +180,7 @@ export async function referencedProcessScripts(featureDir, logs, root) {
         const resolved = await realpath(candidate);
         if (!visited.has(resolved)) pending.push(resolved);
       } catch {
-        // 动态或已失效的引用不猜测，交 Spec 轴与人工终审
+        // 动态或已失效的引用不猜测，交 Verify 轴与人工终审
       }
     }
   }

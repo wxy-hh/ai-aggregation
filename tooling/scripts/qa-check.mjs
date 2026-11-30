@@ -67,6 +67,7 @@ export async function checkFeature(featureDir, phase) {
       ...summarize(findings.issues, findings.notes),
       table: acceptance.table,
       reviewUnits: acceptance.reviewUnits,
+      screenshots: acceptance.screenshots,
       evidenceTree: context.evidenceTree,
       qaPlanDigest,
     };
@@ -76,6 +77,7 @@ export async function checkFeature(featureDir, phase) {
     checklistRequired: plan.reviewCoverage === '1' || plan.reviewCoverage === '2',
     checklistVersion,
     reviewUnits: acceptance.reviewUnits,
+    screenshots: acceptance.screenshots,
     evidenceTree: context.evidenceTree,
     qaPlanDigest,
   }));
@@ -117,7 +119,7 @@ export function formatReport(report, phase) {
         ? [
             '- 双轴分歧对照：',
             ...report.decisionPack.conflicts.map((item) =>
-              `  - ${item.topic} | Standards：${item.standards} | Spec：${item.spec}${item.question ? ` | 待裁决：${item.question}` : ''}`),
+              `  - ${item.topic} | Code：${item.code} | Verify：${item.verify}${item.question ? ` | 待裁决：${item.question}` : ''}`),
           ]
         : []),
       `- 追加手动轮次：${report.decisionPack.nextCommand}`,

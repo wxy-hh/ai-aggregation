@@ -1,5 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { decodePngRgba } from '../qa-browser-helper.mjs';
 import { emptyEvidenceReason, parseRunLog } from '../qa-run.mjs';
 import { QA_DIR, sha256 } from '../review-package.mjs';
 import {
@@ -25,6 +26,54 @@ import {
 import { parsePlan } from './plan.mjs';
 import { argvPathCandidates, referencedProcessScripts, scanProcessScripts } from './script-scan.mjs';
 import { buildReviewUnits, noRerunReason, reconciliationTable } from './spec-coverage.mjs';
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const NARROW_VIEWPORT_RE = /(?:390\s*[×xX*]\s*844|窄屏|移动视口|移动端|手机端|小屏|viewport\s*[:=]?\s*3\d\d)/i;
+
+/** 零依赖解析截图的 PNG 尺寸、非透明像素方差与空白标记 */
+function inspectPngMetadata(buffer) {
+  const digest = sha256(buffer);
+  if (buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    return { format: 'non-png', blank: false, sha256: digest };
+  }
+  try {
+    const decoded = decodePngRgba(buffer);
+    let count = 0;
+    let sum = 0;
+    let squaredSum = 0;
+    for (let index = 0; index < decoded.pixels.length; index += 4) {
+      if (decoded.pixels[index + 3] === 0) continue;
+      const luminance = (decoded.pixels[index] * 299 + decoded.pixels[index + 1] * 587 + decoded.pixels[index + 2] * 114) / 1000;
+      count += 1;
+      sum += luminance;
+      squaredSum += luminance * luminance;
+    }
+    const variance = count ? squaredSum / count - (sum / count) ** 2 : 0;
+    const blank = decoded.width >= 16 && decoded.height >= 16 && (count === 0 || variance <= 0);
+    return {
+      format: 'png',
+      width: decoded.width,
+      height: decoded.height,
+      nonTransparentPixels: count,
+      variance,
+      blank,
+      sha256: digest,
+    };
+  } catch {
+    if (buffer.length >= 24 && buffer.subarray(12, 16).toString('ascii') === 'IHDR') {
+      return {
+        format: 'png',
+        width: buffer.readUInt32BE(16),
+        height: buffer.readUInt32BE(20),
+        nonTransparentPixels: null,
+        variance: null,
+        blank: false,
+        sha256: digest,
+      };
+    }
+    return { format: 'non-png', blank: false, sha256: digest };
+  }
+}
 
 async function validateEvidence(featureDir, row) {
   const issues = [];
@@ -398,6 +447,8 @@ export async function checkAcceptance(featureDir, plan, context, { maxInheritRou
 
   const screenshots = new Map();
   const screenshotHashes = new Map();
+  const screenshotMeta = {};
+  const casePngs = new Map();
   for (const [row, entries] of evidenceByRow) {
     // _qa/debug/ 下的调试截图不是验收证据，不参与唯一性检查
     for (const entry of entries.filter((item) => item.image && !item.path.startsWith(DEBUG_DIR))) {
@@ -405,9 +456,40 @@ export async function checkAcceptance(featureDir, plan, context, { maxInheritRou
       screenshots.get(entry.path).add(row.caseId);
       const content = await readFile(path.join(featureDir, entry.path)).catch(() => null);
       if (content === null) continue;
-      const digest = sha256(content);
+      if (!screenshotMeta[entry.path]) screenshotMeta[entry.path] = inspectPngMetadata(content);
+      const meta = screenshotMeta[entry.path];
+      if (!casePngs.has(row.caseId)) casePngs.set(row.caseId, []);
+      casePngs.get(row.caseId).push({ path: entry.path, meta });
+      const digest = meta.sha256;
       if (!screenshotHashes.has(digest)) screenshotHashes.set(digest, new Map());
       screenshotHashes.get(digest).set(entry.path, row.caseId);
+    }
+  }
+  for (const [relative, meta] of Object.entries(screenshotMeta)) {
+    if (!meta.blank) continue;
+    const refs = [...(screenshots.get(relative) ?? [])].sort().join('、');
+    issues.push(issue(
+      'BLANK_SCREENSHOT',
+      'FAIL',
+      `${relative} 为空白或纯单色截图（${meta.width}×${meta.height}，非透明像素=${meta.nonTransparentPixels}，方差=${meta.variance}），被 ${refs} 引用。`,
+      '重新截取包含真实已渲染 UI 内容的有效 PNG 截图；空白页或未渲染完成的白屏/黑屏截图不可作为验收证据。',
+    ));
+  }
+  for (const testCase of plan.cases) {
+    if (testCase.seam !== 'browser') continue;
+    const validPngs = (casePngs.get(testCase.id) ?? []).filter((item) => item.meta.format === 'png' && item.meta.width > 0 && item.meta.height > 0);
+    if (!validPngs.length) continue;
+    const declaredText = [testCase.title, testCase.preamble, ...testCase.assertions.map((a) => a.text)].filter(Boolean).join('\n');
+    if (!NARROW_VIEWPORT_RE.test(declaredText)) continue;
+    const allWideDesktop = validPngs.every((item) => item.meta.width >= 1200 && item.meta.width > item.meta.height);
+    if (allWideDesktop) {
+      const dims = validPngs.map((item) => `${item.path}(${item.meta.width}×${item.meta.height})`).join('、');
+      issues.push(issue(
+        'MISSING_NARROW_VIEWPORT',
+        'FAIL',
+        `${testCase.id} 在计划中声明了窄屏/移动视口验证，但引用的截图均为宽屏大图：${dims}。`,
+        '补充 390×844（或 DPR=2 竖屏如 780×1688）窄屏实测截图并引用到执行记录证据列。',
+      ));
     }
   }
   for (const [relative, caseIds] of screenshots) {
@@ -531,5 +613,5 @@ export async function checkAcceptance(featureDir, plan, context, { maxInheritRou
       ));
     }
   }
-  return { ...summarize(issues, notes), table, reviewUnits };
+  return { ...summarize(issues, notes), table, reviewUnits, screenshots: screenshotMeta };
 }

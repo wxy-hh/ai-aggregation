@@ -115,14 +115,14 @@ async function createCollectedReviewRepo(t) {
   runNode([QA_RUN, feature, 'gate-plan-01', '--', 'node', QA_CHECK, 'plan', feature]);
   runNode([QA_RUN, feature, 'gate-acceptance-01', '--', 'node', QA_CHECK, 'acceptance', feature]);
   runNode([REVIEW_PACKAGE, 'collect', feature]);
-  await writeDeep(path.join(feature, 'review', 'r1-standards.md'), '无发现\n');
-  await writeDeep(path.join(feature, 'review', 'r1-spec-axis.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；独立双轴子代理',
     '',
     '## 三档分流',
-    '| 编号 | 档位 | 处置状态 | 轮次轨迹 | 验证证据 | 理由 |',
-    '| --- | --- | --- | --- | --- | --- |',
+    '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
     '',
     '无发现',
     '',
@@ -201,7 +201,7 @@ test('[v2.2-OPT14-TC02-1] qa-check 拆分为 6 个严格无环子模块，薄入
   for (const node of graph.keys()) dfs(node);
 });
 
-test('[v2.2-OPT14-TC03-1] S-J1~S-J3 单源导出复用，消除跨文件重复正则与哈希助手', async () => {
+test('[v2.2-OPT14-TC03-1] 单源导出复用，消除跨文件重复正则与哈希助手', async () => {
   const specReview = await import('../qa-spec-review.mjs');
   const reviewPackage = await import('../review-package.mjs');
 
@@ -314,8 +314,8 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
   };
 
   // 1. 先封存 r1 双轴（Claude Code），主会话无 code-review 调用且无同 nonce 转录 -> REVIEW_PROVENANCE_UNVERIFIED
-  runSeal('r1', 'standards', 'review/r1-standards.md', 'Claude Code');
-  runSeal('r1', 'spec', 'review/r1-spec-axis.md', 'Claude Code');
+  runSeal('r1', 'code', 'review/r1-code.md', 'Claude Code');
+  runSeal('r1', 'verify', 'review/r1-verify.md', 'Claude Code');
   await writeMain(null);
   const unverified = await qaCheck.checkFeature(feature, 'review');
   assert.equal(unverified.status, 'BLOCKED');
@@ -331,8 +331,8 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
     ], { cwd: nonClaudeRepo.dir, encoding: 'utf8' });
     assert.equal(res.status, 0, res.stderr || res.stdout);
   };
-  sealNonClaude('standards', 'review/r1-standards.md');
-  sealNonClaude('spec', 'review/r1-spec-axis.md');
+  sealNonClaude('code', 'review/r1-code.md');
+  sealNonClaude('verify', 'review/r1-verify.md');
   await writeFile(
     path.join(nonClaudeRepo.feature, 'review-report.md'),
     (await readFile(path.join(nonClaudeRepo.feature, 'review-report.md'), 'utf8')).replace('宿主=Antigravity', '宿主=Kimi Code'),
@@ -349,49 +349,47 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
   const selfReview = await qaCheck.checkFeature(feature, 'review');
   assert.ok(selfReview.issues.some((i) => i.code === 'SELF_REVIEW'));
 
-  // 4. 改写 r1-spec-axis.md 内容而不经新轮次 -> REVIEW_SOURCE_MISMATCH
+  // 4. 改写 r1-verify.md 内容而不经新轮次 -> REVIEW_SOURCE_MISMATCH
   await writeFile(
     path.join(feature, 'review-report.md'),
     (await readFile(path.join(feature, 'review-report.md'), 'utf8')).replace('宿主=Kimi Code；自查', '宿主=Claude Code；独立双轴子代理'),
   );
-  await writeFile(path.join(feature, 'review', 'r1-spec-axis.md'), '篡改后无发现\n');
+  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '篡改后无发现\n');
   const mismatch = await qaCheck.checkFeature(feature, 'review');
   assert.ok(mismatch.issues.some((i) => i.code === 'REVIEW_SOURCE_MISMATCH'));
 
   // 5. 切回原文并配对同 nonce 过期转录 -> REVIEW_SOURCE_STALE
-  await writeFile(path.join(feature, 'review', 'r1-spec-axis.md'), '无发现\n');
+  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
   const c1 = JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8'));
   await writeMain('code-review');
-  await writeDeep(path.join(subagentsDir, 'agent-spec-r1.jsonl'), [
-    JSON.stringify({ type: 'user', message: { content: `QA_REVIEW_BINDING: .scratch/opt14-feature|r1|spec\nQA_REVIEW_NONCE: ${c1.nonce}` } }),
-    JSON.stringify({ type: 'assistant', timestamp: '2000-01-01T00:00:00.000Z', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: `QA_REVIEW_RECEIPT: ${c1.nonce}|${await sha('review/r1-spec-axis.md')}` }] } }),
+  await writeDeep(path.join(subagentsDir, 'agent-verify-r1.jsonl'), [
+    JSON.stringify({ type: 'user', message: { content: `QA_REVIEW_BINDING: .scratch/opt14-feature|r1|verify\nQA_REVIEW_NONCE: ${c1.nonce}` } }),
+    JSON.stringify({ type: 'assistant', timestamp: '2000-01-01T00:00:00.000Z', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: `QA_REVIEW_RECEIPT: ${c1.nonce}|${await sha('review/r1-verify.md')}` }] } }),
   ].join('\n') + '\n');
   const stale = await qaCheck.checkFeature(feature, 'review');
   assert.ok(stale.issues.some((i) => i.code === 'REVIEW_SOURCE_STALE'));
 
-  // 6. r2 复审转录实际输入缺待复核编号 P-W1 -> REVIEW_REINPUT_MISSING
-  await writeFile(path.join(feature, 'review', 'r1-spec-axis.md'), '[P-W1] 需修复\n');
-  const col2 = spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature, '--round', 'r2'], { cwd: dir, encoding: 'utf8' });
-  assert.equal(col2.status, 0, col2.stderr || col2.stdout);
-  const c2 = JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8'));
-  await writeDeep(path.join(feature, 'review', 'r2-standards.md'), '无发现\n');
-  await writeDeep(path.join(feature, 'review', 'r2-spec-axis.md'), '[P-W1] 已修\n');
-  runSeal('r2', 'standards', 'review/r2-standards.md', 'Claude Code');
-  runSeal('r2', 'spec', 'review/r2-spec-axis.md', 'Claude Code', ['P-W1']);
+  // 6. r2 复审转录实际输入缺待复核编号 V1 -> REVIEW_REINPUT_MISSING
+  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '[V1] 需修复\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Claude Code；独立双轴子代理',
     '',
     '## 三档分流',
-    '| 编号 | 档位 | 处置状态 | 轮次轨迹 | 验证证据 | 理由 |',
-    '| --- | --- | --- | --- | --- | --- |',
-    '| P-W1 | 本次修 | 已修 | r1 → r2 已修 | 静态：测试夹具 | |',
+    '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| V1 | Verify | r1 | 本次修 | 已修 | r2 | 静态：测试夹具 |',
     '',
     '## 范围说明',
     '- 无范围外改动',
   ].join('\n'));
-  await writeDeep(path.join(subagentsDir, 'agent-spec-r2.jsonl'), [
-    JSON.stringify({ type: 'user', message: { content: `QA_REVIEW_BINDING: .scratch/opt14-feature|r2|spec\nQA_REVIEW_NONCE: ${c2.nonce}\n待复核：无` } }),
-    JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: `QA_REVIEW_RECEIPT: ${c2.nonce}|${await sha('review/r2-spec-axis.md')}` }] } }),
+  const col2 = spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature, '--round', 'r2'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(col2.status, 0, col2.stderr || col2.stdout);
+  const c2 = JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8'));
+  await writeDeep(path.join(feature, 'review', 'r2-verify.md'), '[V1] 已修\n');
+  runSeal('r2', 'verify', 'review/r2-verify.md', 'Claude Code', ['V1']);
+  await writeDeep(path.join(subagentsDir, 'agent-verify-r2.jsonl'), [
+    JSON.stringify({ type: 'user', message: { content: `QA_REVIEW_BINDING: .scratch/opt14-feature|r2|verify\nQA_REVIEW_NONCE: ${c2.nonce}\n待复核：无` } }),
+    JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: `QA_REVIEW_RECEIPT: ${c2.nonce}|${await sha('review/r2-verify.md')}` }] } }),
   ].join('\n') + '\n');
   const reinput = await qaCheck.checkFeature(feature, 'review');
   assert.ok(reinput.issues.some((i) => i.code === 'REVIEW_REINPUT_MISSING'));

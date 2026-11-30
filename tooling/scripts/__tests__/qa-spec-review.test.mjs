@@ -35,17 +35,16 @@ async function r1FindingFixture(t) {
   const dir = await mkdtemp(path.join(tmpdir(), 'qa-finding-r1-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const feature = path.join(dir, '.scratch', 'feature');
-  const standards = [
-    ...Array.from({ length: 6 }, (_, index) => `## S-H${index + 1}：硬违规 ${index + 1}`),
-    ...Array.from({ length: 11 }, (_, index) => `## S-J${index + 1}：判断建议 ${index + 1}`),
+  const codeFindings = [
+    ...Array.from({ length: 6 }, (_, index) => `## C${index + 1}：代码缺陷 ${index + 1}`),
+    '## 可选建议（不阻断）\n\n- 顺手可改善命名，不登记阻断编号。',
   ].join('\n\n');
-  const spec = [
-    ...Array.from({ length: 4 }, (_, index) => `## [P-M${index + 1}] 缺失 ${index + 1}`),
-    ...Array.from({ length: 2 }, (_, index) => `## [P-W${index + 1}] 错误 ${index + 1}`),
-    '## [P-X1] 范围蔓延',
+  const verifyFindings = [
+    ...Array.from({ length: 4 }, (_, index) => `## [V${index + 1}] 断言缺失 ${index + 1}`),
+    ...Array.from({ length: 3 }, (_, index) => `## [V${index + 5}] 验证偏差 ${index + 1}`),
   ].join('\n\n');
-  await writeDeep(path.join(feature, 'review', 'r1-standards.md'), `${standards}\n`);
-  await writeDeep(path.join(feature, 'review', 'r1-spec-axis.md'), `${spec}\n`);
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), `${codeFindings}\n`);
+  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), `${verifyFindings}\n`);
   return feature;
 }
 
@@ -187,10 +186,18 @@ async function newProtocolRepo(t, { seam = 'unit', planFactory = null, autoSeal 
 
   const checklist = parseSpecReviewChecklist(await readFile(path.join(feature, '_qa/spec-review-checklist.json'), 'utf8'));
   if (autoSeal) {
-    await writeDeep(path.join(feature, 'review-report.md'), '审查方式：宿主=Kimi Code；两轴独立子代理\n\n## 三档分流\n\n无发现\n');
-    await writeDeep(path.join(feature, 'review/r1-standards.md'), '无发现\n');
-    await writeDeep(path.join(feature, 'review/r1-spec-axis.md'), coverageMarkdown(checklist));
-    for (const [axis, file] of [['standards', 'review/r1-standards.md'], ['spec', 'review/r1-spec-axis.md']]) {
+    await writeDeep(path.join(feature, 'review-report.md'), [
+      '审查方式：宿主=Kimi Code；两轴独立子代理',
+      '',
+      '## 三档分流',
+      '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+      '| --- | --- | --- | --- | --- | --- | --- |',
+      '',
+      '无发现',
+    ].join('\n'));
+    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+    await writeDeep(path.join(feature, 'review/r1-verify.md'), coverageMarkdown(checklist));
+    for (const [axis, file] of [['code', 'review/r1-code.md'], ['verify', 'review/r1-verify.md']]) {
       result = spawnSync(process.execPath, [
         REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', axis, '--file', file,
         '--reviewer-kind', 'subagent', '--host', 'Kimi Code',
@@ -202,7 +209,7 @@ async function newProtocolRepo(t, { seam = 'unit', planFactory = null, autoSeal 
 }
 
 async function replaceSpecReview(feature, content) {
-  await writeFile(path.join(feature, 'review/r1-spec-axis.md'), content);
+  await writeFile(path.join(feature, 'review/r1-verify.md'), content);
 }
 
 test('TC01 清单序列化保留完整字段、顺序与转义内容', () => {
@@ -351,8 +358,8 @@ test('TC07 新协议要求成功 plan 与当前 tree acceptance 门禁日志', a
 
 test('TC07 当前审查时间不可知时交人工而不伪造时序错误', async (t) => {
   const { feature } = await newProtocolRepo(t);
-  await rm(path.join(feature, 'review/r1-standards.source.json'));
-  await rm(path.join(feature, 'review/r1-spec-axis.source.json'));
+  await rm(path.join(feature, 'review/r1-code.source.json'));
+  await rm(path.join(feature, 'review/r1-verify.source.json'));
   const report = await checkFeature(feature, 'review');
   assert.ok(!codes(report).includes('VERIFICATION_BEFORE_REVIEW'), formatReport(report, 'review'));
   assert.ok(report.notes.some((note) => note.includes('交付时序') && note.includes('人工')));
@@ -461,7 +468,7 @@ test('citationIsValid 拦截 :1 无谓词敷衍引用，放行 ±5 行谓词命�
   const emptyFail = await validateReviewReportForSeal({
     root: dir,
     featureDir: feature,
-    axis: 'standards',
+    axis: 'code',
     markdown: '这段内容既没有规范编号也缺少结论声明',
     pendingIds: [],
   });
@@ -471,29 +478,29 @@ test('citationIsValid 拦截 :1 无谓词敷衍引用，放行 ±5 行谓词命�
   const pendingFail = await validateReviewReportForSeal({
     root: dir,
     featureDir: feature,
-    axis: 'standards',
+    axis: 'code',
     markdown: '无新增审查发现\n',
-    pendingIds: ['S-H1', 'P-M1'],
+    pendingIds: ['C1', 'V1'],
   });
   assert.equal(pendingFail.ok, false);
-  assert.ok(pendingFail.issues.some((item) => item.code === 'FINDING_NOT_REREVIEWED' && item.message.includes('S-H1')));
+  assert.ok(pendingFail.issues.some((item) => item.code === 'FINDING_NOT_REREVIEWED' && item.message.includes('C1')));
 
   const validPass = await validateReviewReportForSeal({
     root: dir,
     featureDir: feature,
-    axis: 'standards',
-    markdown: '[S-H1] 已修\n',
-    pendingIds: ['S-H1', 'P-M1'],
+    axis: 'code',
+    markdown: '[C1] 已修\n',
+    pendingIds: ['C1', 'V1'],
   });
   assert.equal(validPass.ok, true);
 
-  // 带特殊正则字符的输入与缺少方括号的 S-H1 均安全拦截而不崩溃
+  // 带特殊正则字符的输入与缺少方括号的 C1 均安全拦截而不崩溃
   const unbracketed = await validateReviewReportForSeal({
     root: dir,
     featureDir: feature,
-    axis: 'standards',
-    markdown: 'S-H1 已修\n',
-    pendingIds: ['S-H1', 'S-H[1](foo)'],
+    axis: 'code',
+    markdown: 'C1 已修\n',
+    pendingIds: ['C1', 'C[1](foo)'],
   });
   assert.equal(unbracketed.ok, false);
   assert.ok(unbracketed.issues.some((item) => item.code === 'FINDING_NOT_REREVIEWED'));
@@ -580,29 +587,27 @@ test('亲自复审补强：NO_FINDING_AFTER_ID 变体、非零退出码谓词与
   assert.deepEqual(filledHeading, []);
 });
 
-test('TC01-1 r1 脱敏原文登记二十四条 FindingId', async (t) => {
+test('TC01-1 r1 脱敏原文登记十三条阻断 FindingId，文末可选建议不登记编号', async (t) => {
   const feature = await r1FindingFixture(t);
   const historical = await scanHistoricalFindingIds(feature, { upToRound: 2 });
-  assert.equal(historical.allIds.length, 24);
+  assert.equal(historical.allIds.length, 13);
 });
 
-test('TC01-2 Standards 的两种标题形式共登记十七条', async (t) => {
+test('TC01-2 Code 与 Verify 的两种标题形式共登记十三条', async (t) => {
   const feature = await r1FindingFixture(t);
   const historical = await scanHistoricalFindingIds(feature, { upToRound: 2 });
-  assert.equal(historical.allIds.filter((id) => id.startsWith('S-')).length, 17);
-  assert.ok(historical.records.get('S-H1').firstLine.startsWith('## S-H1'));
-  assert.ok(historical.records.get('P-M1').firstLine.startsWith('## [P-M1]'));
+  assert.equal(historical.allIds.filter((id) => id.startsWith('C')).length, 6);
+  assert.equal(historical.allIds.filter((id) => id.startsWith('V')).length, 7);
+  assert.ok(historical.records.get('C1').firstLine.startsWith('## C1'));
+  assert.ok(historical.records.get('V1').firstLine.startsWith('## [V1]'));
 });
 
-test('TC01-3 r2 下一编号接续全部五个前缀', async (t) => {
+test('TC01-3 r2 下一编号接续 C 与 V 前缀', async (t) => {
   const feature = await r1FindingFixture(t);
   const historical = await scanHistoricalFindingIds(feature, { upToRound: 2 });
   assert.deepEqual(historical.nextIds, {
-    'S-H': 'S-H7',
-    'S-J': 'S-J12',
-    'P-M': 'P-M5',
-    'P-W': 'P-W3',
-    'P-X': 'P-X2',
+    C: 'C7',
+    V: 'V8',
   });
 });
 
@@ -610,28 +615,27 @@ test('TC01-4 历史行首方括号定义保持兼容', async (t) => {
   const dir = await mkdtemp(path.join(tmpdir(), 'qa-finding-legacy-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const feature = path.join(dir, '.scratch', 'feature');
-  await writeDeep(path.join(feature, 'review', 'r1-standards.md'), '[S-H3] 已修\n[S-J2] 判断建议\n');
-  await writeDeep(path.join(feature, 'review', 'r1-spec-axis.md'), '[P-M4] 缺失\n');
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '[C3] 已修\n\n## 可选建议（不阻断）\n- 仅作建议\n');
+  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '[V4] 缺失\n');
   const historical = await scanHistoricalFindingIds(feature, { upToRound: 2 });
-  assert.deepEqual(historical.allIds.sort(), ['P-M4', 'S-H3', 'S-J2']);
-  assert.equal(historical.nextIds['S-H'], 'S-H4');
-  assert.equal(historical.nextIds['S-J'], 'S-J3');
-  assert.equal(historical.nextIds['P-M'], 'P-M5');
+  assert.deepEqual(historical.allIds.sort(), ['C3', 'V4']);
+  assert.equal(historical.nextIds.C, 'C4');
+  assert.equal(historical.nextIds.V, 'V5');
 });
 
 test('TC02-1 五类非定义位置均不登记 FindingId', () => {
   const samples = [
-    '## 核对 [S-H1] 的标题中段',
-    '正文引用 [S-H1] 与 S-H2，不应登记。',
-    '  - [S-H1] 缩进列表引用',
-    '| [S-H1] | 表格单元格引用 |',
-    '## [S-H1] 编号示例，仅作格式说明',
+    '## 核对 [C1] 的标题中段',
+    '正文引用 [C1] 与 C2，不应登记。',
+    '  - [C1] 缩进列表引用',
+    '| [C1] | 表格单元格引用 |',
+    '## [C1] 编号示例，仅作格式说明',
   ];
   for (const sample of samples) assert.equal(parseFindingDefinitions(sample).length, 0, sample);
 });
 
 test('TC02-2 局部无发现部分不吞掉真实发现', () => {
-  const markdown = '## [S-H1] 真实缺陷\n\n## 实际核对范围（无发现部分）\n';
+  const markdown = '## [C1] 真实缺陷\n\n## 实际核对范围（无发现部分）\n';
   assert.equal(parseFindingDefinitions(markdown).length, 1);
   assert.equal(hasNoFinding(markdown), false);
   assert.equal(rawHasFindingOrNoFinding(markdown), true);
@@ -649,7 +653,7 @@ test('TC02-3 零发现原文接受两种整局声明', () => {
     '本次审查：无发现。\n',
     '> 无发现\n',
     '> 无发现。\n',
-    '- [P-W4] 仅作后续编号示例，不对应实际缺陷；本次审查无新发现\n',
+    '- [V4] 仅作后续编号示例，不对应实际缺陷；本次审查无新发现\n',
   ];
   for (const markdown of samples) {
     assert.equal(hasNoFinding(markdown), true, markdown);
@@ -660,10 +664,10 @@ test('TC02-3 零发现原文接受两种整局声明', () => {
 test('TC02-4 局部或带例外的声明不算整局无发现', () => {
   const samples = [
     '## 实际核对范围（无发现部分）\n',
-    '## 无新增审查发现（除 S-H7 / S-H8 / S-H9 外）\n',
+    '## 无新增审查发现（除 C7 / C8 / C9 外）\n',
     '> 实际核对范围（无发现部分）\n',
     '本次审查无发现（部分）。\n',
-    '- [P-W4] 仅作后续编号示例，不对应实际缺陷；本次审查无新增审查发现（除 S-H1 外）\n',
+    '- [V4] 仅作后续编号示例，不对应实际缺陷；本次审查无新增审查发现（除 C1 外）\n',
   ];
   for (const markdown of samples) {
     assert.equal(hasNoFinding(markdown), false, markdown);
@@ -703,15 +707,15 @@ test('TC03-2 混合变更骨架真实首次 seal 成功', async (t) => {
     .replaceAll('待判（已核实/未核实）', '已核实')
     .replaceAll('`tests/a.test.mjs:<行号>` 待核对真实谓词', '`tests/a.test.mjs:2` 核对真实叶子谓词')
     .replaceAll('待判（变更成立/变更不成立）', '变更成立');
-  await writeDeep(path.join(feature, 'review', 'r1-spec-axis.md'), markdown);
+  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), markdown);
   const result = spawnSync(process.execPath, [
-    REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'spec', '--file', 'review/r1-spec-axis.md',
+    REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Kimi Code',
   ], { cwd: dir, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.doesNotMatch(result.stderr, /SPEC_PLAN_CHANGE_REVIEW_MISSING/);
   const challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
-  assert.equal(challenge.axes.spec.sealAttempts, 1);
+  assert.equal(challenge.axes.verify.sealAttempts, 1);
 });
 
 test('S2-TC01-1 specReviewChecklistDocument 与 parseSpecReviewChecklist 保留并校验 evidenceTree 和 qaPlanDigest', async () => {

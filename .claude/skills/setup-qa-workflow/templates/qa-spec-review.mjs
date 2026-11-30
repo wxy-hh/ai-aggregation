@@ -8,18 +8,34 @@ export const SUPPORTED_CHECKLIST_VERSIONS = new Set([SPEC_REVIEW_CHECKLIST_VERSI
 export const SPEC_REVIEW_CHECKLIST_FILE = '_qa/spec-review-checklist.json';
 export const SPEC_REVIEW_SKELETON_FILE = '_qa/spec-review-skeleton.md';
 
-export const FINDING_ID_PATTERN = /\[((?:S-[HJ]|P-[MWX])\d+)\]/g;
+export const FINDING_ID_PATTERN = /\[([CV]\d+)\]/g;
 export const HAS_FINDING_ID = new RegExp(FINDING_ID_PATTERN.source);
 export const NO_FINDING_AFTER_ID = /^(?:\*\*|`)?\s*[:：]?\s*无(?:新增|新)?(?:审查)?(?:发现|编号)/;
 export const PLACEHOLDER_ID_EXAMPLE = /(?:仅作|后续)?(?:真实缺陷的)?编号示例/;
 const FINDING_DEFINITION_PATTERNS = [
-  /^\s{0,3}#{1,6}\s+(?:\*\*)?\[((?:S-[HJ]|P-[MWX])\d+)\](?:\*\*)?(?=\s|[:：—–-]|$)/,
-  /^\s{0,3}#{1,6}\s+(?:\*\*)?((?:S-[HJ]|P-[MWX])\d+)(?:\*\*)?(?=\s|[:：—–-]|$)/,
-  /^(?:\*\*)?\[((?:S-[HJ]|P-[MWX])\d+)\](?:\*\*)?(?=\s|[:：—–-]|$)/,
+  /^\s{0,3}#{1,6}\s+(?:\*\*)?\[([CV]\d+)\](?:\*\*)?(?=\s|[:：—–-]|$)/,
+  /^\s{0,3}#{1,6}\s+(?:\*\*)?([CV]\d+)(?:\*\*)?(?=\s|[:：—–-]|$)/,
+  /^(?:\*\*)?\[([CV]\d+)\](?:\*\*)?(?=\s|[:：—–-]|$)/,
 ];
 const NO_FINDING_PREFIX_SOURCE = '(?:本轮|本次审查)';
 const NO_FINDING_CORE = new RegExp(`^(?:${NO_FINDING_PREFIX_SOURCE})?无(?:新增|新)?(?:审查)?(?:发现|编号)$`);
 const PLACEHOLDER_NO_FINDING = new RegExp(`${NO_FINDING_PREFIX_SOURCE}无(?:新增|新)?(?:审查)?(?:发现|编号)[。．]?\\s*$`);
+
+/** 剥离文末不阻断「可选建议」段落，使其中的文字不参与阻断编号登记与响应提取 */
+export function stripOptionalSuggestionsSection(markdown) {
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  const out = [];
+  let skipping = false;
+  for (const line of lines) {
+    if (/^##\s+可选建议/.test(line)) {
+      skipping = true;
+      continue;
+    }
+    if (skipping && /^##\s/.test(line)) skipping = false;
+    if (!skipping) out.push(line);
+  }
+  return out.join('\n');
+}
 
 const COVERAGE_HEADING = /^## 对账覆盖\s*$/;
 const CASE_ASSERTION_ID = /^TC\d+-\d+$/;
@@ -39,10 +55,10 @@ export function hasPredicateInText(text) {
   return false;
 }
 
-/** 只提取标题主编号与历史行首方括号定义，不把正文引用或示例登记为发现 */
+/** 只提取标题主编号与历史行首方括号定义（已排除文末可选建议），不把正文引用或示例登记为发现 */
 export function parseFindingDefinitions(markdown) {
   const findings = [];
-  const lines = String(markdown ?? '').split(/\r?\n/);
+  const lines = stripOptionalSuggestionsSection(markdown).split(/\r?\n/);
   for (const [lineIndex, line] of lines.entries()) {
     for (const pattern of FINDING_DEFINITION_PATTERNS) {
       const match = line.match(pattern);
@@ -56,11 +72,12 @@ export function parseFindingDefinitions(markdown) {
   return findings;
 }
 
-/** 复审响应兼容历史方括号引用，但不把这些引用用于新发现登记或撞号 */
+/** 复审响应兼容历史方括号引用（已排除文末可选建议），但不把这些引用用于新发现登记或撞号 */
 export function parseFindingResponses(markdown) {
-  const responses = parseFindingDefinitions(markdown);
+  const cleaned = stripOptionalSuggestionsSection(markdown);
+  const responses = parseFindingDefinitions(cleaned);
   const seen = new Set(responses.map((finding) => `${finding.lineIndex}:${finding.id}`));
-  for (const [lineIndex, line] of String(markdown ?? '').split(/\r?\n/).entries()) {
+  for (const [lineIndex, line] of cleaned.split(/\r?\n/).entries()) {
     for (const match of line.matchAll(FINDING_ID_PATTERN)) {
       if (seen.has(`${lineIndex}:${match[1]}`)) continue;
       const tail = line.slice(match.index + match[0].length);
@@ -74,7 +91,7 @@ export function parseFindingResponses(markdown) {
 function isWholeNoFindingLine(line) {
   const normalized = line.trim()
     .replace(/^\s{0,3}#{1,6}\s+/, '')
-    .replace(/^(?:规范轴|需求轴|本次审查)[:：]\s*/, '')
+    .replace(/^(?:Code|Verify|规范轴|需求轴|本次审查)[:：]\s*/i, '')
     .replace(/^[-*+]\s+/, '')
     .replace(/^(?:\*\*|`|<|>)\s*/, '')
     .replace(/(?:\*\*|`|>)[。．]?$/, '')
@@ -84,8 +101,9 @@ function isWholeNoFindingLine(line) {
 
 /** 判断审查原文是否表达「无发现」及其常见中文否定变体 */
 export function hasNoFinding(text) {
-  if (parseFindingDefinitions(text).length > 0) return false;
-  return String(text ?? '').split(/\r?\n/).some((line) => {
+  const cleaned = stripOptionalSuggestionsSection(text);
+  if (parseFindingDefinitions(cleaned).length > 0) return false;
+  return cleaned.split(/\r?\n/).some((line) => {
     const trimmed = line.trim();
     return isWholeNoFindingLine(trimmed)
       || (PLACEHOLDER_ID_EXAMPLE.test(trimmed) && PLACEHOLDER_NO_FINDING.test(trimmed));
@@ -99,9 +117,14 @@ export function rawHasFindingOrNoFinding(markdown) {
 
 /** 根据编号前缀推断所属审查轴 */
 export function axisOfFinding(id) {
-  if (id.startsWith('S-')) return 'standards';
-  if (id.startsWith('P-')) return 'spec';
+  if (/^C\d+$/.test(id)) return 'code';
+  if (/^V\d+$/.test(id)) return 'verify';
   return null;
+}
+
+/** 宽容剥离对账结论后的括号备注（如「已核实（见 V1）」→「已核实」） */
+export function normalizeCoverageVerdict(raw) {
+  return String(raw ?? '').trim().replace(/[（(][^）)]*[）)]\s*$/, '').trim();
 }
 
 /** 剥离路径前缀并统一为 POSIX 风格：移除前导 ./ 与特性目录前缀 */
@@ -242,7 +265,7 @@ export function isFreshAcceptanceGateLog(log, expectedTree, { allowAssertionBloc
 /** 由对账表内部行生成稳定、可移植的 Spec 审查清单（支持 v1 与 v2，并可选附加分组 reviewUnits 与新鲜度摘要） */
 export function specReviewChecklistDocument(
   table,
-  { version = SPEC_REVIEW_CHECKLIST_VERSION, reviewUnits, evidenceTree, qaPlanDigest } = {},
+  { version = SPEC_REVIEW_CHECKLIST_VERSION, reviewUnits, evidenceTree, qaPlanDigest, screenshots } = {},
 ) {
   if (!SUPPORTED_CHECKLIST_VERSIONS.has(version)) {
     throw new Error(`不支持的 Spec 审查清单版本：${version}`);
@@ -267,10 +290,12 @@ export function specReviewChecklistDocument(
     }
     return base;
   });
+  const hasScreenshots = screenshots && typeof screenshots === 'object' && Object.keys(screenshots).length > 0;
   const payload = {
     version,
     ...(typeof evidenceTree === 'string' && evidenceTree ? { evidenceTree } : {}),
     ...(typeof qaPlanDigest === 'string' && qaPlanDigest ? { qaPlanDigest } : {}),
+    ...(hasScreenshots ? { screenshots } : {}),
     rows,
     ...(Array.isArray(reviewUnits) ? { reviewUnits } : {}),
   };
@@ -296,9 +321,9 @@ export function specReviewSkeletonDocument(checklist) {
     : new Set(checklist.rows.filter((row) => checklist.version === SPEC_REVIEW_CHECKLIST_V2 && !row.required).map((row) => row.id));
   const optionalRows = checklist.rows.filter((row) => sampledIds.has(row.id));
   const lines = [
-    '# Spec 审查对账骨架（由 acceptance 预生成）',
+    '# Verify 审查对账骨架（由 acceptance 预生成）',
     '',
-    '请把以下 `## 对账覆盖` 段落与（如有）`## 抽检范围` 复制进 `review/r<n>-spec-axis.md`，逐项核实源码叶子谓词并补全引用位置与结论。',
+    '请把以下 `## 对账覆盖` 段落与（如有）`## 抽检范围` 复制进 `review/r<n>-verify.md`，直接核实机器预锚源码位置并写一句话反证结论（允许在「已核实/未核实」后附简短括号备注）。',
     '',
     '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -314,7 +339,9 @@ export function specReviewSkeletonDocument(checklist) {
       const sourceCandidates = unit.sourceCandidates?.length
         ? unit.sourceCandidates
         : [...new Set(unitRows.flatMap((row) => row.sourceCandidates))];
-      const sourceHint = sourceCandidates.length ? `\`${sourceCandidates[0]}:<行号>\` 待核对真实谓词` : '待填写源码位置与谓词摘要';
+      const sourceHint = unit.anchor
+        ? `\`${unit.anchor}\` 一句话反证`
+        : sourceCandidates.length ? `\`${sourceCandidates[0]}:<行号>\` 待核对真实谓词` : '待填写源码位置与谓词摘要';
       const changeHint = group.changed ? '待判（变更成立/变更不成立）' : '不适用';
       lines.push(`| ${group.rowIds.join('、')} | 待判（已核实/未核实） | ${sourceHint} | ${changeHint} |`);
     }
@@ -355,6 +382,9 @@ export function parseSpecReviewChecklist(text) {
   if (value.qaPlanDigest !== undefined && (typeof value.qaPlanDigest !== 'string' || !value.qaPlanDigest.trim())) {
     throw new Error('无效 Spec 审查清单：qaPlanDigest 必须为非空字符串');
   }
+  if (value.screenshots !== undefined && (!value.screenshots || typeof value.screenshots !== 'object' || Array.isArray(value.screenshots))) {
+    throw new Error('无效 Spec 审查清单：screenshots 必须为对象');
+  }
   for (const row of value.rows) {
     if (!row || !CASE_ASSERTION_ID.test(row.id) || typeof row.actual !== 'string'
       || typeof row.assertion !== 'string' || typeof row.seam !== 'string'
@@ -385,6 +415,10 @@ export function parseSpecReviewChecklist(text) {
         && (!Array.isArray(unit.closureInvalidationReasons)
           || unit.closureInvalidationReasons.some((item) => typeof item !== 'string'))) {
         throw new Error(`无效 Spec 审查单元 closureInvalidationReasons：${unit.unitId}`);
+      }
+      if (unit.anchor !== undefined && unit.anchor !== null
+        && (typeof unit.anchor !== 'string' || !unit.anchor.trim())) {
+        throw new Error(`无效 Spec 审查单元 anchor：${unit.unitId}`);
       }
     }
   }
@@ -491,6 +525,12 @@ function hasEffectiveCodeInWindow(lines, targetLine) {
 
 function hasPredicateInWindow(lines, targetLine, seam) {
   if (seam === 'static') return hasEffectiveCodeInWindow(lines, targetLine);
+  // 禁止以文件第 1 行敷衍引用并借下文 ±5 行窗口蒙混过关（单行文件或第 1 行本身含谓词的除外）
+  if (targetLine === 1 && lines.length > 1) {
+    const first = (lines[0] ?? '').trim();
+    if (!first || /^(?:\/\/|\/\*|\*|\*\/|#)/.test(first) || /^import\b/.test(first)) return false;
+    return PREDICATE_KEYWORDS.test(first);
+  }
   // 排除 import 声明与纯注释行，避免文件名第一行引包声明绕过 :1 谓词检查
   return PREDICATE_KEYWORDS.test(windowCodeLines(lines, targetLine, { excludeImports: true }).join('\n'));
 }
@@ -560,8 +600,9 @@ export async function specReviewCoverageIssues(root, featureDir, checklist, mark
   const cache = new Map();
 
   for (const response of coverage.rows) {
-    if (!['已核实', '未核实'].includes(response.verdict)) {
-      issues.push(makeIssue('SPEC_REVIEW_COVERAGE_INVALID', 'FAIL', `${response.ids.join('、')} 的结论只能是已核实或未核实`));
+    const coreVerdict = normalizeCoverageVerdict(response.verdict);
+    if (!['已核实', '未核实'].includes(coreVerdict)) {
+      issues.push(makeIssue('SPEC_REVIEW_COVERAGE_INVALID', 'FAIL', `${response.ids.join('、')} 的结论只能是已核实或未核实（允许末尾附括号备注）`));
     }
     if (!['不适用', '变更成立', '变更不成立'].includes(response.change)) {
       issues.push(makeIssue('SPEC_PLAN_CHANGE_REVIEW_MISSING', 'BLOCKED', `${response.ids.join('、')} 的计划变更复核值无效：${response.change || '空'}`));
@@ -581,8 +622,8 @@ export async function specReviewCoverageIssues(root, featureDir, checklist, mark
       if (version === SPEC_REVIEW_CHECKLIST_VERSION && response.actual !== row.actual) {
         issues.push(makeIssue('SPEC_REVIEW_BINDING_MISMATCH', 'FAIL', `${id} 的实测值或绑定未逐字复制清单`));
       }
-      if (response.verdict === '未核实') {
-        issues.push(makeIssue('SPEC_REVIEW_INCOMPLETE', 'BLOCKED', `${id} 仍标记为未核实；须核实或按规则形成 P-M`));
+      if (coreVerdict === '未核实') {
+        issues.push(makeIssue('SPEC_REVIEW_INCOMPLETE', 'BLOCKED', `${id} 仍标记为未核实；须核实或按规则形成 V<n> 阻断项`));
       }
       if (row.changed) {
         if (response.change === '变更不成立') {
@@ -680,7 +721,7 @@ export async function validateReviewReportForSeal({
     issues.push(makeIssue(
       'REVIEW_RAW_UNNUMBERED',
       'FAIL',
-      '审查原文没有规范编号（[S-H/J<n>] / [P-M/W/X<n>]），也没有写「无发现」。',
+      '审查原文没有规范编号（[C<n>] / [V<n>]），也没有写「无发现」。',
       '补充规范编号或写明「无发现」/「无新增审查发现」后再封存。',
     ));
   }
@@ -700,9 +741,134 @@ export async function validateReviewReportForSeal({
     ));
   }
 
-  if (axis === 'spec' && checklist) {
+  if (axis === 'verify' && checklist) {
     issues.push(...await specReviewCoverageIssues(root, featureDir, checklist, markdown, { snapshotRoot }));
   }
 
   return { ok: issues.length === 0, issues };
+}
+
+/** 从 qa-plan.md 提取 Verify 轴增量语义签名：TC 元数据、断言文本、状态、绑定与截图（忽略纯重跑换名 .log） */
+export function extractPlanVerifySignature(planText) {
+  const cleaned = stripDeliverySection(planText ?? '');
+  const lines = cleaned.split(/\r?\n/);
+  const tcLines = [];
+  const execSig = [];
+  const changeLines = [];
+  let inExec = false;
+  let inChanges = false;
+  for (const line of lines) {
+    if (/^## 执行记录\s*$/.test(line)) {
+      inExec = true;
+      inChanges = false;
+      continue;
+    }
+    if (/^## 计划变更\s*$/.test(line)) {
+      inExec = false;
+      inChanges = true;
+      continue;
+    }
+    if (/^##\s/.test(line)) {
+      inExec = false;
+      inChanges = false;
+      continue;
+    }
+    if (inExec) {
+      if (!line.includes('|')) continue;
+      const cells = splitMarkdownRow(line);
+      if (!cells.length || cells[0] === '用例' || cells.every((c) => /^:?-{3,}:?$/.test(c.replaceAll(' ', '')))) continue;
+      const images = [...String(cells[3] ?? '').matchAll(/`([^`]+)`/g)]
+        .map((m) => m[1].trim())
+        .filter((rel) => /\.(?:png|jpe?g|webp|gif)$/i.test(rel))
+        .sort();
+      const note = String(cells[5] ?? '').trim();
+      execSig.push([cells[0], cells[1], cells[2], cells[4] ?? '', images.join(','), note].join('\0'));
+    } else if (inChanges) {
+      if (line.trim()) changeLines.push(line.trim());
+    } else if (line.trim()) {
+      tcLines.push(line.trim());
+    }
+  }
+  return createHash('sha256')
+    .update([...tcLines, '---EXEC---', ...execSig.sort(), '---CHANGES---', ...changeLines].join('\n'), 'utf8')
+    .digest('hex');
+}
+
+/** 解析结构化 7 列（编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由）三档分流表 */
+export function parseTriageTable(reportText) {
+  const lines = String(reportText ?? '').split(/\r?\n/);
+  const start = lines.findIndex((line) => /^## 三档分流\s*$/.test(line));
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^##\s/.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  const sectionLines = lines.slice(start + 1, end);
+  const body = sectionLines.join('\n');
+  const rows = [];
+  let structured = false;
+  let evidenceColumn = false;
+
+  for (let index = 0; index < sectionLines.length; index += 1) {
+    if (!sectionLines[index].includes('|')) continue;
+    const headers = splitMarkdownRow(sectionLines[index]);
+    const column = (name) => headers.findIndex((cell) => cell.includes(name));
+    const tierIndex = column('档位');
+    if (tierIndex < 0) continue;
+    const idIndex = column('编号');
+    const axisIndex = headers.findIndex((cell) => cell.trim() === '轴');
+    const foundRoundIndex = column('发现轮');
+    const statusIndex = headers.findIndex((cell) => cell.trim() === '状态');
+    const finalIndex = statusIndex >= 0
+      ? statusIndex
+      : headers.findIndex((cell) => cell.includes('处置状态') || cell.includes('最终状态'));
+    const reviewRoundIndex = column('复核轮');
+    const reasonOrEvidenceIndex = column('证据与理由');
+
+    if (axisIndex >= 0 && foundRoundIndex >= 0 && reviewRoundIndex >= 0 && reasonOrEvidenceIndex >= 0) {
+      structured = true;
+    }
+    if (reasonOrEvidenceIndex >= 0) evidenceColumn = true;
+
+    let rowIndex = index + 1;
+    for (; rowIndex < sectionLines.length && sectionLines[rowIndex].includes('|'); rowIndex += 1) {
+      const cells = splitMarkdownRow(sectionLines[rowIndex]);
+      if (cells.every((cell) => /^:?-{3,}:?$/.test(cell.replaceAll(' ', '')))) continue;
+      const cell = (pos) => (pos >= 0 ? cells[pos]?.trim() ?? '' : '');
+      const id = cell(idIndex).replace(/^\[|\]$/g, '');
+      const rawAxis = cell(axisIndex).toLowerCase();
+      rows.push({
+        id,
+        structured,
+        axis: rawAxis || axisOfFinding(id) || '',
+        foundRound: cell(foundRoundIndex),
+        tier: cell(tierIndex),
+        final: cell(finalIndex),
+        reviewRound: cell(reviewRoundIndex),
+        reason: cell(reasonOrEvidenceIndex),
+        evidence: cell(reasonOrEvidenceIndex),
+        line: start + 1 + rowIndex + 1,
+      });
+    }
+    index = rowIndex - 1;
+  }
+  return { body, rows, structured, evidenceColumn };
+}
+
+/** 根据生产/验证改动面与待复核编号确定性计算本轮 requiredAxes */
+export function computeRequiredAxesFromFacts({
+  roundNum,
+  pendingCodeIds = [],
+  pendingVerifyIds = [],
+  hasCodeDelta = false,
+  hasVerifyDelta = false,
+} = {}) {
+  if (!Number.isInteger(roundNum) || roundNum <= 1) return ['code', 'verify'];
+  const axes = [];
+  if (pendingCodeIds.length > 0 || hasCodeDelta) axes.push('code');
+  if (pendingVerifyIds.length > 0 || hasVerifyDelta) axes.push('verify');
+  return axes.length ? axes : ['code', 'verify'];
 }

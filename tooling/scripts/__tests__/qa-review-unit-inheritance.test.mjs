@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -185,9 +185,9 @@ function runAllAndAcceptance(dir, feature, cases, label, rows) {
 function sealR1(dir, feature, extraRows = []) {
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
   return Promise.all([
-    writeDeep(path.join(feature, 'review/r1-standards.md'), '无发现\n'),
-    writeDeep(path.join(feature, 'review/r1-spec-axis.md'), [
-      '[P-M1] 示例未闭环项触发进入 r2',
+    writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n'),
+    writeDeep(path.join(feature, 'review/r1-verify.md'), [
+      '[V1] 示例未闭环项触发进入 r2',
       '',
       '## 对账覆盖',
       '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -199,8 +199,8 @@ function sealR1(dir, feature, extraRows = []) {
       '',
     ].join('\n')),
   ]).then(() => {
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'standards', '--file', 'review/r1-standards.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'spec', '--file', 'review/r1-spec-axis.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
   });
 }
 
@@ -245,13 +245,24 @@ test('S4-TC02-1 低风险 unit 与 integration 在无关文件改动且换新日
   const u3 = r2Checklist.reviewUnits.find((u) => u.rowIds.includes('TC03-1'));
   assert.equal(u1?.verificationStatus, 'inherited', JSON.stringify(u1));
   assert.equal(u2?.verificationStatus, 'inherited', JSON.stringify(u2));
-  assert.match(u1?.inheritedFrom ?? '', /^r1-spec@/);
+  assert.match(u1?.inheritedFrom ?? '', /^r1-verify@/);
   assert.equal(u3?.verificationStatus, 'required', '导入已改动 core.js 的单元必须失效回归 required');
 
-  // r2 Spec 仅核对失效的 TC03-1，跳过继承的 TC01-1/TC02-1 应能顺利完成 seal
+  // r2 Verify 仅核对失效的 TC03-1，跳过继承的 TC01-1/TC02-1 应能顺利完成 seal
+  await writeDeep(path.join(feature, 'review-report.md'), [
+    '审查方式：宿主=Antigravity；两轴独立子代理',
+    '',
+    '## 三档分流',
+    '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| V1 | Verify | r1 | 本次修 | 已修 | r2 | 静态：测试夹具 |',
+    '',
+    '## 范围说明',
+    '- 无范围外改动',
+  ].join('\n'));
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
-  await writeDeep(path.join(feature, 'review/r2-spec-axis.md'), [
-    '[P-M1] 已修',
+  await writeDeep(path.join(feature, 'review/r2-verify.md'), [
+    '[V1] 已修',
     '',
     '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -260,8 +271,8 @@ test('S4-TC02-1 低风险 unit 与 integration 在无关文件改动且换新日
     '',
   ].join('\n'));
   const r2Seal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'spec', '--file', 'review/r2-spec-axis.md',
-    '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'P-M1',
+    'seal', feature, '--round', 'r2', '--axis', 'verify', '--file', 'review/r2-verify.md',
+    '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'V1',
   ]);
   assert.equal(r2Seal.status, 0, r2Seal.stderr + r2Seal.stdout);
 });
@@ -297,7 +308,7 @@ test('S4-TC03-1 只改实现未改测试变异盲测（M1直接导入 M2传递�
   const afterTsClosure = await specCoverage.analyzeStaticImportClosure(tsDir, ['tests/ts-map.test.mjs']);
   assert.notEqual(afterTsClosure.closureHash, beforeTsClosure.closureHash, '修改 TS 映射目标源码必须使 closureHash 失效');
 
-  // 直接校验工作区包字符串形式的 package.json exports（P-W4）
+  // 直接校验工作区包字符串形式的 package.json exports（历史回归用例）
   const wsExpDir = await mkdtemp(path.join(tmpdir(), 'qa-step4-wsexp-'));
   t.after(() => rm(wsExpDir, { recursive: true, force: true }));
   await writeDeep(path.join(wsExpDir, 'package.json'), JSON.stringify({ name: 'ws-str-exports', private: true, workspaces: ['packages/*'] }));
@@ -569,7 +580,7 @@ test('S4-TC03-3 不可静态排除失效条件变异盲测（M5环境变量 M6�
   assert.equal(tc04Unit?.closureHash, null);
   assert.ok((tc04Unit?.closureInvalidationReasons?.length ?? 0) > 0);
 
-  // S-H2 / P-W2 回归检验：未改动且不在范围变更中的 P0 用例若闭包不可静态排除（含环境变量或未解析模块），绝不可降级为 sampled
+  // 回归检验：未改动且不在范围变更中的 P0 用例若闭包不可静态排除（含环境变量或未解析模块），绝不可降级为 sampled
   const { dir: dReg, feature: fReg, cases: cReg } = await setupEvalLikeRepo(t, {
     extraFiles: {
       'src/untouched/tmpl-env.js': "export function hostUrl() { return `https://${process.env.UNTOUCHED_HOST ?? 'x'}/api`; }\n",
@@ -650,4 +661,277 @@ test('S4-TC03-4 轨道 A 兼容验证：三哈希未变时既有精确继承保�
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r2', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   const checklist = parseSpecReviewChecklist(await readFile(path.join(feature, '_qa/spec-review-checklist.json'), 'utf8'));
   assert.equal(checklist.reviewUnits.find((u) => u.rowIds.includes('TC04-1'))?.verificationStatus, 'inherited');
+});
+
+test('v3-T01-1 修订 ADR-0068：跳过 import type、修复 .exec( 与收窄词表、barrel 具名裁剪及放行入口静态 vi.mock', async (t) => {
+  // 1) import type、regex.exec(、普通聊天 session/token 词表与 barrel 具名裁剪均可正确静态解析并继承
+  const barrelDir = await mkdtemp(path.join(tmpdir(), 'qa-v3-t01-barrel-'));
+  t.after(() => rm(barrelDir, { recursive: true, force: true }));
+  await writeDeep(path.join(barrelDir, 'package.json'), JSON.stringify({ name: 'barrel-app', private: true, workspaces: ['packages/*'], devDependencies: { vitest: '^4.0.0' } }));
+  await writeDeep(path.join(barrelDir, 'packages/shared/package.json'), JSON.stringify({ name: '@repo/shared', main: 'src/index.ts' }));
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/index.ts'), [
+    "export * from './pure';",
+    "export * from './rag-config';",
+    "export * from './security/url-guard';",
+    "export type { PureType } from './types';",
+  ].join('\n'));
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/pure.ts'), 'export function parseLine(s) { return /abc/.exec(s); }\n');
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/rag-config.ts'), 'export const cfg = () => process.env.RAG_KEY;\n');
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/security/url-guard.ts'), 'export function guardUrl(u) { return u; }\n');
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/types.ts'), 'export interface PureType { id: string }\n');
+  await writeDeep(path.join(barrelDir, 'src/chat-store.ts'), 'export interface Message { id: string }\nexport const liveMutated = 1;\n');
+  await writeDeep(path.join(barrelDir, 'src/chat-projectors.ts'), [
+    "import type { Message } from './chat-store';",
+    "import { parseLine, type PureType } from '@repo/shared';",
+    'export function projectChat(s: string) { return parseLine(s); }',
+  ].join('\n'));
+  await writeDeep(path.join(barrelDir, 'tests/chat-session.test.ts'), [
+    "import { vi } from 'vitest';",
+    "import type { PureType } from '@repo/shared';",
+    "import { projectChat } from '../src/chat-projectors';",
+    "vi.mock('../src/api-client', () => ({ send: () => null }));",
+    'projectChat("abc");',
+  ].join('\n'));
+
+  const okRes = await specCoverage.analyzeStaticImportClosure(barrelDir, ['tests/chat-session.test.ts']);
+  assert.equal(okRes.resolvable, true, `预期可静态解析，实际失效原因: ${JSON.stringify(okRes.invalidationReasons)}`);
+  assert.equal(okRes.hasHighRiskFile, false, 'chat-session.test.ts 与裁剪后的 pure 闭包不应误触高风险红线');
+  assert.ok(!okRes.closureFiles.includes('src/chat-store.ts'), 'import type 的 chat-store.ts 不应进入运行时闭包');
+  assert.ok(!okRes.closureFiles.includes('packages/shared/src/rag-config.ts'), '未导入的 rag-config.ts 不应拖入闭包');
+  assert.ok(!okRes.closureFiles.includes('packages/shared/src/security/url-guard.ts'), '未导入的 url-guard.ts 不应拖入闭包');
+
+  // 2) 非静态 vi.mock / vi.doMock / 生产闭包内的 vi.mock / import * 命名空间仍 fail-closed
+  await writeDeep(path.join(barrelDir, 'tests/bad-dyn-mock.test.ts'), [
+    "import { vi } from 'vitest';",
+    'const target = "../src/api-client";',
+    'vi.mock(target);',
+  ].join('\n'));
+  assert.equal((await specCoverage.analyzeStaticImportClosure(barrelDir, ['tests/bad-dyn-mock.test.ts'])).resolvable, false);
+
+  await writeDeep(path.join(barrelDir, 'src/prod-mock.ts'), "vi.mock('./x'); export const p = 1;\n");
+  await writeDeep(path.join(barrelDir, 'tests/prod-mock.test.ts'), "import { p } from '../src/prod-mock';\np;\n");
+  assert.equal((await specCoverage.analyzeStaticImportClosure(barrelDir, ['tests/prod-mock.test.ts'])).resolvable, false);
+
+  await writeDeep(path.join(barrelDir, 'tests/ns-import.test.ts'), "import * as shared from '@repo/shared';\nshared;\n");
+  const nsRes = await specCoverage.analyzeStaticImportClosure(barrelDir, ['tests/ns-import.test.ts']);
+  assert.equal(nsRes.resolvable, false, '命名空间导入整桶应 fail-closed 纳入 rag-config 导致失效');
+  assert.equal(nsRes.hasHighRiskFile, true, '命名空间导入整桶应包含 url-guard 触发高风险');
+
+  // 3) 嵌套多层 export * 纯桶裁剪成功；但若桶内含无法静态解析的外部星号导出，则必须 fail-closed
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/nested/index.ts'), "export * from './leaf';\n");
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/nested/leaf.ts'), 'export function nestedHelper(v: string) { return v.trim(); }\n');
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/index.ts'), [
+    "export * from './pure';",
+    "export * from './nested';",
+    "export * from './rag-config';",
+    "export * from './security/url-guard';",
+    "export type { PureType } from './types';",
+  ].join('\n'));
+  await writeDeep(path.join(barrelDir, 'tests/nested-barrel.test.ts'), [
+    "import { nestedHelper } from '@repo/shared';",
+    'nestedHelper("hi");',
+  ].join('\n'));
+  const nestedRes = await specCoverage.analyzeStaticImportClosure(barrelDir, ['tests/nested-barrel.test.ts']);
+  assert.equal(nestedRes.resolvable, true, `嵌套 export * 桶裁剪应成功，实际: ${JSON.stringify(nestedRes.invalidationReasons)}`);
+  assert.equal(nestedRes.hasHighRiskFile, false);
+  assert.ok(nestedRes.closureFiles.includes('packages/shared/src/nested/leaf.ts'), '应仅拉入实际使用的 leaf.ts');
+  assert.ok(!nestedRes.closureFiles.includes('packages/shared/src/rag-config.ts'), '嵌套桶裁剪不应拖入无关含 env 文件');
+
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/opaque-barrel.ts'), "export * from 'vitest';\n");
+  await writeDeep(path.join(barrelDir, 'tests/opaque-barrel.test.ts'), "import { parseLine } from '@repo/shared';\nparseLine('a');\n");
+  await writeDeep(path.join(barrelDir, 'packages/shared/src/index.ts'), [
+    "export * from './pure';",
+    "export * from './rag-config';",
+    "export * from './opaque-barrel';",
+  ].join('\n'));
+  const opaqueRes = await specCoverage.analyzeStaticImportClosure(barrelDir, ['tests/opaque-barrel.test.ts']);
+  assert.equal(opaqueRes.resolvable, false, '含外部星号再导出的桶必须放弃裁剪并全量遍历（拖入 rag-config）');
+  assert.ok(opaqueRes.closureFiles.includes('packages/shared/src/opaque-barrel.ts'));
+});
+
+test('v3-T01-2 stream-event-applier 脱敏快照回放：未改纯投影/流单测真实继承，改过实现闭包保持 required 零误继承', async (t) => {
+  const { dir, feature, cases } = await setupEvalLikeRepo(t, {
+    extraFiles: {
+      'packages/shared/src/pure-projector.js': 'export function proj(x) { return /ok/.exec(x); }\n',
+      'packages/shared/src/env-tool.js': 'export function readEnv() { return process.env.SECRET_FLAG; }\n',
+      'packages/shared/src/index.js': [
+        "export { formatFact } from './facts.js';",
+        "export * from './pure-projector.js';",
+        "export * from './env-tool.js';",
+      ].join('\n'),
+      'src/stores/chat-store.js': 'export function storeRun() { return "live-v1"; }\n',
+      'src/stores/chat-projectors.js': [
+        "import type { Dummy } from './chat-store.js';",
+        "import { proj } from '@repo/shared';",
+        'export function runProj(x) { return proj(x); }',
+      ].join('\n'),
+      'tests/chat-projectors.test.mjs': [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { runProj } from '../src/stores/chat-projectors.js';",
+        "test('纯投影器用例', () => { assert.ok(runProj('ok')); });",
+      ].join('\n'),
+      'tests/chat-session.test.mjs': [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { storeRun } from '../src/stores/chat-store.js';",
+        "test('聊天会话流用例', () => { assert.equal(storeRun(), 'live-v1'); });",
+      ].join('\n'),
+    },
+    extraCases: [
+      '### TC04: 纯投影器回归（仅类型引用 chat-store 且使用 @repo/shared 具名导出）',
+      '- Priority: P0',
+      '- Covers: 1',
+      '- Seam: unit',
+      '#### 验证断言',
+      '1. 纯投影器输出正确（含 Token 用量展示）',
+      '### TC05: 聊天会话直接导入已改 chat-store',
+      '- Priority: P0',
+      '- Covers: 1',
+      '- Seam: unit',
+      '#### 验证断言',
+      '1. 会话执行结果正确',
+    ],
+    extraBlockedRows: [
+      '| TC04 | 1 | BLOCKED | 尚未执行 | | |',
+      '| TC05 | 1 | BLOCKED | 尚未执行 | | |',
+    ],
+    extraScope: [
+      'packages/shared/src/pure-projector.js',
+      'packages/shared/src/env-tool.js',
+      'src/stores/chat-store.js',
+      'src/stores/chat-projectors.js',
+      'tests/chat-projectors.test.mjs',
+      'tests/chat-session.test.mjs',
+    ],
+  });
+
+  // r1：先让 chat-projectors.js 存在一处 r1 改动确保 r1 必审，并执行一次且封存全部 5 条
+  await writeFile(path.join(dir, 'src/stores/chat-projectors.js'), [
+    "import type { Dummy } from './chat-store.js';",
+    "import { proj } from '@repo/shared';",
+    'export function runProj(x) { return proj(x); }',
+    '// r1',
+  ].join('\n'));
+  const r1Rows = [
+    '| TC01 | 1 | PASS | `evidence/snap-r1.log` | `tests/math.test.mjs` › 加法结果正确 | |',
+    '| TC02 | 1 | PASS | `evidence/snap-r1.log` | `tests/report.test.mjs` › 摘要输出正常 | |',
+    '| TC03 | 1 | PASS | `evidence/snap-r1.log` | `tests/runner.test.mjs` › 运行器核心输出 | |',
+    '| TC04 | 1 | PASS | `evidence/snap-r1.log` | `tests/chat-projectors.test.mjs` › 纯投影器用例 | |',
+    '| TC05 | 1 | PASS | `evidence/snap-r1.log` | `tests/chat-session.test.mjs` › 聊天会话流用例 | |',
+  ];
+  assert.equal(runCli(QA_RUN, dir, [feature, 'snap-r1', '--', process.execPath, '--test', 'tests/math.test.mjs', 'tests/report.test.mjs', 'tests/runner.test.mjs', 'tests/chat-projectors.test.mjs', 'tests/chat-session.test.mjs']).status, 0);
+  await writeFile(path.join(feature, 'qa-plan.md'), buildPlan({ cases, rows: r1Rows }));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
+  await sealR1(dir, feature, [
+    '| TC04-1 | 已核实 | `tests/chat-projectors.test.mjs:4` `assert.ok(runProj(\'ok\'))` | 不适用 |',
+    '| TC05-1 | 已核实 | `tests/chat-session.test.mjs:4` `assert.equal(storeRun(), \'live-v1\')` | 不适用 |',
+  ]);
+
+  // r2：仅改动 chat-store.js 并以新标签重跑全部单测
+  await writeFile(path.join(dir, 'src/stores/chat-store.js'), 'export function storeRun() { return "live-v2"; }\n');
+  // 保持用例能通过（仅在末尾加注释触发代码变更），模拟只改实现未改测试
+  await writeFile(path.join(dir, 'src/stores/chat-store.js'), 'export function storeRun() { return "live-v1"; }\n// 实现行为已调整\n');
+  assert.equal(runCli(QA_RUN, dir, [feature, 'snap-r2', '--', process.execPath, '--test', 'tests/math.test.mjs', 'tests/report.test.mjs', 'tests/runner.test.mjs', 'tests/chat-projectors.test.mjs', 'tests/chat-session.test.mjs']).status, 0);
+  await writeFile(path.join(feature, 'qa-plan.md'), buildPlan({
+    cases,
+    rows: r1Rows.map((line) => line.replace('evidence/snap-r1.log', 'evidence/snap-r2.log')),
+  }));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r2', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
+  const cl2 = parseSpecReviewChecklist(await readFile(path.join(feature, '_qa/spec-review-checklist.json'), 'utf8'));
+
+  assert.equal(cl2.reviewUnits.find((u) => u.rowIds.includes('TC04-1'))?.verificationStatus, 'inherited', 'TC04 仅 type 导入 chat-store 且使用 @repo/shared 具名导出，应真实继承');
+  assert.equal(cl2.reviewUnits.find((u) => u.rowIds.includes('TC05-1'))?.verificationStatus, 'required', 'TC05 运行时导入已改 chat-store.js，必须保持 required 零误继承');
+});
+
+test('v3-C1&C3-回归：副作用导入或非 from 导出后静态 import/export 不丢失且 browser 预锚跳过注释落在断言窗内', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'qa-v3-c1-c3-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  await writeDeep(path.join(dir, 'package.json'), JSON.stringify({ name: 'c1-c3-demo', private: true }));
+  await writeDeep(path.join(dir, 'src/setup.js'), 'export const SETUP_READY = true;\n');
+  await writeDeep(path.join(dir, 'src/core.js'), 'export function coreCalc(v) { return v * 3; }\n');
+  await writeDeep(path.join(dir, 'src/barrel.js'), [
+    'export const BARREL_VER = 1;',
+    'export function helper() { return 0; }',
+    "export { coreCalc } from './core.js';",
+    '',
+  ].join('\n'));
+  await writeDeep(path.join(dir, 'tests/unit.test.mjs'), [
+    "import '../src/setup.js';",
+    'export const TEST_TAG = 1;',
+    "import { coreCalc } from '../src/barrel.js';",
+    "import assert from 'node:assert/strict';",
+    "import test from 'node:test';",
+    "test('核心计算', () => { assert.equal(coreCalc(2), 6); });",
+    '',
+  ].join('\n'));
+
+  const closure = await specCoverage.analyzeStaticImportClosure(dir, ['tests/unit.test.mjs'], {});
+  assert.equal(closure.resolvable, true, '先行副作用导入与非 from 导出不应导致静态闭包不可解析');
+  assert.ok(closure.closureFiles.includes('src/setup.js'), '应保留副作用导入 src/setup.js');
+  assert.ok(closure.closureFiles.includes('src/barrel.js'), '应保留紧随 export const 后的静态导入 src/barrel.js');
+  assert.ok(closure.closureFiles.includes('src/core.js'), '应穿透 barrel 中紧随 non-from export 后的 re-export 至 src/core.js');
+
+  git(dir, ['init']);
+  git(dir, ['config', 'user.email', 'qa@example.com']);
+  git(dir, ['config', 'user.name', 'QA']);
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-m', 'init']);
+
+  const feature = path.join(dir, '.scratch/demo');
+  await writeDeep(path.join(feature, 'spec.md'), [
+    '# 浏览器校验规格',
+    '## User Stories',
+    '1. 浏览器脚本应定位到有效断言行',
+    '## 交付命令',
+    '```bash',
+    'node --version',
+    '```',
+  ].join('\n'));
+  const cases = [
+    '### TC01：脚本检查真实断言定位',
+    '- Priority: P0',
+    '- Covers: 1',
+    '- Seam: api',
+    '#### 验证断言',
+    '1. 验证脚本输出 `[TC01-1]` 通过（实测：真实断言位置）。',
+  ];
+  await writeDeep(path.join(feature, 'qa-plan.md'), buildPlan({
+    cases,
+    rows: ['| TC01 | 1 | BLOCKED | 尚未执行 | | |'],
+  }));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-plan-01', '--', process.execPath, QA_CHECK, 'plan', feature]).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['init', feature, '--', 'src/core.js', 'tests/unit.test.mjs']).status, 0);
+  // 构造顶部含注释标记与无谓词间隔行的 browser 脚本，验证 findUnitAnchor 跳过注释且落在有效断言窗
+  await writeDeep(path.join(feature, 'scripts/browser-check.mjs'), [
+    '// [TC01-1] 顶部注释不应作为预锚行',
+    "import assert from 'node:assert/strict';",
+    'const label = "demo";',
+    'const step1 = label.trim();',
+    'const step2 = step1.length;',
+    'const step3 = step2 + 1;',
+    'const step4 = step3 + 1;',
+    'const step5 = step4 + 1;',
+    'const step6 = step5 + 1;',
+    'const step7 = step6 + 1;',
+    'const step8 = step7 + 1;',
+    '// 真实断言与标记在此处',
+    'assert.equal(step8 > 0, true);',
+    "console.log(`[TC01-1] PASS 实测：step8=${step8}`);",
+    '',
+  ].join('\n'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'browser-1', '--', process.execPath, path.join(feature, 'scripts/browser-check.mjs')]).status, 0);
+  const rows = [
+    '| TC01 | 1 | PASS | `evidence/browser-1.log` | `scripts/browser-check.mjs` | |',
+  ];
+  await writeDeep(path.join(feature, 'qa-plan.md'), [
+    buildPlan({ cases, rows }).replace('| `node --version` | 待执行 |', '| `node --version` | `evidence/delivery.log` |'),
+  ].join('\n'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'delivery', '--', 'node', '--version']).status, 0);
+  const acc = runCli(QA_RUN, dir, [feature, 'gate-acc', '--', process.execPath, QA_CHECK, 'acceptance', feature]);
+  assert.equal(acc.status, 0, acc.stdout + acc.stderr);
+  const checklist = parseSpecReviewChecklist(await readFile(path.join(feature, '_qa/spec-review-checklist.json'), 'utf8'));
+  const anchor = checklist.reviewUnits.find((u) => u.rowIds.includes('TC01-1'))?.anchor;
+  assert.equal(anchor, 'scripts/browser-check.mjs:14', '应跳过第 1 行注释并锚定在带 ±5 行断言谓词的第 14 行');
 });

@@ -41,7 +41,155 @@ function makeFinding(level, code, message, hint = '') {
   return hint ? { level, code, message, hint } : { level, code, message };
 }
 
-/** 扫描过程脚本中的字面伪断言、裸打印 PASS 与缺少非零退出码保护 */
+const PSEUDO_ASSERTION_LINE_RE = /\b(?:(?:assert|check|verify|mark)[A-Za-z0-9_$]*|assert\.ok)\s*\(\s*true\s*(?:,|\))|\bexpect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\)/;
+const GUARD_OR_FAIL_MASKED_RE = /\b(?:failures\.push|throw\b|process\.exit\b|process\.exitCode\s*=|reject\s*\(|fail\s*\()/;
+const CONDITIONAL_TARGET_RE = /\[TC\d+-\d+\]|\b(?:assert|check|verify|mark)[A-Za-z0-9_$]*\s*\(/;
+
+function findBalancedDelimiterEnd(text, openIndex, openChar, closeChar) {
+  let depth = 0;
+  for (let i = openIndex; i < text.length; i += 1) {
+    if (text[i] === openChar) depth += 1;
+    else if (text[i] === closeChar) {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function skipWhitespace(text, start) {
+  let index = start;
+  while (index < text.length && /\s/.test(text[index])) index += 1;
+  return index;
+}
+
+function hasFailureHandlerInRange(stripped, masked, start, end) {
+  const maskedSlice = masked.slice(start, end);
+  if (GUARD_OR_FAIL_MASKED_RE.test(maskedSlice)) return true;
+  return /\[TC\d+-\d+\]\s*FAIL\b/.test(stripped.slice(start, end));
+}
+
+function stripCommentsAndMaskStrings(text) {
+  let stripped = '';
+  let masked = '';
+  let mode = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1] ?? '';
+    if (mode === '//') {
+      if (ch === '\n') {
+        mode = null;
+        stripped += '\n';
+        masked += '\n';
+      } else {
+        stripped += ' ';
+        masked += ' ';
+      }
+      continue;
+    }
+    if (mode === '/*') {
+      if (ch === '*' && next === '/') {
+        mode = null;
+        stripped += '  ';
+        masked += '  ';
+        i += 1;
+      } else {
+        const keep = ch === '\n' ? '\n' : ' ';
+        stripped += keep;
+        masked += keep;
+      }
+      continue;
+    }
+    if (mode) {
+      stripped += ch;
+      masked += ch === '\n' ? '\n' : ' ';
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === mode) mode = null;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      mode = '//';
+      stripped += '  ';
+      masked += '  ';
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      mode = '/*';
+      stripped += '  ';
+      masked += '  ';
+      i += 1;
+      continue;
+    }
+    stripped += ch;
+    if (ch === "'" || ch === '"' || ch === '`') {
+      mode = ch;
+      masked += ' ';
+    } else {
+      masked += ch;
+    }
+  }
+  return { stripped, masked };
+}
+
+function findConditionalMarkerSkips(text) {
+  const { stripped, masked } = stripCommentsAndMaskStrings(text);
+  const hits = [];
+  for (const match of masked.matchAll(/\bif\s*\(/g)) {
+    const condOpen = match.index + match[0].length - 1;
+    const condEnd = findBalancedDelimiterEnd(masked, condOpen, '(', ')');
+    if (condEnd < 0) continue;
+    const bodyStart = skipWhitespace(masked, condEnd + 1);
+    if (masked[bodyStart] !== '{') continue;
+    const bodyEnd = findBalancedDelimiterEnd(masked, bodyStart, '{', '}');
+    if (bodyEnd < 0) continue;
+
+    const bodyText = stripped.slice(bodyStart + 1, bodyEnd);
+    if (!CONDITIONAL_TARGET_RE.test(bodyText)) continue;
+    if (hasFailureHandlerInRange(stripped, masked, bodyStart + 1, bodyEnd)) continue;
+
+    // 顺着后续 else / else if 链查找是否存在显式失败处置分支
+    let cursor = skipWhitespace(masked, bodyEnd + 1);
+    let hasFailureElse = false;
+    while (masked.slice(cursor, cursor + 4) === 'else' && !/[A-Za-z0-9_$]/.test(masked[cursor + 4] ?? '')) {
+      const afterElse = skipWhitespace(masked, cursor + 4);
+      if (masked.slice(afterElse, afterElse + 2) === 'if' && /\s|\(/.test(masked[afterElse + 2] ?? '')) {
+        const subParen = skipWhitespace(masked, afterElse + 2);
+        if (masked[subParen] !== '(') break;
+        const subParenEnd = findBalancedDelimiterEnd(masked, subParen, '(', ')');
+        if (subParenEnd < 0) break;
+        const subBlock = skipWhitespace(masked, subParenEnd + 1);
+        if (masked[subBlock] !== '{') break;
+        const subBlockEnd = findBalancedDelimiterEnd(masked, subBlock, '{', '}');
+        if (subBlockEnd < 0) break;
+        cursor = skipWhitespace(masked, subBlockEnd + 1);
+        continue;
+      }
+      if (masked[afterElse] === '{') {
+        const elseEnd = findBalancedDelimiterEnd(masked, afterElse, '{', '}');
+        if (elseEnd >= 0 && hasFailureHandlerInRange(stripped, masked, afterElse + 1, elseEnd)) {
+          hasFailureElse = true;
+        }
+      } else {
+        const lineEnd = masked.indexOf('\n', afterElse);
+        const stmtEnd = lineEnd < 0 ? masked.length : lineEnd;
+        if (hasFailureHandlerInRange(stripped, masked, afterElse, stmtEnd)) {
+          hasFailureElse = true;
+        }
+      }
+      break;
+    }
+    if (!hasFailureElse) {
+      const lineNumber = stripped.slice(0, match.index).split('\n').length;
+      hits.push({ lineNumber });
+    }
+  }
+  return hits;
+}
+
+/** 扫描过程脚本中的字面伪断言、条件静默跳过断言标记、裸打印 PASS 与缺少非零退出码保护 */
 async function scanScriptsForPseudoAssertions(featureDir) {
   const findings = [];
   const scriptsDir = path.join(featureDir, 'scripts');
@@ -54,15 +202,25 @@ async function scanScriptsForPseudoAssertions(featureDir) {
     const lines = text.split(/\r?\n/);
 
     lines.forEach((line, index) => {
-      if (/\b(?:check\s*\(\s*true\b|assert(?:\.ok)?\s*\(\s*true\s*(?:,|\))|expect\s*\(\s*true\s*\)\s*\.toBe\s*\(\s*true\s*\))/.test(line)) {
+      const cleanLine = stripCommentsOutsideStringsOnLine(line);
+      if (PSEUDO_ASSERTION_LINE_RE.test(cleanLine)) {
         findings.push(makeFinding(
           'ERROR',
           'PSEUDO_ASSERTION',
-          `${relative}:${index + 1} 存在字面永真伪断言（check(true) / assert(true) / expect(true).toBe(true)）`,
+          `${relative}:${index + 1} 存在字面永真伪断言（assert*(true) / check*(true) / verify*(true) / mark*(true) / expect(true).toBe(true)）`,
           '改为先计算并对比真实状态布尔值，不得对字面 true 做永真断言。',
         ));
       }
     });
+
+    for (const hit of findConditionalMarkerSkips(text)) {
+      findings.push(makeFinding(
+        'WARN',
+        'CONDITIONAL_MARKER_SKIP',
+        `${relative}:${hit.lineNumber} 在无失败 else 分支的 if 块内执行断言或输出 [TCxx-n] 标记，条件为假时可能静默跳过`,
+        '补充 else { ... FAIL/非零退出 } 分支，或在进入条件前完成前置状态硬断言。',
+      ));
+    }
 
     const passLogLines = [];
     lines.forEach((line, index) => {
@@ -510,9 +668,9 @@ async function scanRouteRegistrations(root, featureDir) {
 }
 
 const TRIAGE_VALUES = new Set(['本次修', '转专项', '驳回']);
-const DISPOSITION_VALUES = new Set(['', '—', '已修', '未修', '修错', '改档成立', '改档不成立', '驳回', '转专项']);
+const DISPOSITION_VALUES = new Set(['', '—', '待修', '已修', '未修', '修错', '改档成立', '改档不成立', '驳回', '转专项']);
 
-/** 在 collect 前校验三档分流的列结构与本地枚举，不判断审查语义 */
+/** 在 collect 前校验三档分流 7 列结构与本地枚举 */
 async function scanReviewReportTriage(featureDir) {
   const text = await readFile(path.join(featureDir, 'review-report.md'), 'utf8').catch(() => null);
   if (text === null) return [];
@@ -531,21 +689,20 @@ async function scanReviewReportTriage(featureDir) {
       : [makeFinding('ERROR', 'INVALID_TRIAGE_SCHEMA', `review-report.md:${heading + 1} 缺少三档分流表`, '补齐表头与数据行，或明确写出无发现。')];
   }
   const headers = splitMarkdownRow(lines[headerIndex]);
-  const required = ['编号', '档位', '轮次轨迹', '理由'];
-  const missing = required.filter((name) => !headers.some((cell) => cell.includes(name)));
-  if (!headers.some((cell) => cell.includes('处置状态') || cell.includes('最终状态'))) missing.push('处置状态');
+  const missing = ['编号', '轴', '发现轮', '档位', '状态', '复核轮', '证据与理由']
+    .filter((name) => !headers.some((cell) => cell.includes(name)));
   if (missing.length) {
     findings.push(makeFinding(
       'ERROR',
       'INVALID_TRIAGE_SCHEMA',
       `review-report.md:${headerIndex + 1} 三档分流缺少列：${missing.join('、')}`,
-      '按契约补齐编号、档位、处置状态、轮次轨迹、验证证据与理由列。',
+      '按新契约补齐 7 列：编号、轴、发现轮、档位、状态、复核轮、证据与理由。',
     ));
   }
   const column = (name) => headers.findIndex((cell) => cell.includes(name));
   const tierIndex = column('档位');
-  const finalIndex = headers.findIndex((cell) => cell.includes('处置状态') || cell.includes('最终状态'));
-  const evidenceIndex = column('验证证据');
+  const finalIndex = headers.findIndex((cell) => cell.trim() === '状态' || cell.includes('处置状态'));
+  const evidenceIndex = column('证据与理由');
   let rowCount = 0;
   let hasFixed = false;
   for (let index = headerIndex + 1; index < end && lines[index].includes('|'); index += 1) {
@@ -563,7 +720,7 @@ async function scanReviewReportTriage(featureDir) {
     }
   }
   if (hasFixed && evidenceIndex < 0) {
-    findings.push(makeFinding('ERROR', 'INVALID_TRIAGE_SCHEMA', `review-report.md:${headerIndex + 1} 已修条目需要验证证据列`, '补充验证证据列并填写修复后证据或静态理由。'));
+    findings.push(makeFinding('ERROR', 'INVALID_TRIAGE_SCHEMA', `review-report.md:${headerIndex + 1} 已修条目需要验证证据列`, '补充证据列并填写修复后证据或静态理由。'));
   }
   if (!rowCount && !lines.slice(headerIndex + 1, end).join('\n').includes('无发现')) {
     findings.push(makeFinding('ERROR', 'INVALID_TRIAGE_SCHEMA', `review-report.md:${headerIndex + 1} 三档分流没有数据行`, '无发现时必须明确写出无发现。'));

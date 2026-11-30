@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const PREFLIGHT = fileURLToPath(new URL('../qa-preflight.mjs', import.meta.url));
 const QA_RUN = fileURLToPath(new URL('../qa-run.mjs', import.meta.url));
+const QA_CHECK = fileURLToPath(new URL('../qa-check.mjs', import.meta.url));
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -134,9 +135,9 @@ test('[v2.2-P2-TC02-4] qa-preflight 秒级校验三档分流列与枚举', async
     '审查方式：宿主=Kimi Code；双轴独立审查',
     '',
     '## 三档分流',
-    '| 编号 | 档位 | 处置状态 | 验证证据 | 理由 |',
-    '| --- | --- | --- | --- | --- |',
-    '| P-M1 | 稍后修 | 基本修好 | `evidence/fix.log` | 待定 |',
+    '| 编号 | 档位 | 状态 | 证据与理由 |',
+    '| --- | --- | --- | --- |',
+    '| V1 | 稍后修 | 基本修好 | `evidence/fix.log` · 待定 |',
     '',
   ].join('\n'));
 
@@ -152,9 +153,9 @@ test('[v2.2-P2-TC02-4] qa-preflight 秒级校验三档分流列与枚举', async
     '审查方式：宿主=Kimi Code；双轴独立审查',
     '',
     '## 三档分流',
-    '| 编号 | 档位 | 处置状态 | 轮次轨迹 | 验证证据 | 理由 |',
-    '| --- | --- | --- | --- | --- | --- |',
-    '| P-M1 | 本次修 | 已修 | r1 → r2 已修 | `evidence/fix.log` | |',
+    '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| V1 | Verify | r1 | 本次修 | 已修 | r2 | `evidence/fix.log` |',
     '',
   ].join('\n'));
   const valid = runCli(PREFLIGHT, dir, [feature]);
@@ -407,4 +408,118 @@ test('[v2.2-P2-TC04-5] Playwright 视口退化裁剪从实际 PNG 推断 DPR', a
   });
   const expected = cropPngViewport(source, { x: 1, y: 0, width: 1, height: 2 }, { deviceScaleFactor: 1 });
   assert.deepEqual(await readFile(screenshotPath), expected);
+});
+
+async function makeSyntheticPng(width, height, { blank = false } = {}) {
+  const { crc32 } = await import('node:zlib');
+  const { deflateSync } = await import('node:zlib');
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunk = (type, data) => {
+    const t = Buffer.from(type, 'ascii');
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])) >>> 0, 0);
+    return Buffer.concat([len, t, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 6, 0, 0, 0], 8);
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  // 将整张图像填充为不透明白色，若非空白图则在首像素写入对比色以形成非零亮度方差
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (stride + 1);
+    raw[rowStart] = 0;
+    raw.fill(255, rowStart + 1, rowStart + 1 + stride);
+  }
+  if (!blank) {
+    raw[1] = 10;
+    raw[2] = 20;
+    raw[3] = 30;
+  }
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('v3-T02-2 acceptance 拦截空白截图与窄屏视口缺失，写入 PNG 元数据并放行 DPR=2 竖屏截图', async (t) => {
+  const { dir, feature } = await setupRepo(t);
+  await writeDeep(path.join(feature, 'spec.md'), [
+    '# 规格',
+    '## User Stories',
+    '1. 核心链路含窄屏视口验证',
+    '## 交付命令',
+    '```bash',
+    'node --version',
+    '```',
+  ].join('\n'));
+  const scriptBody = [
+    'const ok = true;',
+    'if (!ok) process.exit(1);',
+    'console.log("[TC01-1] PASS 实测：桌面与窄屏均恢复");',
+  ].join('\n');
+  await writeDeep(path.join(feature, 'scripts/verify.mjs'), scriptBody);
+
+  const makePlan = (shotRef) => [
+    'QA Schema: 4',
+    'QA Mode: inline',
+    'QA Kind: feature',
+    'QA Review Coverage: 2',
+    '',
+    '### TC01: 刷新恢复（含窄屏验证）',
+    '- Priority: P0',
+    '- Covers: 1',
+    '- Seam: browser',
+    '前置：桌面 1440×900 与窄屏 390×844 各执行一次。',
+    '#### 验证断言',
+    '1. 页面恢复完整且布局正常。',
+    '',
+    '## 执行记录',
+    '| 用例 | 断言序号 | 状态 | 证据 | 绑定 | 备注 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| TC01 | 1 | PASS | \`${shotRef}\`、\`evidence/run.log\` | 桌面+窄屏 | |`,
+    '',
+    '## 交付验证',
+    '| 命令 | 证据 |',
+    '| --- | --- |',
+    '| `node --version` | 待执行 |',
+    '',
+    '## 计划变更',
+    '- 无',
+    '',
+  ].join('\n');
+
+  await writeFile(path.join(feature, 'qa-plan.md'), makePlan('screenshots/desktop.png').replace('| PASS |', '| BLOCKED |'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'run', '--', process.execPath, path.join(feature, 'scripts/verify.mjs')]).status, 0);
+
+  // 场景 1：空白 32x32 PNG 阻断 BLANK_SCREENSHOT
+  await writeDeep(path.join(feature, 'screenshots/blank.png'), await makeSyntheticPng(32, 32, { blank: true }));
+  await writeFile(path.join(feature, 'qa-plan.md'), makePlan('screenshots/blank.png'));
+  const blankRes = runCli(QA_CHECK, dir, ['acceptance', feature]);
+  assert.equal(blankRes.status, 1, blankRes.stdout + blankRes.stderr);
+  assert.match(blankRes.stdout, /BLANK_SCREENSHOT/);
+
+  // 场景 2：声明窄屏 390x844 但只有 2356x1029 宽屏大图 → 硬阻断 MISSING_NARROW_VIEWPORT
+  await writeDeep(path.join(feature, 'screenshots/desktop.png'), await makeSyntheticPng(2356, 1029, { blank: false }));
+  await writeFile(path.join(feature, 'qa-plan.md'), makePlan('screenshots/desktop.png'));
+  const missingNarrowRes = runCli(QA_CHECK, dir, ['acceptance', feature]);
+  assert.equal(missingNarrowRes.status, 1, missingNarrowRes.stdout + missingNarrowRes.stderr);
+  assert.match(missingNarrowRes.stdout, /MISSING_NARROW_VIEWPORT/);
+
+  // 场景 3：补充 DPR=2 竖屏 780x1688 非空白 PNG → 正常 PASS 并写 screenshots 元数据进清单
+  await writeDeep(path.join(feature, 'screenshots/mobile.png'), await makeSyntheticPng(780, 1688, { blank: false }));
+  await writeFile(path.join(feature, 'qa-plan.md'), makePlan('screenshots/desktop.png`、`screenshots/mobile.png'));
+  const okRes = runCli(QA_CHECK, dir, ['acceptance', feature]);
+  assert.equal(okRes.status, 0, okRes.stdout + okRes.stderr);
+  const checklist = JSON.parse(await readFile(path.join(feature, '_qa/spec-review-checklist.json'), 'utf8'));
+  assert.equal(checklist.screenshots['screenshots/mobile.png']?.width, 780);
+  assert.equal(checklist.screenshots['screenshots/mobile.png']?.height, 1688);
+  assert.equal(checklist.screenshots['screenshots/mobile.png']?.blank, false);
+  assert.ok(checklist.screenshots['screenshots/mobile.png']?.variance > 0);
+
+  // 场景 4：小尺寸元素裁剪 PNG（320x240）在声明窄屏时不被误判为 MISSING_NARROW_VIEWPORT
+  await writeDeep(path.join(feature, 'screenshots/element-crop.png'), await makeSyntheticPng(320, 240, { blank: false }));
+  await writeFile(path.join(feature, 'qa-plan.md'), makePlan('screenshots/element-crop.png'));
+  const cropRes = runCli(QA_CHECK, dir, ['acceptance', feature]);
+  assert.equal(cropRes.status, 0, cropRes.stdout + cropRes.stderr);
 });

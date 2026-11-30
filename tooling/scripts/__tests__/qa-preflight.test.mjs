@@ -157,3 +157,37 @@ test('亲自复审补强：拦截 assert(true)/expect(true) 伪断言、注释�
   assert.doesNotMatch(out, /NON_WHITELIST_COLOR.*#123456/);
   assert.match(out, /SMALL_TOUCH_TARGET.*DemoCard\.tsx 第 5 行/);
 });
+
+test('v3-T02-1 泛化拦截 assertMark(true)/checkState(true)/verifyOk(true)/markPass(true) 伪断言并提示 if 条件静默跳过', async (t) => {
+  const { dir, feature } = await setupRepo(t);
+  await writeDeep(path.join(feature, 'scripts/verify.mjs'), [
+    'const failures = [];',
+    'function assertMark(cond, code, label) {',
+    '  if (!cond) failures.push(code);',
+    '  console.log(`[${code}] ${cond ? "PASS" : "FAIL"} 实测：${label}`);',
+    '}',
+    'function checkState(v) { return v; }',
+    'function verifyOk(v) { return v; }',
+    'function markPass(v) { return v; }',
+    'const snap = { ok: true, unavailable: null };',
+    'assertMark(snap.ok === true, "TC01-1", "真实条件不误报");',
+    'assertMark(true, "TC08-1", "硬编码伪断言一");',
+    'assertMark(true, "TC08-2", "硬编码伪断言二");',
+    'assertMark(true, "TC08-3", "硬编码伪断言三");',
+    'checkState(true);',
+    'verifyOk(true);',
+    'markPass(true);',
+    'if (snap.unavailable) {',
+    '  assertMark(snap.unavailable.retained, "TC08-4", "无 else 失败分支的条件跳过");',
+    '}',
+    'if (failures.length) process.exit(1);',
+  ].join('\n'));
+
+  const res = spawnSync(process.execPath, [PREFLIGHT, feature], { cwd: dir, encoding: 'utf8' });
+  const out = res.stdout + res.stderr;
+  assert.equal(res.status, 1, out);
+  const pseudoMatches = out.match(/\[ERROR\]\[PSEUDO_ASSERTION\]/g) ?? [];
+  assert.equal(pseudoMatches.length, 6, `应命中 6 处换名伪断言（3 处 assertMark(true) + checkState/verifyOk/markPass），实际：\n${out}`);
+  assert.doesNotMatch(out, /第 10 行.*PSEUDO_ASSERTION/);
+  assert.match(out, /\[WARN\]\[CONDITIONAL_MARKER_SKIP\]/);
+});

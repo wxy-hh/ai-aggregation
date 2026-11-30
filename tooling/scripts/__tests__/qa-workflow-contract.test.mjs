@@ -25,6 +25,20 @@ async function read(path) {
   return readFile(path, 'utf8');
 }
 
+async function readCodeReviewBundle() {
+  const parts = await Promise.all([
+    read('.claude/skills/code-review/SKILL.md'),
+    read('.claude/skills/code-review/references/code-axis.md'),
+    read('.claude/skills/code-review/references/verify-axis.md'),
+    read('.claude/skills/code-review/references/qa-protocol.md'),
+  ]);
+  return parts.join('\n\n');
+}
+
+async function readContractTarget(file) {
+  return file === '.claude/skills/code-review/SKILL.md' ? readCodeReviewBundle() : read(file);
+}
+
 test('领域术语默认只写 GLOSSARY，预览需求不再写入 CONTEXT', async () => {
   const [domain, root, context] = await Promise.all([read(paths.domain), read(paths.root), read(paths.context)]);
   assert.match(domain, /默认只写入 `GLOSSARY\.md`/);
@@ -331,19 +345,20 @@ test('正本与规划器的 Schema 4 示例结构一致', async () => {
   assert.deepEqual(schemaSkeleton(planner), schemaSkeleton(workflow));
 });
 
-test('只有 S-H、P-M、P-W 的驳回须引 ADR，复审只复核这三类改档', async () => {
+test('只有 C/V 的驳回须引 ADR 或契约，复审按 requiredAxes 复核', async () => {
   const [root, directive, customizations, implementSpec] = await Promise.all([
     read(paths.root),
     read(paths.claudeTemplate),
     read(customizationsPath),
     read(paths.implementSpec),
   ]);
-  for (const content of [root, directive, customizations]) {
+  for (const content of [root, directive]) {
     assert.doesNotMatch(content, /[（，；]驳回须引 ADR/);
-    assert.match(content, /S-H、P-M、P-W 驳回须引 ADR 或契约/);
+    assert.match(content, /`?C\/V`?\s*驳回须引 ADR 或契约/);
   }
+  assert.match(customizations, /C<n>`、`V<n>` 驳回须引 ADR 或契约/);
   assert.doesNotMatch(implementSpec, /，驳回或转专项同样由审查者复核/);
-  assert.match(implementSpec, /S-H、P-M、P-W 被驳回或转专项同样由审查者复核/);
+  assert.match(implementSpec, /`C<n>`、`V<n>` 被驳回或转专项须引 ADR 或契约且同样由审查者复核/);
 });
 
 test('implement-spec 缺工单时请用户运行 to-tickets，不由模型调用', async () => {
@@ -380,18 +395,18 @@ test('tdd 复用已确认的 Seam，描述与正文的红绿循环一致', async
 
 test('code-review 定制段包含规范来源、审查绑定与来源纠偏', async () => {
   const [content, customizations] = await Promise.all([
-    read('.claude/skills/code-review/SKILL.md'),
+    readCodeReviewBundle(),
     read(customizationsPath),
   ]);
   for (const text of [content, customizations]) {
-    assert.match(text, /Standards 子代理的规范来源必须包含/);
+    assert.match(text, /Code.*规范来源|成文规范/);
     assert.match(text, /\.claude\/rules\//);
-    assert.match(text, /DESIGN\.md/);
-    assert.match(text, /不得为满足字数限制省略/);
+    assert.match(text, /DESIGN|设计规范/);
+    assert.match(text, /不得为.*省略/);
     assert.match(text, /QA_REVIEW_BINDING/);
-    assert.match(text, /不读取、比较或提示模型差异/);
-    assert.match(text, /不允许同轮原文纠偏|不再允许同轮原文纠偏/);
-    assert.match(text, /待复核编号/);
+    assert.match(text, /不读取、比较或提示.*模型差异/);
+    assert.match(text, /不再允许同轮原文纠偏|不允许同轮原文纠偏/);
+    assert.match(text, /待复核/);
   }
 });
 
@@ -447,7 +462,7 @@ const codeReviewPaths = ['.claude/skills/code-review/SKILL.md', '.claude/skills/
 const workflowPaths = [paths.workflow, paths.workflowTemplate];
 
 async function eachMatch(files, pattern) {
-  for (const file of files) assert.match(await read(file), pattern, file);
+  for (const file of files) assert.match(await readContractTarget(file), pattern, file);
 }
 
 test('[HR-TC07-1] 最终交付命令只在阶段 7 执行，不再 collect 前预跑', async () => {
@@ -457,13 +472,14 @@ test('[HR-TC07-1] 最终交付命令只在阶段 7 执行，不再 collect 前�
     assert.match(content, /QA 工作流在最终代码上通过 qa-run 执行每条交付命令/, file);
     assert.match(content, /阶段 3B 基线命令与阶段 4 TDD 红绿证据仍按原规则执行/, file);
   }
-  assert.match(await read(paths.guide), /不再要求 `collect` 前预跑/);
+  assert.match(await read(paths.guide), /阶段 4 收尾与 `collect` 前默认运行 1 秒 `qa-preflight`/);
 });
 
 test('[ADR-0054] 正本与安装模板写明单轴复审、只读审查、假失败认领与弱档边界', async () => {
   for (const file of workflowPaths) {
     const content = await read(file);
-    assert.match(content, /仅修改分流或轨迹文字/, file);
+    assert.match(content, /requiredAxes/, file);
+    assert.match(content, /仅修改分流文字/, file);
     assert.match(content, /不重跑测试套件、`typecheck`、`lint` 或启动服务/, file);
     assert.match(content, /不得读取同轮另一轴原文/, file);
     assert.match(content, /`no_final_message` 时，先核对/, file);
@@ -478,10 +494,11 @@ test('[ADR-0054] 正本与安装模板写明单轴复审、只读审查、假失
 test('[ADR-0054] 交付前校准保留留痕、受影响轴复审与阶段 7 回退闭环', async () => {
   for (const file of workflowPaths) {
     const content = await read(file);
-    assert.match(content, /## 默认驳回/, file);
-    assert.match(content, /编号与原文位置/, file);
-    assert.match(content, /执行记录、绑定、日志或截图变化时 Spec 轴必须复审/, file);
-    assert.match(content, /过程脚本变化时 Standards 与 Spec 双轴必须复审/, file);
+    assert.match(content, /## 可选建议（不阻断）/, file);
+    assert.match(content, /不进分流表/, file);
+    assert.match(content, /执行记录\/绑定\/日志\/截图或过程脚本变化时 `verify` 必复审/, file);
+    assert.match(content, /允许跨树沿用 `r1` 的 `code` 结论/, file);
+    assert.doesNotMatch(content, /过程脚本变化时 `code` 与 `verify` 双轴必复审/, file);
     assert.match(content, /修改代码或契约文档.*回到阶段 6/, file);
     assert.match(content, /重跑受影响验收与全部交付命令/, file);
     assert.match(content, /阶段 3B 基线命令与阶段 4 TDD 红绿证据仍按原规则执行/, file);
@@ -509,19 +526,18 @@ test('[ADR-0054] 浏览器按场景分流并限制 1–3 条核心主链路', as
   assert.match(await read(paths.setup), /根级直接开发依赖/);
 });
 
-test('[ADR-0054] code-review 为单一中文指令并限制审查执行边界', async () => {
-  const content = await read('.claude/skills/code-review/SKILL.md');
+test('[ADR-0054] code-review 为渐进式披露中文指令并限制审查执行边界', async () => {
+  const content = await readCodeReviewBundle();
   assert.doesNotMatch(content, /Under 400 words/);
-  assert.match(content, /普通审查/);
+  assert.match(content, /普通手动审查/);
   assert.match(content, /git diff <fixed-point>\.\.\.HEAD/);
-  assert.match(content, /仅 QA 工作流调用时/);
+  assert.match(content, /QA 标准 \/ 慢车道审查/);
   assert.doesNotMatch(content, /两轴同时以\*\*前台\*\*/);
   assert.match(content, /上游为 Matt Pocock Skills/);
-  assert.match(content, /Fowler 坏味道基线/);
   assert.match(content, /不得重跑测试套件、`typecheck`、`lint` 或启动服务/);
   assert.match(content, /严禁读取同轮另一轴的 `review\/` 原文/);
   assert.match(content, /严禁跨特性读取其他 `\.scratch\/` 目录/);
-  assert.match(content, /禁止封存后删除 `\.source\.json` 重封/);
+  assert.match(content, /封存后删除 `\.source\.json` 重封/);
 });
 
 test('[ADR-0054] retro 要求跨会话检索与真实原件抽查', async () => {
@@ -550,13 +566,13 @@ test('[HR-TC07-3] 计划变更不得新增冻结断言之外的呈现要求', as
   await eachMatch(workflowPaths, /计划变更不得新增冻结断言之外的呈现要求/);
 });
 
-test('[HR-TC07-4] Spec 轴只按冻结断言原文核对截图，取景不全不编号', async () => {
+test('[HR-TC07-4] Verify 轴只按冻结断言原文核对截图，取景不全不编号', async () => {
   await eachMatch(codeReviewPaths, /只按冻结断言原文核对截图/);
-  await eachMatch(codeReviewPaths, /截图只是取景不全时不编号/);
+  await eachMatch(codeReviewPaths, /取景(?:不全|微偏)[^\n]*不编号/);
 });
 
 test('[HR-TC07-5] 返回截断时保留已有内容并保持待独立审查，禁止追问重写', async () => {
-  await eachMatch(codeReviewPaths, /截断或不完整时(?:照原样落盘|保留已写入内容或按原样处理).*待独立审查.*不得追问、续传或让子代理重写/s);
+  await eachMatch(codeReviewPaths, /截断或不完整时按原样保留.*待独立审查.*不得追问、续传或让子代理重写|不追问、续传或让子代理重写/s);
 });
 
 test('[HR-TC07-6] 原文不得加头注或还原转义，说明写进 review-report', async () => {
@@ -565,26 +581,26 @@ test('[HR-TC07-6] 原文不得加头注或还原转义，说明写进 review-rep
 
 test('[ADR-0066] 取代 HR-TC07-7：复审启用相邻快照机器 delta.diff 并保留全量快照基线', async () => {
   for (const file of [...workflowPaths, ...codeReviewPaths]) {
-    const text = await read(file);
+    const text = await readContractTarget(file);
     assert.match(text, /review-package-delta\.diff/, file);
-    assert.match(text, /全量/, file);
+    assert.match(text, /快照/, file);
   }
 });
 
 test('[HR-TC07-8] 无发现不带编号', async () => {
-  await eachMatch(codeReviewPaths, /「无发现」不带编号/);
+  await eachMatch(codeReviewPaths, /写「无发现」（不带编号）|「无发现」（不带编号）|「无发现」不带编号/);
 });
 
-test('[HR-TC07-9] S-J 默认驳回且不必进表', async () => {
-  await eachMatch(workflowPaths, /S-J 默认驳回且不必进表/);
+test('[HR-TC07-9] 可选建议放文末且不编号不入分流表不复审', async () => {
+  await eachMatch(workflowPaths, /## 可选建议（不阻断）[^\n]*不编号、不进分流表、不触发复审/);
 });
 
-test('[HR-TC07-10] S-J 只报有明确当前成本的问题', async () => {
-  await eachMatch(codeReviewPaths, /S-J 只报有明确当前成本的问题/);
+test('[HR-TC07-10] 可选建议有数量上限且不为凑数提出', async () => {
+  await eachMatch(codeReviewPaths, /可选建议（不阻断）[\s\S]*最多 3 条/);
 });
 
-test('[HR-TC07-11] 对应 spec US 或冻结断言的未核实项必须编号', async () => {
-  await eachMatch(codeReviewPaths, /未核实项对应 spec 的 US 或冻结断言时.*\[P-M<n>\]/s);
+test('[HR-TC07-11] 对应 spec US 或冻结断言的未核实项必须编号为 V<n>', async () => {
+  await eachMatch(codeReviewPaths, /未核实且对应 spec US 或冻结断言.*\[V<n>\]/s);
 });
 
 test('[HR-TC07-12] 基线时不存在的新测试路径不算红灯', async () => {
@@ -638,15 +654,15 @@ test('[LH-TC07] 正本写明宿主无关凭据协议与审查方式说明字段'
   await eachMatch([...workflowPaths, '.claude/skills/code-review/SKILL.md'], /宿主=/);
 });
 
-test('planner 与 Spec 对账要求实际谓词可证伪（QA-PROV TC15-1）', async () => {
+test('planner 与 Verify 对账要求实际谓词可证伪（QA-PROV TC15-1）', async () => {
   const planner = await read(paths.qaPlanner);
   assert.match(planner, /数量、顺序和否定约束/);
   assert.match(planner, /可证伪/);
   for (const file of codeReviewPaths) {
-    const content = await read(file);
-    assert.match(content, /叶子测试的实际断言/, file);
-    assert.match(content, /过程脚本的硬断言/, file);
-    assert.match(content, /实现错误[^\n]*仍(?:然)?会通过[^\n]*P-W/, file);
+    const content = await readContractTarget(file);
+    assert.match(content, /叶子测试的实际断言|沿切片核对实际.*谓词/, file);
+    assert.match(content, /过程脚本.*硬断言/, file);
+    assert.match(content, /实现(?:写)?错[^\n]*仍(?:然|能)?会?通过[^\n]*\[V<n>\]/, file);
   }
 });
 
@@ -659,7 +675,7 @@ test('上游鉴权与额度失败由用户选择处置路径（QA-PROV TC17-1）
 test('可证伪性补强不新增流程或审查角色（QA-PROV TC15-2）', async () => {
   const [workflow, planner] = await Promise.all([read(paths.workflow), read(paths.qaPlanner)]);
   assert.match(workflow, /\[6\. 双轴审查\]/);
-  assert.match(workflow, /Standards[\s\S]*Spec/);
+  assert.match(workflow, /Code[\s\S]*Verify/);
   assert.match(planner, /不额外增加第三名 QA 或裁决代理/);
   assert.doesNotMatch(`${workflow}\n${planner}`, /冻结前独立评审|第三轴|机器语义评分/);
 });
@@ -675,36 +691,36 @@ test('真实 dogfood 仍是不可冒充的发布门禁（QA-PROV TC17-2）', asy
 
 test('code-review 技能要求子代理自写原文并 seal，主代理不得转抄', async () => {
   for (const file of codeReviewPaths) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.match(content, /QA_REVIEW_NONCE/, file);
     assert.match(content, /review-package\.mjs seal/, file);
     assert.match(content, /QA_REVIEW_RECEIPT/, file);
-    assert.match(content, /子代理把最终审查内容直接写入/, file);
-    assert.match(content, /主代理不转抄、不改写、不重算审查原文/, file);
+    assert.match(content, /直接写入.*review\/|直接写入[^\n]*\.scratch/, file);
+    assert.match(content, /主代理.*不转抄、不改写、不重算|不转抄、不改写、不重算/, file);
   }
 });
 
 test('统一 challenge 单轨协议禁止同轮原文纠偏且写明缺 challenge 阻断', async () => {
   for (const file of [...codeReviewPaths, ...workflowPaths]) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.match(content, /不再允许同轮原文纠偏|不允许同轮原文纠偏|不得改原文或重算凭据/, file);
   }
   for (const file of codeReviewPaths) {
-    assert.match(await read(file), /MISSING_REVIEW_CHALLENGE/, file);
+    assert.match(await readContractTarget(file), /MISSING_REVIEW_CHALLENGE/, file);
   }
 });
 
 test('code-review 技能要求可写审查者并禁止主代理自动无头审查', async () => {
   for (const file of codeReviewPaths) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.match(content, /写文件与执行命令权限/, file);
-    assert.match(content, /只读探索型代理不得担任审查者/, file);
+    assert.match(content, /只读探索型代理[^\n]*不得担任审查者/, file);
     assert.match(content, /explore/, file);
     assert.match(content, /coder/, file);
     assert.match(content, /external-session/, file);
     assert.match(content, /主代理不得自动启动 `codex exec`/, file);
     assert.match(content, /派发审查子代理前先选定具备写文件与执行命令权限的 profile/, file);
-    assert.match(content, /不重派替代代理/, file);
+    assert.match(content, /不重派替代(?:代理|子代理)/, file);
   }
 });
 
@@ -786,7 +802,7 @@ test('ADR-0057 正本与安装正本同步对账覆盖、视觉目标、空证�
 });
 
 test('ADR-0057 审查与实现技能落实降噪、失败暂停和最终时序', async () => {
-  const review = await read('.claude/skills/code-review/SKILL.md');
+  const review = await readCodeReviewBundle();
   assert.match(review, /对账覆盖/);
   assert.match(review, /变更成立/);
   assert.match(review, /quota|配额/);
@@ -925,7 +941,7 @@ test('ADR-0065 v2.1 正本、模板与技能同步对账 v2、双指纹免重跑
   }
   const setup = await read(paths.setup);
   assert.match(setup, /templates\/qa-preflight\.mjs/);
-  const reviewSkill = await read('.claude/skills/code-review/SKILL.md');
+  const reviewSkill = await readCodeReviewBundle();
   assert.match(reviewSkill, /抽检范围/);
   assert.match(reviewSkill, /±5/);
 });
@@ -956,13 +972,13 @@ test('[v2.2-TC01-2] 正本、模板与核心技能同步 Batch 0 冻结屏障、
     paths.implementSpec,
     paths.guide,
   ]) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.doesNotMatch(content, /直至打印\s*`?QA_REVIEW_RECEIPT`?/, `${file} 不得保留无限 seal 重试措辞`);
     assert.match(content, /WAITING_HUMAN/, file);
     assert.match(content, /--allow-manual-round|人工显式授权|人工授权/, file);
   }
   for (const file of [...workflowPaths, ...codeReviewPaths]) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.match(content, /SUPERSEDED/, file);
     assert.match(content, /REVIEWER_EDITABLE/, file);
     assert.match(content, /PACKAGE_INVALID/, file);
@@ -1012,14 +1028,14 @@ test('[v2.2-TC02-1] OPT-15 瘦身 CLAUDE 门禁段且 OPT-17 清零教学文档�
   assert.match(setup, /resolving-merge-conflicts/);
 });
 
-test('[v2.2-TC02-2] DESIGN.md 与 code-review 显式分层 S-H 阻断红线与 S-J 建议，不做前缀硬锁', async () => {
+test('[v2.2-TC02-2] DESIGN.md 与 code-review 显式分层 C 阻断红线与文末可选建议，不做前缀硬锁', async () => {
   const design = await read('DESIGN.md');
   assert.match(design, /审查分级指引/);
-  assert.match(design, /S-H/);
-  assert.match(design, /S-J/);
-  const reviewSkill = await read('.claude/skills/code-review/SKILL.md');
-  assert.match(reviewSkill, /真实产品行为|生命周期/);
-  assert.match(reviewSkill, /默认驳回/);
+  assert.match(design, /\[C<n>\]/);
+  assert.match(design, /## 可选建议（不阻断）/);
+  const reviewSkill = await readCodeReviewBundle();
+  assert.match(reviewSkill, /竞态|生命周期/);
+  assert.match(reviewSkill, /## 可选建议（不阻断）/);
   assert.doesNotMatch(reviewSkill, /机器硬锁所有\s*S-J/);
 });
 
@@ -1167,7 +1183,7 @@ test('TC07-1 核心脚本与安装模板保持逐字节一致', async () => {
 
 test('TC07-2 审查格式错误处理与 startedAt 指引同步', async () => {
   const [review, customizations, workflow, workflowTemplate, guide, readme] = await Promise.all([
-    read('.claude/skills/code-review/SKILL.md'),
+    readCodeReviewBundle(),
     read('.claude/skills/setup-qa-workflow/templates/skill-customizations.md'),
     read('docs/agents/qa-workflow.md'),
     read('.claude/skills/setup-qa-workflow/templates/qa-workflow.md'),
@@ -1175,9 +1191,9 @@ test('TC07-2 审查格式错误处理与 startedAt 指引同步', async () => {
     read('tooling/scripts/README.md'),
   ]);
   for (const content of [review, customizations]) {
-    assert.match(content, /## S-H1/);
-    assert.match(content, /## \[S-H1\]/);
-    assert.match(content, /方括号编号引用/);
+    assert.match(content, /## C1/);
+    assert.match(content, /## \[C1\]/);
+    assert.match(content, /## \[V1\]|## V1/);
   }
   for (const content of [workflow, workflowTemplate, guide]) {
     assert.match(content, /\[qa-run\]\[ERROR\]/);
@@ -1213,7 +1229,7 @@ test('S2-TC05-2 工作流正本指南技能与说明同步新鲜度预检 WAITIN
     read(paths.workflow),
     read(paths.workflowTemplate),
     read(paths.guide),
-    read('.claude/skills/code-review/SKILL.md'),
+    readCodeReviewBundle(),
     read(paths.implement),
     read('.claude/skills/setup-qa-workflow/templates/skill-customizations.md'),
     read('tooling/scripts/README.md'),
@@ -1271,7 +1287,7 @@ test('S3-TC01-1 基线默认只读、一次聚合汇报与 tracked/本机环境�
   }
 });
 
-test('S3-TC02-1 测试使用生产不存在事件或形状导致假绿定级为 P-W 或 S-H 且不得归作 S-J', async () => {
+test('S3-TC02-1 测试使用生产不存在事件或形状导致假绿定级为 [V<n>] 且不得降级为可选建议', async () => {
   const targets = [
     '.claude/skills/code-review/SKILL.md',
     customizationsPath,
@@ -1280,11 +1296,11 @@ test('S3-TC02-1 测试使用生产不存在事件或形状导致假绿定级为 
     paths.guide,
   ];
   for (const file of targets) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.match(content, /生产不存在[^\n]*(?:事件|形状)/, file);
     assert.match(content, /假绿/, file);
-    assert.match(content, /不得归作\s*`?S-J`?/, file);
-    assert.match(content, /P-W.*S-H|S-H.*P-W/, file);
+    assert.match(content, /V<n>/, file);
+    assert.doesNotMatch(content, /不得归作\s*`?S-J`?/, file);
   }
 });
 
@@ -1298,11 +1314,11 @@ test('S3-TC02-2 测试夹具优先共享强类型契约与有出处生产形状�
     paths.guide,
   ];
   for (const file of targets) {
-    const content = await read(file);
+    const content = await readContractTarget(file);
     assert.match(content, /共享强类型契约/, file);
     assert.match(content, /有出处的生产形状样本/, file);
-    assert.match(content, /不跨 app 强引[^\n]*构造器/, file);
-    assert.match(content, /不(?:规定|泛化)[^\n]*低风险测试[^\n]*真实工厂/, file);
+    assert.match(content, /不(?:强制)?跨 app (?:强)?引[^\n]*构造器/, file);
+    assert.match(content, /不(?:规定|泛化)[^\n]*低风险[^\n]*真实.*工厂/, file);
   }
 });
 
@@ -1389,7 +1405,7 @@ test('S3-TC05-1 步骤 3 修改的安装模板不含本仓私货且保留模板�
     assert.match(workflowTpl, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
   assert.match(workflowTpl, /默认只读/);
-  assert.match(workflowTpl, /不得归作\s*`?S-J`?/);
+  assert.match(workflowTpl, /假绿/);
   assert.match(shortcutsTpl, /### 批量冲刺/);
   assert.match(shortcutsTpl, /Advisor/);
   assert.match(directive, /\{CORE_LINKS\}/);
@@ -1441,5 +1457,128 @@ test('S4-TC04-2 ADR-0068、工作流正本、模板（零私货）、指南与 R
   }
   for (const token of ['analyzeStaticImportClosure', 'closureHash', 'closureInvalidationReasons']) {
     assert.match(readme, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+});
+
+test('v3-T05-1 code-review 渐进式披露、三车道路由、纯文本禁读 PNG 与模板逐字节同步', async () => {
+  const skillEntry = await read('.claude/skills/code-review/SKILL.md');
+  assert.ok(skillEntry.trim().split(/\r?\n/).length <= 60, 'SKILL.md 主路由不得超过 60 行');
+  assert.doesNotMatch(skillEntry, /disable-model-invocation:\s*true/);
+  for (const token of ['普通手动审查', 'QA 快车道审查', 'QA 标准 / 慢车道审查', 'references/code-axis.md', 'references/verify-axis.md', 'references/qa-protocol.md']) {
+    assert.match(skillEntry, new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+  const relFiles = [
+    'SKILL.md',
+    'references/code-axis.md',
+    'references/verify-axis.md',
+    'references/qa-protocol.md',
+  ];
+  for (const rel of relFiles) {
+    const [live, tpl] = await Promise.all([
+      read(`.claude/skills/code-review/${rel}`),
+      read(`.claude/skills/setup-qa-workflow/templates/code-review/${rel}`),
+    ]);
+    assert.equal(live, tpl, `code-review/${rel} 与安装模板不一致`);
+  }
+  const bundle = await readCodeReviewBundle();
+  assert.match(bundle, /纯文本模型[^\n]*不得尝试读取二进制 PNG 大图/);
+  assert.match(bundle, /取消子代理自跑 `diff` \/ `shasum` 验快照/);
+  assert.match(await read(paths.setup), /templates\/code-review\//);
+});
+
+test('v3-T05-2 工作流文档、实战指南（思考档位建议）、CLAUDE.md（<=65行）与技能同步开工前前置问题新开会话隔离', async () => {
+  const root = await read(paths.root);
+  assert.ok(root.trim().split(/\r?\n/).length <= 65, 'CLAUDE.md 不得超过 65 行');
+  const directive = await read(paths.claudeTemplate);
+  for (const content of [root, directive]) {
+    assert.match(content, /开工\/`init` 前发现非本需求前置问题时建议新开独立会话/);
+  }
+  for (const file of [paths.workflow, paths.workflowTemplate, paths.guide, paths.qaPlanner, paths.implement, paths.implementSpec]) {
+    const content = await read(file);
+    assert.match(content, /开工\/`?init`?\s*前[^。\n]*新开独立会话/, file);
+  }
+  const guide = await read(paths.guide);
+  assert.match(guide, /## 十二、宿主思考档位配置建议/);
+  assert.match(guide, /严格保持\*\*宿主无关\*\*：工具脚本与技能提示词\*\*不探测\*\*/);
+  assert.doesNotMatch(guide, /\|\s*驳回\s*\|\s*驳回\s*\|/, 'guide 分流表状态示例应使用合法枚举 改档成立');
+  for (const file of [paths.root, paths.claudeTemplate, paths.workflow, paths.workflowTemplate, paths.guide, paths.implement]) {
+    assert.doesNotMatch(await read(file), /可选轻量单轴/, `${file} 不应保留旧快车道可选表述`);
+  }
+});
+
+test('v3-T07-1 生产脚本零旧协议残留、6子模块无环、薄入口与零依赖约束及全部模板逐字节零私货同步', async () => {
+  const coreScripts = ['qa-check.mjs', 'review-package.mjs', 'qa-run.mjs', 'qa-spec-review.mjs', 'qa-preflight.mjs', 'qa-browser-helper.mjs'];
+  const subModules = (await readdir('tooling/scripts/qa-check')).filter((n) => n.endsWith('.mjs')).sort();
+  assert.deepEqual(subModules, ['acceptance.mjs', 'plan.mjs', 'provenance.mjs', 'review-triage.mjs', 'script-scan.mjs', 'spec-coverage.mjs']);
+
+  const scriptRelPaths = [...coreScripts, ...subModules.map((name) => `qa-check/${name}`)];
+  const graph = new Map();
+  for (const rel of scriptRelPaths) {
+    const [src, tpl] = await Promise.all([
+      read(`tooling/scripts/${rel}`),
+      read(`.claude/skills/setup-qa-workflow/templates/${rel}`),
+    ]);
+    assert.equal(tpl, src, `templates/${rel} 与 tooling/scripts/${rel} 不一致`);
+    assert.doesNotMatch(src, /r\\d\+-\(\?:standards\|spec\)|r\d+-(?:standards|spec)\.md|spec-axis|\b(?:S-[HJ]|P-[MWX])\d*\b|## 默认驳回|\bstandards\b/, `${rel} 存在旧协议残留`);
+    for (const match of src.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+      assert.ok(match[1].startsWith('node:') || match[1].startsWith('.'), `${rel} 引入外部依赖 ${match[1]}`);
+    }
+    if (rel.startsWith('qa-check/')) {
+      const modName = rel.slice('qa-check/'.length);
+      const deps = [...src.matchAll(/\bfrom\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1].replace(/^\.\//, ''));
+      graph.set(modName, deps);
+    }
+  }
+
+  const visiting = new Set();
+  const visited = new Set();
+  const visit = (node) => {
+    assert.ok(!visiting.has(node), `qa-check 子模块存在循环依赖：${node}`);
+    if (visited.has(node)) return;
+    visiting.add(node);
+    for (const dep of graph.get(node) ?? []) visit(dep);
+    visiting.delete(node);
+    visited.add(node);
+  };
+  for (const node of graph.keys()) visit(node);
+
+  const [entry, rootDoc, skillEntry, workflowLive, workflowTpl] = await Promise.all([
+    read('tooling/scripts/qa-check.mjs'),
+    read(paths.root),
+    read('.claude/skills/code-review/SKILL.md'),
+    read(paths.workflow),
+    read(paths.workflowTemplate),
+  ]);
+  assert.ok(entry.trim().split(/\r?\n/).length <= 180, 'qa-check.mjs 超过 180 行上限');
+  assert.ok(rootDoc.trim().split(/\r?\n/).length <= 65, 'CLAUDE.md 超过 65 行上限');
+  assert.ok(skillEntry.trim().split(/\r?\n/).length <= 60, 'code-review/SKILL.md 超过 60 行上限');
+  for (const token of ['ADR-0069', 'Code', 'Verify', 'requiredAxes', 'INCOMPLETE_TRIAGE', 'BLANK_SCREENSHOT', 'MISSING_NARROW_VIEWPORT']) {
+    assert.match(workflowLive, new RegExp(token), `qa-workflow.md 缺少 ${token}`);
+    assert.match(workflowTpl, new RegExp(token), `templates/qa-workflow.md 缺少 ${token}`);
+  }
+  for (const placeholder of ['{DEV_COMMAND}', '{WEB_PORT}', '{E2E_COMMAND}', '{E2E_DIR}', '{CORE_LINKS}', '{TEST_COMMAND}']) {
+    assert.match(workflowTpl, new RegExp(placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `templates/qa-workflow.md 缺少占位符 ${placeholder}`);
+  }
+
+  const codeReviewFiles = ['SKILL.md', 'references/code-axis.md', 'references/verify-axis.md', 'references/qa-protocol.md'];
+  for (const rel of codeReviewFiles) {
+    const [live, tpl] = await Promise.all([
+      read(`.claude/skills/code-review/${rel}`),
+      read(`.claude/skills/setup-qa-workflow/templates/code-review/${rel}`),
+    ]);
+    assert.equal(tpl, live, `templates/code-review/${rel} 与生产技能不一致`);
+  }
+
+  const templateFiles = [
+    ...scriptRelPaths,
+    ...codeReviewFiles.map((rel) => `code-review/${rel}`),
+    'claude-qa-directive.md',
+    'prompt-shortcuts.md',
+    'qa-workflow.md',
+    'skill-customizations.md',
+  ];
+  for (const rel of templateFiles) {
+    const content = await read(`.claude/skills/setup-qa-workflow/templates/${rel}`);
+    assert.doesNotMatch(content, /@repo\/web|test_user|AI 聚合平台|pnpm (?:qa:|dev:probe|test:tooling)/, `templates/${rel} 含本仓业务私货`);
   }
 });
