@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { splitMarkdownRow } from './qa-spec-review.mjs';
+import { parseSpecCommands, splitMarkdownRow } from './qa-spec-review.mjs';
 
 // DESIGN.md §2.2、§2.3 与 §2.4 白名单固定十六进制色值（统一大写比对）
 const WHITELIST_HEX_COLORS = new Set([
@@ -243,12 +243,6 @@ async function scanScriptsForPseudoAssertions(featureDir) {
   return findings;
 }
 
-function extractSpecCommands(specMarkdown) {
-  const match = specMarkdown.match(/^## 交付命令\s*\n+```[^\n]*\n([\s\S]*?)```/m);
-  if (!match) return null;
-  return match[1].split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
-}
-
 function extractPlanDeliveryCommands(planMarkdown) {
   const lines = planMarkdown.split(/\r?\n/);
   const start = lines.findIndex((line) => /^## 交付验证\s*$/.test(line));
@@ -282,7 +276,7 @@ async function checkDeliveryCommandsConsistency(featureDir) {
       }
     }
   }
-  const specCommands = extractSpecCommands(specText);
+  const specCommands = parseSpecCommands(specText);
   if (specCommands && planCommands) {
     const planSet = new Set(planCommands);
     for (const cmd of specCommands) {

@@ -185,9 +185,12 @@ function runAllAndAcceptance(dir, feature, cases, label, rows) {
 function sealR1(dir, feature, extraRows = []) {
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
   return Promise.all([
+    readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8').then(JSON.parse),
     writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n'),
     writeDeep(path.join(feature, 'review/r1-verify.md'), [
-      '[V1] 示例未闭环项触发进入 r2',
+      '## [V1] 示例未闭环项触发进入 r2',
+      '- 阻断类别：缺失覆盖',
+      '- 定位：`src/runner/core.js:1`',
       '',
       '## 对账覆盖',
       '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -198,9 +201,9 @@ function sealR1(dir, feature, extraRows = []) {
       ...extraRows,
       '',
     ].join('\n')),
-  ]).then(() => {
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  ]).then(([challenge]) => {
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', challenge.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', challenge.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
   });
 }
 
@@ -261,6 +264,7 @@ test('S4-TC02-1 低风险 unit 与 integration 在无关文件改动且换新日
     '- 无范围外改动',
   ].join('\n'));
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
+  const r2Challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   await writeDeep(path.join(feature, 'review/r2-verify.md'), [
     '[V1] 已修',
     '',
@@ -271,7 +275,7 @@ test('S4-TC02-1 低风险 unit 与 integration 在无关文件改动且换新日
     '',
   ].join('\n'));
   const r2Seal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'verify', '--file', 'review/r2-verify.md',
+    'seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', r2Challenge.nonce, '--file', 'review/r2-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'V1',
   ]);
   assert.equal(r2Seal.status, 0, r2Seal.stderr + r2Seal.stdout);

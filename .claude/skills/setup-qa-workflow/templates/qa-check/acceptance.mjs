@@ -29,6 +29,29 @@ import { buildReviewUnits, noRerunReason, reconciliationTable } from './spec-cov
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const NARROW_VIEWPORT_RE = /(?:390\s*[×xX*]\s*844|窄屏|移动视口|移动端|手机端|小屏|viewport\s*[:=]?\s*3\d\d)/i;
+const HANDWRITTEN_COUNT_RE = /[（(]\s*\d+\s*(?:项|条|个)?\s*(?:测试|passed|全绿|通过)/i;
+
+/** 从 qa-run 日志正文提取 Node Test Runner 或 Vitest/Jest 测试计数（忽略 ANSI 控制符） */
+export function summarizeLogTestCounts(logBody) {
+  const escRe = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
+  const body = String(logBody ?? '').replace(escRe, '');
+  const nodePass = body.match(/^\s*[ℹ#]\s*pass\s+(\d+)\s*$/m);
+  const nodeFail = body.match(/^\s*[ℹ#]\s*fail\s+(\d+)\s*$/m);
+  const nodeSkip = body.match(/^\s*[ℹ#]\s*skipped\s+(\d+)\s*$/m);
+  if (nodePass || nodeFail) {
+    const pass = Number(nodePass?.[1] ?? 0);
+    const fail = Number(nodeFail?.[1] ?? 0);
+    const skip = Number(nodeSkip?.[1] ?? 0);
+    return skip > 0 ? `pass ${pass} / fail ${fail} / skipped ${skip}` : `pass ${pass} / fail ${fail}`;
+  }
+  const vitestMatch = body.match(/\bTests\s+(\d+)\s+passed(?:\s*\((\d+)\))?/);
+  if (vitestMatch) {
+    const failMatch = body.match(/\b(\d+)\s+failed\b/);
+    const fail = Number(failMatch?.[1] ?? 0);
+    return `pass ${vitestMatch[1]} / fail ${fail}`;
+  }
+  return null;
+}
 
 /** 零依赖解析截图的 PNG 尺寸、非透明像素方差与空白标记 */
 function inspectPngMetadata(buffer) {
@@ -613,5 +636,31 @@ export async function checkAcceptance(featureDir, plan, context, { maxInheritRou
       ));
     }
   }
+  // OPT-13：自动提取有效证据与交付日志中的真实测试统计，并对交付表手写括号数字给出友好提示
+  const seenLogs = new Map();
+  for (const entries of evidenceByRow.values()) {
+    for (const entry of entries) {
+      if (entry.path?.endsWith('.log') && entry.log?.complete && !seenLogs.has(entry.path)) {
+        seenLogs.set(entry.path, entry.log);
+      }
+    }
+  }
+  for (const item of plan.delivery ?? []) {
+    if (HANDWRITTEN_COUNT_RE.test(item.evidence ?? '')) {
+      notes.push(`交付表提示：\`${item.command}\` 的证据列含手写括号测试数；建议仅保留反引号日志路径，由 acceptance 自动解析日志统计。`);
+    }
+    for (const ref of evidenceReferences(item.evidence ?? '').paths) {
+      if (!ref.endsWith('.log') || seenLogs.has(ref)) continue;
+      const loc = evidenceLocation(featureDir, ref);
+      if (!loc) continue;
+      const parsed = await readFile(loc.absolute, 'utf8').then(parseRunLog, () => null);
+      if (parsed?.complete) seenLogs.set(loc.relative, parsed);
+    }
+  }
+  for (const [logRel, log] of seenLogs.entries()) {
+    const summary = summarizeLogTestCounts(log.body);
+    if (summary) notes.push(`测试日志统计：${logRel}（${summary}）`);
+  }
+
   return { ...summarize(issues, notes), table, reviewUnits, screenshots: screenshotMeta };
 }

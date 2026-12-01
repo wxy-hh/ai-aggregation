@@ -92,10 +92,10 @@ node tooling/scripts/qa-run.mjs .scratch/<feature> gate-acceptance-initial -- no
 # 阶段 6：审查包，再用 Skill 工具调用 code-review
 node tooling/scripts/review-package.mjs collect .scratch/<feature> -- <路径白名单>
 
-# 阶段 6：子代理写原文后按轴封存（每轴一次，宿主名按实际填写）
-node tooling/scripts/review-package.mjs seal .scratch/<feature> --round r1 --axis code --file review/r1-code.md --reviewer-kind subagent --host "<宿主名>"
+# 阶段 6：子代理写原文后按轴封存（每轴一次，宿主名与 --nonce 按实际填写）
+node tooling/scripts/review-package.mjs seal .scratch/<feature> --round r1 --axis code --nonce "<nonce>" --file review/r1-code.md --reviewer-kind subagent --host "<宿主名>"
 # r2 复审按 requiredAxes 执行并追加 --pending-ids；无子代理宿主由用户另开会话或终端审查后用 external-session
-node tooling/scripts/review-package.mjs seal .scratch/<feature> --round r2 --axis verify --file review/r2-verify.md --reviewer-kind subagent --host "<宿主名>" --pending-ids "C1,V1"
+node tooling/scripts/review-package.mjs seal .scratch/<feature> --round r2 --axis verify --nonce "<nonce>" --file review/r2-verify.md --reviewer-kind subagent --host "<宿主名>" --pending-ids "C1,V1"
 
 # 阶段 7：最终机器校验
 node tooling/scripts/qa-run.mjs .scratch/<feature> gate-review-final -- node tooling/scripts/qa-check.mjs review .scratch/<feature>
@@ -177,7 +177,7 @@ qa-run 自身错误统一以 `[qa-run][ERROR]` 开头；调用方必须检查本
 - unit/integration 行写绑定：反引号里是相对仓库根的测试文件，`›` 后是源码里的叶子标题（不用写 describe 路径；参数化测试照抄源码里的 `%s` 写法）。
 - 绑定写错只改这一列，重跑 `qa-check acceptance` 即可，不用重跑测试。
 - 修复已交付特性时，计划头写 `QA Kind: fix`，每个 TC 在 `## 修复前复现` 引用同 argv、更早且 tree 不同的红日志；不改写原特性的执行记录。
-- 新计划声明 `QA Review Coverage: 2`（兼容 `1`）：acceptance 同步生成带 `required` 分级与 PNG 元数据的 SpecReviewChecklist 及预锚精确 `path:line` 的 4 列骨架 `spec-review-skeleton.md`，`Verify` 原文以 4 列表极简一句话反证响应必审项并补充 `## 抽检范围`，全版本须在目标行前后 ±5 行命中真实测试或断言谓词（封堵 `:1` 敷衍，`seal` 宽容放行带括号备注结论）；`seal` 写凭据前会同步拦下格式/对账错漏。依 `ADR-0068` 修正版，低风险 `unit`/`integration` 单元在测试文件、静态导入闭包（支持 `import type` 跳过、`.exec(` 修复、多级 `export *` 递归 barrel 裁剪与入口静态 `vi.mock` 放行）实现源码 `closureHash` 与断言未变且当前树覆盖通过时允许继承；安全/权限/隐私/计费（含闭包路径）、`changed`、`browser`/`api`、非 `PASS` 与「不重跑」永不降级，命中环境变量/动态加载/运行时注入/外部文件或子进程等不可静态排除条件时强制 fail-closed 失效，并由「只改实现、未改测试」变异盲测保障零误继承。计划删改断言、Seam、Covers 或交付命令须写进 `## 计划变更`，变化断言由 `Verify` 轴判 `变更成立/变更不成立`。当前/base 均不存在的白名单新路径须列入 `## 计划新建路径`。
+- 新计划声明 `QA Review Coverage: 2`（旧版五列清单兼容已退役；历史旧计划可省略字段）：acceptance 同步生成带 `required` 分级与 PNG 元数据的 SpecReviewChecklist 及预锚精确 `path:line` 的 4 列骨架 `spec-review-skeleton.md`，`Verify` 原文以 4 列表极简一句话反证响应必审项并补充 `## 抽检范围`，全版本须在目标行前后 ±5 行命中真实测试或断言谓词（封堵 `:1` 敷衍，`seal` 宽容放行带括号备注结论）；`seal` 写凭据前会同步拦下格式/对账错漏。依 `ADR-0068` 修正版，低风险 `unit`/`integration` 单元在测试文件、静态导入闭包（支持 `import type` 跳过、`.exec(` 修复、多级 `export *` 递归 barrel 裁剪与入口静态 `vi.mock` 放行）实现源码 `closureHash` 与断言未变且当前树覆盖通过时允许继承；安全/权限/隐私/计费（含闭包路径）、`changed`、`browser`/`api`、非 `PASS` 与「不重跑」永不降级，命中环境变量/动态加载/运行时注入/外部文件或子进程等不可静态排除条件时强制 fail-closed 失效，并由「只改实现、未改测试」变异盲测保障零误继承。计划删改断言、Seam、Covers 或交付命令须写进 `## 计划变更`，变化断言由 `Verify` 轴判 `变更成立/变更不成立`。当前/base 均不存在的白名单新路径须列入 `## 计划新建路径`。
 - 交付验证原样复制 spec 的 `## 交付命令`，可追加不可删减；阶段 4 收尾与 `collect` 前默认运行 1 秒 `qa-preflight` 清理泛化伪断言（`PSEUDO_ASSERTION`）、过程脚本条件跳过标记（`CONDITIONAL_MARKER_SKIP`）、命令不一致、7 列分流缺漏、英文注释及色值/热区警告。新版审查包以 `evidenceTree` 与 `qaArtifactsDigest` 双指纹判断新鲜度：双指纹均未变时既有同 tree 绿日志免除 `VERIFICATION_BEFORE_REVIEW` 重跑，仅 QA 产物变化报 `STALE_QA_ARTIFACTS`；阶段 7 修码必须回阶段 6，未改代码的环境重试不触发复审。
 - 阶段 5 默认只规划 1–3 条核心真实浏览器主链路与关键视口；组件测试能覆盖的故障注入与分支矩阵不下放到浏览器。
 
@@ -470,7 +470,7 @@ SSR/HMR/SSE 页面永远等不到网络空闲，或者 HTML 出来了但还没�
 
 ---
 
-> 相关文件：正本 `docs/agents/qa-workflow.md`；根规则 `CLAUDE.md`；决策记录 `docs/adr/`（Schema 4 见 ADR-0033，审查来源核验见 ADR-0048，v3 正交双轴见 ADR-0069）；思维快捷键 `docs/agents/prompt-shortcuts.md`。
+> 相关文件：正本 `docs/agents/qa-workflow.md`；根规则 `CLAUDE.md`；决策记录 `docs/adr/`（Schema 4 见 ADR-0033，审查来源核验见 ADR-0048，v3 正交双轴见 ADR-0069，v3.1 模块化护栏与受控续传见 ADR-0070）；思维快捷键 `docs/agents/prompt-shortcuts.md`。
 
 ---
 
@@ -486,3 +486,10 @@ SSR/HMR/SSE 页面永远等不到网络空闲，或者 HTML 出来了但还没�
 | 阶段 6：`Verify` 轴独立审查 | 中（Medium） | `collect` 已预组装 `assertion-slices.md` 与预锚骨架，按谓词反证即可，高档容易产生冗余扩散 |
 
 **图像与纯文本模型提醒**：原生多模态宿主审查 `Verify` 轴时按需查看关键截图；纯文本模型不要试图直接读取二进制 PNG 文件，直接依据 `_qa/review-context/assertion-slices.md` 与 `spec-review-checklist.json` 中的机器 PNG 元数据（宽高、非透明像素方差、`blank` 判定与哈希）完成核验。
+
+**环境变量优先级提醒（Claude Code 示例）**：若本机 `~/.claude/settings.json` 中设置了环境变量 `CLAUDE_CODE_EFFORT_LEVEL=max`，它会作为最高优先级**硬覆盖**会话内 `/effort` 手动切换与子代理思考档位；建议改用顶层 `"effortLevel"` 默认值并在会话内用 `/effort` 按阶段切换（进入阶段 6 前按需降至 `medium` 或 `high`），避免审查子代理长期锁定最高思考档位。
+
+**v3.1 协同实践速览（ADR-0070）**：
+- `.scratch/<feature>/spec.md` 为全程唯一事实源（`to-spec` 按 `1. **US-1**：...` 显式编号并标明 UI 视口）；`r1` 在特性根目录维护 `us-traceability.md`（显式 `US-n` 时必填，数字列表建议补齐；`r2+` 免维护）。
+- 阶段 5 浏览器验收期间禁并发 `build` 破坏 `.next`（打包敏感改动可于阶段 4 收尾进阶段 5 前预跑 1 次并重启探活，终态交付 `build` 留阶段 7）；`withAnonymousContext()` 仅适用 Playwright，`ego-browser` 未登录校验走 `api` 接缝（`redirect: 'manual'`）或独立 Playwright 脚本。
+- 阶段 6 派发前走 `record-dispatch`，派发包自动附带只读快照 `spec.md` 与引用 ADR/`GLOSSARY.md`，按轴独立追踪首审，`seal` 强制校验 `--nonce` 匹配；动码前确认 `check-ready`（`scaffold-report` 同屏拦截未齐轴）；仅正常结束未完成有效 `seal`（明确排除 `INFRA_UNAVAILABLE`）且宿主支持续接时允许走 `record-resume`（硬上限 1 次）+ 固定只读模板 `r<n>-{code,verify}-resume.md`。

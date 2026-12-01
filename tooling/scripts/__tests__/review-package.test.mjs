@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -58,15 +59,24 @@ async function collected(t, { round } = {}) {
 }
 
 function sealArgs(feature, overrides = {}) {
+  let defaultNonce = overrides.nonce;
+  if (defaultNonce === undefined) {
+    try {
+      defaultNonce = JSON.parse(readFileSync(path.join(feature, '_qa', 'review-challenge.json'), 'utf8')).nonce;
+    } catch {
+      defaultNonce = null;
+    }
+  }
   const values = {
     round: 'r1',
     axis: 'code',
     file: 'review/r1-code.md',
     kind: 'subagent',
     host: 'Claude Code',
+    nonce: defaultNonce,
     ...overrides,
   };
-  return [
+  const args = [
     'seal',
     feature,
     '--round', values.round,
@@ -75,6 +85,8 @@ function sealArgs(feature, overrides = {}) {
     '--reviewer-kind', values.kind,
     '--host', values.host,
   ];
+  if (values.nonce) args.push('--nonce', values.nonce);
+  return args;
 }
 
 async function sealStateDigests(feature) {
@@ -116,7 +128,7 @@ async function reReviewFixture(t, { bodyOnly = false, legacyReference = false } 
     '| `node --version` | 待执行 |',
   ].join('\n'));
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 原始硬违规\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 原始硬违规\n');
   await writeFile(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
   await writeFile(
     path.join(feature, 'review', 'r2-code.md'),
@@ -175,7 +187,10 @@ test('快照只包含开工后的修改、创建和删除，不改变 index，�
   assert.deepEqual(new Set(manifest.changedFiles), new Set(['tracked.txt', 'created.txt', 'delete-me.txt', 'existing-untracked.txt']));
   // Schema 4：机器状态只写入 _qa/，特性目录顶层不再生成（TC01-3）
   assert.deepEqual((await readdir(feature)).sort(), ['_qa']);
-  assert.deepEqual((await readdir(path.join(feature, '_qa'))).sort(), ['prechange', 'review-brief.md', 'review-challenge.json', 'review-context', 'review-package.diff', 'review-package.json', 'round-snapshots', 'scope.json']);
+  assert.deepEqual((await readdir(path.join(feature, '_qa'))).sort(), [
+    'prechange', 'review-brief.md', 'review-challenge.json', 'review-context', 'review-dispatch',
+    'review-package.diff', 'review-package.json', 'round-snapshots', 'scope.json', 'skeleton-code.md', 'skeleton-verify.md',
+  ]);
 });
 
 test('开工前未跟踪内容未改变时不会进入审查包', async (t) => {
@@ -447,7 +462,7 @@ test('collect 发放一次性 challenge 并绑定当前审查包', async (t) => 
   assert.equal(challenge.packagedAt, manifest.packagedAt);
 
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r2-code.md'), '[C1] 代码缺陷\n');
+  await writeFile(path.join(feature, 'review', 'r2-code.md'), '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   const seal = sealArgs(feature, { round: 'r2', file: 'review/r2-code.md' });
   const firstSeal = runArgs(dir, seal);
   assert.equal(firstSeal.status, 0, firstSeal.stderr);
@@ -462,7 +477,7 @@ test('collect 发放一次性 challenge 并绑定当前审查包', async (t) => 
 
   const replay = runArgs(dir, seal);
   assert.equal(replay.status, 1);
-  assert.match(replay.stderr, /凭据.*(?:nonce|已存在)/);
+  assert.match(replay.stderr, /PACKAGE_INVALID.*--nonce.*不一致/);
   assert.deepEqual(JSON.parse(await readFile(receiptPath, 'utf8')), firstReceipt);
 
   assert.equal(runArgs(dir, ['collect', feature, '--round', 'r1']).status, 0);
@@ -475,8 +490,9 @@ test('collect 未指定轮次时按现有审查原文推导下一轮', async (t)
   assert.equal(challenge.round, 'r1');
 
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 代码缺陷\n');
-  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '[V1] 缺失\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 代码缺陷\n- 定位：`tracked.txt:1`\n');
+  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '## [V1] 缺失\n- 定位：`tracked.txt:1`\n');
+  await writeFile(path.join(dir, 'tracked.txt'), '修复 r1 后的第一行\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；双轴子代理',
     '',
@@ -496,7 +512,8 @@ test('collect 未指定轮次时按现有审查原文推导下一轮', async (t)
 test('collect 未指定轮次时按最新已有轮次推导（单轴与跳轮）', async (t) => {
   const { dir, feature } = await collected(t);
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 代码缺陷\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 代码缺陷\n- 定位：`tracked.txt:1`\n');
+  await writeFile(path.join(dir, 'tracked.txt'), '修复 r1 单轴后的第一行\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；双轴子代理',
     '',
@@ -509,8 +526,9 @@ test('collect 未指定轮次时按最新已有轮次推导（单轴与跳轮）
   assert.equal(runArgs(dir, ['collect', feature]).status, 0);
   assert.equal(JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8')).round, 'r2');
 
-  await writeFile(path.join(feature, 'review', 'r3-code.md'), '[C2] 补充缺陷\n');
-  await writeFile(path.join(feature, 'review', 'r3-verify.md'), '[V1] 缺失\n');
+  await writeFile(path.join(feature, 'review', 'r3-code.md'), '## [C2] 补充缺陷\n- 定位：`tracked.txt:1`\n');
+  await writeFile(path.join(feature, 'review', 'r3-verify.md'), '## [V1] 缺失\n- 定位：`tracked.txt:1`\n');
+  await writeFile(path.join(dir, 'tracked.txt'), '修复 r3 跳轮后的第一行\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；双轴子代理',
     '',
@@ -533,7 +551,7 @@ test('seal 拒绝与审查包 manifest 不一致的 challenge', async (t) => {
     const challenge = JSON.parse(await readFile(challengePath, 'utf8'));
     await writeFile(challengePath, `${JSON.stringify({ ...challenge, [field]: value }, null, 2)}\n`);
     await mkdir(path.join(feature, 'review'), { recursive: true });
-    await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 代码缺陷\n');
+    await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
     const seal = runArgs(dir, sealArgs(feature));
     assert.equal(seal.status, 1, `${field}: ${seal.stdout}`);
     assert.match(seal.stderr, new RegExp(field));
@@ -544,7 +562,7 @@ test('seal 拒绝与审查包 manifest 不一致的 challenge', async (t) => {
 test('seal 拒绝非法轴值', async (t) => {
   const { dir, feature } = await collected(t);
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 代码缺陷\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   const seal = runArgs(dir, [...sealArgs(feature), '--axis', 'other']);
   assert.equal(seal.status, 1);
   assert.match(seal.stderr, /--axis/);
@@ -552,8 +570,8 @@ test('seal 拒绝非法轴值', async (t) => {
 
 test('seal 生成最小凭据并打印 nonce 与原文哈希', async (t) => {
   const { dir, feature, challenge } = await collected(t);
-  const codeText = '## Code\n[C1] 实现有误\n';
-  const verifyText = '## Verify\n[V2] 缺失\n';
+  const codeText = '## Code\n## [C1] 实现有误\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n';
+  const verifyText = '## Verify\n## [V2] 缺失\n- 阻断类别：缺失覆盖\n- 定位：`tracked.txt:1`\n';
   await mkdir(path.join(feature, 'review'), { recursive: true });
   await writeFile(path.join(feature, 'review', 'r1-code.md'), codeText);
   await writeFile(path.join(feature, 'review', 'r1-verify.md'), verifyText);
@@ -564,9 +582,9 @@ test('seal 生成最小凭据并打印 nonce 与原文哈希', async (t) => {
   assert.equal(codeSeal.stdout.trim(), `QA_REVIEW_RECEIPT: ${challenge.nonce}|${codeHash}`);
   const codeReceipt = JSON.parse(await readFile(path.join(feature, 'review', 'r1-code.source.json'), 'utf8'));
   assert.deepEqual(Object.keys(codeReceipt).sort(), [
-    'axis', 'completedAt', 'diffBytes', 'dispatchedAt', 'errorClass', 'feature', 'host', 'nonce',
-    'repairAndWaitMs', 'reportPath', 'reviewUnits', 'reviewerKind', 'round', 'schemaVersion',
-    'sealAttempts', 'sha256', 'snapshotHash', 'startedAt', 'terminalState', 'treeDigest', 'wallClockMs',
+    'axis', 'completedAt', 'diffBytes', 'dispatchedAt', 'effectiveWallClockMs', 'errorClass', 'feature', 'host',
+    'liveDriftDetected', 'nonce', 'repairAndWaitMs', 'reportPath', 'reviewUnits', 'reviewerKind', 'round',
+    'schemaVersion', 'sealAttempts', 'sha256', 'snapshotHash', 'startedAt', 'terminalState', 'treeDigest', 'wallClockMs',
   ]);
   assert.equal(codeReceipt.schemaVersion, 1);
   assert.equal(codeReceipt.feature, '.scratch/feature');
@@ -597,8 +615,8 @@ test('seal 生成最小凭据并打印 nonce 与原文哈希', async (t) => {
 test('seal 拒绝错误轮次、轴、路径与缺失 challenge', async (t) => {
   const { dir, feature } = await collected(t);
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 代码缺陷\n');
-  await writeFile(path.join(feature, 'review', 'other.md'), '[C1] 其他\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 代码缺陷\n');
+  await writeFile(path.join(feature, 'review', 'other.md'), '## [C1] 其他\n');
 
   const attempts = [
     runArgs(dir, sealArgs(feature, { round: 'r2' })),
@@ -622,12 +640,12 @@ test('seal 拒绝覆盖已存在的凭据', async (t) => {
   const { dir, feature } = await collected(t);
   await mkdir(path.join(feature, 'review'), { recursive: true });
   const report = path.join(feature, 'review', 'r1-code.md');
-  await writeFile(report, '[C1] 代码缺陷\n');
+  await writeFile(report, '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   assert.equal(runArgs(dir, sealArgs(feature)).status, 0);
 
   const receiptPath = path.join(feature, 'review', 'r1-code.source.json');
   const before = await readFile(receiptPath, 'utf8');
-  await writeFile(report, '[C1] 代码缺陷（已修改）\n');
+  await writeFile(report, '## [C1] 代码缺陷（已修改）\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   const second = runArgs(dir, sealArgs(feature));
   assert.equal(second.status, 1);
   assert.match(second.stderr, /已存在|拒绝覆盖/);
@@ -638,7 +656,7 @@ test('凭据只包含元数据与哈希，不包含审查正文', async (t) => {
   const { dir, feature } = await collected(t);
   const secretish = '这是一段不应出现在凭据里的审查正文。';
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), `[C1] ${secretish}\n`);
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), `## [C1] ${secretish}\n- 阻断类别：行为缺陷/竞态\n- 定位：\`tracked.txt:1\`\n`);
   assert.equal(runArgs(dir, sealArgs(feature)).status, 0);
 
   const receiptText = await readFile(path.join(feature, 'review', 'r1-code.source.json'), 'utf8');
@@ -652,7 +670,7 @@ test('凭据只包含元数据与哈希，不包含审查正文', async (t) => {
 test('seal 在复审轮写入待复核编号', async (t) => {
   const { dir, feature } = await collected(t, { round: 'r2' });
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r2-code.md'), '[C1] 代码缺陷\n');
+  await writeFile(path.join(feature, 'review', 'r2-code.md'), '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   const seal = runArgs(dir, [
     ...sealArgs(feature, { round: 'r2', file: 'review/r2-code.md' }),
     '--pending-ids', 'V2, V1',
@@ -823,7 +841,7 @@ test('seal 在写凭据前同步阻断无效原文（无编号、漏待复核、
 test('TC04-1 相同原文重复 seal 失败且四类文件不变', async (t) => {
   const { dir, feature } = await collected(t);
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '[C1] 代码缺陷\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   assert.equal(runArgs(dir, sealArgs(feature)).status, 0);
   const before = await sealStateDigests(feature);
 
@@ -837,9 +855,9 @@ test('TC04-2 修改原文重复 seal 不覆盖 returned 状态', async (t) => {
   const { dir, feature } = await collected(t);
   await mkdir(path.join(feature, 'review'), { recursive: true });
   const report = path.join(feature, 'review', 'r1-code.md');
-  await writeFile(report, '[C1] 代码缺陷\n');
+  await writeFile(report, '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   assert.equal(runArgs(dir, sealArgs(feature)).status, 0);
-  await writeFile(report, '[C1] 代码缺陷（重复代理改写）\n');
+  await writeFile(report, '## [C1] 代码缺陷（重复代理改写）\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   const before = await sealStateDigests(feature);
 
   const replay = runArgs(dir, sealArgs(feature));
@@ -862,7 +880,7 @@ test('TC04-3 startedAt 仅表示首次 seal 尝试事件', async (t) => {
   const failedChallenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   const firstStartedAt = failedChallenge.axes.code.startedAt;
 
-  await writeFile(report, '[C1] 代码缺陷\n');
+  await writeFile(report, '## [C1] 代码缺陷\n- 阻断类别：行为缺陷/竞态\n- 定位：`tracked.txt:1`\n');
   assert.equal(runArgs(dir, sealArgs(feature)).status, 0);
   const receipt = JSON.parse(await readFile(path.join(feature, 'review/r1-code.source.json'), 'utf8'));
   assert.equal(receipt.startedAt, firstStartedAt);
@@ -881,9 +899,9 @@ test('TC06-1 collect 与分流骨架复用同一 FindingId 登记', async (t) =>
   await mkdir(path.join(feature, 'review'), { recursive: true });
   await writeFile(
     path.join(feature, 'review', 'r1-code.md'),
-    '## C2：无方括号标题\n\n[C1] 行首方括号\n\n正文引用 [C9]，不得登记。\n\n## 可选建议（不阻断）\n- 仅作建议，不编号\n',
+    '## C2：无方括号标题\n\n## [C1] 标题方括号\n\n[C8] 裸行首不登记。\n\n正文引用 [C9]，不得登记。\n\n## 可选建议（不阻断）\n- 仅作建议，不编号\n',
   );
-  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '[V1] 缺失\n');
+  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '## [V1] 缺失\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；双轴子代理',
     '',
@@ -902,12 +920,18 @@ test('TC06-1 collect 与分流骨架复用同一 FindingId 登记', async (t) =>
   assert.deepEqual([...challenge.reservedIds].sort(), historical.allIds.sort());
   assert.deepEqual(challenge.nextIds, historical.nextIds);
 
+  // OPT-1：scaffold-report 前须完成当轮 requiredAxes 的双轴 seal
+  await writeFile(path.join(feature, 'review', 'r2-code.md'), '[C1] 已修\n[C2] 已修\n');
+  await writeFile(path.join(feature, 'review', 'r2-verify.md'), '[V1] 已修\n');
+  assert.equal(runArgs(dir, sealArgs(feature, { round: 'r2', file: 'review/r2-code.md', nonce: challenge.nonce, pendingIds: 'C1,C2' })).status, 0);
+  assert.equal(runArgs(dir, sealArgs(feature, { round: 'r2', axis: 'verify', file: 'review/r2-verify.md', nonce: challenge.nonce, pendingIds: 'V1' })).status, 0);
+
   assert.equal(runArgs(dir, ['scaffold-report', feature, '--overwrite']).status, 0);
   const report = await readFile(path.join(feature, 'review-report.md'), 'utf8');
   assert.match(report, /C2/);
   assert.match(report, /C1/);
   assert.match(report, /V1/);
-  assert.doesNotMatch(report, /C9/);
+  assert.doesNotMatch(report, /C8|C9/);
 });
 
 test('TC06-2 seal 与 qa-check 使用同一复审响应语义', async (t) => {
@@ -1124,4 +1148,49 @@ test('S2-TC03-3 验收日志为 FAIL 或含 STALE_EVIDENCE 时 collect 仍以 PA
   const e2eBlocked = runArgs(e2e.dir, ['collect', e2e.feature]);
   assert.equal(e2eBlocked.status, 1);
   assert.match(e2eBlocked.stderr, /PACKAGE_INVALID/);
+});
+
+test('[TC01-1] review-package 七子模块拆分无环并保持薄入口（<=180行）与原有公共导出', async () => {
+  const pkgRoot = path.dirname(SCRIPT);
+  const modDir = path.join(pkgRoot, 'review-package');
+  const mods = (await readdir(modDir)).filter((name) => name.endsWith('.mjs')).sort();
+  assert.deepEqual(mods, [
+    'context-bundle.mjs',
+    'core.mjs',
+    'delta-hunk.mjs',
+    'dispatch-bundle.mjs',
+    'seal.mjs',
+    'snapshot.mjs',
+    'triage-scaffold.mjs',
+  ]);
+
+  const entrySrc = await readFile(SCRIPT, 'utf8');
+  assert.ok(entrySrc.trim().split(/\r?\n/).length <= 180, 'review-package.mjs 入口不得超过 180 行');
+
+  const pkgExports = await import(new URL('../review-package.mjs', import.meta.url));
+  for (const symbol of [
+    'QA_DIR',
+    'RECEIPT_LINE_PATTERN',
+    'assertRequiredAxesReady',
+    'computeEvidenceTreeDigest',
+    'computeQaArtifactsDigest',
+    'computeRequiredAxesForFeature',
+    'computeTreeDigest',
+    'extractChangedFilesFromDiff',
+    'formatReceiptLine',
+    'inScope',
+    'inspectVerifyArtifactsChanged',
+    'isNonContractDoc',
+    'listFiles',
+    'parseRelocationEvidence',
+    'readScope',
+    'resolveFeature',
+    'scanHistoricalFindingIds',
+    'sha256',
+    'sha256FileOrNull',
+    'stripDeliverySection',
+    'stripRelocationPrefix',
+  ]) {
+    assert.ok(pkgExports[symbol] !== undefined, `review-package.mjs 缺少兼容重导出：${symbol}`);
+  }
 });

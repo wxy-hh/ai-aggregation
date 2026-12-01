@@ -130,6 +130,8 @@ test('v3-T04-1 Code/Verify 新双轴、C/V 编号、可选建议不入表、预�
   // 2) Code 轴使用 [C1] 与文末可选建议（不阻断）
   await writeDeep(path.join(feature, 'review/r1-code.md'), [
     '### [C1] `src/service.js:2` 负值价格未返回明确错误提示，直接归零可能掩盖非法调用',
+    '- 阻断类别：Spec缺失',
+    '- 定位：`src/service.js:2`',
     '- 问题归属：Spec 实现边界缺失',
     '- 建议：校验失败显式抛出范围异常或返回状态说明',
     '',
@@ -138,15 +140,16 @@ test('v3-T04-1 Code/Verify 新双轴、C/V 编号、可选建议不入表、预�
     '- 参数顺序亦可保持与调用方一致，不做强制调整。',
     '',
   ].join('\n'));
+  const v3R1Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   const codeSeal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md',
+    'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', v3R1Ch.nonce, '--file', 'review/r1-code.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity',
   ]);
   assert.equal(codeSeal.status, 0, codeSeal.stdout + codeSeal.stderr);
 
   // 3) Verify 轴验证：先测 :1 敷衍与漏响应必审单元必须被阻断，再测宽容括号备注成功 seal
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
-    '[V1] 测试断言覆盖偏窄',
+    '## [V1] 测试断言覆盖偏窄',
     '',
     '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -155,7 +158,7 @@ test('v3-T04-1 Code/Verify 新双轴、C/V 编号、可选建议不入表、预�
     '',
   ].join('\n'));
   const badLine1Seal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md',
+    'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', v3R1Ch.nonce, '--file', 'review/r1-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity',
   ]);
   assert.equal(badLine1Seal.status, 1);
@@ -163,6 +166,8 @@ test('v3-T04-1 Code/Verify 新双轴、C/V 编号、可选建议不入表、预�
 
   await writeFile(path.join(feature, 'review/r1-verify.md'), [
     '### [V1] `tests/service.test.mjs:6` 仅断言正常场景，未覆写负值边界输入',
+    '- 阻断类别：缺失覆盖',
+    '- 定位：`tests/service.test.mjs:6`',
     '- 反证说明：缺少负值 `computeOrderTotal(-1, 2)` 用例',
     '',
     '## 对账覆盖',
@@ -172,7 +177,7 @@ test('v3-T04-1 Code/Verify 新双轴、C/V 编号、可选建议不入表、预�
     '',
   ].join('\n'));
   const verifySeal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md',
+    'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', v3R1Ch.nonce, '--file', 'review/r1-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity',
   ]);
   assert.equal(verifySeal.status, 0, verifySeal.stdout + verifySeal.stderr);
@@ -215,9 +220,10 @@ test('v3-T04-1 Code/Verify 新双轴、C/V 编号、可选建议不入表、预�
     '',
   ].join('\n'));
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
-  await writeFile(path.join(feature, 'review/r2-code.md'), '[C1] 这是一个撞号新发现描述，没有标明复审结论词\n');
+  const v3R2Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+  await writeFile(path.join(feature, 'review/r2-code.md'), '## [C1] 这是一个撞号新发现描述，没有标明复审结论词\n');
   const collisionSeal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'code', '--file', 'review/r2-code.md',
+    'seal', feature, '--round', 'r2', '--axis', 'code', '--nonce', v3R2Ch.nonce, '--file', 'review/r2-code.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'C1',
   ]);
   assert.equal(collisionSeal.status, 1);
@@ -234,10 +240,13 @@ test('v3-T04-2 结构化 7 列分流校验、r2+ INCOMPLETE_TRIAGE 漏修拦截�
   }));
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
+  const t042R1Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 生产边界缺说明\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] 生产边界缺说明\n- 阻断类别：Spec缺失\n- 定位：`src/service.js:1`\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
-    '[V1] 缺少负值测试',
+    '## [V1] 缺少负值测试',
+    '- 阻断类别：缺失覆盖',
+    '- 定位：`tests/service.test.mjs:6`',
     '',
     '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -245,8 +254,8 @@ test('v3-T04-2 结构化 7 列分流校验、r2+ INCOMPLETE_TRIAGE 漏修拦截�
     '| TC01-1 | 已核实（见 V1） | `tests/service.test.mjs:6` 仅正数断言 | 不适用 |',
     '',
   ].join('\n'));
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', t042R1Ch.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', t042R1Ch.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['scaffold-report', feature]).status, 0);
 
   // 1) 未修待办时直接 r2 collect → 必须阻断 INCOMPLETE_TRIAGE
@@ -293,6 +302,7 @@ test('v3-T04-2 结构化 7 列分流校验、r2+ INCOMPLETE_TRIAGE 漏修拦截�
   ].join('\n'));
   const okCollectR2 = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']);
   assert.equal(okCollectR2.status, 0, okCollectR2.stdout + okCollectR2.stderr);
+  const t042R2Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
   await writeFile(path.join(feature, 'review/r2-code.md'), '[C1] 未修：仍直接返回 0 且无错误码\n');
   await writeFile(path.join(feature, 'review/r2-verify.md'), [
@@ -305,11 +315,11 @@ test('v3-T04-2 结构化 7 列分流校验、r2+ INCOMPLETE_TRIAGE 漏修拦截�
     '',
   ].join('\n'));
   assert.equal(runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'code', '--file', 'review/r2-code.md',
+    'seal', feature, '--round', 'r2', '--axis', 'code', '--nonce', t042R2Ch.nonce, '--file', 'review/r2-code.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'C1',
   ]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'verify', '--file', 'review/r2-verify.md',
+    'seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', t042R2Ch.nonce, '--file', 'review/r2-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'V1',
   ]).status, 0);
 
@@ -343,7 +353,7 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
     assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
     assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
 
-    await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] `src/service.js:1` 缺少清晰命名规范\n');
+    await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] `src/service.js:1` 缺少清晰命名规范\n- 阻断类别：规范/ADR红线\n- 定位：`src/service.js:1`\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), [
       '无发现',
       '',
@@ -353,8 +363,9 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
       '| TC01-1 | 已核实 | `tests/service.test.mjs:6` assert.equal(computeOrderTotal(10, 2), 20) | 不适用 |',
       '',
     ].join('\n'));
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    const chA1 = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', chA1.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', chA1.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
 
     // 仅改生产代码，测试文件不变、断言与绑定不变，仅换新证据日志重跑通过
     await writeFile(path.join(dir, 'src/service.js'), 'export function computeOrderTotal(price, count) { return price < 0 || count < 0 ? 0 : price * count; }\n');
@@ -381,7 +392,7 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
 
     await writeFile(path.join(feature, 'review/r2-code.md'), '[C1] 已修：参数命名清晰，未影响逻辑\n无新增发现\n');
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r2', '--axis', 'code', '--file', 'review/r2-code.md',
+      'seal', feature, '--round', 'r2', '--axis', 'code', '--nonce', manifestR2.nonce, '--file', 'review/r2-code.md',
       '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'C1',
     ]).status, 0);
     assert.equal(runCli(QA_RUN, dir, [feature, 'delivery-r2', '--', 'node', '--version']).status, 0);
@@ -405,7 +416,9 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
 
     await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), [
-      '[V1] 测试缺负值用例',
+      '## [V1] 测试缺负值用例',
+      '- 阻断类别：缺失覆盖',
+      '- 定位：`tests/service.test.mjs:6`',
       '',
       '## 对账覆盖',
       '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -413,8 +426,9 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
       '| TC01-1 | 已核实（见 V1） | `tests/service.test.mjs:6` assert.equal(computeOrderTotal(10, 2), 20) | 不适用 |',
       '',
     ].join('\n'));
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    const chB1 = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', chB1.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', chB1.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
 
     // 只改测试文件，不动生产代码
     await writeFile(path.join(dir, 'tests/service.test.mjs'), [
@@ -459,7 +473,7 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
       '',
     ].join('\n'));
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r2', '--axis', 'verify', '--file', 'review/r2-verify.md',
+      'seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', manifestB.nonce, '--file', 'review/r2-verify.md',
       '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'V1',
     ]).status, 0);
     assert.equal(runCli(QA_RUN, dir, [feature, 'delivery-r2', '--', 'node', '--version']).status, 0);
@@ -480,6 +494,7 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
     }));
     assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
     assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
+    const chC1 = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
     await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 示例待修\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), [
       '无发现',
@@ -490,8 +505,8 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
       '| TC01-1 | 已核实 | `tests/service.test.mjs:6` assert.equal(computeOrderTotal(10, 2), 20) | 不适用 |',
       '',
     ].join('\n'));
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', chC1.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', chC1.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
 
     await writeFile(path.join(dir, 'src/service.js'), 'export function computeOrderTotal(p, c) { return (p < 0 || c < 0) ? 0 : p * c; }\n');
     await writeFile(path.join(dir, 'tests/service.test.mjs'), [
@@ -561,7 +576,8 @@ test('v3-C2-r2-删除场景：r2 仅删除生产文件时 review-triage 与 coll
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   const colR1 = runCli(REVIEW_PACKAGE, dir, ['collect', feature]);
   assert.equal(colR1.status, 0, colR1.stdout + colR1.stderr);
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '### [C1] `src/obsolete.js:1` 需移除废弃文件 src/obsolete.js\n');
+  const c2R1Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '### [C1] `src/obsolete.js:1` 需移除废弃文件 src/obsolete.js\n- 阻断类别：明显冗余/死代码\n- 定位：`src/obsolete.js:1`\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现',
     '',
@@ -571,8 +587,8 @@ test('v3-C2-r2-删除场景：r2 仅删除生产文件时 review-triage 与 coll
     '| TC01-1 | 已核实 | `tests/service.test.mjs:4` assert.equal(computeOrderTotal(2, 3), 6) | 不适用 |',
     '',
   ].join('\n'));
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', c2R1Ch.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', c2R1Ch.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
 
   // r2 仅删除 src/obsolete.js（测试不变）
   await rm(path.join(dir, 'src/obsolete.js'));
@@ -606,7 +622,7 @@ test('v3-C2-r2-删除场景：r2 仅删除生产文件时 review-triage 与 coll
     '| TC01-1 | 已核实 | `tests/service.test.mjs:4` assert.equal(computeOrderTotal(2, 3), 6) | 不适用 |',
     '',
   ].join('\n'));
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r2', '--axis', 'verify', '--file', 'review/r2-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', manifest.nonce, '--file', 'review/r2-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
   const revMissing = runCli(QA_CHECK, dir, ['review', feature]);
   assert.notEqual(revMissing.status, 0, 'r2 删除生产文件后缺少 r2-code.md 时 review-triage 不应放行');
   assert.match(revMissing.stdout, /REVIEW_RAW_MISSING/);
@@ -614,7 +630,7 @@ test('v3-C2-r2-删除场景：r2 仅删除生产文件时 review-triage 与 coll
   // 补齐 r2-code.md 后，r2 应可 PASS
   await writeDeep(path.join(feature, 'review/r2-code.md'), '[C1] 已修：已确认删除 src/obsolete.js\n');
   assert.equal(runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'code', '--file', 'review/r2-code.md',
+    'seal', feature, '--round', 'r2', '--axis', 'code', '--nonce', manifest.nonce, '--file', 'review/r2-code.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'C1',
   ]).status, 0);
   assert.equal(runCli(QA_RUN, dir, [feature, 'delivery-r2', '--', 'node', '--version']).status, 0);

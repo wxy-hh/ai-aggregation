@@ -7,7 +7,8 @@
  * - `acquireQaPage()`：按 TaskSpace ownership 接管或新建页面；
  * - `createMarker()` / `assertNoRateLimit()`：统一断言标记、退出码与 429 限流拦截；
  * - `captureTargetGeometry()`：硬断言后优先元素 `locator.screenshot()`，失败才按实际 DPR 退化裁剪视口；
- * - `captureMobileGeometry()`：在显式目标截图外增加移动视口设置与复位。
+ * - `captureMobileGeometry()`：在显式目标截图外增加移动视口设置与复位；
+ * - `withAnonymousContext()`：为未登录或需清存储用例创建独立无痕上下文，并在结束或异常时强制关闭，不污染管理员会话。
  * - 精确 390px 且含真实点击时优先原生 Playwright；仅复用桌面登录态时使用 ego-browser。
  */
 
@@ -367,4 +368,27 @@ export async function captureMobileGeometry(page, {
     }
   }
   throw new TypeError('页面对象既不支持 page.cdp 也不支持 page.setViewportSize，无法切换移动视口');
+}
+
+/**
+ * 为清理存储或未登录隔离用例提供独立无痕匿名上下文（仅适用 Playwright），并在正常/异常退出后强制关闭，避免污染管理员已登录会话。
+ * 使用 `ego-browser` 时严禁在复用管理员登录态的同一 TaskSpace 内清存储：纯未登录重定向/鉴权校验优先走 `api` 接缝（`fetch(url, { redirect: 'manual' })` 断言 `307`→`/login` 或 `401`）；需渲染未登录页面时另写独立 Playwright 脚本调本函数。
+ * @param {{ newContext: Function }} browser Playwright Browser 实例
+ * @param {(ctx: { context: object, page: object }) => Promise<*>} fn 隔离执行回调
+ * @param {object} [contextOptions] 额外透传给 newContext 的选项（默认强制清除 storageState）
+ */
+export async function withAnonymousContext(browser, fn, contextOptions = {}) {
+  if (typeof browser?.newContext !== 'function') {
+    throw new TypeError('withAnonymousContext 需要具备 newContext 方法的浏览器实例');
+  }
+  if (typeof fn !== 'function') {
+    throw new TypeError('withAnonymousContext 需要传入回调函数');
+  }
+  const context = await browser.newContext({ storageState: undefined, ...contextOptions });
+  try {
+    const page = await context.newPage();
+    return await fn({ context, page });
+  } finally {
+    await context.close().catch(() => {});
+  }
 }

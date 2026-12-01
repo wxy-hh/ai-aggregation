@@ -2,9 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 
-export const SPEC_REVIEW_CHECKLIST_VERSION = 1;
 export const SPEC_REVIEW_CHECKLIST_V2 = 2;
-export const SUPPORTED_CHECKLIST_VERSIONS = new Set([SPEC_REVIEW_CHECKLIST_VERSION, SPEC_REVIEW_CHECKLIST_V2]);
 export const SPEC_REVIEW_CHECKLIST_FILE = '_qa/spec-review-checklist.json';
 export const SPEC_REVIEW_SKELETON_FILE = '_qa/spec-review-skeleton.md';
 
@@ -15,7 +13,6 @@ export const PLACEHOLDER_ID_EXAMPLE = /(?:仅作|后续)?(?:真实缺陷的)?编
 const FINDING_DEFINITION_PATTERNS = [
   /^\s{0,3}#{1,6}\s+(?:\*\*)?\[([CV]\d+)\](?:\*\*)?(?=\s|[:：—–-]|$)/,
   /^\s{0,3}#{1,6}\s+(?:\*\*)?([CV]\d+)(?:\*\*)?(?=\s|[:：—–-]|$)/,
-  /^(?:\*\*)?\[([CV]\d+)\](?:\*\*)?(?=\s|[:：—–-]|$)/,
 ];
 const NO_FINDING_PREFIX_SOURCE = '(?:本轮|本次审查)';
 const NO_FINDING_CORE = new RegExp(`^(?:${NO_FINDING_PREFIX_SOURCE})?无(?:新增|新)?(?:审查)?(?:发现|编号)$`);
@@ -37,6 +34,19 @@ export function stripOptionalSuggestionsSection(markdown) {
   return out.join('\n');
 }
 
+export const CODE_BLOCKING_CATEGORIES = new Set([
+  'Spec缺失',
+  '行为缺陷/竞态',
+  '安全/权限',
+  '明显冗余/死代码',
+  '规范/ADR红线',
+]);
+export const VERIFY_BLOCKING_CATEGORIES = new Set([
+  '假绿/不可证伪',
+  '证据失真/跳过',
+  '缺失覆盖',
+]);
+
 const COVERAGE_HEADING = /^## 对账覆盖\s*$/;
 const CASE_ASSERTION_ID = /^TC\d+-\d+$/;
 const SCRIPTED_SEAMS = new Set(['browser', 'api']);
@@ -55,7 +65,7 @@ export function hasPredicateInText(text) {
   return false;
 }
 
-/** 只提取标题主编号与历史行首方括号定义（已排除文末可选建议），不把正文引用或示例登记为发现 */
+/** 只提取标题主编号（已排除文末可选建议），不把正文引用或示例登记为发现 */
 export function parseFindingDefinitions(markdown) {
   const findings = [];
   const lines = stripOptionalSuggestionsSection(markdown).split(/\r?\n/);
@@ -165,6 +175,28 @@ export function computeQaPlanDigest(markdown) {
   return createHash('sha256').update(stripDeliverySection(markdown), 'utf8').digest('hex');
 }
 
+/**
+ * 读取 spec 的 `## 交付命令`：取该段第一个围栏代码块中的非空行作为命令，跳过 `#` 注释行。
+ * 标题与代码块之间允许有说明文字；qa-check 与 qa-preflight 共用这一条解析规则，避免两处判定分叉。
+ */
+export function parseSpecCommands(markdown) {
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  const heading = lines.findIndex((line) => /^## 交付命令\s*$/.test(line));
+  if (heading < 0) return null;
+  const sectionEnd = lines.findIndex((line, index) => index > heading && /^##\s/.test(line));
+  const body = lines.slice(heading + 1, sectionEnd < 0 ? lines.length : sectionEnd);
+  const start = body.findIndex((line) => /^\s*(?:```|~~~)/.test(line));
+  if (start < 0) return null;
+  const fence = body[start].trim().slice(0, 3);
+  const commands = [];
+  for (const line of body.slice(start + 1)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith(fence)) break;
+    if (trimmed && !trimmed.startsWith('#')) commands.push(trimmed);
+  }
+  return commands.length ? commands : null;
+}
+
 /** 解析 qa-run v1 日志文件头尾字段与命令输出正文 */
 export function parseRunLog(text) {
   const lines = String(text ?? '').split(/\r?\n/);
@@ -262,34 +294,26 @@ export function isFreshAcceptanceGateLog(log, expectedTree, { allowAssertionBloc
   return codes.length > 0 && codes.every((code) => code === 'ASSERTION_BLOCKED');
 }
 
-/** 由对账表内部行生成稳定、可移植的 Spec 审查清单（支持 v1 与 v2，并可选附加分组 reviewUnits 与新鲜度摘要） */
+/** 由对账表内部行生成稳定、可移植的 Spec 审查清单（单轨 Coverage v2，附分组 reviewUnits 与新鲜度摘要） */
 export function specReviewChecklistDocument(
   table,
-  { version = SPEC_REVIEW_CHECKLIST_VERSION, reviewUnits, evidenceTree, qaPlanDigest, screenshots } = {},
+  { version = SPEC_REVIEW_CHECKLIST_V2, reviewUnits, evidenceTree, qaPlanDigest, screenshots } = {},
 ) {
-  if (!SUPPORTED_CHECKLIST_VERSIONS.has(version)) {
-    throw new Error(`不支持的 Spec 审查清单版本：${version}`);
+  if (version !== SPEC_REVIEW_CHECKLIST_V2) {
+    throw new Error(`不支持的 Spec 审查清单版本：${version}；当前仅支持 v2`);
   }
-  const rows = table.map((row) => {
-    const base = {
-      id: row.id,
-      status: row.status,
-      assertion: row.assertion,
-      actual: row.actual,
-      seam: row.seam,
-      sourceCandidates: [...(row.sourceCandidates ?? [])],
-      changed: Boolean(row.changed),
-    };
-    if (version === SPEC_REVIEW_CHECKLIST_V2) {
-      return {
-        ...base,
-        priority: String(row.priority ?? 'P1'),
-        required: typeof row.required === 'boolean' ? row.required : isRequiredSpecRow(row),
-        ...(row.samplingReason ? { samplingReason: String(row.samplingReason) } : {}),
-      };
-    }
-    return base;
-  });
+  const rows = table.map((row) => ({
+    id: row.id,
+    status: row.status,
+    assertion: row.assertion,
+    actual: row.actual,
+    seam: row.seam,
+    sourceCandidates: [...(row.sourceCandidates ?? [])],
+    changed: Boolean(row.changed),
+    priority: String(row.priority ?? 'P1'),
+    required: typeof row.required === 'boolean' ? row.required : isRequiredSpecRow(row),
+    ...(row.samplingReason ? { samplingReason: String(row.samplingReason) } : {}),
+  }));
   const hasScreenshots = screenshots && typeof screenshots === 'object' && Object.keys(screenshots).length > 0;
   const payload = {
     version,
@@ -373,8 +397,8 @@ export function parseSpecReviewChecklist(text) {
   } catch {
     throw new Error('无效 Spec 审查清单：不是有效 JSON');
   }
-  if (!SUPPORTED_CHECKLIST_VERSIONS.has(value?.version) || !Array.isArray(value.rows)) {
-    throw new Error('无效 Spec 审查清单：version 必须为 1 或 2 且 rows 必须为数组');
+  if (value?.version !== SPEC_REVIEW_CHECKLIST_V2 || !Array.isArray(value.rows)) {
+    throw new Error('无效 Spec 审查清单：version 必须为 2 且 rows 必须为数组');
   }
   if (value.evidenceTree !== undefined && (typeof value.evidenceTree !== 'string' || !value.evidenceTree.trim())) {
     throw new Error('无效 Spec 审查清单：evidenceTree 必须为非空字符串');
@@ -392,7 +416,7 @@ export function parseSpecReviewChecklist(text) {
       || typeof row.changed !== 'boolean') {
       throw new Error(`无效 Spec 审查清单行：${row?.id ?? '未知 ID'}`);
     }
-    if (value.version === SPEC_REVIEW_CHECKLIST_V2 && typeof row.required !== 'boolean') {
+    if (typeof row.required !== 'boolean') {
       throw new Error(`无效 v2 Spec 审查清单行（缺少布尔字段 required）：${row?.id ?? '未知 ID'}`);
     }
   }
@@ -476,26 +500,24 @@ function samplingSection(markdown) {
   return lines.slice(start + 1, end < 0 ? lines.length : end).filter((line) => line.trim().length > 0);
 }
 
-/** 解析 Spec 原文的结构化响应；v1 为五列，v2 为四列（去掉手工抄写实测列） */
-export function parseSpecReviewCoverage(markdown, { version = SPEC_REVIEW_CHECKLIST_VERSION } = {}) {
-  const expectedCols = version === SPEC_REVIEW_CHECKLIST_V2 ? 4 : 5;
+/** 解析 Verify 轴原文的结构化四列对账覆盖响应 */
+export function parseSpecReviewCoverage(markdown, { version = SPEC_REVIEW_CHECKLIST_V2 } = {}) {
+  if (version !== SPEC_REVIEW_CHECKLIST_V2) {
+    throw new Error(`不支持的对账覆盖版本：${version}；仅支持 v2 四列表`);
+  }
   const rows = [];
   for (const line of coverageSection(markdown)) {
     if (!line.trim().startsWith('|')) continue;
     const cells = splitCoverageRow(line);
     if (!cells?.length || cells[0] === '审查项' || cells.every((cell) => /^:?-{3,}:?$/.test(cell))) continue;
-    if (cells.length !== expectedCols) {
-      throw new Error(version === SPEC_REVIEW_CHECKLIST_V2 ? 'v2 对账覆盖表必须恰好为四列' : '对账覆盖表必须恰好为五列');
+    if (cells.length !== 4) {
+      throw new Error('v2 对账覆盖表必须恰好为四列');
     }
     const ids = cells[0].split(/[、,，\s]+/).map((item) => item.trim()).filter(Boolean);
     if (!ids.length || ids.some((id) => !CASE_ASSERTION_ID.test(id))) {
       throw new Error(`对账覆盖表含非法 TC-断言 ID：${cells[0]}`);
     }
-    if (version === SPEC_REVIEW_CHECKLIST_V2) {
-      rows.push({ ids, actual: '', verdict: cells[1], source: cells[2], change: cells[3] });
-    } else {
-      rows.push({ ids, actual: cells[1], verdict: cells[2], source: cells[3], change: cells[4] });
-    }
+    rows.push({ ids, actual: '', verdict: cells[1], source: cells[2], change: cells[3] });
   }
   return { rows };
 }
@@ -587,7 +609,7 @@ function makeIssue(code, level, message, hint = '') {
 
 /** 核对 Spec 审查原文对账覆盖完整性、谓词窗口引用真实性与抽检范围 */
 export async function specReviewCoverageIssues(root, featureDir, checklist, markdown, { snapshotRoot = null } = {}) {
-  const version = checklist.version ?? SPEC_REVIEW_CHECKLIST_VERSION;
+  const version = checklist.version;
   const issues = [];
   let coverage;
   try {
@@ -619,9 +641,6 @@ export async function specReviewCoverageIssues(root, featureDir, checklist, mark
         continue;
       }
       seen.add(id);
-      if (version === SPEC_REVIEW_CHECKLIST_VERSION && response.actual !== row.actual) {
-        issues.push(makeIssue('SPEC_REVIEW_BINDING_MISMATCH', 'FAIL', `${id} 的实测值或绑定未逐字复制清单`));
-      }
       if (coreVerdict === '未核实') {
         issues.push(makeIssue('SPEC_REVIEW_INCOMPLETE', 'BLOCKED', `${id} 仍标记为未核实；须核实或按规则形成 V<n> 阻断项`));
       }
@@ -661,48 +680,141 @@ export async function specReviewCoverageIssues(root, featureDir, checklist, mark
   const inheritedIds = new Set(units ? units.filter((u) => u.verificationStatus === 'inherited').flatMap((u) => u.rowIds) : []);
   const sampledIds = new Set(units ? units.filter((u) => u.verificationStatus === 'sampled').flatMap((u) => u.rowIds) : []);
 
-  const requiredRows = version === SPEC_REVIEW_CHECKLIST_V2
-    ? checklist.rows.filter((row) => (
-        units
-          ? !inheritedIds.has(row.id) && !sampledIds.has(row.id) && row.required
-          : row.required
-      ))
-    : checklist.rows;
+  const requiredRows = checklist.rows.filter((row) => (
+    units
+      ? !inheritedIds.has(row.id) && !sampledIds.has(row.id) && row.required
+      : row.required
+  ));
   const missing = requiredRows.map((row) => row.id).filter((id) => !seen.has(id));
   if (missing.length) {
     issues.push(makeIssue('SPEC_REVIEW_COVERAGE_MISSING', 'BLOCKED', `Spec 原文缺少必审项对账覆盖：${missing.join('、')}`));
   }
 
-  if (version === SPEC_REVIEW_CHECKLIST_V2) {
-    const optionalRows = checklist.rows.filter((row) => (
-      units
-        ? sampledIds.has(row.id)
-        : !row.required
-    ));
-    const uncoveredOptionalRows = optionalRows.filter((row) => !seen.has(row.id));
-    if (uncoveredOptionalRows.length) {
-      const hasSamplingHeading = /^## 抽检范围\s*$/m.test(markdown);
-      const optionalFiles = [...new Set(uncoveredOptionalRows.flatMap((row) => row.sourceCandidates.map((item) => path.posix.basename(item))))];
-      const samplingLines = samplingSection(markdown);
-      const samplingText = samplingLines.join('\n');
-      const hasValidSamplingHeading = hasSamplingHeading
-        && samplingLines.length > 0
-        && !/<请写出/.test(samplingText)
-        && (!optionalFiles.length || optionalFiles.some((name) => samplingText.includes(name)));
-      const mentionsSampling = /抽检/.test(markdown)
-        && !/<请写出/.test(markdown)
-        && (!optionalFiles.length || optionalFiles.some((name) => markdown.includes(name)));
-      if (!hasValidSamplingHeading && !mentionsSampling) {
-        issues.push(makeIssue(
-          'SPEC_REVIEW_SAMPLING_MISSING',
-          'BLOCKED',
-          `v2 清单含 ${uncoveredOptionalRows.length} 条常规通过项，但 Spec 原文缺少有效 ## 抽检范围 或未说明实际抽检结果`,
-          '在 Spec 审查原文补充 ## 抽检范围 填写抽检文件范围及结果，不得留空或保留骨架 <请写出...> 占位符',
-        ));
-      }
+  const optionalRows = checklist.rows.filter((row) => (
+    units
+      ? sampledIds.has(row.id)
+      : !row.required
+  ));
+  const uncoveredOptionalRows = optionalRows.filter((row) => !seen.has(row.id));
+  if (uncoveredOptionalRows.length) {
+    const hasSamplingHeading = /^## 抽检范围\s*$/m.test(markdown);
+    const optionalFiles = [...new Set(uncoveredOptionalRows.flatMap((row) => row.sourceCandidates.map((item) => path.posix.basename(item))))];
+    const samplingLines = samplingSection(markdown);
+    const samplingText = samplingLines.join('\n');
+    const hasValidSamplingHeading = hasSamplingHeading
+      && samplingLines.length > 0
+      && !/<请写出/.test(samplingText)
+      && (!optionalFiles.length || optionalFiles.some((name) => samplingText.includes(name)));
+    const mentionsSampling = /抽检/.test(markdown)
+      && !/<请写出/.test(markdown)
+      && (!optionalFiles.length || optionalFiles.some((name) => markdown.includes(name)));
+    if (!hasValidSamplingHeading && !mentionsSampling) {
+      issues.push(makeIssue(
+        'SPEC_REVIEW_SAMPLING_MISSING',
+        'BLOCKED',
+        `v2 清单含 ${uncoveredOptionalRows.length} 条常规通过项，但 Spec 原文缺少有效 ## 抽检范围 或未说明实际抽检结果`,
+        '在 Spec 审查原文补充 ## 抽检范围 填写抽检文件范围及结果，不得留空或保留骨架 <请写出...> 占位符',
+      ));
     }
   }
 
+  return issues;
+}
+
+function cleanFieldValue(raw) {
+  return String(raw ?? '').trim().replace(/^[*_`]+|[*_`]+$/g, '').trim();
+}
+
+/** 解析单个定位主锚点：支持 <path>:<line>（可带范围尾缀与空白后置说明）与 <path>（缺失/新建），禁止裸行号与粘连非法字符 */
+export function parsePrimaryLocationAnchor(locationRaw) {
+  const head = String(locationRaw ?? '').split(/[,，;；]/)[0]?.trim() ?? '';
+  if (!head) return null;
+
+  const missingMatch = head.match(/^`?([^`:\s（(]+)`?\s*[（(]缺失\/新建[）)]/);
+  if (missingMatch) {
+    const filePath = path.posix.normalize(missingMatch[1].replaceAll('\\', '/')).replace(/^\.\//, '');
+    if (!filePath || filePath.startsWith(':') || (!filePath.includes('/') && !filePath.includes('.'))) return null;
+    return { kind: 'missing', path: filePath, line: null, raw: `${filePath}（缺失/新建）` };
+  }
+
+  const lineMatch = head.match(/^`?([^`:\s]+):(\d+)(?:-\d+)?`?(?:\s*[（(][^）)]*[）)]|\s+[^\n]*)?$/);
+  if (lineMatch) {
+    const filePath = path.posix.normalize(lineMatch[1].replaceAll('\\', '/')).replace(/^\.\//, '');
+    const lineNum = Number(lineMatch[2]);
+    if (!filePath || filePath.startsWith(':') || (!filePath.includes('/') && !filePath.includes('.')) || !Number.isInteger(lineNum) || lineNum < 1) {
+      return null;
+    }
+    return { kind: 'line', path: filePath, line: lineNum, raw: `${filePath}:${lineNum}` };
+  }
+  return null;
+}
+
+/** 解析审查原文中的结构化新发现列表（传入历史已登记编号集合 knownIds 时按编号集合排除复审回应；未传时兼容按标题状态词过滤） */
+export function parseStructuredFindings(markdown, { knownIds = null } = {}) {
+  const cleaned = stripOptionalSuggestionsSection(markdown);
+  const lines = cleaned.split(/\r?\n/);
+  const knownSet = knownIds !== null && knownIds !== undefined
+    ? (knownIds instanceof Set ? knownIds : new Set(knownIds))
+    : null;
+  const defs = parseFindingDefinitions(cleaned).filter((def) => (
+    knownSet ? !knownSet.has(def.id) : !REREVIEW_STATUS_PATTERN.test(def.line)
+  ));
+  const items = [];
+  for (const def of defs) {
+    let endIndex = lines.length;
+    for (let idx = def.lineIndex + 1; idx < lines.length; idx += 1) {
+      if (/^\s{0,3}#{1,6}\s/.test(lines[idx])) {
+        endIndex = idx;
+        break;
+      }
+    }
+    let category = null;
+    let locationRaw = null;
+    for (const bodyLine of lines.slice(def.lineIndex + 1, endIndex)) {
+      const catMatch = bodyLine.match(/^\s*(?:[-*+]\s+)?(?:\*\*)?阻断类别(?:\*\*)?\s*[:：]\s*(.+)$/);
+      if (catMatch && category === null) category = cleanFieldValue(catMatch[1]);
+      const locMatch = bodyLine.match(/^\s*(?:[-*+]\s+)?(?:\*\*)?定位(?:\*\*)?\s*[:：]\s*(.+)$/);
+      if (locMatch && locationRaw === null) locationRaw = locMatch[1].trim();
+    }
+    items.push({
+      id: def.id,
+      lineIndex: def.lineIndex,
+      category,
+      locationRaw,
+      anchor: parsePrimaryLocationAnchor(locationRaw),
+    });
+  }
+  return items;
+}
+
+/** OPT-7 精准结构化校验：仅校验阻断类别枚举合法性与定位锚点合法性，绝不做自由文本正则评判 */
+export function validateStructuredFindings(markdown, axis, { knownIds = null } = {}) {
+  const allowedCategories = axis === 'code'
+    ? CODE_BLOCKING_CATEGORIES
+    : axis === 'verify'
+      ? VERIFY_BLOCKING_CATEGORIES
+      : null;
+  if (!allowedCategories) return [];
+  const issues = [];
+  const allowedText = [...allowedCategories].join(' / ');
+  for (const item of parseStructuredFindings(markdown, { knownIds })) {
+    if (!item.category || !allowedCategories.has(item.category)) {
+      issues.push(makeIssue(
+        'FINDING_CATEGORY_INVALID',
+        'FAIL',
+        `${item.id} 缺少合法「阻断类别」（收到：${item.category ?? '空'}），只允许：${allowedText}。`,
+        `补充合法「- 阻断类别：<枚举>」；不属实阻断请移至文末「## 可选建议（不阻断）」且不要编号。`,
+      ));
+    }
+    if (!item.anchor) {
+      issues.push(makeIssue(
+        'FINDING_LOCATION_INVALID',
+        'FAIL',
+        `${item.id} 缺少合法「定位」主锚点（收到：${item.locationRaw ?? '空'}）。`,
+        '补充「- 定位：`<relative/path>:<line>`」或对缺失类写「- 定位：`<relative/path>（缺失/新建）`」，禁止裸行号。',
+      ));
+    }
+  }
   return issues;
 }
 
@@ -713,6 +825,7 @@ export async function validateReviewReportForSeal({
   axis,
   markdown,
   pendingIds = [],
+  reservedIds = null,
   checklist = null,
   snapshotRoot = null,
 }) {
@@ -725,6 +838,9 @@ export async function validateReviewReportForSeal({
       '补充规范编号或写明「无发现」/「无新增审查发现」后再封存。',
     ));
   }
+
+  const knownIds = new Set([...(reservedIds ?? []), ...(pendingIds ?? [])]);
+  issues.push(...validateStructuredFindings(markdown, axis, { knownIds }));
 
   const axisPendingIds = pendingIds.filter((id) => {
     const owner = axisOfFinding(id);

@@ -7,8 +7,11 @@ import {
   computeRequiredAxesForFeature,
   extractChangedFilesFromDiff,
   inScope,
+  parseRelocationEvidence,
+  scanCompletedInitialAxes,
   sha256,
   sha256FileOrNull,
+  stripRelocationPrefix,
 } from '../review-package.mjs';
 import {
   REREVIEW_STATUS_PATTERN,
@@ -118,7 +121,8 @@ async function rawIndex(featureDir, rounds) {
   const firstRoundById = new Map();
   const collisions = [];
   for (const round of [...rounds.keys()].sort((a, b) => a - b)) {
-    for (const { relative, text } of await roundRaws(featureDir, rounds.get(round))) {
+    const raws = await roundRaws(featureDir, rounds.get(round));
+    for (const { relative, text } of raws) {
       for (const finding of parseFindingDefinitions(text)) {
         const id = finding.id;
         const location = `${relative}:${finding.lineIndex + 1}`;
@@ -128,6 +132,14 @@ async function rawIndex(featureDir, rounds) {
           collisions.push({ id, firstRound: firstRoundById.get(id).round, round, location });
         }
         last.set(id, { location, line: finding.line });
+      }
+    }
+    // 复核轮（r2+）中的非标题回应行（如 `[V1] 已修`）不构成新起号，但需刷新该编号的最后出现位置与原文摘录
+    for (const { relative, text } of raws) {
+      for (const response of parseFindingResponses(text)) {
+        const first = firstRoundById.get(response.id);
+        if (!first || round <= first.round) continue;
+        last.set(response.id, { location: `${relative}:${response.lineIndex + 1}`, line: response.line });
       }
     }
   }
@@ -206,7 +218,12 @@ async function reviewRawIssues(featureDir, triage, { manifest = null, context = 
 
   const pairNames = ['code', 'verify'];
   let expectedRequiredAxes = null;
+  const initialMissingAxes = new Set();
   if (latest !== null && latest > 1) {
+    const completedBeforeLatest = await scanCompletedInitialAxes(featureDir, { upToRound: latest });
+    for (const axis of pairNames) {
+      if (!completedBeforeLatest.has(axis)) initialMissingAxes.add(axis);
+    }
     const prevSnapRoot = path.join(featureDir, QA_DIR, 'round-snapshots', `r${latest - 1}`);
     const hasPrevSnap = (await stat(path.join(prevSnapRoot, 'repo')).catch(() => null))?.isDirectory();
     if (hasPrevSnap && context?.root) {
@@ -220,9 +237,11 @@ async function reviewRawIssues(featureDir, triage, { manifest = null, context = 
         deltaChangedFiles: deltaFiles,
         triage,
       });
-      expectedRequiredAxes = new Set(computed.requiredAxes);
+      expectedRequiredAxes = new Set([...computed.requiredAxes, ...initialMissingAxes]);
     } else if (Array.isArray(manifest?.requiredAxes)) {
-      expectedRequiredAxes = new Set(manifest.requiredAxes);
+      expectedRequiredAxes = new Set([...manifest.requiredAxes, ...initialMissingAxes]);
+    } else if (initialMissingAxes.size) {
+      expectedRequiredAxes = new Set(initialMissingAxes);
     }
   }
 
@@ -245,6 +264,18 @@ async function reviewRawIssues(featureDir, triage, { manifest = null, context = 
       ? `${REVIEW_DIR}/ 下没有审查原文`
       : `第 r${latest} 轮缺少 ${pairNames.filter((name) => !effectiveFiles?.[name]).join('、')} 原文，且该轴不满足自动沿用条件`;
     issues.push(issue('REVIEW_RAW_MISSING', 'BLOCKED', `${missing}。`, rawHint));
+  }
+  if (latest !== null && latest > 1 && initialMissingAxes.size && manifest) {
+    const declaredInitial = new Set(Array.isArray(manifest.initialReviewAxes) ? manifest.initialReviewAxes : []);
+    const bypassed = [...initialMissingAxes].filter((axis) => effectiveFiles?.[axis] && !declaredInitial.has(axis));
+    if (bypassed.length) {
+      issues.push(issue(
+        'INITIAL_REVIEW_MISSING',
+        'BLOCKED',
+        `以下轴此前从未完成有效首审封存，但第 r${latest} 轮审查包未按全量首审（initialReviewAxes）派发：${bypassed.join('、')}。`,
+        '请重新运行 review-package.mjs collect 生成带全量基线 diff 与首审派发包的审查包后完成独立首审。',
+      ));
+    }
   }
 
   if (latestFiles) {
@@ -384,7 +415,7 @@ async function fixVerificationIssues(featureDir, rows, evidenceColumn, findingTi
   }
   const problems = [];
   for (const row of fixed) {
-    const text = row.evidence.trim();
+    const text = stripRelocationPrefix(row.evidence.trim());
     const staticReason = text.match(/^静态[：:]\s*(.*)$/);
     if (staticReason) {
       if (!staticReason[1].trim()) problems.push(`${row.id}（静态理由为空）`);
@@ -721,6 +752,26 @@ export async function checkReview(featureDir, plan, context, earlier) {
   }
   issues.push(...await fixVerificationIssues(featureDir, raw.rows, triage?.evidenceColumn, findingTimes));
 
+  // OPT-8：对分流表与 manifest 记录的锚点移位项强制在 qa-check 输出 [移位核对] 高亮提示
+  const relocById = new Map();
+  for (const item of manifest?.relocations ?? []) {
+    if (item?.id && item?.newAnchor) relocById.set(item.id, item);
+  }
+  for (const row of raw.rows ?? []) {
+    const parsedReloc = parseRelocationEvidence(row.evidence);
+    if (parsedReloc && !relocById.has(row.id)) {
+      relocById.set(row.id, {
+        id: row.id,
+        oldAnchor: null,
+        newAnchor: `${parsedReloc.path}:${parsedReloc.line}`,
+        reason: parsedReloc.reason,
+      });
+    }
+  }
+  for (const item of relocById.values()) {
+    notes.push(`[移位核对] ${item.id} 声明锚点移位（${item.oldAnchor ? `原位 ${item.oldAnchor} → ` : ''}${item.newAnchor}，原因：${item.reason}）；请复审员与人工终审重点核对原位是否真修。`);
+  }
+
   const hasChecklist = Boolean(manifest?.specReviewChecklist);
   const dualDigestUnchanged = Boolean(
     currentQaDigest !== null
@@ -760,6 +811,8 @@ export async function checkReview(featureDir, plan, context, earlier) {
     const issueCodes = new Set(issues.map((item) => item.code));
     if (issueCodes.has('INFRA_UNAVAILABLE')) {
       pauseState = 'WAITING_INFRA';
+    } else if (issueCodes.has('REVIEW_SUPERSEDED')) {
+      pauseState = 'SUPERSEDED';
     } else if (
       raw.latestRoundNum !== null && raw.latestRoundNum >= 2
       && (issueCodes.has('UNRESOLVED_FINDINGS')
@@ -791,6 +844,7 @@ export async function checkReview(featureDir, plan, context, earlier) {
       || issueCodes.has('SUPERSEDED')
       || issueCodes.has('SPEC_REVIEW_CHECKLIST_STALE')
       || issueCodes.has('RECONCILIATION_STALE')
+      || issueCodes.has('INITIAL_REVIEW_MISSING')
     ) {
       pauseState = 'PACKAGE_INVALID';
     }

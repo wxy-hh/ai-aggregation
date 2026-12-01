@@ -1,21 +1,21 @@
 # QA 工作流优化记录
 
 > 生成时间：2026-11-05
-> 最近更新：2026-11-30（补录步骤 4 ADR-0068 静态导入闭包继承实验 `5fe511a` 与阶段十三 v3 第一性原理正交双轴 `code-review` 重构 `ADR-0069`，v3 改动当前位于工作区待提交且尚待干净会话 Dogfood 发布验收）
-> 范围：2026-10-08 ~ 2026-11-30 之间以 QA 工作流为主体的 41 次已提交主仓优化（前 37 次已推送 `origin/master_newjob`，第 38–41 次及文档补录本地已提交）+ 1 次工作区待提交 v3 重构（#42）；另记录通用仓同步提交 `d1fc362`
+> 最近更新：2026-12-01（v3.1 模块化护栏、精准结构化校验、旧侧 Hunk 防线与受控单次续传 `ADR-0070` 落地工具与模板；工具侧两轴均待独立审查，干净会话 Dogfood 待合入后执行）
+> 范围：2026-10-08 ~ 2026-12-01 之间以 QA 工作流为主体的 42 次已提交主仓优化 + 工作区 v3.1 优化（#43）；另记录通用仓同步提交 `d1fc362`
 > 数据来源：git 提交历史、提交说明、`docs/adr/` 决策记录、两仓测试与发布 lint；各次真实运行的复盘材料位于本机 `.scratch/`（不入库，见 `docs/agents/issue-tracker.md`）
 > 相关文件：正本 `docs/agents/qa-workflow.md`、参考书 `docs/agents/qa-workflow-guide.md`、检查器 `tooling/scripts/qa-check.mjs`（含 `tooling/scripts/qa-check/*.mjs` 六子模块）/ `qa-run.mjs` / `review-package.mjs` / `qa-spec-review.mjs` / `qa-preflight.mjs`、浏览器辅助 `tooling/scripts/qa-browser-helper.mjs`、基线统计 `docs/reports/qa-wf-02-baseline-2026-11-25.md`、契约测试 `tooling/scripts/__tests__/qa-workflow-contract.test.mjs`
-> 本轮审计与收敛修复的详细记录：`docs/reports/2026-11-18-qa-workflow-audit-remediation.md`、`docs/plans/gemini4-2026-11-26-qa-workflow-v2.2-code-review-root-cause-and-optimization.md`、`docs/adr/0068-qa-review-units-static-closure-inheritance.md`、`docs/adr/0069-qa-workflow-v3-orthogonal-code-verify-review.md`
+> 本轮审计与收敛修复的详细记录：`docs/reports/2026-11-18-qa-workflow-audit-remediation.md`、`docs/plans/gemini4-2026-11-26-qa-workflow-v2.2-code-review-root-cause-and-optimization.md`、`docs/plans/2026-12-01-qa-workflow-v3.1-code-review-optimization.md`、`docs/adr/0068-qa-review-units-static-closure-inheritance.md`、`docs/adr/0069-qa-workflow-v3-orthogonal-code-verify-review.md`、`docs/adr/0070-qa-workflow-v3-1-modular-guards-and-controlled-resume.md`
 
 ## 概览
 
-截至 11-30，共 41 次已提交主仓优化 + 1 次工作区待提交 v3 重构（#42，不含通用仓同步提交）。三个核心产物的规模变化：
+截至 12-01，共 42 次已提交主仓优化 + 1 次工作区 v3.1 优化（#43，不含通用仓同步提交）。三个核心产物的规模变化：
 
-| 产物 | 起点 | 现状（11-30） |
+| 产物 | 起点 | 现状（12-01） |
 | --- | --- | --- |
-| 正本 `qa-workflow.md` | 86 行（初版） | 177 行（已于 Phase 1 `OPT-15` 解除 180 行硬锁，保持紧凑清晰） |
-| 检查器 `qa-check.mjs` | 0（10-25 随安装模板引入） | 薄入口 155 行（`<= 180` 行）+ `tooling/scripts/qa-check/` 6 个无环子模块（工具回归测试 `515/515` 全绿，0 失败 / 0 跳过；ESLint 0 错误） |
-| QA 相关 ADR | 0 | 18 份：0023、0024、0026、0031、0033、0035、0040、0042、0043、0044、0047、0048、0054、0057、0065、0066、0068、0069 |
+| 正本 `qa-workflow.md` | 86 行（初版） | 约 177 行（已于 Phase 1 `OPT-15` 解除 180 行硬锁，保持紧凑清晰） |
+| 检查器与打包器 | 0（10-25 随安装模板引入） | `qa-check.mjs`（`<= 180` 行）+ `qa-check/` 6 子模块；`review-package.mjs`（`<= 180` 行）+ `review-package/` 7 子模块（全套 Node 原生单测 + ESLint 0 错误） |
+| QA 相关 ADR | 0 | 19 份：0023、0024、0026、0031、0033、0035、0040、0042、0043、0044、0047、0048、0054、0057、0065、0066、0068、0069、0070 |
 
 每次大改动几乎都源自一次真实运行暴露的问题，而不是预先设计：agent-kb-loop 暴露了审查闭环漏洞（ADR-0033/0035），KB-CHAT-CITE 与知识库预览修复暴露了证据造假路径（ADR-0026），agent-hitl-action 暴露了流程成本倒挂（ADR-0042），一次外部评价暴露了车道与宿主缺口（ADR-0043/0044），四次真实需求复盘又暴露了审查来源、事件时间与正文编号语义边界（ADR-0047 及 ADR-0040 修订），四特性复盘基线驱动了 v2.1 预检前置与防线闭环（ADR-0065），`.scratch/tools-workbench-ia-migration/` 的真实 239.6 分钟阶段 6 翻车复盘最终驱动了 v2.2 不可变快照、增量继承、基础设施治本、六模块拆分与 Phase 3 干净会话双对照发布验收（ADR-0066），`.scratch/eval-real-execution-honest-scoping/` 复盘驱动了步骤 1–4 工具加固与 ADR-0068 静态导入闭包继承实验，而 `.scratch/stream-event-applier/` 仅 4 个源码文件却耗时约 5.1 小时的真实复盘与 6 份转录分析则最终催生了阶段十三从第一性原理出发的 v3 正交双轴 `Code`/`Verify` 重构（ADR-0069 + 修订 ADR-0068）。本记录按十三个阶段逐次说明。
 
@@ -335,7 +335,7 @@
 
 ## 阶段十三：第一性原理正交双轴 `code-review` v3 重构与确定性门禁闭环（11-30，ADR-0069 + 修订 ADR-0068，待提交与发布验收）
 
-### 42. （工作区待提交）QA 工作流 v3：正交 `Code`/`Verify` 双轴、预组装上下文、结构化 7 列分流与 ADR-0068 治本（11-30，ADR-0069，**待发布验收**）
+### 42. `cef4e13` QA 工作流 v3：正交 `Code`/`Verify` 双轴、预组装上下文、结构化 7 列分流与 ADR-0068 治本（11-30，ADR-0069，**待发布验收**）
 
 - **解决什么**：针对 `.scratch/stream-event-applier/` 真实业务标准车道复盘与 6 份子代理 JSONL 转录暴露的五类结构性失配——仅 4 个源码文件变更却在阶段 6 消耗约 **5.1 小时**（代理总计 7.3 小时、556 次工具调用、600 万字思维链）、原 `Standards`/`Spec` 双轴越界产生 7 组重复编号与 9 条 `S-J` 默认驳回流水账、纯文本审查者误读 3 张共 1.38MB PNG 导致输入膨胀且旧 `startedAt` 伪装成 7ms、`r2+` 全量双轴陪跑与散文轨迹 4 轮返工、以及 ADR-0068 在多包业务仓中因 `import type`/`.exec(`/宽泛词表/桶文件与测试入口 `vi.mock` 退化为 0% 继承率（特性目录 `.scratch/qa-workflow-code-review-v3/`）。
 - **主要改动**：
@@ -344,9 +344,22 @@
   3. **`Verify` 预锚骨架、结构化 7 列分流与 `requiredAxes` 精确增复审**：`acceptance` 在 `_qa/spec-review-skeleton.md` 为必审单元预填精确 `path:line`（含注释/import 过滤与 `±5` 行谓词窗口校验），`seal` 容错放行带括号备注结论仍拦截 `:1` 敷衍；`scaffold-report` 与校验器全面迁移为 7 列分流表（`编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由`）取代散文正则；`r2+` `collect` 硬拦截未闭环项（`INCOMPLETE_TRIAGE`），`computeRequiredAxesForFeature` 按生产变更/`spec.md` 与测试/QA 产物变更及待复核编号双向确定性计算 `requiredAxes` 并支持跨树沿用未变动轴。
   4. **确定性防线加厚与修订 ADR-0068 治本**：`qa-preflight` 泛化拦截任意 `assert*/check*/verify*/mark*(true)` 伪断言并告警 `if` 无失败分支静默跳过（`CONDITIONAL_MARKER_SKIP`）；`acceptance` 提取 PNG 宽高与空白方差，拦截空白图（`BLANK_SCREENSHOT`）及声明窄屏/移动断点的纯横屏大图缺失（`MISSING_NARROW_VIEWPORT`，放行 DPR=2 竖屏裁剪）；严格保持宿主无关，以 PNG 机器元数据 + 正面禁读大图引导纯文本模型；在工作流与技能确立「开工/`init` 前非本需求前置问题建议新开独立会话解决后再回本会话」，并在实战指南新增第十二章宿主思考档位建议。ADR-0068 修订补齐四处根因（跳过 `import type`/`export type`、修复 `.exec(` 误判并收窄高风险词表、纯桶文件按具名导出裁剪并防跨语句正则吞并、放行测试入口静态 `vi.mock`/`jest.mock`），基于 `stream-event-applier` 脱敏快照回放与变异盲测保持零误继承。
   5. **`code-review` 渐进式披露重构与全同步**：将 `.claude/skills/code-review/` 拆分为 31 行主路由 `SKILL.md` 与 3 份按需加载参考（`references/{code-axis,verify-axis,qa-protocol}.md`），保持 `CLAUDE.md`（61 行 `<= 65`）、`qa-check.mjs`（155 行 `<= 180`）、6 个无环子模块及零外部依赖，全部脚本、技能与文档同 `.claude/skills/setup-qa-workflow/templates/` 逐字节零私货同步，9 个既有测试套件全量迁移至 v3 契约并新增 `qa-v3-code-verify-protocol.test.mjs`、`qa-v3-context-bundle.test.mjs` 与 `C1`–`C3` 回归用例。
-- **阶段 6 独立审查与收口状态（尚未 Dogfood）**：
-  - `r1` 独立双轴中 `Verify` 轴无阻断，`Code` 轴检出 3 项真实生产脚本缺陷（`C1` 跨语句 `import/export` 正则吞并、`C2` `diff --no-index` 绝对路径剥离及删除/纯重命名增量 `requiredAxes` 失配、`C3` 过程脚本预锚注释/谓词窗口漏洞），已全部修复、补充回归单测并同步模板；`r2` 独立双轴复审全部确认已修/无发现，`515/515` 工具单测全绿、ESLint 0 错误、`gate-review-final` 机器校验 `PASS`；随后于终验复核补充校准 4 处跨文档与契约测试细节并重跑全套单测与 ESLint 通过。
-  - **状态标注**：**待发布验收（尚待干净会话真实 `/implement` Dogfood 实证，交付前机制优化收益尚不宣称具体实测降幅）**。
+- **阶段 6 独立审查与首次真实业务表现（尚未 Dogfood）**：
+  - 工具自身变更经 `r1`/`r2` 独立双轴审查修复 `C1`–`C3`、工具单测 `515/515` PASS 后已本地提交 `cef4e13`；
+  - 随后在首个应用 v3 的真实业务特性（`.scratch/eval-dashboard-honesty/`，业务提交 `76f6274`，运行于本机锁定 `CLAUDE_CODE_EFFORT_LEVEL=max` 的 Claude Code 宿主）上，阶段 6 合计仍耗时约 **5 小时 17 分钟**（包含 26 条阻断/复审发现来回、未落盘早停作废重派、单轴先行抢跑与工具机制漏洞），暴露了正交于思维档位的机械短板并直接驱动阶段十四 v3.1（`ADR-0070`）；干净会话真实 `/implement` Dogfood 发布验收待合入后执行并补充对照实测。
+
+## 阶段十四：v3.1 模块化护栏、精准校验与受控单次续传（12-01，1 次 · ADR-0070）
+
+### 43. `待提交` v3.1 阶段 6 提效防漏与工程左移全面优化（`ADR-0070`）
+
+- **解决什么**：`.scratch/eval-dashboard-honesty/` 标准车道暴露出 `review-package.mjs` 单体臃肿（2,285 行）与旧协议兼容债、单轴先行返回引发抢跑改码、长耗时子代理一刀切禁续传导致成果作废、`extractUnitLeafSlice` 截断与 `buildSymbolIndex` 漏索引、非阻断风格建议占号、以及「只改文件头却原位零改动」假修复穿透等正交于模型思考档位的机制缺口。
+- **核心改动**：
+  1. **`ARCH-1` 七模块拆分与单轨退役**：将 `review-package.mjs` 拆为无环 7 子模块 `tooling/scripts/review-package/{core,snapshot,context-bundle,dispatch-bundle,delta-hunk,seal,triage-scaffold}.mjs` + `<= 180` 行薄入口，退役 v1 清单、`axis === 'spec'` 与裸行首 `[C1]` 定义（`Coverage: 1` 文档与模板同步清零）。
+  2. **100% 宿主无关防抢跑、按轴首审与受控续传（`OPT-1`~`OPT-3`、`OPT-6`）**：严格保留 ADR-0069 宿主中立，新增 `check-ready` 与 `scaffold-report` 全必审轴齐备屏障（`AXES_NOT_READY`）、`seal` live `treeDigest` 漂移判定（`REVIEW_SUPERSEDED`）、`seal --nonce` 强制必填校验、按轴首审判定（`scanCompletedInitialAxes` + `INITIAL_REVIEW_MISSING`）、`record-dispatch`（输出总跨度与末次有效耗时 `effectiveWallClockMs`）及局部修订 ADR-0040/0054 的 `record-resume`（仅限正常结束未 `seal` 明确排除 `INFRA_UNAVAILABLE`，单轴每轮硬上限 1 次 + 固定只读模板 `r<n>-{code,verify}-resume.md` + 全宿主 `[NOTE] 受控续传`）。
+  3. **派发包、`spec.md` 入口、预检与两件套修复（`OPT-4`、`OPT-5`）**：`collect` 生成标准化 `_qa/review-dispatch/r<n>-{code,verify}{,-resume}.md`（内置只读快照 `spec.md` 与引用 ADR/`GLOSSARY.md` 入口）与 `_qa/skeleton-{code,verify}.md`；新增毫秒级只读 `seal --dry-run`；修复 `extractUnitLeafSlice` 全切片合并与 `r1` 新测试紧凑锚点表，补齐 `buildSymbolIndex` `--untracked` 与 `deltaChangedFiles` 导出符号兜底。
+  4. **结构化阻断校验与旧侧 Hunk 防线（`OPT-7`~`OPT-9`）**：`validateStructuredFindings` 基于历史已登记编号集合 `knownIds` 区分新发现与复审回应，校验合法 `阻断类别` 枚举与 `<path>:<line>` / `<path>（缺失/新建）` 锚点（零自由文本正则）；`r2+` 经 `delta-hunk.mjs` 检验旧侧 `±20` 窗口 hunk（拦截 `FIX_NOT_IN_DELTA`，缺历史定位锚点且无合法移位亦直接阻断，兼顾特性 `scripts/`），支持 `移位：<新path:line>（原因）` 跨文件透传与 `[移位核对]` 高亮；`r2+` 允许标明 `来源：r1 漏检` 的真实阻断发现入 `WAITING_HUMAN`。
+  5. **左移规划、唯一 Spec 事实源与执行工程纪律（`OPT-10`~`OPT-13`）**：确立 `.scratch/<feature>/spec.md` 全程唯一事实源并完成 `to-spec` / `to-tickets` / `implement-spec` 契约对齐；`r1` 轻校验 `.scratch/<feature>/us-traceability.md`；仅禁阶段 5 浏览器验收期间并发执行 `build`、严禁无断言批量替换、新增 Playwright 专用 `withAnonymousContext()`（补齐 `ego-browser` 未登录指引），并引导正反双态反例测试与 CLI/术语前置对账。
+- **状态标注**：**两轴均待独立审查，待发布验收（尚无 v3.1 耗时改善实测证据，干净会话 Dogfood 待合入后执行）**。
 
 ## 规律小结
 
@@ -400,6 +413,7 @@
 | 39 | 11-28 | `1f6569f` | 真实慢车道复盘步骤 2：只读新鲜度预检、WAITING_HUMAN 停手白名单、双轴分歧对照与真源认领（已随 `d1f0ff5` dogfood 验收） | 0048/0065/0066 |
 | 40 | 11-28 | `d1f0ff5` | 真实慢车道复盘步骤 3：零代码规则与提示收口、假绿定级、需求与播报减法及 9 条契约测试 | 0043/0054/0066 |
 | 41 | 11-28 | `5fe511a` | 真实慢车道复盘步骤 4：静态导入闭包双轨继承实验、`analyzeStaticImportClosure` 与零误继承变异盲测 | 0068（修订 0066） |
-| 42 | 11-30 | `待提交` | QA 工作流 v3：正交 `Code`/`Verify` 双轴、两件套上下文、`requiredAxes` 单轴路由、7 列分流、ADR-0068 治本与技能重构（**待发布验收**） | 0069（取代旧双轴与五前缀）、修订 0068 |
+| 42 | 11-30 | `cef4e13` | QA 工作流 v3：正交 `Code`/`Verify` 双轴、两件套上下文、`requiredAxes` 单轴路由、7 列分流、ADR-0068 治本与技能重构 | 0069（取代旧双轴与五前缀）、修订 0068 |
+| 43 | 12-01 | `待提交` | QA 工作流 v3.1：7 模块拆分、防抢跑屏障、`--dry-run`、受控续传、结构化校验、旧侧 Hunk 防线、按轴首审与契约对齐（**待发布验收**） | 0070（修订 0040/0054/0065，保留 0069） |
 
 通用仓同步提交：`d1fc362 fix(qa): 提升浏览器依赖与审查兼容性`（不计入主仓演进序号；对照 A 业务合入提交 `7ff16f1` 等纯业务提交不计入工作流优化序号）。

@@ -279,10 +279,11 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
   const { createHash } = await import('node:crypto');
   const { realpath } = await import('node:fs/promises');
   const { dir, feature } = await createCollectedReviewRepo(t);
-  const runSeal = (round, axis, file, host = 'Claude Code', pending = []) => {
+  const runSeal = async (round, axis, file, host = 'Claude Code', pending = []) => {
+    const ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
     const args = [
       REVIEW_PACKAGE, 'seal', feature,
-      '--round', round, '--axis', axis, '--file', file,
+      '--round', round, '--axis', axis, '--nonce', ch.nonce, '--file', file,
       '--reviewer-kind', 'subagent', '--host', host,
     ];
     if (pending.length) args.push('--pending-ids', pending.join(','));
@@ -314,8 +315,8 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
   };
 
   // 1. 先封存 r1 双轴（Claude Code），主会话无 code-review 调用且无同 nonce 转录 -> REVIEW_PROVENANCE_UNVERIFIED
-  runSeal('r1', 'code', 'review/r1-code.md', 'Claude Code');
-  runSeal('r1', 'verify', 'review/r1-verify.md', 'Claude Code');
+  await runSeal('r1', 'code', 'review/r1-code.md', 'Claude Code');
+  await runSeal('r1', 'verify', 'review/r1-verify.md', 'Claude Code');
   await writeMain(null);
   const unverified = await qaCheck.checkFeature(feature, 'review');
   assert.equal(unverified.status, 'BLOCKED');
@@ -323,10 +324,11 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
 
   // 2. 独立仓库验证非 Claude 宿主 + 非 Claude 凭据 -> 跳过 Claude 转录扫描且 PASS
   const nonClaudeRepo = await createCollectedReviewRepo(t);
+  const nonClaudeCh = JSON.parse(await readFile(path.join(nonClaudeRepo.feature, '_qa/review-challenge.json'), 'utf8'));
   const sealNonClaude = (axis, file) => {
     const res = spawnSync(process.execPath, [
       REVIEW_PACKAGE, 'seal', nonClaudeRepo.feature,
-      '--round', 'r1', '--axis', axis, '--file', file,
+      '--round', 'r1', '--axis', axis, '--nonce', nonClaudeCh.nonce, '--file', file,
       '--reviewer-kind', 'subagent', '--host', 'Kimi Code',
     ], { cwd: nonClaudeRepo.dir, encoding: 'utf8' });
     assert.equal(res.status, 0, res.stderr || res.stdout);
@@ -370,14 +372,15 @@ test('[v2.2-OPT14-TC06-1] 新单轨下 6 项核心溯源与自查防线继续生
   assert.ok(stale.issues.some((i) => i.code === 'REVIEW_SOURCE_STALE'));
 
   // 6. r2 复审转录实际输入缺待复核编号 V1 -> REVIEW_REINPUT_MISSING
-  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '[V1] 需修复\n');
+  await writeFile(path.join(feature, 'review', 'r1-verify.md'), '## [V1] 需修复\n- 阻断类别：缺失覆盖\n- 定位：`scripts/probe.mjs（缺失/新建）`\n');
+  await writeDeep(path.join(feature, 'scripts', 'probe.mjs'), "console.log('fixed');\n");
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Claude Code；独立双轴子代理',
     '',
     '## 三档分流',
     '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
     '| --- | --- | --- | --- | --- | --- | --- |',
-    '| V1 | Verify | r1 | 本次修 | 已修 | r2 | 静态：测试夹具 |',
+    '| V1 | Verify | r1 | 本次修 | 已修 | r2 | 静态：补齐过程脚本 |',
     '',
     '## 范围说明',
     '- 无范围外改动',

@@ -20,9 +20,9 @@ description: "沿职责零重叠的正交双轴 Code（规格实现、生产代�
    - 不建审查包、challenge 凭据或分流报告；完成后汇报发现供主对话闭环。
 
 3. **QA 标准 / 慢车道审查**：
-   - 完整遵循 [`references/qa-protocol.md`](references/qa-protocol.md) 的不可变快照、绑定、`seal` 与冻结屏障协议。
-   - 依据 `_qa/review-brief.md`、`scope.json` 与 `_qa/review-challenge.json` 中的 `requiredAxes` 并行派发可写执行子代理（`r1` 强制 `code` + `verify`；`r2+` 按 `requiredAxes` 精准单轴或双轴增量复审），只读探索型代理不担任审查者。
-   - 确认派发轴全部到达终态（原文落盘且 `.source.json` 哈希与 nonce 匹配）后，运行 `scaffold-report` 生成结构化 7 列分流表再汇报汇总。
+   - 完整遵循 [`references/qa-protocol.md`](references/qa-protocol.md) 的不可变快照、派发包、瞬时屏障与冻结契约。
+   - 派发前对每个必审轴运行 `record-dispatch`，原样传入 `collect` 生成的 `_qa/review-dispatch/r<n>-{code,verify}.md` 与骨架 `_qa/skeleton-{code,verify}.md`（只读探索型代理不担任审查者），不手写冗长 Prompt，不新增阻塞轮询。
+   - 借助宿主原生并发等待全部必审轴返还后，先跑 `node tooling/scripts/review-package.mjs check-ready .scratch/<feature>` 确认全 `requiredAxes` 封存齐备（未封存且支持原会话续接时至多调用 1 次 `record-resume` + 固定 `*-resume.md`），再运行 `scaffold-report` 汇报汇总。
 
 ## 汇总准则
 

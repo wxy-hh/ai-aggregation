@@ -12,6 +12,9 @@ import {
 import { splitShellWords } from '../qa-run.mjs';
 import { splitMarkdownRow } from '../qa-spec-review.mjs';
 
+// spec 交付命令解析与 qa-preflight 共用 qa-spec-review.mjs 中的唯一实现
+export { parseSpecCommands } from '../qa-spec-review.mjs';
+
 export const CURRENT_SCHEMA = 4;
 
 export const RESULT_STATUSES = new Set(['PASS', 'FAIL', 'BLOCKED']);
@@ -329,22 +332,6 @@ export function parseSpec(markdown) {
   return ids;
 }
 
-/** 读取 spec 的 `## 交付命令`：取该段第一个围栏代码块中的非空行作为命令 */
-export function parseSpecCommands(markdown) {
-  const body = markdownSection(markdown, /^## 交付命令\s*$/);
-  if (body === null) return null;
-  const lines = body.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^\s*(?:```|~~~)/.test(line));
-  if (start < 0) return null;
-  const fence = lines[start].trim().slice(0, 3);
-  const commands = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.trim().startsWith(fence)) break;
-    if (line.trim()) commands.push(line.trim());
-  }
-  return commands.length ? commands : null;
-}
-
 export function deriveCaseStatus(rows) {
   if (!rows.length) return 'BLOCKED';
   if (rows.some((row) => row?.status === 'FAIL')) return 'FAIL';
@@ -471,8 +458,8 @@ export function validatePlan(plan, specIds) {
   if (!['feature', 'fix'].includes(plan.kind)) {
     issues.push(issue('INVALID_QA_KIND', 'FAIL', `QA Kind 必须是 feature 或 fix，当前为 ${plan.kind}`));
   }
-  if (plan.reviewCoverage !== null && !['1', '2'].includes(plan.reviewCoverage)) {
-    issues.push(issue('INVALID_QA_REVIEW_COVERAGE', 'FAIL', 'QA Review Coverage 只能声明为 1 或 2；旧计划可省略该字段'));
+  if (plan.reviewCoverage !== null && plan.reviewCoverage !== '2') {
+    issues.push(issue('INVALID_QA_REVIEW_COVERAGE', 'FAIL', 'QA Review Coverage 仅支持声明为 2；旧计划可省略该字段'));
   }
   if (!plan.cases.length) issues.push(issue('NO_TEST_CASES', 'FAIL', '测试计划没有 TC 用例'));
   if (!plan.bindingColumn) {
@@ -524,13 +511,13 @@ export function specCommandIssues(plan, commands, phase) {
         issues: [issue(
           'MISSING_SPEC_COMMANDS',
           'FAIL',
-          'spec.md 缺少 ## 交付命令 代码块，无法核对交付验证是否完整。',
+          'spec.md 缺少 ## 交付命令 代码块，或代码块内没有命令（`#` 注释行不计），无法核对交付验证是否完整。',
           '在 Testing Decisions 后增加 ## 交付命令，用一个代码块逐行写出最终需要真实运行的完整命令。',
         )],
         notes: [],
       };
     }
-    return { issues: [], notes: ['spec.md 没有 ## 交付命令 代码块，本次未核对交付验证是否覆盖 spec 声明的命令。'] };
+    return { issues: [], notes: ['spec.md 没有 ## 交付命令 代码块或代码块内没有命令，本次未核对交付验证是否覆盖 spec 声明的命令。'] };
   }
   const declared = new Set(plan.delivery.map((item) => item.command.trim()));
   const issues = commands

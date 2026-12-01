@@ -17,7 +17,7 @@ disable-model-invocation: true
 
 1. 阅读 spec 和 tickets，确认依赖边、任务路径范围和测试命令；没有 tickets 时停止，请用户运行 `/to-tickets`，再运行 `/qa-test-planner` 后重新调用本技能；`to-tickets` 只能由用户触发，不得自行调用或伪造依赖图。
 2. 按既有 Git 规则创建或确认 integration branch。开工/`init` 前若发现非本需求前置问题（如既有核心基线大面积失败或阻塞性环境/构建故障），停止推进并明确建议用户新开独立会话解决提交后再回本会话继续。已有特性 `_qa/scope.json`（规划收口时已 init）时不再 init，没有时在改代码前执行 `review-package.mjs init` 生成 `_qa/scope.json`、冻结计划。若使用 PR，遵循现有 tracker 与用户授权。
-3. 计算无阻塞的就绪工单，仅向彼此独立且资源不冲突的工单最多派发 2 个实现子代理；其他情况串行处理。每个子代理：
+3. 计算无阻塞的就绪工单，仅向彼此独立且资源不冲突的工单最多派发 2 个实现子代理；其他情况串行处理（派发时随工单附上 `qa-plan.md` 中 `Covers` 与该工单 `Covers` US 有交集的冻结 `TC`，避免实现与冻结断言脱节）。每个子代理：
    - 在独立 Worktree 和分支中工作，确认基于 integration 当前基线；不得通过 reset 丢弃已有改动；
    - 调用 `tdd` 完成工单及对应测试；
    - 报告修改、测试和共享资源风险，不自行宣称整份 spec 完成。

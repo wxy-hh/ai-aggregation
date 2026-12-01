@@ -6,9 +6,7 @@ import {
   PREDICATE_KEYWORDS,
   SPEC_REVIEW_CHECKLIST_FILE,
   SPEC_REVIEW_CHECKLIST_V2,
-  SPEC_REVIEW_CHECKLIST_VERSION,
   SPEC_REVIEW_SKELETON_FILE,
-  SUPPORTED_CHECKLIST_VERSIONS,
   isRequiredSpecRow,
   normalizeCoverageVerdict,
   parseSpecReviewChecklist,
@@ -1083,7 +1081,7 @@ export function reconciliationDocument(table) {
 export async function reconciliationIssues(
   featureDir,
   table,
-  { checklistRequired = false, checklistVersion = SPEC_REVIEW_CHECKLIST_VERSION, reviewUnits, evidenceTree, qaPlanDigest, screenshots } = {},
+  { checklistRequired = false, checklistVersion = SPEC_REVIEW_CHECKLIST_V2, reviewUnits, evidenceTree, qaPlanDigest, screenshots } = {},
 ) {
   const issues = [];
   const saved = await readFile(path.join(featureDir, RECONCILIATION_FILE), 'utf8').catch(() => null);
@@ -1111,20 +1109,22 @@ export async function reconciliationIssues(
       // 解析失败时交由下文字符串比对触发 SPEC_REVIEW_CHECKLIST_STALE
     }
   }
-  const expectedChecklist = specReviewChecklistDocument(table, {
-    version: checklistVersion,
-    reviewUnits,
-    evidenceTree: savedEvidenceTree,
-    qaPlanDigest,
-    screenshots: savedScreenshots,
-  });
-  if ((checklistRequired && savedChecklist === null) || (savedChecklist !== null && savedChecklist !== expectedChecklist)) {
-    issues.push(issue(
-      'SPEC_REVIEW_CHECKLIST_STALE',
-      'FAIL',
-      savedChecklist === null ? `缺少 ${SPEC_REVIEW_CHECKLIST_FILE}。` : `${SPEC_REVIEW_CHECKLIST_FILE} 与当前执行记录不一致。`,
-      '经 qa-check acceptance 重新生成对账表和 Spec 审查清单，不要手改 _qa/。',
-    ));
+  if (checklistRequired || savedChecklist !== null) {
+    const expectedChecklist = specReviewChecklistDocument(table, {
+      version: checklistVersion,
+      reviewUnits,
+      evidenceTree: savedEvidenceTree,
+      qaPlanDigest,
+      screenshots: savedScreenshots,
+    });
+    if ((checklistRequired && savedChecklist === null) || (savedChecklist !== null && savedChecklist !== expectedChecklist)) {
+      issues.push(issue(
+        'SPEC_REVIEW_CHECKLIST_STALE',
+        'FAIL',
+        savedChecklist === null ? `缺少 ${SPEC_REVIEW_CHECKLIST_FILE}。` : `${SPEC_REVIEW_CHECKLIST_FILE} 与当前执行记录不一致。`,
+        '经 qa-check acceptance 重新生成对账表和 Spec 审查清单，不要手改 _qa/。',
+      ));
+    }
   }
   return issues;
 }
@@ -1135,12 +1135,12 @@ export async function checkSpecCoverage(context, featureDir, plan, manifest, raw
   const notes = [];
   if (manifest?.specReviewChecklist) {
     try {
-      if (!SUPPORTED_CHECKLIST_VERSIONS.has(manifest.specReviewChecklist.version)
+      if (manifest.specReviewChecklist.version !== SPEC_REVIEW_CHECKLIST_V2
         || manifest.specReviewChecklist.path !== SPEC_REVIEW_CHECKLIST_FILE) {
         throw new Error('manifest 的清单版本或路径不受支持');
       }
       const checklist = parseSpecReviewChecklist(await readFile(path.join(featureDir, SPEC_REVIEW_CHECKLIST_FILE), 'utf8'));
-      const verifyRawRel = raw.latest?.verify ?? raw.latest?.spec;
+      const verifyRawRel = raw.latest?.verify;
       if (verifyRawRel) {
         const specReview = await readFile(path.join(featureDir, verifyRawRel), 'utf8');
         issues.push(...await specReviewCoverageIssues(context.root, featureDir, checklist, specReview, { snapshotRoot }));
@@ -1148,7 +1148,7 @@ export async function checkSpecCoverage(context, featureDir, plan, manifest, raw
     } catch (error) {
       issues.push(issue('SPEC_REVIEW_CHECKLIST_STALE', 'BLOCKED', `Spec 审查清单不可用：${error.message}`));
     }
-  } else if (plan.reviewCoverage === '1' || plan.reviewCoverage === '2') {
+  } else if (plan.reviewCoverage === '2') {
     notes.push('Spec 对账覆盖：旧审查包没有清单声明，保持人工核对；重新 collect 生成新协议审查包。');
   }
   return { issues, notes };
@@ -1168,26 +1168,21 @@ export async function writeAcceptanceArtifacts(featureDir, report) {
   await mkdir(path.join(featureDir, QA_DIR), { recursive: true });
   await writeFile(target, reconciliationDocument(report.table));
   const planText = await readFile(path.join(featureDir, 'qa-plan.md'), 'utf8');
-  const coverageMatch = planText.match(/^QA Review Coverage:\s*(1|2)\s*$/m);
+  const coverageMatch = planText.match(/^QA Review Coverage:\s*2\s*$/m);
   const acceptanceCollectable = report.status === 'PASS'
     || (report.status === 'BLOCKED'
       && report.issues.length > 0
       && report.issues.every((item) => item.code === 'ASSERTION_BLOCKED'));
   if (coverageMatch && acceptanceCollectable) {
-    const checklistVersion = Number(coverageMatch[1]);
     const checklistJson = specReviewChecklistDocument(report.table, {
-      version: checklistVersion,
+      version: SPEC_REVIEW_CHECKLIST_V2,
       reviewUnits: report.reviewUnits,
       evidenceTree: report.evidenceTree,
       qaPlanDigest: report.qaPlanDigest,
       screenshots: report.screenshots,
     });
     await writeFile(checklistTarget, checklistJson);
-    if (checklistVersion === SPEC_REVIEW_CHECKLIST_V2) {
-      await writeFile(skeletonTarget, specReviewSkeletonDocument(parseSpecReviewChecklist(checklistJson)));
-    } else {
-      await rm(skeletonTarget, { force: true });
-    }
+    await writeFile(skeletonTarget, specReviewSkeletonDocument(parseSpecReviewChecklist(checklistJson)));
     return;
   }
   await rm(checklistTarget, { force: true });

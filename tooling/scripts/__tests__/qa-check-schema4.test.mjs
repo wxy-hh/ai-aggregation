@@ -598,7 +598,7 @@ test('三档分流拒绝非法档位，空表必须写明无发现（TC07）', a
 
 test('三档分流数据行含档位文字且后续有数据时不误判表头（TC07）', async (t) => {
   const { feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '[C1] 问题\n', verify: '[V1] 蔓延\n' });
+  await writeRaw(feature, 1, { code: '## [C1] 问题\n', verify: '## [V1] 蔓延\n' });
   await writeRaw(feature, 2, { code: '[C1] 已修\n', verify: '[V1] 改档成立\n' });
   await writeFile(
     path.join(feature, 'review-report.md'),
@@ -1373,8 +1373,8 @@ test('最新一轮缺任一轴原文时 REVIEW_RAW_MISSING（TC02-1）', async (
 test('正文编号未进入分流表时不自动发现缺陷，文末可选建议不登记（TC02-2）', async (t) => {
   const { feature } = await reviewRepo(t);
   await writeRaw(feature, 1, {
-    code: '[C1] 硬违规\n\n## 可选建议（不阻断）\n- 局部命名建议\n',
-    verify: '[V1] 缺失\n[V2] 有误\n',
+    code: '## [C1] 硬违规\n\n## 可选建议（不阻断）\n- 局部命名建议\n',
+    verify: '## [V1] 缺失\n## [V2] 有误\n',
   });
   await writeFile(path.join(feature, 'review-report.md'), triageReport([
     '| C1 | code | r1 | 本次修 | 已修 | r2 | 静态：已修 |',
@@ -1388,8 +1388,8 @@ test('正文编号未进入分流表时不自动发现缺陷，文末可选建�
 test('C/V 改档无理由时 DEFAULT_FIX_WITHOUT_REASON，文末可选建议不入表不要求理由（TC02-3）', async (t) => {
   const { feature } = await reviewRepo(t);
   await writeRaw(feature, 1, {
-    code: '[C1] 硬\n\n## 可选建议（不阻断）\n- 非阻断参考建议\n',
-    verify: '[V1] 误\n',
+    code: '## [C1] 硬\n\n## 可选建议（不阻断）\n- 非阻断参考建议\n',
+    verify: '## [V1] 误\n',
   });
   await writeFile(path.join(feature, 'review-report.md'), triageReport([
     '| C1 | code | r1 | 转专项 | 待修 | r2 | |',
@@ -1432,7 +1432,7 @@ test('以编号最大的轮次为最新一轮，早期轮缺失不报；r4 不�
 
 test('本次修条目最终未修或修错时 UNRESOLVED_FINDINGS，全部已修时 PASS（TC03-2、TC03-3）', async (t) => {
   const { feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '[C1] 硬\n', verify: '[V1] 缺\n[V2] 误\n' });
+  await writeRaw(feature, 1, { code: '## [C1] 硬\n', verify: '## [V1] 缺\n## [V2] 误\n' });
   await writeRaw(feature, 3, { code: '[C1] 未修\n', verify: '[V1] 修错\n[V2] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| C1 | code | r1 | 本次修 | 未修 | r3 | 静态：同下 |',
@@ -1458,8 +1458,8 @@ test('改档与人工裁决以分流表为准：改档成立行 PASS，改档不
   const { feature } = await reviewRepo(t);
   const reportPath = path.join(feature, 'review-report.md');
   await writeRaw(feature, 1, {
-    code: '[C1] 硬\n\n## 可选建议（不阻断）\n- 局部风格可选建议\n',
-    verify: '[V1] 误\n',
+    code: '## [C1] 硬\n\n## 可选建议（不阻断）\n- 局部风格可选建议\n',
+    verify: '## [V1] 误\n',
   });
   await writeRaw(feature, 2, { code: '**[C1]** 改档成立（引用属实）\n', verify: '- [V1]：改档成立\n' });
   await writeFile(reportPath, verifiedReport([
@@ -1555,7 +1555,7 @@ async function writeTranscript(configDir, repoDir, { text, model, sessionModel =
 
 test('转专项后在本特性修好可写当前本次修已修并保留轨迹（QA-PROV TC16-1）', async (t) => {
   const { feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 实现有误\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 实现有误\n' });
   await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 改档成立\n' });
   await writeRaw(feature, 3, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
@@ -1635,7 +1635,7 @@ test('日志 started 早于缺陷真实返回时修复验证不通过（QA-PROV 
   const configDir = await useConfigDir(t);
   const { dir, feature } = await reviewRepo(t);
   await writeRaw(feature, 1, { code: '无发现\n', verify: '- [V1] 后续真实缺陷的编号示例\n' });
-  await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 顺序断言不成立\n' });
+  await writeRaw(feature, 2, { code: '无发现\n', verify: '## [V1] 顺序断言不成立\n' });
   await writeRaw(feature, 3, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r2 | 本次修 | 已修 | r3 | `evidence/run.log` |',
@@ -1662,7 +1662,7 @@ test('日志 started 早于缺陷真实返回时修复验证不通过（QA-PROV 
 test('事件时间正确时文件 mtime 倒挂不影响修复验证（QA-PROV TC12-1）', async (t) => {
   const configDir = await useConfigDir(t);
   const { dir, feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 顺序断言不成立\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 顺序断言不成立\n' });
   await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 已修 | r2 | `evidence/run.log` |',
@@ -1785,7 +1785,7 @@ test('无法绑定转录时降级为自述凭据或人工核验（QA-PROV TC04-1
 test('较长编号不能冒充待复核短编号（QA-PROV TC03-3）', async (t) => {
   const configDir = await useConfigDir(t);
   const { dir, feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 顺序断言不成立\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 顺序断言不成立\n' });
   await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：测试夹具 |',
@@ -1806,9 +1806,9 @@ test('较长编号不能冒充待复核短编号（QA-PROV TC03-3）', async (t)
 test('历史已解决与当轮新发现不误报复审输入缺失（QA-PROV TC03-2）', async (t) => {
   const configDir = await useConfigDir(t);
   const { dir, feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 已解决历史\n[V3] 未解决历史\n' });
-  await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n[V2] 当轮新发现\n[V3] 未修\n' });
-  await writeRaw(feature, 3, { code: '无发现\n', verify: '[V2] 已修\n[V3] 已修\n[V4] 当轮新发现\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 已解决历史\n## [V3] 未解决历史\n' });
+  await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n## [V2] 当轮新发现\n[V3] 未修\n' });
+  await writeRaw(feature, 3, { code: '无发现\n', verify: '[V2] 已修\n[V3] 已修\n## [V4] 当轮新发现\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：历史已解决 |',
     '| V2 | verify | r2 | 本次修 | 已修 | r3 | 静态：当轮新发现 |',
@@ -1837,8 +1837,8 @@ test('历史已解决与当轮新发现不误报复审输入缺失（QA-PROV TC0
 test('r4 使用当前轮之前最近一次处置判断历史已解决（QA-PROV TC03-4）', async (t) => {
   const configDir = await useConfigDir(t);
   const { dir, feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 历史缺陷\n' });
-  await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n[V2] 新缺陷\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 历史缺陷\n' });
+  await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n## [V2] 新缺陷\n' });
   await writeRaw(feature, 3, { code: '无发现\n', verify: '[V2] 未修\n' });
   await writeRaw(feature, 4, { code: '无发现\n', verify: '[V2] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
@@ -1860,7 +1860,7 @@ test('r4 使用当前轮之前最近一次处置判断历史已解决（QA-PROV 
 test('复审输入缺少待复核编号时 review 不通过（QA-PROV TC03-1）', async (t) => {
   const configDir = await useConfigDir(t);
   const { dir, feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 顺序断言不成立\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 顺序断言不成立\n' });
   await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：测试夹具 |',
@@ -1947,7 +1947,7 @@ test('原文写无发现时不报 REVIEW_RAW_UNNUMBERED（TC01-2）', async (t) 
 
 test('原文含规范编号时不报 REVIEW_RAW_UNNUMBERED（TC01-3）', async (t) => {
   const { feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '[C1] 硬违规\n', verify: '无发现\n' });
+  await writeRaw(feature, 1, { code: '## [C1] 硬违规\n', verify: '无发现\n' });
   const report = await checkFeature(feature, 'review');
   assert.ok(!codes(report).includes('REVIEW_RAW_UNNUMBERED'), formatReport(report));
   assert.ok(!codes(report).includes('FINDING_NOT_TRIAGED'), formatReport(report));
@@ -2049,7 +2049,7 @@ const STATIC_FIXED = '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：�
 
 test('[TC02-1] 原文加粗写作 **[V1] 已修** 时不报 UNRESOLVED_FINDINGS', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n' },
+    r1: { verify: '## [V1] 实现有误\n' },
     r2: { verify: '# Verify 轴审查报告(Round 2)\n\n**[V1] 已修**\n新版截图已解除加载态。\n' },
     rows: [STATIC_FIXED],
   });
@@ -2060,14 +2060,14 @@ test('[TC02-1] 原文加粗写作 **[V1] 已修** 时不报 UNRESOLVED_FINDINGS'
 
 test('[TC02-2] 原文其他写法（加粗编号、冒号、反引号、带限定语）均不报 UNRESOLVED_FINDINGS', async (t) => {
   for (const line of ['**[V1]** 已修', '[V1]：已修', '[V1] `已修`', '[V1] 已修（有残留）']) {
-    const feature = await rereviewRepo(t, { r1: { verify: '[V1] 实现有误\n' }, r2: { verify: `${line}\n` }, rows: [STATIC_FIXED] });
+    const feature = await rereviewRepo(t, { r1: { verify: '## [V1] 实现有误\n' }, r2: { verify: `${line}\n` }, rows: [STATIC_FIXED] });
     const report = await checkFeature(feature, 'review');
     assert.ok(!codes(report).includes('UNRESOLVED_FINDINGS'), `${line}: ${formatReport(report)}`);
   }
 });
 
 test('[TC02-3] 原文写未修而分流表写已修时不报原文状态词比对问题', async (t) => {
-  const feature = await rereviewRepo(t, { r1: { verify: '[V1] 实现有误\n' }, r2: { verify: '[V1] 未修\n' }, rows: [STATIC_FIXED] });
+  const feature = await rereviewRepo(t, { r1: { verify: '## [V1] 实现有误\n' }, r2: { verify: '[V1] 未修\n' }, rows: [STATIC_FIXED] });
   const report = await checkFeature(feature, 'review');
   assert.doesNotMatch(formatReport(report), /原文最后一次状态词|与审查原文.*不一致/);
   assert.ok(!codes(report).includes('UNRESOLVED_FINDINGS'), formatReport(report));
@@ -2078,7 +2078,7 @@ function rereviewIssue(report) {
 }
 
 test('[TC03-1] 本次修编号未出现在下一轮 Verify 原文时 BLOCKED 并列出该编号', async (t) => {
-  const feature = await rereviewRepo(t, { r1: { verify: '[V1] 实现有误\n' }, r2: { verify: '无发现\n' }, rows: [STATIC_FIXED] });
+  const feature = await rereviewRepo(t, { r1: { verify: '## [V1] 实现有误\n' }, r2: { verify: '无发现\n' }, rows: [STATIC_FIXED] });
   const report = await checkFeature(feature, 'review');
   assert.equal(report.status, 'BLOCKED', formatReport(report));
   assert.match(rereviewIssue(report)?.message ?? '', /V1/);
@@ -2086,7 +2086,7 @@ test('[TC03-1] 本次修编号未出现在下一轮 Verify 原文时 BLOCKED 并
 
 test('[TC03-2] 下一轮 Verify 原文含该编号（任意后续文字）时不报复审缺失', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n' },
+    r1: { verify: '## [V1] 实现有误\n' },
     r2: { verify: '- 关于 **[V1]**：看过了，截图仍有遮挡但不影响结论\n' },
     rows: [STATIC_FIXED],
   });
@@ -2096,7 +2096,7 @@ test('[TC03-2] 下一轮 Verify 原文含该编号（任意后续文字）时不
 
 test('[TC03-3] 被驳回的 V1 编号未出现在下一轮 Verify 原文时 BLOCKED', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 缺失\n' },
+    r1: { verify: '## [V1] 缺失\n' },
     r2: { verify: '无发现\n' },
     rows: ['| V1 | verify | r1 | 驳回 | 改档成立 | r2 | 依据 ADR-0001 |'],
   });
@@ -2107,7 +2107,7 @@ test('[TC03-3] 被驳回的 V1 编号未出现在下一轮 Verify 原文时 BLOC
 
 test('[TC03-4] C1 编号只出现在下一轮 Verify 原文、不在 Code 原文时 BLOCKED', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { code: '[C1] 硬违规\n' },
+    r1: { code: '## [C1] 硬违规\n' },
     r2: { code: '无发现\n', verify: '另见 [C1] 已修\n' },
     rows: ['| C1 | code | r1 | 本次修 | 已修 | r2 | 静态：改注释 |'],
   });
@@ -2126,7 +2126,7 @@ test('[TC03-5] 只有 r1 原文且仅有文末可选建议、无待复审编号�
 });
 
 test('[TC03-7] 分流表有待复审编号但尚无复审轮时 BLOCKED 并注明尚无复审轮', async (t) => {
-  const feature = await rereviewRepo(t, { r1: { verify: '[V1] 实现有误\n' }, rows: [STATIC_FIXED] });
+  const feature = await rereviewRepo(t, { r1: { verify: '## [V1] 实现有误\n' }, rows: [STATIC_FIXED] });
   const report = await checkFeature(feature, 'review');
   assert.equal(report.status, 'BLOCKED', formatReport(report));
   assert.match(rereviewIssue(report)?.message ?? '', /V1（尚无复审轮）/);
@@ -2134,7 +2134,7 @@ test('[TC03-7] 分流表有待复审编号但尚无复审轮时 BLOCKED 并注�
 
 test('[TC03-6] 文末可选建议未出现在下一轮 Code 原文时不报复审缺失', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { code: '无发现\n\n## 可选建议（不阻断）\n- 可选优化建议\n', verify: '[V1] 实现有误\n' },
+    r1: { code: '无发现\n\n## 可选建议（不阻断）\n- 可选优化建议\n', verify: '## [V1] 实现有误\n' },
     r2: { verify: '[V1] 已修\n' },
     rows: [STATIC_FIXED],
   });
@@ -2144,7 +2144,7 @@ test('[TC03-6] 文末可选建议未出现在下一轮 Code 原文时不报复�
 
 test('[TC04-1] 处置状态为未修时 BLOCKED UNRESOLVED_FINDINGS 并列出该编号', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n' },
+    r1: { verify: '## [V1] 实现有误\n' },
     r2: { verify: '[V1] 未修\n' },
     rows: ['| V1 | verify | r1 | 本次修 | 未修 | r2 | |'],
   });
@@ -2155,7 +2155,7 @@ test('[TC04-1] 处置状态为未修时 BLOCKED UNRESOLVED_FINDINGS 并列出该
 
 test('[TC04-2] 档位本次修、处置状态为空时 BLOCKED UNRESOLVED_FINDINGS 并列出该编号', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n' },
+    r1: { verify: '## [V1] 实现有误\n' },
     r2: { verify: '[V1] 未修\n' },
     rows: ['| V1 | verify | r1 | 本次修 |  | r2 | |'],
   });
@@ -2166,7 +2166,7 @@ test('[TC04-2] 档位本次修、处置状态为空时 BLOCKED UNRESOLVED_FINDIN
 
 test('[TC04-3] 处置状态为枚举之外的值时 FAIL 并指出编号与非法值', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n' },
+    r1: { verify: '## [V1] 实现有误\n' },
     r2: { verify: '[V1] 已修\n' },
     rows: ['| V1 | verify | r1 | 本次修 | 基本修好 | r2 | 静态：改文案 |'],
   });
@@ -2179,7 +2179,7 @@ test('[TC04-4] 表头为「状态」或「处置状态」时结果与问题码�
   const outcomes = [];
   for (const name of ['状态', '处置状态']) {
     const feature = await rereviewRepo(t, {
-      r1: { verify: '[V1] 实现有误\n[V2] 缺失\n' },
+      r1: { verify: '## [V1] 实现有误\n## [V2] 缺失\n' },
       r2: { verify: '[V1] 已修\n[V2] 未修\n' },
       header: `| 编号 | 轴 | 发现轮 | 档位 | ${name} | 复核轮 | 证据与理由 |`,
       rows: [STATIC_FIXED, '| V2 | verify | r1 | 本次修 | 未修 | r2 | |'],
@@ -2193,7 +2193,7 @@ test('[TC04-4] 表头为「状态」或「处置状态」时结果与问题码�
 
 test('[TC05-1] review 输出「原文核对」段，每个编号一行含处置状态与原文位置', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { code: '[C1] 代码问题\n', verify: '[V1] 实现有误\n' },
+    r1: { code: '## [C1] 代码问题\n', verify: '## [V1] 实现有误\n' },
     r2: { code: '[C1] 改档成立\n', verify: '首行说明\n[V1] 已修\n' },
     rows: ['| C1 | code | r1 | 驳回 | 改档成立 | r2 | 依据 ADR-0001 |', STATIC_FIXED],
   });
@@ -2206,7 +2206,7 @@ test('[TC05-1] review 输出「原文核对」段，每个编号一行含处置�
 test('[TC05-2] 原文行过长时截断并带截断标记，短行原样输出', async (t) => {
   const long = `[V1] 已修。${'截图与对账表逐行核对完毕，'.repeat(12)}结尾不应出现`;
   const feature = await rereviewRepo(t, {
-    r1: { code: '[C1] 短行原样\n', verify: '[V1] 实现有误\n' },
+    r1: { code: '## [C1] 短行原样\n', verify: '## [V1] 实现有误\n' },
     r2: { code: '[C1] 改档成立\n', verify: `${long}\n` },
     rows: ['| C1 | code | r1 | 驳回 | 改档成立 | r2 | 依据 ADR-0001 |', STATIC_FIXED],
   });
@@ -2218,14 +2218,14 @@ test('[TC05-2] 原文行过长时截断并带截断标记，短行原样输出',
 });
 
 test('[TC05-3] 「原文核对」段首注明仅供人工核对、非结论', async (t) => {
-  const feature = await rereviewRepo(t, { r1: { verify: '[V1] 实现有误\n' }, r2: { verify: '[V1] 已修\n' }, rows: [STATIC_FIXED] });
+  const feature = await rereviewRepo(t, { r1: { verify: '## [V1] 实现有误\n' }, r2: { verify: '[V1] 已修\n' }, rows: [STATIC_FIXED] });
   const output = formatReport(await checkFeature(feature, 'review'), 'review');
   assert.match(output, /原文核对[^\n]*仅供人工核对，非结论/);
 });
 
 test('[TC06-1] 未列入分流表的正文编号不影响已列编号复审', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n[V2] 漏列\n' },
+    r1: { verify: '## [V1] 实现有误\n## [V2] 漏列\n' },
     r2: { verify: '[V1] 已修\n' },
     rows: [STATIC_FIXED],
   });
@@ -2236,7 +2236,7 @@ test('[TC06-1] 未列入分流表的正文编号不影响已列编号复审', as
 
 test('[TC06-2] 无可靠事件时间时证据 mtime 早于原文不报 FIX_UNVERIFIED', async (t) => {
   const feature = await rereviewRepo(t, {
-    r1: { verify: '[V1] 实现有误\n' },
+    r1: { verify: '## [V1] 实现有误\n' },
     r2: { verify: '[V1] 已修\n' },
     rows: ['| V1 | verify | r1 | 本次修 | 已修 | r2 | `evidence/fix-old.log` |'],
   });
@@ -2251,7 +2251,7 @@ test('[TC06-2] 无可靠事件时间时证据 mtime 早于原文不报 FIX_UNVER
 async function fixedRepo(t) {
   const repo = await reviewRepo(t);
   const old = new Date(Date.now() - 600_000);
-  await writeRaw(repo.feature, 1, { code: '无发现\n', verify: '[V1] 实现有误\n' });
+  await writeRaw(repo.feature, 1, { code: '无发现\n', verify: '## [V1] 实现有误\n' });
   await writeReceipts(repo.feature, { round: 'r1', completedAt: old.toISOString() });
   for (const name of ['r1-code.md', 'r1-verify.md']) await utimes(path.join(repo.feature, 'review', name), old, old);
   await writeRaw(repo.feature, 2, { code: '无发现\n', verify: '[V1] 已修\n' });
@@ -2342,7 +2342,7 @@ test('静态理由非空时不报，静态后无理由时 FIX_UNVERIFIED（TC03-
 
 test('非已修行验证证据留空不报 FIX_UNVERIFIED（TC03-7）', async (t) => {
   const { feature } = await fixedRepo(t);
-  await writeRaw(feature, 2, { code: '[C1] 建议改档\n', verify: '[V1] 未修\n[V2] 蔓延\n[V3] 缺失\n' });
+  await writeRaw(feature, 2, { code: '## [C1] 建议改档\n', verify: '[V1] 未修\n## [V2] 蔓延\n## [V3] 缺失\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 未修 | r2 | |',
     '| C1 | code | r2 | 转专项 | 改档成立 | r2 | 范围超出本特性 |',
@@ -2414,7 +2414,7 @@ test('TC03-3 inPageSegment 跳过字符串与正则内括号不提前截断', as
 
 test('TC03-4 已闭环轨迹的旧编号不再误报缺少复审必交编号', async (t) => {
   const { dir, feature } = await reviewRepo(t, { challenge: true });
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 缺失\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 缺失\n' });
   await writeRaw(feature, 2, { code: '无发现\n', verify: '[V1] 未修\n' });
   await writeRaw(feature, 3, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeRaw(feature, 4, { code: '无发现\n', verify: '[V1] 已修（维持）\n' });
@@ -2699,7 +2699,7 @@ test('[HR-TC04-2] 封存后哪怕追加注释或实体替换都会改变 SHA-256
 
 test('[HR-TC06-1] 非 PASS 时结果行之后输出阻塞原因', async (t) => {
   const { feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { verify: '[V1] 误\n' });
+  await writeRaw(feature, 1, { verify: '## [V1] 误\n' });
   await writeRaw(feature, 3, { verify: '[V1] 未修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport(['| V1 | verify | r1 | 本次修 | 未修 | r3 | |']));
   const report = await checkFeature(feature, 'review');
@@ -2924,9 +2924,11 @@ test('外部会话凭据按弱档接受', async (t) => {
 /** r2 复审夹具：r1 的 V1 在 r2 已修，两轴凭据可带待复核编号 */
 async function receiptRereviewRepo(t, { pendingIds } = {}) {
   const { dir, feature } = await reviewRepo(t, { challenge: true });
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 未修\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 未修\n- 定位：`scripts/probe.mjs（缺失/新建）`\n' });
+  await mkdir(path.join(feature, 'scripts'), { recursive: true });
+  await writeFile(path.join(feature, 'scripts', 'probe.mjs'), "console.log('fixed');\n");
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
-    '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：测试 |',
+    '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：补齐验证脚本 |',
   ]));
   const collected = spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature, '--round', 'r2'], {
     cwd: dir,
@@ -3067,10 +3069,12 @@ test('challenge 只有单轴原文时不抛异常并输出未核验', async (t) 
 async function singleAxisRepo(t, { changeCodeBeforeR2 = false } = {}) {
   const { dir, feature } = await reviewRepo(t, { challenge: true });
   const challenge1 = await readChallenge(feature);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 实现有误\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 实现有误\n- 定位：`scripts/probe.mjs（缺失/新建）`\n' });
   await writeReceipts(feature, { nonce: challenge1.nonce });
+  await mkdir(path.join(feature, 'scripts'), { recursive: true });
+  await writeFile(path.join(feature, 'scripts', 'probe.mjs'), "console.log('fixed');\n");
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
-    '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：测试 |',
+    '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：补齐验证脚本 |',
   ]));
   if (changeCodeBeforeR2) await writeFile(path.join(dir, 'tracked.txt'), 'r1 审查后的代码修改\n');
   const collected = spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature, '--round', 'r2'], {
@@ -3423,7 +3427,7 @@ test('P1-TC05-1 Python 三引号与 JS 模板字符串嵌套注释不破坏词�
 
 test('P1-TC06-1 审查轮次达 r4 时输出超自动复审上限强 NOTE 且不因轮次报错', async (t) => {
   const { feature } = await reviewRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 缺失\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 缺失\n' });
   await writeRaw(feature, 4, { code: '无发现\n', verify: '[V1] 已修\n' });
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 已修 | r4 | 静态：补齐 |',
@@ -3648,9 +3652,10 @@ test('端到端 QA Review Coverage: 2：acceptance 生成骨架、seal 拦截 :1
   assert.match(skeleton, /## 抽检范围/);
 
   assert.equal(spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature], { cwd: dir, encoding: 'utf8' }).status, 0);
+  const v2Challenge = await readChallenge(feature);
   await mkdir(path.join(feature, 'review'), { recursive: true });
   await writeFile(path.join(feature, 'review', 'r1-code.md'), '无新增审查发现\n');
-  assert.equal(spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' }).status, 0);
+  assert.equal(spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', v2Challenge.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' }).status, 0);
 
   // :1 敷衍引用与漏写抽检范围必须在 seal 时同步阻断
   const verifyFile = path.join(feature, 'review', 'r1-verify.md');
@@ -3662,7 +3667,7 @@ test('端到端 QA Review Coverage: 2：acceptance 生成骨架、seal 拦截 :1
     '| --- | --- | --- | --- |',
     '| TC01-1 | 已核实 | `tests/p0.test.mjs:1` 敷衍引用 | 不适用 |',
   ].join('\n'));
-  const badSeal = spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' });
+  const badSeal = spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', v2Challenge.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' });
   assert.equal(badSeal.status, 1);
   assert.match(badSeal.stderr, /SPEC_REVIEW_SOURCE_INVALID/);
   assert.match(badSeal.stderr, /SPEC_REVIEW_SAMPLING_MISSING/);
@@ -3679,7 +3684,7 @@ test('端到端 QA Review Coverage: 2：acceptance 生成骨架、seal 拦截 :1
     '## 抽检范围',
     '- 抽检 `tests/p1.test.mjs`：已确认包含常规用例定义，无异常。',
   ].join('\n'));
-  const okSeal = spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' });
+  const okSeal = spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', v2Challenge.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' });
   assert.equal(okSeal.status, 0, okSeal.stderr);
 
   await writeFile(path.join(feature, 'review-report.md'), '审查方式：宿主=Kimi Code；两轴独立子代理\n\n## 三档分流\n\n无发现\n');
@@ -3690,11 +3695,13 @@ test('端到端 QA Review Coverage: 2：acceptance 生成骨架、seal 拦截 :1
 test('r2 单轴复用强转录时，另一未复用轴无转录自签 Claude subagent 仍触发 REVIEW_PROVENANCE_UNVERIFIED', async (t) => {
   const configDir = await useConfigDir(t);
   const { dir, feature, challenge: r1Challenge } = await receiptRepo(t);
-  await writeRaw(feature, 1, { code: '无发现\n', verify: '[V1] 首轮缺失\n' });
+  await writeRaw(feature, 1, { code: '无发现\n', verify: '## [V1] 首轮缺失\n- 定位：`scripts/probe.mjs（缺失/新建）`\n' });
   await writeReceipts(feature, { round: 'r1', nonce: r1Challenge.nonce });
   await strongTranscript(configDir, dir, feature, r1Challenge, { axis: 'code', name: 'agent-r1-code' });
+  await mkdir(path.join(feature, 'scripts'), { recursive: true });
+  await writeFile(path.join(feature, 'scripts', 'probe.mjs'), "console.log('fixed');\n");
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
-    '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：补齐实现 |',
+    '| V1 | verify | r1 | 本次修 | 已修 | r2 | 静态：补齐验证脚本 |',
   ]));
 
   // 推进到 r2，仅复审 Verify 轴并复用 r1 Code 强转录；不写 r2 Verify 转录且不写 code-review Skill 调用

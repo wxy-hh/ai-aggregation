@@ -72,10 +72,9 @@ export async function checkFeature(featureDir, phase) {
       qaPlanDigest,
     };
   }
-  const checklistVersion = plan.reviewCoverage === '2' ? SPEC_REVIEW_CHECKLIST_V2 : 1;
   findings.issues.push(...await reconciliationIssues(featureDir, acceptance.table, {
-    checklistRequired: plan.reviewCoverage === '1' || plan.reviewCoverage === '2',
-    checklistVersion,
+    checklistRequired: plan.reviewCoverage === '2',
+    checklistVersion: SPEC_REVIEW_CHECKLIST_V2,
     reviewUnits: acceptance.reviewUnits,
     screenshots: acceptance.screenshots,
     evidenceTree: context.evidenceTree,

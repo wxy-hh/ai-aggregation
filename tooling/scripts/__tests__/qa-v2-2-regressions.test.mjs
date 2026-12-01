@@ -163,6 +163,7 @@ test('[v2.2-TC03-1] P0-1 collect 生成轻量不可变快照并支持工作区�
 
   const collected = runCli(REVIEW_PACKAGE, dir, ['collect', feature]);
   assert.equal(collected.status, 0, collected.stdout + collected.stderr);
+  const sealCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
   const snapshotManifestPath = path.join(feature, '_qa', 'round-snapshots', 'r1', 'manifest.json');
   const snapshotManifest = JSON.parse(await readFile(snapshotManifestPath, 'utf8'));
@@ -185,6 +186,7 @@ test('[v2.2-TC03-1] P0-1 collect 生成轻量不可变快照并支持工作区�
     'seal', feature,
     '--round', 'r1',
     '--axis', 'verify',
+    '--nonce', sealCh.nonce,
     '--file', 'review/r1-verify.md',
     '--reviewer-kind', 'subagent',
     '--host', 'Claude Code',
@@ -230,6 +232,7 @@ test('[v2.2-TC03-2] P0-1 审查途中修改术语、源码或 spec 均触发 SUP
     const collectArgs = ['collect', feature, '--round', targetRound, ...(targetRound === 'r4' ? ['--allow-manual-round'] : [])];
     const col = runCli(REVIEW_PACKAGE, dir, collectArgs);
     assert.equal(col.status, 0, col.stdout + col.stderr);
+    const colCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
     await writeDeep(path.join(feature, `review/${targetRound}-code.md`), '无发现\n');
     await writeDeep(path.join(feature, `review/${targetRound}-verify.md`), [
@@ -242,11 +245,11 @@ test('[v2.2-TC03-2] P0-1 审查途中修改术语、源码或 spec 均触发 SUP
       '',
     ].join('\n'));
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', targetRound, '--axis', 'code',
+      'seal', feature, '--round', targetRound, '--axis', 'code', '--nonce', colCh.nonce,
       '--file', `review/${targetRound}-code.md`, '--reviewer-kind', 'external-session', '--host', 'Kimi Code',
     ]).status, 0);
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', targetRound, '--axis', 'verify',
+      'seal', feature, '--round', targetRound, '--axis', 'verify', '--nonce', colCh.nonce,
       '--file', `review/${targetRound}-verify.md`, '--reviewer-kind', 'external-session', '--host', 'Kimi Code',
     ]).status, 0);
 
@@ -401,8 +404,9 @@ test('[v2.2-TC04-2] P0-2 SCRIPT_DIR + BROWSER_SCRIPT 变量赋值包装器闭包
     '| TC01-1 | 已核实 | `scripts/tc01.browser.mjs:3` `assert.equal(clicked, true)` | 不适用 |',
     '',
   ].join('\n'));
+  const colSealCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   const seal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'verify',
+    'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', colSealCh.nonce,
     '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code',
   ]);
   assert.equal(seal.status, 0, seal.stderr);
@@ -481,21 +485,21 @@ test('[v2.2-TC04-3] P0-2 collect 2 秒可封存性预检拦截无谓词候选并
     changed: false,
   }], { version: 2, evidenceTree, qaPlanDigest }));
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--skip-preflight']).status, 0);
+  const challengePath = path.join(feature, '_qa/review-challenge.json');
+  const challenge = JSON.parse(await readFile(challengePath, 'utf8'));
 
   await writeDeep(path.join(feature, 'review/r1-code.md'), '没有规范编号也没写无结果\n');
   const editableFail = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'code',
+    'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', challenge.nonce,
     '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code',
   ]);
   assert.equal(editableFail.status, 1);
   assert.match(editableFail.stderr, /REVIEWER_EDITABLE/);
 
-  const challengePath = path.join(feature, '_qa/review-challenge.json');
-  const challenge = JSON.parse(await readFile(challengePath, 'utf8'));
   await writeFile(challengePath, `${JSON.stringify({ ...challenge, round: 'r2' }, null, 2)}\n`);
   await writeFile(path.join(feature, 'review/r1-code.md'), '无发现\n');
   const packageFail = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'code',
+    'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', challenge.nonce,
     '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code',
   ]);
   assert.equal(packageFail.status, 1);
@@ -541,14 +545,15 @@ test('[v2.2-TC04-3] P0-2 collect 2 秒可封存性预检拦截无谓词候选并
   assert.match(staleBlocked.stderr, /PACKAGE_INVALID/);
 });
 
-test('[v2.2-TC05-1] P0-3 Coverage 2 平滑扩展分组 reviewUnits 且兼容旧 v1/v2 清单', async (t) => {
-  // 旧格式解析向后兼容
+test('[v2.2-TC05-1] P0-3 Coverage 2 平滑扩展分组 reviewUnits 且单轨拒绝 v1 清单', async (t) => {
+  // v2 格式（含可选 reviewUnits 缺省）正常解析，v1 已日落拒绝
   const legacyV2 = parseSpecReviewChecklist(specReviewChecklistDocument([{
     id: 'TC01-1', status: 'PASS', priority: 'P0', seam: 'unit',
-    assertion: '旧格式兼容', actual: '`tests/a.test.mjs` › 用例', sourceCandidates: ['tests/a.test.mjs'], changed: false,
+    assertion: 'v2 单轨校验', actual: '`tests/a.test.mjs` › 用例', sourceCandidates: ['tests/a.test.mjs'], changed: false,
   }], { version: 2 }));
   assert.equal(legacyV2.version, 2);
   assert.equal(legacyV2.reviewUnits, undefined);
+  assert.throws(() => parseSpecReviewChecklist('{"version":1,"rows":[]}'), /version 必须为 2/);
 
   const { dir, feature } = await setupFeatureRepo(t, {
     scopePaths: ['src/app.js'],
@@ -716,7 +721,9 @@ test('[v2.2-TC05-3] P0-3 r2 未变化 reviewUnit 自动 inherited，修改 1 个
 
   await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
-    '[V1] TC02 缺少边界检查说明',
+    '## [V1] TC02 缺少边界检查说明',
+    '- 阻断类别：缺失覆盖',
+    '- 定位：`scripts/tc02.mjs:2`',
     '',
     '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -725,8 +732,9 @@ test('[v2.2-TC05-3] P0-3 r2 未变化 reviewUnit 自动 inherited，修改 1 个
     '| TC02-1 | 已核实 | `scripts/tc02.mjs:2` `assert.ok(true)` | 不适用 |',
     '',
   ].join('\n'));
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code']).status, 0);
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code']).status, 0);
+  const r1InhCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', r1InhCh.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', r1InhCh.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code']).status, 0);
 
   // 仅修改脚本二并重跑 tc02（tc01 完全未改）
   await writeFile(path.join(feature, 'scripts/tc02.mjs'), "import assert from 'node:assert/strict';\nconst edge = true; assert.ok(edge);\nconsole.log('[TC02-1] PASS 实测：二增强');\n");
@@ -763,6 +771,7 @@ test('[v2.2-TC05-3] P0-3 r2 未变化 reviewUnit 自动 inherited，修改 1 个
     '- 无范围外改动',
   ].join('\n'));
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
+  const r2InhCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   await writeDeep(path.join(feature, 'review/r2-verify.md'), [
     '[V1] 已修',
     '',
@@ -773,7 +782,7 @@ test('[v2.2-TC05-3] P0-3 r2 未变化 reviewUnit 自动 inherited，修改 1 个
     '',
   ].join('\n'));
   const r2Seal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r2', '--axis', 'verify',
+    'seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', r2InhCh.nonce,
     '--file', 'review/r2-verify.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code',
     '--pending-ids', 'V1',
   ]);
@@ -803,6 +812,7 @@ test('[v2.2-P2-TC04-4] 截图三要素未变才允许继承，任一变化精准
     await writeFile(path.join(feature, 'qa-plan.md'), buildPlan({ cases, rows }));
     assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-01', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
     assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
+    const shotCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
     await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), [
       '无发现',
@@ -813,8 +823,8 @@ test('[v2.2-P2-TC04-4] 截图三要素未变才允许继承，任一变化精准
       '| TC01-1 | 已核实 | `scripts/tc01.mjs:3` `assert.ok(ok)` | 不适用 |',
       '',
     ].join('\n'));
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'external-session', '--host', 'Kimi Code']).status, 0);
-    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'external-session', '--host', 'Kimi Code']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', shotCh.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'external-session', '--host', 'Kimi Code']).status, 0);
+    assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', shotCh.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'external-session', '--host', 'Kimi Code']).status, 0);
 
     if (variant === 'image') await writeFile(path.join(feature, 'screenshots/tc01.png'), PNG_1X1_B);
     const changedCases = cases.map((line) => {
@@ -876,7 +886,7 @@ test('[v2.2-TC06-2] P0-4 r2 基于相邻快照生成 delta.diff 与 < 3 KB revie
   const { dir, feature } = await setupFeatureRepo(t, { scopePaths: ['src/app.js'], coverage: '' });
   await writeFile(path.join(dir, 'src/app.js'), 'export const value = 2;\nexport const extra = 10;\n');
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 缺少注释\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] 缺少注释\n- 阻断类别：规范/ADR红线\n- 定位：`src/app.js:1`\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), '无发现\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Claude Code；双轴子代理',
@@ -911,11 +921,12 @@ test('[v2.2-TC07-1] P0-5 全历史编号登记器（含未 seal 原文）与 FIN
   const { dir, feature } = await setupFeatureRepo(t, { scopePaths: ['src/app.js'], coverage: '' });
   await writeFile(path.join(dir, 'src/app.js'), 'export const value = 2;\n');
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 硬违规\n');
-  await writeDeep(path.join(feature, 'review/r1-verify.md'), '[V1] 缺项一\n[V4] 缺项四\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] 硬违规\n- 定位：`src/app.js:1`\n');
+  await writeDeep(path.join(feature, 'review/r1-verify.md'), '## [V1] 缺项一\n- 定位：`src/app.js:1`\n\n## [V4] 缺项四\n- 定位：`src/app.js:1`\n');
   await writeDeep(path.join(feature, 'review/r2-code.md'), '[C1] 已修\n');
   // r2 Verify 原文未 seal，且包含 V5（失鲜）和 V6（截图问题）
-  await writeDeep(path.join(feature, 'review/r2-verify.md'), '[V1] 已修\n[V4] 已修\n[V5] 审查包失鲜\n[V6] 截图空白\n');
+  await writeDeep(path.join(feature, 'review/r2-verify.md'), '[V1] 已修\n[V4] 已修\n## [V5] 审查包失鲜\n- 定位：`src/app.js:1`\n\n## [V6] 截图空白\n- 定位：`src/app.js:1`\n');
+  await writeFile(path.join(dir, 'src/app.js'), 'export const value = 3;\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Claude Code；双轴子代理',
     '',
@@ -938,10 +949,10 @@ test('[v2.2-TC07-1] P0-5 全历史编号登记器（含未 seal 原文）与 FIN
   assert.ok(challenge.reservedIds.includes('V6'));
   assert.equal(challenge.nextIds.V, 'V7');
 
-  // 如果 r3 在非待复核情况下再次起新号 [V5] 描述另一个问题，seal 与 qa-check review 必报 FINDING_ID_COLLISION
-  await writeDeep(path.join(feature, 'review/r3-verify.md'), '[V5] 新增截图取景错误问题\n');
+  // 如果 r3 在非待复核情况下再次起新号 ## [V5] 描述另一个问题，seal 与 qa-check review 必报 FINDING_ID_COLLISION
+  await writeDeep(path.join(feature, 'review/r3-verify.md'), '## [V5] 新增截图取景错误问题\n');
   const sealCollision = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r3', '--axis', 'verify',
+    'seal', feature, '--round', 'r3', '--axis', 'verify', '--nonce', challenge.nonce,
     '--file', 'review/r3-verify.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code',
   ]);
   assert.equal(sealCollision.status, 1);
@@ -967,9 +978,34 @@ test('[v2.2-TC07-2] P0-5 scaffold-report 自动从全部原文生成无漏项 7 
   const { dir, feature } = await setupFeatureRepo(t, { scopePaths: ['src/app.js'], coverage: '' });
   await writeFile(path.join(dir, 'src/app.js'), 'export const value = 2;\n');
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 硬违规\n[C2] 表单提交后未能维持原值\n\n## 可选建议（不阻断）\n\n- 局部常量建议（不编号不入表）\n');
-  await writeDeep(path.join(feature, 'review/r1-verify.md'), '[V1] 缺项\n[V2] 错项\n');
-  await writeDeep(path.join(feature, 'review/r2-verify.md'), '[V3] 失鲜\n[V4] 截图缺项\n');
+  const challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+  await writeDeep(path.join(feature, 'review/r1-code.md'), [
+    '## [C1] 硬违规',
+    '- 阻断类别：规范/ADR红线',
+    '- 定位：`src/app.js:1`',
+    '',
+    '## [C2] 表单提交后未能维持原值',
+    '- 阻断类别：行为缺陷/竞态',
+    '- 定位：`src/app.js:1`',
+    '',
+    '## 可选建议（不阻断）',
+    '',
+    '- 局部常量建议（不编号不入表）',
+    '',
+  ].join('\n'));
+  await writeDeep(path.join(feature, 'review/r1-verify.md'), [
+    '## [V1] 缺项',
+    '- 阻断类别：缺失覆盖',
+    '- 定位：`tests/app.test.mjs:1`',
+    '',
+    '## [V2] 错项',
+    '- 阻断类别：假绿/不可证伪',
+    '- 定位：`tests/app.test.mjs:1`',
+    '',
+  ].join('\n'));
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--axis', 'code', '--round', 'r1', '--nonce', challenge.nonce, '--host', 'Claude Code', '--reviewer-kind', 'subagent', '--file', 'review/r1-code.md']).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--axis', 'verify', '--round', 'r1', '--nonce', challenge.nonce, '--host', 'Claude Code', '--reviewer-kind', 'subagent', '--file', 'review/r1-verify.md']).status, 0);
+  await writeDeep(path.join(feature, 'review/r2-verify.md'), '## [V3] 失鲜\n## [V4] 截图缺项\n');
 
   const res = runCli(REVIEW_PACKAGE, dir, ['scaffold-report', feature, '--host', 'Claude Code', '--overwrite']);
   assert.equal(res.status, 0, res.stderr);
@@ -989,7 +1025,7 @@ test('[v2.2-TC07-2] P0-5 scaffold-report 自动从全部原文生成无漏项 7 
 test('[v2.2-TC08-1] P0-6 collect 默认拒绝 r3+ 超上限轮次，显式 --allow-manual-round 才放行', async (t) => {
   const { dir, feature } = await setupFeatureRepo(t, { scopePaths: ['src/app.js'], coverage: '' });
   await writeFile(path.join(dir, 'src/app.js'), 'export const value = 2;\n');
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 问题\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] 问题\n');
   await writeDeep(path.join(feature, 'review/r2-code.md'), '[C1] 未修\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；双轴子代理',
@@ -1026,8 +1062,9 @@ test('[v2.2-TC08-2] P0-6 r2 仍有未闭环项时 qa-check review 保持 BLOCKED
   }));
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-01', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
+  const tc082Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 硬违规\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] 硬违规\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现',
     '',
@@ -1053,7 +1090,7 @@ test('[v2.2-TC08-2] P0-6 r2 仍有未闭环项时 qa-check review 保持 BLOCKED
     ['verify', 'review/r2-verify.md', []],
   ]) {
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r2', '--axis', axis, '--file', file,
+      'seal', feature, '--round', 'r2', '--axis', axis, '--nonce', tc082Ch.nonce, '--file', file,
       '--reviewer-kind', 'external-session', '--host', 'Kimi Code', ...extra,
     ]).status, 0);
   }
@@ -1141,7 +1178,7 @@ test('[v2.2-P2-TC09-1] OBS-1 collect 与 seal 写入可机读度量字段', asyn
   ].join('\n'));
   for (const [axis, file] of [['code', 'review/r1-code.md'], ['verify', 'review/r1-verify.md']]) {
     const sealed = runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r1', '--axis', axis, '--file', file,
+      'seal', feature, '--round', 'r1', '--axis', axis, '--nonce', challenge.nonce, '--file', file,
       '--reviewer-kind', 'external-session', '--host', 'Kimi Code',
     ]);
     assert.equal(sealed.status, 0, sealed.stdout + sealed.stderr);
@@ -1179,6 +1216,7 @@ test('[v2.2-P2-TC09-3] OBS-1 新字段不破坏旧审查包与模板兼容', asy
   }));
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-old', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature]).status, 0);
+  const oldPkgCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现', '', '## 对账覆盖',
@@ -1188,7 +1226,7 @@ test('[v2.2-P2-TC09-3] OBS-1 新字段不破坏旧审查包与模板兼容', asy
   ].join('\n'));
   for (const [axis, file] of [['code', 'review/r1-code.md'], ['verify', 'review/r1-verify.md']]) {
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r1', '--axis', axis, '--file', file,
+      'seal', feature, '--round', 'r1', '--axis', axis, '--nonce', oldPkgCh.nonce, '--file', file,
       '--reviewer-kind', 'external-session', '--host', 'Kimi Code',
     ]).status, 0);
   }
@@ -1240,8 +1278,9 @@ test('S2-TC04-1 WAITING_HUMAN 仅按白名单更新交付验证与双轴分歧�
   await writeFile(path.join(feature, 'qa-plan.md'), initialPlan);
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-01', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
+  const s2Tc041Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C6] 空工具集不应声明工具能力\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C6] 空工具集不应声明工具能力\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现',
     '',
@@ -1254,6 +1293,8 @@ test('S2-TC04-1 WAITING_HUMAN 仅按白名单更新交付验证与双轴分歧�
   await writeDeep(path.join(feature, 'review/r2-code.md'), '[C6] 已修\n');
   await writeDeep(path.join(feature, 'review/r2-verify.md'), [
     '## [V7] 移除 plan_created 使规划题整体降为未评分',
+    '- 阻断类别：缺失覆盖',
+    '- 定位：`tests/app.test.mjs:4`',
     '',
     '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
@@ -1266,7 +1307,7 @@ test('S2-TC04-1 WAITING_HUMAN 仅按白名单更新交付验证与双轴分歧�
     ['verify', 'review/r2-verify.md', []],
   ]) {
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r2', '--axis', axis, '--file', file,
+      'seal', feature, '--round', 'r2', '--axis', axis, '--nonce', s2Tc041Ch.nonce, '--file', file,
       '--reviewer-kind', 'external-session', '--host', 'Kimi Code', ...extra,
     ]).status, 0);
   }
@@ -1317,8 +1358,9 @@ test('S2-TC04-2 最新轮次首次提出且未经后续复审的发现错标已�
   }));
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-01', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']).status, 0);
+  const s2Tc042Ch = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '[C1] 首轮缺陷\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '## [C1] 首轮缺陷\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现',
     '',
@@ -1328,7 +1370,14 @@ test('S2-TC04-2 最新轮次首次提出且未经后续复审的发现错标已�
     '| TC01-1 | 已核实 | `tests/app.test.mjs:4` `assert.equal(1, 1)` | 不适用 |',
     '',
   ].join('\n'));
-  await writeDeep(path.join(feature, 'review/r2-code.md'), '[C1] 已修\n\n## [C7] r2 才首次提出的新增缺陷\n');
+  await writeDeep(path.join(feature, 'review/r2-code.md'), [
+    '[C1] 已修',
+    '',
+    '## [C7] r2 才首次提出的新增缺陷',
+    '- 阻断类别：行为缺陷/竞态',
+    '- 定位：`src/app.js:1`',
+    '',
+  ].join('\n'));
   await writeDeep(path.join(feature, 'review/r2-verify.md'), [
     '无发现',
     '',
@@ -1343,7 +1392,7 @@ test('S2-TC04-2 最新轮次首次提出且未经后续复审的发现错标已�
     ['verify', 'review/r2-verify.md', []],
   ]) {
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
-      'seal', feature, '--round', 'r2', '--axis', axis, '--file', file,
+      'seal', feature, '--round', 'r2', '--axis', axis, '--nonce', s2Tc042Ch.nonce, '--file', file,
       '--reviewer-kind', 'external-session', '--host', 'Kimi Code', ...extra,
     ]).status, 0);
   }

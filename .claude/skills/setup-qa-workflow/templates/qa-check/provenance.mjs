@@ -193,6 +193,13 @@ export async function readSourceReceipt(featureDir, reportRelative) {
     && (receipt.treeDigest === undefined || /^[0-9a-f]{64}$/.test(receipt.treeDigest))
     && (receipt.pendingIds === undefined
       || (Array.isArray(receipt.pendingIds) && receipt.pendingIds.every((id) => typeof id === 'string')))
+    && (receipt.effectiveWallClockMs === undefined
+      || (typeof receipt.effectiveWallClockMs === 'number' && receipt.effectiveWallClockMs >= 0))
+    && (receipt.liveDriftDetected === undefined || typeof receipt.liveDriftDetected === 'boolean')
+    && (receipt.resumedAt === undefined
+      || (typeof receipt.resumedAt === 'string' && !Number.isNaN(Date.parse(receipt.resumedAt))))
+    && (receipt.resumeCount === undefined
+      || (Number.isInteger(receipt.resumeCount) && receipt.resumeCount >= 0))
     && typeof receipt.completedAt === 'string' && !Number.isNaN(Date.parse(receipt.completedAt));
   return valid ? { receipt, relative, problem: null } : { receipt: null, relative, problem: 'malformed' };
 }
@@ -318,6 +325,17 @@ export async function auditReceiptSources(root, latestFiles, featureDir, challen
       ));
     } else if (Date.parse(checkedAxis.receipt.completedAt) < Date.parse(challenge.packagedAt)) {
       notes.push(`来源核验：${relative} 的自述时间早于 collect；请人工核对它是否对应当前审查包。`);
+    }
+    if (checkedAxis.state === 'ok' && checkedAxis.receipt.liveDriftDetected === true) {
+      issues.push(issue(
+        'REVIEW_SUPERSEDED',
+        'BLOCKED',
+        `${relative} 封存时检测到 live 工作区相对当轮快照发生漂移（liveDriftDetected=true）。`,
+        '审查期间禁止抢跑改码；基于最新代码重新 collect 后重新双轴审查。',
+      ));
+    }
+    if (checkedAxis.state === 'ok' && typeof checkedAxis.receipt.resumedAt === 'string') {
+      notes.push(`受控续传：${relative} 曾于 ${checkedAxis.receipt.resumedAt} 使用固定模板续传 ${checkedAxis.receipt.resumeCount ?? 1} 次，请人工终审重点抽查。`);
     }
     if (declaredHost && checkedAxis.state === 'ok' && checkedAxis.receipt.host.toLowerCase() !== declaredHost.name.toLowerCase()) {
       hostMismatch.push(`${relative}（${checkedAxis.receipt.host}）`);

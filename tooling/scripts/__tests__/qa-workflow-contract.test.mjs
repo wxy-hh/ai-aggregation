@@ -571,8 +571,8 @@ test('[HR-TC07-4] Verify 轴只按冻结断言原文核对截图，取景不全�
   await eachMatch(codeReviewPaths, /取景(?:不全|微偏)[^\n]*不编号/);
 });
 
-test('[HR-TC07-5] 返回截断时保留已有内容并保持待独立审查，禁止追问重写', async () => {
-  await eachMatch(codeReviewPaths, /截断或不完整时按原样保留.*待独立审查.*不得追问、续传或让子代理重写|不追问、续传或让子代理重写/s);
+test('[ADR-0070] 取代 HR-TC07-5：未完成 seal 允许至多 1 次受控续传 record-resume + 固定模板，超限或不支持续接保留原样并禁重派', async () => {
+  await eachMatch(codeReviewPaths, /record-resume[\s\S]*?-resume\.md[\s\S]*?待独立审查[\s\S]*?(?:严禁追问|禁止重派)/s);
 });
 
 test('[HR-TC07-6] 原文不得加头注或还原转义，说明写进 review-report', async () => {
@@ -793,7 +793,7 @@ test('ADR-0057 正本与安装正本同步对账覆盖、视觉目标、空证�
   for (const file of [paths.workflow, paths.workflowTemplate]) {
     const content = await read(file);
     for (const required of [
-      'QA Review Coverage: 1', 'spec-review-checklist.json', '对账覆盖', '变更成立',
+      'QA Review Coverage: 2', 'spec-review-checklist.json', '对账覆盖', '变更成立',
       'VisualTarget', 'EMPTY_EVIDENCE', '计划新建路径', 'VERIFICATION_BEFORE_REVIEW', 'gate-plan-',
     ]) {
       assert.match(content, new RegExp(required.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), file);
@@ -1506,13 +1506,39 @@ test('v3-T05-2 工作流文档、实战指南（思考档位建议）、CLAUDE.m
   }
 });
 
-test('v3-T07-1 生产脚本零旧协议残留、6子模块无环、薄入口与零依赖约束及全部模板逐字节零私货同步', async () => {
+test('v3-T07-1 生产脚本零旧协议残留、双目录子模块无环、薄入口与零依赖约束及全部模板逐字节零私货同步', async () => {
   const coreScripts = ['qa-check.mjs', 'review-package.mjs', 'qa-run.mjs', 'qa-spec-review.mjs', 'qa-preflight.mjs', 'qa-browser-helper.mjs'];
-  const subModules = (await readdir('tooling/scripts/qa-check')).filter((n) => n.endsWith('.mjs')).sort();
-  assert.deepEqual(subModules, ['acceptance.mjs', 'plan.mjs', 'provenance.mjs', 'review-triage.mjs', 'script-scan.mjs', 'spec-coverage.mjs']);
+  const qaCheckMods = (await readdir('tooling/scripts/qa-check')).filter((n) => n.endsWith('.mjs')).sort();
+  assert.deepEqual(qaCheckMods, ['acceptance.mjs', 'plan.mjs', 'provenance.mjs', 'review-triage.mjs', 'script-scan.mjs', 'spec-coverage.mjs']);
+  const reviewPkgMods = (await readdir('tooling/scripts/review-package')).filter((n) => n.endsWith('.mjs')).sort();
+  assert.deepEqual(reviewPkgMods, ['context-bundle.mjs', 'core.mjs', 'delta-hunk.mjs', 'dispatch-bundle.mjs', 'seal.mjs', 'snapshot.mjs', 'triage-scaffold.mjs']);
 
-  const scriptRelPaths = [...coreScripts, ...subModules.map((name) => `qa-check/${name}`)];
-  const graph = new Map();
+  const scriptRelPaths = [
+    ...coreScripts,
+    ...qaCheckMods.map((name) => `qa-check/${name}`),
+    ...reviewPkgMods.map((name) => `review-package/${name}`),
+  ];
+  const checkDag = (prefix, modNames, srcsByRel) => {
+    const graph = new Map();
+    for (const modName of modNames) {
+      const src = srcsByRel.get(`${prefix}${modName}`);
+      const deps = [...src.matchAll(/\bfrom\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1].replace(/^\.\//, ''));
+      graph.set(modName, deps);
+    }
+    const visiting = new Set();
+    const visited = new Set();
+    const visit = (node) => {
+      assert.ok(!visiting.has(node), `${prefix} 子模块存在循环依赖：${node}`);
+      if (visited.has(node)) return;
+      visiting.add(node);
+      for (const dep of graph.get(node) ?? []) visit(dep);
+      visiting.delete(node);
+      visited.add(node);
+    };
+    for (const node of graph.keys()) visit(node);
+  };
+
+  const srcsByRel = new Map();
   for (const rel of scriptRelPaths) {
     const [src, tpl] = await Promise.all([
       read(`tooling/scripts/${rel}`),
@@ -1523,33 +1549,21 @@ test('v3-T07-1 生产脚本零旧协议残留、6子模块无环、薄入口与�
     for (const match of src.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
       assert.ok(match[1].startsWith('node:') || match[1].startsWith('.'), `${rel} 引入外部依赖 ${match[1]}`);
     }
-    if (rel.startsWith('qa-check/')) {
-      const modName = rel.slice('qa-check/'.length);
-      const deps = [...src.matchAll(/\bfrom\s+['"](\.\/[^'"]+)['"]/g)].map((m) => m[1].replace(/^\.\//, ''));
-      graph.set(modName, deps);
-    }
+    srcsByRel.set(rel, src);
   }
+  checkDag('qa-check/', qaCheckMods, srcsByRel);
+  checkDag('review-package/', reviewPkgMods, srcsByRel);
 
-  const visiting = new Set();
-  const visited = new Set();
-  const visit = (node) => {
-    assert.ok(!visiting.has(node), `qa-check 子模块存在循环依赖：${node}`);
-    if (visited.has(node)) return;
-    visiting.add(node);
-    for (const dep of graph.get(node) ?? []) visit(dep);
-    visiting.delete(node);
-    visited.add(node);
-  };
-  for (const node of graph.keys()) visit(node);
-
-  const [entry, rootDoc, skillEntry, workflowLive, workflowTpl] = await Promise.all([
+  const [entry, reviewPkgEntry, rootDoc, skillEntry, workflowLive, workflowTpl] = await Promise.all([
     read('tooling/scripts/qa-check.mjs'),
+    read('tooling/scripts/review-package.mjs'),
     read(paths.root),
     read('.claude/skills/code-review/SKILL.md'),
     read(paths.workflow),
     read(paths.workflowTemplate),
   ]);
   assert.ok(entry.trim().split(/\r?\n/).length <= 180, 'qa-check.mjs 超过 180 行上限');
+  assert.ok(reviewPkgEntry.trim().split(/\r?\n/).length <= 180, 'review-package.mjs 超过 180 行上限');
   assert.ok(rootDoc.trim().split(/\r?\n/).length <= 65, 'CLAUDE.md 超过 65 行上限');
   assert.ok(skillEntry.trim().split(/\r?\n/).length <= 60, 'code-review/SKILL.md 超过 60 行上限');
   for (const token of ['ADR-0069', 'Code', 'Verify', 'requiredAxes', 'INCOMPLETE_TRIAGE', 'BLANK_SCREENSHOT', 'MISSING_NARROW_VIEWPORT']) {
@@ -1581,4 +1595,98 @@ test('v3-T07-1 生产脚本零旧协议残留、6子模块无环、薄入口与�
     const content = await read(`.claude/skills/setup-qa-workflow/templates/${rel}`);
     assert.doesNotMatch(content, /@repo\/web|test_user|AI 聚合平台|pnpm (?:qa:|dev:probe|test:tooling)/, `templates/${rel} 含本仓业务私货`);
   }
+});
+
+test('[TC09-1] v3.1 setup-qa-workflow 模板目录与运行时脚本及 code-review 技能逐字节一致且无遗漏', async () => {
+  const reviewPkgMods = (await readdir('tooling/scripts/review-package')).filter((n) => n.endsWith('.mjs')).sort();
+  assert.deepEqual(reviewPkgMods, [
+    'context-bundle.mjs',
+    'core.mjs',
+    'delta-hunk.mjs',
+    'dispatch-bundle.mjs',
+    'seal.mjs',
+    'snapshot.mjs',
+    'triage-scaffold.mjs',
+  ]);
+  const tplReviewPkgMods = (await readdir('.claude/skills/setup-qa-workflow/templates/review-package'))
+    .filter((n) => n.endsWith('.mjs'))
+    .sort();
+  assert.deepEqual(tplReviewPkgMods, reviewPkgMods);
+
+  const checkFiles = [
+    'review-package.mjs',
+    'qa-spec-review.mjs',
+    'qa-browser-helper.mjs',
+    'qa-check/provenance.mjs',
+    'qa-check/review-triage.mjs',
+    ...reviewPkgMods.map((name) => `review-package/${name}`),
+  ];
+  for (const rel of checkFiles) {
+    const [src, tpl] = await Promise.all([
+      read(`tooling/scripts/${rel}`),
+      read(`.claude/skills/setup-qa-workflow/templates/${rel}`),
+    ]);
+    assert.equal(tpl, src, `templates/${rel} 未与 tooling/scripts/${rel} 逐字节同步`);
+  }
+
+  for (const rel of ['SKILL.md', 'references/code-axis.md', 'references/verify-axis.md', 'references/qa-protocol.md']) {
+    const [live, tpl] = await Promise.all([
+      read(`.claude/skills/code-review/${rel}`),
+      read(`.claude/skills/setup-qa-workflow/templates/code-review/${rel}`),
+    ]);
+    assert.equal(tpl, live, `templates/code-review/${rel} 未与 .claude/skills/code-review/${rel} 逐字节同步`);
+  }
+
+  const setupSkill = await read(paths.setup);
+  for (const modName of reviewPkgMods) {
+    assert.match(setupSkill, new RegExp(modName.replace('.', '\\.')), `setup-qa-workflow/SKILL.md 模板清单缺少 ${modName}`);
+  }
+});
+
+test('[TC09-2] ADR-0070 精准修订 ADR-0040/0054 续传与 ADR-0065 v1 兼容条款并完整保留 ADR-0065 429 否决与 ADR-0069 宿主中立', async () => {
+  const [adr0070, adr0069] = await Promise.all([
+    read('docs/adr/0070-qa-workflow-v3-1-modular-guards-and-controlled-resume.md'),
+    read('docs/adr/0069-qa-workflow-v3-orthogonal-code-verify-review.md'),
+  ]);
+  assert.match(adr0070, /ADR-0040/);
+  assert.match(adr0070, /ADR-0054/);
+  assert.match(adr0070, /ADR-0065/);
+  assert.match(adr0070, /429/);
+  assert.match(adr0070, /INFRA_UNAVAILABLE/);
+  assert.match(adr0070, /完整保留\s*ADR-0069\s*的宿主中立/);
+  assert.match(adr0070, /100%\s*宿主无关/);
+  assert.match(adr0069, /所有工作流与技能均不探测宿主模型视觉支持能力，也不强改宿主思考档位/);
+});
+
+test('[TC09-3] v3.1 交叉审查契约对齐：唯一 Spec 事实源、零 Coverage 1 残留、429 排除续传与技能无缝衔接', async () => {
+  const [issueTracker, customizations, planner, qaProtocol, toSpec, toTickets, implementSpec, workflow, workflowTpl, guide] = await Promise.all([
+    read('docs/agents/issue-tracker.md'),
+    read(customizationsPath),
+    read(paths.qaPlanner),
+    read('.claude/skills/code-review/references/qa-protocol.md'),
+    read(paths.toSpec),
+    read(paths.toTickets),
+    read(paths.implementSpec),
+    read(paths.workflow),
+    read(paths.workflowTemplate),
+    read(paths.guide),
+  ]);
+
+  assert.match(issueTracker, /\.scratch\/<feature-slug>\/spec\.md/);
+  assert.doesNotMatch(issueTracker, /docs\/features\//);
+  assert.doesNotMatch(customizations, /Coverage:\s*1/);
+  assert.doesNotMatch(planner, /Coverage:\s*1/);
+  assert.doesNotMatch(workflow, /Coverage:\s*1/);
+  assert.doesNotMatch(workflowTpl, /Coverage:\s*1/);
+  assert.match(qaProtocol, /排除\s*`?INFRA_UNAVAILABLE`?/);
+  assert.match(qaProtocol, /--nonce[\s\S]*强制必填/);
+  assert.match(toSpec, /US-1/);
+  assert.match(toSpec, /桌面端.*移动端/);
+  assert.doesNotMatch(toSpec, /setup-matt-pocock-skills/);
+  assert.match(toTickets, /\*\*Covers:\*\*/);
+  assert.doesNotMatch(toTickets, /<issue-template>/);
+  assert.match(implementSpec, /Covers.*有交集/);
+  assert.match(workflow, /阶段 5 浏览器验收进行期间禁止并发执行 `build`/);
+  assert.match(workflow, /`?ego-browser`?.*严禁在管理员 TaskSpace 内清存储/);
+  assert.match(guide, /CLAUDE_CODE_EFFORT_LEVEL/);
 });

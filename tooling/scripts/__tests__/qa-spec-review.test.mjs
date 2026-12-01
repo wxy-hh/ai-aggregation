@@ -52,14 +52,14 @@ function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
 }
 
-function planText({ seam = 'unit', status = 'PASS', assertion = '第一条断言', changes = '- 无' } = {}) {
+function planText({ seam = 'unit', status = 'PASS', assertion = '核心权限边界断言', changes = '- 无' } = {}) {
   const browser = seam === 'browser';
   const evidence = browser ? '`screenshots/target.png`、`evidence/run.log`' : '`evidence/run.log`';
   const binding = browser ? '' : BINDING;
   return [
     'QA Schema: 4',
     'QA Mode: inline',
-    'QA Review Coverage: 1',
+    'QA Review Coverage: 2',
     '',
     '### TC01: 示例',
     '- Priority: P0',
@@ -127,20 +127,19 @@ function coverageMarkdown(checklist, overrides = {}) {
     const source = row.seam === 'browser' ? 'scripts/browser.mjs:2' : `${TEST_FILE}:2`;
     const value = {
       ids: row.id,
-      actual: row.actual,
       verdict: '已核实',
       source: `\`${source}\` 已核对实际谓词`,
       change: row.changed ? '变更成立' : '不适用',
       ...overrides,
     };
-    return `| ${value.ids} | ${escapeCell(value.actual)} | ${value.verdict} | ${value.source} | ${value.change} |`;
+    return `| ${value.ids} | ${value.verdict} | ${value.source} | ${value.change} |`;
   });
   return [
     '无发现',
     '',
     '## 对账覆盖',
-    '| 审查项 | 对账实测值或绑定 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
-    '| --- | --- | --- | --- | --- |',
+    '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
+    '| --- | --- | --- | --- |',
     ...rows,
     '',
   ].join('\n');
@@ -186,6 +185,7 @@ async function newProtocolRepo(t, { seam = 'unit', planFactory = null, autoSeal 
 
   const checklist = parseSpecReviewChecklist(await readFile(path.join(feature, '_qa/spec-review-checklist.json'), 'utf8'));
   if (autoSeal) {
+    const challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
     await writeDeep(path.join(feature, 'review-report.md'), [
       '审查方式：宿主=Kimi Code；两轴独立子代理',
       '',
@@ -199,7 +199,7 @@ async function newProtocolRepo(t, { seam = 'unit', planFactory = null, autoSeal 
     await writeDeep(path.join(feature, 'review/r1-verify.md'), coverageMarkdown(checklist));
     for (const [axis, file] of [['code', 'review/r1-code.md'], ['verify', 'review/r1-verify.md']]) {
       result = spawnSync(process.execPath, [
-        REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', axis, '--file', file,
+        REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', axis, '--nonce', challenge.nonce, '--file', file,
         '--reviewer-kind', 'subagent', '--host', 'Kimi Code',
       ], { cwd: dir, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
@@ -212,31 +212,32 @@ async function replaceSpecReview(feature, content) {
   await writeFile(path.join(feature, 'review/r1-verify.md'), content);
 }
 
-test('TC01 清单序列化保留完整字段、顺序与转义内容', () => {
+test('TC01 清单序列化保留完整字段、顺序与转义内容（单轨 v2 拒绝 v1）', () => {
   const rows = [
-    { id: 'TC01-1', status: 'PASS', assertion: '第一条', actual: '左 | 右', seam: 'unit', sourceCandidates: ['a.test.mjs'], changed: false },
-    { id: 'TC01-2', status: 'BLOCKED', assertion: '第二条', actual: '环境不足', seam: 'browser', sourceCandidates: ['scripts/a.mjs'], changed: true },
+    { id: 'TC01-1', status: 'PASS', assertion: '第一条', actual: '左 | 右', seam: 'unit', sourceCandidates: ['a.test.mjs'], changed: false, priority: 'P1', required: false },
+    { id: 'TC01-2', status: 'BLOCKED', assertion: '第二条', actual: '环境不足', seam: 'browser', sourceCandidates: ['scripts/a.mjs'], changed: true, priority: 'P0', required: true },
   ];
   const parsed = parseSpecReviewChecklist(specReviewChecklistDocument(rows));
-  assert.equal(parsed.version, 1);
+  assert.equal(parsed.version, 2);
   assert.deepEqual(parsed.rows, rows);
-  assert.throws(() => parseSpecReviewChecklist('{"version":3,"rows":[]}'), /无效/);
-  assert.throws(() => parseSpecReviewChecklist('{"version":1,"rows":{}}'), /无效/);
+  assert.throws(() => specReviewChecklistDocument(rows, { version: 1 }), /仅支持 v2/);
+  assert.throws(() => parseSpecReviewChecklist('{"version":1,"rows":[]}'), /version 必须为 2/);
+  assert.throws(() => parseSpecReviewChecklist('{"version":2,"rows":{}}'), /无效/);
 });
 
 test('TC01 覆盖表解析支持合并 ID、管道符和空段，拒绝坏列', () => {
   const parsed = parseSpecReviewCoverage([
     '## 对账覆盖',
-    '| 审查项 | 对账实测值或绑定 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
-    '| --- | --- | --- | --- | --- |',
-    '| TC01-1、TC01-2 | 左 \\| 右 | 已核实 | `a.test.mjs:2` 比较值 | 不适用 |',
+    '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
+    '| --- | --- | --- | --- |',
+    '| TC01-1、TC01-2 | 已核实（左 \\| 右） | `a.test.mjs:2` 比较值 | 不适用 |',
     '## 其他',
   ].join('\n'));
   assert.deepEqual(parsed.rows, [{
-    ids: ['TC01-1', 'TC01-2'], actual: '左 | 右', verdict: '已核实', source: '`a.test.mjs:2` 比较值', change: '不适用',
+    ids: ['TC01-1', 'TC01-2'], actual: '', verdict: '已核实（左 | 右）', source: '`a.test.mjs:2` 比较值', change: '不适用',
   }]);
   assert.deepEqual(parseSpecReviewCoverage('无发现\n').rows, []);
-  assert.throws(() => parseSpecReviewCoverage('## 对账覆盖\n| TC01-1 | 只有两列 |'), /五列/);
+  assert.throws(() => parseSpecReviewCoverage('## 对账覆盖\n| TC01-1 | 只有两列 |'), /四列/);
 });
 
 test('TC02 新协议有效 unit 与 browser 覆盖均不产生对账覆盖错误', async (t) => {
@@ -248,7 +249,7 @@ test('TC02 新协议有效 unit 与 browser 覆盖均不产生对账覆盖错误
   }
 });
 
-test('TC02 缺行、重复、未知、错绑定和未核实均被机械识别', async (t) => {
+test('TC02 缺行、重复、未知和未核实均被机械识别', async (t) => {
   const missingRepo = await newProtocolRepo(t);
   await replaceSpecReview(missingRepo.feature, '无发现\n\n## 对账覆盖\n');
   const missing = await checkFeature(missingRepo.feature, 'review');
@@ -257,14 +258,10 @@ test('TC02 缺行、重复、未知、错绑定和未核实均被机械识别', 
   const duplicateRepo = await newProtocolRepo(t);
   const valid = coverageMarkdown(duplicateRepo.checklist);
   const row = valid.split('\n').find((line) => line.startsWith('| TC01-1 |'));
-  await replaceSpecReview(duplicateRepo.feature, `${valid.trimEnd()}\n${row}\n| TC99-1 | ${BINDING} | 已核实 | \`${TEST_FILE}:2\` 错误编号 | 不适用 |\n`);
+  await replaceSpecReview(duplicateRepo.feature, `${valid.trimEnd()}\n${row}\n| TC99-1 | 已核实 | \`${TEST_FILE}:2\` 错误编号 | 不适用 |\n`);
   const duplicated = await checkFeature(duplicateRepo.feature, 'review');
   assert.ok(codes(duplicated).includes('SPEC_REVIEW_COVERAGE_DUPLICATE'));
   assert.ok(codes(duplicated).includes('SPEC_REVIEW_COVERAGE_UNKNOWN'));
-
-  const mismatchRepo = await newProtocolRepo(t);
-  await replaceSpecReview(mismatchRepo.feature, coverageMarkdown(mismatchRepo.checklist, { actual: '另一套绑定' }));
-  assert.ok(codes(await checkFeature(mismatchRepo.feature, 'review')).includes('SPEC_REVIEW_BINDING_MISMATCH'));
 
   const incompleteRepo = await newProtocolRepo(t);
   await replaceSpecReview(incompleteRepo.feature, coverageMarkdown(incompleteRepo.checklist, { verdict: '未核实' }));
@@ -611,12 +608,12 @@ test('TC01-3 r2 下一编号接续 C 与 V 前缀', async (t) => {
   });
 });
 
-test('TC01-4 历史行首方括号定义保持兼容', async (t) => {
-  const dir = await mkdtemp(path.join(tmpdir(), 'qa-finding-legacy-'));
+test('TC01-4 仅认 Markdown 标题主编号，拒绝裸行首方括号作为新发现定义', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'qa-finding-single-track-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const feature = path.join(dir, '.scratch', 'feature');
-  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '[C3] 已修\n\n## 可选建议（不阻断）\n- 仅作建议\n');
-  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '[V4] 缺失\n');
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '## [C3] 标题方括号\n\n[C8] 裸行首方括号不应登记为新发现\n\n## 可选建议（不阻断）\n- 仅作建议\n');
+  await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '## V4 标题无方括号\n');
   const historical = await scanHistoricalFindingIds(feature, { upToRound: 2 });
   assert.deepEqual(historical.allIds.sort(), ['C3', 'V4']);
   assert.equal(historical.nextIds.C, 'C4');
@@ -708,14 +705,15 @@ test('TC03-2 混合变更骨架真实首次 seal 成功', async (t) => {
     .replaceAll('`tests/a.test.mjs:<行号>` 待核对真实谓词', '`tests/a.test.mjs:2` 核对真实叶子谓词')
     .replaceAll('待判（变更成立/变更不成立）', '变更成立');
   await writeDeep(path.join(feature, 'review', 'r1-verify.md'), markdown);
+  const challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   const result = spawnSync(process.execPath, [
-    REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md',
+    REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', challenge.nonce, '--file', 'review/r1-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Kimi Code',
   ], { cwd: dir, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.doesNotMatch(result.stderr, /SPEC_PLAN_CHANGE_REVIEW_MISSING/);
-  const challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
-  assert.equal(challenge.axes.verify.sealAttempts, 1);
+  const updatedChallenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
+  assert.equal(updatedChallenge.axes.verify.sealAttempts, 1);
 });
 
 test('S2-TC01-1 specReviewChecklistDocument 与 parseSpecReviewChecklist 保留并校验 evidenceTree 和 qaPlanDigest', async () => {
@@ -738,13 +736,11 @@ test('S2-TC01-1 specReviewChecklistDocument 与 parseSpecReviewChecklist 保留�
   const evidenceTree = 'a'.repeat(64);
   const qaPlanDigest = 'b'.repeat(64);
 
-  for (const version of [1, 2]) {
-    const raw = specReviewChecklistDocument(rows, { version, evidenceTree, qaPlanDigest });
-    const parsed = parseSpecReviewChecklist(raw);
-    assert.equal(parsed.version, version);
-    assert.equal(parsed.evidenceTree, evidenceTree);
-    assert.equal(parsed.qaPlanDigest, qaPlanDigest);
-  }
+  const raw = specReviewChecklistDocument(rows, { version: 2, evidenceTree, qaPlanDigest });
+  const parsed = parseSpecReviewChecklist(raw);
+  assert.equal(parsed.version, 2);
+  assert.equal(parsed.evidenceTree, evidenceTree);
+  assert.equal(parsed.qaPlanDigest, qaPlanDigest);
 
   assert.throws(
     () => parseSpecReviewChecklist(JSON.stringify({ version: 2, rows: [], evidenceTree: 123 })),

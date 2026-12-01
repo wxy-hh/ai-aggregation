@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -315,11 +315,12 @@ async function reviewRepo(t, method, { receiptHost = 'Claude Code' } = {}) {
   run([QA_RUN, feature, 'delivery', '--', 'node', '--version']);
   spawnSync(process.execPath, [QA_CHECK, 'acceptance', feature], { cwd: dir, encoding: 'utf8' });
   run([REVIEW_PACKAGE, 'collect', feature]);
+  const challenge = JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8'));
   await writeFile(path.join(feature, 'review-report.md'), reportWith(method));
   await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n');
   await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
-  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
-  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
+  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', challenge.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
+  run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', challenge.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
   return { dir, feature };
 }
 

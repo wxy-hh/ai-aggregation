@@ -287,10 +287,11 @@ test('v3-T03-1&2&3 两件套上下文数据包、-U8 diff 与 wallClockMs 全链
   assert.match(briefBuf.toString('utf8'), /symbol-index\.md/);
 
   // 验证 wallClockMs：等待 35ms 后触发 seal 失败再成功，检查 failed 与 returned 均记录准确 wallClockMs
+  const chR1 = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
   await new Promise((resolve) => setTimeout(resolve, 35));
   await writeDeep(path.join(feature, 'review/r1-code.md'), '没有规范编号的无效原文\n');
   const failSeal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md',
+    'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', chR1.nonce, '--file', 'review/r1-code.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity',
   ]);
   assert.equal(failSeal.status, 1);
@@ -300,7 +301,7 @@ test('v3-T03-1&2&3 两件套上下文数据包、-U8 diff 与 wallClockMs 全链
 
   await writeFile(path.join(feature, 'review/r1-code.md'), '[C1] 示例发现（仅验证封存字段）\n');
   const okSeal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'code', '--file', 'review/r1-code.md',
+    'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', chR1.nonce, '--file', 'review/r1-code.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity',
   ]);
   assert.equal(okSeal.status, 0, okSeal.stdout + okSeal.stderr);
@@ -323,7 +324,7 @@ test('v3-T03-1&2&3 两件套上下文数据包、-U8 diff 与 wallClockMs 全链
     '',
   ].join('\n'));
   const specSeal = runCli(REVIEW_PACKAGE, dir, [
-    'seal', feature, '--round', 'r1', '--axis', 'verify', '--file', 'review/r1-verify.md',
+    'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', chR1.nonce, '--file', 'review/r1-verify.md',
     '--reviewer-kind', 'subagent', '--host', 'Antigravity',
   ]);
   assert.equal(specSeal.status, 0, specSeal.stdout + specSeal.stderr);
@@ -420,7 +421,7 @@ test('v3-C2-回归：extractChangedFilesFromDiff 正确解析删除、纯重命�
   const makeSymPlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
     'QA Schema: 4',
     'QA Mode: inline',
-    'QA Review Coverage: 1',
+    'QA Review Coverage: 2',
     '',
     ...planCases,
     '',
@@ -454,4 +455,239 @@ test('v3-C2-回归：extractChangedFilesFromDiff 正确解析删除、纯重命�
   assert.match(symbolIndex, /改动来源：`src\/added\.mjs`/);
   assert.doesNotMatch(symbolIndex, /scratchInternalSecretSymbol/, '必须过滤 .scratch 目录下的符号');
   assert.equal(symbolIndex.includes(dir.replace(/^\//, '')), false, 'symbol-index 不得泄露剥离失败的绝对路径前缀');
+});
+
+test('[TC05-1] buildSymbolIndex 检索未跟踪测试命中，且 r2 只改函数体时仍索引 deltaChangedFiles 导出符号', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'qa-v3-1-sym-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  git(dir, ['init', '--quiet']);
+  git(dir, ['config', 'user.email', 'qa@example.internal']);
+  git(dir, ['config', 'user.name', 'QA Test']);
+
+  await writeDeep(path.join(dir, 'src/worker.js'), [
+    'export function processQueueJob(payload) {',
+    '  const base = payload?.id ?? 0;',
+    '  return base + 1;',
+    '}',
+    '',
+  ].join('\n'));
+  await writeDeep(path.join(dir, 'tests/worker.test.mjs'), [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { processQueueJob } from '../src/worker.js';",
+    "test('旧基线测试', () => { assert.equal(processQueueJob({ id: 1 }), 2); });",
+    '',
+  ].join('\n'));
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', '初始基线']);
+
+  const feature = path.join(dir, '.scratch/feature');
+  await writeDeep(path.join(feature, 'spec.md'), [
+    '# 符号索引修复验证',
+    '## User Stories',
+    '1. 导出符号识别与未跟踪测试命中',
+    '## 交付命令',
+    '```bash',
+    'node --version',
+    '```',
+  ].join('\n'));
+  const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
+    'QA Schema: 4',
+    'QA Mode: inline',
+    'QA Review Coverage: 2',
+    '',
+    '## 计划新建路径',
+    '- `tests/untracked-metric.test.mjs`',
+    '',
+    '### TC01: 符号索引增量与未跟踪命中',
+    '- Priority: P0',
+    '- Covers: 1',
+    '- Seam: unit',
+    '#### 验证断言',
+    '1. processQueueJob 返回递增值',
+    '',
+    '## 执行记录',
+    '| 用例 | 断言序号 | 状态 | 证据 | 绑定 | 备注 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| TC01 | 1 | ${st} | ${ev} | \`tests/worker.test.mjs\` › 旧基线测试 | |`,
+    '',
+    '## 交付验证',
+    '| 命令 | 证据 |',
+    '| --- | --- |',
+    `| \`node --version\` | ${deliv} |`,
+    '',
+    '## 计划变更',
+    '- 无',
+    '',
+  ].join('\n');
+
+  await writeDeep(path.join(feature, 'qa-plan.md'), makePlan());
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-plan-1', '--', process.execPath, QA_CHECK, 'plan', feature]).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['init', feature, '--', 'src', 'tests']).status, 0);
+
+  // r1：仅新增导出函数并写未跟踪新测试调用它
+  await writeDeep(path.join(dir, 'src/worker.js'), [
+    'export function processQueueJob(payload) {',
+    '  const base = payload?.id ?? 0;',
+    '  return base + 1;',
+    '}',
+    'export function brandNewTrackedMetric(n) {',
+    '  return n * 2;',
+    '}',
+    '',
+  ].join('\n'));
+  await writeDeep(path.join(dir, 'tests/untracked-metric.test.mjs'), [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { brandNewTrackedMetric } from '../src/worker.js';",
+    "test('未跟踪新测试调用新导出符号', () => {",
+    '  assert.equal(brandNewTrackedMetric(3), 6);',
+    '});',
+    '',
+  ].join('\n'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'u1', '--', process.execPath, '--test', 'tests/worker.test.mjs']).status, 0);
+  assert.equal(runCli(QA_RUN, dir, [feature, 'd1', '--', 'node', '--version']).status, 0);
+  await writeDeep(path.join(feature, 'qa-plan.md'), makePlan('`evidence/u1.log`', 'PASS', '`evidence/d1.log`'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
+  const collect1 = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']);
+  assert.equal(collect1.status, 0, collect1.stdout + collect1.stderr);
+
+  const r1Sym = await readFile(path.join(feature, '_qa/review-context/symbol-index.md'), 'utf8');
+  assert.match(r1Sym, /brandNewTrackedMetric[\s\S]*tests\/untracked-metric\.test\.mjs/, 'r1 必须检出未跟踪测试文件中的符号引用');
+
+  // r1 结束写入发现与分流表，随后在 r2 仅修改函数体（不改函数签名）
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '# Code\n\n## [C1] 函数体待调整\n- 定位：`src/worker.js:2`\n');
+  await writeDeep(path.join(feature, 'review/r1-verify.md'), '# Verify\n\n无发现\n\n## 对账覆盖\n- 已核对必审项：TC01-1 已核实（证据：`tests/worker.test.mjs` › 旧基线测试）\n');
+  await writeDeep(path.join(feature, 'review-report.md'), [
+    '# 代码与验收独立审查报告',
+    '审查方式：双轴独立审查',
+    '',
+    '## 三档分流',
+    '| 编号 | 轴 | 发现轮 | 档位 | 状态 | 复核轮 | 证据与理由 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| C1 | code | r1 | 本次修 | 已修 | r2 | `evidence/u2.log` |',
+    '',
+  ].join('\n'));
+
+  await writeDeep(path.join(dir, 'src/worker.js'), [
+    'export function processQueueJob(payload) {',
+    '  const base = payload?.id ?? 10;',
+    '  return base + 1;',
+    '}',
+    'export function brandNewTrackedMetric(n) {',
+    '  return n * 2;',
+    '}',
+    '',
+  ].join('\n'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'u2', '--', process.execPath, '--test', 'tests/worker.test.mjs']).status, 0);
+  assert.equal(runCli(QA_RUN, dir, [feature, 'd2', '--', 'node', '--version']).status, 0);
+  await writeDeep(path.join(feature, 'qa-plan.md'), makePlan('`evidence/u2.log`', 'PASS', '`evidence/d2.log`'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-2', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
+  const collect2 = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r2']);
+  assert.equal(collect2.status, 0, collect2.stdout + collect2.stderr);
+
+  const r2Sym = await readFile(path.join(feature, '_qa/review-context/symbol-index.md'), 'utf8');
+  assert.match(r2Sym, /processQueueJob/, 'r2 仅修改函数体时仍需从 deltaChangedFiles 提取并索引 processQueueJob');
+  assert.match(r2Sym, /生产代码命中（跨文件）/, 'symbol-index 必须显式区分跨文件生产命中与同文件命中');
+  assert.doesNotMatch(r2Sym, /\.claude\/skills\/setup-qa-workflow\/templates\//, 'symbol-index 不得将安装模板镜像算作跨文件生产命中');
+});
+
+test('[TC05-2] extractUnitLeafSlice 切出同一文件全部命中断言且 r1 新文件仅输出锚点表', async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'qa-v3-1-slice-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  git(dir, ['init', '--quiet']);
+  git(dir, ['config', 'user.email', 'qa@example.internal']);
+  git(dir, ['config', 'user.name', 'QA Test']);
+
+  const pad = Array.from({ length: 15 }, (_, i) => `// pad ${i}`).join('\n');
+  await writeDeep(path.join(dir, 'src/calc.js'), 'export const add = (a, b) => a + b;\n');
+  await writeDeep(path.join(dir, 'tests/multi.test.mjs'), [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { add } from '../src/calc.js';",
+    "test('多断言用例甲', () => { assert.equal(add(1, 2), 3); });",
+    pad,
+    "test('多断言用例乙', () => { assert.equal(add(4, 5), 9); });",
+    '',
+  ].join('\n'));
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', '初始基线']);
+
+  const feature = path.join(dir, '.scratch/feature');
+  await writeDeep(path.join(feature, 'spec.md'), [
+    '# 多断言切片与新文件去重',
+    '## User Stories',
+    '1. 既有测试多断言与新文件紧凑锚点',
+    '## 交付命令',
+    '```bash',
+    'node --version',
+    '```',
+  ].join('\n'));
+  const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
+    'QA Schema: 4',
+    'QA Mode: inline',
+    'QA Review Coverage: 2',
+    '',
+    '## 计划新建路径',
+    '- `tests/fresh-new.test.mjs`',
+    '',
+    '### TC01: 既有测试多断言全切',
+    '- Priority: P0',
+    '- Covers: 1',
+    '- Seam: unit',
+    '#### 验证断言',
+    '1. 甲断言通过',
+    '2. 乙断言通过',
+    '### TC02: r1 新建测试文件去重',
+    '- Priority: P0',
+    '- Covers: 1',
+    '- Seam: unit',
+    '#### 验证断言',
+    '1. 新建单测断言通过',
+    '',
+    '## 执行记录',
+    '| 用例 | 断言序号 | 状态 | 证据 | 绑定 | 备注 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    `| TC01 | 1 | ${st} | ${ev} | \`tests/multi.test.mjs\` › 多断言用例甲 | |`,
+    `| TC01 | 2 | ${st} | ${ev} | \`tests/multi.test.mjs\` › 多断言用例乙 | |`,
+    `| TC02 | 1 | ${st} | ${ev} | \`tests/fresh-new.test.mjs\` › r1新建独占断言正文标识 | |`,
+    '',
+    '## 交付验证',
+    '| 命令 | 证据 |',
+    '| --- | --- |',
+    `| \`node --version\` | ${deliv} |`,
+    '',
+    '## 计划变更',
+    '- 无',
+    '',
+  ].join('\n');
+
+  await writeDeep(path.join(feature, 'qa-plan.md'), makePlan());
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-plan-1', '--', process.execPath, QA_CHECK, 'plan', feature]).status, 0);
+  assert.equal(runCli(REVIEW_PACKAGE, dir, ['init', feature, '--', 'src', 'tests']).status, 0);
+
+  await writeDeep(path.join(dir, 'src/calc.js'), 'export const add = (a, b) => Number(a) + Number(b);\n');
+  await writeDeep(path.join(dir, 'tests/fresh-new.test.mjs'), [
+    "import test from 'node:test';",
+    "import assert from 'node:assert/strict';",
+    "import { add } from '../src/calc.js';",
+    "test('r1新建独占断言正文标识', () => {",
+    '  const uniqueFreshInlineBodySentinel = add(10, 20);',
+    '  assert.equal(uniqueFreshInlineBodySentinel, 30);',
+    '});',
+    '',
+  ].join('\n'));
+
+  assert.equal(runCli(QA_RUN, dir, [feature, 'u1', '--', process.execPath, '--test', 'tests/multi.test.mjs', 'tests/fresh-new.test.mjs']).status, 0);
+  assert.equal(runCli(QA_RUN, dir, [feature, 'd1', '--', 'node', '--version']).status, 0);
+  await writeDeep(path.join(feature, 'qa-plan.md'), makePlan('`evidence/u1.log`', 'PASS', '`evidence/d1.log`'));
+  assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
+  const collect1 = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']);
+  assert.equal(collect1.status, 0, collect1.stdout + collect1.stderr);
+
+  const slicesMd = await readFile(path.join(feature, '_qa/review-context/assertion-slices.md'), 'utf8');
+  assert.match(slicesMd, /多断言用例甲[\s\S]*add\(1, 2\)/, '必须包含既有测试第一个命中断言');
+  assert.match(slicesMd, /多断言用例乙[\s\S]*add\(4, 5\)/, '必须包含既有测试第二个命中断言，不得被 ranges[0] 截断');
+  assert.match(slicesMd, /TC02-1[\s\S]*tests\/fresh-new\.test\.mjs:\d+-\d+/, 'r1 新建测试文件应输出 TC → path:start-end 锚点表');
+  assert.doesNotMatch(slicesMd, /uniqueFreshInlineBodySentinel/, 'r1 新建测试文件不得在 assertion-slices.md 中重复贴出函数体源码');
 });
