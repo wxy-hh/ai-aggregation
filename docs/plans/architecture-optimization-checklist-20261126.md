@@ -13,7 +13,7 @@
 | 01 | 建立真实的 Case Executor | **存在，且最严重** | 源码直接命中 | 无需修正（可补充：`mockExecutionSeam` 字段与生产侧接缝已预留） |
 | 02 | 统一实时流与 Attach 的事件应用 | **存在** | 源码直接命中 | **需修正**：重复的是「编排/调度/收尾」这一层，领域投影规则本就共享，并非两套领域规则 |
 | 03 | Eval Dashboard Projection 只呈现事实 | **存在，且与 01 同源** | 源码直接命中，数字一一对应 | 无需修正（可补充：这是「演示数据冒充观测」的诚信问题，非单纯架构问题） |
-| 04 | Ablation Suite Contract 驱动执行与证据 | **存在** | 源码直接命中 | 无需修正（可补充：生产 Agent 已有 `disableEvaluator` 接缝，缺的是评测侧透传） |
+| 04 | Ablation Suite Contract 驱动执行与证据 | **存在** | 源码直接命中 | **需修正（2026-12-01）**：原「生产 Agent 已有 `disableEvaluator` 接缝，缺的是评测侧透传」仅对 `enablePlanning` 成立；`disableEvaluator` 在真实档下无生效路径，`disableRerank` 连字段都没有 |
 | 05 | 收拢 AgentPlan 的终态收敛 | **存在** | 源码直接命中（含死写入确认） | **需修正**：「刷新恢复使收敛无法生效」的因果不准，实际是两条恢复路径收敛行为不一致 |
 | 06 | LiveRun 消费语义终态 | **存在，优先级最低** | 源码直接命中 | 无需修正（报告标 `Worth exploring`，定级恰当） |
 | 附 A | 验证盲区（测试未进标准命令） | **存在** | 配置逐一核对 | 无需修正 |
@@ -74,6 +74,8 @@
 
 ### 候选 04 · Ablation Suite Contract —— 成立
 
+> **2026-12-01 补充核验**：本节原表「可补充的有利条件」一句（「生产 Agent 侧的变量接缝已存在，缺的是**评测 runner → Agent 执行的透传链路**，不必从零造开关」）**已被证伪**——该判断只对 `enablePlanning` 成立。`disableEvaluator` 虽有字段但真实档下无生效路径；`disableRerank` 连字段都没有。完整可达性实测见第三节 OPT-4 条目的「变量可达性实测」表。
+
 | 报告断言 | 核验结果 |
 |---|---|
 | `ablation.ts:120-128` 未把实验开关传入执行 | ✅ 真实档只传 `mode/confirmRealRun/modelProvider/modelId/suiteId/experimentLabel/persistToDb`，三个 `configSnapshot` 开关一个都没传 |
@@ -81,7 +83,7 @@
 | 真实运行只在结果对象上补标签 | ✅ `:131-138` 把 `configSnapshot` 贴在返回对象上；`runner.ts:492-495` 落库的 `configSnapshot` 只有 `{ mode, judgeModel }` |
 | commit 与语料证据未进持久记录 | ✅ `schema.prisma:820-821` 有 `commitHash` / `isDirty` 字段，但 `runner.ts:482-517` 的 `create` **未写入**；`ablation.ts:55-59` 已做语料指纹强校验，但 `corpusFingerprintValid` 也不入库 |
 
-**可补充的有利条件**：`apps/web/src/app/api/chat/_lib/agent/agent-runner.ts:130-131` 的 `AgentRunOptions` 已有 `disableEvaluator?: boolean`（注释明写「消融实验变量切缝」）。即生产 Agent 侧的变量接缝已存在，缺的是**评测 runner → Agent 执行的透传链路**，不必从零造开关。
+**核验修正（2026-12-01）**：原「可补充的有利条件」把三个变量一视同仁，实测三者的真实档可达性**互不相同**——只有 `enablePlanning` 可达且有效（效应范围 = 规划类 10 题），`disableEvaluator` 因空工具集下首轮直答而质检条件恒假、`disableRerank` 因工具未挂载而根本不参与执行。后两者保留在消融组内只会产出与基准组同路径的假对照。
 
 ---
 
@@ -196,16 +198,43 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 
 #### OPT-4 · Ablation Suite Contract 驱动执行与证据
 - **对应**：候选 04
-- **状态**：⏸ **未开始，且部分内容已被 ADR-0067 移出本轮**。ADR-0067 决定 real 档一律不落库 ⇒ 第 4 项「落库补齐 `commitHash`/`isDirty`/`corpusFingerprintValid`/完整 `configSnapshot`」失去落点（与决策 2 冲突），已改列为持久化专项；本轮 real 档不落库也使第 5 项「看板只比较通过同一契约校验的 `AgentEvalRun`」在真实数据落地前无可比数据
+- **状态**：🟡 **边界已定，实现待专项**（2026-12-01 经 `/grill-with-docs` 拷问收敛，产出 `docs/adr/0071-eval-ablation-single-variable-contract.md`）。本条目已按该 ADR 整体重写；**本轮只产出文档，不含代码改动**，实现另起工单。
+- **核验修订（本轮新增，原清单三处表述已被证伪）**：
+  1. **原「可补充的有利条件」一句（「生产 Agent 侧的变量接缝已存在，缺的是评测 runner → Agent 执行的透传链路」，2026-11-26 版位于第二节候选 04 末尾）——仅对 `enablePlanning` 成立**。`disableEvaluator` 虽有字段（`agent-runner.ts:131`），但真实档下**无生效路径**；`disableRerank` **连字段都没有**（仅存在于 `knowledge-search.ts:80` 的工具依赖，`AgentRunOptions` 未声明）；
+  2. **原第二节「事实 B：`disableEvaluator` 只在部分题生效」——实为全不可达**（详见下方「变量可达性实测」）；
+  3. **新增事实：`enablePlanning` 是真实档唯一可达且有效的消融变量**，效应范围 = 规划类 10 题（`grading.ts:8-47` 规划题以 `plan_created` 为裁决依据）。
+- **变量可达性实测（2026-12-01 只读核验）**：
+
+  | 变量 | 生产侧开关 | 真实档（deepseek + 空工具集）可达性 | 证据 |
+  |---|---|---|---|
+  | `enablePlanning` | ✅ `agent-runner.ts:129` | **可达且有效** | `:378` `if (options.enablePlanning !== false …)` → `generateAgentPlan` 真实调模型产出 `plan_created`；规划题按 `plan_created` 裁决（`grading.ts:8-47`）⇒ 开关直接改变该题类裁决结果 |
+  | `disableEvaluator` | ✅ `agent-runner.ts:131` | **不可达** | 质检进入条件 `:820-824` 为 `!disableEvaluator && !finalAnswerDelivered && (recordedToolCalls.length > 0 \|\| Boolean(currentPlan))`。空工具集下无 `execute_local_tools`、无 `nudge_continue`（`web_search` 仅 doubao 挂载，`:229-232`）⇒ 首轮决策步必走 `deliver_answer` / `empty_finish` ⇒ `finalAnswerDelivered = true` ⇒ 质检条件恒假 ⇒ `evaluatorMeta.executed` 永为 `false` |
+  | `disableRerank` | ❌ 无字段 | **不可达** | 仅存在于 `knowledge-search.ts:80` 的 `KnowledgeSearchDeps`；`real-adapter.ts:102` 装 `createToolRegistry([])`，`knowledge_search` 未挂载 ⇒ 精排根本不参与执行 |
+
+  ⇒ **消融组构成由 ADR-0063 §4 的三组（关 Rerank / 关质检）改为两组（基准组 vs 无规划组）**，理由：前两个变量在当前执行环境下**没有任何生效路径**，保留它们只会产出「与基准组执行路径完全相同、Δ 纯属采样噪声」的假对照。
 - **改动**：
-  1. `ablation.ts:66-98` 的 `configSnapshot` 定义为唯一契约，增加不变量校验（固定模型/数据集/语料指纹/超时、单变量差量断言）；
-  2. 删除 `latencyDelta` / `passRateBias` 偏置常量与 `:105-118` 的手工调指标，dry-run 也走 `CaseExecutor` 的回放 adapter，差异只能来自真实变量；
-  3. `:120-128` 把开关透传给 `runRealAgentBenchmark` → `RealAgentAdapter` → 生产 Agent 的 `disableEvaluator` / `enablePlanning` 等既有接缝（`agent-runner.ts:128-131`）；
-  4. `runner.ts:482-517` 落库补齐 `commitHash` / `isDirty` / `corpusFingerprintValid` / 完整 `configSnapshot`（`schema.prisma:820-823` 字段已存在）—— **已随 ADR-0067 移出本轮，见持久化专项**；
-  5. 看板只比较通过同一契约校验的 `AgentEvalRun` —— **依赖真实落库恢复后方可实现**
-- **验收**：三组实验仅一个变量不同；删除配置与偏置常量后执行路径无法产出预设差异；DB 记录可追溯到 commit 与语料指纹；`ablation.test.ts` 断言变量差集而非字面量
-- **边界**：依赖 OPT-1 的真实 adapter；补齐 ADR-0063 §4 严格对照，不与之冲突
-- **依赖**：OPT-1（🟡 骨架已落地，真实 adapter 待补）、OPT-0（✅ 已满足）
+  1. 删除 `ablation.ts:79-102` 的 `latencyDelta` / `passRateBias` 偏置常量与 `:126-137` 的手工调指标（`adjustedPassed` / `adjustedLatency`）；差异只能来自真实变量；
+  2. `configSnapshot` 定义为唯一契约，增加**静态不变量校验**：开关键集合合法（仅 `disableRerank` / `disableEvaluator` / `enablePlanning`）、**任意两组开关数差恰为 1**、套件内**存在唯一**基准态组、组数上限。**校验失败 → 抛错、整 suite 零组执行**（配置写错时任何对比都无意义，不允许半成品结果）；
+  3. **变量可达性由适配器声明**：新增 `supportedVariables`（与既有 `declaredCapabilities` 同构，由唯一知情者——适配器——声明它在当前执行环境支持哪些变量）；契约层据此**跳过不可达组**，其余组照跑并标注「实际执行 N 组 / 共 M 组」；
+  4. **配置透传走工厂方案**：`createRealAgentAdapter(config)` 按组创建适配器实例（配置固定在实例闭包内），`CaseExecutor` 的**方法签名不变**；`CaseExecutor` / `CaseExecution` 新增**可选字段**（可达性声明、开关注入探针、质检是否执行），既有调用点与既有适配器实现不因此破裂；
+  5. **开关注入探针**：适配器把实际收到的配置写进 `CaseExecution`，供断言「无规划组收到的 `enablePlanning === false`」——把「透传了」与「生效了」分开可证伪；
+  6. **效应范围显式化**：`enablePlanning` 的效应分两类分别呈现 —— **通过率效应集中在规划类 10 题**、**时延与 Token 成本效应覆盖全部 40 题**（规划器对全部非问候类 prompt 均调模型，实测 40/40 题触发规划）；`evaluatorExecuted` 作为**独立字段**接入观测（走 `CaseExecution` → `CaseResult`，**不进 `TraceEventType`**，避免污染裁决事实空间与能力判定），来源为生产已有的 `ChatStreamFinish.evaluator.executed`（`agent-runner.ts:344`）；
+  7. **非空守卫**（两处）：**规划守卫（本轮生效）** —— 基准组规划类题中至少 1 题真实产出 `plan_created`（规划器有 6s 超时 `planner.ts:63`、失败时静默降级 `agent-runner.ts:393-396`，该前提不可默认成立），不满足时 Δ 标**不可计算** + 显式写出「变量无生效机会」；**质检守卫（工具挂载后启用）** —— 基准组未进入任何质检节点时，质检类变量 Δ 标不可计算。两者均禁止断言在空集合上通过；
+  8. **dry-run 只验编排、不出矩阵**：回放适配器不读配置 ⇒ Δ 恒为 0 属预期。`printAblationMatrix` 在回放档改为打印各组配置快照（证明编排与配置契约正确）+ 明示「Δ 恒为 0 属预期，非实验结论」，**不打印 Δ 列**；
+  9. **单次运行不构成结论**：输出强制标注「单次运行，未做重复采样，Δ 不构成结论，仅作方向性参考」，并并列输出绝对值（各组通过率、已评分 / 未评分 / 执行错误数）；重复采样列为本轮**非目标**；
+  10. **消融入口默认档位显式化**：保持与 `cli.ts` 一致的「没确认 = dry-run」口径（`ablation.ts:199` / `cli.ts:12` 共用 `resolveAdapterKind`），但显式打印「未指定 `--confirm-real-run` → 按回放档执行（只验编排，不产生实验结论）」，并补上用法提示；
+  11. `runner.ts:482-517` 落库补齐 `commitHash` / `isDirty` / `corpusFingerprintValid` / 完整 `configSnapshot`（`schema.prisma:820-823` 字段已存在）—— **已随 ADR-0067 移出本轮，见持久化专项**；
+  12. 看板只比较通过同一契约校验的 `AgentEvalRun` —— **依赖真实落库恢复后方可实现**，同属持久化专项。
+- **验收**（五条可证伪断言）：
+  1. **差分结构**：任意两组配置差**恰好一个开关**（断言差集，不写字面量）；
+  2. **契约抛错**：构造非法配置（组间差两个开关 / 无唯一基准组 / 非法开关键）⇒ 断言抛错且**零组执行**；
+  3. **不可达跳过**：桩适配器声明的 `supportedVariables` 不含某变量 ⇒ 断言该组未执行、其余组执行、输出标注实际执行组数；
+  4. **探针透传**：断言无规划组创建的适配器实例收到 `enablePlanning === false`（透传链路断则必红）；
+  5. **效应断言**：规划守卫生效（基准组至少 1 题产出 `plan_created`，否则 Δ 标不可计算 + 显式结论，禁止空转通过）；「全量 Δ」与「受影响题子集 Δ」并列输出。**注意**：规划类子集 Δ 在通过率维度上主要由裁决定义决定（无规划 ⇒ 规划题必判负），**不构成规划节点架构收益的证据**；时延与 Token 成本维度覆盖全部 40 题，是本轮唯一具备信息量的观测方向。
+  - **须改写的既有测试**：`ablation.test.ts:TC09-3`（现断言标签字面量，须改为断言差分结构）、`cli-composition.test.ts:TC08-7`（现断言三组报告，本轮组数由 3 变 2，必红）。
+- **边界**：不冲突 ADR-0067 决策 2（real 档一律不落库）；不推翻 ADR-0063 §4 §5（由 **ADR-0071** 逐条取代并给出依据）；不改 ADR-0038 的 AgentPlan DAG；`CaseExecutor` 方法签名不变（仅新增可选字段）
+- **依赖**：OPT-1（🟡 骨架已落地，真实 adapter 与观测点补齐待独立专项）、OPT-0（✅ 已满足）
+- **明确移出本轮（移交持久化专项）**：落库补齐（第 11 项）、看板同契约比较（第 12 项）、重复采样、沙箱知识库与 `knowledge_search` 工具挂载（`disableRerank` 变量复活的必要条件）、生产 SSE 补 `chunks_retrieved` / `ssrf_blocked` 观测点
 
 ### P2 · 架构收敛（可与 P1 并行，独立交付）
 
@@ -233,18 +262,19 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 ## 四、依赖关系与建议节奏
 
 ```
-OPT-0 (测试门禁) ✅ ──┬──> OPT-1 (真实 Case Executor) 🟡 ──> OPT-4 (Ablation 契约) ⏸
-                      │      (骨架已落地, 真实 adapter 待补)      (部分移出本轮)
-                      │
+OPT-0 (测试门禁) ✅ ──┬──> OPT-1 (真实 Case Executor) 🟡 ──> OPT-4 (Ablation 契约) 🟡
+                      │      (骨架已落地, 真实 adapter 待补)      (边界已定, 实现待专项)
+                      │                                          ↑ 依赖沙箱工具挂载
+                      │                                            才能复活 disableRerank
 OPT-3 (看板诚实化, 独立) ──────────────────────────────┘ (真数据落地后自然填充)
 
 可并行、互不依赖：OPT-2 / OPT-5 / OPT-6
 ```
 
-> **2026-12-01 更新**：OPT-0 已落地、OPT-1 已按 ADR-0067 收口为「止血 + 骨架」、OPT-4 部分内容移出本轮。当前**唯一可立即推进且不依赖他项的是 OPT-3**。
+> **2026-12-01 更新**：OPT-0 已落地、OPT-1 已按 ADR-0067 收口为「止血 + 骨架」、**OPT-4 已完成边界拷问并产出 ADR-0071**（组构成由三组改为两组：基准组 vs 无规划组；`disableEvaluator` / `disableRerank` 声明为不可达）。当前**唯一可立即推进且不依赖他项的是 OPT-3**。
 
 - **第 1 步**：OPT-0 + OPT-3（同批）。二者都是删除/收口为主的小改动，立刻阻断「假数据被当官方报告导出」的误导，并建立回归网。**现状：OPT-0 已完成，OPT-3 待实施。**
-- **第 2 步**：OPT-1（主线，工作量最大）→ OPT-4。**现状：OPT-1 已完成止血与骨架，真实 adapter 与观测点补齐待独立专项；OPT-4 待 OPT-1 真实 adapter 就绪。**
+- **第 2 步**：OPT-1（主线，工作量最大）→ OPT-4。**现状：OPT-1 已完成止血与骨架，真实 adapter 与观测点补齐待独立专项；OPT-4 边界已由 ADR-0071 定妥（两组：基准组 vs 无规划组），实现待专项工单。**
 - **第 3 步**：OPT-2 / OPT-5 / OPT-6 按 `/chat` 迭代节奏择机并行。
 
 > 若严格按报告「先 01」执行，建议至少**同步做 OPT-3 的第 5 项（禁用/标注导出）**，否则在真实执行落地前，`/admin/eval` 仍会持续对外导出标记为「官方全量」的示例数据。
@@ -262,6 +292,7 @@ OPT-3 (看板诚实化, 独立) ────────────────
 | 候选 01 ADR 引用 | 「正是 §2、§5、§6 尚未落地的真实执行部分」 | 更准确对应 §1（CLI 落盘的是假数据）+ §5（三档中 real 档实现缺失）；§2 的 `DeterministicGrading` 已落地且应保持纯函数 |
 | 全文用词 | `ChatStreamProjector` | 代码中为 `chat-projectors.ts` 的一组纯函数，无同名类；不影响结论 |
 | 附加区 B | 「已有清晰 interface 与测试 depth」等排除理由 | 属判断性结论，本轮未独立核验 `ChatCompletionLifecycle` / `ChatWorkspace` 的覆盖情况，列为观察项而非已确认 |
+| 候选 04「可补充的有利条件」 | 「生产 Agent 侧的变量接缝已存在，缺的是评测 runner → Agent 执行的透传链路」 | **仅对 `enablePlanning` 成立**：`disableEvaluator` 有字段但真实档空工具集下质检条件恒假；`disableRerank` 无字段且工具未挂载。实测见第三节 OPT-4「变量可达性实测」表（2026-12-01） |
 
 ---
 
@@ -296,3 +327,11 @@ OPT-3 (看板诚实化, 独立) ────────────────
 - **本地库实测**：`agent_eval_runs` 表 **0 行**（经 `packages/db` 的 PrismaClient 查询确认）⇒ 干净环境下看板当前必然全为示例回填，本轮 OPT-3 交付后必然转为全空态；
 - **历史脏数据不可辨**：旧 runner（`182bef4` 之前）落库时写 `usageEstimated: false`、未写 `commitHash`、`isDirty` 因 schema 默认恒为 `false` ⇒ **现有 schema 无字段可区分真实执行与模拟执行**，OPT-3 只能以「来源不可追溯」保守标记；
 - **本轮未运行测试**（OPT-3 尚未实施，无被测代码）；`route.test.ts` 现有 mock 数据不含 `commitHash`/`isDirty`/`usageEstimated`，实施时新增透出字段须相应扩充 mock，否则断言会因 `undefined` 失败。
+
+**2026-12-01 追加核验（本轮 /grill-with-docs 拷问候选 04 时）**：
+
+- 本轮同样**未修改任何生产代码**，仅产出文档（清单 OPT-4 整体重写 + 新 ADR-0071 + `GLOSSARY.md` 术语修订/新增）；
+- **变量可达性为静态源码推演结论**，未经真实模型调用验证：`enablePlanning` 可达（依据 `agent-runner.ts:378` 与 `grading.ts:8-47` 的裁决链）、`disableEvaluator` 不可达（依据 `:820-824` 质检进入条件与空工具集下的执行路径）、`disableRerank` 不可达（依据 `knowledge-search.ts:80` 与 `real-adapter.ts:102`）；
+- **未运行任何真实档评测**，故本轮**不产出任何真实消融结论**；ADR-0071 明确「单次运行未做重复采样时，矩阵数值仅为方向性参考」；
+- **未验证**：`generateAgentPlan` 在真实调用下的成功率与耗时（受 6s 规划超时影响，`planner.ts:63`），以及无规划组规划题判负比例是否恰为 10/10 —— 这些属 OPT-4 实现工单与真实档实测的验收范围；
+- **本轮未运行测试**（OPT-4 尚未实施，无被测代码）；已知 `ablation.test.ts:TC09-3` 与 `cli-composition.test.ts:TC08-7` 在实现后必红，实施时须一并改写。
