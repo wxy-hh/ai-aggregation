@@ -136,30 +136,55 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 
 #### OPT-0 · 让评测运行器测试进入标准命令
 - **对应**：附加区 A（验证盲区）
-- **现状**：`tooling/eval/__tests__/` 4 个测试不被任何 `test` / `test:eval` 收集
-- **改动**：新增最小 vitest 配置（或根级 `vitest.config.ts` 的 project 条目）收集 `tooling/eval/__tests__/`；在根 `package.json` 增加一条 `test:eval:runner` 并让 `test:eval` 串联，或直接纳入 `test`。**优先复用现有 vitest 依赖，不新增包**
-- **验收**：`pnpm test:eval` 输出包含 `runner.test.ts` / `real-runner.test.ts` / `ablation.test.ts` 且通过；故意改坏 `generateMockTraceEvents` 能使测试变红
-- **依赖**：无，是 OPT-1 / OPT-4 的前置
+- **状态**：✅ **已落地**（2026-11-27，提交 `182bef4`）。根 `vitest.eval-runner.config.ts` + `package.json:30` `test:eval:runner` + `package.json:31` `test:eval:all`；`package.json:29` 的 `test:eval` 仍只指向 `apps/web/src/eval/`（旧 artifact-patch 目录），故新增 `test:eval:all` 串联两者
+- **原现状（已解决）**：`tooling/eval/__tests__/` 4 个测试不被任何 `test` / `test:eval` 收集
+- **原改动（已完成）**：新增最小 vitest 配置收集 `tooling/eval/__tests__/`；根 `package.json` 增加 `test:eval:runner` 并以 `test:eval:all` 串联；复用现有 vitest 依赖，未新增包
+- **原验收**：`pnpm test:eval:all` 输出包含 `runner.test.ts` / `real-runner.test.ts` / `ablation.test.ts` 且通过
+- **依赖**：无，是 OPT-1 / OPT-4 的前置（已满足）
 
 #### OPT-3 · 看板诚实化（删除示例回填 + 显式空态）
+
+> **本节已于 2026-12-01 经 `/grill-with-docs` 五轮拷问收敛并修订**，取代原 OPT-3 条目。原条目只覆盖「无数据时回填示例」，遗漏了「有真实数据时仍在造假」的更大一片问题，见下「核验修订」。
+
 - **对应**：候选 03
-- **现状**：route 4 处 + page 3 组 `DEFAULT_*` / catch 回填，导出 titled「官方全量」
+- **核验修订（原清单的遗漏）**：造假不止于空数据回填。以下情形**在有真实数据时同样造假**，原 OPT-3 未覆盖：
+  1. `route.ts:95-98` —— 某次运行不含 `tools`/`security` 用例时，`toolPrecisionRate`/`securityGuardRate` 回退为 `1.0`，即把「该类无用例」渲染成「精确率 100%」；
+  2. `page.tsx:263` —— 即便接口返回真实消融运行，前端仍用 `DEFAULT_ABLATION_RUNS[idx].gainAnalysis` 覆盖（**DB 无 `gainAnalysis` 列**），再于 `:863` 以硬编码 `0.875` 计算 Δ通过率；
+  3. `route.ts:90` 注释称「按 provider+model 聚合」，实为 `benchmarkRuns.map(...)` 平铺最近 10 次运行 —— 同模型重复行，而 `page.tsx:549` 却写「共测 {modelComparison.length} 款模型」，把**运行次数冒充模型款数**；
+  4. `page.tsx:399` 「基于 40 题标准测试集与**真实模型执行流**，杜绝全绿伪造」为事实性失实（ADR-0067 决定 real 档一律不落库）；
+  5. `page.tsx:481` 「含 5 道预设缺陷客观检验」、`:796` 缺省时合成 `traceData` 假轨迹、`:885-905` Engineering Takeaways 写死 `+5.0%`/`180ms`/`12.5%` 等量化结论。
+- **收敛决策（五轮拷问）**：
+  - **Q1 边界**：**不新增 schema 列、不做 Prisma 迁移**，只基于现有持久化字段做「去造假 + 纯投影 + 显式三态」；ADR-0067 的未评分三态展示留待持久化专项。
+  - **Q2 页面自造结论**：**观测类全删**（`gainAnalysis`、以固定常数算出的 Δ通过率、靠模型名/标签字符串猜测的「推荐基准」标记、合成 `traceData`、固定事实陈述）；**架构建议类去数字保留定性**（Engineering Takeaways 保留定性建议，删除全部量化结论）。二者区别在于：观测结论必须由数据说话，架构建议可作方法论但不得冒充本平台实测数字。
+  - **Q3 状态语义**：**显式三态** `loading | error | ready`；`error` 渲染明确错误态 + 重试按钮（不再仅 toast、不再回填示例）；`ready` 后**分区级**判空，区分「该区无数据」与「有数据但 0 条失败」；局部缺值 → `null` 渲染 `—`（`UnmeasurableMetric`）。**同时补齐 ADR-0063 §1 承诺但从未落地的「CLI 命令一键复制与最新运行指引」**（`page.tsx` 中 grep 零命中），作为空态的天然落点。
+  - **Q4 导出与溯源**：导出标题去「官方全量」，**逐行写入溯源头**（`runId`/`createdAt`/`datasetVersion`/`modelProvider`/`modelId`/`commitHash`/`isDirty`/`usageEstimated`/`runType`/`experimentLabel`），缺失写「未记录」；`summary === null` 时**禁用导出按钮**；页面概览同步展示 `commitHash` 与 `usageEstimated` 徽标。**溯源缺失时保守误标**（把可采信说成不可采信），不反向。**具体地**：`commitHash` 缺失时，`isDirty` **不得原样展示为 `false`/「干净工作树」**（旧 runner 未写入该字段，`schema.prisma:821` 的 `default(false)` 会使其恒为 `false`，等于把不可追溯的数据反向误标为可信），须同样呈现为「未记录（不可追溯）」；且导出头部须显式写出**「本次数据来源不可追溯，无法确认为真实执行」**。
+  - **Q5 横评行语义**：**一行 = 一个模型（`provider+model`），取该模型最新一次基准运行**；「共测 N 款模型」恢复真实含义；跨批次（`datasetVersion` 不一致）**在行上标注版本号 + 「跨批次横评仅供参考」提示，标注但不阻断**（阻断需定义「同批可比」持久化契约，属独立专项）。
+  - **Q2/Q5 补充 · 基准组定位契约（删除字符串匹配后的唯一依据）**：Q2 删除了靠 `experimentLabel.includes('推荐基准')` 的字符串匹配，Q5 又要求按真实基准组计算 Δ通过率，两处必须有一个**不依赖标签文本**的判定口径。依据 `tooling/eval/ablation.ts:11-15` 的 `configSnapshot` 真实结构 `{ disableRerank, disableEvaluator, enablePlanning }`，**基准组 = 该套件批次内 `configSnapshot` 三个开关全部为「基准态」（`disableRerank: false` / `disableEvaluator: false` / `enablePlanning: true`）的那一组**；当套件内**不存在唯一**满足该条件的组（如零组或多组并列）时，**全部组别一律显示 `—`**，绝不退回标签字符串匹配，也不得取任意第一组充数。
 - **改动**：
   1. 删除 `route.ts:77-87 / 112-145 / 148-201 / 220-247` 的四处示例构造，空集合返回 `null` / `[]` / 空投影；
   2. 删除 `page.tsx:79-229` 三处 `DEFAULT_*` 常量与 `:238-240` 的示例初值，空态渲染明确的「暂无评测数据」；
-  3. `:253-271` 的空数组回填、`:273-276` catch 里的 `DEFAULT_FAILED_CASES` 一并删除；
-  4. `:300-323` 导出标题去掉「官方全量」，并在报告头写入数据来源（suiteId / createdAt / 运行模式）与「无数据」标记；`summary` 为 null 时禁用导出按钮；
-  5. 把汇总/横评/失败用例/消融矩阵/空状态语义收拢到一个纯只读投影函数（可置于 `apps/web/src/app/api/admin/eval/reports/` 邻近模块），route 与 page 只消费同一视图事实
-- **验收**：空数据库下页面四区域均显示空态、无 `0.875`/`2445` 等数字；请求 500 时不出现示例失败轨迹；无数据时不产生导出文件；扩充 `route.test.ts` 覆盖「无数据库 = 诚实空态」
-- **边界**：不冲突 ADR-0063 §1（仍是只读看板，不在 HTTP route 内执行评测）
-- **依赖**：**不依赖 OPT-1**（先诚实显示空，真数据落地后自然填充）
+  3. `:253-271` 的空数组回填、`:273-276` catch 里的 `DEFAULT_FAILED_CASES` 一并删除；改为分区级空/错态 + 重试；
+  4. `route.ts:95-98` 局部缺值改 `null`（`UnmeasurableMetric`），不再回退 `1.0`；
+  5. `route.ts:42-60` **查询层同步改造**：不得先 `take: 10` 再在内存分组（高频模型会挤掉其他模型）；改为按 `(modelProvider, modelId)` 取各模型最新一次基准运行（Prisma 侧可用 `distinct` + `orderBy: { createdAt: 'desc' }` 组合，或先按模型取最新 id 再取全量），`:90-110` 同步改为按模型分组；`modelComparison` 每项附 `datasetVersion` 供跨批次提示；
+  6. 删除 `page.tsx:263` 的 `gainAnalysis` 覆盖与 `:863` 的固定 `0.875` Δ计算；删除 `:556/:570/:632/:643/:645/:835` 靠字符串匹配的「推荐基准/主模型」标记，**Δ通过率按上条基准组定位契约计算，无法唯一判定时显示 `—`**；删除 `:796` 的合成 `traceData`，缺省时显示「无记录」；删除 `:399/:481/:885-905` 的失实与量化结论（Engineering Takeaways 仅保留定性表述）；
+  7. `:300-323` 导出按 Q4 重写（标题、溯源头、禁用条件、空子块显式「暂无数据」）；
+  8. 把汇总/横评/失败用例/消融矩阵/空状态语义收拢到一个**纯只读投影函数**（置于 `apps/web/src/app/api/admin/eval/reports/` 邻近模块），route 与 page 只消费同一视图事实。**投影函数输入必须是纯数据结构，不得让 Prisma 类型泄漏进客户端 bundle**；**`route.ts:15-39` 的 `?suiteId=` 分支与默认分支须返回结构一致的 `ablationMatrix`**（同一投影函数产出，避免两分支语义分叉）；
+  9. 空态补 ADR-0063 §1 的 CLI 指引，每条命令配「复制」按钮，且**只列出 `tooling/eval/cli.ts` 真实支持的参数组合**：`pnpm eval:agent --dry-run` 与 `pnpm eval:agent --smoke --confirm-real-run`（CLI 仅识别 `--dry-run` / `--smoke` / `--confirm-real-run`，其余组合落到「未知评测运行参数组合」并 `exit(1)`，故**不提供** `--full` 组合 —— r1 审查 C5 修正了本条原有的 `--full` 误列）；
+  10. **错误态取数修正**：`page.tsx:247-250` 当前裸调 `fetch` 且未检查 `res.ok` —— 服务端返回 500 但带 JSON body 时不会抛异常，`catch` 分支不触发、错误态失效。改为项目规范要求的 `fetchWithAuth`（`apps/web/src/lib/api/client.ts`），并以 `res.ok && json.success` 判定成功，否则进入错误态；
+  11. **其余失实/硬编码清理**：`page.tsx:394` 顶栏「双重裁决」徽标（与 ADR-0063 §2「默认仅确定性裁决、LLM-as-a-Judge 为可选插件」不符，须按实际 `judgeModel` 状态显示或移除）、`:449-453` 写死的「规10/工10/安10/RAG10」（空态下仍显示题数，须改为按实际数据渲染）、`:524`「按官方千 Token 标准测算」（实际为固定常量估算，须据实标注为估算）、`:399` 顶栏失实描述；
+- **验收**：空数据库下页面四区域均显示空态、无 `0.875`/`2445`/`87.5`/`0.1266` 等数字；请求 500 时出现错误态与重试、**不出现示例失败轨迹**（且错误态须在 `res.ok === false` 但 body 为合法 JSON 时**同样触发**，不得因未抛异常而失效）；无数据时导出按钮禁用且不产生文件；有数据时导出文件含完整溯源头、`commitHash` 缺失时显式标注「本次数据来源不可追溯，无法确认为真实执行」且 `isDirty` 呈现为「未记录（不可追溯）」而非 `false`；不含 `tools`/`security` 用例的运行对应单元格渲染 `—` 而非 `100%`；横评表行数 = 不同模型数（同模型多次运行不重复成行、且不被 `take: 10` 挤掉）；跨批次时显示版本号与提示；消融矩阵在无法唯一判定基准组时 Δ 一律显示 `—`；扩充 `route.test.ts` 覆盖「无数据库 = 诚实空态」「局部缺值 = 不可计算」「同模型去重」「`commitHash` 缺失 = 标注不可追溯」（现有 mock 数据不含 `commitHash`/`isDirty`/`usageEstimated`，须相应扩充）
+- **边界**：不冲突 ADR-0063 §1（仍是只读看板，不在 HTTP route 内执行评测）；**不推翻 ADR-0067**（real 档不落库、持久化契约待专项）；不新增 Prisma 列、不做迁移
+- **依赖**：**不依赖 OPT-1**（先诚实显示空，真数据落地后自然填充）。OPT-0 测试门禁已落地（根 `package.json:30` `test:eval:runner`）
+- **已知代价（明确接受）**：ADR-0067 决定 real 档不落库 + 本地库 `agent_eval_runs` 0 行 ⇒ **本轮交付后看板在干净环境下必然是全空态**；历史脏数据（若存在）标 `usageEstimated:false`（旧 runner 写入值，`git show 182bef4^:tooling/eval/runner.ts:501`）且 `commitHash` 未写入、`isDirty` 恒为 `false`，**现有 schema 无字段可区分真实与模拟**，本轮只能靠「来源不可追溯」保守标记
+
 
 ### P1 · 核心能力主线（最大工作量）
 
 #### OPT-1 · 真实的 Case Executor
 - **对应**：候选 01（报告 Top recommendation）
-- **现状**：`runner.ts:404-545` 真实档全程 `generateMockTraceEvents` + 随机时延/Token，并落库标记为非 dry-run
-- **改动**：
+- **状态**：🟡 **已按 ADR-0067 收口为「止血 + 骨架」**（2026-11-27，提交 `182bef4`）。已落地：`CaseExecutor` adapter 注入（删除 `mockExecutionSeam` 死开关）、real 档 fail-closed（无 adapter 即拒绝执行）、**real 档一律不落库**、未评分/执行错误三态（按预声明观测能力矩阵判定）、`provenance` 事实来源标注、`usageEstimated` 按是否拿到真实 usage 决定、`gradeCaseResult` 保持纯函数、**`RealAgentAdapter` 已实现**（`apps/web/src/eval/case-executor/real-adapter.ts`，经 `index.ts` 组合入口导出，CLI `cli.ts:59-60` 与 `ablation.ts:113-114` 动态装配）。**未落地**：生产 SSE 观测点补齐（`chunks_retrieved` / `ssrf_blocked` 缺失导致已知至少 10 题不可评分）、沙箱种子、`commitHash`/完整 `configSnapshot` 落库（依赖持久化专项）、真实档落库能力本身
+- **原现状（已解决）**：`runner.ts:404-545` 真实档全程 `generateMockTraceEvents` + 随机时延/Token，并落库标记为非 dry-run
+- **原改动（ADR-0067 已定并部分落地，详见 `docs/adr/0067-eval-real-execution-honest-scoping.md`）**：
   1. 抽出 `CaseExecutor` 接缝：`executeCase(testCase, adapter) → { traceEvents, usage, latencyMs }`；
   2. 两个 adapter：`DryRunReplayAdapter`（回放固定轨迹，保留现有 `generateMockTraceEvents` 作为**唯一**事件源）、`RealAgentAdapter`（调用真实 Agent 运行，事件投影为 `TraceEvent[]`，用量与时延取真实事实）；
   3. `runRealAgentBenchmark` 改走 `RealAgentAdapter`，删除 `:429-430` 的 `Math.random()`；`usageEstimated` 依据 adapter 是否拿到真实 usage 决定；
@@ -167,19 +192,20 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
   5. **在没有真实 adapter 可用前，先把 `--confirm-real-run` 落库路径标注为 `isDryRun: true` / 阻断落库**，避免继续产生「标记为真实的假数据」
 - **验收**：同一 `BenchmarkCase` 在 dry-run 与 real 两条路径产生不同 `traceEvents` 来源；real 路径不出现 `generateMockTraceEvents`；`real-runner.test.ts`（经 OPT-0 收集）断言真实 adapter 被注入、用量来自执行事实
 - **边界**：不冲突 ADR-0063 §2/§5/§6；保留 CLI 执行与只读看板分工
-- **依赖**：OPT-0
+- **依赖**：OPT-0（已满足）
 
 #### OPT-4 · Ablation Suite Contract 驱动执行与证据
 - **对应**：候选 04
+- **状态**：⏸ **未开始，且部分内容已被 ADR-0067 移出本轮**。ADR-0067 决定 real 档一律不落库 ⇒ 第 4 项「落库补齐 `commitHash`/`isDirty`/`corpusFingerprintValid`/完整 `configSnapshot`」失去落点（与决策 2 冲突），已改列为持久化专项；本轮 real 档不落库也使第 5 项「看板只比较通过同一契约校验的 `AgentEvalRun`」在真实数据落地前无可比数据
 - **改动**：
   1. `ablation.ts:66-98` 的 `configSnapshot` 定义为唯一契约，增加不变量校验（固定模型/数据集/语料指纹/超时、单变量差量断言）；
   2. 删除 `latencyDelta` / `passRateBias` 偏置常量与 `:105-118` 的手工调指标，dry-run 也走 `CaseExecutor` 的回放 adapter，差异只能来自真实变量；
   3. `:120-128` 把开关透传给 `runRealAgentBenchmark` → `RealAgentAdapter` → 生产 Agent 的 `disableEvaluator` / `enablePlanning` 等既有接缝（`agent-runner.ts:128-131`）；
-  4. `runner.ts:482-517` 落库补齐 `commitHash` / `isDirty` / `corpusFingerprintValid` / 完整 `configSnapshot`（`schema.prisma:820-823` 字段已存在）；
-  5. 看板只比较通过同一契约校验的 `AgentEvalRun`
+  4. `runner.ts:482-517` 落库补齐 `commitHash` / `isDirty` / `corpusFingerprintValid` / 完整 `configSnapshot`（`schema.prisma:820-823` 字段已存在）—— **已随 ADR-0067 移出本轮，见持久化专项**；
+  5. 看板只比较通过同一契约校验的 `AgentEvalRun` —— **依赖真实落库恢复后方可实现**
 - **验收**：三组实验仅一个变量不同；删除配置与偏置常量后执行路径无法产出预设差异；DB 记录可追溯到 commit 与语料指纹；`ablation.test.ts` 断言变量差集而非字面量
 - **边界**：依赖 OPT-1 的真实 adapter；补齐 ADR-0063 §4 严格对照，不与之冲突
-- **依赖**：OPT-1、OPT-0
+- **依赖**：OPT-1（🟡 骨架已落地，真实 adapter 待补）、OPT-0（✅ 已满足）
 
 ### P2 · 架构收敛（可与 P1 并行，独立交付）
 
@@ -207,18 +233,23 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 ## 四、依赖关系与建议节奏
 
 ```
-OPT-0 (测试门禁) ──┬──> OPT-1 (真实 Case Executor) ──> OPT-4 (Ablation 契约)
-                   │
+OPT-0 (测试门禁) ✅ ──┬──> OPT-1 (真实 Case Executor) 🟡 ──> OPT-4 (Ablation 契约) ⏸
+                      │      (骨架已落地, 真实 adapter 待补)      (部分移出本轮)
+                      │
 OPT-3 (看板诚实化, 独立) ──────────────────────────────┘ (真数据落地后自然填充)
 
 可并行、互不依赖：OPT-2 / OPT-5 / OPT-6
 ```
 
-- **第 1 步**：OPT-0 + OPT-3（同批）。二者都是删除/收口为主的小改动，立刻阻断「假数据被当官方报告导出」的误导，并建立回归网。
-- **第 2 步**：OPT-1（主线，工作量最大）→ OPT-4。
+> **2026-12-01 更新**：OPT-0 已落地、OPT-1 已按 ADR-0067 收口为「止血 + 骨架」、OPT-4 部分内容移出本轮。当前**唯一可立即推进且不依赖他项的是 OPT-3**。
+
+- **第 1 步**：OPT-0 + OPT-3（同批）。二者都是删除/收口为主的小改动，立刻阻断「假数据被当官方报告导出」的误导，并建立回归网。**现状：OPT-0 已完成，OPT-3 待实施。**
+- **第 2 步**：OPT-1（主线，工作量最大）→ OPT-4。**现状：OPT-1 已完成止血与骨架，真实 adapter 与观测点补齐待独立专项；OPT-4 待 OPT-1 真实 adapter 就绪。**
 - **第 3 步**：OPT-2 / OPT-5 / OPT-6 按 `/chat` 迭代节奏择机并行。
 
 > 若严格按报告「先 01」执行，建议至少**同步做 OPT-3 的第 5 项（禁用/标注导出）**，否则在真实执行落地前，`/admin/eval` 仍会持续对外导出标记为「官方全量」的示例数据。
+>
+> **2026-12-01 补充**：本轮拷问已把 OPT-3 扩展为覆盖「有数据时也在造假」的部分（局部缺值回退 100%、`gainAnalysis` 覆盖、固定 Δ 计算、横评平铺冒充模型款数），不再只是空数据回填。**此时"先做 03"的收益比原清单判断更高**——即使真实执行已部分落地，看板当前仍在把"无此类用例"渲染成"精确率 100%"。
 
 ---
 
@@ -250,7 +281,18 @@ OPT-3 (看板诚实化, 独立) ────────────────
 
 ## 七、本轮未做的事（边界声明）
 
+> **2026-12-01 更新**：本节原始描述基于 2026-11-26 的核验时点。此后 ADR-0067 与提交 `182bef4` 已落地（real 档 fail-closed、不落库、引入未评分三态与编排级真实执行），OPT-0 测试门禁亦已落地。本节保留原状以留存核验时点，并附当前状态。
+
 - 未修改任何生产代码、未执行 `git add` / `commit` / `push`；
 - 本任务为只读核验 + 文档产出，不涉及代码编写或架构重构，故代码审查（`qa-check review`）与浏览器验收均豁免；
 - 未运行测试（OPT-0 尚未落地，评测运行器测试当前不在标准命令内，运行也无从覆盖），文中所有「现状」均为静态源码核对结论；
 - 附加区 B 的排除结论、以及 `ChatCompletionLifecycle` 的测试 depth，未做独立验证。
+
+**2026-12-01 追加核验（本轮 /grill-with-docs 拷问候选 03 时）**：
+
+- 本轮同样**未修改任何生产代码**，仅产出文档（清单 OPT-3 修订 + `GLOSSARY.md` 术语修订/新增）；
+- **OPT-0 已落地**（`vitest.eval-runner.config.ts`、`package.json:30-31`），评测运行器测试已可由 `pnpm test:eval:all` 执行；
+- **ADR-0067 已落地**：real 档 fail-closed 且一律不落库；`schema.prisma` 仍**无** `isDryRun`/`provenance`/`scoredCases`/`unscoredCases`/`executionErrors` 列；
+- **本地库实测**：`agent_eval_runs` 表 **0 行**（经 `packages/db` 的 PrismaClient 查询确认）⇒ 干净环境下看板当前必然全为示例回填，本轮 OPT-3 交付后必然转为全空态；
+- **历史脏数据不可辨**：旧 runner（`182bef4` 之前）落库时写 `usageEstimated: false`、未写 `commitHash`、`isDirty` 因 schema 默认恒为 `false` ⇒ **现有 schema 无字段可区分真实执行与模拟执行**，OPT-3 只能以「来源不可追溯」保守标记；
+- **本轮未运行测试**（OPT-3 尚未实施，无被测代码）；`route.test.ts` 现有 mock 数据不含 `commitHash`/`isDirty`/`usageEstimated`，实施时新增透出字段须相应扩充 mock，否则断言会因 `undefined` 失败。

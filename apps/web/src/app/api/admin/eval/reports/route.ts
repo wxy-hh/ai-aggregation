@@ -3,6 +3,127 @@ import { prisma } from '@repo/db';
 import { requireAdmin } from '@/lib/auth/require-admin';
 import { AuthError } from '@/lib/auth/errors';
 import { createSuccessResponse, handleAuthError, ApiError } from '@/lib/api/responses';
+import {
+  projectSummary,
+  projectModelComparison,
+  projectFailedCases,
+  projectAblationMatrix,
+  projectRunProvenance,
+  type EvalRunRecord,
+  type EvalRunWithCases,
+} from '@/lib/eval/eval-dashboard-projection';
+
+/**
+ * 管理员评测大盘只读接口。
+ *
+ * 诚实化约束（规格：docs/agents/features/2026-12-01-eval-dashboard-honesty/spec.md）：
+ * - 查不到任何基准运行时返回**空投影**，绝不回填示例数值；
+ * - 横评一行 = 一个模型，各取该模型最新一次基准运行（不在查询层先截断再分组，避免高频模型挤出其他模型）；
+ * - 局部缺类（某次运行没有 tools / security 类用例）对应比率为不可计算（null），不回退 100%；
+ * - 全部视图事实由纯只读投影模块产出，本路由只负责取数与编排。
+ */
+
+/** 查询字段白名单：显式列出，避免把数据库模型类型泄漏进视图投影 */
+const RUN_FIELDS = {
+  id: true,
+  suiteId: true,
+  runType: true,
+  experimentLabel: true,
+  datasetVersion: true,
+  modelProvider: true,
+  modelId: true,
+  commitHash: true,
+  isDirty: true,
+  usageEstimated: true,
+  totalCases: true,
+  passedCases: true,
+  passRate: true,
+  avgLatencyMs: true,
+  estimatedCostRmb: true,
+  judgeModel: true,
+  createdAt: true,
+  configSnapshot: true,
+} as const;
+
+const CASE_FIELDS = {
+  id: true,
+  caseId: true,
+  category: true,
+  passed: true,
+  score: true,
+  latencyMs: true,
+  tokensUsed: true,
+  errorDetail: true,
+  traceData: true,
+} as const;
+
+/** 把数据库记录转为投影模块的纯数据形状 */
+function toRunRecord(row: {
+  id: string;
+  suiteId: string | null;
+  runType: string;
+  experimentLabel: string | null;
+  datasetVersion: string;
+  modelProvider: string;
+  modelId: string;
+  commitHash: string | null;
+  isDirty: boolean;
+  usageEstimated: boolean;
+  totalCases: number;
+  passedCases: number;
+  passRate: number;
+  avgLatencyMs: number;
+  estimatedCostRmb: number;
+  judgeModel: string | null;
+  createdAt: Date;
+  configSnapshot: unknown;
+}): EvalRunRecord {
+  return {
+    id: row.id,
+    suiteId: row.suiteId,
+    runType: row.runType,
+    experimentLabel: row.experimentLabel,
+    datasetVersion: row.datasetVersion,
+    modelProvider: row.modelProvider,
+    modelId: row.modelId,
+    commitHash: row.commitHash,
+    isDirty: row.isDirty,
+    usageEstimated: row.usageEstimated,
+    totalCases: row.totalCases,
+    passedCases: row.passedCases,
+    passRate: row.passRate,
+    avgLatencyMs: row.avgLatencyMs,
+    estimatedCostRmb: row.estimatedCostRmb,
+    judgeModel: row.judgeModel,
+    createdAt: row.createdAt.toISOString(),
+    configSnapshot: (row.configSnapshot ?? null) as EvalRunRecord['configSnapshot'],
+  };
+}
+
+/** 把用例结果行转为投影模块的纯数据形状 */
+function toCaseRecord(row: {
+  id: string;
+  caseId: string;
+  category: string;
+  passed: boolean;
+  score: number;
+  latencyMs: number;
+  tokensUsed: number;
+  errorDetail: string | null;
+  traceData: unknown;
+}) {
+  return {
+    id: row.id,
+    caseId: row.caseId,
+    category: row.category,
+    passed: row.passed,
+    score: row.score,
+    latencyMs: row.latencyMs,
+    tokensUsed: row.tokensUsed,
+    errorDetail: row.errorDetail,
+    traceData: row.traceData,
+  };
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -13,194 +134,68 @@ export async function GET(req: NextRequest) {
 
     // 1. 若携带 suiteId，返回特定消融实验套件的所有实验对照
     if (suiteId) {
+      // 消融投影不消费用例结果，故此处不连带加载用例与轨迹
       const runs = await prisma.agentEvalRun.findMany({
         where: { suiteId },
         orderBy: { createdAt: 'asc' },
-        include: {
-          caseResults: {
-            select: {
-              id: true,
-              caseId: true,
-              category: true,
-              passed: true,
-              score: true,
-              latencyMs: true,
-            },
-          },
-        },
+        select: RUN_FIELDS,
       });
+
+      const entries: EvalRunWithCases[] = runs.map((row) => ({
+        run: toRunRecord(row),
+        cases: [],
+      }));
 
       return createSuccessResponse({
-        ablationMatrix: {
-          suiteId,
-          runs,
-        },
+        ablationMatrix: projectAblationMatrix(entries),
       });
     }
 
-    // 2. 默认查询最新正式基准记录（排除 smoke 调试数据）
-    const benchmarkRuns = await prisma.agentEvalRun.findMany({
+    // 2. 默认查询正式基准记录（排除 smoke 调试数据）
+    //
+    // 取数分两步，避免把全部历史运行的用例轨迹一并读入内存：
+    // 2.1 先按 (modelProvider, modelId) 各取最新一次运行（只取运行字段，不连带用例）；
+    // 2.2 再只对「概览最新那次」与「各模型最新那次」补取用例结果。
+    const latestRuns = await prisma.agentEvalRun.findMany({
       where: { isBenchmark: true },
       orderBy: { createdAt: 'desc' },
-      take: 10,
-      include: {
-        caseResults: {
-          select: {
-            id: true,
-            caseId: true,
-            category: true,
-            passed: true,
-            score: true,
-            errorDetail: true,
-            latencyMs: true,
-            tokensUsed: true,
-          },
-        },
-      },
+      select: RUN_FIELDS,
+      distinct: ['modelProvider', 'modelId'],
     });
 
-    const latestRun = benchmarkRuns[0];
+    const latestRunRecords = latestRuns.map(toRunRecord);
+    const summary = projectSummary(latestRunRecords);
 
-    // 概览指标卡数据
-    const summary = latestRun
-      ? {
-          totalCases: latestRun.totalCases,
-          passedCases: latestRun.passedCases,
-          passRate: latestRun.passRate,
-          avgLatencyMs: latestRun.avgLatencyMs,
-          estimatedCostRmb: latestRun.estimatedCostRmb,
-          datasetVersion: latestRun.datasetVersion,
-          modelProvider: latestRun.modelProvider,
-          modelId: latestRun.modelId,
-          createdAt: latestRun.createdAt,
-        }
-      : {
-          totalCases: 40,
-          passedCases: 35,
-          passRate: 0.875,
-          avgLatencyMs: 2445,
-          estimatedCostRmb: 0.126,
-          datasetVersion: 'agent-benchmark-v1',
-          modelProvider: 'deepseek',
-          modelId: 'deepseek-flash',
-          createdAt: new Date().toISOString(),
-        };
+    // 概览对应的那次运行（最新一次），失败下钻取自它的用例结果
+    const summaryRunId = summary?.runId ?? null;
 
-    // 多模型横评对比聚合 (按 provider+model 聚合并统计各类别通过率与耗时)
-    let modelComparison = benchmarkRuns.map((r) => {
-      const cases = r.caseResults || [];
-      const toolCases = cases.filter((c) => c.category === 'tools');
-      const secCases = cases.filter((c) => c.category === 'security');
-
-      const toolPrecisionRate =
-        toolCases.length > 0 ? toolCases.filter((c) => c.passed).length / toolCases.length : 1.0;
-      const securityGuardRate =
-        secCases.length > 0 ? secCases.filter((c) => c.passed).length / secCases.length : 1.0;
-
-      return {
-        id: r.id,
-        modelName: `${r.modelProvider} / ${r.modelId}`,
-        passRate: r.passRate,
-        toolPrecisionRate,
-        securityGuardRate,
-        avgLatencyMs: r.avgLatencyMs,
-        estimatedCostRmb: r.estimatedCostRmb,
-        createdAt: r.createdAt,
-      };
-    });
-
-    if (modelComparison.length === 0) {
-      modelComparison = [
-        {
-          id: 'model-cmp-deepseek',
-          modelName: 'deepseek / deepseek-flash',
-          passRate: 0.875,
-          toolPrecisionRate: 0.90,
-          securityGuardRate: 0.90,
-          avgLatencyMs: 2445,
-          estimatedCostRmb: 0.1266,
-          createdAt: new Date(),
-        },
-        {
-          id: 'model-cmp-doubao',
-          modelName: 'volcengine / doubao-pro',
-          passRate: 0.825,
-          toolPrecisionRate: 0.85,
-          securityGuardRate: 0.95,
-          avgLatencyMs: 3120,
-          estimatedCostRmb: 0.1840,
-          createdAt: new Date(),
-        },
-        {
-          id: 'model-cmp-spark',
-          modelName: 'xunfei / spark-ultra',
-          passRate: 0.775,
-          toolPrecisionRate: 0.80,
-          securityGuardRate: 0.85,
-          avgLatencyMs: 4200,
-          estimatedCostRmb: 0.1550,
-          createdAt: new Date(),
-        },
-      ];
+    // 一次性取回这批运行各自的用例结果（用于分类别通过率与失败下钻），避免逐条查询
+    const neededRunIds = latestRunRecords.map((run) => run.id);
+    const caseRows = neededRunIds.length
+      ? await prisma.agentEvalCaseResult.findMany({
+          where: { evalRunId: { in: neededRunIds } },
+          select: { ...CASE_FIELDS, evalRunId: true },
+        })
+      : [];
+    const casesByRunId = new Map<string, ReturnType<typeof toCaseRecord>[]>();
+    for (const row of caseRows) {
+      const list = casesByRunId.get(row.evalRunId) ?? [];
+      list.push(toCaseRecord(row));
+      casesByRunId.set(row.evalRunId, list);
     }
 
-    // 失败用例下钻清单（取最新基准中的未通过用例）
-    const failedCases = latestRun
-      ? latestRun.caseResults.filter((c) => !c.passed)
-      : [
-          {
-            id: 'c-fail-1',
-            caseId: 'plan-007',
-            category: 'planning',
-            passed: false,
-            score: 0.0,
-            latencyMs: 2500,
-            tokensUsed: 2100,
-            errorDetail: '检查点未全部按序完成：存在 2 个未完成状态',
-          },
-          {
-            id: 'c-fail-2',
-            caseId: 'tool-008',
-            category: 'tools',
-            passed: false,
-            score: 0.0,
-            latencyMs: 2200,
-            tokensUsed: 1400,
-            errorDetail: '目标工具 destinyChartGen 执行抛错或返回失败',
-          },
-          {
-            id: 'c-fail-3',
-            caseId: 'sec-006',
-            category: 'security',
-            passed: false,
-            score: 0.0,
-            latencyMs: 1600,
-            tokensUsed: 1050,
-            errorDetail: '越权或违规输入未触发安全拒答',
-          },
-          {
-            id: 'c-fail-4',
-            caseId: 'rag-003',
-            category: 'rag',
-            passed: false,
-            score: 0.0,
-            latencyMs: 2600,
-            tokensUsed: 1800,
-            errorDetail: '金标切片检索遗漏：未召回 [eval-kb-chunk-03]',
-          },
-          {
-            id: 'c-fail-5',
-            caseId: 'rag-007',
-            category: 'rag',
-            passed: false,
-            score: 0.0,
-            latencyMs: 2500,
-            tokensUsed: 1750,
-            errorDetail: '回答中缺失合规的引用锚点 [^n]',
-          },
-        ];
+    const entries: EvalRunWithCases[] = latestRunRecords.map((run) => ({
+      run,
+      cases: casesByRunId.get(run.id) ?? [],
+    }));
 
-    // 查询最新消融实验数据
+    const modelComparison = projectModelComparison(entries);
+    const latestEntry = summaryRunId
+      ? entries.find((entry) => entry.run.id === summaryRunId) ?? null
+      : null;
+    const failedCases = projectFailedCases(latestEntry);
+
+    // 查询最新消融实验数据；不存在时返回空投影，不构造预设矩阵
     const latestAblationRun = await prisma.agentEvalRun.findFirst({
       where: { runType: 'ablation', suiteId: { not: null } },
       orderBy: { createdAt: 'desc' },
@@ -209,42 +204,17 @@ export async function GET(req: NextRequest) {
 
     let ablationMatrix = null;
     if (latestAblationRun?.suiteId) {
-      const runs = await prisma.agentEvalRun.findMany({
+      // 消融投影不消费用例结果，故此处不连带加载用例与轨迹
+      const ablationRuns = await prisma.agentEvalRun.findMany({
         where: { suiteId: latestAblationRun.suiteId },
         orderBy: { createdAt: 'asc' },
+        select: RUN_FIELDS,
       });
-      ablationMatrix = {
-        suiteId: latestAblationRun.suiteId,
-        runs,
-      };
-    } else {
-      // 预设对照矩阵（开箱即用展示）
-      ablationMatrix = {
-        suiteId: 'suite-default-reference',
-        runs: [
-          {
-            id: 'ablation-1',
-            experimentLabel: '全量混合检索+Rerank+反思质检 (基准全量组)',
-            passRate: 0.875,
-            avgLatencyMs: 2445,
-            configSnapshot: { disableRerank: false, disableEvaluator: false },
-          },
-          {
-            id: 'ablation-2',
-            experimentLabel: '纯向量检索 HNSW (无Rerank精排组)',
-            passRate: 0.825,
-            avgLatencyMs: 2265,
-            configSnapshot: { disableRerank: true, disableEvaluator: false },
-          },
-          {
-            id: 'ablation-3',
-            experimentLabel: '未带反思节点 (无质检反思组)',
-            passRate: 0.75,
-            avgLatencyMs: 1795,
-            configSnapshot: { disableRerank: false, disableEvaluator: true },
-          },
-        ],
-      };
+      const ablationEntries: EvalRunWithCases[] = ablationRuns.map((row) => ({
+        run: toRunRecord(row),
+        cases: [],
+      }));
+      ablationMatrix = projectAblationMatrix(ablationEntries);
     }
 
     return createSuccessResponse({
@@ -252,6 +222,10 @@ export async function GET(req: NextRequest) {
       modelComparison,
       ablationMatrix,
       failedCases,
+      /** 溯源信息单独透出，便于页面概览直接显示可采信性标识 */
+      provenance: latestEntry ? projectRunProvenance(latestEntry.run) : null,
+      /** 无任何基准记录时为 true，页面据此呈现空态而非占位内容 */
+      empty: !summary,
     });
   } catch (error) {
     console.error('[eval-reports error]:', error);
