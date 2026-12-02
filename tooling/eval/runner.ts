@@ -510,6 +510,11 @@ export async function runRealAgentBenchmark(
         ['usage', execution.usageEstimated ? 'estimated' : execution.provenance] as const,
         ...classification.missingFacts.map((f) => [f, 'missing'] as const),
       ]),
+      // 开关注入探针与质检事实原样透出，供消融契约层与矩阵投影核对
+      ...(execution.appliedConfig ? { appliedConfig: execution.appliedConfig } : {}),
+      ...(typeof execution.evaluatorExecuted === 'boolean'
+        ? { evaluatorExecuted: execution.evaluatorExecuted }
+        : {}),
     };
 
     caseResults.push(caseResult);

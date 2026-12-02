@@ -204,3 +204,35 @@ describe('工单 04: 真实 adapter 计量事实与观测能力', () => {
     expect(gradeCaseResult(planCase as any, traceB).passed).toBe(false);
   });
 });
+
+describe('TC11: 完成回调中的质检执行事实', () => {
+  it('TC11-1: 完成回调上报质检已执行时如实透出', () => {
+    const facts = extractFinishFacts({
+      outcome: 'success',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      durationMs: 5,
+      evaluator: { executed: true, passed: true, remedied: false },
+    });
+    expect(facts.evaluatorExecuted).toBe(true);
+  });
+
+  it('TC11-2: 完成回调上报质检未执行时如实透出 false', () => {
+    const facts = extractFinishFacts({
+      outcome: 'success',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      durationMs: 5,
+      evaluator: { executed: false, passed: false, remedied: false },
+    });
+    expect(facts.evaluatorExecuted).toBe(false);
+  });
+
+  it('TC11-3: 完成回调未上报质检事实时不产出该字段', () => {
+    const facts = extractFinishFacts({
+      outcome: 'success',
+      usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      durationMs: 5,
+    });
+    expect(facts.evaluatorExecuted).toBeUndefined();
+    expect('evaluatorExecuted' in facts).toBe(false);
+  });
+});

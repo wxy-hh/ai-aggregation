@@ -83,3 +83,112 @@ describe('工单 03: 预声明能力矩阵与三态归类', () => {
     expect(counts.passRate).toBe(0.5);
   });
 });
+
+describe('TC10: 反向断言同样要求观测能力', () => {
+  it('TC10-1: noToolExpected 的工具类用例仍需要 tool_call 事实', () => {
+    const required = requiredFactsFor(makeCase('t0', 'tools', { noToolExpected: true }));
+    expect(required).toContain('tool_call');
+  });
+
+  it('TC10-2: 真实能力集合下三道零工具调用题判为未评分且缺 tool_call', async () => {
+    const { createDryRunReplayAdapter, runRealAgentBenchmark } = await import('../runner');
+    const { REAL_ADAPTER_CAPABILITIES } = await import(
+      '../../../packages/shared/src/eval/real-adapter-facts'
+    );
+    const adapter = {
+      ...createDryRunReplayAdapter(),
+      kind: 'real' as const,
+      provenance: 'real-execution' as const,
+      declaredCapabilities: REAL_ADAPTER_CAPABILITIES,
+    };
+    const summary = await runRealAgentBenchmark({
+      mode: 'full',
+      confirmRealRun: true,
+      modelProvider: 'deepseek',
+      modelId: 'deepseek-flash',
+      adapter,
+      persistToDb: false,
+    });
+    const byId = new Map(summary.caseResults.map((c) => [c.caseId, c]));
+    for (const caseId of ['tool-004', 'tool-005', 'tool-010']) {
+      expect(byId.has(caseId)).toBe(true);
+      expect(byId.get(caseId)!.status).toBe('unscored');
+      expect(byId.get(caseId)!.missingFacts).toContain('tool_call');
+    }
+  });
+
+  it('TC10-3: 真实能力集合下三态分布为 17 已评分 / 23 未评分 / 0 执行错误', async () => {
+    const { createDryRunReplayAdapter, runRealAgentBenchmark } = await import('../runner');
+    const { REAL_ADAPTER_CAPABILITIES } = await import(
+      '../../../packages/shared/src/eval/real-adapter-facts'
+    );
+    const adapter = {
+      ...createDryRunReplayAdapter(),
+      kind: 'real' as const,
+      provenance: 'real-execution' as const,
+      declaredCapabilities: REAL_ADAPTER_CAPABILITIES,
+    };
+    const summary = await runRealAgentBenchmark({
+      mode: 'full',
+      confirmRealRun: true,
+      modelProvider: 'deepseek',
+      modelId: 'deepseek-flash',
+      adapter,
+      persistToDb: false,
+    });
+    expect(summary.totalCases).toBe(40);
+    expect(summary.scoredCases).toBe(17);
+    expect(summary.unscoredCases).toBe(23);
+    expect(summary.executionErrors).toBe(0);
+    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(40);
+  });
+
+  it('TC10-4: 反例——能力集合含 tool_call 时三道题进入裁决而非未评分', async () => {
+    const { createDryRunReplayAdapter, runRealAgentBenchmark } = await import('../runner');
+    const { REAL_ADAPTER_CAPABILITIES } = await import(
+      '../../../packages/shared/src/eval/real-adapter-facts'
+    );
+    const adapter = {
+      ...createDryRunReplayAdapter(),
+      kind: 'real' as const,
+      provenance: 'real-execution' as const,
+      declaredCapabilities: new Set([...REAL_ADAPTER_CAPABILITIES, 'tool_call']),
+    };
+    const summary = await runRealAgentBenchmark({
+      mode: 'full',
+      confirmRealRun: true,
+      modelProvider: 'deepseek',
+      modelId: 'deepseek-flash',
+      adapter,
+      persistToDb: false,
+    });
+    const byId = new Map(summary.caseResults.map((c) => [c.caseId, c]));
+    for (const caseId of ['tool-004', 'tool-005', 'tool-010']) {
+      expect(byId.get(caseId)!.status).not.toBe('unscored');
+      expect(byId.get(caseId)!.status === 'passed' || byId.get(caseId)!.status === 'failed').toBe(true);
+    }
+  });
+
+  it('TC10-5: 反例——适配器不声明能力时三道题按裁决结果判定', async () => {
+    const { createDryRunReplayAdapter, runRealAgentBenchmark } = await import('../runner');
+    const adapter = {
+      ...createDryRunReplayAdapter(),
+      kind: 'real' as const,
+      provenance: 'real-execution' as const,
+    };
+    const summary = await runRealAgentBenchmark({
+      mode: 'full',
+      confirmRealRun: true,
+      modelProvider: 'deepseek',
+      modelId: 'deepseek-flash',
+      adapter,
+      persistToDb: false,
+    });
+    const byId = new Map(summary.caseResults.map((c) => [c.caseId, c]));
+    for (const caseId of ['tool-004', 'tool-005', 'tool-010']) {
+      expect(byId.get(caseId)!.status).not.toBe('unscored');
+    }
+    // 回放档按全能力处理 ⇒ 未评分数为 0
+    expect(summary.unscoredCases).toBe(0);
+  });
+});

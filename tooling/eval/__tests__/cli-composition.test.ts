@@ -4,16 +4,31 @@ import { resolveAdapterKind } from '../composition';
 import { createDryRunReplayAdapter, runRealAgentBenchmark } from '../runner';
 import { runAblationSuite, printAblationMatrix } from '../ablation';
 import { REAL_ADAPTER_CAPABILITIES } from '../../../packages/shared/src/eval/real-adapter-facts';
+import {
+  BASELINE_ABLATION_CONFIG,
+  ablationConfigDiff,
+  type AblationVariable,
+} from '../../../packages/shared/src/eval/ablation-contract';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** 受控桩适配器：真实种类 + 回放轨迹 + 真实能力集合，不调模型 */
+/**
+ * 受控桩适配器：真实种类 + 回放轨迹 + 真实能力集合，不调模型。
+ * 声明全部三个消融变量可达，使各对照组都会执行（可达性跳过的验证在 ablation.test.ts）。
+ */
 function controlledRealStub() {
   return {
     ...createDryRunReplayAdapter(),
     kind: 'real' as const,
     provenance: 'real-execution' as const,
     declaredCapabilities: REAL_ADAPTER_CAPABILITIES,
+    variableReachability: {
+      supportedVariables: new Set<AblationVariable>([
+        'enablePlanning',
+        'disableRerank',
+        'disableEvaluator',
+      ]),
+    },
   };
 }
 
@@ -36,9 +51,7 @@ describe('工单 05: 三入口组合根决策', () => {
       { isDryRun: false, confirmRealRun: true },
       { isDryRun: false, confirmRealRun: false },
     ];
-    for (const input of inputs) {
-      expect(resolveAdapterKind(input)).toBe(resolveAdapterKind(input));
-    }
+    // 三种输入的解析结果各不相同且稳定可断言（自比较恒真无证伪力，故不用）
     expect(resolveAdapterKind(inputs[0])).toBe('replay');
     expect(resolveAdapterKind(inputs[1])).toBe('real');
     expect(resolveAdapterKind(inputs[2])).toBe('none');
@@ -69,20 +82,30 @@ describe('工单 05: 三入口组合根决策', () => {
     }
   });
 
-  it('TC08-6: 消融真实档三组编排经同一接缝注入桩适配器，不调模型且无落库', async () => {
+  it('TC08-6: 消融真实档按组编排经同一接缝注入桩适配器，不调模型且无落库', async () => {
     const result = await runAblationSuite({
       isDryRun: false,
       confirmRealRun: true,
       adapterFactory: () => controlledRealStub(),
     });
-    expect(result.runs).toHaveLength(3);
+    // 组数由契约决定（基准组 + 无规划组），断言差分结构而非标签字面量
+    expect(result.runs.length).toBe(2);
     expect(result.corpusFingerprintValid).toBe(true);
     for (const run of result.runs) {
       expect(run.totalCases).toBe(40);
       expect(run.unscoredCases).toBeGreaterThanOrEqual(10);
       expect(run.isDryRun).toBe(false);
     }
-    // 三组编排共享同一 suiteId 与同一被测模型（严格对照约束）
+    // 恰有一组处于基准态，且另一组与基准组恰差一个开关
+    const baselines = result.runs.filter(
+      (r) => ablationConfigDiff(r.configSnapshot, BASELINE_ABLATION_CONFIG).length === 0
+    );
+    expect(baselines.length).toBe(1);
+    const control = result.runs.find((r) => r !== baselines[0])!;
+    const diff = ablationConfigDiff(control.configSnapshot, baselines[0].configSnapshot);
+    expect(diff.length).toBe(1);
+    expect(diff[0]).toBe('enablePlanning');
+    // 两组编排共享同一 suiteId 与同一被测模型（严格对照约束）
     expect(new Set(result.runs.map((r) => r.suiteId)).size).toBe(1);
   });
 
@@ -95,9 +118,9 @@ describe('工单 05: 三入口组合根决策', () => {
     });
     printAblationMatrix(result);
     const printed = logSpy.mock.calls.map((c) => c.join(' ')).join('\n');
-    // 三组报告均含「本次未写数据库」与三态分列，与 CLI 真实档口径一致
+    // 逐组报告均含「本次未写数据库」与三态分列，与 CLI 真实档口径一致
     expect(printed).toContain('消融真实档报告');
     expect(printed).toContain('本次未写数据库');
-    expect((printed.match(/消融真实档报告/g) || []).length).toBe(3);
+    expect((printed.match(/消融真实档报告/g) || []).length).toBe(result.runs.length);
   });
 });

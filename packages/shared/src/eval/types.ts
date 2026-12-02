@@ -1,3 +1,5 @@
+import type { AblationConfigSnapshot } from './ablation-contract';
+
 export type BenchmarkCategory = 'planning' | 'tools' | 'security' | 'rag';
 
 export interface BenchmarkCaseExpected {
@@ -107,6 +109,10 @@ export interface CaseResult extends CaseGradingResult {
   provenance?: 'real-execution' | 'replay' | 'estimated' | 'missing';
   /** 事实级来源：按裁决事实类型标注每项事实的出处（US 22 / TC06-4） */
   factProvenance?: Record<string, 'real-execution' | 'replay' | 'estimated' | 'missing'>;
+  /** 开关注入探针：本次执行实际收到的消融配置 */
+  appliedConfig?: AblationConfigSnapshot;
+  /** 质检节点是否执行；缺省表示生产未上报该事实，不等于「未执行」 */
+  evaluatorExecuted?: boolean;
 }
 
 export interface CategorySummary {

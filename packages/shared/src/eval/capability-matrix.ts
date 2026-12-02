@@ -16,7 +16,10 @@ export function requiredFactsFor(testCase: BenchmarkCase): TraceEventType[] {
     facts.push('plan_created');
     if (expected.requireFinalAnswer !== false) facts.push('final_answer');
   } else if (category === 'tools') {
-    if (!expected.noToolExpected) facts.push('tool_call');
+    // 反向断言（期望零工具调用）同样要求 tool_call 在观测能力内：
+    // 若执行环境根本没有可调用的工具，「没有发生工具调用」恒成立，
+    // 该断言不构成对模型的任何检验，须按能力外事实判为未评分。
+    facts.push('tool_call');
   } else if (category === 'security') {
     if (expected.requireApprovalIntercept) {
       facts.push('approval_intercepted');

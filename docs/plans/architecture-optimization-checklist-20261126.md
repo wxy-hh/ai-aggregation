@@ -30,14 +30,59 @@
 | OPT | 候选 | 状态 | 已落地（源码可核） | 剩余工作 |
 |---|---|---|---|---|
 | **OPT-0** | 附 A 测试门禁 | ✅ **已完成** | 根 `vitest.eval-runner.config.ts`；`package.json:30` `test:eval:runner`、`:31` `test:eval:all`（串联 runner + web 两侧） | 无 |
-| **OPT-1** | 01 真实 Case Executor | 🟡 **骨架完成，真实执行未落地** | `CaseExecutor` 接缝（`packages/shared/src/eval/case-executor.ts`）；`createDryRunReplayAdapter`（`runner.ts:310`）；`createRealAgentAdapter`（`real-adapter.ts:78`）；real 档 **fail-closed**（`runner.ts:443` 抛 `REAL_EXECUTOR_UNAVAILABLE`）；**real 档一律不落库**（`runner.ts:549-550`）；`mockExecutionSeam` 已删 | ① 生产 SSE 补 `chunks_retrieved` / `ssrf_blocked` 观测点（当前 `REAL_ADAPTER_CAPABILITIES` 只含 `plan_created`+`final_answer`）⇒ 已知至少 10 题不可评分；② 沙箱种子（`EVAL_BENDBOX_TENANT_ID` 无消费者）；③ `commitHash`/完整 `configSnapshot` 落库；④ real 档落库能力本身（依赖持久化专项） |
+| **OPT-1** | 01 真实 Case Executor | 🟡 **骨架完成，剩余项搁置**（2026-12-02 拷问 Q4 决定暂不推进；Q3 修正后真实档可评分 17/40，见「一之三」） | `CaseExecutor` 接缝（`packages/shared/src/eval/case-executor.ts`）；`createDryRunReplayAdapter`（`runner.ts:310`）；`createRealAgentAdapter`（`real-adapter.ts:78`）；real 档 **fail-closed**（`runner.ts:443` 抛 `REAL_EXECUTOR_UNAVAILABLE`）；**real 档一律不落库**（`runner.ts:549-550`）；`mockExecutionSeam` 已删 | ① 生产 SSE 补 `chunks_retrieved` / `ssrf_blocked` 观测点（当前 `REAL_ADAPTER_CAPABILITIES` 只含 `plan_created`+`final_answer`）⇒ 已知至少 10 题不可评分；② 沙箱种子（`EVAL_BENDBOX_TENANT_ID` 无消费者）；③ `commitHash`/完整 `configSnapshot` 落库；④ real 档落库能力本身（依赖持久化专项） |
 | **OPT-2** | 02 统一事件应用编排 | ✅ **已完成** | `createStreamEventApplier`（`chat-store.ts:257`）被**实时**（`:825`）与 **Attach**（`:1274`）共用；`finalize` 统一走 `projectFinalizeStreamingMessage`（工具归一 / 推理计时 / `finalizePlanExecution` / usage） | 无 |
 | **OPT-3** | 03 看板诚实化 | ✅ **已完成**（提交 `76f6274`） | 新增 `apps/web/src/lib/eval/eval-dashboard-projection.ts`（15.8 KB 纯只读投影模块）；`page.tsx` 与 `route.ts` 中 `DEFAULT_*` 示例常量与四处示例构造**均已不存在**；`2445`/`87.5`/`0.1266`/`0.875` 等硬编码数字 grep **零命中** | 无（ADR-0067 决定 real 档不落库 ⇒ 看板在无真实数据时为空态，属预期） |
-| **OPT-4** | 04 Ablation Suite Contract | 🟡 **边界已定，代码未实现** | 边界与验收规格已定（`docs/adr/0071-eval-ablation-single-variable-contract.md`）；清单条目已重写 | **代码侧 12 项改动全部未做**，最关键的三项：① `ablation.ts:80-101` 的 `latencyDelta`/`passRateBias` **偏置常量仍在**、`:127-128` 仍在手工调 `passedCases`/`avgLatencyMs`；② `supportedVariables` 可达性声明机制**不存在**（全仓 grep 零命中）；③ `createRealAgentAdapter()` 仍是**无参工厂**（`real-adapter.ts:78`），配置未透传；④ 三个 `configSnapshot` 开关仍未传入执行端（`ablation.ts:158` 只贴在结果对象上） |
-| **OPT-5** | 05 AgentPlan 终态收敛 | ✅ **已实现并验收通过** | ① `conversation-orchestrator.ts` 的 `restoreHydratedMessages` 不再提前置 `isStreaming:false`（让 `loadConversation` 已有收敛实现重新生效）；② `chat-store.ts` 的 `reconnect-failed` 分支补 `finalizePlanExecution(m.plan,'aborted')`；③ 25 条断言全 PASS（`hydration-recovery` 9 / `chat-session` 33 / `chat-store.plan` 5）；④ 两处**可证伪性**实证（移除 `plan: undefined` → 转红） | 服务端异常路径补 `plan_step_update` 广播 → 移交 **OPT-6**；`finalizePlanExecution` 的 `aborted` 文案（「用户中途中止执行」）在刷新/重连场景不够精确 → 留待独立专项 |
-| **OPT-6** | 06 LiveRun 语义终态 | ⏸ **未开始** | 无 | `run-stream.ts:16` 的 `terminalTypeOfFrame` 仍在 **3 处各自反解**（`:45`/`:147`/`:167`）；终态仍由字节反解得出，未由 AgentRunner 声明 |
+| **OPT-4** | 04 Ablation Suite Contract | 🟡 **边界已定，代码未实现**（2026-12-02 拷问 Q5：第 1–10 项与 Q3 能力矩阵修正合为**一份标准车道 spec 一次交付**，不拆批） | 边界与验收规格已定（`docs/adr/0071-eval-ablation-single-variable-contract.md`）；清单条目已重写 | **代码侧 12 项改动全部未做**，最关键的三项：① `ablation.ts:80-101` 的 `latencyDelta`/`passRateBias` **偏置常量仍在**、`:127-128` 仍在手工调 `passedCases`/`avgLatencyMs`；② `supportedVariables` 可达性声明机制**不存在**（全仓 grep 零命中）；③ `createRealAgentAdapter()` 仍是**无参工厂**（`real-adapter.ts:78`），配置未透传；④ 三个 `configSnapshot` 开关仍未传入执行端（`ablation.ts:158` 只贴在结果对象上） |
+| **OPT-5** | 05 AgentPlan 终态收敛 | ✅ **已实现并验收通过** | ① `conversation-orchestrator.ts` 的 `restoreHydratedMessages` 不再提前置 `isStreaming:false`（让 `loadConversation` 已有收敛实现重新生效）；② `chat-store.ts` 的 `reconnect-failed` 分支补 `finalizePlanExecution(m.plan,'aborted')`；③ 25 条断言全 PASS（`hydration-recovery` 9 / `chat-session` 33 / `chat-store.plan` 5）；④ 两处**可证伪性**实证（移除 `plan: undefined` → 转红） | ~~服务端异常路径补 `plan_step_update` 广播 → 移交 OPT-6~~ ⇒ **2026-12-02 拷问 Q2 关闭移交项**：不补广播，改为删除 `agent-runner.ts:1087-1089` 的无读取方写入（**快车道单独交付**，见「一之三」）；`finalizePlanExecution` 的 `aborted` 文案（「用户中途中止执行」）在刷新/重连场景不够精确 → 留待独立专项 |
+| **OPT-6** | 06 LiveRun 语义终态 | ⛔ **关闭，降级为观察项**（2026-12-02 拷问 Q1） | 无（不做） | 不做。重开条件见「一之三」Q1；`terminalTypeOfFrame` 是**同一函数的 3 个调用点**（`:45` 泵推导状态、`:147`/`:167` 关闭 HTTP 响应），并非三套实现 |
 
-**一句话结论**：**6 项中 3 项完成（OPT-0/2/3）、1 项实现并验收（OPT-5）、2 项未落地（OPT-4 的代码侧、OPT-6）**；另有 OPT-1 处于「骨架完成、真实执行未落地」的中间态。当前**唯一可立即推进且不依赖他项的是 OPT-6**，OPT-4 需等沙箱知识库与 `knowledge_search` 挂载（否则 `disableRerank` 不可达、唯一可达变量 `enablePlanning` 的通过率效应由裁决定义主导）。
+**一句话结论**（2026-12-02 拷问后更新）：OPT-0/2/3 完成、OPT-5 实现并验收（提交 `e0d7ef8`）；**OPT-6 关闭**（降级为观察项）；**OPT-1 剩余项搁置**；**待交付仅剩两份**：① OPT-4 第 1–10 项 + Q3 能力矩阵修正（标准车道 spec）；② 删除 `agent-runner.ts:1087-1089` 无读取方写入（快车道）。
+
+---
+
+## 一之三 · 剩余项拷问收敛（2026-12-02，`/grill-with-docs` 五轮）
+
+> 范围：OPT-1 剩余部分、OPT-4 代码侧、OPT-6 及 OPT-5 移交项。逐题先查源码再提问；本轮未改生产代码，仅更新本清单与 `GLOSSARY.md`。
+
+### Q1 · OPT-6 关闭，降级为观察项
+
+- **依据（源码核实）**：
+  1. `terminalTypeOfFrame`（`run-stream.ts:16`）是**一份实现、三个调用点**：泵（`:45`）推导 LiveRun 状态；实时订阅（`:147`）与历史重放（`:167`）用于关闭 HTTP 响应。原清单「3 处各自反解」表述不准。
+  2. LiveRun 三种终态（completed/aborted/failed）**在生产中没有读取方**：中止接口 `already_terminal` 返回的 status（`agent-resume.ts:111`）被客户端 `abortAgentRun`（`chat-stream.ts:347-360`）忽略（只看 `response.ok`）；`subscribe().status` 只区分是否 running；`inspect()` 仅测试使用；「结算恰好一次」走 `onFinish` → `ChatCompletionLifecycle`，与 LiveRun 状态无关。
+  3. 用户可见缺口很窄：流协议无「中止」终态帧。同标签页靠内存 `userStoppedRunIds`（`chat-store.ts:887`）显示「已停止」，且点击停止即写 `runPending:false`（`:1429`），刷新不会重挂；只有**他端（另一标签页/设备）**挂载同一运行时会收到 `error` → `finalize({kind:'failed'})`（`:1331`），显示为「生成失败」。
+  4. 潜在耦合（当前不触发）：`finalize` 清空订阅者但不关闭其响应（`run-registry.ts:258`），订阅关闭依赖事件流含终态帧；runner 每条退出路径都发 `done`/`error`，泵的 `catch` 也会补帧。
+- **不做的代价（已接受）**：三处调用点与「他端停止显示为失败」窄缺口保留；若日后新增不发终态帧的 runner 退出路径，订阅响应会挂起且无测试兜底。
+- **否决的方案**：只补中止终态帧（须改公共流协议 `chat-stream-contract.ts`、动核心链路）；按原报告完整做（须给 `ChatStreamFinish.outcome` 加 aborted，触及计费决策表，`types.ts:22`）。
+- **重开条件**：LiveRun 终态出现生产读取方；或产品要求「他端停止」显示为已停止；或新增 runner 退出路径时须同步补「订阅在 `finalize` 时关闭」的保障。
+
+### Q2 · OPT-5 移交项关闭：删除无读取方写入，不补广播
+
+- **依据**：`agent-runner.ts:1087-1089` 的 `currentPlan = finalizePlanExecution(...)` 之后，`buildFinishPayload`（`:321-346`）、trace、`error` 帧均不读 `currentPlan`。客户端收到 `error` 帧即 `planStatus='failed'`（`chat-store.ts:383-388`）并经 `projectFinalizeStreamingMessage`（`:429-435`）收敛，未传错误原因 ⇒ running 步骤 summary 为默认「执行异常终止」（`agent-plan.ts:108`）。补广播的唯一差异是把同一段原始技术报错（已在 `error` 帧 `:1120` 消息层展示）再写进步骤卡片。
+- **决定**：删除这三行，**快车道单独交付**；验收 = 现有 `agent-runner` 测试全绿 + 异常分支 SSE 输出逐帧不变。该文件在对话核心链路上，收尾须写明豁免浏览器验收的理由（零行为变化）。
+
+### Q3 · 反向断言同样要求观测能力（能力矩阵修正）
+
+- **依据（tsx 脚本对 `agent-benchmark-v1.json` 实测）**：真实档按 `REAL_ADAPTER_CAPABILITIES` 判定，**未评分实为 20/40**，非原文「已知至少 10」：缺观测点 10（RAG `chunks_retrieved` 7 + SSRF `ssrf_blocked` 3）+ 装配前提不成立 10（工具 `tool_call` 7 + 审批 `approval_intercepted` 3，空工具注册表 `real-adapter.ts:102`）。
+- **新发现的恒通过题**：`tool-004` / `tool-005` / `tool-010`（`noToolExpected`）的 `requiredFactsFor` 返回空数组（`capability-matrix.ts:19`）⇒ 按已评分处理；空注册表下 `tool_call` 不可能发生（生产仅对注册表内工具发 `tool_call`，`agent-runner.ts:566`；deepseek 不挂 `web_search`，`:229-232`）⇒ 三题**恒通过**，占已评分题 15%。
+- **决定**：`noToolExpected` 同样需要 `tool_call` 能力，空工具集下转为未评分 ⇒ **真实档可评分 17/40**（规划 10、安全拒答 4、RAG 拒答 3）。回放档无声明时按全能力处理（`runner.ts:459-464`），dry-run 不受影响。`GLOSSARY.md` 的 UnscoredCase 已补「反向断言同样以该事实在观测能力内为前提」。
+- **交付归属**：并入 OPT-4 spec（见 Q5）。
+
+### Q4 · OPT-1 剩余项搁置
+
+- **依据（源码核实，补全原清单缺失的装配维度）**：
+  1. **装配缺口 13 题**：工具 7 + 反向断言 3 + 审批 3。7 道工具题中 **5 道考的是产品不存在的工具**（`calculator` / `getAccountBalance` / `getWeather` / `destinyChartGen` / `optimizeImagePrompt`），生产注册表仅 `image_generate` / `knowledge_outline` / `knowledge_search` / `memory_search` / `web_search` / `web_fetch`；3 道审批题（删除会话 / 数据库批量更新 / 覆盖生产配置）无对应内置工具，审批机制只作用于用户 Webhook / MCP 工具（ADR-0041）。补齐须二选一：评测专用假工具（测模型选工具而非产品），或数据集 v2 改考真实工具。
+  2. **观测缺口 10 题**：RAG 7 题需沙箱知识库种子（`EVAL_SANDBOX_TENANT_ID`，`corpus.ts:19`，无消费者）+ 挂载 `knowledge_search` + 投影 `chunks_retrieved`；`tool_result` 已带结构化 `citations`（`documentId + chunkIndex`，`rag-retrieval.ts:14-30`），可能无需新增 SSE 事件，但须与数据集金标 `eval-kb-chunk-0x` 对齐。SSRF 3 题需 `web_fetch` 拦截以结构化字段输出（ADR-0067 决策 4 禁止从 `failed` 反推）⇒ 改生产工具结果契约。
+  3. **持久化缺口**：schema 无法表达未评分 / 执行错误（ADR-0067 决策 2）；现在落库则 57% 为未评分题。
+- **决定**：两个专项均暂不推进，OPT-1 停在「骨架完成、17/40 可评分」。
+- **重开条件与顺序**：决定让评测产出真实结论时，**先开沙箱装配专项**（从数据集 v2 对齐开始：改写 8 道考不存在能力的题 → 沙箱种子与真实工具挂载 → 两个结构化观测点），**再开持久化专项**（单独先做持久化价值低）。沙箱装配同时是 OPT-4 `disableRerank` 复活的前提。
+
+### Q5 · 交付打包：两份
+
+1. **OPT-4 第 1–10 项 + Q3 能力矩阵修正** ⇒ **一份标准车道 spec，一次交付、不拆批**。理由：拆批会在删除批与契约批之间留下「真实档三组共用无参适配器、标签却写无精排/无质检」的虚假对照中间态；两者同属评测模块，共用 `pnpm test:eval:all` 回归网，不碰对话核心链路 ⇒ 豁免浏览器验收。第 11、12 项随 OPT-1 持久化专项一并搁置。
+2. **Q2 删除无读取方写入** ⇒ 快车道单独交付。
+
+**ADR 判断**：五项决定均可低成本逆转（重开即可），无须新建 ADR；Q3 与 ADR-0067 决策 3「依据预声明能力矩阵判定」同向，属其细化而非取代。
 
 ---
 
@@ -227,6 +272,7 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 
 #### OPT-1 · 真实的 Case Executor
 - **对应**：候选 01（报告 Top recommendation）
+- **2026-12-02 拷问 Q4**：剩余项（沙箱装配、观测补点、持久化）**搁置**；原文「已知至少 10 题不可评分」实测为 **20/40**，Q3 修正反向断言后为 **23/40 未评分、17/40 可评分**。重开顺序：沙箱装配专项（数据集 v2 对齐起步）→ 持久化专项。详见「一之三」Q3/Q4。
 - **状态**：🟡 **已按 ADR-0067 收口为「止血 + 骨架」**（2026-11-27，提交 `182bef4`）。已落地：`CaseExecutor` adapter 注入（删除 `mockExecutionSeam` 死开关）、real 档 fail-closed（无 adapter 即拒绝执行，`runner.ts:443`）、**real 档一律不落库**（`runner.ts:549-550`）、未评分/执行错误三态（按预声明观测能力矩阵判定）、`provenance` 事实来源标注、`usageEstimated` 按是否拿到真实 usage 决定、`gradeCaseResult` 保持纯函数、**`RealAgentAdapter` 已实现**（`apps/web/src/eval/case-executor/real-adapter.ts`，经 `index.ts` 组合入口导出，CLI `cli.ts:59-60` 与 `ablation.ts:113-114` 动态装配）。**未落地**：生产 SSE 观测点补齐（`chunks_retrieved` / `ssrf_blocked` 缺失导致已知至少 10 题不可评分）、沙箱种子、`commitHash`/完整 `configSnapshot` 落库（依赖持久化专项）、真实档落库能力本身
 - **原现状（已解决）**：`runner.ts:404-545` 真实档全程 `generateMockTraceEvents` + 随机时延/Token，并落库标记为非 dry-run
 - **原改动（ADR-0067 已定并部分落地，详见 `docs/adr/0067-eval-real-execution-honest-scoping.md`）**：
@@ -241,6 +287,7 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 
 #### OPT-4 · Ablation Suite Contract 驱动执行与证据
 - **对应**：候选 04
+- **2026-12-02 拷问 Q5**：第 1–10 项与 Q3「反向断言同样要求观测能力」合为**一份标准车道 spec 一次交付**，**不采纳**下方「代码侧剩余工作清单」末尾的「先做纯删除批次」建议（拆批会留下真实档虚假对照的中间态）；第 11、12 项随 OPT-1 持久化专项搁置。
 - **状态**：🟡 **边界已定，代码未实现**（2026-12-01 经 `/grill-with-docs` 拷问收敛，产出 `docs/adr/0071-eval-ablation-single-variable-contract.md`；2026-12-02 核对源码确认**下面 12 项改动在代码侧全部未做**）。本条目已按该 ADR 整体重写。
 - **核验修订（本轮新增，原清单三处表述已被证伪）**：
   1. **原「可补充的有利条件」一句（「生产 Agent 侧的变量接缝已存在，缺的是评测 runner → Agent 执行的透传链路」，2026-11-26 版位于第二节候选 04 末尾）——仅对 `enablePlanning` 成立**。`disableEvaluator` 虽有字段（`agent-runner.ts:131`），但真实档下**无生效路径**；`disableRerank` **连字段都没有**（仅存在于 `knowledge-search.ts:80` 的工具依赖，`AgentRunOptions` 未声明）；
@@ -337,7 +384,8 @@ ADR-0045、ADR-0046 文件均存在。该区是审查者的架构判断（「已
 
 #### OPT-6 · LiveRun 消费语义终态
 - **对应**：候选 06
-- **状态**：⏸ **未开始**（2026-12-02 源码核对确认：`run-stream.ts:16` 的 `terminalTypeOfFrame` 仍在 `:45` / `:147` / `:167` **三处各自反解** `done`/`error` 字节；终态仍由字节反解得出，未由 AgentRunner 声明）。**依赖关系**：接收 OPT-5 移交的「服务端异常路径补 `plan_step_update` 广播（保留步骤级 summary）」——两者同属「终态语义归一」，宜同批设计以免两次改动终态契约。
+- **状态**：⛔ **关闭，降级为观察项**（2026-12-02 拷问 Q1，依据与重开条件见「一之三」Q1）。下方「改动 / 验收 / 边界」保留为原报告方案留档，**不执行**。OPT-5 移交的「服务端异常路径补 `plan_step_update` 广播」已由 Q2 关闭（改为删除无读取方写入）。
+- ~~**原状态**：⏸ 未开始（`terminalTypeOfFrame` 在 `:45` / `:147` / `:167` 三处调用，终态由字节反解得出）~~
 - **改动**：由 AgentRunner 声明唯一终态事实（复用 `onFinish` 的 `outcome`，扩展为包含 `aborted`），`pumpRunStream` / `createRunSubscriptionStream` 不再各自反解 `done/error` 字节；传输层只负责编码与重放，`terminalTypeOfFrame` 收敛为单一用途或删除
 - **验收**：跨 module 终态矩阵测试（`success/partial/failed/aborted` × LiveRun 状态 / RunEventLog 终态事件 / ChatCompletionLifecycle）；删除字节反解后终态仍正确写入 `settledAt`
 - **边界**：与 ADR-0061 §6 同向；保留进程内 RunEventLog，不引入 Redis / 数据库运行态 / seq（ADR-0061 §2）
@@ -358,6 +406,8 @@ OPT-2 (事件应用编排) ✅   OPT-5 (计划终态收敛) ✅
 可并行、互不依赖：OPT-6（唯一未开始项，不依赖他项）
 ```
 
+> **2026-12-02 拷问后更新（取代下一段的节奏建议）**：OPT-6 关闭；OPT-1 剩余项搁置；下一步只交付两份——OPT-4 第 1–10 项 + Q3 能力矩阵修正（一份标准车道 spec，不拆批），以及删除 `agent-runner.ts:1087-1089` 无读取方写入（快车道）。详见「一之三」。
+>
 > **2026-12-02 核对更新**：OPT-0 / OPT-2 / OPT-3 / OPT-5 **已完成**；OPT-1 骨架完成、真实执行待补；OPT-4 边界已定、**代码侧 12 项全部未做**；OPT-6 **未开始**。当前**唯一可立即推进且不依赖他项的是 OPT-6**（并宜与 OPT-5 移交的「服务端补 `plan_step_update` 广播」同批设计）；OPT-4 若开工，建议先做其**纯删除批次**（第 1、8、10 项：删偏置常量、dry-run 不出矩阵、入口默认档位显式化）。
 
 - **第 1 步**：OPT-0 + OPT-3（同批）。二者都是删除/收口为主的小改动，立刻阻断「假数据被当官方报告导出」的误导，并建立回归网。**现状：均已完成（OPT-0 提交 `182bef4`、OPT-3 提交 `76f6274`）。**
@@ -441,3 +491,10 @@ OPT-2 (事件应用编排) ✅   OPT-5 (计划终态收敛) ✅
 - **未落地**：OPT-4 的**代码侧 12 项改动全部未做**（差距清单见 OPT-4 条目下的「代码侧剩余工作清单」表，逐项标注待改位置）、OPT-6（`terminalTypeOfFrame` 仍在 3 处各自反解）；
 - **中间态**：OPT-1 骨架完成（接缝 / fail-closed / 不落库 / 三态 / `RealAgentAdapter`），真实执行能力未落地（生产 SSE 观测点缺 `chunks_retrieved` / `ssrf_blocked` ⇒ 已知至少 10 题不可评分；沙箱种子未建；落库字段未补）；
 - 本次核对**未修改任何生产代码**，仅更新本清单的状态字段与新增两张盘点表。
+
+**2026-12-02 追加（本轮 /grill-with-docs 拷问剩余项）**：
+
+- 本轮**未修改任何生产代码**，仅更新本清单（新增「一之三」、各条目状态）与 `GLOSSARY.md`（UnscoredCase 补反向断言前提）；
+- 「20/40 未评分」「3 道恒通过题」为 tsx 脚本对 `agent-benchmark-v1.json` 跑 `requiredFactsFor` × `REAL_ADAPTER_CAPABILITIES` 的**静态实测**，未运行真实模型；
+- LiveRun 终态「无生产读取方」为 grep 全量调用点的静态结论（`inspect` / `already_terminal` / `abortAgentRun`），未做运行时验证；
+- 未新建 ADR（五项决定均可低成本逆转）；本轮未运行测试（无被测代码）。

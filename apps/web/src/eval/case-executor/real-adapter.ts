@@ -11,6 +11,11 @@ import type { ChatStreamEvent } from '@repo/shared';
 import type { CaseExecutor, CaseExecution } from '../../../../../packages/shared/src/eval/case-executor';
 import type { BenchmarkCase } from '../../../../../packages/shared/src/eval/types';
 import {
+  baselineAblationConfig,
+  type AblationConfigSnapshot,
+  type AblationVariable,
+} from '../../../../../packages/shared/src/eval/ablation-contract';
+import {
   projectChatEventsToTrace,
   type ProjectableChatEvent,
 } from '../../../../../packages/shared/src/eval/fact-normalization';
@@ -74,17 +79,41 @@ function toProjectable(events: ChatStreamEvent[]): ProjectableChatEvent[] {
   });
 }
 
+/**
+ * 真实适配器声明的消融变量可达性（ADR-0071 决策 3）。
+ * 可达性由适配器声明：它是唯一知道当前执行环境下哪些开关真正参与执行的一方。
+ * - enablePlanning：前置规划节点独立于工具执行，真实可达且效应可判。
+ * - disableRerank：精排只挂在 knowledge_search 工具链上，而本适配器挂空工具注册表，
+ *   检索与精排根本不参与执行，开关没有生效路径。
+ * - disableEvaluator：质检进入条件要求「尚未交付最终答案」且「存在工具调用或计划」，
+ *   空工具集下首轮即交付答案，质检条件恒不成立，开关没有生效路径。
+ */
+const REAL_ADAPTER_VARIABLE_REACHABILITY = {
+  supportedVariables: new Set<AblationVariable>(['enablePlanning']),
+  unsupportedReasons: {
+    disableRerank: '未挂载 knowledge_search，精排不参与执行，开关无生效路径',
+    disableEvaluator: '空工具集下首轮即交付答案，质检进入条件恒不成立，开关无生效路径',
+  } as Partial<Record<AblationVariable, string>>,
+};
+
 /** 构造真实执行适配器；声明的能力集合来自生产 SSE 的真实观测面 */
-export function createRealAgentAdapter(): CaseExecutor {
+export function createRealAgentAdapter(config?: AblationConfigSnapshot): CaseExecutor {
+  // 配置固定在实例闭包内：同一实例的全部用例共享同一组开关，避免逐题漂移
+  const appliedConfig: AblationConfigSnapshot = config
+    ? { ...config }
+    : baselineAblationConfig();
+
   return {
     kind: 'real',
     provenance: 'real-execution',
     declaredCapabilities: REAL_ADAPTER_CAPABILITIES,
+    variableReachability: REAL_ADAPTER_VARIABLE_REACHABILITY,
     async executeCase(testCase: BenchmarkCase): Promise<CaseExecution> {
       const controller = new AbortController();
       let localTimedOut = false;
       const timer = setTimeout(() => { localTimedOut = true; controller.abort(); }, REAL_RUN_TIMEOUT_MS);
-      let finish: ChatStreamFinish | null = null;
+      // 完成事实经持有器回传：直接用 let 变量会被 TypeScript 按闭包外赋值收窄为 null
+      const finishHolder: { value: ChatStreamFinish | null } = { value: null };
 
       try {
         const stream = runAgent({
@@ -102,11 +131,14 @@ export function createRealAgentAdapter(): CaseExecutor {
             registry: createToolRegistry([]),
             finishMetadata: () => ({ webhookCalls: 0 }),
           },
-          onFinish: async (f) => { finish = f; },
+          // 开关透传到编排器；不可达变量不在本适配器的支持集合内，故不映射
+          enablePlanning: appliedConfig.enablePlanning,
+          onFinish: async (f) => { finishHolder.value = f; },
         });
 
         const events = await collectChatEvents(stream);
         const traceEvents = projectChatEventsToTrace(toProjectable(events));
+        const finish = finishHolder.value;
         const facts = extractFinishFacts({
           ...(finish ?? {}),
           localTimedOut,
@@ -116,7 +148,11 @@ export function createRealAgentAdapter(): CaseExecutor {
           traceEvents,
           // 真实观测缺口由能力矩阵在编排层判定；此处只记录本次流里确实缺失的事实类型
           missingFacts: [],
+          // facts 已含 extractFinishFacts 透出的 evaluatorExecuted（生产未上报时不产出该字段）；
+          // 此处不重复写入，避免产出值为 undefined 的键
           ...facts,
+          // 开关注入探针：执行端实际收到的配置，供断言「透传了」
+          appliedConfig: { ...appliedConfig },
         };
       } finally {
         clearTimeout(timer);

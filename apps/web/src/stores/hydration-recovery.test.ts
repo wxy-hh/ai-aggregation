@@ -248,9 +248,11 @@ describe('水合恢复统一入口', () => {
     // SSE 分两批放行：第一批只送 run_attached（挂载全量重建发生在此刻），
     // 据此观察本地收敛过的 plan 是否已被清空；第二批再送 plan_created，
     // 观察服务端计划是否整体替换上去。合并成一批则无法在两者之间取样。
-    let releaseSecondBatch: (() => void) | null = null;
+    // 释放器经对象持有：直接用 let 变量会被 TypeScript 按「赋值发生在同步块内」收窄为 null，
+    // 在闭包外调用时报 TS2339（该收窄对 Promise 构造器里的同步赋值不成立）
+    const secondBatchGateHolder: { release: (() => void) | null } = { release: null };
     const secondBatchGate = new Promise<void>((resolve) => {
-      releaseSecondBatch = resolve;
+      secondBatchGateHolder.release = resolve;
     });
     mockedAuthFetch.mockImplementation(async () => {
       const encoder = new TextEncoder();
@@ -311,7 +313,7 @@ describe('水合恢复统一入口', () => {
     });
 
     // 放行服务端计划事件
-    releaseSecondBatch?.();
+    secondBatchGateHolder.release?.();
 
     await vi.waitFor(() => {
       const m = useChatStore.getState().messages.find((x) => x.id === 'm2');

@@ -25,7 +25,7 @@ export const REAL_ADAPTER_CAPABILITIES = new Set<string>([
 /** onFinish 完成回调的结构化子集（不依赖 apps/web 内部类型，保持 shared 纯函数） */
 export interface FinishLike {
   outcome?: 'success' | 'partial' | 'failed' | string;
-  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null | unknown;
   durationMs?: number;
   /** 失败/取消原因（ChatStreamFinish.reason），用于区分真实异常与正常「无产出」收尾 */
   reason?: string;
@@ -35,6 +35,8 @@ export interface FinishLike {
   outputText?: string;
   /** 单步终止帧 usage，仅用于证明它不等于多步累计值；本函数绝不读取它 */
   doneFrameUsage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number } | null;
+  /** 质检节点审计元数据（生产 ChatStreamFinish.evaluator）；缺失表示生产未上报该事实 */
+  evaluator?: { executed?: boolean; passed?: boolean; remedied?: boolean };
 }
 
 /**
@@ -44,9 +46,19 @@ export interface FinishLike {
  */
 export function extractFinishFacts(finish: FinishLike): Pick<
   CaseExecution,
-  'usage' | 'latencyMs' | 'usageEstimated' | 'provenance' | 'executionSucceeded' | 'abnormalReason'
+  | 'usage'
+  | 'latencyMs'
+  | 'usageEstimated'
+  | 'provenance'
+  | 'executionSucceeded'
+  | 'abnormalReason'
+  | 'evaluatorExecuted'
 > {
-  const usage = finish.usage;
+  // 生产 ChatStreamFinish.usage 的类型是 unknown；此处只读取已知的三个计数字段
+  const usage = finish.usage as
+    | { inputTokens?: number; outputTokens?: number; totalTokens?: number }
+    | null
+    | undefined;
   const hasRealUsage = Boolean(usage && typeof usage.totalTokens === 'number');
 
   // outcome 语义（agent-runner.ts:1042/1054/1099/1109）：
@@ -84,5 +96,9 @@ export function extractFinishFacts(finish: FinishLike): Pick<
     provenance: 'real-execution',
     executionSucceeded: succeeded,
     abnormalReason,
+    // 质检是否执行：只如实转述生产上报的事实；生产未上报时保持缺省，不默认填 false
+    ...(typeof finish.evaluator?.executed === 'boolean'
+      ? { evaluatorExecuted: finish.evaluator.executed }
+      : {}),
   };
 }
