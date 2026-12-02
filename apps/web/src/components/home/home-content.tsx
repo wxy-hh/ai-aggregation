@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
@@ -11,38 +11,169 @@ import {
   Image as ImageIcon,
   ArrowRight,
   Send,
-  Sparkles,
   BookOpen,
+  Video as VideoIcon,
+  Wrench,
+  FileText,
+  FlaskConical,
+  Clock,
 } from 'lucide-react';
 import { RecentCreationsSection } from '@/components/home/recent-creations-section';
+import '@/styles/home-surface.css';
+
+type HomeSurfaceIntensity = 'rich' | 'mist' | 'corner';
+
+const SURFACE_STORAGE_KEY = 'ai-home-surface-intensity';
+
+const INTENSITY_OPTIONS: { id: HomeSurfaceIntensity; label: string }[] = [
+  { id: 'rich', label: '饱和参考' },
+  { id: 'mist', label: '轻雾克制' },
+  { id: 'corner', label: '顶角微融' },
+];
 
 /**
  * 灵感快捷选胶囊：text 为灵感文案，target 决定执行载体
- * chat → 对话页自动发送；image → 绘图页自动发起生成（文本模型无法直接出图）
+ * chat → 对话页自动发送；knowledge → 知识库检索；image → 绘图页自动发起生成；video → 视频页
  */
 const QUICK_TIPS = [
-  { text: '帮我写一份工作总结大纲', target: 'chat' },
-  { text: '用通俗易懂的语言解释什么是大模型', target: 'chat' },
-  { text: '画一只在星空中穿梭的银白机械鲸鱼', target: 'image' },
+  { text: '帮我写一份工作总结大纲', target: 'chat', dotColor: '#5e84fb' },
+  { text: '用通俗易懂的语言解释什么是大模型', target: 'chat', dotColor: '#347d5b' },
+  { text: '画一只在星空中穿梭的银白机械鲸鱼', target: 'image', dotColor: '#d85289' },
 ] as const;
+
+type FeatureVariant = 'mist-blue' | 'quiet-green' | 'soft-peach' | 'dusk-violet' | 'quiet-amber';
+
+interface FeatureItem {
+  href: string;
+  pill: string;
+  title: string;
+  description: string;
+  actionText: string;
+  variant: FeatureVariant;
+  wide?: boolean;
+  icon: React.ComponentType<{ className?: string }>;
+  metrics: { val: string; key: string }[];
+}
+
+const CORE_FEATURES: FeatureItem[] = [
+  {
+    href: '/chat?new=true',
+    pill: '智能对话',
+    title: '多模型深度对话',
+    description: '支持单聊、多模型并行对比与 Agent 场景能力包，右侧联动独立产物工作台。',
+    actionText: '新建对话 · 开启推理与协作',
+    variant: 'mist-blue',
+    wide: true,
+    icon: MessageSquare,
+    metrics: [
+      { val: '3 大模型', key: 'DeepSeek / 豆包 / 星火' },
+      { val: '并行对比', key: '同题多路响应' },
+      { val: 'Agent 包', key: '深度调研 · 知识问答' },
+    ],
+  },
+  {
+    href: '/knowledge',
+    pill: '知识资产中枢',
+    title: '知识库与混合检索',
+    description: '多格式文档自动切片，支持向量与词法双路召回调试，对话回答精准定位原文锚点。',
+    actionText: '管理文档 · 调试检索命中',
+    variant: 'quiet-green',
+    wide: true,
+    icon: BookOpen,
+    metrics: [
+      { val: '双路 RAG', key: '向量 + 词法融合' },
+      { val: '切片溯源', key: '高亮原文定位' },
+    ],
+  },
+  {
+    href: '/image',
+    pill: '灵感绘图',
+    title: '文生图与风格画廊',
+    description: '中文语义直出，内置多画派风格，出图可一键接力至对话继续细化。',
+    actionText: '开始视觉创作',
+    variant: 'soft-peach',
+    icon: ImageIcon,
+    metrics: [
+      { val: 'Kolors', key: '中文原生渲染' },
+      { val: '图生图', key: '支持视觉接力' },
+    ],
+  },
+  {
+    href: '/video',
+    pill: '视频生成',
+    title: '动态分镜演播间',
+    description: '文字驱动短视频生成，配备时间轴缩略图序列与沉浸式预览控制。',
+    actionText: '进入视频工作台',
+    variant: 'dusk-violet',
+    icon: VideoIcon,
+    metrics: [
+      { val: '文生视频', key: '镜头运动控制' },
+      { val: '时间轴', key: '逐帧预览导出' },
+    ],
+  },
+  {
+    href: '/voice',
+    pill: '语音转写',
+    title: '录音与会议纪要',
+    description: '高精语音转文字与分角色提炼，转写段落可直接接力到对话生成总结。',
+    actionText: '立即录音或上传',
+    variant: 'quiet-amber',
+    icon: Mic,
+    metrics: [
+      { val: '实时波形', key: '录音 / 音频上传' },
+      { val: '一键接力', key: '转写直达对话' },
+    ],
+  },
+];
+
+const UTILITY_LINKS = [
+  { href: '/tools', label: '我的工具（Webhook / MCP）', icon: Wrench },
+  { href: '/resume', label: '简历制作', icon: FileText },
+  { href: '/labs', label: '多模态实验室', icon: FlaskConical },
+  { href: '/history', label: '全部历史记录', icon: Clock },
+] as const;
+
+function readInitialIntensity(): HomeSurfaceIntensity {
+  if (typeof window === 'undefined') return 'mist';
+  try {
+    const saved = window.localStorage.getItem(SURFACE_STORAGE_KEY);
+    if (saved === 'rich' || saved === 'mist' || saved === 'corner') {
+      return saved;
+    }
+  } catch {
+    // 忽略隐私模式或存储受限
+  }
+  return 'mist';
+}
 
 /**
  * 首页工作台主内容组件
- * 遵循 DESIGN.md 与 oil-ui 规范：
- * 1. 采用 Operate 模式（聚焦即用、轻盈通透的工作台），避免空洞的营销落地页范式；
- * 2. 具备即时 Prompt 启动舱，支持直接键入指令一键直达对话与各模型；
- * 3. 桌面只保留一个输入框和四张工具卡，搜索放在最近创作里；
- * 4. 移动端优先：首屏即为高频操作热区，侧边栏不阻挡核心流；
- * 5. 全局单一 main 容器，修复 HTML 语义结构。
+ * 遵循 DESIGN.md 与 Operate 模式：
+ * 1. 支持「饱和参考 / 轻雾克制 / 顶角微融」三档材质与整页极光背景丝滑联动（localStorage 记忆）；
+ * 2. 顶部即时 Prompt 启动舱直达对话与专项模块，底部衔接统一最近创作；
+ * 3. 五大核心模态（对话/知识库/绘图/视频/语音，排除命理）采用 2+3 响应式卡片骨架与本色弥散 hover；
+ * 4. 移动端优先适配：单列呼吸节奏、≥44px 触控热区、无嵌套滚动容器。
  */
 export function HomeContent() {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
 
-  // 即时 Prompt 输入框状态
   const [promptText, setPromptText] = useState('');
+  const [intensity, setIntensity] = useState<HomeSurfaceIntensity>('mist');
 
-  // 问候语计算
+  useEffect(() => {
+    setIntensity(readInitialIntensity());
+  }, []);
+
+  const handleSelectIntensity = useCallback((next: HomeSurfaceIntensity) => {
+    setIntensity(next);
+    try {
+      window.localStorage.setItem(SURFACE_STORAGE_KEY, next);
+    } catch {
+      // 忽略写入受限
+    }
+  }, []);
+
   const greeting = useMemo(() => {
     const hour = new Date().getHours();
     if (hour < 6) return '夜深了';
@@ -53,13 +184,6 @@ export function HomeContent() {
 
   const displayName = user?.name || user?.username || '创作者';
 
-  // ==================== 快捷交互事件处理 ====================
-
-  /**
-   * 即时发送 Prompt 到对话页
-   * 通过 URL 携带 prompt，由对话页初始化时自动发送；
-   * 不再使用 setInput 预填，因为对话页「新建会话」流程会清空输入框，导致灵感丢失、变成单纯跳转
-   */
   const handleSendPrompt = useCallback(
     (textToSend?: string) => {
       const finalPrompt = (textToSend || promptText).trim();
@@ -69,11 +193,8 @@ export function HomeContent() {
     [promptText, router]
   );
 
-  /**
-   * 键盘回车快捷发送（Enter 发送，Shift+Enter 换行）
-   */
   const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         handleSendPrompt();
@@ -82,10 +203,6 @@ export function HomeContent() {
     [handleSendPrompt]
   );
 
-  /**
-   * 快捷胶囊点击：按意图路由目标
-   * 绘图类灵感去绘图页并自动发起生成（文本模型无法直接出图），其余进对话自动发送
-   */
   const handleQuickTip = useCallback(
     (tip: (typeof QUICK_TIPS)[number]) => {
       if (tip.target === 'image') {
@@ -98,241 +215,240 @@ export function HomeContent() {
   );
 
   return (
-    <div className="flex h-full w-full flex-col home-aurora-base text-slate-900 dark:text-slate-100 overflow-y-auto custom-scrollbar font-sans">
-      <section
-        aria-label="核心工作区"
-        className="flex-1 min-h-0 overflow-y-auto custom-scrollbar relative"
-      >
-        {/* 背景柔和环境辉光（符合 DESIGN.md 极光氛围规范） */}
-        <div className="absolute top-12 right-12 w-80 h-80 bg-purple-300/[0.12] dark:bg-purple-900/[0.15] rounded-full blur-3xl -z-10 pointer-events-none" />
-        <div className="absolute top-36 left-24 w-72 h-72 bg-blue-300/[0.12] dark:bg-blue-900/[0.15] rounded-full blur-3xl -z-10 pointer-events-none" />
+    <div
+      data-home-intensity={intensity}
+      className="home-surface-shell relative flex min-h-full w-full flex-col text-slate-900 dark:text-slate-100 lg:h-full lg:overflow-y-auto custom-scrollbar font-sans"
+    >
+      {/* 三层叠加极光底：随三档材质交叉淡入，桌面端延伸至左侧悬浮玻璃导航下方 */}
+      <div className="home-ambient-bg" aria-hidden="true">
+        <div className="home-ambient-layer home-ambient-layer--rich" />
+        <div className="home-ambient-layer home-ambient-layer--mist" />
+        <div className="home-ambient-layer home-ambient-layer--corner" />
+      </div>
 
-        <div className="max-w-[1360px] mx-auto px-4 py-5 sm:px-6 sm:py-7 lg:px-8 lg:py-8 space-y-6 lg:space-y-8">
-          {/* 
-            【即时 Prompt 启动舱】
-            进入首页即可直接打字沟通，瞬间激活对话，符合生产力工具 Operate 模式
-          */}
-          <div className="relative rounded-2xl lg:rounded-3xl p-5 sm:p-6 lg:p-7 bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/10 shadow-[0_8px_30px_rgb(0,0,0,0.04)] dark:shadow-none backdrop-blur-xl transition-all">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+      <section aria-label="核心工作区" className="relative z-10 flex-1">
+        <div className="mx-auto max-w-[1360px] space-y-6 px-4 py-4 sm:px-6 sm:py-6 lg:space-y-8 lg:px-8 lg:py-8">
+          {/* 1. 即时 Prompt 启动舱 */}
+          <div className="home-command-dock rounded-[24px] border border-white/70 bg-white/80 p-4 shadow-[0_10px_30px_-12px_rgba(15,23,42,0.08)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/10 dark:bg-slate-900/75 dark:shadow-none sm:rounded-[28px] sm:p-6 lg:p-7">
+            <div className="relative z-10 mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
               <div>
-                <h1 className="text-xl sm:text-2xl lg:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-                  <span>{greeting}，{displayName}</span>
-                  <Sparkles className="w-5 h-5 text-amber-500" />
+                <h1 className="font-heading text-xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-2xl lg:text-[28px]">
+                  {greeting}，{displayName}
                 </h1>
-                <p className="mt-1 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-                  DeepSeek · 火山豆包 · 讯飞星火 多模型已就绪，随时开启创作
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-[#a6aed2] sm:text-sm">
+                  DeepSeek · 火山豆包 · 讯飞星火已就绪，输入灵感即可开启单聊、检索或视觉接力
                 </p>
               </div>
 
-              {/* 快捷场景微标：氛围信息，窄屏隐藏避免与标题区争抢宽度（移动端首屏信息密度规范） */}
-              <div className="hidden md:flex items-center gap-1.5 self-start sm:self-auto shrink-0">
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800/40 whitespace-nowrap">
-                  ● 服务就绪
+              <div className="hidden shrink-0 items-center gap-2 md:flex">
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-200/70 bg-emerald-50/90 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-800/40 dark:bg-emerald-950/40 dark:text-emerald-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  服务就绪
                 </span>
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 border border-blue-200/60 dark:border-blue-800/40 whitespace-nowrap">
-                  超快响应
+                <span className="whitespace-nowrap rounded-full border border-slate-200/70 bg-slate-50/90 px-2.5 py-1 text-xs font-medium text-slate-600 dark:border-white/10 dark:bg-slate-800/70 dark:text-[#a6aed2]">
+                  多模型 · RAG · MCP
                 </span>
               </div>
             </div>
 
-            {/* 即时输入控制区 */}
-            <div className="relative rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-950/60 p-2 sm:p-3 focus-within:ring-2 focus-within:ring-primary/20 focus-within:border-primary transition-all">
+            <div className="relative z-10 rounded-2xl border border-slate-200/80 bg-slate-50/80 p-2.5 transition-[border-color,box-shadow] focus-within:border-primary/60 focus-within:ring-4 focus-within:ring-primary/15 dark:border-slate-700/70 dark:bg-slate-950/65 sm:p-3.5">
               <textarea
                 rows={2}
                 value={promptText}
                 onChange={(e) => setPromptText(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="在此输入您的灵感、提问或任务需求（按 Enter 立即发起，Shift+Enter 换行）..."
-                className="w-full resize-none bg-transparent text-sm sm:text-base text-slate-800 dark:text-slate-100 placeholder:text-slate-400 outline-none leading-relaxed px-1"
+                className="w-full resize-none bg-transparent px-1 text-sm leading-relaxed text-slate-800 outline-none placeholder:text-slate-400 dark:text-slate-100 dark:placeholder:text-[#828bb0] sm:text-base"
               />
 
-              {/* 底部行：窄屏纵向排布（胶囊换行 + 整宽发送按钮），宽屏单行两端对齐 */}
-              <div className="flex flex-col gap-2 pt-2 border-t border-slate-200/50 dark:border-slate-800/60 mt-1 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
-                {/* 快捷 Prompt 预置胶囊：按意图路由（绘图类去绘图页，其余进对话） */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-400 mr-1 hidden sm:inline">灵感快捷选:</span>
+              <div className="mt-2 flex flex-col gap-2.5 border-t border-slate-200/60 pt-2.5 dark:border-slate-800/70 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   {QUICK_TIPS.map((tip) => (
                     <button
                       key={tip.text}
                       type="button"
                       onClick={() => handleQuickTip(tip)}
-                      className="text-[11px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/50 hover:border-primary/50 hover:text-primary transition-all active:scale-95"
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600 transition-[transform,border-color,color] duration-fast hover:-translate-y-0.5 hover:border-primary/50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] dark:border-slate-700/70 dark:bg-slate-800/90 dark:text-slate-300 dark:hover:text-white sm:min-h-[32px]"
                     >
-                      {tip.text}
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: tip.dotColor }}
+                        aria-hidden="true"
+                      />
+                      <span>{tip.text}</span>
                     </button>
                   ))}
                 </div>
 
-                {/* 发送按钮：窄屏整宽占一行，保证拇指热区与视觉稳定 */}
                 <button
                   type="button"
                   onClick={() => handleSendPrompt()}
                   disabled={!promptText.trim()}
                   className={cn(
-                    'inline-flex w-full sm:w-auto items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white shadow-sm transition-all',
-                    'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-95',
-                    'disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100'
+                    'inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full px-5 text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(20,24,31,0.42)] transition-[transform,opacity,background-color] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:w-auto',
+                    'bg-[#14181f] hover:-translate-y-0.5 hover:bg-slate-800 active:scale-[0.97]',
+                    'dark:bg-gradient-to-r dark:from-[#5d7cfa] dark:to-[#7d91ff] dark:shadow-[0_10px_24px_-6px_rgba(93,124,250,0.42)]',
+                    'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0 disabled:active:scale-100'
                   )}
                 >
                   <span>发起创作</span>
-                  <Send className="w-3.5 h-3.5" />
+                  <Send className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
           </div>
 
-          {/* 
-            【4 大核心生产力看板】
-            摒弃层层嵌套与空洞文案，采用利落的网格看板
-          */}
+          {/* 2. 核心生产力空间（三档材质切换 + 2+3 响应式卡片网格） */}
           <div>
-            <div className="flex items-center justify-between mb-3.5">
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span>核心生产力空间</span>
-              </h2>
-              <span className="text-xs text-slate-400">选择专项工具开启深层次处理</span>
+            <div className="mb-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-baseline gap-2.5">
+                <h2 className="font-heading text-base font-bold text-slate-900 dark:text-white sm:text-lg">
+                  核心生产力空间
+                </h2>
+                <span className="text-xs text-slate-500 dark:text-[#828bb0]">
+                  选择专项工具开启深层次处理
+                </span>
+              </div>
+
+              {/* 三档材质切换器：移动端全宽均分 ≥40px 触控热区，桌面端紧凑胶囊 */}
+              <div
+                role="radiogroup"
+                aria-label="首页材质风格切换"
+                className="grid w-full grid-cols-3 rounded-full border border-slate-200/80 bg-white/80 p-1 shadow-xs backdrop-blur-md dark:border-white/10 dark:bg-slate-900/75 sm:inline-flex sm:w-auto"
+              >
+                {INTENSITY_OPTIONS.map((opt) => {
+                  const active = intensity === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => handleSelectIntensity(opt.id)}
+                      className={cn(
+                        'min-h-[38px] rounded-full px-3 text-xs font-medium transition-[background-color,color,box-shadow] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:min-h-[30px] sm:px-3.5',
+                        active
+                          ? 'bg-[#14181f] font-semibold text-white shadow-sm dark:bg-gradient-to-r dark:from-[#5d7cfa] dark:to-[#7d91ff]'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-[#a6aed2] dark:hover:text-white'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div
               data-testid="home-feature-grid"
-              className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+              className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 sm:gap-4 lg:grid-cols-6 lg:gap-[18px]"
             >
-              <FeatureCard
-                href="/chat?new=true"
-                title="智能对话"
-                badge="支持多模型"
-                description="深度逻辑推理、长文写作与代码实战"
-                icon={MessageSquare}
-                accentColor="text-blue-600"
-                iconBg="bg-blue-50 dark:bg-blue-950/50"
-                glowRgb="59 130 246"
-                actionText="新建对话"
-              />
-              <FeatureCard
-                href="/voice"
-                title="语音转写"
-                badge="高精转录"
-                description="录音秒级转文字，智能纪要与分角色提炼"
-                icon={Mic}
-                accentColor="text-purple-600"
-                iconBg="bg-purple-50 dark:bg-purple-950/50"
-                glowRgb="168 85 247"
-                actionText="立即录音/上传"
-              />
-              <FeatureCard
-                href="/image"
-                title="灵感绘图"
-                badge="Kolors 引擎"
-                description="中文语义直出，超写实渲染与风格画派"
-                icon={ImageIcon}
-                accentColor="text-pink-600"
-                iconBg="bg-pink-50 dark:bg-pink-950/50"
-                glowRgb="236 72 153"
-                actionText="文生图创作"
-              />
-              <FeatureCard
-                href="/knowledge"
-                title="知识资产中枢"
-                badge="RAG 检索"
-                description="多格式文档切片、向量与词法双路混合检索"
-                icon={BookOpen}
-                accentColor="text-sky-500"
-                iconBg="bg-sky-50 dark:bg-sky-950/50"
-                glowRgb="14 165 233"
-                actionText="探索知识库"
-              />
+              {CORE_FEATURES.map((item, idx) => (
+                <FeatureCard
+                  key={item.href}
+                  item={item}
+                  className={cn(
+                    item.wide ? 'lg:col-span-3' : 'lg:col-span-2',
+                    // 平板双列下第 5 张占满两列，避免末尾落单
+                    idx === CORE_FEATURES.length - 1 && 'sm:col-span-2 lg:col-span-2'
+                  )}
+                />
+              ))}
+            </div>
+
+            {/* 轻量扩展入口条：我的工具 / 简历制作 / 多模态实验室 / 全部历史 */}
+            <div className="mt-4 flex flex-col gap-2.5 rounded-2xl border border-slate-200/70 bg-white/75 px-4 py-3 backdrop-blur-md dark:border-white/10 dark:bg-slate-900/65 sm:flex-row sm:items-center sm:justify-between">
+              <span className="text-xs font-semibold text-slate-600 dark:text-[#a6aed2] sm:text-sm">
+                扩展与专项工具
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {UTILITY_LINKS.map((link) => {
+                  const Icon = link.icon;
+                  return (
+                    <Link
+                      key={link.href}
+                      href={link.href}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-slate-200/80 bg-white px-3.5 text-xs font-medium text-slate-600 transition-[transform,border-color,color] duration-fast hover:-translate-y-0.5 hover:border-primary/45 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:text-white sm:min-h-[36px]"
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{link.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* 
-            【最近创作成果流水线】
-          */}
-          <RecentCreationsSection className="pt-2" />
+          {/* 3. 最近创作成果流水线 */}
+          <RecentCreationsSection className="pt-1 pb-4" />
         </div>
       </section>
     </div>
   );
 }
 
-interface FeatureCardProps {
-  href: string;
-  title: string;
-  badge: string;
-  description: string;
-  icon: React.ComponentType<{ className?: string }>;
-  accentColor: string;
-  iconBg: string;
-  glowRgb: string;
-  actionText: string;
-}
-
-function FeatureCard({
-  href,
-  title,
-  badge,
-  description,
-  icon: Icon,
-  accentColor,
-  iconBg,
-  glowRgb,
-  actionText,
-}: FeatureCardProps) {
+function FeatureCard({ item, className }: { item: FeatureItem; className?: string }) {
+  const Icon = item.icon;
   return (
-    <Link href={href} className="block group h-full">
-      <div
-        style={{ '--card-glow': glowRgb } as React.CSSProperties}
-        className={cn(
-          'relative overflow-hidden h-full flex flex-col justify-between p-4 sm:p-5 rounded-2xl select-none',
-          'bg-white/80 dark:bg-slate-900/60 border border-slate-200/80 dark:border-white/10 backdrop-blur-md',
-          'shadow-sm transition-all duration-normal ease-out-expo',
-          'hover:-translate-y-1 hover:border-slate-300 dark:hover:border-white/20',
-          'hover:shadow-[0_12px_28px_-12px_rgba(0,0,0,0.08),0_0_40px_-6px_rgb(var(--card-glow)/0.3)]',
-          'active:scale-[0.98]'
-        )}
-      >
-        {/* 弥散渐变氛围层（DESIGN.md 登记例外：角部光晕增亮绽放 + 表面径向微光 ≤0.08，只提亮不点亮） */}
-        {/* 主光团：右上角品牌色弥散光晕，hover 时增亮绽放 */}
-        <div
-          aria-hidden
-          className="absolute -top-14 -right-14 w-44 h-44 rounded-full blur-2xl pointer-events-none opacity-70 group-hover:opacity-100 transition-opacity duration-normal ease-out-expo"
-          style={{ background: `radial-gradient(closest-side, rgb(${glowRgb} / 0.35), transparent)` }}
-        />
-        {/* 次光团：左下角同色系更淡光晕，与主光团构成双色弥散层次 */}
-        <div
-          aria-hidden
-          className="absolute -bottom-16 -left-16 w-48 h-48 rounded-full blur-2xl pointer-events-none opacity-40 group-hover:opacity-60 transition-opacity duration-normal ease-out-expo"
-          style={{ background: `radial-gradient(closest-side, rgb(${glowRgb} / 0.2), transparent)` }}
-        />
-        {/* 表面径向微光：极淡的提亮层，避免点亮整块卡面 */}
-        <div
-          aria-hidden
-          className="absolute inset-0 pointer-events-none opacity-[0.06] group-hover:opacity-[0.08] transition-opacity duration-normal ease-out-expo"
-          style={{ background: `radial-gradient(120% 90% at 85% 0%, rgb(${glowRgb} / 0.6), transparent 60%)` }}
-        />
-
-        {/* 卡片顶部：图标与微标 */}
-        <div>
-          <div className="flex items-center justify-between mb-3">
-            <div className={cn('w-10 h-10 rounded-xl flex items-center justify-center shadow-xs transition-transform group-hover:scale-105', iconBg, accentColor)}>
-              <Icon className="w-5 h-5" />
-            </div>
-            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200/50 dark:border-slate-700/50">
-              {badge}
-            </span>
-          </div>
-
-          <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mb-1">
-            {title}
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed mb-4">
-            {description}
-          </p>
+    <Link
+      href={item.href}
+      className={cn(
+        'home-gradient-card group flex min-h-[224px] flex-col justify-between rounded-[24px] p-4 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:min-h-[258px] sm:rounded-[28px] sm:p-5 lg:min-h-[276px] lg:rounded-[32px] lg:p-6',
+        `home-card-${item.variant}`,
+        className
+      )}
+    >
+      {/* 顶部标签与渐变徽章 */}
+      <div className="relative z-10">
+        <div className="mb-3.5 flex items-center justify-between gap-3 sm:mb-4">
+          <span className="home-card-pill inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold">
+            {item.pill}
+          </span>
+          <span
+            className={cn(
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.18)] transition-transform duration-normal ease-out-expo group-hover:scale-105',
+              `home-card-orb-${item.variant}`
+            )}
+            aria-hidden="true"
+          >
+            <Icon className="h-4 w-4" />
+          </span>
         </div>
 
-        {/* 卡片底栏动作 */}
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-xs font-semibold">
-          <span className={cn('transition-colors', accentColor)}>{actionText}</span>
-          <ArrowRight className={cn('w-3.5 h-3.5 transition-transform duration-normal ease-out-expo group-hover:translate-x-1', accentColor)} />
+        <h3
+          className={cn(
+            'home-card-title font-heading font-extrabold tracking-tight leading-snug',
+            item.wide ? 'text-xl sm:text-2xl' : 'text-lg sm:text-[21px]'
+          )}
+        >
+          {item.title}
+        </h3>
+        <p className="home-card-desc mt-1.5 line-clamp-2 max-w-[34ch] text-xs leading-relaxed sm:mt-2 sm:text-[13.5px]">
+          {item.description}
+        </p>
+      </div>
+
+      {/* 底部参数与玻璃动作条 */}
+      <div className="relative z-10 mt-4 sm:mt-5">
+        <div className="home-card-metrics hidden flex-wrap items-center gap-x-5 gap-y-2 border-t pt-3 sm:flex">
+          {item.metrics.map((metric) => (
+            <div key={metric.val}>
+              <span className="home-metric-val block text-sm font-bold tabular-nums">
+                {metric.val}
+              </span>
+              <span className="home-metric-key mt-0.5 block text-xs">{metric.key}</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="home-card-action-bar mt-3.5 flex min-h-[44px] items-center justify-between gap-3 rounded-2xl border py-1.5 pr-1.5 pl-4 text-xs font-semibold transition-[background-color,border-color] duration-fast sm:mt-4 sm:min-h-[48px] sm:text-[13px]">
+          <span className="truncate">{item.actionText}</span>
+          <span
+            className="home-card-arrow flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-transform duration-normal ease-out-expo group-hover:translate-x-0.5 sm:h-9 sm:w-9"
+            aria-hidden="true"
+          >
+            <ArrowRight className="h-4 w-4" />
+          </span>
         </div>
       </div>
     </Link>

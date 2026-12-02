@@ -45,11 +45,6 @@ const nextConfig: NextConfig = {
         destination: '/chat',
         permanent: false,
       },
-      {
-        source: '/home',
-        destination: '/chat',
-        permanent: false,
-      },
     ];
   },
   experimental: {

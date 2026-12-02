@@ -38,9 +38,7 @@ describe('TC05: 命理旧路由 307 重定向与纯多模态实验室', () => {
     expect(destinyExact?.permanent).toBe(false);
 
     const homeRedirect = redirects.find((r) => r.source === '/home');
-    expect(homeRedirect).toBeDefined();
-    expect(homeRedirect?.destination).toBe('/chat');
-    expect(homeRedirect?.permanent).toBe(false);
+    expect(homeRedirect).toBeUndefined();
   });
 
   it('断言 2: 中间件对站点根路径 / 的已登录请求统一重定向至 /chat', () => {

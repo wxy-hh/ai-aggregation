@@ -91,7 +91,8 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     render(<KnowledgeWorkspace />);
 
     expect(screen.getByText('知识库中心')).toBeInTheDocument();
-    expect(screen.getByText('知识库 Alpha')).toBeInTheDocument();
+    expect(screen.getAllByText('知识库 Alpha').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('heading', { name: '知识库 Alpha' })).toBeInTheDocument();
     expect(screen.getByText('知识库 Beta')).toBeInTheDocument();
     expect(screen.getByText('5 篇')).toBeInTheDocument();
     expect(screen.getByText('2 篇')).toBeInTheDocument();
@@ -104,6 +105,57 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     const refreshBtn = screen.getByRole('button', { name: '刷新' });
     fireEvent.click(refreshBtn);
     expect(refreshAll).toHaveBeenCalled();
+  });
+
+  it('支持按关键词与状态筛选文档，并在列表与卡片视图间切换', () => {
+    const failedDoc: DocumentItem = {
+      id: 'doc-2',
+      name: '损坏文档.docx',
+      status: 'failed',
+      version: 1,
+      chunkCount: 0,
+      errorMessage: '文件损坏无法解析',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    };
+
+    vi.spyOn(lifecycleModule, 'useKnowledgeLifecycle').mockReturnValue({
+      knowledgeBases: [mockKb1],
+      selectedKbId: 'kb-1',
+      selectedKb: mockKb1,
+      documents: [mockDoc, failedDoc],
+      loading: false,
+      docsLoading: false,
+      isPolling: false,
+      setSelectedKbId: vi.fn(),
+      refreshAll: vi.fn(),
+      refreshCurrentDocs: vi.fn(),
+      handleFileUploadSuccess: vi.fn(),
+      handleUrlImportSuccess: vi.fn(),
+      handleMetadataSuccess: vi.fn(),
+      handleCreateKbSuccess: vi.fn(),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    expect(screen.getByTestId('doc-card-doc-1')).toBeInTheDocument();
+    expect(screen.getByTestId('doc-card-doc-2')).toBeInTheDocument();
+
+    // 按状态筛选：仅看失败
+    fireEvent.click(screen.getByRole('button', { name: '失败 1' }));
+    expect(screen.queryByTestId('doc-card-doc-1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('doc-card-doc-2')).toBeInTheDocument();
+
+    // 重置为全部并按关键词搜索
+    fireEvent.click(screen.getByRole('button', { name: '全部 2' }));
+    const searchInput = screen.getByPlaceholderText('搜索文件名或标签...');
+    fireEvent.change(searchInput, { target: { value: '技术规格' } });
+    expect(screen.getByTestId('doc-card-doc-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('doc-card-doc-2')).not.toBeInTheDocument();
+
+    // 切换至卡片视图
+    fireEvent.click(screen.getByRole('button', { name: '卡片视图' }));
+    expect(screen.getByTestId('doc-card-doc-1')).toBeInTheDocument();
   });
 
   it('点击「新建知识库」按钮能够打开新建 Dialog', () => {
