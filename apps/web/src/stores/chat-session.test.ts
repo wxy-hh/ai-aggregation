@@ -992,8 +992,10 @@ describe('createStreamEventApplier（共享事件应用编排 / 统一收尾）'
           expect(m.runReconnectFailed).toBe(true);
           expect(m.failed).not.toBe(true);
           expect(m.toolCalls?.[0]?.status).toBe('failed');
-          // 后续重连由 onRunAttached 全量重建，本次不提前收敛 plan
-          expect(m.plan?.steps[0]?.status).toBe('running');
+          // 重连放弃后计划同步收敛为终态（agent-plan-dag-fix-1 / TC02）：
+          // 消息层已结束而计划仍停在运行中构成用户可见矛盾；收敛口径与同分支
+          // 「运行不可用」一致（本次挂载已放弃、待后续重建），而非执行失败。
+          expect(m.plan?.steps[0]?.status).toBe('failed');
         },
       },
       {
@@ -1028,6 +1030,88 @@ describe('createStreamEventApplier（共享事件应用编排 / 统一收尾）'
       applier.finalize(fact);
       check(env.getMessages().find((x) => x.id === applierAssistantId)!);
     }
+  });
+
+  // ===== 计划终态收敛修复（agent-plan-dag-fix-1 / TC02、TC03）=====
+
+  /** 构造三阶段计划：运行中 / 未开始 / 已完成，供终态收敛断言区分改写与保持 */
+  function seedThreePhasePlan(deps: ChatStreamSessionDeps) {
+    deps.updateMessages((prev) =>
+      prev.map((m) =>
+        m.id === applierAssistantId
+          ? {
+              ...m,
+              content: '半截正文',
+              toolCalls: [
+                {
+                  id: 'call-1',
+                  name: 'web_fetch',
+                  argsSummary: '',
+                  status: 'running' as const,
+                  resultSummary: '',
+                },
+              ],
+              plan: {
+                id: 'plan-applier',
+                title: '任务',
+                steps: [
+                  { id: 's1', title: '运行中的阶段', status: 'running' as const },
+                  { id: 's2', title: '尚未开始的阶段', status: 'pending' as const },
+                  { id: 's3', title: '已完成的阶段', status: 'completed' as const },
+                ],
+              },
+            }
+          : m
+      )
+    );
+  }
+
+  it('重连放弃后计划收敛为终态且消息层失败标记不被误置（TC02-1..5）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'replay',
+    });
+    seedThreePhasePlan(env.deps);
+
+    applier.finalize({ kind: 'reconnect-failed' });
+
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    // TC02-1：运行中阶段收敛为失败（断言具体状态值）
+    expect(m.plan?.steps[0]?.status).toBe('failed');
+    // TC02-2：未开始阶段收敛为跳过
+    expect(m.plan?.steps[1]?.status).toBe('skipped');
+    // TC02-3：消息层失败标记不被误置（重连放弃不是执行失败）
+    expect(m.failed).not.toBe(true);
+    // TC02-4：待挂载标记与重连放弃标记保留（后续重连由全量重建接管）
+    expect(m.runPending).toBe(true);
+    expect(m.runReconnectFailed).toBe(true);
+    // TC02-5：工具调用流水中的运行中中间态被归一为失败（该分支既有行为，防回归）
+    expect(m.toolCalls?.[0]?.status).toBe('failed');
+  });
+
+  it('运行不可用路径的计划收敛回归保护：阶段收敛且已完成阶段保持（TC03-1..3）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'replay',
+    });
+    seedThreePhasePlan(env.deps);
+
+    applier.finalize({ kind: 'unavailable' });
+
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    // TC03-1：运行中阶段收敛为失败
+    expect(m.plan?.steps[0]?.status).toBe('failed');
+    // TC03-2：运行不可用标记置位，且未被误显为执行失败
+    expect(m.runUnavailable).toBe(true);
+    expect(m.failed).not.toBe(true);
+    // TC03-3：已完成阶段保持不变
+    expect(m.plan?.steps[2]?.status).toBe('completed');
   });
 
   it('实时侧 failed 且零产出：空删有留，助手消息被移除（ADR-0061 §5 仅 Attach 永不空删）', () => {

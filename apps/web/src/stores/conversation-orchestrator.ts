@@ -236,6 +236,11 @@ const removeConversationsAndRebind = (ids: string[]): void => {
 /**
  * 刷新恢复：残留流式消息收尾为「已停止」，无内容草稿直接过滤。
  * 未变化的消息保持原引用，便于调用方判断是否需要回写。
+ *
+ * 计划终态收敛不在此处完成：水合恢复若抢先置 isStreaming:false，
+ * 会让下游 loadConversation 按「是否残留流式态」判定的收敛分支不命中，
+ * 计划中的运行中阶段将永远停留在运行态（agent-plan-dag-fix-1 / TC01）。
+ * 此处只负责保留内容与待挂载标记，终态判定交由 loadConversation 统一负责。
  */
 const restoreHydratedMessages = (messages: Message[]): Message[] => {
   const restored: Message[] = [];
@@ -248,7 +253,6 @@ const restoreHydratedMessages = (messages: Message[]): Message[] => {
     if (!hasRetainableContent(message)) continue;
     restored.push({
       ...message,
-      isStreaming: false,
       stopped: true,
       // 有 runId 说明可能是仍在后台执行的 Agent 运行；保留待挂载标记，交给 loadConversation 自动 attach
       ...(message.runId ? { runPending: true } : {}),

@@ -341,8 +341,9 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     const finalUsage =
       (fact.kind === 'done' ? fact.usage : undefined) ?? streamUsage;
 
-    // 两个非终态：detached 马上转 Attach 不收敛；reconnect-failed 只清转圈态，
-    // 后续重连由 onRunAttached 全量重建（Q5 收尾矩阵）。
+    // 两个非终态：detached 马上转 Attach，不收敛计划；
+    // reconnect-failed 只清转圈态、保留待挂载标记，后续重连由 onRunAttached 全量重建
+    // （Q5 收尾矩阵；两者均不置 failed，避免被 message-item.tsx 误显为「生成中断」）。
     if (fact.kind === 'detached') {
       const pending = deps.updateMessages((messages) =>
         messages.map((m) =>
@@ -357,11 +358,14 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     if (fact.kind === 'reconnect-failed') {
       // 只清转圈态，保留待挂载标记并置重连放弃标记（重连入口 UI 的唯一开关，US 15）；
       // 不置 failed，避免被 message-item.tsx 误显为「生成中断」。后续重连由 onRunAttached 全量重建。
+      // 计划同步收敛为终态（agent-plan-dag-fix-1 / TC02）：消息层已结束而计划仍停在运行中
+      // 构成用户可见矛盾；收敛口径与同分支「运行不可用」一致（本次挂载已放弃、待后续重建）。
       const next = deps.updateMessages((messages) =>
         messages.map((m) =>
           m.id === assistantId
             ? sanitizeToolCalls({
                 ...m,
+                ...(m.plan ? { plan: finalizePlanExecution(m.plan, 'aborted') } : {}),
                 isStreaming: false,
                 runPending: true,
                 failed: false,
