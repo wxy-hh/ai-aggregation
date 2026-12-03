@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BillingError } from '@/lib/billing/billing-errors';
+import { QuotaSession } from '@repo/db';
+import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 
 // 模拟测试依赖
 const mocks = vi.hoisted(() => ({
@@ -20,19 +22,15 @@ vi.mock('@/lib/api/with-auth', () => ({
   ),
 }));
 
-vi.mock('@/lib/billing/quota-session', () => ({
-  QuotaSession: { reserve: mocks.reserve },
-}));
-
 import { POST } from './route';
 
 function fakeSession() {
-  return {
+  return createFakeQuotaSession({
     outputLimit: 4096,
     hasReservation: true,
     inputUnits: 15,
     finalize: mocks.finalize,
-  };
+  });
 }
 
 describe('POST /api/voice/translate 路由测试', () => {
@@ -47,6 +45,13 @@ describe('POST /api/voice/translate 路由测试', () => {
       content: 'Hello world',
       usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
     });
+    // 一元管道在 @repo/db 包内以相对路径取 QuotaSession，Web 侧旧 mock 路径不生效；
+    // 直接打桩真类的静态方法，才能命中管道内部真正调用的预留入口。
+    vi.spyOn(QuotaSession, 'reserve').mockImplementation(mocks.reserve);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('正常翻译：通过管道扣除配额并返回翻译结果', async () => {
@@ -63,7 +68,7 @@ describe('POST /api/voice/translate 路由测试', () => {
     expect(data.translatedText).toBe('Hello world');
     expect(mocks.reserve).toHaveBeenCalledWith(
       expect.objectContaining({ feature: 'voice', requestId: 'voice-req-1' }),
-      'user'
+      undefined
     );
     expect(mocks.finalize).toHaveBeenCalledWith(
       'success',
@@ -90,6 +95,8 @@ describe('POST /api/voice/translate 路由测试', () => {
     );
 
     expect(response.status).toBe(402);
+    const data = await response.json();
+    expect(data.code).toBe('QUOTA_INSUFFICIENT');
     expect(mocks.xunfeiChat).not.toHaveBeenCalled();
     expect(mocks.finalize).not.toHaveBeenCalled();
   });
