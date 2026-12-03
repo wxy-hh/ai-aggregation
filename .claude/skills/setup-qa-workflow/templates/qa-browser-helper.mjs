@@ -51,6 +51,46 @@ export async function resolveBaseUrl({ root = resolveRepoRoot(), env = process.e
 }
 
 /**
+ * 登录态 1 秒快失败守卫：避免未登录重定向到登录页后继续傻等到全局超时。
+ * @param {object} page 浏览器页面
+ * @param {{ loginPath?: string, timeoutMs?: number }} [options]
+ */
+export async function assertAuthenticated(page, { loginPath = '/login', timeoutMs = 1000 } = {}) {
+  let timer = null;
+  const timeoutGuard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`[AUTH_REQUIRED] 检查登录态超时（>${timeoutMs}ms），疑似页面挂起或未完成登录`)), timeoutMs);
+  });
+  const readUrl = async () => {
+    if (typeof page?.url === 'function') {
+      const val = await page.url();
+      if (val) return String(val);
+    }
+    if (typeof page?.evaluate === 'function') {
+      const val = await page.evaluate(() => window.location.href || window.location.pathname || '');
+      if (val) return String(val);
+    }
+    return '';
+  };
+  let currentUrl;
+  try {
+    currentUrl = await Promise.race([readUrl(), timeoutGuard]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+  let pathname = currentUrl;
+  try {
+    pathname = new URL(currentUrl, 'http://127.0.0.1').pathname;
+  } catch {
+    pathname = String(currentUrl).split(/[?#]/)[0];
+  }
+  const cleanLoginPath = loginPath.startsWith('/') ? loginPath : `/${loginPath}`;
+  if (pathname === cleanLoginPath || pathname.startsWith(`${cleanLoginPath}/`)) {
+    throw new Error(`[AUTH_REQUIRED] 当前页面未登录并已处于 ${pathname}；请先在可见窗口完成登录后再重跑脚本。`);
+  }
+  return { ok: true, url: currentUrl, pathname };
+}
+
+/**
  * 复用或新建 QA TaskSpace 的页面。
  * @param {{ listTaskSpaces: Function, taskSpace: Function, claimTaskSpace: Function, takeOverTaskSpace: Function }} api
  * @param {{ spaceName?: string, spaceId?: number }} [options]
@@ -314,7 +354,17 @@ export async function captureTargetGeometry(page, {
   }
   await page.screenshot({ path: screenshotPath });
   const viewport = await readFile(screenshotPath);
-  const cssWidth = typeof page.viewportSize === 'function' ? page.viewportSize()?.width : null;
+  let measuredCssWidth = null;
+  if (deviceScaleFactor == null && typeof page.evaluate === 'function') {
+    try {
+      const innerWidth = await page.evaluate(() => window.innerWidth);
+      if (Number.isFinite(innerWidth) && innerWidth > 0) measuredCssWidth = innerWidth;
+    } catch {
+      measuredCssWidth = null;
+    }
+  }
+  const fallbackViewportWidth = typeof page.viewportSize === 'function' ? page.viewportSize()?.width : null;
+  const cssWidth = measuredCssWidth ?? (fallbackViewportWidth > 0 ? fallbackViewportWidth : null);
   const actualScale = deviceScaleFactor ?? (cssWidth > 0 ? decodePngRgba(viewport).width / cssWidth : 1);
   await writeFile(screenshotPath, cropPngViewport(viewport, rect, { deviceScaleFactor: actualScale }));
   return geometry;

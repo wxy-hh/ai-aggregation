@@ -30,6 +30,7 @@ import {
   ASSERTION_SLICES_FILE,
   BINARY_EXTENSIONS,
   CHALLENGE_FILE,
+  CODE_PACKET_FILE,
   CONTRACT_DOCS,
   MAX_AUTO_REVIEW_ROUND,
   MAX_TEXT_SIZE,
@@ -38,6 +39,7 @@ import {
   ROUND_SNAPSHOTS_DIR,
   SYMBOL_INDEX_FILE,
   UNKNOWN_HASH,
+  VERIFY_MACHINE_FACTS_FILE,
   computeEvidenceTreeDigest,
   computeQaArtifactsDigest,
   computeTreeDigest,
@@ -65,11 +67,13 @@ import {
 import {
   US_TRACEABILITY_FILE,
   buildAssertionSlices,
+  buildCodePushPacket,
   buildSymbolIndex,
+  buildVerifyMachineFacts,
   isTestCodePath,
   validateUsTraceability,
 } from './context-bundle.mjs';
-import { buildDispatchBundle, buildReviewBrief, collectSpecContextRefs } from './dispatch-bundle.mjs';
+import { buildCodeDispatchPreview, buildDispatchBundle, buildReviewBrief, collectSpecContextRefs } from './dispatch-bundle.mjs';
 import { stripRelocationPrefix, validateFixesInDelta } from './delta-hunk.mjs';
 
 function nameSkippedReason(relative) {
@@ -642,6 +646,8 @@ async function createRoundSnapshot({ root, feature, round, expectedScopes, treeD
     SPEC_REVIEW_SKELETON_FILE,
     ASSERTION_SLICES_FILE,
     SYMBOL_INDEX_FILE,
+    VERIFY_MACHINE_FACTS_FILE,
+    CODE_PACKET_FILE,
     ...extraFeatureFiles,
   ];
   for (const relative of [...new Set(directFeatureFiles)]) {
@@ -744,10 +750,17 @@ export async function computeRequiredAxesForFeature({
   for (const record of hist.records.values()) {
     if (record.firstRound >= roundNum) continue;
     const row = rowById.get(record.id);
-    // 已被历史更高轮（< roundNum）确认已修/改档成立且当前不再标为待复审的条目不再触发复审
-    const settledBefore = record.occurrences.some(
-      (occ) => occ.round > record.firstRound && occ.round < roundNum && /(?:^|\s|\])(?:已修|改档成立)(?=$|[\s：:，,。.;；）)）])/.test(occ.line),
-    );
+    // 已被历史更高轮（< roundNum）最新复审轮确认已修/改档成立且同轮无反悔/未修的条目不再触发复审
+    const priorRevs = record.occurrences.filter((occ) => occ.round > record.firstRound && occ.round < roundNum);
+    const latestRevRound = priorRevs.length ? Math.max(...priorRevs.map((occ) => occ.round)) : 0;
+    const latestRevs = latestRevRound ? priorRevs.filter((occ) => occ.round === latestRevRound) : [];
+    const settledBefore = latestRevs.some((occ) => {
+      const plainLine = String(occ.line ?? '').replace(/[*_`]+/g, '');
+      return /(?:^|\s|\])(?:已修|改档成立)(?=$|[\s：:，,。.;；(（)）])/.test(plainLine);
+    }) && !latestRevs.some((occ) => {
+      const plainLine = String(occ.line ?? '').replace(/[*_`]+/g, '');
+      return /(?:^|\s|\])(?:未修|修错|改档不成立)(?=$|[\s：:，,。.;；(（)）])/.test(plainLine);
+    });
     if (settledBefore && (!row || /^(?:已修|改档成立|转专项|驳回)$/.test(row.final))) continue;
     const needsCheck = !row
       || row.tier === '本次修'
@@ -829,13 +842,18 @@ async function validatePreviousTriageForCollect(feature, roundNum, historical) {
       }
       const ev = String(row.evidence ?? '').trim();
       const restEv = stripRelocationPrefix(ev);
-      if (/^静态[：:]\s*\S+/.test(restEv)) continue;
-      const paths = [...restEv.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
-      if (!paths.length) {
+      const isStatic = /^静态[：:]\s*\S+/.test(restEv);
+      const tokens = [...restEv.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+      const evidenceRefs = tokens.filter((item) => (
+        /^(?:evidence|screenshots)\//.test(item.replaceAll('\\', '/'))
+        || /(?:^|\/)\.\.(?:\/|$)/.test(item.replaceAll('\\', '/'))
+        || /\.(?:log|png|jpe?g|webp)$/i.test(item)
+      ));
+      if (!isStatic && !evidenceRefs.length) {
         problems.push(`${row.id}（本次修已标“${row.final}”，但缺少有效验证证据路径或「静态：<理由>」）`);
         continue;
       }
-      for (const ref of paths) {
+      for (const ref of evidenceRefs) {
         const normalized = path.posix.normalize(ref.replaceAll('\\', '/'));
         if (!/^(?:evidence|screenshots)\//.test(normalized) || normalized.startsWith('..')) {
           problems.push(`${row.id}（验证证据越出 evidence/ 或 screenshots/：${ref}）`);
@@ -876,15 +894,22 @@ export async function collectReviewPackage(
   argument,
   scopesInput,
   roundInput,
-  { skipPreflight = false, allowManualRound = false } = {},
+  { skipPreflight = false, allowManualRound = false, humanApproval = '' } = {},
 ) {
   const { root, feature } = await resolveFeature(repo, argument);
   const round = roundInput ? normalizeRound(roundInput) : await nextReviewRound(feature);
   const roundNum = Number(round.slice(1));
+  const approvalReason = String(humanApproval ?? '').trim();
   if (roundNum > MAX_AUTO_REVIEW_ROUND && !allowManualRound) {
     throw typedError(
       'WAITING_HUMAN',
-      `当前推导出或请求的轮次为 ${round}，已超过自动复审上限（r1 首审 + r2 增量复审，上限 ${MAX_AUTO_REVIEW_ROUND} 轮）；已停止自动循环，等待人工裁决。若人工明确授权追加轮次，请传 --allow-manual-round。`,
+      `当前推导出或请求的轮次为 ${round}，已超过自动复审上限（r1 首审 + r2 增量复审，上限 ${MAX_AUTO_REVIEW_ROUND} 轮）；已停止自动循环，等待人工裁决。若人工明确授权追加轮次，请传 --allow-manual-round --human-approval "<用户授权摘要>"。`,
+    );
+  }
+  if (roundNum > MAX_AUTO_REVIEW_ROUND && allowManualRound && !approvalReason) {
+    throw typedError(
+      'HUMAN_APPROVAL_REQUIRED',
+      `追加人工复审轮次 ${round} 必须同时提供非空 --human-approval "<用户授权摘要>"，严禁代理擅自开启追加轮次。`,
     );
   }
   const scope = await readScope(feature);
@@ -1045,7 +1070,7 @@ export async function collectReviewPackage(
   // OPT-11：首轮打包前轻校验特性根目录 us-traceability.md（US 全覆盖与文件存在），r2+ 免锁行号
   await validateUsTraceability({ root, feature, roundNum });
 
-  // 在生成当轮不可变快照前构建两件套上下文数据包与派发包，使其哈希自动锁定进快照 manifest
+  // 在生成当轮不可变快照前构建上下文数据包与派发包，使其哈希自动锁定进快照 manifest
   const assertionSlicesRel = await buildAssertionSlices({
     root,
     feature,
@@ -1060,20 +1085,39 @@ export async function collectReviewPackage(
     diffText: deltaDiffText || diffText,
     deltaChangedFiles: deltaChangedFiles.length ? deltaChangedFiles : changedFiles,
   });
+  const verifyMachineFactsRel = await buildVerifyMachineFacts({
+    root,
+    feature,
+    round,
+    treeDigest,
+    evidenceTree: await computeEvidenceTreeDigest(root, expectedScopes),
+    qaArtifactsDigest,
+    checklist: parsedChecklist,
+    planText,
+  });
   let featureScriptsDiffText = '';
   if (roundNum > 1 && prevSnapRootDir && previousTriage?.rows?.length) {
     const prevFeatureDir = path.join(prevSnapRootDir, 'feature');
+    const contractRelCandidates = ['qa-plan.md', 'spec.md', 'us-traceability.md'];
+    const prevContracts = [];
+    const currContracts = [];
+    for (const rel of contractRelCandidates) {
+      if (await fileExists(path.join(prevFeatureDir, rel))) prevContracts.push(rel);
+      if (await fileExists(path.join(feature, rel))) currContracts.push(rel);
+    }
     const prevScripts = (await snapshotFiles(path.join(prevFeatureDir, 'scripts')).catch(() => []))
       .map((rel) => path.posix.join('scripts', rel));
     const currScripts = (await snapshotFiles(path.join(feature, 'scripts')).catch(() => []))
       .map((rel) => path.posix.join('scripts', rel));
-    if (prevScripts.length || currScripts.length) {
+    const leftFeatureFiles = [...new Set([...prevScripts, ...prevContracts])].sort();
+    const rightFeatureFiles = [...new Set([...currScripts, ...currContracts])].sort();
+    if (leftFeatureFiles.length || rightFeatureFiles.length) {
       const scriptsDelta = await buildTreeDiff({
         repo: root,
         leftDir: prevFeatureDir,
-        leftFiles: prevScripts,
+        leftFiles: leftFeatureFiles,
         rightDir: feature,
-        rightFiles: currScripts,
+        rightFiles: rightFeatureFiles,
       });
       featureScriptsDiffText = scriptsDelta.patches.join('\n');
     }
@@ -1096,37 +1140,6 @@ export async function collectReviewPackage(
   }
 
   const specRefs = await collectSpecContextRefs(root, feature);
-  const dispatchBundle = await buildDispatchBundle({
-    root,
-    feature,
-    featureRel,
-    round,
-    nonce,
-    treeDigest,
-    snapshotDirRel,
-    deltaDiffRel,
-    requiredAxes: axesPlan.requiredAxes,
-    initialReviewAxes: axesPlan.initialReviewAxes,
-    pendingCodeIds: axesPlan.pendingCodeIds,
-    pendingVerifyIds: axesPlan.pendingVerifyIds,
-    nextIds: historical.nextIds,
-    reservedIds: historical.allIds,
-    checklist: parsedChecklist,
-    specRefs,
-    relocations: deltaCheck.relocations,
-  });
-
-  // 生成当轮不可变快照（覆盖代码、两件套数据包、派发包与骨架）
-  const snapshot = await createRoundSnapshot({
-    root,
-    feature,
-    round,
-    expectedScopes,
-    treeDigest,
-    qaArtifactsDigest,
-    extraFeatureFiles: dispatchBundle.files,
-  });
-
   const units = parsedChecklist?.reviewUnits ?? [];
   const inheritedUnits = units.filter((unit) => unit.verificationStatus === 'inherited').length;
   const reviewUnits = { total: units.length, inherited: inheritedUnits, verified: inheritedUnits };
@@ -1162,25 +1175,22 @@ export async function collectReviewPackage(
     contextBundle: {
       assertionSlices: assertionSlicesRel,
       symbolIndex: symbolIndexRel,
+      verifyMachineFacts: verifyMachineFactsRel,
+      codePacket: CODE_PACKET_FILE,
     },
-    dispatchBundle: {
-      dispatchDir: dispatchBundle.dispatchDir,
-      codeDispatch: dispatchBundle.codeDispatch,
-      verifyDispatch: dispatchBundle.verifyDispatch,
-      codeResume: dispatchBundle.codeResume,
-      verifyResume: dispatchBundle.verifyResume,
-      codeSkeleton: dispatchBundle.codeSkeleton,
-      verifySkeleton: dispatchBundle.verifySkeleton,
-    },
-    snapshotDir: snapshot.snapshotDirRel,
-    snapshotManifest: snapshot.manifestRel,
+    dispatchBundle: null,
+    snapshotDir: snapshotDirRel,
+    snapshotManifest: path.posix.join(snapshotDirRel, 'manifest.json'),
     nonce,
     round,
-    snapshotHash: snapshot.snapshotHash,
+    snapshotHash: null,
     dispatchedAt,
     diffBytes: Buffer.byteLength(diffText),
     reviewUnits,
     repairAndWaitMs,
+    ...(roundNum > MAX_AUTO_REVIEW_ROUND && approvalReason
+      ? { manualRoundApproval: { reason: approvalReason, recordedAt: packagedAt } }
+      : {}),
     terminalState: 'collected',
     errorClass: null,
     axes: {},
@@ -1196,7 +1206,6 @@ export async function collectReviewPackage(
       skeleton: SPEC_REVIEW_SKELETON_FILE,
     };
   }
-  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   const briefText = buildReviewBrief({
     round,
@@ -1207,6 +1216,93 @@ export async function collectReviewPackage(
     specRefs,
   });
   await writeFile(path.join(feature, QA_DIR, 'review-brief.md'), briefText);
+
+  const [specText, traceText, symbolIndexText] = await Promise.all([
+    readFile(path.join(feature, 'spec.md'), 'utf8').catch(() => ''),
+    readFile(path.join(feature, US_TRACEABILITY_FILE), 'utf8').catch(() => ''),
+    readFile(path.join(feature, symbolIndexRel), 'utf8').catch(() => ''),
+  ]);
+  const codeInitialReview = axesPlan.initialReviewAxes.includes('code');
+  const codePreview = buildCodeDispatchPreview({
+    featureRel,
+    round,
+    nonce,
+    treeDigest,
+    snapshotDirRel,
+    deltaDiffRel,
+    required: axesPlan.requiredAxes.includes('code'),
+    isInitialReview: codeInitialReview,
+    pendingIds: axesPlan.pendingCodeIds,
+    nextId: historical.nextIds.C,
+    reservedIds: historical.allIds,
+    specRefs,
+    relocations: deltaCheck.relocations,
+  });
+  const codePacket = await buildCodePushPacket({
+    root,
+    feature,
+    round,
+    roundNum,
+    isInitialReview: codeInitialReview,
+    briefText,
+    specText,
+    traceText,
+    symbolIndexText,
+    codeSkeletonText: codePreview.codeSkeletonText,
+    fullDiffText: diffText,
+    deltaDiffText,
+    dispatchMeta: codePreview.dispatchMeta,
+    specRefs,
+    pendingCodeIds: axesPlan.pendingCodeIds,
+  });
+
+  const dispatchBundle = await buildDispatchBundle({
+    root,
+    feature,
+    featureRel,
+    round,
+    nonce,
+    treeDigest,
+    snapshotDirRel,
+    deltaDiffRel,
+    requiredAxes: axesPlan.requiredAxes,
+    initialReviewAxes: axesPlan.initialReviewAxes,
+    pendingCodeIds: axesPlan.pendingCodeIds,
+    pendingVerifyIds: axesPlan.pendingVerifyIds,
+    nextIds: historical.nextIds,
+    reservedIds: historical.allIds,
+    checklist: parsedChecklist,
+    specRefs,
+    relocations: deltaCheck.relocations,
+    codePacketRel: codePacket.packetRel,
+    verifyFactsRel: verifyMachineFactsRel,
+    codeClosureSummaryLines: codePacket.closureSummaryLines,
+  });
+
+  // 生成当轮不可变快照（覆盖代码、全套数据包、派发包与骨架）
+  const snapshot = await createRoundSnapshot({
+    root,
+    feature,
+    round,
+    expectedScopes,
+    treeDigest,
+    qaArtifactsDigest,
+    extraFeatureFiles: dispatchBundle.files,
+  });
+
+  manifest.dispatchBundle = {
+    dispatchDir: dispatchBundle.dispatchDir,
+    codeDispatch: dispatchBundle.codeDispatch,
+    verifyDispatch: dispatchBundle.verifyDispatch,
+    codeResume: dispatchBundle.codeResume,
+    verifyResume: dispatchBundle.verifyResume,
+    codeSkeleton: dispatchBundle.codeSkeleton,
+    verifySkeleton: dispatchBundle.verifySkeleton,
+  };
+  manifest.snapshotDir = snapshot.snapshotDirRel;
+  manifest.snapshotManifest = snapshot.manifestRel;
+  manifest.snapshotHash = snapshot.snapshotHash;
+  await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   const challenge = {
     schemaVersion: 1,
@@ -1224,6 +1320,9 @@ export async function collectReviewPackage(
     initialReviewAxes: axesPlan.initialReviewAxes,
     reviewUnits,
     repairAndWaitMs,
+    ...(roundNum > MAX_AUTO_REVIEW_ROUND && approvalReason
+      ? { manualRoundApproval: { reason: approvalReason, recordedAt: packagedAt } }
+      : {}),
     axes: {},
     reservedIds: historical.allIds,
     nextIds: historical.nextIds,

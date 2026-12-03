@@ -338,7 +338,7 @@ test('[TC07-1] collect r2+ 用旧侧 Hunk 窗口拦截 V4 类假修复与静态�
     '| C2 | code | r2 | 本次修 | 已修 | r3 | `evidence/unit-r3.log` |',
     '',
   ].join('\n'));
-  const collectR3 = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r3', '--allow-manual-round']);
+  const collectR3 = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r3', '--allow-manual-round', '--human-approval', '回归测试人工授权']);
   assert.equal(collectR3.status, 0, collectR3.stdout + collectR3.stderr);
 });
 

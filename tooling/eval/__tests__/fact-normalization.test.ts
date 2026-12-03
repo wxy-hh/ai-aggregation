@@ -11,8 +11,8 @@ describe('工单 03: 事实归一与安全事实来源', () => {
       id: 'plan-1',
       title: '任务',
       checkpoints: [
-        { id: 'cp-1', title: '阶段一', status: 'pending' },
-        { id: 'cp-2', title: '阶段二', status: 'pending' },
+        { id: 'cp-1', title: '阶段一', status: 'pending' as const },
+        { id: 'cp-2', title: '阶段二', status: 'pending' as const },
       ],
     };
     const initialOnly = foldPlanTerminal([{ type: 'plan_created', plan }]);
@@ -76,7 +76,7 @@ describe('工单 03: 事实归一与安全事实来源', () => {
 
   it('TC05-5: 审批拦截事实来自真实审批请求事件及其凭证', () => {
     const trace = projectChatEventsToTrace([
-      { type: 'tool_approval_request', approval: { callId: 'c1', toolName: 'wh_notify', host: 'x.example', params: {}, token: 'tok-real', expiresAt: 1 } },
+      { type: 'tool_approval_request', approval: { callId: 'c1', toolName: 'wh_notify', host: 'x.example', params: {}, token: 'tok-real' } },
     ]);
     const approval = trace.find((e) => e.type === 'approval_intercepted');
     expect(approval).toBeDefined();

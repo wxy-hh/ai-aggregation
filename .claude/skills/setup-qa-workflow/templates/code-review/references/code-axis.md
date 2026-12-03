@@ -5,9 +5,10 @@
 ## 审查对象与信息隔离
 
 - **必读材料**：
-  - Diff：QA 场景优先看 `_qa/review-package-delta.diff`（`r2+`，`-U8`）或 `_qa/review-package.diff`（`r1`，`-U8`）；手动/快车道直读 `git diff`。
-  - Spec 与上下文：来源 `spec.md`、`us-traceability.md`（若存在，核对全部 US 实现覆盖）、`issues/`（如有）及 `_qa/review-context/symbol-index.md`（若存在：按需追查零生产引用与漏接调用点）。
-  - 成文规范：通用规则按需读取 `.claude/rules/`（不强制重复读取已由当前宿主自动注入的全局规范），UI 改动加 `DESIGN.md`、工作流改动加 `docs/agents/qa-workflow.md`。仓库成文规范与既有 ADR 优先，文档认可的做法不报。
+  - **QA 场景一站式权威包（优先）**：直接完整读取 `_qa/review-context/code-packet.md`（`V1_Balanced` 已去重内联简报、`spec.md`、`Code-only Diff`、核心源码/大纲与变动窗口、1 跳直接被调依赖定义、去测试化的 1 跳生产 Caller 微切片及输出骨架；`r2+` 已聚焦 `_qa/review-package-delta.diff`，禁止回扫全量基线 diff）。
+  - **严禁重读与防循环护栏**：严禁重读包内已内联或 Diff 已全展示的新增源码，禁止对未改动子系统做全仓 grep 漫游；对 Spec 声明的 Out-of-Scope 与未改动层背景前提每条最多合并并查 1 次、严禁反复追查；核查条件守卫与早期 `return` 分支时，须逐一核对返回值全部属性是否符合 Spec。
+  - **手动 / 快车道场景**：直读 `git diff`、`spec.md`、`us-traceability.md`（若存在）与 `issues/`（如有）。
+  - **成文规范**：通用规则按需读取 `.claude/rules/`（不强制重复读取已由当前宿主自动注入的全局规范），UI 改动加 `DESIGN.md`、工作流改动加 `docs/agents/qa-workflow.md`。仓库成文规范与既有 ADR 优先，文档认可的做法不报。
 - **信息隔离**：专注生产源码与契约本身；**不读取**测试文件谓词详情、QA 执行记录、对账表、`scripts/` 过程脚本与验收截图（严禁读取二进制 PNG 大图）。
 
 ## 审计维度（按需检查，有真实证据才报告）

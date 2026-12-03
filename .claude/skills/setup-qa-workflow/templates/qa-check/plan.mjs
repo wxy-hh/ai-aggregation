@@ -423,8 +423,8 @@ export function parsePlan(markdown) {
         line: lineIndex + 1,
       });
     } else if (section === '交付验证') {
-      const command = cells[0]?.match(/^`([^`]+)`$/);
-      if (command) delivery.push({ command: command[1], evidence: cells[1] ?? '' });
+      const command = cells[0]?.match(/^`([^`]+)`$/)?.[1];
+      if (command) delivery.push({ command, evidence: cells[1] ?? '' });
     } else if (section === '修复前复现') {
       if (/^TC\d+$/.test(cells[0] ?? '')) reproductions.push({ caseId: cells[0], evidence: cells[1] ?? '' });
     } else if (section === '计划变更') {
@@ -447,6 +447,53 @@ export function parsePlan(markdown) {
     reproductions,
     planChanges: planChanges.join('\n'),
   };
+}
+
+/** 从 qa-run 日志正文提取明确失败的测试用例或文件列表（无法解析出失败项时返回 parsed: false 以 fail-closed） */
+export function extractFailedTestsFromLog(logBody) {
+  const escRe = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
+  const lines = String(logBody ?? '').replace(escRe, '').split(/\r?\n/);
+  const caseFailures = [];
+  const fileFailures = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Vitest 详细失败行：FAIL path/to/file.test.ts > suite > case
+    const vitestDetail = line.match(/^FAIL\s+(.+?\s+>\s+.+)$/);
+    if (vitestDetail) {
+      caseFailures.push(vitestDetail[1].trim());
+      continue;
+    }
+    // Vitest 用例符号失败行：× case name [12ms] / ✕ case name
+    const vitestCross = line.match(/^[×✕]\s+(.+?)(?:\s+\[\d+(?:\.\d+)?m?s\]|\s+\d+\s*ms)?$/);
+    if (vitestCross) {
+      caseFailures.push(vitestCross[1].trim());
+      continue;
+    }
+    // Node Test Runner 用例失败行：✖ case name (12.3ms)
+    const nodeCross = line.match(/^✖\s+(.+?)(?:\s+\([\d.]+m?s\))?$/);
+    if (nodeCross && !/^failing tests:?$/i.test(nodeCross[1].trim())) {
+      caseFailures.push(nodeCross[1].trim());
+      continue;
+    }
+    // TAP 失败行：not ok 1 - test name
+    const tapFail = line.match(/^not ok\s+\d+\s+-\s+(.+)$/);
+    if (tapFail) {
+      caseFailures.push(tapFail[1].trim());
+      continue;
+    }
+    // 文件级 FAIL 汇总行（如 FAIL src/foo.test.ts [ ... ]）
+    const fileFail = line.match(/^FAIL\s+([^\s].+?)(?:\s+\[.*\])?$/);
+    if (fileFail) {
+      fileFailures.push(fileFail[1].trim());
+    }
+  }
+
+  // 用例级与文件级失败合并保留：仅保留文件级失败会在同时存在用例级失败时静默丢弃
+  // 整文件加载失败（如 Vitest 文件级 FAIL 汇总），不得以二选一方式取舍。
+  const normalized = [...new Set([...caseFailures, ...fileFailures])].filter(Boolean);
+  return { parsed: normalized.length > 0, failures: normalized };
 }
 
 export function validatePlan(plan, specIds) {

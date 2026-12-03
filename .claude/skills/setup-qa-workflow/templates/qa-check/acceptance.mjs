@@ -2,6 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { decodePngRgba } from '../qa-browser-helper.mjs';
 import { emptyEvidenceReason, parseRunLog } from '../qa-run.mjs';
+import { summarizeLogTestCounts } from '../qa-spec-review.mjs';
 import { QA_DIR, sha256 } from '../review-package.mjs';
 import {
   BASELINE_HINT,
@@ -31,27 +32,7 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const NARROW_VIEWPORT_RE = /(?:390\s*[×xX*]\s*844|窄屏|移动视口|移动端|手机端|小屏|viewport\s*[:=]?\s*3\d\d)/i;
 const HANDWRITTEN_COUNT_RE = /[（(]\s*\d+\s*(?:项|条|个)?\s*(?:测试|passed|全绿|通过)/i;
 
-/** 从 qa-run 日志正文提取 Node Test Runner 或 Vitest/Jest 测试计数（忽略 ANSI 控制符） */
-export function summarizeLogTestCounts(logBody) {
-  const escRe = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
-  const body = String(logBody ?? '').replace(escRe, '');
-  const nodePass = body.match(/^\s*[ℹ#]\s*pass\s+(\d+)\s*$/m);
-  const nodeFail = body.match(/^\s*[ℹ#]\s*fail\s+(\d+)\s*$/m);
-  const nodeSkip = body.match(/^\s*[ℹ#]\s*skipped\s+(\d+)\s*$/m);
-  if (nodePass || nodeFail) {
-    const pass = Number(nodePass?.[1] ?? 0);
-    const fail = Number(nodeFail?.[1] ?? 0);
-    const skip = Number(nodeSkip?.[1] ?? 0);
-    return skip > 0 ? `pass ${pass} / fail ${fail} / skipped ${skip}` : `pass ${pass} / fail ${fail}`;
-  }
-  const vitestMatch = body.match(/\bTests\s+(\d+)\s+passed(?:\s*\((\d+)\))?/);
-  if (vitestMatch) {
-    const failMatch = body.match(/\b(\d+)\s+failed\b/);
-    const fail = Number(failMatch?.[1] ?? 0);
-    return `pass ${vitestMatch[1]} / fail ${fail}`;
-  }
-  return null;
-}
+export { summarizeLogTestCounts };
 
 /** 零依赖解析截图的 PNG 尺寸、非透明像素方差与空白标记 */
 function inspectPngMetadata(buffer) {
@@ -153,7 +134,7 @@ function normalizeAssertion(text) {
 }
 
 function planChangeRecorded(plan, token) {
-  if (token === '交付验证') return plan.planChanges.includes('交付验证');
+  if (token === '交付验证') return plan.planChanges.includes(token);
   return new RegExp(`\\b${token}\\b`).test(plan.planChanges);
 }
 

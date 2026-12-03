@@ -50,6 +50,8 @@ describe('工单 02: fail-closed 与唯一 CaseExecutor 接缝', () => {
         usage: { totalTokens: 0 },
         latencyMs: 0,
         usageEstimated: true,
+        missingFacts: [],
+        provenance: 'replay' as const,
       }),
     };
 

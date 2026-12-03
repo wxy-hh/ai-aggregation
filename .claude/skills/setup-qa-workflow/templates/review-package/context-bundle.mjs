@@ -1,20 +1,45 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   ASSERTION_SLICES_FILE,
+  CODE_PACKET_FILE,
   CONTEXT_BUNDLE_DIR,
+  QA_DIR,
+  REVIEW_DIR,
   SLICE_MAX_LINES,
   SYMBOL_INDEX_FILE,
   SYMBOL_INDEX_MAX_BYTES,
+  VERIFY_MACHINE_FACTS_FILE,
   fileExists,
   git,
   markdownTableRows,
   stripDeliverySection,
   typedError,
 } from './core.mjs';
-import { splitMarkdownRow } from '../qa-spec-review.mjs';
+import {
+  SPEC_REVIEW_CHECKLIST_FILE,
+  parseRunLog,
+  parseSpecReviewChecklist,
+  splitMarkdownRow,
+  summarizeLogTestCounts,
+} from '../qa-spec-review.mjs';
 
 export const US_TRACEABILITY_FILE = 'us-traceability.md';
+
+const CODE_PACKET_BUDGET = {
+  inlineBudgetBytes: 90 * 1024,
+  singleFileFullLimitBytes: 15 * 1024,
+  denseFileFullLimitBytes: 70 * 1024,
+  mdDocFullLimitBytes: 12 * 1024,
+  hunkContextLines: 45,
+  mdHunkContextLines: 35,
+  budgetLabel: '90 KB',
+};
+const CALLEE_BUDGET_BYTES = 36 * 1024;
+const CALLEE_MAX_SYMBOLS = 15;
+const CALLEE_SYMBOL_MAX_LINES = 70;
+const CODE_SYMBOL_INDEX_MAX_BYTES = 16 * 1024;
+const LOCAL_TS_EXTS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '/index.ts', '/index.tsx', '/index.js', '/index.mjs'];
 
 /** 剥离 diff 头部 a/ b/ 与绝对根路径前缀（兼容无前导斜杠与快照目录前缀） */
 export function stripDiffPathPrefixes(rawPath, prefixes = []) {
@@ -628,4 +653,864 @@ export async function validateUsTraceability({ root, feature, roundNum }) {
     );
   }
   return { checked: true, present: true };
+}
+
+function isVerifyDiffPath(relPath) {
+  const norm = String(relPath ?? '').replaceAll('\\', '/');
+  // 特性目录下的全部产物（含 `.scratch/<feature>/scripts/` 过程脚本）归 Verify 侧；
+  // 仓库内**生产**代码目录（如 `tooling/scripts/`、`scripts/`）不得按目录名误判为 Verify 侧，
+  // 否则 Code 轴会物理剔除自己的审查对象，导致生产实现完全不可见。
+  return isTestCodePath(norm)
+    || norm.startsWith('.scratch/')
+    || /(?:^|\/)qa-plan\.md$/i.test(norm);
+}
+
+/** 按 `diff --git` 将 unified diff 切分为逐文件补丁段，保留头部提交说明并标记 Verify 侧路径 */
+export function splitUnifiedDiffByFile(diffText, repoRoot) {
+  const lines = String(diffText ?? '').split(/\r?\n/);
+  const headerComments = [];
+  const sections = [];
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    const raw = current.lines.join('\n');
+    let filePath = current.toPath || current.fromPath || current.headerPath || null;
+    if (!filePath && current.headerLine) {
+      const match = current.headerLine.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
+      if (match) filePath = match[2] !== '/dev/null' ? match[2] : match[1];
+    }
+    const hunks = [];
+    for (const ln of current.lines) {
+      const hm = ln.match(/^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/);
+      if (hm) {
+        hunks.push({
+          oldStart: Number(hm[1]),
+          oldCount: hm[2] ? Number(hm[2]) : 1,
+          newStart: Number(hm[3]),
+          newCount: hm[4] ? Number(hm[4]) : 1,
+        });
+      }
+    }
+    const isNewFile = current.fromPath === null || /^---\s+\/dev\/null\s*$/m.test(raw);
+    const changedLines = current.lines.filter(
+      (ln) => (ln.startsWith('+') && !ln.startsWith('+++')) || (ln.startsWith('-') && !ln.startsWith('---')),
+    ).length;
+    sections.push({
+      path: filePath,
+      patch: raw,
+      hunks,
+      isNewFile,
+      changedLines,
+      isVerify: filePath ? isVerifyDiffPath(filePath) : false,
+    });
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      flush();
+      const match = line.match(/^diff --git\s+(\S+)\s+(\S+)$/);
+      const hdr = match ? stripDiffPathPrefixes(match[2], [repoRoot]) : null;
+      current = { headerLine: line, headerPath: hdr, fromPath: null, toPath: null, lines: [line] };
+      continue;
+    }
+    if (!current) {
+      if (line.startsWith('#')) headerComments.push(line);
+      continue;
+    }
+    current.lines.push(line);
+    if (line.startsWith('--- ')) {
+      current.fromPath = stripDiffPathPrefixes(line.slice(4), [repoRoot]);
+    } else if (line.startsWith('+++ ')) {
+      current.toPath = stripDiffPathPrefixes(line.slice(4), [repoRoot]);
+    }
+  }
+  flush();
+
+  return { headerComments, sections };
+}
+
+function escapeRegExpLocal(text) {
+  return String(text ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function formatNumberedExcerpt(text, startLine = 1, endLine = null) {
+  const allLines = String(text ?? '').split(/\r?\n/);
+  const s = Math.max(1, startLine);
+  const e = Math.min(allLines.length, endLine ?? allLines.length);
+  const out = [];
+  for (let lineNo = s; lineNo <= e; lineNo += 1) {
+    out.push(`${String(lineNo).padStart(4, ' ')}: ${allLines[lineNo - 1]}`);
+  }
+  return { content: out.join('\n'), totalLines: allLines.length, startLine: s, endLine: e };
+}
+
+function mergeLineRanges(ranges) {
+  if (!ranges.length) return [];
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  const merged = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = merged[merged.length - 1];
+    const curr = sorted[i];
+    if (curr[0] <= prev[1] + 5) prev[1] = Math.max(prev[1], curr[1]);
+    else merged.push([...curr]);
+  }
+  return merged;
+}
+
+/** 提取大型 Markdown 的章节行号目录（≤35 条），避免大清单正文反复翻页与占用预算 */
+function extractMarkdownToc(rawText, maxItems = 35) {
+  const lines = String(rawText ?? '').split(/\r?\n/);
+  const toc = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = lines[i].match(/^(#{1,4})\s+(.+)$/);
+    if (!match) continue;
+    toc.push(`- L${i + 1}: ${match[1]} ${match[2].trim()}`);
+    if (toc.length >= maxItems) break;
+  }
+  return toc;
+}
+
+/** 提取大型源码文件的顶层声明行号大纲（≤45 条），为改动窗口补齐全局结构视野 */
+function extractCodeOutline(rawText, maxItems = 45) {
+  const lines = String(rawText ?? '').split(/\r?\n/);
+  const outline = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const ln = lines[i];
+    if (/^\s*(?:\/\/|\*|\/\*|return\b|if\b|for\b|while\b|switch\b|catch\b)/.test(ln)) continue;
+    const isDecl = /^\s*(?:export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|const|let|var|class|interface|type|enum)\s+[A-Za-z_$][A-Za-z0-9_$]*|(?:async\s+)?function\*?\s+[A-Za-z_$][A-Za-z0-9_$]*|[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*(?:async\s*)?\([^)]*\)\s*(?::[^=>{]+)?=>)/.test(ln);
+    if (!isDecl) continue;
+    outline.push(`- L${i + 1}: \`${ln.trim().slice(0, 96)}\``);
+    if (outline.length >= maxItems) break;
+  }
+  return outline;
+}
+
+/** 提取 unified diff 正文中的候选标识符（过滤头部元信息行） */
+function extractDiffIdentifiers(patchText) {
+  const ids = new Set();
+  for (const line of String(patchText ?? '').split(/\r?\n/)) {
+    if (
+      line.startsWith('diff --git ')
+      || line.startsWith('index ')
+      || line.startsWith('--- ')
+      || line.startsWith('+++ ')
+      || line.startsWith('@@')
+    ) continue;
+    for (const match of line.matchAll(/\b[A-Za-z_$][A-Za-z0-9_$]{3,}\b/g)) {
+      ids.add(match[0]);
+    }
+  }
+  return ids;
+}
+
+/** 定位大文件内被本次 diff hunk 直接调用到的同文件局部辅助函数（最多 4 个） */
+function extractSameFileHelperRanges(rawText, patchText, totalLines, existingRanges) {
+  const patchIds = extractDiffIdentifiers(patchText);
+  if (!patchIds.size) return [];
+  const lines = String(rawText ?? '').split(/\r?\n/);
+  const helperRanges = [];
+  const inExisting = (lineNo) => existingRanges.some(([s, e]) => lineNo >= s && lineNo <= e);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (helperRanges.length >= 4) break;
+    const match = lines[i].match(/^\s*(?:export\s+)?(?:async\s+)?(?:function\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)|(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?\(|([A-Za-z_$][A-Za-z0-9_$]*)\s*:\s*(?:async\s*)?\([^)]*\)\s*=>)/);
+    if (!match) continue;
+    const name = match[1] || match[2] || match[3];
+    if (!name || !patchIds.has(name) || inExisting(i + 1)) continue;
+    helperRanges.push([Math.max(1, i + 1 - 5), Math.min(totalLines, i + 1 + 30)]);
+  }
+  return helperRanges;
+}
+
+async function readPreferredRepoFile(snapshotRepoDir, rootDir, relPath) {
+  for (const base of [snapshotRepoDir, rootDir].filter(Boolean)) {
+    const content = await readFile(path.join(base, relPath), 'utf8').catch(() => null);
+    if (content !== null) return content;
+  }
+  return null;
+}
+
+/** 按去重控体积预算组装改动生产文件源码段（新增文件与大清单文档不重复内联正文） */
+async function buildInlineCodeSourcesSection({
+  snapshotRepoDir,
+  rootDir,
+  codeSections,
+  specRefs,
+}) {
+  const candidates = [];
+  const docSkipFiles = new Set(['CLAUDE.md', 'DESIGN.md', 'GLOSSARY.md']);
+  for (const sec of codeSections) {
+    if (!sec.path || docSkipFiles.has(sec.path)) continue;
+    let absPath = path.join(snapshotRepoDir, sec.path);
+    let info = await stat(absPath).catch(() => null);
+    if (!info?.isFile() && rootDir) {
+      absPath = path.join(rootDir, sec.path);
+      info = await stat(absPath).catch(() => null);
+    }
+    if (!info?.isFile()) continue;
+    candidates.push({
+      relPath: sec.path,
+      absPath,
+      size: info.size,
+      hunks: sec.hunks ?? [],
+      isNewFile: Boolean(sec.isNewFile),
+      changedLines: Number(sec.changedLines ?? 0),
+      patch: String(sec.patch ?? ''),
+    });
+  }
+
+  candidates.sort((a, b) => a.size - b.size || a.relPath.localeCompare(b.relPath));
+
+  let remainingBytes = CODE_PACKET_BUDGET.inlineBudgetBytes;
+  const blocks = [`## 变更生产文件源码内联（来自只读快照，带精确行号，${CODE_PACKET_BUDGET.budgetLabel} 软预算：超出即降级为结构大纲与变动窗口，不截断 Code-only Diff）`, ''];
+  const summaryRows = [];
+  const fullInlinedFiles = [];
+  const windowInlinedFiles = [];
+  const diffCoveredFiles = [];
+  const skippedFiles = [];
+
+  for (const item of candidates) {
+    const raw = await readFile(item.absPath, 'utf8');
+    const totalLines = raw.split(/\r?\n/).length;
+    const isMarkdownDoc = item.relPath.toLowerCase().endsWith('.md');
+
+    // 新增文件全文已在上方 Code-only Diff 以 + 行完整呈现，不再双份内联
+    if (item.isNewFile) {
+      diffCoveredFiles.push(item.relPath);
+      summaryRows.push(`- \`${item.relPath}\`（新增文件，全文 ${totalLines} 行已由上方 Code-only Diff 完整展示，按 +1 起算行号，不重复内联）`);
+      continue;
+    }
+
+    // 大型非规格 Markdown（如清单文档）只附章节行号 TOC
+    if (isMarkdownDoc && item.size > CODE_PACKET_BUDGET.mdDocFullLimitBytes) {
+      const toc = extractMarkdownToc(raw, 35);
+      summaryRows.push(`- \`${item.relPath}\`（大型清单文档 ${(item.size / 1024).toFixed(1)} KB：变动细则见上方 Diff，仅附章节行号目录，不重复贴正文窗口）`);
+      if (toc.length) {
+        const tocText = [`### \`${item.relPath}\`（文档章节目录 / 原文件共 ${totalLines} 行）`, ...toc, ''].join('\n');
+        const tocBytes = Buffer.byteLength(tocText, 'utf8');
+        if (tocBytes <= remainingBytes) remainingBytes -= tocBytes;
+        blocks.push(tocText);
+      }
+      windowInlinedFiles.push(`${item.relPath}(TOC)`);
+      continue;
+    }
+
+    const isHighDensityCode = !isMarkdownDoc && (item.changedLines >= 25 || item.hunks.length >= 3);
+    const fullLimit = isMarkdownDoc
+      ? CODE_PACKET_BUDGET.mdDocFullLimitBytes
+      : (isHighDensityCode ? CODE_PACKET_BUDGET.denseFileFullLimitBytes : CODE_PACKET_BUDGET.singleFileFullLimitBytes);
+    const contextRadius = isMarkdownDoc ? CODE_PACKET_BUDGET.mdHunkContextLines : CODE_PACKET_BUDGET.hunkContextLines;
+
+    if (item.size <= fullLimit && item.size <= remainingBytes) {
+      const formatted = formatNumberedExcerpt(raw, 1, totalLines);
+      const formattedBytes = Buffer.byteLength(formatted.content, 'utf8');
+      if (formattedBytes <= remainingBytes) {
+        remainingBytes -= formattedBytes;
+        fullInlinedFiles.push(item.relPath);
+        summaryRows.push(`- \`${item.relPath}\`（完整内联，共 ${totalLines} 行，${(item.size / 1024).toFixed(1)} KB）`);
+        blocks.push(`### \`${item.relPath}\`（L1-${totalLines} / 共 ${totalLines} 行）`, '```text', formatted.content, '```', '');
+        continue;
+      }
+    }
+
+    const baseRanges = item.hunks.length
+      ? item.hunks.map((h) => [Math.max(1, h.newStart - contextRadius), Math.min(totalLines, h.newStart + Math.max(1, h.newCount) + contextRadius)])
+      : [[1, Math.min(totalLines, contextRadius * 2)]];
+    const helperRanges = !isMarkdownDoc ? extractSameFileHelperRanges(raw, item.patch, totalLines, baseRanges) : [];
+    const merged = mergeLineRanges([...baseRanges, ...helperRanges]);
+    const inlinedRanges = [];
+    const windowBlocks = [];
+
+    if (isMarkdownDoc) {
+      const toc = extractMarkdownToc(raw, 35);
+      if (toc.length) windowBlocks.push('#### 文档章节目录（完整行号索引）', ...toc, '');
+    } else {
+      const codeOutline = extractCodeOutline(raw, 45);
+      if (codeOutline.length) {
+        const outlineBlock = ['#### 源码顶层结构大纲（行号索引）', ...codeOutline, ''].join('\n');
+        const outlineBytes = Buffer.byteLength(outlineBlock, 'utf8');
+        if (outlineBytes <= remainingBytes) {
+          remainingBytes -= outlineBytes;
+          windowBlocks.push(outlineBlock);
+        }
+      }
+    }
+
+    for (const [s, e] of merged) {
+      const excerpt = formatNumberedExcerpt(raw, s, e);
+      const excerptBytes = Buffer.byteLength(excerpt.content, 'utf8');
+      if (remainingBytes <= 0 || excerptBytes > remainingBytes) continue;
+      remainingBytes -= excerptBytes;
+      inlinedRanges.push(`L${s}-${e}`);
+      windowBlocks.push(`- 片段 \`${item.relPath}:${s}-${e}\``, '```text', excerpt.content, '```');
+    }
+
+    const targetLabel = merged.map(([s, e]) => `L${s}-${e}`).join(', ');
+    if (inlinedRanges.length) {
+      windowInlinedFiles.push(`${item.relPath}(${inlinedRanges.join(',')})`);
+      summaryRows.push(`- \`${item.relPath}\`（窗口内联 ${inlinedRanges.join(', ')}，原文件共 ${totalLines} 行，${(item.size / 1024).toFixed(1)} KB）`);
+      blocks.push(`### \`${item.relPath}\`（变动窗口 ${inlinedRanges.join(', ')} / 原文件共 ${totalLines} 行）`, ...windowBlocks, '');
+    } else {
+      skippedFiles.push(item.relPath);
+      summaryRows.push(`- \`${item.relPath}\`（${CODE_PACKET_BUDGET.budgetLabel} 软预算已用尽，已降级为结构大纲与变动窗口、未全文内联，请直接看 Diff 与按需只读快照 ${targetLabel}，原文件 ${(item.size / 1024).toFixed(1)} KB）`);
+      blocks.push(`### \`${item.relPath}\`（软预算已用尽未内联，变动区间 ${targetLabel} / 共 ${totalLines} 行）`, '');
+    }
+  }
+
+  if (specRefs?.adrPaths?.length) {
+    blocks.push(
+      '### Spec 引用 ADR 路径（跨文件规则仅在核对 Spec 条款时按需并行读取）',
+      ...specRefs.adrPaths.map((p) => `- \`${p}\``),
+      '',
+    );
+  }
+
+  const summaryBlock = summaryRows.length ? summaryRows.join('\n') : '- 本轮 Code 轴无新增/修改生产文件源码需要内联。';
+  return {
+    markdown: `${blocks[0]}\n\n${summaryBlock}\n\n${blocks.slice(2).join('\n')}`,
+    fullInlinedFiles,
+    windowInlinedFiles,
+    diffCoveredFiles,
+    skippedFiles,
+  };
+}
+
+function parseStaticImportsForContext(sourceText) {
+  const specs = [];
+  const importRe = /^\s*import\s+(?:type\s+)?([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;?/gm;
+  for (const match of String(sourceText ?? '').matchAll(importRe)) {
+    const clause = match[1].replace(/\s+/g, ' ').trim();
+    const specifier = match[2].trim();
+    const bindings = [];
+    const nsMatch = clause.match(/\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)/);
+    if (nsMatch) bindings.push({ imported: '*', local: nsMatch[1], namespace: true });
+    const braceMatch = clause.match(/\{([^}]*)\}/);
+    if (braceMatch) {
+      for (const rawPart of braceMatch[1].split(',')) {
+        const cleaned = rawPart.replace(/^\s*type\s+/, '').trim();
+        if (!cleaned) continue;
+        const asMatch = cleaned.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+        if (asMatch) bindings.push({ imported: asMatch[1], local: asMatch[2], namespace: false });
+        else bindings.push({ imported: cleaned, local: cleaned, namespace: false });
+      }
+    }
+    const preBrace = clause.replace(/\{[^}]*\}/, '').replace(/\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*/, '').replace(/,/g, '').trim();
+    if (preBrace && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(preBrace)) {
+      bindings.push({ imported: 'default', local: preBrace, namespace: false });
+    }
+    if (bindings.length) specs.push({ specifier, bindings });
+  }
+  return specs;
+}
+
+/** 可移植解析相对路径、`@/`（由当前文件所在 src 根推导）与 workspace scoped 包目标（排除测试文件） */
+async function resolvePortableImportTarget(originFile, spec, snapshotRepoDir, rootDir) {
+  const baseCandidates = [];
+  if (spec.startsWith('./') || spec.startsWith('../')) {
+    baseCandidates.push(path.posix.normalize(path.posix.join(path.posix.dirname(originFile), spec)));
+  } else if (spec.startsWith('@/')) {
+    const srcRootMatch = String(originFile ?? '').match(/^(.+?\/src)\//);
+    if (srcRootMatch) baseCandidates.push(path.posix.join(srcRootMatch[1], spec.slice(2)));
+    baseCandidates.push(path.posix.join('src', spec.slice(2)));
+  } else {
+    const pkgMatch = spec.match(/^@[^/]+\/([a-z0-9-]+)(?:\/(.*))?$/);
+    if (pkgMatch) {
+      if (pkgMatch[2]) {
+        baseCandidates.push(path.posix.join('packages', pkgMatch[1], 'src', pkgMatch[2]));
+        baseCandidates.push(path.posix.join('packages', pkgMatch[1], pkgMatch[2]));
+      } else {
+        baseCandidates.push(path.posix.join('packages', pkgMatch[1], 'src', 'index.ts'));
+      }
+    }
+  }
+
+  for (const baseRel of baseCandidates) {
+    if (!baseRel || baseRel.startsWith('..')) continue;
+    for (const ext of LOCAL_TS_EXTS) {
+      const candidate = `${baseRel}${ext}`;
+      if (isTestCodePath(candidate)) continue;
+      for (const dir of [snapshotRepoDir, rootDir].filter(Boolean)) {
+        const info = await stat(path.join(dir, candidate)).catch(() => null);
+        if (info?.isFile()) return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function findDeclarationBlockRange(lines, startIdx) {
+  let depth = 0;
+  let seenOpen = false;
+  let quote = null;
+  let escaped = false;
+  const maxEndIdx = Math.min(lines.length - 1, startIdx + CALLEE_SYMBOL_MAX_LINES - 1);
+
+  for (let lineIdx = startIdx; lineIdx <= maxEndIdx; lineIdx += 1) {
+    const line = lines[lineIdx];
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      const next = line[i + 1] ?? '';
+      if (quote) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '/' && next === '/') break;
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '(' || ch === '{') {
+        depth += 1;
+        seenOpen = true;
+      } else if (ch === ')' || ch === '}') {
+        depth -= 1;
+        if (seenOpen && depth <= 0) return { start: startIdx + 1, end: lineIdx + 1 };
+      } else if (ch === ';' && !seenOpen) {
+        return { start: Math.max(1, startIdx - 1), end: Math.min(lines.length, lineIdx + 3) };
+      }
+    }
+  }
+  if (!seenOpen) {
+    return { start: Math.max(1, startIdx - 1), end: Math.min(lines.length, startIdx + 7) };
+  }
+  return { start: startIdx + 1, end: maxEndIdx + 1 };
+}
+
+async function locateExportedSymbolInFile({ targetRel, symbolName, snapshotRepoDir, rootDir, depth = 0 }) {
+  const raw = await readPreferredRepoFile(snapshotRepoDir, rootDir, targetRel);
+  if (raw === null) return null;
+  const lines = raw.split(/\r?\n/);
+
+  const declRe = symbolName === 'default'
+    ? /^\s*export\s+default\s+/
+    : new RegExp(`^\\s*export\\s+(?:default\\s+)?(?:declare\\s+)?(?:async\\s+)?(?:function\\*?|const|let|var|class|interface|type|enum)\\s+${escapeRegExpLocal(symbolName)}\\b`);
+  let startIdx = lines.findIndex((ln) => declRe.test(ln));
+
+  if (startIdx < 0 && symbolName !== 'default') {
+    const localDeclRe = new RegExp(`^\\s*(?:declare\\s+)?(?:async\\s+)?(?:function\\*?|const|let|var|class|interface|type|enum)\\s+${escapeRegExpLocal(symbolName)}\\b`);
+    const reExportNamed = new RegExp(`\\bexport\\s*\\{[^}]*\\b${escapeRegExpLocal(symbolName)}\\b`);
+    if (lines.some((ln) => reExportNamed.test(ln))) {
+      startIdx = lines.findIndex((ln) => localDeclRe.test(ln));
+    }
+  }
+
+  if (startIdx >= 0) {
+    const range = findDeclarationBlockRange(lines, startIdx);
+    const excerpt = formatNumberedExcerpt(raw, range.start, range.end);
+    return { filePath: targetRel, symbol: symbolName, startLine: excerpt.startLine, endLine: excerpt.endLine, content: excerpt.content };
+  }
+
+  if (depth === 0 && symbolName !== 'default') {
+    for (const ln of lines) {
+      const namedFrom = ln.match(/^\s*export\s+(?:type\s+)?\{([^}]*)\}\s+from\s+['"]([^'"]+)['"]/);
+      if (namedFrom) {
+        const names = namedFrom[1].split(',').map((s) => s.replace(/^\s*type\s+/, '').trim());
+        const hit = names.find((item) => {
+          const asM = item.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/);
+          return asM ? asM[2] === symbolName : item === symbolName;
+        });
+        if (hit) {
+          const asM = hit.match(/^([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+/);
+          const nextSym = asM ? asM[1] : symbolName;
+          const subRel = await resolvePortableImportTarget(targetRel, namedFrom[2], snapshotRepoDir, rootDir);
+          if (subRel) {
+            const traced = await locateExportedSymbolInFile({ targetRel: subRel, symbolName: nextSym, snapshotRepoDir, rootDir, depth: 1 });
+            if (traced) return traced;
+          }
+        }
+      }
+      const starFrom = ln.match(/^\s*export\s+\*\s+from\s+['"]([^'"]+)['"]/);
+      if (starFrom) {
+        const subRel = await resolvePortableImportTarget(targetRel, starFrom[1], snapshotRepoDir, rootDir);
+        if (subRel) {
+          const traced = await locateExportedSymbolInFile({ targetRel: subRel, symbolName, snapshotRepoDir, rootDir, depth: 1 });
+          if (traced) return traced;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** 自动摘录改动代码块调用到的 1 跳本地符号定义（≤36 KB / ≤15 符号），跳过已内联或 Diff 全文展示的新文件 */
+async function buildOneHopCalleeContext({ rootDir, snapshotRepoDir, codeSections, coveredFiles = [] }) {
+  const coveredSet = new Set(coveredFiles);
+  const seenKey = new Set();
+  const excerpts = [];
+  let remainingBytes = CALLEE_BUDGET_BYTES;
+
+  for (const sec of codeSections) {
+    if (!sec.path || !isEligibleSourcePath(sec.path)) continue;
+    const rawOrigin = await readPreferredRepoFile(snapshotRepoDir, rootDir, sec.path);
+    if (!rawOrigin) continue;
+
+    const diffIds = extractDiffIdentifiers(sec.patch);
+    if (!diffIds.size) continue;
+
+    for (const imp of parseStaticImportsForContext(rawOrigin)) {
+      if (excerpts.length >= CALLEE_MAX_SYMBOLS || remainingBytes <= 512) break;
+      const resolvedTarget = await resolvePortableImportTarget(sec.path, imp.specifier, snapshotRepoDir, rootDir);
+      if (!resolvedTarget || coveredSet.has(resolvedTarget)) continue;
+
+      for (const b of imp.bindings) {
+        if (excerpts.length >= CALLEE_MAX_SYMBOLS || remainingBytes <= 512) break;
+        if (b.namespace || (!diffIds.has(b.local) && !diffIds.has(b.imported))) continue;
+        const symbolLookup = b.imported === 'default' ? 'default' : b.imported;
+        const dedup = `${resolvedTarget}#${symbolLookup === 'default' ? b.local : symbolLookup}`;
+        if (seenKey.has(dedup)) continue;
+
+        const located = await locateExportedSymbolInFile({ targetRel: resolvedTarget, symbolName: symbolLookup, snapshotRepoDir, rootDir });
+        if (!located) continue;
+
+        const blockText = [
+          `### \`${b.local}\`（定义位于 \`${located.filePath}:${located.startLine}-${located.endLine}\`，被 \`${sec.path}\` 直接调用）`,
+          '```text',
+          located.content,
+          '```',
+          '',
+        ].join('\n');
+        const blockBytes = Buffer.byteLength(blockText, 'utf8');
+        if (blockBytes > remainingBytes) continue;
+
+        seenKey.add(dedup);
+        remainingBytes -= blockBytes;
+        excerpts.push({ symbol: b.local, filePath: located.filePath, startLine: located.startLine, endLine: located.endLine, blockText });
+      }
+    }
+  }
+
+  const lines = ['## 1 跳直接被调依赖摘录（改动代码块调用到的本地符号定义，已从快照/基线自动提取）', ''];
+  if (!excerpts.length) {
+    lines.push('- 本轮改动代码块调用的本地符号均已在改动源码内，或无额外需摘录的跨文件被调定义。', '');
+  } else {
+    for (const item of excerpts) lines.push(item.blockText);
+  }
+  return {
+    markdown: lines.join('\n'),
+    extractedCallees: excerpts.map((e) => `${e.symbol}@${e.filePath}:${e.startLine}-${e.endLine}`),
+  };
+}
+
+/** 物理移除 symbol-index 中的测试命中，并为跨文件生产 Caller 附加 ±3 行上下文微切片 */
+async function buildCodeScopedSymbolIndex({ rootDir, snapshotRepoDir, symbolIndexText }) {
+  const raw = String(symbolIndexText ?? '').trim();
+  if (!raw) return { markdown: '', callerSliceCount: 0 };
+
+  const blocks = raw.split(/\n(?=## `)/);
+  const header = blocks[0] ?? '# 符号引用索引（symbol-index · Code-only）';
+  const bodyBlocks = blocks.slice(1);
+  if (!bodyBlocks.length) return { markdown: header, callerSliceCount: 0 };
+
+  const outLines = [
+    '# 符号引用索引与 1 跳跨文件调用上下文（已物理屏蔽测试命中）',
+    '',
+    '> 已移除测试命中锚点以严守正交隔离；对每个改动导出符号的跨文件生产引用自动附带 `±3` 行调用微切片。',
+    '',
+  ];
+  let totalBytes = Buffer.byteLength(outLines.join('\n'), 'utf8');
+  let callerSliceCount = 0;
+
+  for (const blk of bodyBlocks) {
+    const cleanLines = blk.split(/\r?\n/).filter((ln) => !ln.startsWith('- 测试代码命中：'));
+    const prodLine = cleanLines.find((ln) => ln.startsWith('- 生产代码命中（跨文件）：')) ?? '';
+    const anchors = [];
+    for (const match of prodLine.matchAll(/`([^`:\n]+):(\d+)`/g)) {
+      const fp = match[1];
+      const lineNo = Number(match[2]);
+      if (!fp || !Number.isFinite(lineNo) || isTestCodePath(fp) || fp.startsWith('.scratch/')) continue;
+      anchors.push({ filePath: fp, lineNo });
+      if (anchors.length >= 4) break;
+    }
+
+    const sliceParts = [];
+    for (const anc of anchors) {
+      const content = await readPreferredRepoFile(snapshotRepoDir, rootDir, anc.filePath);
+      if (!content) continue;
+      const total = content.split(/\r?\n/).length;
+      const excerpt = formatNumberedExcerpt(content, Math.max(1, anc.lineNo - 3), Math.min(total, anc.lineNo + 3));
+      const candidateSlice = [
+        `  - 调用上下文 \`${anc.filePath}:${excerpt.startLine}-${excerpt.endLine}\`：`,
+        '  ```text',
+        excerpt.content,
+        '  ```',
+      ].join('\n');
+      if (totalBytes + Buffer.byteLength(candidateSlice, 'utf8') > CODE_SYMBOL_INDEX_MAX_BYTES - 512) break;
+      sliceParts.push(candidateSlice);
+      callerSliceCount += 1;
+    }
+
+    const blockText = [...cleanLines, ...sliceParts, ''].join('\n');
+    const blockBytes = Buffer.byteLength(blockText, 'utf8');
+    if (totalBytes + blockBytes > CODE_SYMBOL_INDEX_MAX_BYTES) {
+      outLines.push('> [已达 16 KB 符号与调用上下文索引上限，后续条目从简省略]');
+      break;
+    }
+    totalBytes += blockBytes;
+    outLines.push(blockText);
+  }
+
+  return { markdown: outLines.join('\n'), callerSliceCount };
+}
+
+/** 扫描 r2+ 待复核编号在历史 Code 原文中的仓库定位文件，供 delta 之外只读补入 */
+async function collectPendingCodeFiles({ featureDir, roundNum, pendingIds = [] }) {
+  if (roundNum <= 1 || !pendingIds.length) return [];
+  const reviewDirAbs = path.join(featureDir, REVIEW_DIR);
+  const entries = await readdir(reviewDirAbs).catch(() => []);
+  const pendingSet = new Set(pendingIds);
+  const files = new Set();
+
+  for (const name of entries.sort()) {
+    if (!/^r\d+-code\.md$/.test(name)) continue;
+    const text = await readFile(path.join(reviewDirAbs, name), 'utf8').catch(() => '');
+    let currentMatch = false;
+    for (const line of text.split(/\r?\n/)) {
+      const hdr = line.match(/^##\s+\[(C\d+)\]/);
+      if (hdr) {
+        currentMatch = pendingSet.has(hdr[1]);
+        continue;
+      }
+      if (/^##\s/.test(line)) {
+        currentMatch = false;
+        continue;
+      }
+      if (currentMatch && /^- 定位：/.test(line)) {
+        const loc = line.match(/`([^`\n:]+?)(?::\d+(?:-\d+)?)?`/);
+        const rel = loc?.[1]?.trim();
+        if (rel && !rel.startsWith('.scratch/') && !isTestCodePath(rel)) files.add(rel);
+      }
+    }
+  }
+  return [...files].sort();
+}
+
+/** 生成 _qa/review-context/code-packet.md（V1_Balanced 去重闭合单文件自包含 Code 审查包） */
+export async function buildCodePushPacket({
+  root,
+  feature,
+  round,
+  roundNum = 1,
+  isInitialReview = roundNum === 1,
+  briefText = '',
+  specText = '',
+  traceText = '',
+  symbolIndexText = '',
+  codeSkeletonText = '',
+  fullDiffText = '',
+  deltaDiffText = '',
+  dispatchMeta = {},
+  specRefs = null,
+  pendingCodeIds = [],
+  snapRepoDir = root,
+}) {
+  const useDeltaForCode = roundNum > 1 && !isInitialReview && Boolean(deltaDiffText);
+  const codeDiffSource = useDeltaForCode ? deltaDiffText : fullDiffText;
+  const parsedCodeDiff = splitUnifiedDiffByFile(codeDiffSource, root);
+  const codeSections = parsedCodeDiff.sections.filter((s) => !s.isVerify);
+  const excludedTestFiles = parsedCodeDiff.sections.filter((s) => s.isVerify).map((s) => s.path).filter(Boolean);
+
+  const extraPendingFiles = await collectPendingCodeFiles({ featureDir: feature, roundNum, pendingIds: pendingCodeIds });
+  const presentCodePaths = new Set(codeSections.map((s) => s.path).filter(Boolean));
+  const mergedCodeCandidates = [
+    ...codeSections,
+    ...extraPendingFiles
+      .filter((rel) => !presentCodePaths.has(rel))
+      .map((rel) => ({ path: rel, patch: '', hunks: [], isNewFile: false, changedLines: 0 })),
+  ];
+
+  const inlineResult = await buildInlineCodeSourcesSection({
+    snapshotRepoDir: snapRepoDir,
+    rootDir: root,
+    codeSections: mergedCodeCandidates,
+    specRefs,
+  });
+
+  const calleeContext = await buildOneHopCalleeContext({
+    rootDir: root,
+    snapshotRepoDir: snapRepoDir,
+    codeSections,
+    coveredFiles: [...inlineResult.fullInlinedFiles, ...inlineResult.diffCoveredFiles],
+  });
+
+  const scopedSymbol = await buildCodeScopedSymbolIndex({
+    rootDir: root,
+    snapshotRepoDir: snapRepoDir,
+    symbolIndexText,
+  });
+
+  const closureSummaryLines = [
+    '## 本包已预组装闭合清单',
+    `- **已全文内联改动源码（禁止再次 \`Read\`/\`sed\`/\`grep\` 重读）**：${inlineResult.fullInlinedFiles.length ? inlineResult.fullInlinedFiles.map((f) => `\`${f}\``).join('、') : '无'}`,
+    ...(inlineResult.diffCoveredFiles.length ? [`- **已由 Diff 展示全文的新增文件（不重复内联）**：${inlineResult.diffCoveredFiles.map((f) => `\`${f}\``).join('、')}`] : []),
+    ...(inlineResult.windowInlinedFiles.length ? [`- **已按章节/结构大纲与窗口内联**：${inlineResult.windowInlinedFiles.map((f) => `\`${f}\``).join('、')}`] : []),
+    `- **已自动摘录 1 跳直接被调依赖**：${calleeContext.extractedCallees.length ? calleeContext.extractedCallees.map((c) => `\`${c}\``).join('、') : '无额外跨文件依赖'}`,
+    `- **已附 ±3 行 Caller 调用上下文**：${scopedSymbol.callerSliceCount} 处跨文件生产命中（测试命中已物理屏蔽）`,
+    `- **已物理剔除的 Verify 侧文件（严禁 Code 轴读取）**：${excludedTestFiles.length ? excludedTestFiles.map((f) => `\`${f}\``).join('、') : '无'}`,
+    '- **守卫与早期 return 审计纪律**：核查每个契约/Spec 规则的条件守卫与早期 `return` 分支时，须逐字段核对返回值全部属性（如 `null` / 不可计算占位 / 错误字段）是否与 Spec 一致，禁止只看条件不看返回字段。',
+    '- **操作与防循环护栏**：禁止对未改动子系统做全仓 grep 漫游；对 Spec 声明的 Out-of-Scope 条目与未改动层背景前提每条最多合并并查 1 次（严禁反复多轮追查同一前提），无需手动重验快照完整性；核清改动范围与全部 US/不变量后立即停止发散、落盘并从仓库根目录执行 `--dry-run` 与 `seal`。',
+    '',
+  ];
+
+  const packetLines = [
+    `# Code 轴单文件自包含审查包（${round} · V1_Balanced 去重闭合）`,
+    '',
+    `QA_REVIEW_BINDING: ${dispatchMeta.binding ?? ''}`,
+    `QA_REVIEW_NONCE: ${dispatchMeta.nonce ?? ''}`,
+    '',
+    '> **去重控体积闭合契约（V1_Balanced）**：本包已去重预推送简报、Spec、Code-only Diff（含新增文件全文）、高改动密度核心源码（低密度大文件仅给结构大纲+变动窗口，大清单文档仅给目录）、1 跳被调依赖定义、去测试化的 1 跳 Caller 微切片与输出骨架。**严禁重复读取已内联/Diff 已全展示文件或手动重验快照，对 Out-of-Scope 与未改动层背景前提每条最多并查 1 次、严禁反复追查**；核查守卫/早期 return 时务必检查返回对象全部字段；核清改动范围与 US/不变量后立即落盘并从仓库根目录执行 `--dry-run` 与 `seal`。',
+    '',
+    ...closureSummaryLines,
+  ];
+  if (dispatchMeta.rulesSection) packetLines.push(dispatchMeta.rulesSection, '');
+  if (dispatchMeta.numberingSection) packetLines.push(dispatchMeta.numberingSection, '');
+  if (dispatchMeta.relocationSection) packetLines.push(dispatchMeta.relocationSection, '');
+
+  packetLines.push('---', '', briefText.trim(), '');
+  if (specText.trim()) {
+    packetLines.push('---', '', '## 唯一事实源：spec.md（只读快照）', '', specText.trim(), '');
+  }
+  if (traceText.trim()) {
+    packetLines.push('---', '', '## US 实现映射：us-traceability.md', '', traceText.trim(), '');
+  }
+  if (scopedSymbol.markdown.trim()) {
+    packetLines.push('---', '', scopedSymbol.markdown.trim(), '');
+  }
+  const diffModeLabel = useDeltaForCode ? '相邻快照增量' : (isInitialReview && roundNum > 1 ? '全量首审基线' : '首审基线');
+  packetLines.push(
+    '---',
+    '',
+    `## Code-only Diff（${diffModeLabel}；已物理剔除 ${excludedTestFiles.length} 个测试/QA 文件）`,
+    excludedTestFiles.length ? `> 已物理隔离的 Verify 侧文件（严禁 Code 轴读取）：${excludedTestFiles.map((f) => `\`${f}\``).join('、')}` : '> 无测试/QA 文件变更。',
+    '',
+    '```diff',
+    ...[...parsedCodeDiff.headerComments, ...codeSections.map((s) => s.patch)],
+    '```',
+    '',
+    '---',
+    '',
+    inlineResult.markdown.trim(),
+    '',
+    '---',
+    '',
+    calleeContext.markdown.trim(),
+    '',
+    '---',
+    '',
+    `## 输出骨架（直接按此格式写入 \`${REVIEW_DIR}/${round}-code.md\`）`,
+    '',
+    codeSkeletonText.trim(),
+    '',
+  );
+  if (dispatchMeta.sealBlock) packetLines.push('---', '', dispatchMeta.sealBlock, '');
+
+  const serialized = `${packetLines.join('\n')}\n`;
+  await mkdir(path.join(feature, CONTEXT_BUNDLE_DIR), { recursive: true });
+  await writeFile(path.join(feature, CODE_PACKET_FILE), serialized);
+  return {
+    packetRel: CODE_PACKET_FILE,
+    closureSummaryLines,
+    excludedTestFiles,
+    packetBytes: Buffer.byteLength(serialized, 'utf8'),
+  };
+}
+
+function extractReferencedEvidenceLogs(planText) {
+  const refs = new Set();
+  for (const match of String(planText ?? '').matchAll(/`?(evidence\/[A-Za-z0-9._/-]+\.log)`?/g)) {
+    refs.add(match[1]);
+  }
+  return [...refs].sort();
+}
+
+/** 确定性生成 _qa/review-context/verify-machine-facts.md（V2 Verify 机器预核验账本） */
+export async function buildVerifyMachineFacts({
+  root,
+  feature,
+  round = 'r1',
+  treeDigest = '',
+  evidenceTree = '',
+  qaArtifactsDigest = '',
+  checklist = null,
+  planText = '',
+}) {
+  const expectedEvidenceTree = checklist?.evidenceTree ?? evidenceTree ?? treeDigest ?? '';
+  const allEvidenceFiles = await readdir(path.join(feature, 'evidence')).catch(() => []);
+  const referencedLogs = extractReferencedEvidenceLogs(planText);
+  const refSet = new Set(referencedLogs);
+  const actualLogs = allEvidenceFiles.filter((name) => name.endsWith('.log'));
+  const unreferencedCount = actualLogs.filter((name) => !refSet.has(`evidence/${name}`)).length;
+
+  const logRows = [];
+  for (const rel of referencedLogs) {
+    const raw = await readFile(path.join(feature, rel), 'utf8').catch(() => null);
+    if (raw === null) {
+      logRows.push(`| \`${rel}\` | 缺失 | — | — | — | — |`);
+      continue;
+    }
+    const parsed = parseRunLog(raw);
+    const treeMatch = expectedEvidenceTree && parsed?.tree === expectedEvidenceTree
+      ? '同树一致'
+      : (parsed?.tree ? `异树(${parsed.tree.slice(0, 8)})` : '无树标记');
+    const summaryText = parsed ? (summarizeLogTestCounts(parsed.body) ?? '非测试摘要日志') : '无法解析日志';
+    const cmdShort = String(parsed?.command ?? '').replace(/\|/g, '\\|').slice(0, 60);
+    logRows.push(`| \`${rel}\` | 存在 | ${parsed?.exit ?? '未知'} | ${treeMatch} | ${summaryText} | \`${cmdShort}\` |`);
+  }
+
+
+  const parsedChecklist = checklist ?? await readFile(path.join(feature, SPEC_REVIEW_CHECKLIST_FILE), 'utf8')
+    .then(parseSpecReviewChecklist, () => null);
+  const units = parsedChecklist?.reviewUnits ?? [];
+  const requiredUnits = units.filter((u) => u.verificationStatus === 'required');
+  const sampledUnits = units.filter((u) => u.verificationStatus === 'sampled');
+  const inheritedUnits = units.filter((u) => u.verificationStatus === 'inherited');
+
+  // 仅统计必审单元涉及的源码规模；不断言谓词行号——断言真实性由审查者对 assertion-slices.md 自核
+  const requiredFileCountRows = [];
+  const seenFiles = new Set();
+  for (const unit of requiredUnits) {
+    for (const srcRel of unit.sourceCandidates ?? []) {
+      if (seenFiles.has(srcRel)) continue;
+      seenFiles.add(srcRel);
+      const inFeature = await readFile(path.join(feature, srcRel), 'utf8').catch(() => null);
+      const inRepo = inFeature === null && root ? await readFile(path.join(root, srcRel), 'utf8').catch(() => null) : null;
+      const sourceText = inFeature ?? inRepo ?? '';
+      const totalLines = sourceText ? sourceText.split(/\r?\n/).length : 0;
+      requiredFileCountRows.push(`| \`${srcRel}\` | ${totalLines} | ${sourceText ? '（须自行核对断言谓词，见 assertion-slices.md）' : '（未找到源码）'} |`);
+    }
+  }
+
+  const lines = [
+    `# Verify 轴活跃证据摘要与单元分层（${round} · V2）`,
+    '',
+    '## 1. 快照与树摘要基线（收集时摘要，由 `createRoundSnapshot` 随后锁定）',
+    `- 快照目录：\`${QA_DIR}/round-snapshots/${round}\`（已通过 collect SHA-256 锁定，**禁止手跑 \`shasum\` / \`git diff\` 重验**）`,
+    `- \`treeDigest\`：\`${treeDigest}\``,
+    `- \`evidenceTree\`（行为证据基准树）：\`${expectedEvidenceTree || '无'}\``,
+    `- \`qaArtifactsDigest\`：\`${qaArtifactsDigest}\``,
+    '',
+    `## 2. 活跃引用日志账本（共 ${referencedLogs.length} 份活跃日志；已屏蔽其余 ${unreferencedCount} 份未引用历史中间日志）`,
+    '> 以下表格由脚本直接解析 `qa-plan.md` 实际引用的日志头与测试计数摘要。**严禁遍历或翻阅未被引用的中间过程日志**。',
+    '| 日志路径 | 存在 | exitCode | 树新鲜度 | 测试计数摘要 | 命令摘要 |',
+    '| --- | :---: | :---: | :---: | --- | --- |',
+    ...(logRows.length ? logRows : ['| （无引用日志） | — | — | — | — | — |']),
+    '',
+    `## 3. 必审单元（required）源码规模（共 ${requiredUnits.length} 个单元）`,
+    '> 本表只统计源码规模与是否存在，**不推测断言谓词行号**；断言真实性须由审查者对 `_qa/review-context/assertion-slices.md` 逐条自核。',
+    ...(requiredFileCountRows.length
+      ? ['| 源码路径 | 总行数 | 断言谓词定位 |', '| --- | ---: | --- |', ...requiredFileCountRows, '']
+      : []),
+    `## 4. 审查单元分层隔离声明（required=${requiredUnits.length}，sampled=${sampledUnits.length}，inherited=${inheritedUnits.length}）`,
+    `- **须逐条写入 \`## 对账覆盖\`（\`required\`，仅限清单内 \`TCxx-n\` 行）**：${requiredUnits.map((u) => `\`${u.unitId ?? u.id}\`(${(u.rowIds ?? []).length}条)`).join('、') || '无'}`,
+    `- **\`sampled\` 单元**：${sampledUnits.map((u) => `\`${u.unitId ?? u.id}\`(${(u.rowIds ?? []).length}条)`).join('、') || '无'}——在 \`## 抽检范围\` 写明抽检文件名与结果；其中与本次变更逻辑紧密耦合的核心文件，仍须做关键断言真实性抽查（不要机械全量重核，也不要整体跳过）`,
+    ...(inheritedUnits.length ? [`- **免重填（\`inherited\`）**：${inheritedUnits.map((u) => `\`${u.unitId ?? u.id}\``).join('、')}`] : []),
+    '',
+  ];
+
+  await mkdir(path.join(feature, CONTEXT_BUNDLE_DIR), { recursive: true });
+  await writeFile(path.join(feature, VERIFY_MACHINE_FACTS_FILE), `${lines.join('\n')}\n`);
+  return VERIFY_MACHINE_FACTS_FILE;
 }

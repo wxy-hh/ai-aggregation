@@ -64,17 +64,23 @@ export {
   stripRelocationPrefix,
 };
 
-/** 从 collect 参数中分离 --round、--skip-preflight 与 --allow-manual-round */
+/** 从 collect 参数中分离 --round、--skip-preflight、--allow-manual-round 与 --human-approval */
 function splitCollectFlags(args) {
   const paths = [];
   let round;
   let skipPreflight = false;
   let allowManualRound = false;
+  let humanApproval = '';
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--round') {
       const value = args[index + 1];
       if (value === undefined || value.startsWith('--')) throw new Error('collect 的 --round 缺少值');
       round = value;
+      index += 1;
+    } else if (args[index] === '--human-approval') {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('--')) throw new Error('collect 的 --human-approval 缺少值');
+      humanApproval = value;
       index += 1;
     } else if (args[index] === '--skip-preflight') {
       skipPreflight = true;
@@ -84,14 +90,14 @@ function splitCollectFlags(args) {
       paths.push(args[index]);
     }
   }
-  return { round, skipPreflight, allowManualRound, paths };
+  return { round, skipPreflight, allowManualRound, humanApproval, paths };
 }
 
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === '--') args.shift();
   const [command, feature, ...rest] = args;
-  const usage = '用法: review-package <init|add|collect|digest|seal|scaffold-report|check-ready|record-dispatch|record-resume> <feature-dir> [--round r<n>] [--skip-preflight] [--allow-manual-round] [-- <path...>]';
+  const usage = '用法: review-package <init|add|collect|digest|seal|scaffold-report|check-ready|record-dispatch|record-resume> <feature-dir> [--round r<n>] [--skip-preflight] [--allow-manual-round --human-approval "<授权摘要>"] [-- <path...>]';
   if (command === '--help' || command === 'help' || !command) {
     console.log(usage);
     return;
@@ -107,8 +113,8 @@ async function main() {
     if (command === 'init') await initReviewBase(repo, feature, rest);
     else if (command === 'add') await addReviewScopes(repo, feature, rest);
     else if (command === 'collect') {
-      const { round, skipPreflight, allowManualRound, paths } = splitCollectFlags(rest);
-      await collectReviewPackage(repo, feature, paths, round, { skipPreflight, allowManualRound });
+      const { round, skipPreflight, allowManualRound, humanApproval, paths } = splitCollectFlags(rest);
+      await collectReviewPackage(repo, feature, paths, round, { skipPreflight, allowManualRound, humanApproval });
     } else if (command === 'seal') await sealReview(repo, feature, rest);
     else if (command === 'scaffold-report') await scaffoldReport(repo, feature, rest);
     else if (command === 'check-ready') await checkReady(repo, feature, rest);

@@ -229,7 +229,7 @@ test('[v2.2-TC03-2] P0-1 审查途中修改术语、源码或 spec 均触发 SUP
         '',
       ].join('\n'));
     }
-    const collectArgs = ['collect', feature, '--round', targetRound, ...(targetRound === 'r4' ? ['--allow-manual-round'] : [])];
+    const collectArgs = ['collect', feature, '--round', targetRound, ...(targetRound === 'r4' ? ['--allow-manual-round', '--human-approval', '回归测试人工授权'] : [])];
     const col = runCli(REVIEW_PACKAGE, dir, collectArgs);
     assert.equal(col.status, 0, col.stdout + col.stderr);
     const colCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
@@ -941,7 +941,7 @@ test('[v2.2-TC07-1] P0-5 全历史编号登记器（含未 seal 原文）与 FIN
     '',
   ].join('\n'));
 
-  const r3Collect = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r3', '--allow-manual-round']);
+  const r3Collect = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r3', '--allow-manual-round', '--human-approval', '回归测试人工授权']);
   assert.equal(r3Collect.status, 0, r3Collect.stdout + r3Collect.stderr);
 
   const challenge = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
@@ -1042,7 +1042,7 @@ test('[v2.2-TC08-1] P0-6 collect 默认拒绝 r3+ 超上限轮次，显式 --all
   assert.match(blocked.stderr, /WAITING_HUMAN/);
   assert.match(blocked.stderr, /--allow-manual-round/);
 
-  const allowed = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--allow-manual-round']);
+  const allowed = runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--allow-manual-round', '--human-approval', '回归测试人工授权']);
   assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
   assert.equal(JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8')).round, 'r3');
 });

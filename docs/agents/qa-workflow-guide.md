@@ -73,7 +73,7 @@ AI 辅助编码最常见的三类返工：
 
 - **计划在 init 时冻结**：先写断言再看实现，防止“观察实现再反向固化预期”。之后删改断言必须写进 `## 计划变更`。
 - **交付命令放在全部浏览器验收之后**：构建命令会改写 dev server 产物，曾经打断正在进行的验收。
-- **复审是增量的、有上限**：全量重审每轮都可能冒出新发现，修—审循环没有终点（`ADR-0066`、`ADR-0069`）。现在审查期间冻结全部输入、以轻量快照 + `-U8` 机器 `delta.diff`（保留全量快照按需回查）+ 分组 `reviewUnits` 哈希继承核对，`r2+` 按 `requiredAxes` 精准路由（仅改生产源码且无待复核 `V<n>` 时跨树沿用 `r1` `verify`，仅改测试/QA 产物且无待复核 `C<n>` 时跨树沿用 `r1` `code`）；自动复审收紧为最多 **1 轮（`r2`）**，用尽后停在 **`WAITING_HUMAN`** 交人工决策包（或显式 `--allow-manual-round` 授权），流程照常走完交付验证。
+- **复审是增量的、有上限**：全量重审每轮都可能冒出新发现，修—审循环没有终点（`ADR-0066`、`ADR-0069`）。现在审查期间冻结全部输入、以轻量快照 + `-U8` 机器 `delta.diff`（保留全量快照按需回查）+ 分组 `reviewUnits` 哈希继承核对，`r2+` 按 `requiredAxes` 精准路由（仅改生产源码且无待复核 `V<n>` 时跨树沿用 `r1` `verify`，仅改测试/QA 产物且无待复核 `C<n>` 时跨树沿用 `r1` `code`）；自动复审收紧为最多 **1 轮（`r2`）**，用尽后停在 **`WAITING_HUMAN`** 交人工决策包（或显式 `--allow-manual-round --human-approval "<授权摘要>"` 授权），流程照常走完交付验证。
 
 ### 阶段收口的关键命令
 
@@ -322,7 +322,7 @@ GLOSSARY.md 的改动开工前已存在，与本特性无关。
 | `FIX_UNVERIFIED` | 「已修」行缺验证证据与理由、可靠 `started` 早于缺陷审查返回、日志 exit 非 0 | 针对修复点生成新证据，或写 `静态：<理由>` |
 | `INVALID_DISPOSITION` | 状态不在允许值内（如「基本修好」） | 改为已修、未修、修错、改档成立、改档不成立、驳回、转专项之一 |
 | `FINDING_NOT_REREVIEWED` | 对应轴其后一轮原文未出现上轮本次修或 `C`/`V` 改档编号 | 按 `requiredAxes` 增量复审时把这些编号交给对应轴；不要改原文 |
-| `UNRESOLVED_FINDINGS` | 分流表自报未修、修错、改档不成立，或本次修未填 | 已达 `r2` 上限时停在 `WAITING_HUMAN` 停手白名单（仅改 `## 交付验证` 与分流状态/裁决/范围说明/`## 双轴分歧对照`），交人工裁决（或授权 `--allow-manual-round`） |
+| `UNRESOLVED_FINDINGS` | 分流表自报未修、修错、改档不成立，或本次修未填 | 已达 `r2` 上限时停在 `WAITING_HUMAN` 停手白名单（仅改 `## 交付验证` 与分流状态/裁决/范围说明/`## 双轴分歧对照`），交人工裁决（或授权 `--allow-manual-round --human-approval "<授权摘要>"`） |
 | `UNREVIEWED_FIX_CLAIM` | 最新轮首次提出且未经后续独立复审的发现被错标「已修」 | 在 `WAITING_HUMAN` 保持未修并交人工裁决，或按授权开启新轮次复核后再标已修 |
 | `SUPERSEDED` | 审查中 live 工作区偏移当轮快照 | 重新 collect 并在双轴全部达终态前冻结输入 |
 | `FINDING_ID_COLLISION` | 跨轮同编号复用不同语义或撞号保留区 | 按 challenge 的 `nextIds` 分配新编号 |
@@ -442,7 +442,7 @@ SSR/HMR/SSE 页面永远等不到网络空闲，或者 HTML 出来了但还没�
 不能。计划在 init 时冻结；换入口、换操作方式、改写断言都要在 `## 计划变更` 写明原因并接受审查。
 
 **Q5：复审一轮（r2）还没修好怎么办？流程会卡死吗？**
-不会卡死。自动修复立刻停止并进入正式暂停终态 `WAITING_HUMAN`，交付验证照常执行，`qa-check review` 输出 BLOCKED 并生成人工决策包；人工可在理由列裁决，或显式传入 `--allow-manual-round` 授权追加修复轮。
+不会卡死。自动修复立刻停止并进入正式暂停终态 `WAITING_HUMAN`，交付验证照常执行，`qa-check review` 输出 BLOCKED 并生成人工决策包；人工可在理由列裁决，或显式传入 `--allow-manual-round --human-approval "<授权摘要>"` 授权追加修复轮。
 
 **Q6：审查子代理用什么模型？**
 你或宿主配置了子代理模型就照用，没有配置时按宿主机制继承主会话模型。独立审查只看独立上下文、实际输入与真实返回，`qa-check review` 不读取、比较或提示模型差异。
@@ -476,20 +476,29 @@ SSR/HMR/SSE 页面永远等不到网络空闲，或者 HTML 出来了但还没�
 
 ## 十二、宿主思考档位配置建议
 
-本工作流严格保持**宿主无关**：工具脚本与技能提示词**不探测**当前宿主的推理档位或模型能力，也**不越权替宿主强制切换设置**。若你使用的宿主客户端支持手动切换推理（Thinking / Reasoning）档位，可参考下列实践建议以平衡质量与耗时：
+本工作流严格保持**宿主无关**：工具脚本与技能提示词**不探测**当前宿主的推理档位或模型能力，也**不越权替宿主强制切换设置**。下表是**建议档位、非工作流强制**——思考档位与模型路由的所有权始终在你与宿主一侧，工作流只优化自己能控制的轮数与复审轮次。若你使用的宿主客户端支持手动切换推理（Thinking / Reasoning）档位，可参考下列实践建议以平衡质量与耗时：
 
 | 阶段 | 推荐思考档位 | 原因 |
 | --- | --- | --- |
 | 阶段 1–3B（`grill` / `to-spec` / `to-tickets` / `qa-test-planner`） | 高（High / Extra High） | 规格边界与可证伪断言是上游杠杆，前期想透可避免后期返工 |
 | 阶段 4–5（`implement` / TDD / 浏览器过程脚本） | 中（Medium） | 按已冻结 spec 与工单稳步推进红绿循环，中档足以兼顾速度与准确性 |
-| 阶段 6：`Code` 轴独立审查 | 高（High） | 需沿 `_qa/review-context/symbol-index.md` 追查漏接调用点、边界条件与并发竞态 |
-| 阶段 6：`Verify` 轴独立审查 | 中（Medium） | `collect` 已预组装 `assertion-slices.md` 与预锚骨架，按谓词反证即可，高档容易产生冗余扩散 |
+| 阶段 6：`Code` 轴独立审查（v4 `code-packet.md`） | 低或中（Low / Medium） | `collect` 已通过 `V1_Balanced` 闭合组装简报、Spec、Code-only Diff、去重核心源码、1 跳被调依赖与 Caller 微切片，审查者不必逐轮串联拉取上下文 |
+| 阶段 6：`Verify` 轴独立审查（v4 `verify-machine-facts.md`） | 低或中（Low / Medium） | `verify-machine-facts.md` 已完成日志计数/树新鲜度摘要与单元分层，`assertion-slices.md` 给出冻结断言区间；档位越高越容易产生冗余扩散 |
 
 **图像与纯文本模型提醒**：原生多模态宿主审查 `Verify` 轴时按需查看关键截图；纯文本模型不要试图直接读取二进制 PNG 文件，直接依据 `_qa/review-context/assertion-slices.md` 与 `spec-review-checklist.json` 中的机器 PNG 元数据（宽高、非透明像素方差、`blank` 判定与哈希）完成核验。
 
-**环境变量优先级提醒（Claude Code 示例）**：若本机 `~/.claude/settings.json` 中设置了环境变量 `CLAUDE_CODE_EFFORT_LEVEL=max`，它会作为最高优先级**硬覆盖**会话内 `/effort` 手动切换与子代理思考档位；建议改用顶层 `"effortLevel"` 默认值并在会话内用 `/effort` 按阶段切换（进入阶段 6 前按需降至 `medium` 或 `high`），避免审查子代理长期锁定最高思考档位。
+**环境变量优先级提醒（Claude Code 示例）**：若本机 `~/.claude/settings.json` 中设置了环境变量 `CLAUDE_CODE_EFFORT_LEVEL=max`，它会作为最高优先级**硬覆盖**会话内 `/effort` 手动切换与子代理思考档位；建议改用顶层 `"effortLevel"` 默认值并在会话内用 `/effort` 按阶段切换（进入阶段 6 前按需降至 `low` 或 `medium`），避免审查子代理长期锁定最高思考档位。
 
-**v3.1 协同实践速览（ADR-0070）**：
+**真实 `output_config.effort` 诊断与避坑（严禁污染全局配置）**：
+- 模型别名后缀不可轻信：在部分宿主或中转配置中，模型名称后缀（如 `:medium`）与实际发往后端的 `api-request.params.output_config.effort` 可能不一致（例如名义 `:medium` 实发 `high` 或 `xhigh`）。
+- 诊断方式：若审查耗时异常飙升，直接检索该子代理会话转录 JSONL 中 `type: "api-request"` 记录的 `params.output_config.effort` 与单轮思维字符数，勿仅凭墙钟归因模型算力。
+- **隔离红线**：调试或排查过程中**严禁改写用户全局 `~/.claude/settings.json`**；需要临时验证不同档位时仅通过当前会话级命令/临时 CLI 参数切换，不给环境留持久副作用。
+
+**证据目录卫生与存量失败处理（`ADR-0072`）**：
+- **调试截图与正式截图严格隔离**：阶段 5 排障过程中的临时截图一律输出到 `_qa/debug/`，禁止放进 `screenshots/` 冒充或干扰唯一性校验；反证/红灯中间日志统一使用语义清晰前缀（如 `evidence/red-falsify-*.log`），最终只在 `qa-plan.md` 中保留活跃引用路径（`verify-machine-facts.md` 会自动屏蔽未引用的历史中间日志）。
+- **交付命令非零退出不设任何豁免**：阶段 7 `qa-check review` 对交付命令非零退出**一律** `VERIFICATION_FAILED` 阻断，工作流不再提供「已知既有失败（基线锁定）」豁免口。若仓库存量存在与当前需求无关的单测红灯，按流程纪律**另开独立会话**先行修复，不要在本次需求的 `qa-plan.md` 里登记豁免。
+
+**v4 协同实践速览（ADR-0070 / ADR-0072）**：
 - `.scratch/<feature>/spec.md` 为全程唯一事实源（`to-spec` 按 `1. **US-1**：...` 显式编号并标明 UI 视口）；`r1` 在特性根目录维护 `us-traceability.md`（显式 `US-n` 时必填，数字列表建议补齐；`r2+` 免维护）。
 - 阶段 5 浏览器验收期间禁并发 `build` 破坏 `.next`（打包敏感改动可于阶段 4 收尾进阶段 5 前预跑 1 次并重启探活，终态交付 `build` 留阶段 7）；`withAnonymousContext()` 仅适用 Playwright，`ego-browser` 未登录校验走 `api` 接缝（`redirect: 'manual'`）或独立 Playwright 脚本。
 - 阶段 6 派发前走 `record-dispatch`，派发包自动附带只读快照 `spec.md` 与引用 ADR/`GLOSSARY.md`，按轴独立追踪首审，`seal` 强制校验 `--nonce` 匹配；动码前确认 `check-ready`（`scaffold-report` 同屏拦截未齐轴）；仅正常结束未完成有效 `seal`（明确排除 `INFRA_UNAVAILABLE`）且宿主支持续接时允许走 `record-resume`（硬上限 1 次）+ 固定只读模板 `r<n>-{code,verify}-resume.md`。

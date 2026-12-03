@@ -622,12 +622,15 @@ test('v3-C2-r2-删除场景：r2 仅删除生产文件时 review-triage 与 coll
     '| TC01-1 | 已核实 | `tests/service.test.mjs:4` assert.equal(computeOrderTotal(2, 3), 6) | 不适用 |',
     '',
   ].join('\n'));
-  assert.equal(runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', manifest.nonce, '--file', 'review/r2-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']).status, 0);
+  const nonRequiredVerifySeal = runCli(REVIEW_PACKAGE, dir, ['seal', feature, '--round', 'r2', '--axis', 'verify', '--nonce', manifest.nonce, '--file', 'review/r2-verify.md', '--reviewer-kind', 'subagent', '--host', 'Antigravity']);
+  assert.notEqual(nonRequiredVerifySeal.status, 0);
+  assert.match(nonRequiredVerifySeal.stderr, /AXIS_NOT_REQUIRED/);
   const revMissing = runCli(QA_CHECK, dir, ['review', feature]);
   assert.notEqual(revMissing.status, 0, 'r2 删除生产文件后缺少 r2-code.md 时 review-triage 不应放行');
   assert.match(revMissing.stdout, /REVIEW_RAW_MISSING/);
 
-  // 补齐 r2-code.md 后，r2 应可 PASS
+  // 清除未封存的非必审轴 r2-verify.md，补齐 r2-code.md 后，r2 应可沿用 r1-verify 并 PASS
+  await rm(path.join(feature, 'review/r2-verify.md'));
   await writeDeep(path.join(feature, 'review/r2-code.md'), '[C1] 已修：已确认删除 src/obsolete.js\n');
   assert.equal(runCli(REVIEW_PACKAGE, dir, [
     'seal', feature, '--round', 'r2', '--axis', 'code', '--nonce', manifest.nonce, '--file', 'review/r2-code.md',

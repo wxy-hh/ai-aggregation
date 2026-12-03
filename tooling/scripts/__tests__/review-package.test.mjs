@@ -540,7 +540,7 @@ test('collect 未指定轮次时按最新已有轮次推导（单轴与跳轮）
     '| V1 | verify | r3 | 本次修 | 已修 | r4 | 静态：已补 |',
     '',
   ].join('\n'));
-  assert.equal(runArgs(dir, ['collect', feature, '--allow-manual-round']).status, 0);
+  assert.equal(runArgs(dir, ['collect', feature, '--allow-manual-round', '--human-approval', '回归测试人工授权']).status, 0);
   assert.equal(JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8')).round, 'r4');
 });
 

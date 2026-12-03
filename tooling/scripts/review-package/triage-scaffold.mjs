@@ -10,7 +10,7 @@ import {
   resolveFeature,
   scanHistoricalFindingIds,
 } from './core.mjs';
-import { assertRequiredAxesReady } from './seal.mjs';
+import { assertRequiredAxesReady, evaluateReviewConvergence } from './seal.mjs';
 
 /** 根据 review/ 下全部原文自动生成无漏项结构化 7 列三档分流表 */
 export async function scaffoldReport(repo, argument, args) {
@@ -78,6 +78,10 @@ export async function scaffoldReport(repo, argument, args) {
   lines.push('');
   await writeFile(reportPath, lines.join('\n'));
   console.log(`已生成分流骨架：review-report.md（共 ${triageRows.length} 条阻断发现）`);
+  const convergence = await evaluateReviewConvergence(feature);
+  if (convergence.converged) {
+    console.log(`REVIEW_CONVERGED：${convergence.round} 必审轴均已封存且零未决阻断项；冻结代码直进阶段 7 交付验证（可选建议仅归档交付摘要）。`);
+  }
 }
 
 export async function printDigest(repo, argument) {

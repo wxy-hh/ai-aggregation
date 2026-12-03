@@ -4,6 +4,7 @@ import {
   REREVIEW_STATUS_PATTERN,
   SPEC_REVIEW_CHECKLIST_FILE,
   SPEC_REVIEW_CHECKLIST_V2,
+  countOptionalSuggestions,
   normalizeCoverageVerdict,
   parseFindingDefinitions,
   parseSpecReviewChecklist,
@@ -105,6 +106,51 @@ export async function assertRequiredAxesReady(feature, { expectedRound = null } 
   return { round: challenge.round, requiredAxes };
 }
 
+/** 校验请求的审查轴是否属于当前 challenge 的必审轴（requiredAxes） */
+function assertAxisRequired(challenge, axis, actionLabel) {
+  const requiredAxes = Array.isArray(challenge?.requiredAxes) && challenge.requiredAxes.length
+    ? challenge.requiredAxes
+    : ['code', 'verify'];
+  if (!requiredAxes.includes(axis)) {
+    throw typedError(
+      'AXIS_NOT_REQUIRED',
+      `${actionLabel} 拒绝非必审轴 ${axis}：当前 ${challenge.round} 的 requiredAxes 仅为 ${requiredAxes.join('、')}。`,
+    );
+  }
+}
+
+/** 评估当前轮次全部必审轴封存后是否已零阻断收敛 */
+export async function evaluateReviewConvergence(feature) {
+  let challenge;
+  try {
+    challenge = await readChallenge(feature);
+  } catch {
+    return { converged: false, round: null, unresolvedIds: [] };
+  }
+  const round = normalizeRound(challenge.round);
+  const roundNum = Number(round.slice(1));
+  const historical = await scanHistoricalFindingIds(feature, { upToRound: roundNum + 1 });
+  const unresolvedIds = [];
+  for (const record of historical.records.values()) {
+    if (record.firstRound >= roundNum) {
+      unresolvedIds.push(record.id);
+      continue;
+    }
+    const priorRevs = record.occurrences.filter((occ) => occ.round > record.firstRound && occ.round <= roundNum);
+    const latestRevRound = priorRevs.length ? Math.max(...priorRevs.map((occ) => occ.round)) : 0;
+    const latestRevs = latestRevRound ? priorRevs.filter((occ) => occ.round === latestRevRound) : [];
+    const settled = latestRevs.some((occ) => {
+      const plainLine = String(occ.line ?? '').replace(/[*_`]+/g, '');
+      return /(?:^|\s|\])(?:已修|改档成立)(?=$|[\s：:，,。.;；(（)）])/.test(plainLine);
+    }) && !latestRevs.some((occ) => {
+      const plainLine = String(occ.line ?? '').replace(/[*_`]+/g, '');
+      return /(?:^|\s|\])(?:未修|修错|改档不成立)(?=$|[\s：:，,。.;；(（)）])/.test(plainLine);
+    });
+    if (!settled) unresolvedIds.push(record.id);
+  }
+  return { converged: unresolvedIds.length === 0, round, unresolvedIds };
+}
+
 /** CLI check-ready 入口：全部 requiredAxes 封存就绪返回 0，否则以非零退出 */
 export async function checkReady(repo, argument, args = []) {
   const { feature } = await resolveFeature(repo, argument);
@@ -113,6 +159,10 @@ export async function checkReady(repo, argument, args = []) {
     expectedRound: flags.round ?? null,
   });
   console.log(`AXES_READY：${round} 必审轴（${requiredAxes.join('、')}）均已完成封存。`);
+  const convergence = await evaluateReviewConvergence(feature);
+  if (convergence.converged) {
+    console.log(`REVIEW_CONVERGED：${round} 必审轴均已封存且零未决阻断项；冻结代码直进阶段 7 交付验证（可选建议仅归档交付摘要）。`);
+  }
 }
 
 /** CLI record-dispatch 入口：记录某轴派发尝试并标记前序未闭环尝试为 superseded */
@@ -128,6 +178,7 @@ export async function recordDispatch(repo, argument, args) {
     readFile(path.join(feature, QA_DIR, 'review-package.json'), 'utf8').then(JSON.parse, () => null),
   ]);
   if (!manifest) throw typedError('PACKAGE_INVALID', `缺少 ${QA_DIR}/review-package.json；请先运行 collect`);
+  assertAxisRequired(challenge, axis, 'record-dispatch');
   if (flags.round && normalizeRound(flags.round) !== challenge.round) {
     throw typedError('PACKAGE_INVALID', `record-dispatch 的轮次 ${flags.round} 与当前 challenge（${challenge.round}）不一致`);
   }
@@ -161,6 +212,7 @@ export async function recordResume(repo, argument, args) {
     readFile(path.join(feature, QA_DIR, 'review-package.json'), 'utf8').then(JSON.parse, () => null),
   ]);
   if (!manifest) throw typedError('PACKAGE_INVALID', `缺少 ${QA_DIR}/review-package.json；请先运行 collect`);
+  assertAxisRequired(challenge, axis, 'record-resume');
   if (flags.round && normalizeRound(flags.round) !== challenge.round) {
     throw typedError('PACKAGE_INVALID', `record-resume 的轮次 ${flags.round} 与当前 challenge（${challenge.round}）不一致`);
   }
@@ -266,6 +318,7 @@ export async function sealReview(repo, argument, args) {
   if (challenge.round !== round) {
     throw typedError('PACKAGE_INVALID', `challenge 的轮次是 ${challenge.round}，与 seal 的 ${round} 不一致；请用当前轮次或重新 collect`);
   }
+  assertAxisRequired(challenge, axis, 'seal');
   const requestedNonce = String(flags.nonce ?? '').trim();
   if (!requestedNonce) {
     throw typedError('PACKAGE_INVALID', 'seal 必须提供 --nonce 参数，请从派发包或 _qa/review-challenge.json 复制当前 nonce');
@@ -375,6 +428,10 @@ export async function sealReview(repo, argument, args) {
       `封存前审查原文校验未通过，拒绝生成 ${receiptPath}（可直接修正 ${reportPath} 后重新 seal）：\n${details}`,
     );
   }
+  const optionalSuggestionCount = countOptionalSuggestions(markdownText);
+  if (optionalSuggestionCount > 3) {
+    console.error(`[WARN][OPTIONAL_SUGGESTIONS_LIMIT] ${reportPath} 的「## 可选建议（不阻断）」包含 ${optionalSuggestionCount} 条，超过上限 3 条（不阻断封存，建议精简至 ≤3 条）。`);
+  }
   if (dryRun) {
     console.log(`[dry-run] 校验通过：${reportPath}（未写入凭据，未变更 sealAttempts）。`);
     return;
@@ -384,7 +441,7 @@ export async function sealReview(repo, argument, args) {
   if (axis === 'verify' && checklist?.reviewUnits) {
     const coverage = parseSpecReviewCoverage(markdownText, { version: SPEC_REVIEW_CHECKLIST_V2 });
     const verifiedIds = new Set(
-      coverage.rows.filter((item) => normalizeCoverageVerdict(item.verdict) === '已核实' && item.change !== '变更不成立').flatMap((item) => item.ids),
+      coverage.rows.filter((item) => normalizeCoverageVerdict(item.verdict) === '已核实' && normalizeCoverageVerdict(item.change) !== '变更不成立').flatMap((item) => item.ids),
     );
     const inherited = checklist.reviewUnits.filter((unit) => unit.verificationStatus === 'inherited').length;
     const verified = checklist.reviewUnits.filter((unit) =>

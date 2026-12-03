@@ -1,6 +1,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { BRIEF_MAX_BYTES, QA_DIR, REVIEW_DIR, fileExists } from './core.mjs';
+import {
+  BRIEF_MAX_BYTES,
+  CODE_PACKET_FILE,
+  QA_DIR,
+  REVIEW_DIR,
+  VERIFY_MACHINE_FACTS_FILE,
+  fileExists,
+} from './core.mjs';
 
 export const DISPATCH_DIR = path.posix.join(QA_DIR, 'review-dispatch');
 export const SKELETON_CODE_FILE = path.posix.join(QA_DIR, 'skeleton-code.md');
@@ -48,9 +55,12 @@ export function buildReviewBrief({ round, treeDigest, manifest, deltaDiffRel, re
   if (specRefs?.hasSpec) {
     lines.push(`- 规格入口（唯一事实源快照）：\`${manifest.snapshotDir}/feature/spec.md\`${formatSpecContractSuffix(specRefs)}`);
   }
+  const hasPendingInitial = Array.isArray(manifest.initialReviewAxes) && manifest.initialReviewAxes.length > 0 && round !== 'r1';
   lines.push(
     deltaDiffRel
-      ? `- Diff 入口：优先看 \`${deltaDiffRel}\`（相邻快照增量，-U8）；全量基线见 \`${QA_DIR}/review-package.diff\` 按需查证`
+      ? (hasPendingInitial
+          ? `- Diff 入口：优先看 \`${deltaDiffRel}\`（相邻快照增量，-U8）；未首审轴（${manifest.initialReviewAxes.join('、')}）按全量基线 \`${QA_DIR}/review-package.diff\` 审查`
+          : `- Diff 入口：\`${deltaDiffRel}\`（相邻快照增量，-U8；增量聚焦：禁回扫全量基线 diff）`)
       : `- Diff 入口：\`${QA_DIR}/review-package.diff\`（首轮基线，-U8）`,
   );
   if (Array.isArray(manifest.initialReviewAxes) && manifest.initialReviewAxes.length && round !== 'r1') {
@@ -63,7 +73,13 @@ export function buildReviewBrief({ round, treeDigest, manifest, deltaDiffRel, re
       : `- 本轮必审轴（requiredAxes）：${manifest.requiredAxes.join('、')}`);
   }
   if (manifest.contextBundle) {
-    lines.push(`- 预组装数据包：断言切片 \`${manifest.contextBundle.assertionSlices}\` | 符号引用索引 \`${manifest.contextBundle.symbolIndex}\``);
+    const bundleParts = [
+      `断言切片 \`${manifest.contextBundle.assertionSlices}\``,
+      `符号引用索引 \`${manifest.contextBundle.symbolIndex}\``,
+      manifest.contextBundle.verifyMachineFacts ? `Verify 预核验账本 \`${manifest.contextBundle.verifyMachineFacts}\`` : null,
+      manifest.contextBundle.codePacket ? `Code 单文件审查包 \`${manifest.contextBundle.codePacket}\`` : null,
+    ].filter(Boolean);
+    lines.push(`- 预组装数据包：${bundleParts.join(' | ')}`);
   }
   if (manifest.specReviewChecklist) {
     lines.push(`- Spec 清单：\`${manifest.specReviewChecklist.path}\`${manifest.specReviewChecklist.skeleton ? `（骨架 \`${manifest.specReviewChecklist.skeleton}\`）` : ''}`);
@@ -123,6 +139,7 @@ function buildAxisSkeleton({ axis, round, nextId, pendingIds, checklist }) {
 
     lines.push(
       '## 对账覆盖',
+      '> 仅填清单内 TCxx-n 行（严禁混入汇总文字或规格标题行）；源码位置保留完整仓库相对路径（勿省略目录前缀）。',
       '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',
       '| --- | --- | --- | --- |',
     );
@@ -175,6 +192,19 @@ function buildAxisSkeleton({ axis, round, nextId, pendingIds, checklist }) {
   return lines.join('\n');
 }
 
+/** 从已有或基础派发文本提取内置规范段落与 seal 速查卡，供单文件审查包复用 */
+export function extractDispatchMeta(dispatchText) {
+  const text = String(dispatchText ?? '');
+  return {
+    binding: text.match(/^QA_REVIEW_BINDING:\s*(.+)$/m)?.[1]?.trim() ?? '',
+    nonce: text.match(/^QA_REVIEW_NONCE:\s*(.+)$/m)?.[1]?.trim() ?? '',
+    sealBlock: text.match(/## seal 封存速查卡[\s\S]*$/)?.[0]?.trim() ?? '',
+    rulesSection: text.match(/## 判定准则与红线（必遵）[\s\S]*?(?=\n## )/)?.[0]?.trim() ?? '',
+    numberingSection: text.match(/## 编号约束、收敛规则与待复核任务[\s\S]*?(?=\n## )/)?.[0]?.trim() ?? '',
+    relocationSection: text.match(/## ⚠️ 锚点移位重点核对[\s\S]*?(?=\n## )/)?.[0]?.trim() ?? '',
+  };
+}
+
 function buildAxisDispatchDoc({
   axis,
   featureRel,
@@ -192,6 +222,9 @@ function buildAxisDispatchDoc({
   specChecklistRel,
   specRefs = null,
   relocations = [],
+  codePacketRel = CODE_PACKET_FILE,
+  verifyFactsRel = VERIFY_MACHINE_FACTS_FILE,
+  codeClosureSummaryLines = [],
 }) {
   const isCode = axis === 'code';
   const rawRel = `${REVIEW_DIR}/${round}-${axis}.md`;
@@ -202,11 +235,11 @@ function buildAxisDispatchDoc({
   const diffEntry = isInitialReview
     ? `${featureRel}/${QA_DIR}/review-package.diff（-U8 全量首审基线）`
     : deltaDiffRel
-      ? `${featureRel}/${deltaDiffRel}（增量优先，-U8）；基线备查 ${featureRel}/${QA_DIR}/review-package.diff`
+      ? `${featureRel}/${deltaDiffRel}（增量聚焦，-U8；禁止回扫全量基线 diff）`
       : `${featureRel}/${QA_DIR}/review-package.diff（-U8）`;
 
   const lines = [
-    `# ${isCode ? 'Code' : 'Verify'} 轴独立审查派发包（${round}）`,
+    `# ${isCode ? `Code 轴独立审查派发包（${round} · V1_Balanced 去重闭合单文件包）` : `Verify 轴独立审查派发包（${round}）`}`,
     '',
     `QA_REVIEW_BINDING: ${featureRel}|${round}|${axis}`,
     `QA_REVIEW_NONCE: ${nonce}`,
@@ -222,22 +255,45 @@ function buildAxisDispatchDoc({
       ? '- **宿主无关规则指引（r2+ 增量）**：若当前宿主未自动注入项目规则，仅按改动领域按需核对对应 `.claude/rules/`（不重复通读宿主已注入规范，不重读 `DESIGN.md`/ADR 全文，仅核对 r1 原文与 Spec 引用的具体条款）。'
       : '- **宿主无关规则指引**：若当前宿主未自动注入项目规则，仅按改动领域按需读取对应 `.claude/rules/`（UI 类改动核对根目录 `DESIGN.md`），勿重复通读宿主已自动注入的全局规范。',
     '',
-    '## 推荐读序（从轻量数据包起步）',
-    `1. 审查简报：\`${featureRel}/${QA_DIR}/review-brief.md\``,
   ];
-  let stepNo = 2;
-  if (specRefs?.hasSpec) {
-    const specLabel = isCode ? '规格与契约入口（唯一事实源快照）' : '规格与契约入口（对照 US 与冻结断言）';
-    lines.push(`${stepNo}. ${specLabel}：\`${snapshotFeatureRel}spec.md\`${formatSpecContractSuffix(specRefs)}`);
-    stepNo += 1;
+
+  if (isCode) {
+    const specRefPart = specRefs?.hasSpec
+      ? `规格 \`${snapshotFeatureRel}spec.md\`${formatSpecContractSuffix(specRefs)} | `
+      : '';
+    lines.push(
+      '## 唯一权威入口（一步直达 · V1_Balanced）',
+      `1. **直接完整读取本轴单文件自包含审查包**：\`${featureRel}/${codePacketRel}\``,
+      '   - 该包已按去重控体积策略闭合组装简报、`spec.md`、Code-only Diff（含新增文件全文）、核心改动源码、大文件结构大纲与变动窗口、1 跳被调依赖定义、去测试化的 1 跳 Caller 微切片及输出骨架。',
+      '   - **严格收敛作用域、防循环核验与守卫全字段审计**：① 严禁重读已内联源码或 Diff 已全展示的新增文件，亦无需手动跑 `diff` / `shasum` 重验快照；② 对 Spec 声明的 Out-of-Scope 条目与未改动层，除非当前 Diff 直接修改其调用契约，否则不做全链路深挖，确需核对跨层背景前提时**每条最多合并并查 1 次、严禁反复追查**；③ 核查每个守卫与早期 `return` 分支时，须逐一核对条件本身与返回对象全部属性取值；④ 跑 `seal` 前确保处于仓库根目录。',
+      `   - 只读快照参考索引：${specRefPart}Diff \`${diffEntry}\` | 骨架 \`${featureRel}/${skeletonRel}\``,
+      ...(codeClosureSummaryLines.length ? codeClosureSummaryLines : []),
+      `2. 核完全部 US 与不变量后立即将完整审查原文写入 \`${featureRel}/${rawRel}\`，并按下方速查卡先 \`--dry-run\` 预检再正式 \`seal\`。`,
+      '',
+    );
+  } else {
+    lines.push(
+      '## 推荐读序（从活跃证据摘要与轻量数据包起步）',
+      `0. **Verify 活跃证据摘要与单元分层（必先读取）：日志存在性、exitCode、树哈希与测试计数均由脚本解析得出，可直接采信**：\`${featureRel}/${verifyFactsRel}\``,
+      '   - **禁止**遍历 `evidence/` 目录或手工统计已屏蔽的中间日志；把精力集中在 `required` 单元断言谓词的可证伪性与假绿反证上。',
+      '   - **断言谓词行号不在本摘要内**：账本只给源码规模与单元分层，断言定位以 `_qa/review-context/assertion-slices.md` 为准，且须由你自行核对谓词真实性（静态预定位仅作辅助，不构成已校验事实）。',
+      '   - **`sampled` 单元**：在 `## 抽检范围` 写明抽检文件名与结果；其中与本次变更逻辑紧密耦合的核心文件，仍须做关键断言真实性抽查（不要机械全量重核，也不要整体跳过）。`## 对账覆盖` 只接受清单内 `TCxx-n` 行，不要写入 `sampled` 条目或任何汇总文字行。',
+      `1. 审查简报：\`${featureRel}/${QA_DIR}/review-brief.md\``,
+    );
+    let stepNo = 2;
+    if (specRefs?.hasSpec) {
+      lines.push(`${stepNo}. 规格与契约入口（对照 US 与冻结断言）：\`${snapshotFeatureRel}spec.md\`${formatSpecContractSuffix(specRefs)}`);
+      stepNo += 1;
+    }
+    lines.push(
+      `${stepNo}. 变更 Diff：\`${diffEntry}\``,
+      `${stepNo + 1}. 断言切片与截图元数据：\`${featureRel}/${QA_DIR}/review-context/assertion-slices.md\`${specChecklistRel ? ` 与 \`${featureRel}/${specChecklistRel}\`` : ''}`,
+      `${stepNo + 2}. 输出骨架（先读结构要求再写 \`${featureRel}/${rawRel}\`）：\`${featureRel}/${skeletonRel}\``,
+      '',
+    );
   }
+
   lines.push(
-    `${stepNo}. 变更 Diff：\`${diffEntry}\``,
-    isCode
-      ? `${stepNo + 1}. 符号引用索引与 US 追踪：\`${featureRel}/${QA_DIR}/review-context/symbol-index.md\`（若特性根存在 \`${featureRel}/us-traceability.md\` 可一并按图索骥核对 US 覆盖）`
-      : `${stepNo + 1}. 断言切片与截图元数据：\`${featureRel}/${QA_DIR}/review-context/assertion-slices.md\`${specChecklistRel ? ` 与 \`${featureRel}/${specChecklistRel}\`` : ''}`,
-    `${stepNo + 2}. 输出骨架（先读结构要求再写 \`${featureRel}/${rawRel}\`）：\`${featureRel}/${skeletonRel}\``,
-    '',
     '## 编号约束、收敛规则与待复核任务',
     `- 新发现起号起点：\`${nextId}\`（历史占用编号禁止复用：${reservedIds.length ? reservedIds.slice(0, 25).join('、') : '无'}）`,
     '- 阻断发现必含「阻断类别」合法枚举与「定位」精确锚点；非阻断意见一律放入文末「## 可选建议（不阻断）」且严禁编号。',
@@ -245,10 +301,13 @@ function buildAxisDispatchDoc({
       ? (round !== 'r1'
           ? `- **首审全量模式（${round}）**：本轴此前尚未完成有效首审，虽当前轮次为 \`${round}\`，仍须按完整基线 diff 全量审查并核对 Spec 全部 US，不受 \`r2+\` 增量收敛限制。`
           : '- **范围专注**：专注当前增量变更与 Spec 要求边界。')
-      : '- **r2+ 收敛规则**：只允许对上轮待复核项与本轮 delta 直接引入的新回归/安全漏洞/假绿断言起新号，或对上轮漏检的真实阻断缺陷起新号并标明「来源：r1 漏检」（统一进 WAITING_HUMAN 由人裁决）；严禁将 r1 可选建议或非阻断品味建议升格编号。',
+      : [
+          '- **r2+ 收敛规则**：只允许对上轮待复核项与本轮 delta 直接引入的新回归/安全漏洞/假绿断言起新号，或对上轮漏检的真实阻断缺陷起新号并标明「来源：r1 漏检」（统一进 WAITING_HUMAN 由人裁决）；严禁将 r1 可选建议或非阻断品味建议升格编号。',
+          '- **增量聚焦约束（V5）**：仅围绕 `_qa/review-package-delta.diff` 与本轮待复核编号（`pendingIds`）做精准增量审查，禁止回扫未变动的全量基线 diff；仅当审 delta 时自然撞见真实阻断缺陷，才允许起新号并标明 `来源：r1 漏检`。',
+        ].join('\n'),
     isCode
       ? '- **正交边界**：Code 轴专注生产实现与需求完备性，不审查测试谓词与验收日志。'
-      : '- **正交边界**：Verify 轴不对生产实现或 Spec 文案单独开业务编号，只针对测试断言为何未能证伪缺陷或断言为何假绿报 `V<n>`。',
+      : '- **正交边界**：Verify 轴不对生产实现或 Spec 文案单独开业务编号，只针对测试断言为何未能证伪缺陷或断言为何假绿报 `V<n>`。\n- **阶段 6/7 交付验证边界（ADR-0054）**：最终交付命令统一收敛到阶段 7 执行；阶段 6 首审时 `qa-plan.md` 的 `## 交付验证` 处于「待执行」属合法设计，不得据此报阻断 `[V<n>]`。',
     pendingIds.length
       ? `- 本轮必复核编号（须逐条写 \`[编号] 已修/未修/修错/改档成立/改档不成立\`）：${pendingIds.join('、')}`
       : '- 本轮无待复核历史编号。',
@@ -298,6 +357,50 @@ function buildAxisResumeDoc({ axis, featureRel, round, nonce, pendingIds }) {
   ].join('\n');
 }
 
+/** 构建 Code 轴基础文本所需的派发元信息与骨架，供先生成单文件审查包 */
+export function buildCodeDispatchPreview({
+  featureRel,
+  round,
+  nonce,
+  treeDigest,
+  snapshotDirRel,
+  deltaDiffRel,
+  required,
+  isInitialReview = false,
+  pendingIds,
+  nextId,
+  reservedIds,
+  specRefs = null,
+  relocations = [],
+}) {
+  const previewDispatch = buildAxisDispatchDoc({
+    axis: 'code',
+    featureRel,
+    round,
+    nonce,
+    treeDigest,
+    snapshotDirRel,
+    deltaDiffRel,
+    required,
+    isInitialReview,
+    pendingIds,
+    nextId,
+    reservedIds,
+    skeletonRel: SKELETON_CODE_FILE,
+    specChecklistRel: null,
+    specRefs,
+    relocations: relocations.filter((item) => !item.axis || item.axis === 'code'),
+  });
+  const codeSkeletonText = buildAxisSkeleton({
+    axis: 'code',
+    round,
+    nextId,
+    pendingIds,
+    checklist: null,
+  });
+  return { dispatchMeta: extractDispatchMeta(previewDispatch), codeSkeletonText };
+}
+
 /** 确定性生成 _qa/skeleton-{code,verify}.md 与 _qa/review-dispatch/r<n>-{code,verify}{,-resume}.md */
 export async function buildDispatchBundle({
   root = null,
@@ -317,6 +420,9 @@ export async function buildDispatchBundle({
   checklist,
   specRefs = null,
   relocations = [],
+  codePacketRel = CODE_PACKET_FILE,
+  verifyFactsRel = VERIFY_MACHINE_FACTS_FILE,
+  codeClosureSummaryLines = [],
 }) {
   await mkdir(path.join(feature, DISPATCH_DIR), { recursive: true });
   const requiredSet = new Set(requiredAxes);
@@ -360,6 +466,9 @@ export async function buildDispatchBundle({
     specChecklistRel: null,
     specRefs: resolvedSpecRefs,
     relocations: relocations.filter((item) => !item.axis || item.axis === 'code'),
+    codePacketRel,
+    verifyFactsRel,
+    codeClosureSummaryLines,
   });
   const verifyDispatchText = buildAxisDispatchDoc({
     axis: 'verify',
@@ -378,6 +487,8 @@ export async function buildDispatchBundle({
     specChecklistRel: checklist ? `${QA_DIR}/spec-review-checklist.json` : null,
     specRefs: resolvedSpecRefs,
     relocations: relocations.filter((item) => !item.axis || item.axis === 'verify'),
+    codePacketRel,
+    verifyFactsRel,
   });
   const codeResumeText = buildAxisResumeDoc({
     axis: 'code',

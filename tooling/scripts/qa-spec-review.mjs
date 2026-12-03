@@ -15,8 +15,8 @@ const FINDING_DEFINITION_PATTERNS = [
   /^\s{0,3}#{1,6}\s+(?:\*\*)?([CV]\d+)(?:\*\*)?(?=\s|[:：—–-]|$)/,
 ];
 const NO_FINDING_PREFIX_SOURCE = '(?:本轮|本次审查)';
-const NO_FINDING_CORE = new RegExp(`^(?:${NO_FINDING_PREFIX_SOURCE})?无(?:新增|新)?(?:审查)?(?:发现|编号)$`);
-const PLACEHOLDER_NO_FINDING = new RegExp(`${NO_FINDING_PREFIX_SOURCE}无(?:新增|新)?(?:审查)?(?:发现|编号)[。．]?\\s*$`);
+const NO_FINDING_CORE = new RegExp(`^(?:${NO_FINDING_PREFIX_SOURCE})?无(?:新增|新)?(?:审查|阻断)?(?:发现|编号|问题)$`);
+const PLACEHOLDER_NO_FINDING = new RegExp(`${NO_FINDING_PREFIX_SOURCE}无(?:新增|新)?(?:审查|阻断)?(?:发现|编号|问题)[。．]?\\s*$`);
 
 /** 剥离文末不阻断「可选建议」段落，使其中的文字不参与阻断编号登记与响应提取 */
 export function stripOptionalSuggestionsSection(markdown) {
@@ -32,6 +32,24 @@ export function stripOptionalSuggestionsSection(markdown) {
     if (!skipping) out.push(line);
   }
   return out.join('\n');
+}
+
+/** 统计文末「## 可选建议」段落中的实际建议条数（跳过「无/暂无」占位项） */
+export function countOptionalSuggestions(markdown) {
+  const lines = String(markdown ?? '').split(/\r?\n/);
+  const start = lines.findIndex((line) => /^##\s+可选建议/.test(line));
+  if (start < 0) return 0;
+  let count = 0;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^##\s/.test(line)) break;
+    const match = line.match(/^\s*(?:[-*+]|\d+\.)\s+(.+)$/);
+    if (!match) continue;
+    const body = match[1].replace(/[*_`]+/g, '').trim();
+    if (!body || /^(?:无|暂无)(?:$|[（(：:。．\s])|^[-—]+$/.test(body)) continue;
+    count += 1;
+  }
+  return count;
 }
 
 export const CODE_BLOCKING_CATEGORIES = new Set([
@@ -99,13 +117,26 @@ export function parseFindingResponses(markdown) {
 }
 
 function isWholeNoFindingLine(line) {
-  const normalized = line.trim()
+  let normalized = String(line ?? '').trim()
     .replace(/^\s{0,3}#{1,6}\s+/, '')
-    .replace(/^(?:Code|Verify|规范轴|需求轴|本次审查)[:：]\s*/i, '')
     .replace(/^[-*+]\s+/, '')
-    .replace(/^(?:\*\*|`|<|>)\s*/, '')
-    .replace(/(?:\*\*|`|>)[。．]?$/, '')
-    .replace(/[。．]$/, '');
+    .replace(/^(?:\*\*|__|`|<|>)\s*/, '')
+    .replace(/(?:\*\*|__|`|>)([。．]?)$/, '$1')
+    .trim();
+  const hasExplicitLabel = /^(?:新发现|新增发现|本轮新发现|新增阻断发现)[:：]\s*/.test(normalized);
+  if (hasExplicitLabel) {
+    normalized = normalized.replace(/^(?:新发现|新增发现|本轮新发现|新增阻断发现)[:：]\s*/, '');
+  } else {
+    normalized = normalized.replace(/^(?:Code|Verify|规范轴|需求轴|本次审查|本轮审查|本轮)[:：]\s*/i, '');
+  }
+  normalized = normalized
+    .replace(/^(?:\*\*|__|`|<|>)\s*/, '')
+    .replace(/(?:\*\*|__|`|>)([。．]?)$/, '$1')
+    .replace(/(?:\s*[（(](?![^）)\n]*(?:除|除外|部分|局部|以下|仅限|[CV]\d+))[^）)\n]*[）)])+\s*[。．]*$/, '')
+    .replace(/[。．]+$/, '')
+    .replace(/(?:\*\*|__|`|>`?)$/, '')
+    .trim();
+  if (hasExplicitLabel && normalized === '无') return true;
   return NO_FINDING_CORE.test(normalized);
 }
 
@@ -251,10 +282,10 @@ export function parseRunLog(text) {
     head: fields.head ?? null,
     node: fields.node ?? null,
     tree: fields.tree ?? null,
-    nonce: fields.nonce ?? null,
-    round: fields.round ?? null,
+    nonce: fields.challengeNonceAtRun ?? fields.nonce ?? null,
+    round: fields.challengeRoundAtRun ?? fields.round ?? null,
     axis: fields.axis ?? null,
-    snapshotHash: fields.snapshotHash ?? null,
+    snapshotHash: fields.challengeSnapshotHashAtRun ?? fields.snapshotHash ?? null,
     started: fields.started ?? null,
     finished,
     dispatchedAt: null,
@@ -267,6 +298,32 @@ export function parseRunLog(text) {
     // 命令输出正文（不含头尾），供断言标记核对
     body: lines.slice(headerEnd > 0 ? headerEnd + 1 : lines.length, tailStart > headerEnd ? tailStart : end).join('\n'),
   };
+}
+
+/** 从 qa-run 日志正文提取 Node Test Runner 或 Vitest/Jest 测试计数（忽略 ANSI 控制符） */
+export function summarizeLogTestCounts(logBody) {
+  const escRe = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'g');
+  const body = String(logBody ?? '').replace(escRe, '');
+  const nodePass = body.match(/^\s*[ℹ#]\s*pass\s+(\d+)\s*$/m);
+  const nodeFail = body.match(/^\s*[ℹ#]\s*fail\s+(\d+)\s*$/m);
+  const nodeSkip = body.match(/^\s*[ℹ#]\s*skipped\s+(\d+)\s*$/m);
+  if (nodePass || nodeFail) {
+    const pass = Number(nodePass?.[1] ?? 0);
+    const fail = Number(nodeFail?.[1] ?? 0);
+    const skip = Number(nodeSkip?.[1] ?? 0);
+    return skip > 0 ? `pass ${pass} / fail ${fail} / skipped ${skip}` : `pass ${pass} / fail ${fail}`;
+  }
+  const vitestMatch = body.match(/\bTests\s+(\d+)\s+passed(?:\s*\((\d+)\))?/);
+  if (vitestMatch) {
+    const failMatch = body.match(/\b(\d+)\s+failed\b/);
+    const fail = Number(failMatch?.[1] ?? 0);
+    return `pass ${vitestMatch[1]} / fail ${fail}`;
+  }
+  const vitestFailOnly = body.match(/\bTests\s+(\d+)\s+failed(?:\s*\((\d+)\))?/);
+  if (vitestFailOnly) {
+    return `pass 0 / fail ${vitestFailOnly[1]}`;
+  }
+  return null;
 }
 
 /** 判断日志是否为完整的 qa-check acceptance 门禁日志 */
@@ -618,17 +675,27 @@ export async function specReviewCoverageIssues(root, featureDir, checklist, mark
     return [makeIssue('SPEC_REVIEW_COVERAGE_INVALID', 'FAIL', `对账覆盖表无法解析：${error.message}`)];
   }
   const expected = new Map(checklist.rows.map((row) => [row.id, row]));
+  const definedVerifyIds = new Set(
+    parseFindingDefinitions(markdown)
+      .filter((item) => /^V\d+$/.test(item.id))
+      .map((item) => item.id),
+  );
   const seen = new Set();
   const cache = new Map();
 
   for (const response of coverage.rows) {
     const coreVerdict = normalizeCoverageVerdict(response.verdict);
+    const coreChange = normalizeCoverageVerdict(response.change);
     if (!['已核实', '未核实'].includes(coreVerdict)) {
       issues.push(makeIssue('SPEC_REVIEW_COVERAGE_INVALID', 'FAIL', `${response.ids.join('、')} 的结论只能是已核实或未核实（允许末尾附括号备注）`));
     }
-    if (!['不适用', '变更成立', '变更不成立'].includes(response.change)) {
+    if (!['不适用', '变更成立', '变更不成立'].includes(coreChange)) {
       issues.push(makeIssue('SPEC_PLAN_CHANGE_REVIEW_MISSING', 'BLOCKED', `${response.ids.join('、')} 的计划变更复核值无效：${response.change || '空'}`));
     }
+    const verdictRefs = [...String(response.verdict ?? '').matchAll(/(?<![A-Za-z0-9_])(V\d+)(?![A-Za-z0-9_])/g)].map((m) => m[1]);
+    const sourceRefs = [...String(response.source ?? '').matchAll(/(?:见|参见|对应|详见|\[)\s*(V\d+)\b/g)].map((m) => m[1]);
+    const referencedVerifyIds = [...new Set([...verdictRefs, ...sourceRefs])];
+    const hasDefinedVerifyFinding = referencedVerifyIds.some((vid) => definedVerifyIds.has(vid));
     const citations = coverageCitations(response.source);
     for (const id of response.ids) {
       const row = expected.get(id);
@@ -641,16 +708,16 @@ export async function specReviewCoverageIssues(root, featureDir, checklist, mark
         continue;
       }
       seen.add(id);
-      if (coreVerdict === '未核实') {
+      if (coreVerdict === '未核实' && !hasDefinedVerifyFinding) {
         issues.push(makeIssue('SPEC_REVIEW_INCOMPLETE', 'BLOCKED', `${id} 仍标记为未核实；须核实或按规则形成 V<n> 阻断项`));
       }
       if (row.changed) {
-        if (response.change === '变更不成立') {
+        if (coreChange === '变更不成立') {
           issues.push(makeIssue('SPEC_PLAN_CHANGE_REJECTED', 'FAIL', `${id} 的计划变更被审查者判为不成立；恢复原断言或重新验收`));
-        } else if (response.change !== '变更成立') {
+        } else if (coreChange !== '变更成立') {
           issues.push(makeIssue('SPEC_PLAN_CHANGE_REVIEW_MISSING', 'BLOCKED', `${id} 的冻结断言已变化，必须判变更成立或变更不成立`));
         }
-      } else if (response.change !== '不适用') {
+      } else if (coreChange !== '不适用') {
         issues.push(makeIssue('SPEC_PLAN_CHANGE_REVIEW_MISSING', 'BLOCKED', `${id} 未发生计划变更，复核列必须写不适用`));
       }
       let sourceValid = response.source.replace(/`[^`\n]+:\d+`/g, '').trim().length > 0;
@@ -725,19 +792,46 @@ function cleanFieldValue(raw) {
   return String(raw ?? '').trim().replace(/^[*_`]+|[*_`]+$/g, '').trim();
 }
 
-/** 解析单个定位主锚点：支持 <path>:<line>（可带范围尾缀与空白后置说明）与 <path>（缺失/新建），禁止裸行号与粘连非法字符 */
+/** 仅按反引号与圆括号之外的顶层分隔符截取首段定位，防止括号内中文分号误截断 */
+function splitFirstTopLevelSegment(raw) {
+  const input = String(raw ?? '');
+  let parenDepth = 0;
+  let inBacktick = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === '`') {
+      inBacktick = !inBacktick;
+      continue;
+    }
+    if (inBacktick) continue;
+    if (ch === '(' || ch === '（') {
+      parenDepth += 1;
+      continue;
+    }
+    if ((ch === ')' || ch === '）') && parenDepth > 0) {
+      parenDepth -= 1;
+      continue;
+    }
+    if (parenDepth === 0 && (ch === ',' || ch === '，' || ch === ';' || ch === '；')) {
+      return input.slice(0, i).trim();
+    }
+  }
+  return input.trim();
+}
+
+/** 解析单个定位主锚点：支持 <path>:<line>（可带范围尾缀与含反引号/嵌套括号的后置说明）与 <path>（缺失/新建，兼容冒号说明），禁止裸行号与粘连非法字符 */
 export function parsePrimaryLocationAnchor(locationRaw) {
-  const head = String(locationRaw ?? '').split(/[,，;；]/)[0]?.trim() ?? '';
+  const head = splitFirstTopLevelSegment(locationRaw);
   if (!head) return null;
 
-  const missingMatch = head.match(/^`?([^`:\s（(]+)`?\s*[（(]缺失\/新建[）)]/);
+  const missingMatch = head.match(/^`?([^`:\s（(]+)`?\s*[（(](?:缺失\/新建|缺失|新建)(?:[：:][^）)]*)?[）)]`?/);
   if (missingMatch) {
     const filePath = path.posix.normalize(missingMatch[1].replaceAll('\\', '/')).replace(/^\.\//, '');
     if (!filePath || filePath.startsWith(':') || (!filePath.includes('/') && !filePath.includes('.'))) return null;
     return { kind: 'missing', path: filePath, line: null, raw: `${filePath}（缺失/新建）` };
   }
 
-  const lineMatch = head.match(/^`?([^`:\s]+):(\d+)(?:-\d+)?`?(?:\s*[（(][^）)]*[）)]|\s+[^\n]*)?$/);
+  const lineMatch = head.match(/^`?([^`:\s]+):(\d+)(?:-\d+)?`?(?:\s*[（(][^\n]*|\s+[^\n]*)?$/);
   if (lineMatch) {
     const filePath = path.posix.normalize(lineMatch[1].replaceAll('\\', '/')).replace(/^\.\//, '');
     const lineNum = Number(lineMatch[2]);

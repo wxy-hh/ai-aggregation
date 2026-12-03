@@ -63,6 +63,8 @@ export const QA_DIR = '_qa';
 export const CONTEXT_BUNDLE_DIR = path.posix.join(QA_DIR, 'review-context');
 export const ASSERTION_SLICES_FILE = path.posix.join(CONTEXT_BUNDLE_DIR, 'assertion-slices.md');
 export const SYMBOL_INDEX_FILE = path.posix.join(CONTEXT_BUNDLE_DIR, 'symbol-index.md');
+export const VERIFY_MACHINE_FACTS_FILE = path.posix.join(CONTEXT_BUNDLE_DIR, 'verify-machine-facts.md');
+export const CODE_PACKET_FILE = path.posix.join(CONTEXT_BUNDLE_DIR, 'code-packet.md');
 // 每轮审查的挑战与子代理自写原文的凭据；文件名与 code-review 的落盘约定一致
 export const CHALLENGE_FILE = 'review-challenge.json';
 export const RECEIPT_SUFFIX = '.source.json';

@@ -2422,7 +2422,7 @@ test('TC03-4 已闭环轨迹的旧编号不再误报缺少复审必交编号', a
   await writeFile(path.join(feature, 'review-report.md'), verifiedReport([
     '| V1 | verify | r1 | 本次修 | 已修 | r3 | 静态：测试 |',
   ]));
-  const collected = spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature, '--round', 'r5', '--allow-manual-round'], {
+  const collected = spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature, '--round', 'r5', '--allow-manual-round', '--human-approval', '回归测试人工授权'], {
     cwd: dir,
     encoding: 'utf8',
   });

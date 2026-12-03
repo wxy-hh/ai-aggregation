@@ -366,7 +366,7 @@ async function reviewRawIssues(featureDir, triage, { manifest = null, context = 
       'UNRESOLVED_FINDINGS',
       'BLOCKED',
       `以下条目未经复审确认解决：${unresolved.join('、')}。`,
-      '自动复审最多 1 轮（r1 首审 + r2 增量）；用尽后停止自动修复，按分流表清单交人工裁决（WAITING_HUMAN）：人工在理由列写明接受现状，或显式传 --allow-manual-round 授权追加修复轮；机器结果保持 BLOCKED，提交由人工明确要求后执行。',
+      '自动复审最多 1 轮（r1 首审 + r2 增量）；用尽后停止自动修复，按分流表清单交人工裁决（WAITING_HUMAN）：人工在理由列写明接受现状，或显式传 --allow-manual-round --human-approval "<授权摘要>" 授权追加修复轮；机器结果保持 BLOCKED，提交由人工明确要求后执行。',
     ));
   }
   return {
@@ -522,6 +522,7 @@ async function gateEvidenceIssues(featureDir, context) {
 
 async function verificationIssues(featureDir, plan, context, { enforceOrder = false, reviewCompletedAt = null } = {}) {
   const issues = [];
+  const notes = [];
   for (const declaration of plan.delivery) {
     const references = evidenceReferences(declaration.evidence);
     if (!references.paths.length) {
@@ -580,7 +581,7 @@ async function verificationIssues(featureDir, plan, context, { enforceOrder = fa
       ));
     }
     if (log.exit !== 0) {
-      issues.push(issue('VERIFICATION_FAILED', 'FAIL', `交付验证 ${declaration.command} 的日志退出码为 ${log.exit}；请修复失败后重新运行`));
+      issues.push(issue('VERIFICATION_FAILED', 'FAIL', `交付验证 ${declaration.command} 的日志退出码为 ${log.exit}；请修复失败后重新运行（交付命令非零退出不设任何既有失败豁免）`));
     } else if (emptyEvidenceReason(log.body)) {
       issues.push(issue('EMPTY_VERIFICATION', 'FAIL', `交付验证 ${declaration.command} 虽 exit 0，但${emptyEvidenceReason(log.body)}`));
     }
@@ -593,7 +594,7 @@ async function verificationIssues(featureDir, plan, context, { enforceOrder = fa
       ));
     }
   }
-  return issues;
+  return { issues, notes };
 }
 
 /** review 阶段完整门禁：校验范围基线、不可变快照、单轨 challenge 来源、分流与交付时序 */
@@ -802,7 +803,9 @@ export async function checkReview(featureDir, plan, context, earlier) {
       ));
     }
   }
-  issues.push(...await verificationIssues(featureDir, plan, context, { enforceOrder, reviewCompletedAt }));
+  const deliveryVerify = await verificationIssues(featureDir, plan, context, { enforceOrder, reviewCompletedAt });
+  issues.push(...deliveryVerify.issues);
+  notes.push(...deliveryVerify.notes);
   const res = summarize(issues, notes);
 
   let pauseState = null;
@@ -834,7 +837,7 @@ export async function checkReview(featureDir, plan, context, earlier) {
           return `${row.id}（${row.tier || '未定档'} / ${row.final || '未填'} / ${trace}${loc ? ` @ ${loc}` : ''}）`;
         }),
         ...(conflicts.length ? { conflicts } : {}),
-        nextCommand: `node tooling/scripts/review-package.mjs collect ${featureRel} --allow-manual-round`,
+        nextCommand: `node tooling/scripts/review-package.mjs collect ${featureRel} --allow-manual-round --human-approval "<人工授权摘要>"`,
       };
     } else if (
       issueCodes.has('MISSING_REVIEW_PACKAGE')

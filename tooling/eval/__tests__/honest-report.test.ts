@@ -84,7 +84,7 @@ describe('工单 03: 三态集成与诚实报告', () => {
     const unscored = summary.caseResults.filter((c) => c.status === 'unscored');
     expect(unscored.length).toBeGreaterThan(0);
     for (const c of unscored) {
-      expect(c.missingFacts.length).toBeGreaterThan(0);
+      expect(c.missingFacts?.length ?? 0).toBeGreaterThan(0);
     }
   });
 });

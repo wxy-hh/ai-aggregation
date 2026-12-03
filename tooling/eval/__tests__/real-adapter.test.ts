@@ -95,8 +95,8 @@ describe('工单 04: 真实 adapter 计量事实与观测能力', () => {
     expect(unscored.length).toBeGreaterThan(0);
     // 未评分用例的 missingFacts 逐一非空且全部属于能力外事实（不含 plan_created）
     for (const c of unscored) {
-      expect(c.missingFacts.length).toBeGreaterThan(0);
-      for (const fact of c.missingFacts) {
+      expect(c.missingFacts?.length ?? 0).toBeGreaterThan(0);
+      for (const fact of c.missingFacts ?? []) {
         expect(CAPABILITY_EXTERNAL.has(fact)).toBe(true);
       }
     }

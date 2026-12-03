@@ -136,10 +136,10 @@ async function runEvidence(repo, featureArgument, label, argv, { executor = null
       `# head: ${head}`,
       `# node: ${process.version}`,
       `# tree: ${tree}`,
-      `# nonce: ${reviewContext.nonce ?? 'none'}`,
-      `# round: ${reviewContext.round ?? 'none'}`,
+      `# challengeNonceAtRun: ${reviewContext.nonce ?? 'none'}`,
+      `# challengeRoundAtRun: ${reviewContext.round ?? 'none'}`,
       `# axis: none`,
-      `# snapshotHash: ${reviewContext.snapshotHash ?? 'none'}`,
+      `# challengeSnapshotHashAtRun: ${reviewContext.snapshotHash ?? 'none'}`,
       `# started: ${started}`,
       '# ---',
       '',
@@ -213,6 +213,23 @@ function resolveScriptArgv(scriptPath, extraArgs) {
   return [scriptPath, ...extraArgs];
 }
 
+/** 剥离注释后检测 --executor ego-browser 脚本内是否存在二次嵌套调用 ego-browser 子进程 */
+export function detectNestedEgoBrowserCall(scriptSource) {
+  const withoutComments = String(scriptSource ?? '').replace(
+    /\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|\/\/[^\n]*/g,
+    (token) => (token.startsWith('//') || token.startsWith('/*') ? '' : token),
+  );
+  const patterns = [
+    /\b(?:spawnSync|spawn|execSync|exec|execFileSync|execFile)\s*\([^;\n]*['"`](?:[^'"`\n]*\/)?ego-browser(?:\s|['"`])/m,
+    /\bego-browser\s+(?:nodejs|run|open|click|eval|screenshot)\b/m,
+  ];
+  for (const pattern of patterns) {
+    const matched = withoutComments.match(pattern);
+    if (matched) return matched[0].trim();
+  }
+  return null;
+}
+
 /** 解析 --executor 与 --script 组合，生成执行参数、记录元数据与可选 stdin 内容 */
 async function resolveExecutionSpec({ repo, scriptPath, executor, extraArgs }) {
   if (executor) {
@@ -226,6 +243,12 @@ async function resolveExecutionSpec({ repo, scriptPath, executor, extraArgs }) {
     if (executor === 'ego-browser') {
       const bin = process.env.QA_EGO_BROWSER_BIN || 'ego-browser';
       const stdinContent = await readFile(scriptAbs, 'utf8');
+      const nestedCall = detectNestedEgoBrowserCall(stdinContent);
+      if (nestedCall) {
+        throw new Error(
+          `[NESTED_EGO_BROWSER] 使用 --executor ego-browser 时，脚本 ${scriptPath} 内禁止二次嵌套调用 ego-browser（命中：${nestedCall}）；请直接使用传入的全局变量（page/browser/api）或改用 node 执行。`,
+        );
+      }
       return {
         argv: [bin, 'nodejs', ...extraArgs],
         executor,
