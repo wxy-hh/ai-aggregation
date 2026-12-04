@@ -33,7 +33,12 @@ import {
   buildChatBlockedText,
   createBlockedStream,
 } from './chat-safety';
-import { checkFaqShortCircuit, createFaqShortCircuitStream } from './faq-short-circuit';
+import { createFaqShortCircuitStream } from './faq-short-circuit';
+import { knowledgeFaqMatchPolicy } from './faq-match-policy-defaults';
+import type {
+  FaqMatchFacts,
+  KnowledgeFaqMatchDecision,
+} from './faq-match-policy';
 import { createAgentRuntimeContext, type AgentRuntimeContext, type AgentRuntimeContextOptions } from './agent/runtime-context';
 import { runAgent } from './agent/agent-runner';
 import { getDefaultRunRegistry, type RunRegistry } from './agent/run-registry';
@@ -79,6 +84,12 @@ export interface ChatHandlerConfig {
    * 测试注入独立实例，避免跨用例串状态。
    */
   runRegistry?: RunRegistry;
+  /**
+   * KnowledgeFaq 匹配政策注入点；缺省使用进程内单例。
+   * 测试可注入以替身依赖构造的政策实例，使路由集成测试跑真实政策逻辑
+   * 而不触发真实向量化与数据库查询。
+   */
+  faqMatchPolicy?: { match: (facts: FaqMatchFacts) => Promise<KnowledgeFaqMatchDecision> };
 }
 
 export function createChatHandler(config: ChatHandlerConfig) {
@@ -191,36 +202,40 @@ export function createChatHandler(config: ChatHandlerConfig) {
         agent,
       });
 
-      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027)
-      // 若提问极度精准命中知识库标准 FAQ，直接秒出权威答案，零 Token 消耗
+      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027 / ADR-0055)
+      // 场景资格与阈值裁决统一由 KnowledgeFaq 匹配政策 module 拥有；本层只投影
+      // ChatRequestContract 已解析的事实并按判别结果分流。
       const lastUserMsg = messages[messages.length - 1];
-      if (
-        !approvalResume &&
-        !agent &&
-        chatScene !== 'compare' &&
-        !reservationId &&
-        lastUserMsg &&
-        lastUserMsg.role === 'user' &&
-        typeof lastUserMsg.content === 'string'
-      ) {
-        let shortCircuitFaq: Awaited<ReturnType<typeof checkFaqShortCircuit>> = null;
-        try {
-          shortCircuitFaq = await checkFaqShortCircuit({
-            userId: user.id,
-            query: lastUserMsg.content,
-            hasCurrentAttachments: Boolean(lastUserMsg.attachments?.length),
-          });
-        } catch (error) {
-          console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error });
-        }
-        if (shortCircuitFaq) {
-          console.log('[chat] 触发 FAQ 前置强短路直出', {
-            userId: user.id,
-            question: shortCircuitFaq.question,
-          });
-          const stream = createFaqShortCircuitStream(shortCircuitFaq);
-          return createSseResponse(stream);
-        }
+      const faqPolicy = config.faqMatchPolicy ?? knowledgeFaqMatchPolicy;
+      const faqFacts: FaqMatchFacts = {
+        form: 'direct-answer',
+        userId: user.id,
+        query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
+        agent,
+        chatScene,
+        hasReservation: Boolean(reservationId),
+        currentMessage:
+          lastUserMsg && lastUserMsg.role === 'user' ? lastUserMsg : null,
+      };
+      // FaqMatchingFallback 路由侧防御：政策 module 自身保证选库/向量化/候选查询异常
+      // 降级为未命中；此处再兜住契约违例等 module 级异常，确保 FAQ 故障不阻断主聊天。
+      let faqDecision: KnowledgeFaqMatchDecision = { kind: 'no-match', reason: 'lookup-failed' };
+      try {
+        faqDecision = await faqPolicy.match(faqFacts);
+      } catch (faqError) {
+        console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error: faqError });
+      }
+
+      // Agent 请求不得直出（ADR-0055 §8）：即使政策误返回直出命中，也必须保留
+      // 工具编排、引用、产物、审计与正常运行生命周期。此处是执行侧硬守卫，
+      // 不重复政策的资格判断。
+      if (faqDecision.kind === 'short-circuit' && !agent) {
+        console.log('[chat] 触发 FAQ 前置强短路直出', {
+          userId: user.id,
+          question: faqDecision.faq.question,
+        });
+        const stream = createFaqShortCircuitStream(faqDecision.faq);
+        return createSseResponse(stream);
       }
 
       // 4. 配额管理：QuotaSession 统一 reserve → finalize（评审 C1 唯一决策表）

@@ -20,8 +20,8 @@ import { formatRetrievedChunksWithCitations } from '@/lib/rag/citation';
 import { detectChatSensitiveTopic } from '../../chat-safety';
 import { knowledgeFaqMatchPolicy } from '../../faq-match-policy-defaults';
 import type {
+  FaqMatchFacts,
   KnowledgeFaqMatchDecision,
-  KnowledgeFaqMatchInput,
 } from '../../faq-match-policy';
 import type { RerankProvider } from '@repo/providers';
 import { RAG_RERANK_CONFIG, type RetrievedChunk, type CitationAnchor } from '@repo/shared';
@@ -74,7 +74,7 @@ export interface KnowledgeSearchDeps {
     userId: string,
     knowledgeBaseId: string
   ) => Promise<{ id: string; name: string } | null>;
-  matchFaqFn?: (input: KnowledgeFaqMatchInput) => Promise<KnowledgeFaqMatchDecision>;
+  matchFaqFn?: (facts: FaqMatchFacts) => Promise<KnowledgeFaqMatchDecision>;
   rerankProvider?: RerankProvider;
   /** 是否禁用二次语义精排（消融实验变量切缝，默认 false，即默认开启 Rerank） */
   disableRerank?: boolean;
@@ -204,13 +204,10 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           ),
           !isSequentialChapterMode && trimmedQuery
             ? matchFaqFn({
+                form: 'context-injection',
                 userId,
                 query: trimmedQuery,
-                scene: 'agent-retrieval',
                 ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
-              }).catch((err) => {
-                console.warn('[knowledge_search] FAQ 检索降级:', err);
-                return null;
               })
             : Promise.resolve(null),
         ]);

@@ -20,6 +20,7 @@ import { createToolRegistry } from '@/lib/agent/registry';
 import { createImageGenerateTool } from './agent/tools/image-generate';
 import { estimateTextTokens } from '@repo/shared';
 import { AGENT_MAX_STEPS, AGENT_RUN_TIME_BUDGET_MS } from './agent/agent-config';
+import type { KnowledgeFaqMatchDecision } from './faq-match-policy';
 
 const {
   currentUserMock,
@@ -32,7 +33,7 @@ const {
   getAvailableQuotaMock,
   agentRunCreateMock,
   evaluateAgentProgressMock,
-  faqShortCircuitMock,
+  faqMatchPolicyMock,
 } = vi.hoisted(() => {
   class AgnesUpstreamError extends Error {
     status: number;
@@ -54,7 +55,13 @@ const {
     agentRunCreateMock: vi.fn(),
     // 默认质检通过；各 describe 的 vi.clearAllMocks 不清除 vi.fn 的初始实现
     evaluateAgentProgressMock: vi.fn(async () => ({ passed: true, missingAspects: [] as string[] })),
-    faqShortCircuitMock: vi.fn(),
+    // FAQ 匹配政策替身：Agent 请求按 ADR-0055 §8 不参与直出匹配，恒返回未命中
+    faqMatchPolicyMock: vi.fn(
+      async (): Promise<KnowledgeFaqMatchDecision> => ({
+        kind: 'no-match',
+        reason: 'scene-ineligible',
+      })
+    ),
   };
 });
 
@@ -74,8 +81,8 @@ vi.mock('@repo/redis', () => ({ getRateLimiter: () => rateLimiterMock }));
 vi.mock('@/lib/billing/quota-session', () => ({
   QuotaSession: { reserve: quotaSessionReserveMock },
 }));
+// FAQ 直出流在 Agent 请求下不得出现；此处只替换流构造，资格与阈值裁决由注入的政策替身承担。
 vi.mock('./faq-short-circuit', () => ({
-  checkFaqShortCircuit: faqShortCircuitMock,
   createFaqShortCircuitStream: () =>
     new ReadableStream<Uint8Array>({
       start(controller) {
@@ -172,7 +179,8 @@ describe('agent 模式编排（HTTP 级）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    faqShortCircuitMock.mockReset();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
@@ -205,6 +213,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     });
 
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       // agent 分流后不会走到适配器；给一个会抛错的替身，用于证明"确实没走适配器"
       getAdapter: () => ({
         stream: async () => {
@@ -244,10 +253,17 @@ describe('agent 模式编排（HTTP 级）', () => {
   });
 
   it('FAQ 高置信度不前置短路：Agent 继续模型编排与配额生命周期', async () => {
-    faqShortCircuitMock.mockResolvedValue({
-      question: '如何申请退款？',
-      answer: '在订单中心申请退款即可。',
-      faqId: 'faq-1',
+    // 政策即便返回直出命中，Agent 请求也不得短路
+    faqMatchPolicyMock.mockResolvedValue({
+      kind: 'short-circuit',
+      faq: {
+        faqId: 'faq-1',
+        knowledgeBaseId: 'kb-1',
+        question: '如何申请退款？',
+        answer: '在订单中心申请退款即可。',
+        matchedQuestionText: '如何申请退款？',
+        similarity: 0.95,
+      },
     });
     streamTextMock
       .mockReturnValueOnce(
@@ -272,8 +288,16 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(response.status).toBe(200);
     const events = await readSseEvents(response);
 
-    expect(faqShortCircuitMock).not.toHaveBeenCalled();
+    // Agent 请求把「是否 Agent」作为事实交给政策 module；即使政策误返回直出命中，
+    // 路由的执行侧硬守卫也必须阻止短路（ADR-0055 §8），保留模型编排与配额生命周期。
+    expect(faqMatchPolicyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ form: 'direct-answer', agent: true })
+    );
     expect(events).toContainEqual({ type: 'text-delta', text: 'Agent 正常回答' });
+    expect(events).not.toContainEqual({
+      type: 'text-delta',
+      text: '官方标准口径答复\n不应出现',
+    });
     expect(streamTextMock).toHaveBeenCalledTimes(3);
     expect(quotaSessionReserveMock).toHaveBeenCalledTimes(1);
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
@@ -710,6 +734,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       });
     });
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       getAdapter: () => ({ stream: adapterStreamMock }),
     });
 
@@ -747,6 +772,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         });
       });
       handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
         getAdapter: () => ({ stream: adapterStreamMock }),
       });
 
@@ -1035,6 +1061,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     // 时间预算通过 config 注入（spec Testing Decisions 4），不打真实时钟：
     // 预算 200ms，首个工具真实睡眠 300ms，其后的工具检查点与循环尾检查都会看到预算耗尽
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       // agent 分流后不会走到适配器；替身抛错以证明"确实没走适配器"
       getAdapter: () => ({
         stream: async () => {
@@ -1386,6 +1413,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         });
       });
       handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
         getAdapter: () => ({ stream: adapterStreamMock }),
       });
 
@@ -1418,7 +1446,8 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
 
   beforeEach(() => {
     vi.clearAllMocks();
-    faqShortCircuitMock.mockReset();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
@@ -1429,6 +1458,7 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
     // 真实注册表 + 真实 image_generate 工具，只替换最上层上游请求
     registryHolder.current = createToolRegistry([createImageGenerateTool()]);
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       getAdapter: () => ({
         stream: async () => {
           throw new Error('agent 模式不应委派适配器');
@@ -1931,6 +1961,7 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
       // 运行时间预算「实际使用」：注入产物上下文的请求同样受 config 注入的预算约束，
       // 预算 200ms、首个工具睡眠 300ms，则第二个工具被预算跳过（与未注入时行为一致）
       const budgeted = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
         getAdapter: () => ({
           stream: async () => {
             throw new Error('agent 模式不应委派适配器');
@@ -1972,7 +2003,8 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
           },
         })
       );
-      const plain = createChatHandler({ getAdapter: () => ({ stream: adapterStream }) });
+      const plain = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock }, getAdapter: () => ({ stream: adapterStream }) });
       await plain(agentRequest({ agent: false, artifactContext: ctxOf(MD) }));
 
       const reserve = quotaSessionReserveMock.mock.calls.at(-1)![0] as {
@@ -2023,7 +2055,8 @@ describe('审批恢复契约接入（评审 C4）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    faqShortCircuitMock.mockReset();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
@@ -2061,6 +2094,7 @@ describe('审批恢复契约接入（评审 C4）', () => {
     });
 
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       getAdapter: () => ({
         stream: async () => {
           throw new Error('agent 模式不应委派适配器');
