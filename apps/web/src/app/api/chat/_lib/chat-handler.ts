@@ -33,9 +33,16 @@ import {
   buildChatBlockedText,
   createBlockedStream,
 } from './chat-safety';
-import { checkFaqShortCircuit, createFaqShortCircuitStream } from './faq-short-circuit';
-import { createAgentRuntimeContext, type AgentRuntimeContext } from './agent/runtime-context';
+import { createFaqShortCircuitStream } from './faq-short-circuit';
+import { knowledgeFaqMatchPolicy } from './faq-match-policy-defaults';
+import type {
+  FaqMatchFacts,
+  KnowledgeFaqMatchDecision,
+} from './faq-match-policy';
+import { createAgentRuntimeContext, type AgentRuntimeContext, type AgentRuntimeContextOptions } from './agent/runtime-context';
 import { runAgent } from './agent/agent-runner';
+import { getDefaultRunRegistry, type RunRegistry } from './agent/run-registry';
+import { createRunSubscriptionStream, pumpRunStream } from './agent/run-stream';
 import {
   ApprovalRejectedError,
   consumeApprovalToken,
@@ -43,6 +50,7 @@ import {
 } from '@/lib/agent/approval-token';
 import { createRootTrace, type ObservabilityTrace } from '@/lib/observability/langfuse-client';
 import { ChatCompletionLifecycle, type ChatCompletionContext } from './completion';
+import { checkAgentEnvironment } from './agent-probe';
 
 export interface ChatHandlerConfig {
   /** 根据 provider 返回对应适配器 */
@@ -58,14 +66,40 @@ export interface ChatHandlerConfig {
    * 默认从数据库查询（where: { userId, enabled: true }，spec §4.6）。
    */
   getUserTools?: (userId: string) => Promise<UserWebhookTool[]>;
+  /** 获取用户 MCP 配置与快照的可选注入点（测试替身 / 自定义数据源） */
+  getMcpServers?: AgentRuntimeContextOptions['loadMcpServers'];
+  /** 运行内 MCP 客户端创建注入点（测试观测 close / 替身） */
+  createMcpClient?: AgentRuntimeContextOptions['createMcpClient'];
+  /** MCP 客户端调用额外选项（仅受控测试服务注入，生产不传） */
+  mcpClientOptions?: AgentRuntimeContextOptions['mcpClientOptions'];
+  /** MCP 调用审计写入注入点 */
+  mcpCallAudit?: AgentRuntimeContextOptions['mcpCallAudit'];
+  /**
+   * 智能体运行环境探针函数（ADR-0060）：
+   * 校验凭据与最低配额（4,096 tokens），不满足时平滑降级为极速对话。
+   */
+  checkAgentEnvironment?: typeof checkAgentEnvironment;
+  /**
+   * 运行注册表注入点（ADR-0061）；缺省使用进程内单例。
+   * 测试注入独立实例，避免跨用例串状态。
+   */
+  runRegistry?: RunRegistry;
+  /**
+   * KnowledgeFaq 匹配政策注入点；缺省使用进程内单例。
+   * 测试可注入以替身依赖构造的政策实例，使路由集成测试跑真实政策逻辑
+   * 而不触发真实向量化与数据库查询。
+   */
+  faqMatchPolicy?: { match: (facts: FaqMatchFacts) => Promise<KnowledgeFaqMatchDecision> };
 }
 
 export function createChatHandler(config: ChatHandlerConfig) {
   return async function POST(req: Request) {
     const errorId = createErrorId();
     const startTime = Date.now();
-    // 提升到 try 外：初始化/适配器启动失败时也需释放预留（评审 C2：release 闭环）
+    // 提升到 try 外：初始化/适配器启动失败时也需释放预留与运行时连接
     let session: QuotaSession | null = null;
+    let agentRuntime: AgentRuntimeContext | null = null;
+    let runtimeHandedOffToRunner = false;
 
     try {
       // 1. 鉴权
@@ -97,7 +131,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
         provider,
         chatScene,
         reservationId,
-        agent,
+        agent: rawAgent,
         capabilityPack,
         disabledToolKeys,
         thinking,
@@ -107,6 +141,32 @@ export function createChatHandler(config: ChatHandlerConfig) {
         approvalResume,
         approvalScope,
       } = parsed.body;
+
+      // 智能体环境探针检测（ADR-0060）：若启用探针则前置校验凭据与可用配额
+      let agent = rawAgent;
+      let agentFallback = false;
+      let agentFallbackReason = '';
+
+      if (agent && config.checkAgentEnvironment) {
+        let availableQuota: number | undefined;
+        try {
+          availableQuota = await getAvailableQuota(user.id);
+        } catch (error) {
+          console.warn('[chat] 余额预检读取异常', { errorId, userId: user.id, error });
+        }
+
+        const probeResult = config.checkAgentEnvironment({ availableQuota });
+        if (probeResult.fallback) {
+          console.warn('[chat] 智能体环境探针触发自动优雅降级', {
+            errorId,
+            userId: user.id,
+            reason: probeResult.reason,
+          });
+          agent = false;
+          agentFallback = true;
+          agentFallbackReason = probeResult.reason || '已自动切换为极速对话';
+        }
+      }
 
       // 场景能力包（ADR-0014 / 工单 01）：契约已在 agent 门控内完成形状归一，此处只取解析结果
       const activeCapabilityPack = agent ? getCapabilityPack(capabilityPack) : undefined;
@@ -142,36 +202,40 @@ export function createChatHandler(config: ChatHandlerConfig) {
         agent,
       });
 
-      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027)
-      // 若提问极度精准命中知识库标准 FAQ，直接秒出权威答案，零 Token 消耗
+      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027 / ADR-0055)
+      // 场景资格与阈值裁决统一由 KnowledgeFaq 匹配政策 module 拥有；本层只投影
+      // ChatRequestContract 已解析的事实并按判别结果分流。
       const lastUserMsg = messages[messages.length - 1];
-      if (
-        !approvalResume &&
-        !agent &&
-        chatScene !== 'compare' &&
-        !reservationId &&
-        lastUserMsg &&
-        lastUserMsg.role === 'user' &&
-        typeof lastUserMsg.content === 'string'
-      ) {
-        let shortCircuitFaq: Awaited<ReturnType<typeof checkFaqShortCircuit>> = null;
-        try {
-          shortCircuitFaq = await checkFaqShortCircuit({
-            userId: user.id,
-            query: lastUserMsg.content,
-            hasCurrentAttachments: Boolean(lastUserMsg.attachments?.length),
-          });
-        } catch (error) {
-          console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error });
-        }
-        if (shortCircuitFaq) {
-          console.log('[chat] 触发 FAQ 前置强短路直出', {
-            userId: user.id,
-            question: shortCircuitFaq.question,
-          });
-          const stream = createFaqShortCircuitStream(shortCircuitFaq);
-          return createSseResponse(stream);
-        }
+      const faqPolicy = config.faqMatchPolicy ?? knowledgeFaqMatchPolicy;
+      const faqFacts: FaqMatchFacts = {
+        form: 'direct-answer',
+        userId: user.id,
+        query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
+        agent,
+        chatScene,
+        hasReservation: Boolean(reservationId),
+        currentMessage:
+          lastUserMsg && lastUserMsg.role === 'user' ? lastUserMsg : null,
+      };
+      // FaqMatchingFallback 路由侧防御：政策 module 自身保证选库/向量化/候选查询异常
+      // 降级为未命中；此处再兜住契约违例等 module 级异常，确保 FAQ 故障不阻断主聊天。
+      let faqDecision: KnowledgeFaqMatchDecision = { kind: 'no-match', reason: 'lookup-failed' };
+      try {
+        faqDecision = await faqPolicy.match(faqFacts);
+      } catch (faqError) {
+        console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error: faqError });
+      }
+
+      // Agent 请求不得直出（ADR-0055 §8）：即使政策误返回直出命中，也必须保留
+      // 工具编排、引用、产物、审计与正常运行生命周期。此处是执行侧硬守卫，
+      // 不重复政策的资格判断。
+      if (faqDecision.kind === 'short-circuit' && !agent) {
+        console.log('[chat] 触发 FAQ 前置强短路直出', {
+          userId: user.id,
+          question: faqDecision.faq.question,
+        });
+        const stream = createFaqShortCircuitStream(faqDecision.faq);
+        return createSseResponse(stream);
       }
 
       // 4. 配额管理：QuotaSession 统一 reserve → finalize（评审 C1 唯一决策表）
@@ -180,7 +244,6 @@ export function createChatHandler(config: ChatHandlerConfig) {
       let agentBudget: AgentStepBudget | null = null;
       // agent 运行时上下文：工具装配与调次统计全部内聚在运行时内部（Candidate 04 / ADR-0011），
       // 路由层只负责创建它并把 userId 交给它
-      let agentRuntime: AgentRuntimeContext | null = null;
       let agentTrace: ObservabilityTrace | null = null;
       let verifiedResume: { nonce: string } | null = null;
       if (agent) {
@@ -207,11 +270,15 @@ export function createChatHandler(config: ChatHandlerConfig) {
         }
         agentBudget = affordable ?? fullAgentStepBudget(activeCapabilityPack?.maxSteps);
 
-        // 创建运行时上下文：按需加载用户 Webhook 工具并依据能力包白名单严格收敛内置工具
+        // 创建运行时上下文：按需加载用户 Webhook / MCP 工具并依据能力包白名单严格收敛内置工具
         agentRuntime = await createAgentRuntimeContext({
           userId: user.id,
           errorId,
           loadUserTools: config.getUserTools,
+          loadMcpServers: config.getMcpServers,
+          createMcpClient: config.createMcpClient,
+          mcpClientOptions: config.mcpClientOptions,
+          mcpCallAudit: config.mcpCallAudit,
           capabilityPack: activeCapabilityPack?.key,
           disabledToolKeys,
         });
@@ -224,7 +291,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
           if (!resumeApproval) {
             throw new ApprovalRejectedError('tool_unavailable');
           }
-          // 工具 ID 与目标域名取自当前库中的工具，而不是请求体：工具被改 URL、删除重建后旧凭证一律失效
+          // 工具 ID、目标域名与 MCP 配置指纹全部取自当前服务端配置与快照，不接受请求体传入；
+          // 修改 URL / 鉴权 / 刷新 Schema / 停用 Server / 改策略后旧凭证一律失效
           verifiedResume = verifyApprovalToken(approvalResume.token, {
             userId: user.id,
             scope: approvalScope,
@@ -232,6 +300,15 @@ export function createChatHandler(config: ChatHandlerConfig) {
             toolId: resumeApproval.toolId,
             host: resumeApproval.host,
             params: approvalResume.params,
+            ...(resumeApproval.mcp
+              ? {
+                  mcp: {
+                    serverId: resumeApproval.mcp.serverId,
+                    snapshotVersion: resumeApproval.mcp.snapshotVersion,
+                    configFingerprint: resumeApproval.mcp.configFingerprint,
+                  },
+                }
+              : {}),
           });
         }
 
@@ -252,6 +329,29 @@ export function createChatHandler(config: ChatHandlerConfig) {
             thinking,
           },
         });
+      }
+
+      // 并发与过载守卫（ADR-0061 / 工单 06）：必须在配额预留之前拒绝
+      const runRegistry = config.runRegistry ?? getDefaultRunRegistry();
+      if (agent && conversationId) {
+        const activeRun = runRegistry.getActiveByConversation(conversationId);
+        if (activeRun) {
+          return jsonResponse(
+            {
+              error: '当前任务仍在执行，请先停止或等待完成',
+              code: 'RUN_IN_PROGRESS',
+              errorId,
+              ...(activeRun.userId === user.id ? { runId: activeRun.runId } : {}),
+            },
+            409
+          );
+        }
+      }
+      if (agent && !runRegistry.hasCapacity()) {
+        return jsonResponse(
+          { error: '当前任务过多，请稍后再试', code: 'AGENT_RUN_OVERLOADED', errorId },
+          503
+        );
       }
 
       const reservedSession = await QuotaSession.reserve({
@@ -304,7 +404,28 @@ export function createChatHandler(config: ChatHandlerConfig) {
       // 6. 分流：agent 走多步自主循环编排，其余委派适配器（adapter 只产流）
       let stream: ReadableStream<Uint8Array>;
       if (agentBudget && agentRuntime) {
-        stream = runAgent({
+        const run = runRegistry.start({
+          userId: user.id,
+          conversationId: conversationId ?? '',
+        });
+        if (!run) {
+          // 工单 06 会把守卫前移到配额预留之前；此处先释放预留并明确拒绝
+          try {
+            await reservedSession.release({
+              reason: '活跃智能体任务过多',
+              meterType: 'tokens',
+            });
+            session = null;
+          } catch (error) {
+            console.warn('[chat] 活跃任务过载时释放预留失败', { errorId, error });
+          }
+          return jsonResponse(
+            { error: '当前任务过多，请稍后再试', code: 'AGENT_RUN_OVERLOADED', errorId },
+            503
+          );
+        }
+
+        const agentStream = runAgent({
           userId: user.id,
           provider: effectiveProvider,
           model: modelName,
@@ -324,7 +445,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
           ),
           maxSteps: agentBudget.steps,
           runTimeBudgetMs: config.agentRunTimeBudgetMs,
-          signal: req.signal,
+          // 执行信号来自 LiveRun：HTTP 请求断开不再等于任务结束（ADR-0061）
+          signal: run.controller.signal,
           errorId,
           runtime: agentRuntime,
           capabilityPack: activeCapabilityPack?.key,
@@ -346,6 +468,16 @@ export function createChatHandler(config: ChatHandlerConfig) {
             : {}),
           onFinish,
         });
+
+        // 泵与响应解耦：客户端断开后继续执行并写满事件日志（此后连接生命周期交由 runAgent 负责）
+        runtimeHandedOffToRunner = true;
+        pumpRunStream(agentStream, run);
+        stream = createRunSubscriptionStream({
+          registry: runRegistry,
+          runId: run.runId,
+          userId: user.id,
+          resumed: false,
+        });
       } else {
         const adapter = config.getAdapter(effectiveProvider);
         stream = await adapter.stream({
@@ -366,7 +498,15 @@ export function createChatHandler(config: ChatHandlerConfig) {
         duration: `${Date.now() - startTime}ms`,
       });
 
-      return createSseResponse(stream);
+      return createSseResponse(
+        stream,
+        agentFallback
+          ? {
+              'x-agent-fallback': 'true',
+              'x-agent-fallback-reason': encodeURIComponent(agentFallbackReason),
+            }
+          : undefined
+      );
 
     } catch (error) {
       // 流尚未开始（豆包文件未就绪、上游 401/429、适配器初始化失败等）：
@@ -379,6 +519,14 @@ export function createChatHandler(config: ChatHandlerConfig) {
         });
       }
       return handleError(error, errorId, startTime);
+    } finally {
+      // 若运行时已创建但未进入 runAgent（验签拒绝、额度不足、活跃冲突、容量不足、预留失败或任何提前 return/catch），
+      // 必须在这里幂等释放连接，防止连接泄漏。
+      if (agentRuntime && !runtimeHandedOffToRunner) {
+        await agentRuntime.dispose?.().catch((disposeError) => {
+          console.warn('[chat] 提前退出释放运行时连接失败', { errorId, disposeError });
+        });
+      }
     }
   };
 }

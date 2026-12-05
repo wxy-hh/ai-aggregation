@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BillingError } from '@/lib/billing/billing-errors';
+import { QuotaSession } from '@repo/db';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 
 const mocks = vi.hoisted(() => ({
@@ -18,10 +19,6 @@ vi.mock('@/lib/api/with-auth', () => ({
     ) =>
     handler({ id: 'user_1', role: mocks.currentRole }, request)
   ),
-}));
-// 路由统一走 QuotaSession（billing 已下沉 @repo/db），mock 会话本身而非下层计费函数
-vi.mock('@/lib/billing/quota-session', () => ({
-  QuotaSession: { reserve: mocks.reserve },
 }));
 
 import { POST } from './route';
@@ -47,6 +44,13 @@ describe('POST /api/video/optimize-prompt', () => {
       content: '电影感的城市夜景',
       usage: { promptTokens: 21, completionTokens: 12, totalTokens: 33 },
     });
+    // 一元管道在 @repo/db 包内以相对路径取 QuotaSession，Web 侧旧 mock 路径不生效；
+    // 直接打桩真类的静态方法，才能命中管道内部真正调用的预留入口。
+    vi.spyOn(QuotaSession, 'reserve').mockImplementation(mocks.reserve);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('普通用户请求成功：调用 QuotaSession 预留与按供应商原始用量声明 success 终态', async () => {
@@ -61,7 +65,7 @@ describe('POST /api/video/optimize-prompt', () => {
     expect(response.status).toBe(200);
     expect(mocks.reserve).toHaveBeenCalledWith(
       expect.objectContaining({ feature: 'video_prompt', requestId: 'video-prompt-1' }),
-      'user'
+      undefined
     );
     expect(mocks.xunfeiChat).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 320 }));
     expect(mocks.finalize).toHaveBeenCalledWith(

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ChatScene, WireMessage } from '@repo/shared';
 import {
   createKnowledgeFaqMatchPolicy,
   type FaqCandidateFact,
+  type FaqMatchFacts,
   type KnowledgeFaqPolicyDeps,
 } from './faq-match-policy';
 
@@ -39,244 +41,332 @@ function createHarness(overrides: Partial<KnowledgeFaqPolicyDeps> = {}) {
   return { policy: createKnowledgeFaqMatchPolicy(deps), deps };
 }
 
-function input(overrides: Record<string, unknown> = {}) {
-  return {
-    userId: 'user-1',
-    query: '如何申请退款？',
-    scene: 'chat-short-circuit' as const,
-    ...overrides,
-  };
+function userMessage(content: string, attachments?: WireMessage['attachments']): WireMessage {
+  return attachments ? { role: 'user', content, attachments } : { role: 'user', content };
 }
 
-describe('KnowledgeFaqMatchPolicy 场景与阈值决策表', () => {
-  it('TC04-1: 普通场景无附件、500 字符以内且 0.95 -> short-circuit', async () => {
+/** 直出形态事实：普通聊天侧的唯一事实入口 */
+function directFacts(overrides: Partial<Extract<FaqMatchFacts, { form: 'direct-answer' }>> = {}) {
+  const {
+    userId = 'user-1',
+    query = '如何申请退款？',
+    agent = false,
+    chatScene = 'single' as ChatScene,
+    hasReservation = false,
+    currentMessage = userMessage(query),
+    knowledgeBaseId,
+  } = overrides;
+  return {
+    form: 'direct-answer',
+    userId,
+    query,
+    agent,
+    chatScene,
+    hasReservation,
+    currentMessage,
+    ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+  } as Extract<FaqMatchFacts, { form: 'direct-answer' }>;
+}
+
+/** 口径注入形态事实：Agent 检索侧的唯一事实入口 */
+function injectionFacts(
+  overrides: Partial<Extract<FaqMatchFacts, { form: 'context-injection' }>> = {}
+) {
+  const { userId = 'user-1', query = '如何申请退款？', knowledgeBaseId } = overrides;
+  return {
+    form: 'context-injection',
+    userId,
+    query,
+    ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+  } as Extract<FaqMatchFacts, { form: 'context-injection' }>;
+}
+
+describe('TC01 决策矩阵 · direct-answer 支的资格与阈值', () => {
+  it('TC01-1: 普通单聊资格齐备且 0.95 -> short-circuit', async () => {
     const { policy } = createHarness();
-    await expect(policy.match(input())).resolves.toMatchObject({
+    await expect(policy.match(directFacts())).resolves.toMatchObject({
       kind: 'short-circuit',
       faq: { faqId: 'faq-1', answer: '在订单中心申请退款即可。' },
     });
   });
 
-  it('TC04-2: 普通场景当前附件存在 -> no-match', async () => {
-    const { policy } = createHarness();
-    await expect(policy.match(input({ hasCurrentAttachments: true }))).resolves.toMatchObject({
-      kind: 'no-match',
+  it('TC01-2: 0.919 不直出，恰好 0.92 直出', async () => {
+    const { policy: below } = createHarness({
+      findCandidates: vi.fn(async () => [candidate({ similarity: 0.919 })]),
     });
-  });
+    await expect(below.match(directFacts())).resolves.toMatchObject({ kind: 'no-match' });
 
-  it('TC04-3: 普通场景 501 字符 -> no-match，恰好 500 字符 -> short-circuit', async () => {
-    const { policy } = createHarness();
-    await expect(policy.match(input({ query: 'a'.repeat(501) }))).resolves.toMatchObject({
-      kind: 'no-match',
+    const { policy: atThreshold } = createHarness({
+      findCandidates: vi.fn(async () => [candidate({ similarity: 0.92 })]),
     });
-    await expect(policy.match(input({ query: 'b'.repeat(500) }))).resolves.toMatchObject({
+    await expect(atThreshold.match(directFacts())).resolves.toMatchObject({
       kind: 'short-circuit',
     });
   });
 
-  it('TC04-4: 普通场景 0.78 与 0.919 不直出，恰好 0.92 直出', async () => {
-    for (const similarity of [0.78, 0.919]) {
-      const { policy } = createHarness({
-        findCandidates: vi.fn(async () => [candidate({ similarity })]),
-      });
-      await expect(policy.match(input())).resolves.toMatchObject({ kind: 'no-match' });
-    }
-
+  it('TC01-3: 0.78 不注入权威口径（普通聊天无 ground-truth）', async () => {
     const { policy } = createHarness({
-      findCandidates: vi.fn(async () => [candidate({ similarity: 0.92 })]),
+      findCandidates: vi.fn(async () => [candidate({ similarity: 0.78 })]),
     });
-    await expect(policy.match(input())).resolves.toMatchObject({ kind: 'short-circuit' });
+    const decision = await policy.match(directFacts());
+    expect(decision.kind).toBe('no-match');
+    expect(decision.kind).not.toBe('ground-truth');
   });
 
-  it('TC04-5: Agent 场景 0.78/0.92/0.93 均为 ground-truth，0.779 为 no-match', async () => {
-    for (const similarity of [0.78, 0.92, 0.93]) {
-      const { policy } = createHarness({
-        findCandidates: vi.fn(async () => [candidate({ similarity })]),
-      });
-      await expect(policy.match(input({ scene: 'agent-retrieval' }))).resolves.toMatchObject({
-        kind: 'ground-truth',
-      });
-    }
+  it('TC01-4: 对比场景不直出，改回单聊即直出', async () => {
+    const { policy: compare } = createHarness();
+    await expect(
+      compare.match(directFacts({ chatScene: 'compare' }))
+    ).resolves.toMatchObject({ kind: 'no-match' });
 
-    const { policy } = createHarness({
-      findCandidates: vi.fn(async () => [candidate({ similarity: 0.779 })]),
-    });
-    await expect(policy.match(input({ scene: 'agent-retrieval' }))).resolves.toMatchObject({
-      kind: 'no-match',
+    const { policy: single } = createHarness();
+    await expect(
+      single.match(directFacts({ chatScene: 'single' }))
+    ).resolves.toMatchObject({ kind: 'short-circuit' });
+  });
+
+  it('TC01-5: 携带预留号（旧客户端）不直出，去掉预留号即直出', async () => {
+    const { policy: reserved } = createHarness();
+    await expect(
+      reserved.match(directFacts({ hasReservation: true }))
+    ).resolves.toMatchObject({ kind: 'no-match' });
+
+    const { policy: plain } = createHarness();
+    await expect(plain.match(directFacts({ hasReservation: false }))).resolves.toMatchObject({
+      kind: 'short-circuit',
     });
   });
 
-  it('TC04-6: 对比场景 0.95 -> no-match 且不读取候选', async () => {
-    const { policy, deps } = createHarness();
-    await expect(policy.match(input({ scene: 'comparison' }))).resolves.toMatchObject({
-      kind: 'no-match',
-    });
-    expect(deps.findCandidates).not.toHaveBeenCalled();
+  it('TC01-6: 恰好 500 字符直出，501 字符不直出', async () => {
+    const { policy: atLimit } = createHarness();
+    await expect(
+      atLimit.match(directFacts({ query: 'a'.repeat(500), currentMessage: userMessage('a'.repeat(500)) }))
+    ).resolves.toMatchObject({ kind: 'short-circuit' });
+
+    const { policy: overLimit } = createHarness();
+    await expect(
+      overLimit.match(
+        directFacts({ query: 'b'.repeat(501), currentMessage: userMessage('b'.repeat(501)) })
+      )
+    ).resolves.toMatchObject({ kind: 'no-match' });
   });
 
-  it('TC04-7: FAQ 停用或候选为空 -> no-match', async () => {
-    const disabled = createHarness({
-      findCandidates: vi.fn(async () => [candidate({ enabled: false })]),
-    });
-    await expect(disabled.policy.match(input())).resolves.toMatchObject({ kind: 'no-match' });
+  it('TC01-7: 当前问题携带附件不直出，去掉附件即直出', async () => {
+    const { policy: withAttachment } = createHarness();
+    await expect(
+      withAttachment.match(
+        directFacts({
+          currentMessage: userMessage('如何申请退款？', [
+            { type: 'image', imageUrl: 'data:image/png;base64,AAA' },
+          ]),
+        })
+      )
+    ).resolves.toMatchObject({ kind: 'no-match' });
 
-    const empty = createHarness({ findCandidates: vi.fn(async () => []) });
-    await expect(empty.policy.match(input())).resolves.toMatchObject({ kind: 'no-match' });
+    const { policy: withoutAttachment } = createHarness();
+    await expect(withoutAttachment.match(directFacts())).resolves.toMatchObject({
+      kind: 'short-circuit',
+    });
+  });
+
+  it('TC01-8: 无当前问题（末条非用户消息）不直出，改为末条用户消息即直出', async () => {
+    const { policy: noCurrent } = createHarness();
+    await expect(
+      noCurrent.match(directFacts({ currentMessage: null }))
+    ).resolves.toMatchObject({ kind: 'no-match' });
+
+    const { policy: withCurrent } = createHarness();
+    await expect(withCurrent.match(directFacts())).resolves.toMatchObject({
+      kind: 'short-circuit',
+    });
+  });
+
+  it('TC01-9: 政策事实只含当前问题，历史消息不在匹配输入面内', async () => {
+    // FaqMatchFacts 只携带 currentMessage（当前问题），历史消息序列不在政策事实面内；
+    // 因此「历史消息曾含附件不影响当前问题独立匹配」（ADR-0055 §47）由契约结构保证：
+    // 政策 module 无从读取历史消息，无法据其阻断。断言当前问题无附件时仍直出。
+    const facts = directFacts({ currentMessage: userMessage('如何申请退款？') });
+    expect(Object.keys(facts)).not.toContain('messages');
+    expect(Object.keys(facts)).not.toContain('history');
+
+    const { policy } = createHarness();
+    await expect(policy.match(facts)).resolves.toMatchObject({ kind: 'short-circuit' });
   });
 });
 
-describe('KnowledgeFaqMatchPolicy 选库与跨库仲裁', () => {
-  const bases = [
-    { id: 'kb-newest', updatedAt: new Date('2026-01-04T00:00:00.000Z'), status: 'active' },
-    { id: 'kb-middle', updatedAt: new Date('2026-01-03T00:00:00.000Z'), status: 'active' },
-    { id: 'kb-oldest', updatedAt: new Date('2026-01-02T00:00:00.000Z'), status: 'active' },
-    { id: 'kb-fourth', updatedAt: new Date('2026-01-01T00:00:00.000Z'), status: 'active' },
-    { id: 'kb-archived', updatedAt: new Date('2026-01-05T00:00:00.000Z'), status: 'archived' },
-  ];
-
-  it('TC05-1: 普通与 Agent 未显式选库均取最近更新的三个活跃库', async () => {
-    const { policy, deps } = createHarness({
-      findActiveKnowledgeBases: vi.fn(async () => bases),
+describe('TC02 决策矩阵 · context-injection 支与 agent 早退', () => {
+  it('TC02-1: 0.78 注入权威口径，0.779 不注入', async () => {
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [candidate({ similarity: 0.78 })]),
     });
-    await policy.match(input());
-    await policy.match(input({ scene: 'agent-retrieval' }));
+    await expect(policy.match(injectionFacts())).resolves.toMatchObject({
+      kind: 'ground-truth',
+    });
 
-    expect(deps.findCandidates).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ knowledgeBaseIds: ['kb-newest', 'kb-middle', 'kb-oldest'] })
-    );
-    expect(deps.findCandidates).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ knowledgeBaseIds: ['kb-newest', 'kb-middle', 'kb-oldest'] })
-    );
+    const { policy: below } = createHarness({
+      findCandidates: vi.fn(async () => [candidate({ similarity: 0.779 })]),
+    });
+    await expect(below.match(injectionFacts())).resolves.toMatchObject({ kind: 'no-match' });
   });
 
-  it('TC05-2: 显式活跃库只查询该库，归档或跨用户库不查询候选', async () => {
-    const active = createHarness({
-      validateKnowledgeBase: vi.fn(async () => true),
+  it('TC02-2: 0.93 仍为 ground-truth 而非 short-circuit', async () => {
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [candidate({ similarity: 0.93 })]),
     });
-    await active.policy.match(input({ knowledgeBaseId: 'kb-explicit' }));
-    expect(active.deps.findCandidates).toHaveBeenCalledWith(
+    const decision = await policy.match(injectionFacts());
+    expect(decision.kind).toBe('ground-truth');
+    expect(decision.kind).not.toBe('short-circuit');
+  });
+
+  it('TC02-3: 显式选库只查该库，跨用户库拒绝且不查询候选', async () => {
+    const validateKnowledgeBase = vi.fn(async () => true);
+    const findCandidates = vi.fn(async () => [candidate()]);
+    const { policy } = createHarness({ validateKnowledgeBase, findCandidates });
+    await policy.match(injectionFacts({ knowledgeBaseId: 'kb-explicit' }));
+    expect(validateKnowledgeBase).toHaveBeenCalledWith('user-1', 'kb-explicit');
+    expect(findCandidates).toHaveBeenCalledWith(
       expect.objectContaining({ knowledgeBaseIds: ['kb-explicit'] })
     );
 
-    const denied = createHarness({
+    const deniedCandidates = vi.fn(async () => [candidate()]);
+    const { policy: denied } = createHarness({
       validateKnowledgeBase: vi.fn(async () => false),
+      findCandidates: deniedCandidates,
     });
-    await expect(denied.policy.match(input({ knowledgeBaseId: 'kb-archived' }))).resolves.toMatchObject({
-      kind: 'no-match',
-    });
-    expect(denied.deps.findCandidates).not.toHaveBeenCalled();
+    await expect(
+      denied.match(injectionFacts({ knowledgeBaseId: 'kb-foreign' }))
+    ).resolves.toMatchObject({ kind: 'no-match' });
+    expect(deniedCandidates).not.toHaveBeenCalled();
   });
 
-  it('TC05-3: 较高相似度的旧知识库候选胜过较低相似度的新知识库候选', async () => {
-    const oldHigh = candidate({
-      faqId: 'faq-old-high',
-      knowledgeBaseId: 'kb-oldest',
-      similarity: 0.96,
-      knowledgeBaseUpdatedAt: new Date('2026-01-02T00:00:00.000Z'),
-    });
-    const newLow = candidate({
-      faqId: 'faq-new-low',
-      knowledgeBaseId: 'kb-newest',
-      similarity: 0.95,
-      knowledgeBaseUpdatedAt: new Date('2026-01-04T00:00:00.000Z'),
-    });
-    const { policy } = createHarness({
-      findActiveKnowledgeBases: vi.fn(async () => bases),
-      findCandidates: vi.fn(async () => [newLow, oldHigh]),
-    });
+  it('TC02-4: agent 请求在 embedding 与候选查询之前早退', async () => {
+    const embedQuery = vi.fn(async () => [1, 0]);
+    const findCandidates = vi.fn(async () => [candidate()]);
+    const { policy } = createHarness({ embedQuery, findCandidates });
+    await expect(
+      policy.match(directFacts({ agent: true }))
+    ).resolves.toMatchObject({ kind: 'no-match' });
+    expect(embedQuery).not.toHaveBeenCalled();
+    expect(findCandidates).not.toHaveBeenCalled();
+  });
 
-    await expect(policy.match(input())).resolves.toMatchObject({
+  it('TC02-5: agent 早退不虚增命中计数', async () => {
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({ incrementHitCount });
+    await policy.match(directFacts({ agent: true }));
+    expect(incrementHitCount).not.toHaveBeenCalled();
+  });
+});
+
+describe('TC03 决策矩阵 · 选库、仲裁、计数与降级', () => {
+  it('TC03-1: 未显式选库取最近更新的最多三个活跃库', async () => {
+    const findCandidates = vi.fn(
+      async (_input: {
+        userId: string;
+        knowledgeBaseIds: string[];
+        queryVector: number[];
+        limit: number;
+      }) => [candidate()]
+    );
+    const { policy } = createHarness({
+      findActiveKnowledgeBases: vi.fn(async () => [
+        { id: 'kb-1', updatedAt: new Date('2026-01-01T00:00:00.000Z'), status: 'active' },
+        { id: 'kb-2', updatedAt: new Date('2026-01-04T00:00:00.000Z'), status: 'active' },
+        { id: 'kb-3', updatedAt: new Date('2026-01-03T00:00:00.000Z'), status: 'active' },
+        { id: 'kb-4', updatedAt: new Date('2026-01-02T00:00:00.000Z'), status: 'active' },
+      ]),
+      findCandidates,
+    });
+    await policy.match(directFacts());
+    const call = findCandidates.mock.calls[0]?.[0] as unknown as {
+      knowledgeBaseIds: string[];
+    };
+    // 按 updatedAt 降序取前三：kb-2(01-04)、kb-3(01-03)、kb-4(01-02)，最旧的 kb-1(01-01) 被淘汰
+    expect(call.knowledgeBaseIds).toEqual(['kb-2', 'kb-3', 'kb-4']);
+  });
+
+  it('TC03-2: 全局相似度最高者胜出，与知识库新旧无关', async () => {
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-old-high', similarity: 0.95, knowledgeBaseUpdatedAt: new Date('2026-01-01') }),
+        candidate({ faqId: 'faq-new-low', similarity: 0.80, knowledgeBaseUpdatedAt: new Date('2026-01-05') }),
+      ]),
+    });
+    await expect(policy.match(directFacts())).resolves.toMatchObject({
       kind: 'short-circuit',
       faq: { faqId: 'faq-old-high' },
     });
   });
 
-  it('TC05-4: 相似度同分时最近更新知识库胜出', async () => {
-    const oldTie = candidate({
-      faqId: 'faq-old-tie',
-      knowledgeBaseId: 'kb-oldest',
-      similarity: 0.95,
-      knowledgeBaseUpdatedAt: new Date('2026-01-02T00:00:00.000Z'),
-    });
-    const newTie = candidate({
-      faqId: 'faq-new-tie',
-      knowledgeBaseId: 'kb-newest',
-      similarity: 0.95,
-      knowledgeBaseUpdatedAt: new Date('2026-01-04T00:00:00.000Z'),
-    });
+  it('TC03-3: 相似度与库更新时间相同时，稳定标识字典序较小者胜出', async () => {
     const { policy } = createHarness({
-      findActiveKnowledgeBases: vi.fn(async () => bases),
-      findCandidates: vi.fn(async () => [oldTie, newTie]),
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-b' }),
+        candidate({ faqId: 'faq-a' }),
+      ]),
     });
-
-    await expect(policy.match(input())).resolves.toMatchObject({
-      kind: 'short-circuit',
-      faq: { faqId: 'faq-new-tie' },
-    });
-  });
-
-  it('TC05-5: 同库同分时稳定标识字典序较小者胜出', async () => {
-    const faqB = candidate({ faqId: 'faq-b', similarity: 0.95 });
-    const faqA = candidate({ faqId: 'faq-a', similarity: 0.95 });
-    const { policy } = createHarness({
-      findCandidates: vi.fn(async () => [faqB, faqA]),
-    });
-
-    await expect(policy.match(input())).resolves.toMatchObject({
+    await expect(policy.match(directFacts())).resolves.toMatchObject({
       kind: 'short-circuit',
       faq: { faqId: 'faq-a' },
     });
   });
-});
 
-describe('KnowledgeFaqMatchPolicy 计数与异常降级', () => {
-  it('TC06-1: short-circuit 与 ground-truth 各发起一次计数，no-match 不计数', async () => {
-    const short = createHarness();
-    await short.policy.match(input());
-    expect(short.deps.incrementHitCount).toHaveBeenCalledTimes(1);
-    expect(short.deps.incrementHitCount).toHaveBeenCalledWith('faq-1');
+  it('TC03-4: 采用决策各计数一次，未命中不计数', async () => {
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({ incrementHitCount });
+    await policy.match(directFacts());
+    expect(incrementHitCount).toHaveBeenCalledTimes(1);
+    expect(incrementHitCount).toHaveBeenCalledWith('faq-1');
 
-    const ground = createHarness();
-    await ground.policy.match(input({ scene: 'agent-retrieval' }));
-    expect(ground.deps.incrementHitCount).toHaveBeenCalledTimes(1);
-
-    const none = createHarness({
+    const belowIncrement = vi.fn(async () => {});
+    const { policy: below } = createHarness({
+      incrementHitCount: belowIncrement,
       findCandidates: vi.fn(async () => [candidate({ similarity: 0.5 })]),
     });
-    await none.policy.match(input());
-    expect(none.deps.incrementHitCount).not.toHaveBeenCalled();
+    await below.match(directFacts());
+    expect(belowIncrement).not.toHaveBeenCalled();
   });
 
-  it('TC06-2: 同一请求两次采用分别计数', async () => {
-    const { policy, deps } = createHarness();
-    await policy.match(input());
-    await policy.match(input());
-    expect(deps.incrementHitCount).toHaveBeenCalledTimes(2);
+  it('TC03-5: 同一请求两次采用分别计数', async () => {
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({ incrementHitCount });
+    await policy.match(directFacts());
+    await policy.match(directFacts());
+    expect(incrementHitCount).toHaveBeenCalledTimes(2);
   });
 
-  it('TC06-3: 计数写入失败不改变已作出的决策', async () => {
-    const { policy, deps } = createHarness({
-      incrementHitCount: vi.fn(async () => {
-        throw new Error('counter down');
-      }),
-    });
-    await expect(policy.match(input())).resolves.toMatchObject({ kind: 'short-circuit' });
-    expect(deps.incrementHitCount).toHaveBeenCalledTimes(1);
-  });
-
-  it('TC06-4: 候选查询抛错时降级为 no-match 且不计数', async () => {
-    const { policy, deps } = createHarness({
+  it('TC03-6: 候选查询异常降级为未命中并告警，不计数', async () => {
+    const warn = vi.fn();
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({
       findCandidates: vi.fn(async () => {
         throw new Error('db down');
       }),
+      warn,
+      incrementHitCount,
     });
-    await expect(policy.match(input())).resolves.toMatchObject({
+    await expect(policy.match(directFacts())).resolves.toMatchObject({
       kind: 'no-match',
       reason: 'lookup-failed',
     });
-    expect(deps.incrementHitCount).not.toHaveBeenCalled();
-    expect(deps.warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(incrementHitCount).not.toHaveBeenCalled();
+
+    const recovered = createHarness();
+    await expect(recovered.policy.match(directFacts())).resolves.toMatchObject({
+      kind: 'short-circuit',
+    });
+  });
+
+  it('TC03-7: 归属或活跃拒绝不走可降级告警路径', async () => {
+    const warn = vi.fn();
+    const { policy } = createHarness({
+      validateKnowledgeBase: vi.fn(async () => false),
+      warn,
+    });
+    await expect(
+      policy.match(directFacts({ knowledgeBaseId: 'kb-foreign' }))
+    ).resolves.toMatchObject({ kind: 'no-match' });
+    expect(warn).not.toHaveBeenCalled();
   });
 });

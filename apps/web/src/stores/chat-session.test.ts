@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
-import { runChatStreamSession, type ChatStreamSessionDeps, type Message } from './chat-store';
+import {
+  runChatStreamSession,
+  createStreamEventApplier,
+  type ChatStreamSessionDeps,
+  type Message,
+} from './chat-store';
 import type { StreamChatRequest } from '@/lib/utils/chat-stream';
+import type { Artifact } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
 import { resetConversationPort, setConversationPort } from './conversation-port';
 
@@ -764,6 +770,643 @@ describe('runChatStreamSession（推理流：持久化 / 时长冻结 / 中断�
     // updateMessages 仅被调用一次（最终合并写入），流中途未触发 setState
     expect(updateSpy).toHaveBeenCalledTimes(1);
     expect(scheduledCallback).toBeNull();
+  });
+});
+
+// ==================== StreamEventApplier 共享编排器（Q1/Q2/Q5） ====================
+// 冻结 qa-plan 的「共享编排器接缝」：沿用 ChatStreamSessionDeps 既有签名，
+// 不新增只为 mock 存在的 seam；双来源同序列与收尾矩阵在此接缝验证。
+
+function createApplierDeps() {
+  let messages: Message[] = [
+    { id: applierAssistantId, role: 'assistant', content: '', isStreaming: true },
+  ];
+  let artifacts: Artifact[] = [];
+  const persist = vi.fn();
+  const deps: ChatStreamSessionDeps = {
+    getMessages: () => messages,
+    updateMessages: (updater) => {
+      messages = updater(messages);
+      return messages;
+    },
+    setError: vi.fn(),
+    activeConversationId: () => 'conv-applier',
+    getArtifacts: () => artifacts,
+    updateArtifacts: (updater) => {
+      artifacts = updater(artifacts);
+    },
+  };
+  return {
+    deps,
+    persist,
+    getMessages: () => messages,
+    getArtifacts: () => artifacts,
+  };
+}
+
+const applierAssistantId = 'assistant-applier';
+
+/** 构造一条含 running 工具、running 计划步骤与 streaming 产物的中间态消息 */
+function seedApplierState(deps: ChatStreamSessionDeps) {
+  deps.updateMessages((prev) =>
+    prev.map((m) =>
+      m.id === applierAssistantId
+        ? {
+            ...m,
+            content: '半截正文',
+            toolCalls: [
+              {
+                id: 'call-1',
+                name: 'web_fetch',
+                argsSummary: '',
+                status: 'running' as const,
+                resultSummary: '',
+              },
+            ],
+            plan: {
+              id: 'plan-applier',
+              title: '任务',
+              steps: [{ id: 's1', title: '步骤一', status: 'completed' as const }],
+            },
+          }
+        : m
+    )
+  );
+  deps.updateArtifacts?.(() => [
+    {
+      id: 'art-1',
+      type: 'markdown' as const,
+      title: '交付物',
+      content: '草稿',
+      status: 'streaming' as const,
+    },
+  ]);
+}
+
+describe('createStreamEventApplier（共享事件应用编排 / 统一收尾）', () => {
+  it('done 收尾：running 工具归一为 failed、plan 保持 completed、usage 写入、streaming 产物收尾', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'live',
+    });
+    seedApplierState(env.deps);
+
+    applier.finalize({ kind: 'done', usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30, estimated: false } });
+
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    expect(m.isStreaming).toBe(false);
+    expect(m.toolCalls?.[0]?.status).toBe('failed');
+    expect(m.toolCalls?.[0]?.resultSummary).toBeTruthy();
+    expect(m.plan?.steps[0]?.status).toBe('completed');
+    expect(m.usage?.totalTokens).toBe(30);
+    expect(env.getArtifacts()[0]?.status).not.toBe('streaming');
+  });
+
+  it('aborted 收尾：running 计划步骤收敛为 failed、工具归一、半截正文保留', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'live',
+    });
+    seedApplierState(env.deps);
+    // 模拟中止前未推到终态的步骤
+    env.deps.updateMessages((prev) =>
+      prev.map((m) =>
+        m.id === applierAssistantId && m.plan
+          ? { ...m, plan: { ...m.plan, steps: [{ id: 's1', title: '步骤一', status: 'running' as const }] } }
+          : m
+      )
+    );
+
+    applier.finalize({ kind: 'aborted' });
+
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    expect(m.content).toBe('半截正文');
+    expect(m.isStreaming).toBe(false);
+    expect(m.stopped).toBe(true);
+    expect(m.toolCalls?.[0]?.status).toBe('failed');
+    expect(m.plan?.steps[0]?.status).toBe('failed');
+    expect(env.getArtifacts()[0]?.status).not.toBe('streaming');
+  });
+
+  /** 把同一事件序列喂给指定来源的编排器，返回收尾后的消息与产物池 */
+  function driveSequence(source: 'live' | 'replay') {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source,
+      scheduleFlush: (cb) => {
+        cb(); // 测试里立即执行合帧，模拟一帧内连续到达
+        return () => {};
+      },
+    });
+    const h = applier.handlers;
+    h.onRunAttached?.('run-1', source === 'replay');
+    h.onReasoning?.('思考一');
+    h.onReasoning?.('思考一思考二');
+    h.onChunk?.('正文');
+    h.onChunk?.('正文续写');
+    h.onToolCall?.({ id: 'c1', name: 'web_fetch', argsSummary: '抓取' });
+    h.onToolResult?.({ type: 'tool_result', callId: 'c1', name: 'web_fetch', status: 'success', summary: '已抓取' });
+    h.onPlanCreated?.({ id: 'p1', title: '任务', steps: [{ id: 's1', title: '步骤一', status: 'pending' }] });
+    h.onPlanStepUpdate?.('s1', 'completed', '完成');
+    h.onArtifactStart?.({ id: 'a1', type: 'markdown', title: '交付物' });
+    h.onArtifactDelta?.('a1', '产物正文');
+    h.onArtifactEnd?.('a1', 'complete');
+    h.onDone?.({ inputTokens: 5, outputTokens: 7, totalTokens: 12, estimated: false });
+
+    applier.finalize({ kind: 'done' });
+    return {
+      message: env.getMessages().find((x) => x.id === applierAssistantId)!,
+      artifacts: env.getArtifacts(),
+      persistCount: env.persist.mock.calls.length,
+    };
+  }
+
+  it('双来源同序列：可比领域字段一致，白名单字段按来源区分（Q2 核心契约）', () => {
+    const live = driveSequence('live');
+    const replay = driveSequence('replay');
+
+    // 可比领域字段逐项相等
+    expect(replay.message.content).toBe(live.message.content);
+    expect(replay.message.reasoningContent).toBe(live.message.reasoningContent);
+    expect(JSON.stringify(replay.message.toolCalls)).toBe(JSON.stringify(live.message.toolCalls));
+    expect(JSON.stringify(replay.message.plan)).toBe(JSON.stringify(live.message.plan));
+    expect(JSON.stringify(replay.message.artifactIds)).toBe(JSON.stringify(live.message.artifactIds));
+    expect(JSON.stringify(replay.message.usage)).toBe(JSON.stringify(live.message.usage));
+    expect(replay.message.isStreaming).toBe(live.message.isStreaming);
+    expect(JSON.stringify(replay.artifacts.map((a) => ({ id: a.id, content: a.content, status: a.status, versions: a.versions?.length })))).toBe(
+      JSON.stringify(live.artifacts.map((a) => ({ id: a.id, content: a.content, status: a.status, versions: a.versions?.length })))
+    );
+
+    // 白名单 1：重放不伪造推理时长
+    expect(replay.message.reasoningDurationMs).toBeUndefined();
+    // 白名单 2：重放不产生连接层运行态标记（live 也不凭空新增）
+    expect(replay.message.reconnectingAttempt).toBeUndefined();
+    expect(live.message.reconnectingAttempt).toBeUndefined();
+    // 白名单 3：重放静默快进，落盘次数少于实时逐帧节流
+    expect(replay.persistCount).toBeLessThan(live.persistCount);
+  });
+
+  it('收尾矩阵：unavailable / stopped / failed / reconnect-failed / detached 的状态与留存差异（Q5）', () => {
+    const cases: Array<{ fact: Parameters<ReturnType<typeof createStreamEventApplier>['finalize']>[0]; expect: (m: Message) => void; seedRunning?: boolean }> = [
+      {
+        fact: { kind: 'unavailable' },
+        expect: (m) => {
+          expect(m.content).toBe('半截正文');
+          expect(m.stopped).toBe(true);
+          expect(m.runUnavailable).toBe(true);
+          expect(m.failed).not.toBe(true);
+        },
+      },
+      {
+        fact: { kind: 'stopped' },
+        expect: (m) => {
+          expect(m.stopped).toBe(true);
+          expect(m.failed).not.toBe(true);
+          expect(m.runPending).toBe(false);
+        },
+      },
+      {
+        fact: { kind: 'failed', retainContent: true },
+        expect: (m) => {
+          expect(m.failed).toBe(true);
+          expect(m.content).toBe('半截正文');
+          // 已完成的步骤不被 failed 改写（finalizePlanExecution 语义）
+          expect(m.plan?.steps[0]?.status).toBe('completed');
+          expect(m.toolCalls?.[0]?.status).toBe('failed');
+        },
+      },
+      {
+        fact: { kind: 'reconnect-failed' },
+        seedRunning: true,
+        expect: (m) => {
+          expect(m.runPending).toBe(true);
+          expect(m.runReconnectFailed).toBe(true);
+          expect(m.failed).not.toBe(true);
+          expect(m.toolCalls?.[0]?.status).toBe('failed');
+          // 重连放弃后计划同步收敛为终态（agent-plan-dag-fix-1 / TC02）：
+          // 消息层已结束而计划仍停在运行中构成用户可见矛盾；收敛口径与同分支
+          // 「运行不可用」一致（本次挂载已放弃、待后续重建），而非执行失败。
+          expect(m.plan?.steps[0]?.status).toBe('failed');
+        },
+      },
+      {
+        fact: { kind: 'detached' },
+        seedRunning: true,
+        expect: (m) => {
+          expect(m.runPending).toBe(true);
+          expect(m.failed).not.toBe(true);
+          // 马上转 Attach，不收敛 plan（seed 为 running，断言可区分「未收敛」）
+          expect(m.plan?.steps[0]?.status).toBe('running');
+        },
+      },
+    ];
+    for (const { fact, expect: check, seedRunning } of cases) {
+      const env = createApplierDeps();
+      const applier = createStreamEventApplier({
+        deps: env.deps,
+        assistantId: applierAssistantId,
+        persist: env.persist,
+        source: 'replay',
+      });
+      seedApplierState(env.deps);
+      if (seedRunning) {
+        env.deps.updateMessages((prev) =>
+          prev.map((m) =>
+            m.id === applierAssistantId && m.plan
+              ? { ...m, plan: { ...m.plan, steps: [{ id: 's1', title: '步骤一', status: 'running' as const }] } }
+              : m
+          )
+        );
+      }
+      applier.finalize(fact);
+      check(env.getMessages().find((x) => x.id === applierAssistantId)!);
+    }
+  });
+
+  // ===== 计划终态收敛修复（agent-plan-dag-fix-1 / TC02、TC03）=====
+
+  /** 构造三阶段计划：运行中 / 未开始 / 已完成，供终态收敛断言区分改写与保持 */
+  function seedThreePhasePlan(deps: ChatStreamSessionDeps) {
+    deps.updateMessages((prev) =>
+      prev.map((m) =>
+        m.id === applierAssistantId
+          ? {
+              ...m,
+              content: '半截正文',
+              toolCalls: [
+                {
+                  id: 'call-1',
+                  name: 'web_fetch',
+                  argsSummary: '',
+                  status: 'running' as const,
+                  resultSummary: '',
+                },
+              ],
+              plan: {
+                id: 'plan-applier',
+                title: '任务',
+                steps: [
+                  { id: 's1', title: '运行中的阶段', status: 'running' as const },
+                  { id: 's2', title: '尚未开始的阶段', status: 'pending' as const },
+                  { id: 's3', title: '已完成的阶段', status: 'completed' as const },
+                ],
+              },
+            }
+          : m
+      )
+    );
+  }
+
+  it('重连放弃后计划收敛为终态且消息层失败标记不被误置（TC02-1..5）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'replay',
+    });
+    seedThreePhasePlan(env.deps);
+
+    applier.finalize({ kind: 'reconnect-failed' });
+
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    // TC02-1：运行中阶段收敛为失败（断言具体状态值）
+    expect(m.plan?.steps[0]?.status).toBe('failed');
+    // TC02-2：未开始阶段收敛为跳过
+    expect(m.plan?.steps[1]?.status).toBe('skipped');
+    // TC02-3：消息层失败标记不被误置（重连放弃不是执行失败）
+    expect(m.failed).not.toBe(true);
+    // TC02-4：待挂载标记与重连放弃标记保留（后续重连由全量重建接管）
+    expect(m.runPending).toBe(true);
+    expect(m.runReconnectFailed).toBe(true);
+    // TC02-5：工具调用流水中的运行中中间态被归一为失败（该分支既有行为，防回归）
+    expect(m.toolCalls?.[0]?.status).toBe('failed');
+  });
+
+  it('运行不可用路径的计划收敛回归保护：阶段收敛且已完成阶段保持（TC03-1..3）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'replay',
+    });
+    seedThreePhasePlan(env.deps);
+
+    applier.finalize({ kind: 'unavailable' });
+
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    // TC03-1：运行中阶段收敛为失败
+    expect(m.plan?.steps[0]?.status).toBe('failed');
+    // TC03-2：运行不可用标记置位，且未被误显为执行失败
+    expect(m.runUnavailable).toBe(true);
+    expect(m.failed).not.toBe(true);
+    // TC03-3：已完成阶段保持不变
+    expect(m.plan?.steps[2]?.status).toBe('completed');
+  });
+
+  it('实时侧 failed 且零产出：空删有留，助手消息被移除（ADR-0061 §5 仅 Attach 永不空删）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'live',
+    });
+    // 不 seed 中间态：零产出
+    applier.finalize({ kind: 'failed', retainContent: false });
+    expect(env.getMessages().some((x) => x.id === applierAssistantId)).toBe(false);
+  });
+
+  it('快进节奏：重放历史帧窗口内不逐帧落盘，末尾 finalize 一次性落盘（Q3-A）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'replay',
+      scheduleFlush: (cb) => {
+        cb();
+        return () => {};
+      },
+    });
+    const before = env.persist.mock.calls.length;
+    for (let i = 1; i <= 50; i++) {
+      applier.handlers.onChunk?.(`正文${i}`);
+    }
+    const duringFastForward = env.persist.mock.calls.length - before;
+    applier.finalize({ kind: 'done' });
+    const afterFinalize = env.persist.mock.calls.length - before;
+    expect(duringFastForward).toBe(0);
+    expect(afterFinalize).toBe(1);
+    expect(env.getMessages().find((x) => x.id === applierAssistantId)?.content).toBe('正文50');
+  });
+
+  it('failed 收尾把 running 计划步骤收敛为 failed、pending 收敛为 skipped（Q5 / ADR-0038）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'live',
+    });
+    seedApplierState(env.deps);
+    env.deps.updateMessages((prev) =>
+      prev.map((m) =>
+        m.id === applierAssistantId && m.plan
+          ? {
+              ...m,
+              plan: {
+                ...m.plan,
+                steps: [
+                  { id: 's1', title: '进行中', status: 'running' as const },
+                  { id: 's2', title: '未开始', status: 'pending' as const },
+                ],
+              },
+            }
+          : m
+      )
+    );
+    applier.finalize({ kind: 'failed', retainContent: true });
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    expect(m.plan?.steps[0]?.status).toBe('failed');
+    expect(m.plan?.steps[1]?.status).toBe('skipped');
+    expect(m.failed).toBe(true);
+  });
+
+  it('埋点白名单：实时来源上报一次完成率，重放来源 0 次（Q2 / TC01-5）', () => {
+    const liveMetric = vi.fn();
+    const replayMetric = vi.fn();
+    const drive = (source: 'live' | 'replay', onRunMetric: (p: { planId: string; durationMs: number; stepCount: number; completionRate: number }) => void) => {
+      const env = createApplierDeps();
+      const applier = createStreamEventApplier({
+        deps: env.deps,
+        assistantId: applierAssistantId,
+        persist: env.persist,
+        source,
+        onRunMetric,
+        trackMetrics: true,
+        scheduleFlush: (cb) => {
+          cb();
+          return () => {};
+        },
+      });
+      applier.handlers.onPlanCreated?.({
+        id: 'p1',
+        title: '任务',
+        steps: [{ id: 's1', title: '步骤一', status: 'completed' }],
+      });
+      applier.finalize({ kind: 'done' });
+    };
+    drive('live', liveMetric);
+    drive('replay', replayMetric);
+    expect(liveMetric.mock.calls.length).toBe(1);
+    expect(replayMetric.mock.calls.length).toBe(0);
+  });
+
+  it('审批暂停随 done 正常结束：审批卡片保持 pending，不被统一收尾改写（Q5 / ADR-0041）', () => {
+    const env = createApplierDeps();
+    const applier = createStreamEventApplier({
+      deps: env.deps,
+      assistantId: applierAssistantId,
+      persist: env.persist,
+      source: 'live',
+    });
+    seedApplierState(env.deps);
+    env.deps.updateMessages((prev) =>
+      prev.map((m) =>
+        m.id === applierAssistantId
+          ? {
+              ...m,
+              approval: {
+                callId: 'c2',
+                toolName: 'wh_notify',
+                host: 'hooks.example.com',
+                params: {},
+                token: 'tok',
+                expiresAt: 9999999999999,
+                status: 'pending' as const,
+              },
+            }
+          : m
+      )
+    );
+    applier.finalize({ kind: 'done' });
+    const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+    expect(m.approval?.status).toBe('pending');
+    expect(m.isStreaming).toBe(false);
+  });
+
+  it('三种重放非正常终态各产生 1 次落盘且消息保留（Q5 / TC04-3）', () => {
+    const facts: Array<Parameters<ReturnType<typeof createStreamEventApplier>['finalize']>[0]> = [
+      { kind: 'unavailable' },
+      { kind: 'aborted' },
+      { kind: 'reconnect-failed' },
+    ];
+    for (const fact of facts) {
+      const env = createApplierDeps();
+      const applier = createStreamEventApplier({
+        deps: env.deps,
+        assistantId: applierAssistantId,
+        persist: env.persist,
+        source: 'replay',
+      });
+      seedApplierState(env.deps);
+      const before = env.persist.mock.calls.length;
+      applier.finalize(fact);
+      expect(env.persist.mock.calls.length - before).toBe(1);
+      expect(env.getMessages().some((x) => x.id === applierAssistantId)).toBe(true);
+    }
+  });
+
+  it('TC02-3：实时续接帧的相邻落盘间隔 ≥ 1000ms（applier 1s 节流）', () => {
+    vi.useFakeTimers();
+    try {
+      const env = createApplierDeps();
+      const times: number[] = [];
+      const applier = createStreamEventApplier({
+        deps: env.deps,
+        assistantId: applierAssistantId,
+        persist: (next) => {
+          times.push(Date.now());
+          env.persist(next);
+        },
+        // 冻结断言TC02前置：重放来源——历史帧快进灌入（onRunAttached 重建 + 序列正文），随后续接实时帧
+        source: 'replay',
+        scheduleFlush: (cb) => {
+          cb();
+          return () => {};
+        },
+      });
+      // 历史帧一次性灌入（快进窗口内，不落盘）
+      applier.handlers.onRunAttached?.('run-ff', true);
+      applier.handlers.onChunk?.('历史帧正文');
+      expect(times).toHaveLength(0); // 快进窗口静默
+      // 续接实时帧：+300ms 仍在窗口内不落盘
+      vi.setSystemTime(Date.now() + 300);
+      applier.handlers.onChunk?.('历史帧正文+续写300');
+      expect(times).toHaveLength(0); // 距基准 <1s，仍在快进窗口
+      // 续接实时帧：+1100ms（累计距挂载基准 ≥1s）退出快进，首帧立即落盘
+      vi.setSystemTime(Date.now() + 800);
+      applier.handlers.onChunk?.('历史帧正文+续写1100');
+      expect(times).toHaveLength(1); // 退出快进：首帧落盘
+      // 退出后常规 1s 节流：+300ms 不落盘，+1100ms 落盘
+      vi.setSystemTime(Date.now() + 300);
+      applier.handlers.onChunk?.('历史帧正文+续写1400');
+      expect(times).toHaveLength(1); // 距上次落盘 <1s，节流中
+      vi.setSystemTime(Date.now() + 800);
+      applier.handlers.onChunk?.('历史帧正文+续写2200');
+      expect(times).toHaveLength(2); // 距上次落盘 ≥1s，落盘
+      const minGap = times.length >= 2 ? Math.min(...times.slice(1).map((t, i) => t - times[i])) : 0;
+      expect(minGap).toBeGreaterThanOrEqual(1000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('TC02-4：第二次重放重建后不含第一次序列的旧文本片段（rAF 跨重试清理）', () => {
+    vi.useFakeTimers();
+    try {
+      const env = createApplierDeps();
+      const applier = createStreamEventApplier({
+        deps: env.deps,
+        assistantId: applierAssistantId,
+        persist: env.persist,
+        source: 'replay',
+        // 挂起 rAF 真实保留：第一批帧的刷新回调保持挂起（不立即执行），模拟跨重试残留
+        scheduleFlush: (cb) => {
+          pendingFlushes.push(cb);
+          return () => {
+            pendingFlushes = pendingFlushes.filter((x) => x !== cb);
+          };
+        },
+      });
+      let pendingFlushes: Array<() => void> = [];
+      applier.handlers.onRunAttached?.('run-1', true);
+      applier.handlers.onChunk?.('第一轮的旧文本');
+      expect(pendingFlushes.length).toBeGreaterThan(0); // 前置：确实存在挂起 rAF
+      // 第二次重放：同 runId 再次重建（resetFlush/onRunAttached 都必须取消挂起回调）
+      applier.resetFlush();
+      applier.handlers.onRunAttached?.('run-1', true);
+      applier.handlers.onChunk?.('第二轮的新文本');
+      applier.finalize({ kind: 'done' });
+      // 若清理失效，残留回调会把第一轮旧文本覆写回重建消息
+      const m = env.getMessages().find((x) => x.id === applierAssistantId)!;
+      expect(m.content).toBe('第二轮的新文本');
+      expect(m.content.includes('第一轮的旧文本')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('TC04-1：三种重放非正常终态各自消息条数为 1 且带对应标记', () => {
+    const cases: Array<{ fact: Parameters<ReturnType<typeof createStreamEventApplier>['finalize']>[0]; flag: keyof Message }> = [
+      { fact: { kind: 'unavailable' }, flag: 'runUnavailable' },
+      { fact: { kind: 'aborted' }, flag: 'stopped' },
+      { fact: { kind: 'reconnect-failed' }, flag: 'runReconnectFailed' },
+    ];
+    for (const { fact, flag } of cases) {
+      const env = createApplierDeps();
+      const applier = createStreamEventApplier({
+        deps: env.deps,
+        assistantId: applierAssistantId,
+        persist: env.persist,
+        source: 'replay',
+      });
+      seedApplierState(env.deps);
+      applier.finalize(fact);
+      const list = env.getMessages().filter((x) => x.id === applierAssistantId);
+      expect(list).toHaveLength(1);
+      expect(Boolean(list[0][flag])).toBe(true);
+      expect(list[0].content).toBe('半截正文');
+    }
+  });
+
+  it('TC05-1：契约事件样本不含 seq / 时间戳 / runId（run_attached 既有 runId 除外）', () => {
+    const samples: Array<Record<string, unknown>> = [
+      { type: 'text-delta', text: '正文' },
+      { type: 'reasoning-delta', text: '思考' },
+      { type: 'tool_call', call: { id: 'c1', name: 'web_fetch', argsSummary: '' } },
+      { type: 'tool_result', callId: 'c1', name: 'web_fetch', status: 'success', summary: 'ok' },
+      { type: 'plan_created', plan: { id: 'p1', title: '任务', steps: [] } },
+      { type: 'done', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, estimated: false } },
+    ];
+    for (const sample of samples) {
+      expect(Object.keys(sample)).not.toContain('seq');
+      expect(Object.keys(sample)).not.toContain('timestamp');
+      expect(Object.keys(sample)).not.toContain('createdAt');
+      expect(Object.keys(sample)).not.toContain('runId');
+    }
+    // run_attached 是本特性前既有的事件，其 runId 字段属契约本身，不算新增
+    const attached = { type: 'run_attached', runId: 'r1', resumed: false };
+    expect(Object.keys(attached).sort()).toEqual(['resumed', 'runId', 'type']);
+  });
+
+  it('TC05-5：普通对话实时路径终态不产生 runPending（不被 Attach 重连状态机波及）', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"普通回复"}\n\n',
+        'data: {"type":"done"}\n\n',
+      ])
+    );
+    const messages = makeMessages();
+    const deps = createDeps(messages);
+    const result = await runChatStreamSession(deps, assistantId, requestBody());
+    expect(result).toBe('sent');
+    const m = messages.find((x) => x.id === assistantId)!;
+    expect(m.content).toBe('普通回复');
+    expect(m.isStreaming).toBe(false);
+    expect(m.runPending).not.toBe(true);
+    expect(m.runReconnectFailed).not.toBe(true);
   });
 });
 

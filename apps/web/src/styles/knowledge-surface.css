@@ -1,0 +1,241 @@
+/* ═══════════════════════════════════════════════════════════════
+   /knowledge 知识库中心 — 森雾 (Quiet Green) 双栏工作台视觉样式
+   - 呼应 /home 首页「知识库」卡片的森雾色系基因
+   - 深浅模式全覆盖（.dark 类级联），避免深色模式下刺眼高光
+   - 去蓝降噪：就绪=柔绿点，失败=柔红胶囊，索引中=柔琥珀脉冲
+   - 移动端优先：无玻璃套玻璃、支持 prefers-reduced-motion
+   ═══════════════════════════════════════════════════════════════ */
+
+.kb-surface-shell {
+  --kb-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --kb-canvas: #f4f7f6;
+  --kb-panel: rgba(255, 255, 255, 0.84);
+  --kb-card: #ffffff;
+  --kb-subtle: #f5f8f7;
+  --kb-border: rgba(15, 23, 42, 0.08);
+  --kb-border-glass: rgba(255, 255, 255, 0.8);
+  --kb-accent: #2f7a59;
+  --kb-accent-soft: rgba(47, 122, 89, 0.1);
+  --kb-accent-border: rgba(47, 122, 89, 0.24);
+  --kb-ink-cta: #14181f;
+  --kb-ink-cta-text: #ffffff;
+  --kb-shadow: 0 12px 32px -14px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.03);
+  background-color: var(--kb-canvas);
+}
+
+.dark .kb-surface-shell {
+  --kb-canvas: #090c0e;
+  --kb-panel: rgba(17, 23, 27, 0.82);
+  --kb-card: #12191e;
+  --kb-subtle: rgba(10, 14, 17, 0.72);
+  --kb-border: rgba(255, 255, 255, 0.09);
+  --kb-border-glass: rgba(255, 255, 255, 0.11);
+  --kb-accent: #5cc495;
+  --kb-accent-soft: rgba(92, 196, 149, 0.14);
+  --kb-accent-border: rgba(92, 196, 149, 0.28);
+  --kb-ink-cta: #34966a;
+  --kb-ink-cta-text: #ffffff;
+  --kb-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.58);
+}
+
+/* 森雾极光氛围底：延伸至左侧悬浮 GlobalSidebar 下方 */
+.kb-ambient-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(28% 58% at 4% 46%, rgba(134, 214, 168, 0.24), transparent 72%),
+    radial-gradient(36% 42% at 88% 12%, rgba(125, 211, 218, 0.18), transparent 70%),
+    radial-gradient(34% 40% at 54% 88%, rgba(167, 232, 198, 0.14), transparent 72%);
+}
+
+.dark .kb-ambient-bg {
+  background:
+    radial-gradient(28% 58% at 4% 46%, rgba(47, 122, 89, 0.2), transparent 72%),
+    radial-gradient(36% 42% at 88% 12%, rgba(56, 189, 248, 0.12), transparent 70%),
+    radial-gradient(34% 40% at 54% 88%, rgba(52, 211, 153, 0.1), transparent 72%);
+}
+
+/* 外层磨砂玻璃工作台容器（内部卡片使用实底，杜绝玻璃套玻璃） */
+.kb-glass-panel {
+  background: var(--kb-panel);
+  border: 1px solid var(--kb-border-glass);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  box-shadow: var(--kb-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.dark .kb-glass-panel {
+  box-shadow: var(--kb-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 左侧知识库列表选中项 */
+.kb-nav-item {
+  position: relative;
+  border: 1px solid transparent;
+  transition:
+    background-color 0.2s var(--kb-ease),
+    border-color 0.2s var(--kb-ease),
+    box-shadow 0.2s var(--kb-ease);
+}
+
+.kb-nav-item:hover {
+  background: rgba(15, 23, 42, 0.035);
+}
+
+.dark .kb-nav-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.kb-nav-item[data-selected='true'] {
+  background: var(--kb-card);
+  border-color: var(--kb-accent-border);
+  box-shadow: 0 8px 20px -12px rgba(47, 122, 89, 0.24);
+}
+
+.kb-nav-item[data-selected='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: var(--kb-accent);
+}
+
+/* 左侧底部森雾材质索引概览卡（全页唯一渐变锚点） */
+.kb-summary-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background:
+    radial-gradient(96% 80% at 94% 6%, #ffffff 0%, rgba(255, 255, 255, 0.92) 38%, transparent 72%),
+    linear-gradient(196deg, #f3faf5 0%, #ccead1 46%, #88c89e 100%);
+}
+
+.dark .kb-summary-card {
+  border-color: rgba(255, 255, 255, 0.12);
+  background:
+    radial-gradient(
+      92% 76% at 14% 96%,
+      rgba(52, 125, 91, 0.34) 0%,
+      rgba(154, 212, 173, 0.12) 48%,
+      transparent 78%
+    ),
+    #111a18;
+}
+
+/* 墨黑 / 森绿主操作按钮（覆盖默认蓝色渐变，保持去蓝降噪） */
+.kb-cta-btn {
+  background-image: none !important;
+  background-color: var(--kb-ink-cta) !important;
+  color: var(--kb-ink-cta-text) !important;
+  box-shadow: 0 8px 20px -8px rgba(20, 24, 31, 0.32) !important;
+  transition: transform 0.16s var(--kb-ease), opacity 0.16s var(--kb-ease);
+}
+
+.kb-cta-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  opacity: 0.92;
+}
+
+.kb-cta-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+/* 实底文档卡片与列表行 */
+.kb-doc-surface {
+  background: var(--kb-card);
+  border: 1px solid var(--kb-border);
+  transition:
+    transform 0.2s var(--kb-ease),
+    border-color 0.2s var(--kb-ease),
+    box-shadow 0.2s var(--kb-ease);
+}
+
+@media (hover: hover) {
+  .kb-doc-surface:hover {
+    border-color: var(--kb-accent-border);
+    box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.12);
+  }
+}
+
+/* 去蓝降噪语义状态胶囊 */
+.kb-status-ready {
+  background: rgba(16, 185, 129, 0.1);
+  color: #0f766e;
+}
+
+.dark .kb-status-ready {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.kb-status-failed {
+  background: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
+}
+
+.dark .kb-status-failed {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.kb-status-processing {
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+}
+
+.dark .kb-status-processing {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+/* 筛选胶囊选中态 */
+.kb-filter-pill[data-active='true'] {
+  background: var(--kb-accent-soft);
+  border-color: var(--kb-accent-border);
+  color: var(--kb-accent);
+}
+
+/* 桌面表格圆角行 */
+.kb-doc-table {
+  border-collapse: separate;
+  border-spacing: 0 6px;
+}
+
+.kb-doc-row {
+  background: var(--kb-card);
+  transition: box-shadow 0.18s var(--kb-ease);
+}
+
+.kb-doc-row:hover {
+  box-shadow: 0 8px 22px -12px rgba(15, 23, 42, 0.12);
+}
+
+.kb-doc-row td {
+  border-top: 1px solid var(--kb-border);
+  border-bottom: 1px solid var(--kb-border);
+}
+
+.kb-doc-row td:first-child {
+  border-left: 1px solid var(--kb-border);
+  border-radius: 14px 0 0 14px;
+}
+
+.kb-doc-row td:last-child {
+  border-right: 1px solid var(--kb-border);
+  border-radius: 0 14px 14px 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-nav-item,
+  .kb-cta-btn,
+  .kb-doc-surface,
+  .kb-doc-row {
+    transition: none !important;
+    transform: none !important;
+  }
+}

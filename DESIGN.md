@@ -3,6 +3,12 @@
 > 本文档是全局视觉与交互主题的唯一标准。所有数值与代码一一对应：`apps/web/src/app/globals.css`、`apps/web/tailwind.config.ts`、`apps/web/src/styles/`（scrollbar.css / ziwei-theme.css）。
 > 规则：新增 UI 必须先查本文档；文档与代码冲突时，改代码对齐文档或改文档记录新决策，二者不得长期分叉。
 
+### 审查分级指引（对齐 ADR-0069）
+
+在 `code-review` `Code` 轴评审 UI 改动时，严格区分两类问题：
+- **`[C<n>]`（规范硬违规与真实缺陷 · 阻断编号，默认本次修）**：可用性、无障碍与明文硬红线（44px 触控热区、`prefers-reduced-motion` 减动效、禁用 eyebrow 小标签、非 §2.2/§2.3/§2.4 白名单硬编码色值、§10 新功能面漏登记、玻璃套玻璃）及已影响行为/生命周期的交互缺陷。
+- **`## 可选建议（不阻断）`（视觉配方与品味建议 · 文末非阻断）**：背景环境光斑搭配、玻璃透明度档位微调、语义字体别名偏好（如 `font-[var(--font-...)]` 与 `font-heading`）与代码抽取偏好——均不作为阻断交付的 `C<n>` 提出，统一放入文末 `## 可选建议（不阻断）`（最多 3 条一句话），不编号、不进分流表、不触发复审；人工显式选修时正常验证闭环。
+
 ---
 
 ## 1. 设计愿景与原则
@@ -55,6 +61,16 @@
 | `#E7C873` 鎏金 / `#A78BFA` 紫微紫 | 紫微夜幕主题双主色 | ziwei-theme.css |
 | `#B47818`（白昼）/ `#F3D17A`（夜幕）琥珀金 | 星盘主轴金句（纯色实现——登记渐变色 `#D9A84E`/`#E7C873` 在白昼底仅 1.94:1/1.45:1 不可读，降深后 3.32:1 过大标题线）；术语小字白昼用 `text-amber-700`（≥4.5:1）、夜幕 `#E7C873` | astrology typewriter-headline、result-view |
 
+**工具域色板（home / knowledge 双页共用）**：
+
+| 色值 | 用途 | 出现位置 |
+| --- | --- | --- |
+| `#0F291E` 森墨 / `#164E35` 森绿（浅色）/ `#8EE0B5` 森亮（深色） | knowledge 双栏工作台的正文与强调色 | knowledge-workspace.tsx、knowledge-surface.css |
+| `#93ACA3` | knowledge 深色模式次要文字（浅色模式用 `#0F291E/70`，不落此灰） | knowledge-workspace.tsx |
+| `#2F7A59`（浅色）/ `#5CC495`（深色） | knowledge 主行动色（`--kb-accent`） | knowledge-surface.css |
+| `#5E84FB` / `#347D5B` / `#D85289` | 首页快捷入口圆点（蓝/绿/玫红三色区分 chat/knowledge/image 目标） | home-content.tsx |
+| `#7D91FF` / `#5D7CFA` | 首页 hero 与激活态渐变（沿用 §2.2 品牌渐变，不新增登记） | home-content.tsx |
+
 shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 渐变 + `shadow-[0_10px_24px_rgba(93,124,250,0.32)]`，`active:scale-[0.98]`。**直接引 `@/components/ui/button`，不要另写渐变按钮**。
 
 ### 2.3 深色表面层级（按场景选，不混用）
@@ -67,6 +83,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 | 命理夜幕层 | dark: `#07080D→#0C0E16→#10131C`；入夜 radial: `#10152E→#0A0E20→#06081A` | destiny-ambient-background |
 | 星盘深空 | `#0D1226`（玻璃 `/[0.88]`）、盘面 `#090E20`；玻璃底座透明度统一 `/[0.88]`、`/[0.92]` 两档（0.85/0.90/0.93/0.95 已归并）；登记特案值：`#0E1430`（移动抽屉底）、`#121832`（hover 档）、`#040711→#0C132B`（舞台渐变起讫）、`/80`、`/75`、`/[0.96]` | astrology 结果页/章节带 |
 | 紫微夜幕面板 | `rgba(12,17,40,0.85)` | ziwei-theme.css |
+| 首页三档画布 | 浅色 `rich #EDF2FA` / `mist #F4F7FB` / `corner #F8F9FB`；深色 `rich #070A14` / `mist #0A0C12` / `corner #0C0D12` | home-surface.css（`data-home-intensity` 驱动，默认 `mist`） |
+| 知识库森雾面板 | 浅色 `底 #F4F7F6` / `卡 #FFFFFF` / `次级面 #F5F8F7`；深色 `底 #090C0E` / `卡 #12191E` / `次级面 rgba(10,14,17,0.72)` | knowledge-surface.css |
 
 ### 2.4 命理专用色板
 
@@ -96,7 +114,9 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 ### 2.5 渐变使用规则
 
 - 渐变只允许三种职能：**品牌识别**（Logo）、**主行动**（CTA 按钮）、**仪式焦点**（hero 标题/金句/播放钮）。装饰性渐变文本禁止扩散。
-- 渐变文字（`bg-clip-text text-transparent`）全项目白名单仅 6 处：global-sidebar Logo、home hero 标题、video 播放键、destiny 主基调卡、astrology 主轴金句与分享卡。新增需评审。其中 astrology 两处当前为**纯色琥珀金实现**（白昼 `#B47818`，登记渐变色白昼对比度不足，见 §2.2），未占用 `bg-clip-text`；改回渐变实现需重新过对比度。
+- 渐变文字（`bg-clip-text text-transparent`）全项目白名单仅 **3 处**：`global-sidebar.tsx` 的 Logo、`video/_components/preview-player.tsx` 的播放键、`destiny/_components/visualization/core-tone-card.tsx` 的主基调卡。新增需评审。**当前为纯色实现、未占用 `bg-clip-text` 的登记项**：astrology 主轴金句与分享卡为纯色琥珀金（白昼 `#B47818`，登记渐变色白昼对比度不足，见 §2.2）；home 原 hero 渐变大标题已随首页改版为纯色问候语标题，**从白名单移除**——二者改回渐变实现都需重新评审并过对比度。
+- **氛围层渐变（ambient layer）不属于渐变文本**：首页 `home-surface.css` 的三档弥散光晕以径向渐变 + 低透明度呈现，无文字承载，不占 §2.5 渐变文字白名单。三档浓度由 `data-home-intensity` 切换（`rich` 饱和参考 / `mist` 轻雾克制·默认 / `corner` 顶角微融），选择持久化到 `localStorage`（key `ai-home-surface-intensity`）；光晕 hover 采用无 `blur` 的柔边径向渐显，避免大模糊的层叠开销。
+- **页面级专属画布色不并入全局语义令牌**：`--home-canvas` / `--kb-canvas` 等只在各自 CSS 作用域内生效，通用组件仍走 §2.1 语义令牌，不得引用页面级变量。
 
 ### 2.6 对比度与文字调色
 
@@ -104,6 +124,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 - 玻璃上的正文：浅色玻璃用 `slate-700` 以上，深色玻璃用 `slate-200` 以上；重要文字 Semibold 以上。
 - **彩色/深空表面上的次要文字从该表面色相调色，不落中性灰**：深空蓝紫表面用夜幕令牌 `dark:text-night-muted`（`#A6AED2`，次要）/ `dark:text-night-faint`（`#828BB0`，微弱与占位符），定义于 tailwind.config.ts `colors.night`；夜幕金局用 amber 调。`dark:text-slate-400` 只允许在中性 slate 表面上使用。
 - 浅色白昼表面的次要文字用 `text-day-muted`（`#64748B`，slate-500 档，白底对比度 ≈4.7:1，过 WCAG AA），定义于 tailwind.config.ts `colors.day`；与夜幕侧 `dark:text-night-faint` 配对使用，替代浅色模式下的 `text-slate-400` 次要文字（白底仅 ≈2.5:1，不达 AA）。
+- **knowledge 森雾色板的实测对比度**（登记值，供后续调整时复核）：浅色底 `#F4F7F6` 上正文 `#0F291E` 达 14.36:1、`#0F291E/70` 合成后 5.59:1、强调 `#164E35` 达 8.96:1；深色底 `#090C0E` 上次要 `#93ACA3` 达 8.10:1、强调 `#8EE0B5` 达 12.59:1。均过 AA（≥4.5:1）。
+- **home 深色画布上的夜幕令牌**：三档画布（`#070A14`/`#0A0C12`/`#0C0D12`）上 `dark:text-night-muted`（`#A6AED2`）为 8.88–9.04:1、`dark:text-night-faint`（`#828BB0`）为 5.79–5.90:1，均过 AA；这三档底比全局深色底 `#0A0B10` 更暗，用夜幕令牌而非 `dark:text-slate-*` 是为了不从该底色相偏离中性灰。
 
 ---
 
@@ -154,8 +176,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 - **玻璃不套玻璃**：G-3 壳内的子卡用实色/半透色，不再开 blur。
 - **玻璃公式 = blur + saturate(150%)**：只 blur 不 saturate 时，底色被白罩+模糊压成白板（「改了没变化」的物理原因）；saturate 让玻璃后的色彩透出来，是材质对比度的主来源，比继续拔底色透明度有效且不脏。压暗遮罩（`bg-slate-900/x + blur-[2px]` 一类，为白色浮字压对比度）**不是玻璃面**，不加 saturate；折叠/禁用态要清玻璃时用 `!backdrop-saturate-100` 归零（Tailwind 按字母序输出，裸 `backdrop-saturate-100` 排在 150 前会被覆盖，必须带 important）。
 - **明度阶梯**：同一页面的玻璃面按职能取档拉开层次——导航/侧栏 G-2 最实 → 内容区实卡（§8.3）居中 → hero/主容器 G-3 最透；不在档外自造中间值（`white/45`、`white/[0.58]` 这类野值禁止）。
-- **边缘高光**：G-2/G-3 壳层带 1px 顶部高光线（绝对定位渐变线或 inset box-shadow；参照 home hero 壳与 global-sidebar 壳的实现），让玻璃边缘「利」起来；实卡深色面同样补 1px 捕光线（`via-white/15` 渐变线，参照 home `FeatureCard`）。
-- **折射内容统一**：以全页静态极光底（/home 的 `.home-aurora-base`）保证各玻璃面磨到同一张底。极光底布局原则——**每个玻璃面后方都要有一团色可磨**：左缘一团纵贯侧栏（`26% 58% at 5% 46%`）、右上一团垫 hero（`88% 16%`）、中下一团垫卡片区（`58% 72%`）；初版三团挤在角落、侧栏后面是白板，已重排（品牌色系 10%~14% 透明度，初版 8% 实测过淡上调）。背景光斑只做慢速漂移、透明度恒定，不用 `animate-pulse` 呼吸（明暗闪烁会破坏均匀）。
+- **边缘高光**：G-2/G-3 壳层带 1px 顶部高光线（绝对定位渐变线或 inset box-shadow；参照 home `.home-command-dock` 与 global-sidebar 壳的实现），让玻璃边缘「利」起来；实卡深色面同样补 1px 捕光线（`via-white/15` 渐变线，参照 home `.home-gradient-card`）。
+- **折射内容统一**：每个玻璃面后方都要有一团色可磨，玻璃才透得出内容。当前口径：/home 的全页氛围底改由 `home-surface.css` 的 `.home-ambient-layer` 承担（三档浓度各自一组径向渐变，透明度恒定，不用 `animate-pulse` 呼吸——明暗闪烁会破坏均匀）；旧的全页静态极光底 `.home-aurora-base` 与 `home-aurora-drift` 漂移动画已停用（globals.css 仅余定义，无页面引用），回归时勿再引用。其余域若用玻璃面，同样按「左缘一团纵贯侧栏、右上一团垫主容器、中下一团垫内容区」布色（参考值 `26% 58% at 5% 46%` / `88% 16%` / `58% 72%`，透明度 10%~14%）。
 - 大面积滚动区、长文阅读区**不开** `backdrop-blur`（性能 + 可读性）。
 - 玻璃边框是材质高光边缘（`border-white/60` 方向），不与厚重阴影叠加宣告海拔——阴影/边框二选一为主。
 
@@ -195,6 +217,7 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 - **容器**：通用 `container` 居中（2xl=1400px）；命理结果页 `max-w-6xl xl:max-w-7xl`；阅读列宽控制在 65–75 字符。
 - **断点**：sm 640 / md 768 / lg 1024（侧边栏↔底部导航切换点）/ xl 1280。
 - **移动优先**：先手机布局再增强；底部区域优先于侧边栏（底部导航、底部抽屉、fixed 操作条）；热区 ≥ 44px；底部输入区/录音钮/浮层必须适配 `env(safe-area-inset-bottom)`；长列表不嵌套滚动，输入框与操作栏保持稳定。
+- **页面级画布壳**：`home-surface.css` 与 `knowledge-surface.css` 提供各自页面的画布与表面变量（`--home-canvas` / `--kb-canvas` 等），壳类分别是 `.home-surface-shell` 与 `.kb-surface-shell`。壳层负责画布底色与氛围层；内容卡片仍走 §2.1 语义令牌与 §4.1 玻璃三档。knowledge 的左右两栏各自是 G-2 级玻璃面板（`.kb-glass-panel`，`blur(22px) saturate(150%)`），二者为**兄弟关系而非嵌套**（无玻璃套玻璃）；面板内的文档卡、导航项走实色/半透色。
 
 ---
 
@@ -214,13 +237,14 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 | 容器展开/抽屉/Modal | 300ms | `cubic-bezier(0.4, 0, 0.2, 1)` |
 | 共享元素转场（layoutId） | 500ms | `[0.32, 0.72, 0, 1]` |
 | 弹簧（framer） | — | 面板：stiffness 400 / damping 40；视差倾斜：110/18；宝珠点亮：260/16 |
+| **页面氛围层过渡（home / knowledge）** | 200–600ms | `cubic-bezier(0.16, 1, 0.3, 1)`（长尾指数缓出，用于弥散光晕淡入淡出与画布换色；工具域内以 `--home-ease` / `--kb-ease` 局部变量声明，不外溢到通用组件） |
 
 ### 6.3 keyframes 注册表（新增动画先入册，命名带域前缀）
 
 | 前缀/名称 | 时长 | 用途 |
 | --- | --- | --- |
 | 全局 `gradient` / `loading` / `accordion-*` / `avatar-glow-breathe` | 3s / 1.5s / 0.2s / 3.4s | 渐变文字流动、进度条、手风琴、头像光晕 |
-| `home-aurora-drift` | 18s/24s 错相位 | /home hero 光斑慢速漂移（透明度恒定 ≤0.20，初版 0.14 实测过淡上调；只动 transform，reduce-motion 由全局兜底静止） |
+| ~~`home-aurora-drift`~~ | 18s/24s 错相位 | **已停用**：/home 改用 `home-surface.css` 氛围层后无页面引用，globals.css 仅余定义；如需光斑漂移重新启用，须先在此登记再用 |
 | `acw-cta-shine` | ~4s 一次 | 星座主 CTA 星光扫过（仪式时刻） |
 | `acw-float3d` + `.acw-wheel-float` | 14s | 星盘 3D 舞台悬浮公转（±3.5°/±4.5°） |
 | `acw-breathe` | 4.6s | 星体光晕呼吸（错峰 i*0.7s） |
@@ -253,6 +277,8 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 全局兜底（globals.css）：动画/过渡时长归零。域内额外要求：
 
 - 装饰性循环动画**显式关闭或静止**（`.acw-wheel-float` 静止、`.acw-breathe` 定格 0.7 亮度、`.acw-aspect-flow` 隐藏、`.ziwei-comet` display:none）。
+- **knowledge 域内额外静止**：`.kb-nav-item` / `.kb-cta-btn` / `.kb-doc-surface` / `.kb-doc-row` 在 reduce-motion 下 `transition: none !important` + `transform: none !important`（局部覆盖全局兜底，避免状态切换残影）。
+- **home 域**：氛围层与光晕无循环 keyframes（仅 opacity/transform 过渡），由 globals.css 全局兜底（`transition-duration: 0.01ms !important`）覆盖，reduce-motion 下自然静止，无需域内特判。
 - SMIL/JS 驱动动画不受 CSS 时长约束，必须单独判 `useReducedMotion()`。
 - **WebGL 场景在 reduce-motion 下输出静态构图**：无入场推近/无漂浮/无视差/无闪烁/无流星，星体与相位保持完整可读（星渊场景 `reduceMotion` 分支为参照实现）。
 - 功能反馈（选中、展开）保留瞬时状态切换，不留 0.3s 残影。
@@ -288,7 +314,7 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 - 命理域：G-3 三档——hero `rounded-[28px]→[32px]`、standard `[24px]→[28px]`、compact `rounded-2xl bg-white/85`。
 - hover：上浮 2px + 阴影升一档；卡片内不写「大数字+小标签」的 hero-metric 模板。
 - **可点击卡片必须整卡是链接**（不允许只有内部按钮可点、卡面 hover 却点不动）；**功能卡 hover 只做「静默抬升」**：位移 ≤2px + 投影升一档 + 中性描边微亮，160ms（`duration-fast`），装饰性光晕只微调不透明度（±10% 量级）、不做整块点亮。**不做斜切扫光掠过**（2026-09 判定其在白色卡面上过于刻意，原 `via-white/35`、700ms 扫光已从 home `FeatureCard` 移除；LiquidGlass 折射暗示交由静止态的 1px 顶部捕光线与弥散光晕承担）。卡内 CTA 芯片深色态用玻璃芯片（`dark:bg-white/10 dark:border-white/15 dark:backdrop-blur-sm`），不用 `slate-800` 实色趴在 `slate-900` 卡面上（只隔半档发闷）。
-- **登记例外（home `FeatureCard` 玻璃拟态，2026-09-30 用户明确要求）**：三功能卡升级为玻璃拟态——卡面 `bg-white/55 dark:bg-slate-900/55` 半透承接外层 hero 的 G-3 模糊（玻璃不套玻璃，卡面自身不开 blur）、亮玻璃描边 `border-white/70`、分层柔影含 `inset 0 1px` 玻璃缘高光；hover 放宽为位移 4px（`-translate-y-1`）+ 描边增亮至纯白玻璃缘 + 品牌色环境辉光（外层 `0 0 40px -6px` 发光阴影，颜色由卡片 `style` 注入 CSS 变量 `--card-glow`：蓝 `59 130 246` / 紫 `168 85 247` / 粉 `236 72 153`）+ 角部光晕增亮绽放 + 表面径向微光（≤0.08，只提亮不点亮）；图标玻璃片与 CTA 芯片同步泛品牌色柔光。斜切扫光禁令不变。
+- **登记例外（home `FeatureCard` 玻璃拟态，2026-09-30 用户明确要求；2026-12 首页改版后机制更新）**：功能卡为玻璃拟态——卡面半透承接外层氛围底（玻璃不套玻璃，卡面自身不开 blur）、亮玻璃描边 `border-white/68`、分层柔影含 `inset 0 1px 0 rgba(255,255,255,0.84)` 玻璃缘高光；hover 抬升 4px（`translateY(-4px)`）+ 描边染品牌色 + 环境辉光升一档 + `::after` 角部光晕 `scale(1.04)` 渐显。**辉光颜色改由 CSS 变量 `--glow-primary` / `--glow-secondary` 承载（RGB 三元组），按 variant 绑定**：mist-blue `94,132,251`/`127,228,232`、quiet-green `52,125,91`/`154,212,173`、soft-peach `216,82,137`/`249,164,155`、dusk-violet `115,96,238`/`178,155,249`、quiet-amber `204,94,40`/`247,189,101`（旧 `--card-glow` 机制已废弃，勿再引用）。斜切扫光禁令不变。
 - 口径登记：astrology 结果页内容卡统一取 compact 档（`rounded-2xl`，32 处）——结果页信息密度优先，不升 standard 档。
 - 非链接型可点卡（点击触发页内定位等动作、不跳转）用「兄弟节点 `absolute inset-0` 按钮 + `aria-label`」模式（参照 astrology 三要素卡），不用 `role="button"` 包裹正文（保住读屏正文流）；无动作的卡片不得加 hover 位移（假交互，生活模块卡已按此收敛）。
 
@@ -327,13 +353,15 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 
 | 域 | 模式 | 一句话基调 | 标志装置 |
 | --- | --- | --- | --- |
-| 首页 home | Operate | 轻盈玻璃门户 | 全页静态极光底（左缘/右上/中下三团，玻璃面后方必有色可磨）、48px 圆角 hero 玻璃壳、玻璃面统一 saturate(150%)、三色渐变大标题、三功能卡双色光晕、`home-aurora-drift` 漂移光斑 |
+| 首页 home | Operate | 命令坞门户 | 问候语标题（`text-xl~lg:text-[28px]`，非渐变文字）+ `.home-command-dock` G-2 玻璃输入坞（`rounded-[24px]→lg:p-7`）+ 五张 variant 功能卡（mist-blue / quiet-green / soft-peach / dusk-violet / quiet-amber，`rounded-[24px]→lg:rounded-[32px]`，`min-h-[224px]→lg:min-h-[276px]`）；画布底色走 §2.3「首页三档画布」，浓度由 `data-home-intensity` 切换（rich/mist·默认/corner），氛围层 `.home-ambient-layer` 为无 `blur` 柔边径向渐显（hover 径显）——**旧的 `.home-aurora-base` 极光底、`home-aurora-drift` 漂移动画与渐变大标题已停用**（globals.css 仅余定义，无页面引用），回归时勿再引用 |
+| 知识库 knowledge | Operate | 森雾工作台 | 森雾双栏（浅色 `#F4F7F6` 底 / 深色 `#090C0E` 底，左右栏各自 G-2 玻璃面板）、`#2F7A59`→`#5CC495` 主行动色、就绪=柔绿点 / 失败=柔红胶囊 / 索引中=柔琥珀脉冲（去蓝降噪）、`flex-col` 单栏 → `lg` 断点转 `grid-cols-[268px_minmax(0,1fr)]` 双栏、无玻璃套玻璃（左右栏为兄弟面板） |
 | 对话 chat | Operate | 通透工作台 | 28px 玻璃主壳、流式光标（蓝条 pulse）、快捷动作四色图标卡 |
 | 绘图 image | Operate | 画廊工具台 | indigo/blue ambient 底 + 双光斑 0.14（紫斑纵贯配置栏、蓝斑垫画布）、玻璃面统一 saturate(150%)、风格九宫格渐变卡、底部 sticky 生成栏 |
 | 视频 video | Operate | 演播预览间 | 三色渐变播放钮、时间轴+缩略图序列、spring 侧栏 |
 | 语音 voice | Operate | 录音棚 | 录音 ping 圆点+红色计时横幅、波形条、上传进度流光 |
 | 历史 history | Operate | 档案馆 | 瀑布流卡、全屏黑玻璃预览层 |
 | 简历 resume | Operate | 浅色工作台 | `#2F6BFF` 得分环、AI 抽屉、移动 tab 表单 |
+| 我的工具 tools | Operate | 扩展配置台 | 页头无 eyebrow（标题自承担层级）、两块 G-3 玻璃配置卡纵向并列（Webhook 工具 / MCP 服务）、卡片计数徽标 + 44px 触控热区操作按钮、锚点分区直达（`#webhook` / `#mcp`） |
 | 八字 | Experience | 五行命盘 | 五行 orb 角光斑卡、`#5D7CFA` 雷达与选中、IO 揭示 |
 | 紫微 | Experience | 夜幕星宫 | 页级入夜、鎏金+紫微紫、宋体星曜、专属滚动条 |
 | 奇门 | Experience | 金色局盘 | amber 金系宫卡、多彩门星神煞 |
@@ -387,7 +415,7 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 4. **生硬单层重阴影**（`rgba(0,0,0,0.5)` 级）：玻璃瞬间变塑料板。
 5. **线性缓动与同款入场**：禁止 linear；禁止每个 section 复制同一个入场动画。
 6. **eyebrow/kicker 标签、章节编号（01/02/03）**：标题自己承担层级。
-7. **渐变文字扩散**：6 处白名单之外不新增（见 2.5）。
+7. **渐变文字扩散**：3 处白名单之外不新增（见 2.5）。
 8. **长滚动容器开 `backdrop-blur`**；`<1024px` 非必要组件去 blur 换高遮罩实色。
 9. **不稳定数据上盘**：星盘/命盘不绘制未计算的宫位、轴线与度数（宁缺毋假）。
 10. **3D 链断节**：perspective 与 translateZ 之间必须全链 preserve-3d（见 6.4）。

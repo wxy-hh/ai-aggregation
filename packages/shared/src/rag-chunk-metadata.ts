@@ -85,7 +85,7 @@ export function buildChunkInheritedMetadata(facts: ChunkInheritanceFacts): Recor
 export function estimateTokenCount(text: string): number {
   if (!text) return 0;
   // 匹配中文字符及全角标点
-  const chineseChars = text.match(/[一-龥　-〿！-～]/g)?.length || 0;
+  const chineseChars = text.match(/[一-龥\u3000-〿！-～]/g)?.length || 0;
   // 剩余其他字符（英文/数字/空格）
   const otherChars = Math.max(0, text.length - chineseChars);
   return Math.ceil(chineseChars + otherChars / 4);

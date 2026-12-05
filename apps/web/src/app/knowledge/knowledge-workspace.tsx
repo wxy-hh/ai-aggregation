@@ -4,20 +4,20 @@
  * 知识库工作区组件 (KnowledgeWorkspace)
  *
  * 核心设计契约：
- * 1. 知识库列表与切换：
- *    - 呈现知识库列表、文档计数
- *    - 支持新建知识库弹窗（触区 >= 44px，按钮 text="新建知识库"，placeholder="知识库名称" 对齐 QA-002）
- * 2. 详情视图双 Tab（对齐 QA-003）：
- *    - role="tab" text="文档管理"：默认打开，加载文档列表、上传入口与切片/版本状态
+ * 1. 森雾 (Quiet Green) 双栏工作台：
+ *    - 桌面端（lg+）：左侧悬浮玻璃目录栏（知识库列表 + 森雾索引概览卡）+ 右侧主工作区
+ *    - 移动端（< lg）：单列自然流式布局，顶部知识库横向切换条，最小触控区域 >= 44px，无嵌套双滚动
+ * 2. 详情视图三 Tab（对齐 QA-003）：
+ *    - role="tab" text="文档管理"：默认打开，支持关键词搜索、状态筛选、列表/卡片视图切换、上传与网页导入
  *    - role="tab" text="检索调试"：加载 RetrievalDebugger 组件
- * 3. 移动端窄屏适配（对齐 QA-017）：
- *    - 最小触控区域 >= 44px，全屏自适应不溢出
+ *    - role="tab" text="问答对 (FAQ)"：加载 FaqManagementPanel 组件
+ * 3. 完整保留 QA-002 / QA-017 / TC05 契约与全部 data-testid 钩子
  */
 
 import * as React from 'react';
+import '@/styles/knowledge-surface.css';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Card, CardContent } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -33,9 +33,7 @@ import { DocumentPreviewDrawer } from './_components/document-preview-drawer';
 import { FaqManagementPanel } from './_components/faq-management-panel';
 import { UrlImportDialog } from './_components/url-import-dialog';
 import { DocumentMetadataDialog } from './_components/document-metadata-dialog';
-import {
-  useKnowledgeLifecycle,
-} from './_lib/use-knowledge-lifecycle';
+import { useKnowledgeLifecycle } from './_lib/use-knowledge-lifecycle';
 import {
   type KnowledgeBaseItem,
   type DocumentItem,
@@ -47,18 +45,73 @@ import {
   Search,
   Upload,
   RefreshCw,
-  FolderOpen,
   Eye,
   HelpCircle,
   Globe,
-  ExternalLink,
   Tag,
+  List,
+  LayoutGrid,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 
 export type { KnowledgeBaseItem, DocumentItem };
 
+type StatusFilter = 'all' | 'ready' | 'failed' | 'processing';
+type DocViewMode = 'list' | 'grid';
+
+function getDocumentFormatMeta(doc: DocumentItem): {
+  label: string;
+  badgeClass: string;
+} {
+  const lowerName = doc.name.toLowerCase();
+  if (doc.sourceType === 'chat_artifact') {
+    return {
+      label: '来自对话',
+      badgeClass:
+        'bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/20',
+    };
+  }
+  if (doc.sourceType === 'url') {
+    return {
+      label: '网页',
+      badgeClass:
+        'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
+    };
+  }
+  if (lowerName.endsWith('.docx')) {
+    return {
+      label: 'Word',
+      badgeClass:
+        'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/20',
+    };
+  }
+  if (lowerName.endsWith('.xlsx') || lowerName.endsWith('.csv')) {
+    return {
+      label: '表格',
+      badgeClass:
+        'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20',
+    };
+  }
+  if (lowerName.endsWith('.pdf')) {
+    return {
+      label: 'PDF',
+      badgeClass:
+        'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20',
+    };
+  }
+  return {
+    label: '文本',
+    badgeClass:
+      'bg-slate-500/10 text-slate-600 dark:text-slate-300 border-slate-500/20',
+  };
+}
+
 export function KnowledgeWorkspace() {
   const [activeTab, setActiveTab] = React.useState('documents');
+  const [docSearch, setDocSearch] = React.useState('');
+  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
+  const [viewMode, setViewMode] = React.useState<DocViewMode>('list');
 
   const {
     knowledgeBases,
@@ -75,6 +128,12 @@ export function KnowledgeWorkspace() {
     handleMetadataSuccess,
     handleCreateKbSuccess,
   } = useKnowledgeLifecycle({ activeTab });
+
+  // 切换知识库时清空文档筛选条件
+  React.useEffect(() => {
+    setDocSearch('');
+    setStatusFilter('all');
+  }, [selectedKbId]);
 
   // 新建知识库弹窗状态
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
@@ -107,12 +166,74 @@ export function KnowledgeWorkspace() {
   // 文档多维标签与元数据编辑弹窗状态 (ADR-0032 / KB-META-FILTER)
   const [metadataTargetDoc, setMetadataTargetDoc] = React.useState<DocumentItem | null>(null);
 
+  // 当前知识库文档统计（供左侧森雾概览卡与筛选胶囊展示）
+  const docStats = React.useMemo(() => {
+    let totalChunks = 0;
+    let readyCount = 0;
+    let failedCount = 0;
+    let processingCount = 0;
+
+    for (const doc of documents) {
+      totalChunks += doc.chunkCount || 0;
+      if (doc.status === 'ready') readyCount += 1;
+      else if (doc.status === 'failed') failedCount += 1;
+      else processingCount += 1;
+    }
+
+    const readyRate =
+      documents.length > 0
+        ? `${Math.round((readyCount / documents.length) * 1000) / 10}%`
+        : '—';
+
+    return {
+      totalChunks,
+      readyCount,
+      failedCount,
+      processingCount,
+      readyRate,
+    };
+  }, [documents]);
+
+  // 文档关键词与状态过滤
+  const filteredDocuments = React.useMemo(() => {
+    const q = docSearch.trim().toLowerCase();
+    return documents.filter((doc) => {
+      if (statusFilter === 'ready' && doc.status !== 'ready') return false;
+      if (statusFilter === 'failed' && doc.status !== 'failed') return false;
+      if (
+        statusFilter === 'processing' &&
+        doc.status !== 'pending' &&
+        doc.status !== 'processing'
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const { label } = getDocumentFormatMeta(doc);
+      return (
+        doc.name.toLowerCase().includes(q) ||
+        label.toLowerCase().includes(q) ||
+        (doc.tags?.some((tag) => tag.toLowerCase().includes(q)) ?? false)
+      );
+    });
+  }, [documents, docSearch, statusFilter]);
+
+  const openDocumentPreview = React.useCallback((doc: DocumentItem) => {
+    setPreviewState({
+      isOpen: true,
+      documentId: doc.id,
+      documentName: doc.name,
+      documentVersion: doc.version,
+      initialStatus: doc.status,
+      initialErrorMessage: doc.errorMessage,
+      sourceUrl: doc.sourceUrl,
+    });
+  }, []);
+
   // 处理文档本地文件上传 (支持 .docx / .xlsx / .csv / .pdf / .md / .txt，拦截 .doc / .xls)
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !selectedKbId) return;
 
-    // 清空 input 允许重复选择同名文件
     e.target.value = '';
 
     const lowerName = file.name.toLowerCase();
@@ -187,338 +308,657 @@ export function KnowledgeWorkspace() {
     }
   };
 
+  const renderStatusPill = (status: DocumentItem['status']) => {
+    if (status === 'ready') {
+      return (
+        <span className="kb-status-ready inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shrink-0">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span>就绪</span>
+        </span>
+      );
+    }
+    if (status === 'failed') {
+      return (
+        <span className="kb-status-failed inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shrink-0">
+          <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
+          <span>失败</span>
+        </span>
+      );
+    }
+    return (
+      <span className="kb-status-processing inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shrink-0">
+        <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+        <span>索引中</span>
+      </span>
+    );
+  };
+
   return (
-    <div className="w-full h-full min-h-0 flex-1 overflow-y-auto custom-scrollbar">
-      <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-24 sm:pb-16 space-y-6">
-        {/* 顶部标题栏与新建操作 */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/50 pb-5">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground flex items-center space-x-2.5">
-            <BookOpen className="w-6 h-6 text-primary" />
-            <span>知识库中心</span>
-          </h1>
-          <p className="text-xs text-muted-foreground mt-1">
-            管理专属技术知识库，支持向量与全文双路混合检索及 RRF 融合调试
-          </p>
-        </div>
+    <div className="kb-surface-shell relative flex w-full flex-1 flex-col min-h-0 lg:h-full lg:overflow-hidden">
+      {/* 森雾极光背景 */}
+      <div className="kb-ambient-bg" aria-hidden="true" />
 
-        <div className="flex items-center space-x-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={refreshAll}
-            className="min-h-[44px] h-11 rounded-xl text-xs"
-          >
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-            <span>刷新</span>
-          </Button>
+      {/* 双栏工作台主体（桌面双栏独立滚动，移动端单列自然流式滚动） */}
+      <div className="relative z-10 flex flex-1 flex-col gap-3.5 px-3 py-3 sm:px-4 sm:py-4 lg:grid lg:h-full lg:min-h-0 lg:grid-cols-[268px_minmax(0,1fr)] lg:gap-4 lg:py-4 lg:pr-5 lg:pl-2 xl:grid-cols-[280px_minmax(0,1fr)]">
+        {/* 左栏：知识库目录与森雾索引概览 */}
+        <aside
+          aria-label="知识库列表"
+          className="kb-glass-panel flex flex-col gap-3 rounded-[24px] p-3.5 sm:p-4 lg:h-full lg:min-h-0 lg:overflow-hidden"
+        >
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--kb-accent-soft)] text-[var(--kb-accent)]">
+                <BookOpen className="h-4 w-4" />
+              </div>
+              <span className="truncate text-[15px] font-extrabold tracking-tight text-foreground">
+                知识库中心
+              </span>
+            </div>
 
-          <Button
-            onClick={() => {
-              setCreateError(null);
-              setIsCreateOpen(true);
-            }}
-            className="min-h-[44px] h-11 rounded-xl text-xs font-semibold"
-          >
-            <Plus className="w-4 h-4 mr-1.5" />
-            <span>新建知识库</span>
-          </Button>
-        </div>
-      </div>
-
-      {loading && knowledgeBases.length === 0 && (
-        <div className="space-y-3" aria-busy="true" aria-label="正在加载知识库">
-          <div className="h-11 w-56 animate-pulse rounded-xl bg-muted" />
-          <div className="h-48 animate-pulse rounded-2xl bg-muted/70" />
-        </div>
-      )}
-
-      {/* 知识库水平选择条/卡片区 */}
-      {knowledgeBases.length > 0 && (
-        <div className="flex items-center space-x-3 overflow-x-auto pb-2 scrollbar-none">
-          {knowledgeBases.map((kb) => {
-            const isSelected = kb.id === selectedKbId;
-            return (
-              <button
-                key={kb.id}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
                 type="button"
-                onClick={() => setSelectedKbId(kb.id)}
-                className={`min-h-[44px] flex items-center space-x-2.5 px-4 py-2 rounded-xl text-xs font-medium whitespace-nowrap transition-all border ${
-                  isSelected
-                    ? 'bg-primary text-primary-foreground border-primary shadow-sm'
-                    : 'bg-card text-muted-foreground hover:text-foreground border-border/60 hover:border-border'
-                }`}
+                variant="outline"
+                size="sm"
+                onClick={refreshAll}
+                aria-label="刷新"
+                title="刷新知识库列表"
+                className="min-h-[44px] h-11 w-11 rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] p-0 text-muted-foreground hover:text-foreground lg:min-h-[36px] lg:h-9 lg:w-9"
               >
-                <FolderOpen className="w-4 h-4 shrink-0" />
-                <span>{kb.name}</span>
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] ${
-                    isSelected
-                      ? 'bg-primary-foreground/20 text-primary-foreground'
-                      : 'bg-muted text-muted-foreground'
-                  }`}
-                >
-                  {kb.documentCount} 篇
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span className="sr-only">刷新</span>
+              </Button>
 
-      {/* 空状态：当前用户无任何知识库 */}
-      {!loading && knowledgeBases.length === 0 && (
-        <Card className="border-dashed border-2 border-border/60 p-12 text-center">
-          <div className="flex flex-col items-center justify-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-primary/10 flex items-center justify-center text-primary">
-              <BookOpen className="w-6 h-6" />
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setCreateError(null);
+                  setIsCreateOpen(true);
+                }}
+                className="kb-cta-btn min-h-[44px] h-11 rounded-xl border-0 px-3 text-xs font-semibold lg:min-h-[36px] lg:h-9 lg:rounded-full lg:px-3"
+              >
+                <Plus className="mr-1 h-3.5 w-3.5" />
+                <span>新建知识库</span>
+              </Button>
             </div>
-            <h3 className="text-base font-semibold text-foreground">暂无知识库</h3>
-            <p className="text-xs text-muted-foreground max-w-sm">
-              创建您的首个知识库并上传 Markdown、PDF 或 TXT 技术文档，开启私有知识检索增强
-            </p>
-            <Button
-              onClick={() => setIsCreateOpen(true)}
-              className="min-h-[44px] rounded-xl text-xs mt-2"
-            >
-              <Plus className="w-4 h-4 mr-1.5" />
-              <span>新建知识库</span>
-            </Button>
           </div>
-        </Card>
-      )}
 
-      {/* 知识库详情与功能 Tab 区 */}
-      {selectedKb && (
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full space-y-6">
-          <TabsList className="w-full grid grid-cols-3 min-h-[44px] h-11 p-1 bg-muted/40 border border-border/40 rounded-xl">
-            <TabsTrigger
-              value="documents"
-              className="min-h-[36px] h-9 rounded-lg text-xs font-semibold px-2 sm:px-4 flex items-center justify-center space-x-1.5"
-            >
-              <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">文档管理</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="debugger"
-              className="min-h-[36px] h-9 rounded-lg text-xs font-semibold px-2 sm:px-4 flex items-center justify-center space-x-1.5"
-            >
-              <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">检索调试</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="faqs"
-              className="min-h-[36px] h-9 rounded-lg text-xs font-semibold px-2 sm:px-4 flex items-center justify-center space-x-1.5"
-            >
-              <HelpCircle className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">问答对 (FAQ)</span>
-            </TabsTrigger>
-          </TabsList>
-
-          {/* 检索调试 Tab */}
-          <TabsContent value="debugger" className="space-y-6 mt-0">
-            <RetrievalDebugger knowledgeBaseId={selectedKb.id} />
-          </TabsContent>
-
-          {/* 文档管理 Tab */}
-          <TabsContent value="documents" className="space-y-4 mt-0">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">知识库文档</h3>
-                <p className="text-xs text-muted-foreground">
-                  已收录文档及其版本、索引状态与切片统计
-                </p>
-              </div>
-              <div className="flex items-center space-x-2">
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  onChange={handleFileSelect}
-                  accept=".pdf,.md,.markdown,.txt,.docx,.xlsx,.csv"
-                  className="hidden"
-                  data-testid="document-file-input"
-                />
-                <Button
-                  size="sm"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={uploading}
-                  className="min-h-[44px] h-11 rounded-xl text-xs gap-1.5 flex items-center font-semibold"
-                  data-testid="upload-document-button"
-                >
-                  {uploading ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Upload className="w-3.5 h-3.5" />
-                  )}
-                  <span>{uploading ? '上传中...' : '上传文档'}</span>
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setIsUrlImportOpen(true)}
-                  className="min-h-[44px] h-11 rounded-xl text-xs gap-1.5 flex items-center font-semibold"
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>导入网页</span>
-                </Button>
-
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={refreshCurrentDocs}
-                  className="min-h-[44px] h-11 rounded-xl text-xs"
-                >
-                  <RefreshCw className="w-3.5 h-3.5 mr-1" />
-                  <span>刷新状态</span>
-                </Button>
-              </div>
+          {/* 骨架加载态 */}
+          {loading && knowledgeBases.length === 0 && (
+            <div className="space-y-2.5 py-1" aria-busy="true" aria-label="正在加载知识库">
+              <div className="h-14 animate-pulse rounded-2xl bg-muted/60" />
+              <div className="h-14 animate-pulse rounded-2xl bg-muted/45" />
             </div>
+          )}
 
-            {docsLoading ? (
-              <div className="p-8 text-center text-xs text-muted-foreground">加载文档列表中...</div>
-            ) : documents.length === 0 ? (
-              <div className="p-8 text-center text-xs text-muted-foreground border border-dashed rounded-xl">
-                当前知识库暂无文档，请点击右上角「上传文档」或「导入网页」进行知识入库
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {documents.map((doc) => {
-                  const lowerName = doc.name.toLowerCase();
-                  const formatLabel = doc.sourceType === 'chat_artifact'
-                    ? '来自对话'
-                    : doc.sourceType === 'url'
-                    ? '网页'
-                    : lowerName.endsWith('.docx')
-                    ? 'Word'
-                    : lowerName.endsWith('.xlsx') || lowerName.endsWith('.csv')
-                    ? '表格'
-                    : lowerName.endsWith('.pdf')
-                    ? 'PDF'
-                    : '文本';
-
-                  return (
-                    <Card key={doc.id} data-testid={`doc-card-${doc.id}`} className="border border-border/50 shadow-none">
-                      <CardContent className="p-4 space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center space-x-1.5 min-w-0 flex-1">
-                            <Badge
-                              variant="outline"
-                              data-testid={doc.sourceType === 'chat_artifact' ? 'doc-source-chat-badge' : undefined}
-                              className={`text-[10px] px-1 py-0 shrink-0 ${
-                                doc.sourceType === 'chat_artifact'
-                                  ? 'border-purple-500/30 text-purple-600 dark:text-purple-400 bg-purple-50/50 dark:bg-purple-950/20'
-                                  : doc.sourceType === 'url'
-                                  ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20'
-                                  : formatLabel === 'Word'
-                                  ? 'border-blue-500/30 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-950/20'
-                                  : formatLabel === '表格'
-                                  ? 'border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-50/50 dark:bg-amber-950/20'
-                                  : 'border-muted-foreground/30 text-muted-foreground bg-muted/20'
-                              }`}
-                            >
-                              {formatLabel}
-                            </Badge>
-                            <span className="font-medium text-xs text-foreground truncate" title={doc.name}>
-                              {doc.name}
-                            </span>
-                          </div>
-                          <Badge
-                            variant={
-                              doc.status === 'ready'
-                                ? 'default'
-                                : doc.status === 'failed'
-                                ? 'destructive'
-                                : 'secondary'
-                            }
-                            className="text-[10px] px-1.5 py-0.5 shrink-0"
-                          >
-                            {doc.status === 'ready'
-                              ? '就绪'
-                              : doc.status === 'failed'
-                              ? '失败'
-                              : '索引中'}
-                          </Badge>
-                        </div>
-
-                      <div className="flex items-center justify-between pt-1">
-                        <div className="flex flex-col space-y-1">
-                          <div className="flex items-center space-x-3 text-[11px] text-muted-foreground">
-                            <span>版本: v{doc.version}</span>
-                            <span>切片: {doc.chunkCount} 个</span>
-                          </div>
-                          {doc.tags && doc.tags.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5" data-testid={`doc-tags-list-${doc.id}`}>
-                              {doc.tags.slice(0, 3).map((tag) => (
-                                <Badge
-                                  key={tag}
-                                  variant="secondary"
-                                  className="text-[10px] px-1.5 py-0 text-muted-foreground bg-muted/60 rounded-md font-normal"
-                                >
-                                  #{tag}
-                                </Badge>
-                              ))}
-                              {doc.tags.length > 3 && (
-                                <span className="text-[10px] text-muted-foreground/70">
-                                  +{doc.tags.length - 3}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center space-x-1">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setMetadataTargetDoc(doc)}
-                            className="min-h-[44px] px-2.5 rounded-xl text-xs text-muted-foreground hover:text-foreground hover:bg-muted gap-1 flex items-center"
-                            data-testid={`edit-tags-button-${doc.id}`}
-                          >
-                            <Tag className="w-3.5 h-3.5" />
-                            <span>标签</span>
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            data-testid={`preview-doc-${doc.id}`}
-                            onClick={() =>
-                              setPreviewState({
-                                isOpen: true,
-                                documentId: doc.id,
-                                documentName: doc.name,
-                                documentVersion: doc.version,
-                                initialStatus: doc.status,
-                                initialErrorMessage: doc.errorMessage,
-                                sourceUrl: doc.sourceUrl,
-                              })
-                            }
-                            className="min-h-[44px] px-3.5 rounded-xl text-xs text-primary hover:bg-primary/10 gap-1.5 flex items-center"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>预览</span>
-                          </Button>
-                        </div>
-                      </div>
-
-                      {doc.errorMessage && (
-                        <p className="text-[11px] text-destructive break-words">
-                          {doc.errorMessage}
-                        </p>
-                      )}
-                    </CardContent>
-                  </Card>
+          {/* 知识库列表：移动端横向滑动，桌面端纵向独立滚动 */}
+          {knowledgeBases.length > 0 && (
+            <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none lg:flex-1 lg:flex-col lg:gap-1.5 lg:overflow-x-hidden lg:overflow-y-auto lg:pr-0.5 lg:pb-0 custom-scrollbar">
+              {knowledgeBases.map((kb) => {
+                const isSelected = kb.id === selectedKbId;
+                return (
+                  <button
+                    key={kb.id}
+                    type="button"
+                    data-selected={isSelected ? 'true' : 'false'}
+                    onClick={() => setSelectedKbId(kb.id)}
+                    className="kb-nav-item flex min-h-[44px] min-w-[200px] shrink-0 flex-col gap-1 rounded-2xl px-3.5 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--kb-accent)] lg:min-w-0 lg:w-full"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[13px] font-bold text-foreground">
+                        {kb.name}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-[var(--kb-accent-soft)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--kb-accent)]">
+                        {kb.documentCount} 篇
+                      </span>
+                    </div>
+                    <p className="line-clamp-1 text-[11.5px] text-muted-foreground">
+                      {kb.description || '支持向量与全文双路混合检索及 RRF 融合'}
+                    </p>
+                  </button>
                 );
               })}
             </div>
-            )}
-          </TabsContent>
+          )}
 
-          {/* 问答对 (FAQ) Tab */}
-          <TabsContent value="faqs" className="space-y-4 mt-0">
-            <FaqManagementPanel knowledgeBaseId={selectedKb.id} />
-          </TabsContent>
-        </Tabs>
-      )}
+          {/* 左侧底部森雾索引概览卡（桌面端展示，移动端折叠节省首屏空间） */}
+          {selectedKb && (
+            <div className="kb-summary-card hidden rounded-[20px] p-4 lg:block">
+              <div className="flex items-center justify-between text-xs font-bold text-[#164e35] dark:text-[#8ee0b5]">
+                <span>双路混合索引 · RRF</span>
+                <span className="text-[11px] font-medium opacity-85">
+                  {docStats.processingCount > 0
+                    ? `${docStats.processingCount} 篇索引中`
+                    : docStats.failedCount > 0
+                    ? `${docStats.failedCount} 篇异常`
+                    : '运行正常'}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <div>
+                  <span className="block text-lg font-extrabold tabular-nums text-[#0f291e] dark:text-slate-100">
+                    {docStats.totalChunks.toLocaleString()}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#0f291e]/70 dark:text-[#93aca3]">
+                    活跃切片总数
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-lg font-extrabold tabular-nums text-[#0f291e] dark:text-slate-100">
+                    {docStats.readyRate}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-[#0f291e]/70 dark:text-[#93aca3]">
+                    索引就绪率
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+        </aside>
+
+        {/* 右栏：开放主工作区 */}
+        <section className="kb-glass-panel flex flex-1 flex-col rounded-[26px] min-h-0 lg:h-full lg:overflow-hidden">
+          {/* 无任何知识库时的空状态 */}
+          {!loading && knowledgeBases.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--kb-accent-soft)] text-[var(--kb-accent)]">
+                <BookOpen className="h-7 w-7" />
+              </div>
+              <h2 className="mt-4 text-base font-bold text-foreground">暂无知识库</h2>
+              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                创建您的首个知识库并上传 Markdown、PDF、Word 或表格文档，开启私有知识双路混合检索增强
+              </p>
+              <Button
+                type="button"
+                onClick={() => {
+                  setCreateError(null);
+                  setIsCreateOpen(true);
+                }}
+                className="kb-cta-btn mt-5 min-h-[44px] rounded-xl border-0 px-5 text-xs font-semibold"
+              >
+                <Plus className="mr-1.5 h-4 w-4" />
+                <span>新建知识库</span>
+              </Button>
+            </div>
+          ) : selectedKb ? (
+            <Tabs
+              value={activeTab}
+              onValueChange={setActiveTab}
+              className="flex flex-1 flex-col min-h-0 lg:h-full"
+            >
+              {/* 主区顶栏：标题 + 核心入库操作 + 紧凑左对齐 Tab + 搜索筛选工具栏 */}
+              <header className="shrink-0 space-y-3.5 border-b border-[var(--kb-border)] px-4 py-4 sm:px-6 sm:pt-5 sm:pb-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <h1 className="truncate text-lg font-extrabold tracking-tight text-foreground sm:text-xl">
+                      {selectedKb.name}
+                    </h1>
+                    <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                      {selectedKb.description ||
+                        '管理专属技术知识库，支持向量与全文双路混合检索及 RRF 融合调试'}
+                    </p>
+                  </div>
+
+                  {/* 隐藏文件选择框 + 主操作按钮组 */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      onChange={handleFileSelect}
+                      accept=".pdf,.md,.markdown,.txt,.docx,.xlsx,.csv"
+                      className="hidden"
+                      data-testid="document-file-input"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={refreshCurrentDocs}
+                      className="min-h-[44px] h-11 rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] px-3 text-xs font-medium text-muted-foreground hover:text-foreground sm:min-h-[40px] sm:h-10"
+                    >
+                      <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                      <span>刷新状态</span>
+                    </Button>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setIsUrlImportOpen(true)}
+                      className="min-h-[44px] h-11 rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] px-3.5 text-xs font-semibold text-foreground hover:border-[var(--kb-accent-border)] sm:min-h-[40px] sm:h-10"
+                    >
+                      <Globe className="mr-1.5 h-3.5 w-3.5" />
+                      <span>导入网页</span>
+                    </Button>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploading}
+                      data-testid="upload-document-button"
+                      className="kb-cta-btn min-h-[44px] h-11 rounded-xl border-0 px-4 text-xs font-semibold sm:min-h-[40px] sm:h-10"
+                    >
+                      {uploading ? (
+                        <RefreshCw className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Upload className="mr-1.5 h-3.5 w-3.5" />
+                      )}
+                      <span>{uploading ? '上传中...' : '上传文档'}</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* 第二行：分段 Tab 与文档工具栏 */}
+                <div className="flex flex-col gap-2.5 xl:flex-row xl:items-center xl:justify-between">
+                  <TabsList className="grid w-full grid-cols-3 min-h-[44px] h-11 rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] p-1 sm:inline-flex sm:w-auto sm:min-h-[40px] sm:h-10">
+                    <TabsTrigger
+                      value="documents"
+                      className="min-h-[36px] rounded-lg px-2.5 text-xs font-semibold data-[state=active]:bg-[var(--kb-card)] data-[state=active]:text-foreground data-[state=active]:shadow-sm sm:min-h-[32px] sm:px-3.5"
+                    >
+                      <FileText className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">文档管理</span>
+                    </TabsTrigger>
+                    <TabsTrigger
+                      value="debugger"
+                      className="min-h-[36px] rounded-lg px-2.5 text-xs font-semibold data-[state=active]:bg-[var(--kb-card)] data-[state=active]:text-foreground data-[state=active]:shadow-sm sm:min-h-[32px] sm:px-3.5"
+                    >
+                      <Search className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">检索调试</span>
+                    </TabsTrigger>
+                    <TabsTrigger
+                      value="faqs"
+                      className="min-h-[36px] rounded-lg px-2.5 text-xs font-semibold data-[state=active]:bg-[var(--kb-card)] data-[state=active]:text-foreground data-[state=active]:shadow-sm sm:min-h-[32px] sm:px-3.5"
+                    >
+                      <HelpCircle className="mr-1.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">问答对 (FAQ)</span>
+                    </TabsTrigger>
+                  </TabsList>
+
+                  {/* 仅在「文档管理」Tab 下展示搜索、状态筛选与视图切换 */}
+                  {activeTab === 'documents' && (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                      {/* 搜索框 */}
+                      <div className="relative flex-1 sm:w-52 sm:flex-initial">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                        <Input
+                          type="search"
+                          value={docSearch}
+                          onChange={(e) => setDocSearch(e.target.value)}
+                          placeholder="搜索文件名或标签..."
+                          aria-label="搜索文档"
+                          className="min-h-[44px] h-11 rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] pl-9 pr-8 text-xs sm:min-h-[36px] sm:h-9"
+                        />
+                        {docSearch && (
+                          <button
+                            type="button"
+                            onClick={() => setDocSearch('')}
+                            aria-label="清空搜索"
+                            className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:text-foreground"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 sm:justify-start">
+                        {/* 状态筛选胶囊 */}
+                        <div
+                          className="flex items-center gap-1 overflow-x-auto scrollbar-none"
+                          role="group"
+                          aria-label="按索引状态筛选"
+                        >
+                          {(
+                            [
+                              { key: 'all', label: `全部 ${documents.length}` },
+                              { key: 'ready', label: `就绪 ${docStats.readyCount}` },
+                              ...(docStats.processingCount > 0
+                                ? [
+                                    {
+                                      key: 'processing' as const,
+                                      label: `索引中 ${docStats.processingCount}`,
+                                    },
+                                  ]
+                                : []),
+                              { key: 'failed', label: `失败 ${docStats.failedCount}` },
+                            ] as Array<{ key: StatusFilter; label: string }>
+                          ).map((pill) => (
+                            <button
+                              key={pill.key}
+                              type="button"
+                              data-active={statusFilter === pill.key ? 'true' : 'false'}
+                              onClick={() => setStatusFilter(pill.key)}
+                              className="kb-filter-pill min-h-[40px] sm:min-h-[34px] shrink-0 rounded-full border border-[var(--kb-border)] bg-[var(--kb-card)] px-3 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                            >
+                              {pill.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* 列表 / 卡片视图切换（中大屏展示，移动端统一自适应卡片流） */}
+                        <div
+                          className="hidden items-center rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] p-0.5 md:inline-flex"
+                          role="group"
+                          aria-label="文档视图模式"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('list')}
+                            title="列表视图"
+                            aria-label="列表视图"
+                            aria-pressed={viewMode === 'list'}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                              viewMode === 'list'
+                                ? 'bg-[var(--kb-card)] text-foreground shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            <List className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('grid')}
+                            title="卡片视图"
+                            aria-label="卡片视图"
+                            aria-pressed={viewMode === 'grid'}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                              viewMode === 'grid'
+                                ? 'bg-[var(--kb-card)] text-foreground shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground'
+                            }`}
+                          >
+                            <LayoutGrid className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </header>
+
+              {/* 主内容滚动区 */}
+              <div className="flex-1 px-4 py-4 sm:px-6 sm:py-5 lg:min-h-0 lg:overflow-y-auto custom-scrollbar">
+                {/* 文档管理 Tab */}
+                <TabsContent value="documents" className="mt-0 space-y-3">
+                  {docsLoading ? (
+                    <div className="space-y-2.5 py-2" aria-busy="true">
+                      {[0, 1, 2, 3].map((i) => (
+                        <div
+                          key={i}
+                          className="h-16 animate-pulse rounded-2xl bg-muted/50"
+                        />
+                      ))}
+                    </div>
+                  ) : documents.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-[var(--kb-border)] bg-[var(--kb-card)]/60 px-6 py-12 text-center">
+                      <p className="text-xs text-muted-foreground">
+                        当前知识库暂无文档，请点击右上角「上传文档」或「导入网页」进行知识入库
+                      </p>
+                    </div>
+                  ) : filteredDocuments.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-[var(--kb-border)] bg-[var(--kb-card)]/60 px-6 py-12 text-center space-y-2">
+                      <p className="text-xs text-muted-foreground">
+                        没有符合当前筛选条件的文档
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setDocSearch('');
+                          setStatusFilter('all');
+                        }}
+                        className="min-h-[40px] rounded-xl text-xs"
+                      >
+                        重置筛选条件
+                      </Button>
+                    </div>
+                  ) : viewMode === 'list' ? (
+                    <div className="space-y-2">
+                      {/* 桌面端表头 */}
+                      <div className="hidden grid-cols-[minmax(0,1fr)_124px_92px_156px] items-center gap-3 px-4 pb-1 text-[11px] font-semibold text-muted-foreground md:grid">
+                        <span>文档名称</span>
+                        <span>版本 / 切片</span>
+                        <span>索引状态</span>
+                        <span className="text-right">操作</span>
+                      </div>
+
+                      {filteredDocuments.map((doc) => {
+                        const fmt = getDocumentFormatMeta(doc);
+                        return (
+                          <div
+                            key={doc.id}
+                            data-testid={`doc-card-${doc.id}`}
+                            className="kb-doc-surface flex flex-col gap-2.5 rounded-2xl p-3.5 md:grid md:grid-cols-[minmax(0,1fr)_124px_92px_156px] md:items-center md:gap-3 md:px-4 md:py-3"
+                          >
+                            {/* 列 1：格式标签 + 文件名 + 标签 / 单行错误摘要 */}
+                            <div className="flex items-start justify-between gap-2 min-w-0 md:items-center">
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1 md:items-center">
+                                <Badge
+                                  variant="outline"
+                                  data-testid={
+                                    doc.sourceType === 'chat_artifact'
+                                      ? 'doc-source-chat-badge'
+                                      : undefined
+                                  }
+                                  className={`shrink-0 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${fmt.badgeClass}`}
+                                >
+                                  {fmt.label}
+                                </Badge>
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className="truncate text-[13px] font-semibold text-foreground"
+                                    title={doc.name}
+                                  >
+                                    {doc.name}
+                                  </div>
+                                  {doc.tags && doc.tags.length > 0 && (
+                                    <div
+                                      className="mt-1 flex flex-wrap items-center gap-1"
+                                      data-testid={`doc-tags-list-${doc.id}`}
+                                    >
+                                      {doc.tags.slice(0, 3).map((tag) => (
+                                        <span
+                                          key={tag}
+                                          className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                        >
+                                          #{tag}
+                                        </span>
+                                      ))}
+                                      {doc.tags.length > 3 && (
+                                        <span className="text-[10px] text-muted-foreground/75">
+                                          +{doc.tags.length - 3}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {doc.errorMessage && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDocumentPreview(doc)}
+                                      className="mt-1 flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
+                                      title={doc.errorMessage}
+                                    >
+                                      <AlertCircle className="h-3 w-3 shrink-0" />
+                                      <span className="truncate">{doc.errorMessage}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* 移动端右上角状态胶囊 */}
+                              <div className="md:hidden shrink-0">
+                                {renderStatusPill(doc.status)}
+                              </div>
+                            </div>
+
+                            {/* 列 2：版本与切片（桌面端独立列） */}
+                            <div className="hidden text-xs tabular-nums text-muted-foreground md:block">
+                              v{doc.version} · {doc.chunkCount} 切片
+                            </div>
+
+                            {/* 列 3：状态胶囊（桌面端独立列） */}
+                            <div className="hidden md:block">
+                              {renderStatusPill(doc.status)}
+                            </div>
+
+                            {/* 列 4：移动端底部元信息 + 触区 >= 44px 操作按钮 */}
+                            <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2 md:justify-end md:border-t-0 md:pt-0">
+                              <span className="text-[11.5px] tabular-nums text-muted-foreground md:hidden">
+                                版本: v{doc.version} · 切片: {doc.chunkCount} 个
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setMetadataTargetDoc(doc)}
+                                  data-testid={`edit-tags-button-${doc.id}`}
+                                  className="min-h-[44px] rounded-xl px-2.5 text-xs text-muted-foreground hover:bg-[var(--kb-subtle)] hover:text-foreground md:min-h-[34px] md:h-8"
+                                >
+                                  <Tag className="mr-1 h-3.5 w-3.5" />
+                                  <span>标签</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid={`preview-doc-${doc.id}`}
+                                  onClick={() => openDocumentPreview(doc)}
+                                  className="min-h-[44px] rounded-xl px-3 text-xs font-semibold text-[var(--kb-accent)] hover:bg-[var(--kb-accent-soft)] hover:text-[var(--kb-accent)] md:min-h-[34px] md:h-8"
+                                >
+                                  <Eye className="mr-1 h-3.5 w-3.5" />
+                                  <span>{doc.status === 'failed' ? '诊断' : '预览'}</span>
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    /* 卡片网格视图：严格等高，错误单行折叠不撑爆行高 */
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+                      {filteredDocuments.map((doc) => {
+                        const fmt = getDocumentFormatMeta(doc);
+                        return (
+                          <div
+                            key={doc.id}
+                            data-testid={`doc-card-${doc.id}`}
+                            className="kb-doc-surface flex min-h-[144px] flex-col justify-between gap-3 rounded-[18px] p-4"
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <Badge
+                                  variant="outline"
+                                  data-testid={
+                                    doc.sourceType === 'chat_artifact'
+                                      ? 'doc-source-chat-badge'
+                                      : undefined
+                                  }
+                                  className={`rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${fmt.badgeClass}`}
+                                >
+                                  {fmt.label}
+                                </Badge>
+                                {renderStatusPill(doc.status)}
+                              </div>
+
+                              <div
+                                className="truncate text-[13px] font-semibold text-foreground"
+                                title={doc.name}
+                              >
+                                {doc.name}
+                              </div>
+
+                              {doc.errorMessage ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openDocumentPreview(doc)}
+                                  className="flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
+                                  title={doc.errorMessage}
+                                >
+                                  <AlertCircle className="h-3 w-3 shrink-0" />
+                                  <span className="truncate">{doc.errorMessage}</span>
+                                </button>
+                              ) : doc.tags && doc.tags.length > 0 ? (
+                                <div
+                                  className="flex flex-wrap items-center gap-1"
+                                  data-testid={`doc-tags-list-${doc.id}`}
+                                >
+                                  {doc.tags.slice(0, 3).map((tag) => (
+                                    <span
+                                      key={tag}
+                                      className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                    >
+                                      #{tag}
+                                    </span>
+                                  ))}
+                                  {doc.tags.length > 3 && (
+                                    <span className="text-[10px] text-muted-foreground/75">
+                                      +{doc.tags.length - 3}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-muted-foreground">
+                                  {doc.status === 'ready'
+                                    ? '已完成双路向量与全文索引'
+                                    : '正在解析文档并生成语义切片...'}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2.5">
+                              <span className="text-[11.5px] tabular-nums text-muted-foreground">
+                                v{doc.version} · {doc.chunkCount} 切片
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setMetadataTargetDoc(doc)}
+                                  data-testid={`edit-tags-button-${doc.id}`}
+                                  className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-2.5 text-xs text-muted-foreground hover:bg-[var(--kb-subtle)] hover:text-foreground"
+                                >
+                                  <Tag className="mr-1 h-3.5 w-3.5" />
+                                  <span>标签</span>
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  data-testid={`preview-doc-${doc.id}`}
+                                  onClick={() => openDocumentPreview(doc)}
+                                  className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-2.5 text-xs font-semibold text-[var(--kb-accent)] hover:bg-[var(--kb-accent-soft)] hover:text-[var(--kb-accent)]"
+                                >
+                                  <Eye className="mr-1 h-3.5 w-3.5" />
+                                  <span>{doc.status === 'failed' ? '诊断' : '预览'}</span>
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </TabsContent>
+
+                {/* 检索调试 Tab */}
+                <TabsContent value="debugger" className="mt-0 space-y-6">
+                  <RetrievalDebugger knowledgeBaseId={selectedKb.id} />
+                </TabsContent>
+
+                {/* 问答对 (FAQ) Tab */}
+                <TabsContent value="faqs" className="mt-0 space-y-4">
+                  <FaqManagementPanel knowledgeBaseId={selectedKb.id} />
+                </TabsContent>
+              </div>
+            </Tabs>
+          ) : null}
+        </section>
+      </div>
 
       {/* 新建知识库弹窗（触区 >= 44px，对齐 QA-002） */}
       <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
@@ -554,12 +994,12 @@ export function KnowledgeWorkspace() {
             </div>
 
             {createError && (
-              <p className="text-xs text-destructive bg-destructive/10 p-2.5 rounded-lg">
+              <p className="rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
                 {createError}
               </p>
             )}
 
-            <DialogFooter className="gap-2 sm:gap-0 pt-2">
+            <DialogFooter className="gap-2 pt-2 sm:gap-0">
               <Button
                 type="button"
                 variant="outline"
@@ -572,7 +1012,7 @@ export function KnowledgeWorkspace() {
               <Button
                 type="submit"
                 disabled={createSubmitting || !newKbName.trim()}
-                className="min-h-[44px] rounded-xl text-xs font-medium"
+                className="kb-cta-btn min-h-[44px] rounded-xl border-0 text-xs font-medium"
               >
                 {createSubmitting ? '创建中...' : '确认创建'}
               </Button>
@@ -604,7 +1044,7 @@ export function KnowledgeWorkspace() {
         />
       )}
 
-      {/* 文档全文预览抽屉 */}
+      {/* 文档全文预览与失败诊断抽屉 */}
       <DocumentPreviewDrawer
         open={previewState.isOpen}
         onOpenChange={(open) => setPreviewState((prev) => ({ ...prev, isOpen: open }))}
@@ -616,7 +1056,6 @@ export function KnowledgeWorkspace() {
         initialErrorMessage={previewState.initialErrorMessage}
         sourceUrl={previewState.sourceUrl}
       />
-      </div>
     </div>
   );
 }

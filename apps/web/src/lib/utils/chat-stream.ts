@@ -12,6 +12,7 @@ import {
   type ChatStreamToolApproval,
 } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
+import { toast } from 'sonner';
 import type { ChatTransportBody } from '@/lib/chat/request-projection';
 
 /**
@@ -40,6 +41,13 @@ export interface StreamChatRequest {
  */
 export const STREAM_FIRST_BYTE_TIMEOUT_MS = 60_000;
 export const STREAM_SILENCE_TIMEOUT_MS = 150_000;
+
+/** 挂载流的字节级存活超时：25s 无任何字节（含心跳注释帧）判定传输丢失 */
+export const AGENT_RUN_LIVENESS_TIMEOUT_MS = 25_000;
+/** 断线重连退避序列，封顶 10s */
+export const AGENT_RUN_RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000, 10000] as const;
+/** 单次挂载的累计重连上限，与运行预算对齐 */
+export const AGENT_RUN_RECONNECT_MAX_ELAPSED_MS = 240_000;
 
 /** 与调用方 signal 联动的 AbortController：看门狗超时只中断联动控制器，不污染调用方信号 */
 function linkAbortController(signal: AbortSignal): AbortController {
@@ -75,7 +83,11 @@ export interface StreamChatResponseHandlers {
   onPlanStepUpdate?: (stepId: string, status: PlanStepStatus, summary?: string) => void;
   /** 收到写操作审批请求时回调一次（agent 模式；可选，ADR-0041） */
   onToolApprovalRequest?: (approval: ChatStreamToolApproval) => void;
+  /** 收到运行挂载事件时回调（ADR-0061；可选，不传则忽略） */
+  onRunAttached?: (runId: string, resumed: boolean) => void;
   onWarning?: (warning: string) => void;
+  /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
+  onAgentFallback?: (reason: string) => void;
   onDone?: (usage?: ChatStreamUsage) => void;
 }
 
@@ -118,7 +130,24 @@ export async function streamChatResponse(
       // 携带 HTTP 状态码，供调用方区分「服务暂不可用，可重试」与「已被拒绝」（审批确认依赖此区分，ADR-0041）
       throw Object.assign(new Error(errorData.error || `请求失败: ${response.status}`), {
         status: response.status,
+        code: errorData.code,
+        runId: errorData.runId,
       });
+    }
+
+    // 智能体环境探针降级处理（ADR-0060）：检测响应头注入并弹出中文友好提示
+    const isFallback = response.headers.get('x-agent-fallback') === 'true';
+    if (isFallback) {
+      const rawReason = response.headers.get('x-agent-fallback-reason');
+      const fallbackReason = rawReason
+        ? decodeURIComponent(rawReason)
+        : '已自动平滑切换为极速对话';
+      handlers.onAgentFallback?.(fallbackReason);
+      try {
+        toast.info(fallbackReason);
+      } catch {
+        // 非浏览器或单测环境安全兜底
+      }
     }
 
     let accumulated = '';
@@ -157,6 +186,7 @@ export async function streamChatResponse(
         onPlanCreated: withPet(handlers.onPlanCreated),
         onPlanStepUpdate: withPet(handlers.onPlanStepUpdate),
         onToolApprovalRequest: withPet(handlers.onToolApprovalRequest),
+        onRunAttached: withPet(handlers.onRunAttached),
         onWarning: withPet(handlers.onWarning),
         onDone: withPet((usage?: ChatStreamUsage) => {
           handlers.onDone?.(usage);
@@ -175,6 +205,215 @@ export async function streamChatResponse(
     return accumulated;
   } finally {
     if (watchdogTimer) clearTimeout(watchdogTimer);
+  }
+}
+
+/**
+ * 断点挂载：凭 runId 重新订阅 Agent 运行事件日志（ADR-0061 / 工单 03）。
+ *
+ * 与 streamChatResponse 共用同一套 SSE 消费逻辑；区别是不发聊天请求、不产生新消息，
+ * 事件按累计口径回调给调用方重建既有助手消息。
+ */
+export async function resumeAgentRun(
+  runId: string,
+  handlers: StreamChatResponseHandlers,
+  options: { signal?: AbortSignal; livenessTimeoutMs?: number } = {}
+): Promise<string> {
+  const externalSignal = options.signal;
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const livenessTimeoutMs = options.livenessTimeoutMs ?? AGENT_RUN_LIVENESS_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let rejectTimeout: (error: Error) => void = () => {};
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    rejectTimeout = reject;
+  });
+  let timedOut = false;
+  const timeoutError = () =>
+    Object.assign(new Error('连接中断，正在重新连接'), {
+      retryable: true,
+      code: 'RUN_STREAM_TIMEOUT',
+    });
+
+  const arm = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      rejectTimeout(timeoutError());
+    }, livenessTimeoutMs);
+  };
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  };
+
+  let accumulated = '';
+  let accumulatedReasoning = '';
+  let accumulatedAgentNote = '';
+
+  try {
+    arm();
+    const response = await authFetch(`/api/chat/agent/resume?runId=${encodeURIComponent(runId)}`, {
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw Object.assign(
+        new Error(errorData.error || `重新连接失败: ${response.status}`),
+        { status: response.status, code: errorData.code }
+      );
+    }
+
+    const tapped = tapResponseLiveness(response, arm);
+    await Promise.race([
+      consumeChatResponse(tapped, {
+        onChunk: (chunk) => {
+          accumulated += chunk;
+          handlers.onChunk?.(accumulated);
+        },
+        onReasoning: (chunk) => {
+          accumulatedReasoning += chunk;
+          handlers.onReasoning?.(accumulatedReasoning);
+        },
+        onAgentNote: (chunk) => {
+          accumulatedAgentNote += chunk;
+          handlers.onAgentNote?.(accumulatedAgentNote);
+        },
+        onToolCall: handlers.onToolCall,
+        onToolResult: handlers.onToolResult,
+        onArtifactStart: handlers.onArtifactStart,
+        onArtifactDelta: handlers.onArtifactDelta,
+        onArtifactEnd: handlers.onArtifactEnd,
+        onPlanCreated: handlers.onPlanCreated,
+        onPlanStepUpdate: handlers.onPlanStepUpdate,
+        onToolApprovalRequest: handlers.onToolApprovalRequest,
+        onRunAttached: handlers.onRunAttached,
+        onWarning: handlers.onWarning,
+        onDone: handlers.onDone,
+      }),
+      timeoutPromise,
+    ]);
+
+    return accumulated;
+  } catch (error) {
+    // 用户主动停止优先，交由中止链路收尾
+    if (externalSignal?.aborted) {
+      throw Object.assign(new Error('已请求停止'), { aborted: true, terminal: true });
+    }
+    if (timedOut) throw timeoutError();
+    throw error;
+  } finally {
+    cleanup();
+  }
+}
+
+/** 按字节观察响应体存活状态；心跳注释帧同样会重置看门狗 */
+function tapResponseLiveness(response: Response, onBytes: () => void): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          controller.close();
+          return;
+        }
+        onBytes();
+        controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/** 请求服务端主动中止一次 Agent 运行（ADR-0061 / 工单 05） */
+export async function abortAgentRun(runId: string): Promise<void> {
+  const response = await authFetch('/api/chat/agent/abort', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId }),
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw Object.assign(
+      new Error(errorData.error || `停止失败: ${response.status}`),
+      { status: response.status, code: errorData.code }
+    );
+  }
+}
+
+/** 判断一次挂载失败是否值得重连：终态错误、鉴权与不可用不重试 */
+export function isRetryableAttachError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return true;
+  if ((error as { terminal?: boolean }).terminal) return false;
+  if ((error as { aborted?: boolean }).aborted) return false;
+  const status = (error as { status?: number }).status;
+  if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) return false;
+  return true;
+}
+
+/**
+ * 持续重连直到有结论：终态事件、不可用（410）或累计达到 240s。
+ * 延迟序列 1/2/4/8/10s 封顶，可通过注入 now/sleep 做确定性测试。
+ */
+export async function attachAgentRunWithReconnect(
+  runId: string,
+  attempt: (signal: AbortSignal, attemptIndex: number) => Promise<void>,
+  options: {
+    onReconnectScheduled?: (nextAttempt: number, delayMs: number) => void;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+    maxElapsedMs?: number;
+    /** 外部停止信号：触发后不再重连，交由中止链路收尾 */
+    signal?: AbortSignal;
+  } = {}
+): Promise<void> {
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const maxElapsedMs = options.maxElapsedMs ?? AGENT_RUN_RECONNECT_MAX_ELAPSED_MS;
+  const startedAt = now();
+  let attemptIndex = 0;
+
+  for (;;) {
+    if (options.signal?.aborted) {
+      throw Object.assign(new Error('已请求停止'), { aborted: true, terminal: true });
+    }
+    const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    options.signal?.addEventListener('abort', onExternalAbort, { once: true });
+    try {
+      await attempt(controller.signal, attemptIndex);
+      return;
+    } catch (error) {
+      if (!isRetryableAttachError(error)) throw error;
+      if (now() - startedAt >= maxElapsedMs) throw error;
+      const delay =
+        AGENT_RUN_RECONNECT_DELAYS_MS[
+          Math.min(attemptIndex, AGENT_RUN_RECONNECT_DELAYS_MS.length - 1)
+        ];
+      attemptIndex += 1;
+      options.onReconnectScheduled?.(attemptIndex, delay);
+      await sleep(delay);
+    } finally {
+      options.signal?.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -202,7 +441,11 @@ export interface ConsumeChatResponseHandlers {
   onPlanStepUpdate?: (stepId: string, status: PlanStepStatus, summary?: string) => void;
   /** 收到写操作审批请求时回调一次（agent 模式；可选，ADR-0041） */
   onToolApprovalRequest?: (approval: ChatStreamToolApproval) => void;
+  /** 收到运行挂载事件时回调（ADR-0061；可选） */
+  onRunAttached?: (runId: string, resumed: boolean) => void;
   onWarning?: (warning: string) => void;
+  /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
+  onAgentFallback?: (reason: string) => void;
   onDone?: (usage?: ChatStreamUsage) => void;
 }
 
@@ -210,8 +453,16 @@ export async function consumeChatResponse(
   response: Response,
   handlers: ConsumeChatResponseHandlers
 ): Promise<void> {
-  const { onChunk, onReasoning, onAgentNote, onToolCall, onToolResult, onWarning, onDone } =
-    handlers;
+  const {
+    onChunk,
+    onReasoning,
+    onAgentNote,
+    onToolCall,
+    onToolResult,
+    onRunAttached,
+    onWarning,
+    onDone,
+  } = handlers;
   const contentType = response.headers.get('Content-Type') || '';
 
   if (!contentType.includes('text/event-stream')) {
@@ -293,6 +544,9 @@ export async function consumeChatResponse(
           // 智能体计划生成（ADR-0038）
           handlers.onPlanCreated?.(event.plan);
           return;
+        case 'run_attached':
+          onRunAttached?.(event.runId, event.resumed);
+          return;
         case 'plan_step_update':
           // 智能体计划单步更新（ADR-0038）
           handlers.onPlanStepUpdate?.(event.stepId, event.status, event.summary);
@@ -309,7 +563,8 @@ export async function consumeChatResponse(
           onDone?.(event.usage);
           return;
         case 'error':
-          throw new Error(event.error || '流式响应失败');
+          // 服务端明确失败是终态，重连不应掩盖它
+          throw Object.assign(new Error(event.error || '流式响应失败'), { terminal: true });
       }
     } catch (error) {
       // JSON.parse 的 SyntaxError：非 JSON 帧视为协议外数据，显式忽略

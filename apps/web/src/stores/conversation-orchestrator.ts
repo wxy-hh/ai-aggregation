@@ -62,6 +62,24 @@ async function purgeServerMemory(ids: string[]): Promise<void> {
 
 /** 刷新恢复是否已执行（应用生命周期内只恢复一次） */
 let hasInitialized = false;
+let resumeTriggersBound = false;
+
+/** 绑定网络恢复与回到前台时的待挂载运行重试（ADR-0061 / 工单 04） */
+const bindResumeTriggers = (): void => {
+  if (resumeTriggersBound || typeof window === 'undefined') return;
+  resumeTriggersBound = true;
+  const resume = () => {
+    try {
+      useChatStore.getState().resumePendingRuns();
+    } catch {
+      // 聊天 store 未初始化时忽略
+    }
+  };
+  window.addEventListener('online', resume);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') resume();
+  });
+};
 
 /** 对话页面入口参数：执行后统一清理，避免刷新重复触发 */
 const CHAT_ENTRY_PARAMS = [
@@ -218,6 +236,11 @@ const removeConversationsAndRebind = (ids: string[]): void => {
 /**
  * 刷新恢复：残留流式消息收尾为「已停止」，无内容草稿直接过滤。
  * 未变化的消息保持原引用，便于调用方判断是否需要回写。
+ *
+ * 计划终态收敛不在此处完成：水合恢复若抢先置 isStreaming:false，
+ * 会让下游 loadConversation 按「是否残留流式态」判定的收敛分支不命中，
+ * 计划中的运行中阶段将永远停留在运行态（agent-plan-dag-fix-1 / TC01）。
+ * 此处只负责保留内容与待挂载标记，终态判定交由 loadConversation 统一负责。
  */
 const restoreHydratedMessages = (messages: Message[]): Message[] => {
   const restored: Message[] = [];
@@ -228,7 +251,12 @@ const restoreHydratedMessages = (messages: Message[]): Message[] => {
     }
     // 零产出的流式/停止草稿不保留
     if (!hasRetainableContent(message)) continue;
-    restored.push({ ...message, isStreaming: false, stopped: true });
+    restored.push({
+      ...message,
+      stopped: true,
+      // 有 runId 说明可能是仍在后台执行的 Agent 运行；保留待挂载标记，交给 loadConversation 自动 attach
+      ...(message.runId ? { runPending: true } : {}),
+    });
   }
   return restored;
 };
@@ -639,6 +667,7 @@ export const conversationOrchestrator = {
    * 由应用初始化入口在水合完成后调用。
    */
   initialize(): void {
+    bindResumeTriggers();
     const state = useConversationsStore.getState();
     const { mode, currentConversationId, conversations } = state;
     if (!currentConversationId) return;

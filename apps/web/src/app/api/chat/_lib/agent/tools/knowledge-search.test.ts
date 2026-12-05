@@ -312,9 +312,9 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     expect(result.summaryForDisplay).toContain('命中官方FAQ');
     expect(mockFindFaq).toHaveBeenCalledWith(
       expect.objectContaining({
+        form: 'context-injection',
         userId: 'user-alice',
         query: '怎么开发票',
-        scene: 'agent-retrieval',
       })
     );
   });
@@ -802,9 +802,9 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
 
     const policyInput = mockMatchFaq.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(policyInput).toMatchObject({
+      form: 'context-injection',
       userId: 'user-alice',
       query: '角色定义',
-      scene: 'agent-retrieval',
     });
     expect(policyInput).not.toHaveProperty('documentId');
     expect(policyInput).not.toHaveProperty('headingPath');
@@ -883,7 +883,9 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     const tool = createTestTool({
       hybridRetrievalFn: mockRetrieval,
       findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '制度库' }]),
-      matchFaqFn: vi.fn().mockRejectedValue(new Error('faq down')),
+      // 政策 module 内部已把选库/向量化/候选查询异常降级为 no-match（FaqMatchingFallback），
+      // 生产里 matchFaqFn 不再抛错；此处以政策返回的降级判别结果模拟该路径。
+      matchFaqFn: vi.fn().mockResolvedValue({ kind: 'no-match', reason: 'lookup-failed' }),
     });
 
     const result = await tool.execute({ query: '制度是什么' }, mockContext);
@@ -891,6 +893,78 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     expect(result.ok).toBe(true);
     expect(result.contentForModel).toContain('文档切片仍可用');
     expect(result.contentForModel).not.toContain('官方权威标准口径 (Ground Truth)');
+  });
+
+  it('22. FAQ 降级由政策 module 承担，工具侧不产生重复 FAQ 告警', async () => {
+    const warnSpy = vi.spyOn(console, 'warn');
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '普通检索',
+      preparedLexicalQuery: '普通 检索',
+      topK: 5,
+      chunks: [createMockChunk({ chunkId: 'c1', content: '普通切片内容' })],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 20,
+      stats: {
+        embeddingDurationMs: 5,
+        denseDurationMs: 5,
+        lexicalDurationMs: 5,
+        fusionDurationMs: 5,
+        totalDurationMs: 20,
+      },
+    });
+
+    // 生产形态：政策 module 自身把选库/向量化/候选查询异常降级为 no-match，
+    // matchFaqFn 不会 reject。工具侧因此不需要（也不允许）再挂一层 FAQ 降级 catch。
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '默认知识库' }]),
+      matchFaqFn: vi.fn().mockResolvedValue({ kind: 'no-match', reason: 'lookup-failed' }),
+    });
+
+    const result = await tool.execute({ query: '普通检索' }, mockContext);
+
+    expect(result.ok).toBe(true);
+    // 去除 FAQ 匹配不中断文档检索：普通切片正文仍在模型上下文中
+    expect(result.contentForModel).toContain('普通切片内容');
+    expect(result.contentForModel).not.toContain('官方权威标准口径 (Ground Truth)');
+    const faqWarnings = warnSpy.mock.calls.filter((call) =>
+      String(call[0] ?? '').includes('FAQ 检索降级')
+    );
+    expect(faqWarnings).toHaveLength(0);
+    warnSpy.mockRestore();
+  });
+
+  it('23. 契约负向反例：matchFaqFn 违约 reject 时工具明确失败，不静默降级', async () => {
+    // 可证伪锚点：若工具侧重新挂上 FAQ 降级 .catch(...)，本用例的 reject 会被
+    // 吞成 null 并让工具照常返回切片（下方断言随即失败）；
+    // 当前无该 catch 时，reject 沿 Promise.all 上抛并被工具外层 catch 转成 SEARCH_FAILED。
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '普通检索',
+      preparedLexicalQuery: '普通 检索',
+      topK: 5,
+      chunks: [createMockChunk({ chunkId: 'c1', content: '普通切片内容' })],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 20,
+      stats: {
+        embeddingDurationMs: 5,
+        denseDurationMs: 5,
+        lexicalDurationMs: 5,
+        fusionDurationMs: 5,
+        totalDurationMs: 20,
+      },
+    });
+
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '默认知识库' }]),
+      matchFaqFn: vi.fn().mockRejectedValue(new Error('policy violated contract')),
+    });
+
+    await expect(tool.execute({ query: '普通检索' }, mockContext)).rejects.toThrow(
+      /知识库检索执行失败/
+    );
   });
 
   it('21. FAQ no-match 不注入权威口径且摘要不声称官方命中', async () => {

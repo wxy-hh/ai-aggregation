@@ -20,6 +20,7 @@ import { createToolRegistry } from '@/lib/agent/registry';
 import { createImageGenerateTool } from './agent/tools/image-generate';
 import { estimateTextTokens } from '@repo/shared';
 import { AGENT_MAX_STEPS, AGENT_RUN_TIME_BUDGET_MS } from './agent/agent-config';
+import type { KnowledgeFaqMatchDecision } from './faq-match-policy';
 
 const {
   currentUserMock,
@@ -32,7 +33,7 @@ const {
   getAvailableQuotaMock,
   agentRunCreateMock,
   evaluateAgentProgressMock,
-  faqShortCircuitMock,
+  faqMatchPolicyMock,
 } = vi.hoisted(() => {
   class AgnesUpstreamError extends Error {
     status: number;
@@ -54,7 +55,13 @@ const {
     agentRunCreateMock: vi.fn(),
     // 默认质检通过；各 describe 的 vi.clearAllMocks 不清除 vi.fn 的初始实现
     evaluateAgentProgressMock: vi.fn(async () => ({ passed: true, missingAspects: [] as string[] })),
-    faqShortCircuitMock: vi.fn(),
+    // FAQ 匹配政策替身：Agent 请求按 ADR-0055 §8 不参与直出匹配，恒返回未命中
+    faqMatchPolicyMock: vi.fn(
+      async (): Promise<KnowledgeFaqMatchDecision> => ({
+        kind: 'no-match',
+        reason: 'scene-ineligible',
+      })
+    ),
   };
 });
 
@@ -74,8 +81,8 @@ vi.mock('@repo/redis', () => ({ getRateLimiter: () => rateLimiterMock }));
 vi.mock('@/lib/billing/quota-session', () => ({
   QuotaSession: { reserve: quotaSessionReserveMock },
 }));
+// FAQ 直出流在 Agent 请求下不得出现；此处只替换流构造，资格与阈值裁决由注入的政策替身承担。
 vi.mock('./faq-short-circuit', () => ({
-  checkFaqShortCircuit: faqShortCircuitMock,
   createFaqShortCircuitStream: () =>
     new ReadableStream<Uint8Array>({
       start(controller) {
@@ -133,7 +140,9 @@ async function readSseEvents(response: Response) {
     .split('\n\n')
     .map((chunk) => chunk.replace(/^data:\s*/, ''))
     .filter(Boolean)
-    .map((chunk) => JSON.parse(chunk) as Record<string, unknown>);
+    .map((chunk) => JSON.parse(chunk) as Record<string, unknown>)
+    // run_attached 是每次连接的投递首帧（ADR-0061），不属于 Agent 事件序列断言范围
+    .filter((event) => event.type !== 'run_attached');
 }
 
 /** 构造一个「流迭代中抛错」的假返回，用于模拟用户中断 / 上游异常 */
@@ -170,7 +179,8 @@ describe('agent 模式编排（HTTP 级）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    faqShortCircuitMock.mockReset();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
@@ -203,6 +213,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     });
 
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       // agent 分流后不会走到适配器；给一个会抛错的替身，用于证明"确实没走适配器"
       getAdapter: () => ({
         stream: async () => {
@@ -242,10 +253,17 @@ describe('agent 模式编排（HTTP 级）', () => {
   });
 
   it('FAQ 高置信度不前置短路：Agent 继续模型编排与配额生命周期', async () => {
-    faqShortCircuitMock.mockResolvedValue({
-      question: '如何申请退款？',
-      answer: '在订单中心申请退款即可。',
-      faqId: 'faq-1',
+    // 政策即便返回直出命中，Agent 请求也不得短路
+    faqMatchPolicyMock.mockResolvedValue({
+      kind: 'short-circuit',
+      faq: {
+        faqId: 'faq-1',
+        knowledgeBaseId: 'kb-1',
+        question: '如何申请退款？',
+        answer: '在订单中心申请退款即可。',
+        matchedQuestionText: '如何申请退款？',
+        similarity: 0.95,
+      },
     });
     streamTextMock
       .mockReturnValueOnce(
@@ -258,10 +276,11 @@ describe('agent 模式编排（HTTP 级）', () => {
       )
       .mockReturnValueOnce(
         makeFakeResult({
-          textParts: ['Agent 正常回答'],
+          textParts: ['已获取退款说明，正在整理回答。'],
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         })
-      );
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['Agent 正常回答'] }));
 
     const response = await handler(
       agentRequest({ messages: [{ role: 'user', content: '如何申请退款？' }] })
@@ -269,9 +288,17 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(response.status).toBe(200);
     const events = await readSseEvents(response);
 
-    expect(faqShortCircuitMock).not.toHaveBeenCalled();
+    // Agent 请求把「是否 Agent」作为事实交给政策 module；即使政策误返回直出命中，
+    // 路由的执行侧硬守卫也必须阻止短路（ADR-0055 §8），保留模型编排与配额生命周期。
+    expect(faqMatchPolicyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ form: 'direct-answer', agent: true })
+    );
     expect(events).toContainEqual({ type: 'text-delta', text: 'Agent 正常回答' });
-    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    expect(events).not.toContainEqual({
+      type: 'text-delta',
+      text: '官方标准口径答复\n不应出现',
+    });
+    expect(streamTextMock).toHaveBeenCalledTimes(3);
     expect(quotaSessionReserveMock).toHaveBeenCalledTimes(1);
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
     const runData = agentRunCreateMock.mock.calls[0]?.[0]?.data as {
@@ -294,15 +321,22 @@ describe('agent 模式编排（HTTP 级）', () => {
       )
       .mockReturnValueOnce(
         makeFakeResult({
-          textParts: ['根据网页内容，这篇文章讲了……'],
+          textParts: ['网页内容已获取，正在整理。'],
           usage: { inputTokens: 150, outputTokens: 30, totalTokens: 180 },
         })
-      );
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['根据网页内容，这篇文章讲了……'] }));
 
     const response = await handler(agentRequest());
     const events = await readSseEvents(response);
 
-    expect(events.map((e) => e.type)).toEqual(['tool_call', 'tool_result', 'text-delta', 'done']);
+    expect(events.map((e) => e.type)).toEqual([
+      'tool_call',
+      'tool_result',
+      'agent_note',
+      'text-delta',
+      'done',
+    ]);
 
     const toolCall = events[0] as { call: { id: string; name: string; argsSummary: string } };
     expect(toolCall.call.name).toBe('web_fetch');
@@ -313,9 +347,9 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(toolResult.callId).toBe('call_1');
     expect(toolResult.status).toBe('success');
 
-    // 执行了工具，且两段式跑满两次模型调用
+    // 执行了工具：两轮决策 + 独立收尾步共三次模型调用
     expect(toolExecuteMock).toHaveBeenCalledTimes(1);
-    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    expect(streamTextMock).toHaveBeenCalledTimes(3);
 
     // 结算用量 = 决策步 + 总结步
     const finalizeCtx = fakeSession.finalize.mock.calls[0][1] as { usage: Record<string, number> };
@@ -326,8 +360,9 @@ describe('agent 模式编排（HTTP 级）', () => {
     });
 
     // 事件序列契约：done 在最后且带 usage
-    const done = events[3] as { usage?: { totalTokens: number } };
+    const done = events[4] as { usage?: { totalTokens: number } };
     expect(done.usage?.totalTokens).toBe(300);
+    expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
   });
 
   it('请求指定 xunfei/lite → 服务端静默覆盖为 deepseek/deepseek-flash 并在 finalize 留痕', async () => {
@@ -418,11 +453,18 @@ describe('agent 模式编排（HTTP 级）', () => {
           ],
         })
       )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['网页抓取失败，我来向用户说明。'] }))
       .mockReturnValueOnce(makeFakeResult({ textParts: ['很抱歉，网页抓取失败了。'] }));
 
     const events = await readSseEvents(await handler(agentRequest()));
 
-    expect(events.map((e) => e.type)).toEqual(['tool_call', 'tool_result', 'text-delta', 'done']);
+    expect(events.map((e) => e.type)).toEqual([
+      'tool_call',
+      'tool_result',
+      'agent_note',
+      'text-delta',
+      'done',
+    ]);
     expect((events[1] as { status: string }).status).toBe('failed');
     expect((events[1] as { summary: string }).summary).toContain('超时');
     // 工具失败是业务结果而非系统失败：总结步有文本 → success
@@ -524,14 +566,23 @@ describe('agent 模式编排（HTTP 级）', () => {
           ],
         })
       )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['网页内容已拿到，我来整理。'] }))
       .mockReturnValueOnce(makeFakeResult({ textParts: ['好了，这个网页讲的是……'] }));
 
     const events = await readSseEvents(await handler(agentRequest()));
     const types = events.map((e) => e.type);
 
-    expect(types).toEqual(['agent_note', 'tool_call', 'tool_result', 'text-delta', 'done']);
+    expect(types).toEqual([
+      'agent_note',
+      'tool_call',
+      'tool_result',
+      'agent_note',
+      'text-delta',
+      'done',
+    ]);
     expect(events[0]).toEqual({ type: 'agent_note', text: '我先查一下这个网页。' });
-    expect(events[3]).toEqual({ type: 'text-delta', text: '好了，这个网页讲的是……' });
+    expect(events[3]).toEqual({ type: 'agent_note', text: '网页内容已拿到，我来整理。' });
+    expect(events[4]).toEqual({ type: 'text-delta', text: '好了，这个网页讲的是……' });
     // tool_call 必先于它自己的 tool_result
     expect(types.indexOf('tool_call')).toBeLessThan(types.indexOf('tool_result'));
     // 关键保证：tool_result 先于收尾步正文
@@ -539,27 +590,30 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(types.at(-1)).toBe('done');
   });
 
-  // ==================== spec §9：用户中断（abort） ====================
+  // ==================== 请求断开不中止运行（ADR-0061） ====================
 
-  it('用户中断（abort）：工具被取消且全程无产出 → 整轮释放（failed）', async () => {
+  it('请求信号断开不中止 Agent 运行：工具继续执行并正常收尾', async () => {
     const ac = new AbortController();
-    let signalToolStarted: (() => void) | undefined;
+    let toolStartedResolve: (() => void) | undefined;
     const toolStarted = new Promise<void>((resolve) => {
-      signalToolStarted = resolve;
+      toolStartedResolve = resolve;
     });
+    let toolSignal: AbortSignal | undefined;
 
-    // 工具挂起不返回，直到请求信号被 abort —— 复刻 T07 #7「画图中途点停止」
+    // 工具执行拿到的是 LiveRun 信号，不是请求信号；请求 abort 后仍应继续
     toolExecuteMock.mockImplementation(
-      (_args: unknown, ctx: { signal: AbortSignal }) =>
-        new Promise((_resolve, reject) => {
-          ctx.signal.addEventListener('abort', () =>
-            reject(Object.assign(new Error('The operation was aborted'), { name: 'AbortError' }))
-          );
-          signalToolStarted?.();
-        })
+      async (_args: unknown, ctx: { signal: AbortSignal }) => {
+        toolSignal = ctx.signal;
+        toolStartedResolve?.();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return {
+          ok: true,
+          contentForModel: '网页正文内容：这是一篇文章的主要内容。',
+          summaryForDisplay: '已抓取 example.com（正文 20 字）',
+        };
+      }
     );
 
-    const abortError = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
     streamTextMock
       .mockReturnValueOnce(
         makeFakeResult({
@@ -568,23 +622,24 @@ describe('agent 模式编排（HTTP 级）', () => {
           ],
         })
       )
-      // 同一 signal 也让总结步中断
-      .mockReturnValueOnce(makeThrowingResult(abortError));
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['网页已抓取，我来整理。'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['这是最终回答。'] }));
 
     const response = await handler(agentRequest({}, ac.signal));
     const bodyPromise = readSseEvents(response);
 
     await toolStarted;
     ac.abort();
+    expect(toolSignal?.aborted).toBe(false);
+
     const events = await bodyPromise;
+    const toolResult = events.find((e) => e.type === 'tool_result') as { status: string };
+    expect(toolResult.status).toBe('success');
+    expect(events.at(-1)?.type).toBe('done');
 
-    const toolResult = events.find((e) => e.type === 'tool_result') as { status: string; summary: string };
-    expect(toolResult.status).toBe('failed');
-    expect(toolResult.summary).toContain('取消');
-
-    // 什么都没产出（工具没跑完、正文为空）→ 全额释放，不计费
+    // 执行完成并正常结算，不因请求断开而退款
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
-    expect(fakeSession.finalize.mock.calls[0][0]).toBe('failed');
+    expect(fakeSession.finalize.mock.calls[0][0]).toBe('success');
   });
 
   it('用户中断（abort）：工具已交付产物、正文为空 → 按 partial 结算（不得整轮退款）', async () => {
@@ -640,6 +695,7 @@ describe('agent 模式编排（HTTP 级）', () => {
           ],
         })
       )
+      .mockReturnValueOnce(makeFakeResult({ textParts: [] }))
       .mockReturnValueOnce(makeFakeResult({ textParts: [] }));
 
     const events = await readSseEvents(await handler(agentRequest()));
@@ -678,6 +734,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       });
     });
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       getAdapter: () => ({ stream: adapterStreamMock }),
     });
 
@@ -715,6 +772,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         });
       });
       handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
         getAdapter: () => ({ stream: adapterStreamMock }),
       });
 
@@ -750,7 +808,8 @@ describe('agent 模式编排（HTTP 级）', () => {
     }));
     streamTextMock
       .mockReturnValueOnce(makeFakeResult({ toolCalls: manyCalls }))
-      .mockReturnValueOnce(makeFakeResult({ textParts: ['前三个抓好了，其余本轮没跑。'] }));
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['前三个抓好了，其余本轮没跑。'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: [] }));
 
     const events = await readSseEvents(await handler(agentRequest()));
     const types = events.map((e) => e.type);
@@ -788,6 +847,7 @@ describe('agent 模式编排（HTTP 级）', () => {
           ],
         })
       )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['长文已抓取，正在整理要点。'] }))
       .mockReturnValueOnce(
         makeFakeResult({ textParts: ['这篇长文的要点是……'], finishReason: 'length' })
       );
@@ -795,7 +855,14 @@ describe('agent 模式编排（HTTP 级）', () => {
     const events = await readSseEvents(await handler(agentRequest()));
     const types = events.map((e) => e.type);
 
-    expect(types).toEqual(['tool_call', 'tool_result', 'text-delta', 'warning', 'done']);
+    expect(types).toEqual([
+      'tool_call',
+      'tool_result',
+      'agent_note',
+      'text-delta',
+      'warning',
+      'done',
+    ]);
     const warning = events.find((e) => e.type === 'warning') as { warning: string };
     expect(warning.warning).toContain('截断');
   });
@@ -834,9 +901,12 @@ describe('agent 模式编排（HTTP 级）', () => {
       )
       .mockReturnValueOnce(
         makeFakeResult({
-          textParts: ['基于上述两项信息，综合回答如下……'],
+          textParts: ['两项信息都拿到了，我来综合。'],
           usage: { inputTokens: 200, outputTokens: 40, totalTokens: 240 },
         })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({ textParts: ['基于上述两项信息，综合回答如下……'] })
       );
 
     const response = await handler(agentRequest());
@@ -849,6 +919,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       'agent_note',
       'tool_call',
       'tool_result',
+      'agent_note',
       'text-delta',
       'done',
     ]);
@@ -856,14 +927,18 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(events[0]).toEqual({ type: 'agent_note', text: '我先查询第一个信息。' });
     expect(events[3]).toEqual({ type: 'agent_note', text: '接着查询第二个信息。' });
     expect(events[6]).toEqual({
+      type: 'agent_note',
+      text: '两项信息都拿到了，我来综合。',
+    });
+    expect(events[7]).toEqual({
       type: 'text-delta',
       text: '基于上述两项信息，综合回答如下……',
     });
 
     expect(toolExecuteMock).toHaveBeenCalledTimes(2);
-    expect(streamTextMock).toHaveBeenCalledTimes(3);
+    expect(streamTextMock).toHaveBeenCalledTimes(4);
 
-    const done = events[7] as { usage?: { totalTokens: number } };
+    const done = events[8] as { usage?: { totalTokens: number } };
     expect(done.usage?.totalTokens).toBe(120 + 180 + 240);
 
     const finalizeCtx = fakeSession.finalize.mock.calls[0][1] as { usage: Record<string, number> };
@@ -986,6 +1061,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     // 时间预算通过 config 注入（spec Testing Decisions 4），不打真实时钟：
     // 预算 200ms，首个工具真实睡眠 300ms，其后的工具检查点与循环尾检查都会看到预算耗尽
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       // agent 分流后不会走到适配器；替身抛错以证明"确实没走适配器"
       getAdapter: () => ({
         stream: async () => {
@@ -1037,6 +1113,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       type: 'text-delta',
       text: '时间不够了，基于已有结果作答。',
     });
+    expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
   });
 
   it('相同参数第 2 次调用 → 不重新执行工具（spy 不递增），成对事件复用展示摘要，模型收到软提示', async () => {
@@ -1336,6 +1413,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         });
       });
       handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
         getAdapter: () => ({ stream: adapterStreamMock }),
       });
 
@@ -1368,7 +1446,8 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
 
   beforeEach(() => {
     vi.clearAllMocks();
-    faqShortCircuitMock.mockReset();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
@@ -1379,6 +1458,7 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
     // 真实注册表 + 真实 image_generate 工具，只替换最上层上游请求
     registryHolder.current = createToolRegistry([createImageGenerateTool()]);
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       getAdapter: () => ({
         stream: async () => {
           throw new Error('agent 模式不应委派适配器');
@@ -1881,6 +1961,7 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
       // 运行时间预算「实际使用」：注入产物上下文的请求同样受 config 注入的预算约束，
       // 预算 200ms、首个工具睡眠 300ms，则第二个工具被预算跳过（与未注入时行为一致）
       const budgeted = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
         getAdapter: () => ({
           stream: async () => {
             throw new Error('agent 模式不应委派适配器');
@@ -1922,7 +2003,8 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
           },
         })
       );
-      const plain = createChatHandler({ getAdapter: () => ({ stream: adapterStream }) });
+      const plain = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock }, getAdapter: () => ({ stream: adapterStream }) });
       await plain(agentRequest({ agent: false, artifactContext: ctxOf(MD) }));
 
       const reserve = quotaSessionReserveMock.mock.calls.at(-1)![0] as {
@@ -1973,7 +2055,8 @@ describe('审批恢复契约接入（评审 C4）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    faqShortCircuitMock.mockReset();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
@@ -2011,6 +2094,7 @@ describe('审批恢复契约接入（评审 C4）', () => {
     });
 
     handler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
       getAdapter: () => ({
         stream: async () => {
           throw new Error('agent 模式不应委派适配器');

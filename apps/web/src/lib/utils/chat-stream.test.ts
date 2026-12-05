@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { consumeChatResponse, streamChatResponse } from './chat-stream';
+import {
+  abortAgentRun,
+  attachAgentRunWithReconnect,
+  consumeChatResponse,
+  resumeAgentRun,
+  streamChatResponse,
+} from './chat-stream';
 import { encodeChatStreamEvent, parseChatStreamEvent } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
 
@@ -717,3 +723,222 @@ describe('TC02: 前端流式契约解析与兼容降级', () => {
   });
 });
 
+
+describe('Agent 运行断线重连（ADR-0061 / 工单 04）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('按 1/2/4/8/10/10 退避并在成功后停止', async () => {
+    const delays: number[] = [];
+    let attempts = 0;
+
+    await attachAgentRunWithReconnect(
+      'run-retry',
+      async () => {
+        attempts += 1;
+        if (attempts < 7) throw new Error('network down');
+      },
+      {
+        now: () => 0,
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      }
+    );
+
+    expect(attempts).toBe(7);
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 10000, 10000]);
+  });
+
+  it('410 不重试', async () => {
+    let attempts = 0;
+    await expect(
+      attachAgentRunWithReconnect('run-gone', async () => {
+        attempts += 1;
+        throw Object.assign(new Error('任务已不可用'), { status: 410 });
+      })
+    ).rejects.toMatchObject({ status: 410 });
+    expect(attempts).toBe(1);
+  });
+
+  it('终态错误不重试', async () => {
+    let attempts = 0;
+    await expect(
+      attachAgentRunWithReconnect('run-terminal', async () => {
+        attempts += 1;
+        throw Object.assign(new Error('模型失败'), { terminal: true });
+      })
+    ).rejects.toMatchObject({ terminal: true });
+    expect(attempts).toBe(1);
+  });
+
+  it('累计重连达到 240s 后停止', async () => {
+    let current = 0;
+    let attempts = 0;
+    await expect(
+      attachAgentRunWithReconnect(
+        'run-timeout',
+        async () => {
+          attempts += 1;
+          throw new Error('still down');
+        },
+        {
+          now: () => current,
+          sleep: async (ms) => {
+            current += ms;
+          },
+        }
+      )
+    ).rejects.toThrow('still down');
+    // 1+2+4+8+10... 在 240s 前最多尝试 24 次左右
+    expect(attempts).toBeLessThan(30);
+    expect(current).toBeGreaterThanOrEqual(240_000);
+  });
+
+  it('25s 无字节时看门狗中止当前尝试并可重试', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start() {
+        // 保持打开且不发送任何字节，复刻移动端僵尸连接
+      },
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await expect(
+      resumeAgentRun('run-silent', {}, { livenessTimeoutMs: 20 })
+    ).rejects.toMatchObject({ retryable: true });
+  });
+
+  it('心跳字节会重置看门狗，不误判断线', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 10);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 20);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 30);
+        setTimeout(() => {
+          controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+          controller.close();
+        }, 40);
+      },
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await expect(
+      resumeAgentRun('run-heartbeat', {}, { livenessTimeoutMs: 25 })
+    ).resolves.toBe('');
+  });
+});
+
+describe('主动中止（ADR-0061 / 工单 05）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('POST /api/chat/agent/abort 携带 runId', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: true, status: 'aborting' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await abortAgentRun('run-stop');
+
+    expect(mockedAuthFetch).toHaveBeenCalledWith(
+      '/api/chat/agent/abort',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ runId: 'run-stop' }),
+      })
+    );
+  });
+
+  it('410 时抛出不可用错误', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      new Response(JSON.stringify({ error: '任务已不可用', code: 'RUN_UNAVAILABLE' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await expect(abortAgentRun('run-gone')).rejects.toMatchObject({ status: 410 });
+  });
+});
+
+describe('心跳与重连计数（ADR-0061 / 工单 09）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('心跳字节不会触发重连', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 10);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 20);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 30);
+        setTimeout(() => {
+          controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+          controller.close();
+        }, 40);
+      },
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    let attempts = 0;
+    const scheduled: number[] = [];
+    await attachAgentRunWithReconnect(
+      'run-heartbeat-loop',
+      async () => {
+        attempts += 1;
+        await resumeAgentRun('run-heartbeat-loop', {}, { livenessTimeoutMs: 25 });
+      },
+      { onReconnectScheduled: (next) => scheduled.push(next) }
+    );
+
+    expect(attempts).toBe(1);
+    expect(scheduled).toEqual([]);
+  });
+});
+
+describe('看门狗触发重连（ADR-0061 / 工单 09-1）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('无字节看门狗触发重连并在下一次尝试恢复', async () => {
+    let attempts = 0;
+    const scheduled: number[] = [];
+    const silent = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => controller.close(), 300);
+      },
+    });
+    mockedAuthFetch
+      .mockResolvedValueOnce(
+        new Response(silent, { headers: { 'Content-Type': 'text/event-stream' } })
+      )
+      .mockResolvedValueOnce(
+        sseResponse(['data: {"type":"run_attached","runId":"run-watchdog","resumed":true}\n\n', 'data: {"type":"done"}\n\n'])
+      );
+
+    await attachAgentRunWithReconnect(
+      'run-watchdog',
+      async (signal) => {
+        attempts += 1;
+        await resumeAgentRun('run-watchdog', {}, { signal, livenessTimeoutMs: 20 });
+      },
+      { onReconnectScheduled: (next) => scheduled.push(next) }
+    );
+
+    expect(attempts).toBe(2);
+    expect(scheduled).toEqual([1]);
+  });
+});

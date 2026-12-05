@@ -1,6 +1,5 @@
 import { RAG_FAQ_CONFIG } from '@repo/shared';
-
-export type KnowledgeFaqMatchScene = 'chat-short-circuit' | 'agent-retrieval' | 'comparison';
+import type { ChatScene, WireMessage } from '@repo/shared';
 
 export interface FaqKnowledgeBaseFact {
   id: string;
@@ -20,18 +19,43 @@ export interface FaqCandidateFact {
   knowledgeBaseUpdatedAt: Date;
 }
 
-export interface KnowledgeFaqMatchInput {
-  userId: string;
-  query: string;
-  scene: KnowledgeFaqMatchScene;
-  knowledgeBaseId?: string;
-  hasCurrentAttachments?: boolean;
-}
+/**
+ * FAQ 匹配事实 (FaqMatchFacts)
+ *
+ * 以「采纳形态」为判别键：直出形态由聊天入口使用，命中结果直接作为答复返回；
+ * 口径注入形态由知识检索工具使用，命中结果作为权威口径进入模型上下文。
+ * 形态而非「是否 Agent」决定裁决规则——同一 Agent 请求内，直出与注入语义相反。
+ */
+export type FaqMatchFacts =
+  | {
+      form: 'direct-answer';
+      userId: string;
+      query: string;
+      /** 显式指定知识库；缺省按 FaqMatchScope 默认范围选取 */
+      knowledgeBaseId?: string;
+      /** Agent 请求不参与直出匹配（ADR-0055 §8） */
+      agent: boolean;
+      chatScene: ChatScene;
+      /** 携带预留号表示场景不可信（旧客户端未投影场景标识），与 chatScene 并列不短路 */
+      hasReservation: boolean;
+      /** 当前问题：末条且为用户消息的消息；末条非用户消息即无当前问题 */
+      currentMessage: WireMessage | null;
+    }
+  | {
+      form: 'context-injection';
+      userId: string;
+      query: string;
+      knowledgeBaseId?: string;
+    };
 
 export type NoMatchReason =
   | 'scene-ineligible'
-  | 'empty-query'
+  | 'agent-ineligible'
+  | 'comparison-scene'
+  | 'reservation-scoped'
+  | 'no-current-question'
   | 'attachments'
+  | 'empty-query'
   | 'query-too-long'
   | 'access-denied'
   | 'no-scope'
@@ -92,16 +116,48 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
     return decision;
   }
 
-  async function match(input: KnowledgeFaqMatchInput): Promise<KnowledgeFaqMatchDecision> {
-    if (input.scene === 'comparison') return noMatch('scene-ineligible');
+  function toFact(best: FaqCandidateFact): KnowledgeFaqMatchFact {
+    return {
+      faqId: best.faqId,
+      knowledgeBaseId: best.knowledgeBaseId,
+      question: best.question,
+      answer: best.answer,
+      matchedQuestionText: best.matchedQuestionText,
+      similarity: best.similarity,
+    };
+  }
+
+  /**
+   * 直出形态的资格裁决（ADR-0055 §2 场景决策矩阵的普通聊天行）。
+   * 在任何外部 IO 之前完成，避免无谓的向量化与候选查询。
+   */
+  function directAnswerIneligible(
+    facts: Extract<FaqMatchFacts, { form: 'direct-answer' }>
+  ): NoMatchReason | null {
+    if (facts.agent) return 'agent-ineligible';
+    if (facts.chatScene === 'compare') return 'comparison-scene';
+    if (facts.hasReservation) return 'reservation-scoped';
+    if (!facts.currentMessage || facts.currentMessage.role !== 'user') {
+      return 'no-current-question';
+    }
+    if (facts.currentMessage.attachments && facts.currentMessage.attachments.length > 0) {
+      return 'attachments';
+    }
+    if (facts.currentMessage.content.trim().length > RAG_FAQ_CONFIG.maxQuestionLength) {
+      return 'query-too-long';
+    }
+    return null;
+  }
+
+  async function match(input: FaqMatchFacts): Promise<KnowledgeFaqMatchDecision> {
+    // 直出形态先裁决资格：不合格时不发起任何 embedding 与候选查询
+    if (input.form === 'direct-answer') {
+      const ineligible = directAnswerIneligible(input);
+      if (ineligible) return noMatch(ineligible);
+    }
 
     const trimmed = input.query.trim();
     if (!trimmed) return noMatch('empty-query');
-
-    if (input.scene === 'chat-short-circuit') {
-      if (input.hasCurrentAttachments) return noMatch('attachments');
-      if (trimmed.length > RAG_FAQ_CONFIG.maxQuestionLength) return noMatch('query-too-long');
-    }
 
     try {
       let knowledgeBaseIds: string[];
@@ -143,37 +199,18 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
       const best = candidates[0];
       if (!best) return noMatch('no-candidate');
 
-      if (input.scene === 'chat-short-circuit') {
-        if (best.similarity < RAG_FAQ_CONFIG.shortCircuitThreshold) {
-          return noMatch('below-threshold');
-        }
-        return adopt({
-          kind: 'short-circuit',
-          faq: {
-            faqId: best.faqId,
-            knowledgeBaseId: best.knowledgeBaseId,
-            question: best.question,
-            answer: best.answer,
-            matchedQuestionText: best.matchedQuestionText,
-            similarity: best.similarity,
-          },
-        });
-      }
+      // 直出形态用短路阈值；口径注入形态用权威口径阈值（ADR-0055 §2）
+      const threshold =
+        input.form === 'direct-answer'
+          ? RAG_FAQ_CONFIG.shortCircuitThreshold
+          : RAG_FAQ_CONFIG.groundTruthThreshold;
 
-      if (best.similarity < RAG_FAQ_CONFIG.groundTruthThreshold) {
-        return noMatch('below-threshold');
+      if (best.similarity < threshold) return noMatch('below-threshold');
+
+      if (input.form === 'direct-answer') {
+        return adopt({ kind: 'short-circuit', faq: toFact(best) });
       }
-      return adopt({
-        kind: 'ground-truth',
-        faq: {
-          faqId: best.faqId,
-          knowledgeBaseId: best.knowledgeBaseId,
-          question: best.question,
-          answer: best.answer,
-          matchedQuestionText: best.matchedQuestionText,
-          similarity: best.similarity,
-        },
-      });
+      return adopt({ kind: 'ground-truth', faq: toFact(best) });
     } catch (error) {
       deps.warn('[faq-match-policy] 匹配失败，按无 FAQ 降级', error);
       return noMatch('lookup-failed');
