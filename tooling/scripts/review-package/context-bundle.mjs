@@ -18,6 +18,7 @@ import {
 } from './core.mjs';
 import {
   SPEC_REVIEW_CHECKLIST_FILE,
+  extractReferencedEvidenceLogs,
   parseRunLog,
   parseSpecReviewChecklist,
   splitMarkdownRow,
@@ -1416,14 +1417,6 @@ export async function buildCodePushPacket({
     excludedTestFiles,
     packetBytes: Buffer.byteLength(serialized, 'utf8'),
   };
-}
-
-function extractReferencedEvidenceLogs(planText) {
-  const refs = new Set();
-  for (const match of String(planText ?? '').matchAll(/`?(evidence\/[A-Za-z0-9._/-]+\.log)`?/g)) {
-    refs.add(match[1]);
-  }
-  return [...refs].sort();
 }
 
 /** 确定性生成 _qa/review-context/verify-machine-facts.md（V2 Verify 机器预核验账本） */

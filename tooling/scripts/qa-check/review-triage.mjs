@@ -520,7 +520,25 @@ async function gateEvidenceIssues(featureDir, context) {
   return issues;
 }
 
-async function verificationIssues(featureDir, plan, context, { enforceOrder = false, reviewCompletedAt = null } = {}) {
+/**
+ * v4.1 · TC03 断言 6：交付验证失败（VERIFICATION_FAILED）时，若开工后范围外出现未提交改动，
+ * 打印中文脏树诊断提示（含收口指引）。仅供提示，不新增阻断码、不改变既有门禁结论。
+ * 纯函数：输入 context（或仅 { outOfScope }），干净树返回空串。
+ */
+export function verificationDirtyTreeNote(context) {
+  const outOfScope = Array.isArray(context?.outOfScope) ? context.outOfScope : [];
+  const paths = outOfScope.map((item) => (typeof item === 'string' ? item : item?.path)).filter(Boolean);
+  if (!paths.length) return '';
+  return [
+    '脏树诊断：git status 显示范围外未提交改动（',
+    paths.join('、'),
+    '）；交付验证失败可能与此有关。',
+    '请运行 git status --porcelain 核对；属于本任务的文件用 node tooling/scripts/review-package.mjs add .scratch/<特性> -- <路径> 纳入范围，',
+    '不属于本任务的在 review-report 的 ## 范围说明 逐个写明来源。',
+  ].join('');
+}
+
+async function verificationIssues(featureDir, plan, context, { enforceOrder = false, reviewCompletedAt = null, manifestOutOfScope = null } = {}) {
   const issues = [];
   const notes = [];
   for (const declaration of plan.delivery) {
@@ -582,6 +600,17 @@ async function verificationIssues(featureDir, plan, context, { enforceOrder = fa
     }
     if (log.exit !== 0) {
       issues.push(issue('VERIFICATION_FAILED', 'FAIL', `交付验证 ${declaration.command} 的日志退出码为 ${log.exit}；请修复失败后重新运行（交付命令非零退出不设任何既有失败豁免）`));
+      // v4.1 · TC03 断言 6：失败时若「开工后」范围外有未提交改动，附一条只读脏树诊断提示。
+      // 数据源必须是 collectOutOfScope 写入的 manifest.outOfScope（开工后新增/继续修改/已提交），
+      // 不是 scope.dirtyAtInit.outOfScope（那是开工前既有脏文件， spec 决策 2.1 要求诊断指向
+      // 开工后疑似成因）。仅当审查包缺失、无 manifest 时才回退旧清单以免完全无提示。
+      const outOfScope = manifestOutOfScope !== null
+        ? manifestOutOfScope
+        : (context.scope?.dirtyAtInit?.outOfScope ?? null);
+      const dirtyNote = verificationDirtyTreeNote({
+        outOfScope: Array.isArray(outOfScope) ? outOfScope : Object.keys(outOfScope ?? {}),
+      });
+      if (dirtyNote) notes.push(dirtyNote);
     } else if (emptyEvidenceReason(log.body)) {
       issues.push(issue('EMPTY_VERIFICATION', 'FAIL', `交付验证 ${declaration.command} 虽 exit 0，但${emptyEvidenceReason(log.body)}`));
     }
@@ -803,7 +832,11 @@ export async function checkReview(featureDir, plan, context, earlier) {
       ));
     }
   }
-  const deliveryVerify = await verificationIssues(featureDir, plan, context, { enforceOrder, reviewCompletedAt });
+  const deliveryVerify = await verificationIssues(featureDir, plan, context, {
+    enforceOrder,
+    reviewCompletedAt,
+    manifestOutOfScope: Array.isArray(manifest?.outOfScope) ? manifest.outOfScope : null,
+  });
   issues.push(...deliveryVerify.issues);
   notes.push(...deliveryVerify.notes);
   const res = summarize(issues, notes);

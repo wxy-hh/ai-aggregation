@@ -61,6 +61,7 @@ async function setupReviewRepo(t, prefix = 'qa-v3-1-guard-') {
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
 
   const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
@@ -118,7 +119,7 @@ async function setupReviewRepo(t, prefix = 'qa-v3-1-guard-') {
 
 function makeNoFindingRaw(axisLabel) {
   if (axisLabel === 'Code') {
-    return '# Code 轴审查报告(Round 1)\n\n无发现\n';
+    return '# Code 轴审查报告(Round 1)\n\n无发现\n\n已核对 `tests/app.test.mjs` 与 `src/app.js` 的本轮改动范围。\n';
   }
   return [
     '# Verify 轴审查报告(Round 1)',
@@ -453,6 +454,7 @@ test('[TC04-3] 派发包与 review-brief 自动包含只读快照 spec.md、GLOS
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   await writeDeep(path.join(feature, 'us-traceability.md'), [
     '| US | 实现路径 | 关键说明 |',

@@ -11,6 +11,7 @@ import {
   normalizeCoverageVerdict,
   parseSpecReviewChecklist,
   parseSpecReviewCoverage,
+  redactSensitiveText,
   specReviewChecklistDocument,
   specReviewCoverageIssues,
   specReviewSkeletonDocument,
@@ -78,6 +79,7 @@ export function reconciliationTable(rows, frozenPlan, currentPlan, markerValues,
       id: `${row.caseId}-${row.assertion}`,
       status: row.status,
       priority: testCase.priority ?? 'P1',
+      covers: testCase.covers ?? [],
       assertion: frozenAssertion === currentAssertion ? currentAssertion : `冻结：${frozenAssertion}<br>当前：${currentAssertion}`,
       actual,
       flag: flags.join('、'),
@@ -1063,14 +1065,36 @@ export function reconciliationLines(table) {
     '| 用例-断言 | 状态 | 冻结断言原文 / 当前断言 | 实测值、原因或绑定 | 标注 |',
     '| --- | --- | --- | --- | --- |',
     ...table.map((row) => `| ${row.id} | ${row.status} | ${tableCell(row.assertion)} | ${tableCell(row.actual)} | ${row.flag} |`),
-  ];
+  ].map(redactSensitiveText);
+}
+
+/** v4.1 模块 4：按用例 covers 聚合 US 阻塞摘要（任一 US 含 >= 1 条 BLOCKED 即输出） */
+export function usBlockedSummary(table) {
+  const groups = new Map();
+  for (const row of table) {
+    for (const us of row.covers ?? []) {
+      if (!Number.isInteger(us)) continue;
+      if (!groups.has(us)) groups.set(us, { pass: 0, blocked: 0, total: 0 });
+      const group = groups.get(us);
+      group.total += 1;
+      if (row.status === 'PASS') group.pass += 1;
+      if (row.status === 'BLOCKED') group.blocked += 1;
+    }
+  }
+  return [...groups.entries()]
+    .filter(([, group]) => group.blocked >= 1)
+    .sort(([a], [b]) => a - b)
+    .map(([us, group]) => `US 覆盖阻塞：US-${us}（${group.pass}/${group.total} PASS，${group.blocked} BLOCKED）`)
+    .join('\n');
 }
 
 export function reconciliationDocument(table) {
+  const summary = usBlockedSummary(table);
   return [
     '# 对账表',
     '',
     '由 qa-check acceptance 生成，请勿手改；Verify 轴审查者逐行核对实测值或绑定是否证明冻结断言。',
+    ...(summary ? ['', summary] : []),
     '',
     ...reconciliationLines(table),
     '',

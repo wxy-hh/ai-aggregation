@@ -1,7 +1,7 @@
 # QA 工作流优化记录
 
 > 生成时间：2026-11-05
-> 最近更新：2026-12-03（v4 审查上下文纠偏收口 `ADR-0072`：Phase 0 九处确定性修复与硬门禁落地、撤除基线豁免机制、删除 `V2` 账本启发式定位、软预算口径统一、四轮双轴独立审查闭环；另记一元路由测试 mock 接缝路径漂移修复）
+> 最近更新：2026-12-05（追加「附：未提交实施补记」一节，记录 Worktree-First 双指纹接缝 4 项修复；帽 B 仍为「待发布验收」，不计入下方 44 次已提交序号、不编造 commit hash。上版：2026-12-03 v4 审查上下文纠偏收口 `ADR-0072`：Phase 0 九处确定性修复与硬门禁落地、撤除基线豁免机制、删除 `V2` 账本启发式定位、软预算口径统一、四轮双轴独立审查闭环；另记一元路由测试 mock 接缝路径漂移修复）
 > 范围：2026-10-08 ~ 2026-12-03 之间以 QA 工作流为主体的 44 次已提交主仓优化（#44 v4 纠偏 + #45 mock 接缝修复）；另记录通用仓同步提交 `d1fc362`
 > 数据来源：git 提交历史、提交说明、`docs/adr/` 决策记录、两仓测试与发布 lint；各次真实运行的复盘材料位于本机 `.scratch/`（不入库，见 `docs/agents/issue-tracker.md`）
 > 相关文件：正本 `docs/agents/qa-workflow.md`、参考书 `docs/agents/qa-workflow-guide.md`、检查器 `tooling/scripts/qa-check.mjs`（含 `tooling/scripts/qa-check/*.mjs` 六子模块）/ `qa-run.mjs` / `review-package.mjs` / `qa-spec-review.mjs` / `qa-preflight.mjs`、浏览器辅助 `tooling/scripts/qa-browser-helper.mjs`、基线统计 `docs/reports/qa-wf-02-baseline-2026-11-25.md`、契约测试 `tooling/scripts/__tests__/qa-workflow-contract.test.mjs`
@@ -445,3 +445,18 @@
 | 45 | 12-03 | `36b886c` | 一元路由测试的配额会话 mock 接缝路径漂移修复（生产代码零改动，存量 5 项红灯归零） | — |
 
 通用仓同步提交：`d1fc362 fix(qa): 提升浏览器依赖与审查兼容性`（不计入主仓演进序号；对照 A 业务合入提交 `7ff16f1` 等纯业务提交不计入工作流优化序号）。
+
+---
+
+## 附：未提交实施补记（2026-12-05）
+
+> **口径**：本节记录**尚未提交**的工作区改动，不计入上方「44 次已提交主仓优化」序号，也不编造 commit hash；提交时由实际 commit 承接。方案 `docs/plans/qa-workflow-v4-analysis-and-optimization-plan.md` 附 F 为完整实施补记，此处仅摘要。方案帽 B 仍为「待发布验收」，Q16 三层验收（干净会话 dogfood、Worktree 收口实演）与配套 `adversarial-review.md` 回写**均未执行**。
+
+- **背景**：v4.1 标准车道迭代的方案 §三模块 2.1（Worktree-First `finish --apply` 双指纹放行）实现后，独立审查复核发现 4 处未被单测覆盖的接缝——单测曾因手工夹具把两种口径字段填成同一常量而「假绿」。
+- **4 项修复**：
+  1. **指纹口径对齐**：`readReuseFingerprints` 当前 `evidenceTree` 改从 `_qa/spec-review-checklist.json`（`computeEvidenceTreeDigest` 口径）读取，不再用 `review-package.json.treeDigest`（`computeTreeDigest`，含非契约文档，与日志 `# tree:` 条件性不等）。
+  2. **历史指纹去恒等自证**：`qa-run.mjs` 日志头正式补 `# qa-artifacts:`（`computeQaArtifactsDigest`），`readReuseFingerprints` 要求 exit-0 日志同时含 `# tree:` 与 `# qa-artifacts:` 才放行，删除从当前 `snapshotManifest` 反查的 fallback；活脚本与 `templates/qa-run.mjs` 逐字节同步。
+  3. **补 `git fetch`**：fetch 仅在只读预检通过、尚未本地合入、且 `remote.origin.url` 已配置时执行**全量 `git fetch origin`**（不按当前检出分支名取 ref，避免 `master_newjob`/`master` 异名误杀），fetch 后重算预检；远端主干 ref 经 `origin/HEAD` 解析；只读预演与预检失败绝不 fetch（零写），兑现方案 §三 2.1 / 附 C G-07 的「PR 已合后 fetch + ff-only」。
+  4. **ignored `.scratch/<other>/` 防静默删除**：`.scratch/` 被 `.gitignore` 忽略、`git status` 不可见，`git worktree remove` 会静默删除其他特性 QA 产物；`finishPreflight` 新增 `foreignScratch` 直接扫目录并纳入预检，拒绝即零写停下。
+- **测试**：契约测试 `V4.1-TC03-5` 重写为**真调 `qa-run.mjs`** 的端到端回归（含 `computeTreeDigest !== computeEvidenceTreeDigest` 可证伪前置、真态放行 / 篡改 `# tree:` / 删 `# qa-artifacts:` 三态）；新增 `V4.1-TC03-8`（fetch 与零写预演）、`V4.1-TC03-9`（ignored 产物零写保住）、`V4.1-TC03-10`（远端异名主干不误杀 + PR 已合用 `origin/master` ff）。**全量工具单测 608/608 通过**；改动脚本 ESLint 0 错误、`git diff --check` 无空白错误；两个核心脚本与安装模板逐字节一致；`parseRunLog` 对新头字段兼容、凭据扫描不误判 64 位 hex。
+- **如实标注**：全量 `pnpm lint` 仍有 2 个范围外预存错误（`packages/db/src/rag/faq-store.ts:73`、`packages/shared/src/rag-chunk-metadata.ts:88`），本轮无改动、未顺手修；§四「全量 ESLint 0 错误」严格口径仍待人工单独处置。

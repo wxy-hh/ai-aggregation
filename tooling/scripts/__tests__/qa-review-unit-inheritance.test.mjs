@@ -157,7 +157,7 @@ async function setupEvalLikeRepo(t, { extraFiles = {}, extraCases = [], extraBlo
 
   const feature = path.join(dir, '.scratch', 'feature');
   await mkdir(feature, { recursive: true });
-  await writeFile(path.join(feature, 'spec.md'), '## User Stories\n1. 多模块断言验证\n\n## 交付命令\n\n```bash\nnode --version\n```\n');
+  await writeFile(path.join(feature, 'spec.md'), '## User Stories\n1. 多模块断言验证\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n');
   await writeFile(path.join(feature, 'qa-plan.md'), buildPlan({ cases, rows: blockedRows }));
 
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-plan-01', '--', process.execPath, QA_CHECK, 'plan', feature]).status, 0);
@@ -186,7 +186,7 @@ function sealR1(dir, feature, extraRows = []) {
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
   return Promise.all([
     readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8').then(JSON.parse),
-    writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n'),
+    writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/p0.test.mjs` 的本轮改动范围。\n'),
     writeDeep(path.join(feature, 'review/r1-verify.md'), [
       '## [V1] 示例未闭环项触发进入 r2',
       '- 阻断类别：缺失覆盖',
@@ -892,6 +892,7 @@ test('v3-C1&C3-回归：副作用导入或非 from 导出后静态 import/export
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   const cases = [
     '### TC01：脚本检查真实断言定位',

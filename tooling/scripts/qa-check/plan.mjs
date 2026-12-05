@@ -10,7 +10,7 @@ import {
   readScope,
 } from '../review-package.mjs';
 import { splitShellWords } from '../qa-run.mjs';
-import { splitMarkdownRow } from '../qa-spec-review.mjs';
+import { parseBuildExemption, splitMarkdownRow } from '../qa-spec-review.mjs';
 
 // spec 交付命令解析与 qa-preflight 共用 qa-spec-review.mjs 中的唯一实现
 export { parseSpecCommands } from '../qa-spec-review.mjs';
@@ -714,4 +714,80 @@ export async function skillShadowIssues(featureDir) {
     ? [`个人级技能与项目技能同名：${[...sharedNames].sort().join('、')}；Claude Code 中个人级优先，请确认个人版是期望使用的版本；在其他宿主运行时同样检查。`]
     : [];
   return { issues, notes };
+}
+
+// ===== v4.1 · 模块 2.2：build 默认必含门禁（plan-only，不改 specCommandIssues 签名）=====
+
+// 与方案 §三 2.2 的通用构建器清单逐项对齐，仅保留 `tsc --build`（`tsc -b` 的同义长写法）。
+// 刻意不含 `tsc -p`：project 模式配合 --noEmit 即纯类型检查、零构建产物，会假放行 typecheck；
+// 真构建请用 `tsc -b` 或 package.json 声明的构建脚本名。
+// 刻意不含裸 `cmake`：`cmake -S . -B build` 只生成构建系统、不编译。
+// 亦不含 `gradle build` / `mvn package` 与 `pnpm build` / `npm run build` / `yarn build` / `turbo build`
+// 等清单外项——包管理器调用已在 readBuildScriptNames 里按 package.json 声明的脚本名识别，
+// 无需在此硬编码；JVM 构建请走 package.json 构建脚本名或 `构建豁免：` 出口。
+const GENERIC_BUILDERS = [
+  'next build', 'vite build', 'tsc -b', 'tsc --build',
+  'make', 'cargo build', 'go build',
+];
+
+/** 从命令中剔除测试运行器及其后的路径参数段，只保留可能含构建的片段 */
+function stripTestRunnerSegments(command) {
+  // 先按 shell 链式分隔符切段，逐段独立剥离运行器参数：一段命令里先跑测试、
+  // 后接构建（如 `pnpm test && pnpm build`）时，构建段不得被前一行的运行器一并丢弃。
+  return String(command)
+    .split(/(&&|;|\|\||\||&)/)
+    .map((part) => {
+      // 分隔符原样保留，避免把 `&&` 等重新拼成命令词
+      if (/^(&&|;|\|\||\||&)$/.test(part)) return part;
+      const words = part.trim().split(/\s+/).filter(Boolean);
+      const runnerIndex = words.findIndex((word) => /^(?:test|vitest|jest|mocha|ava|tap|--test|playwright)$/i.test(word));
+      if (runnerIndex < 0) return words.join(' ');
+      // `make test` 等以测试为目标的 make 调用不是构建命令，整段丢弃避免残余 `make` 误命中构建器
+      if (runnerIndex === 1 && /^make$/i.test(words[0])) return '';
+      // 保留运行器之前的包管理器/过滤器（如 pnpm --filter x），丢弃运行器及其后的路径参数
+      return words.slice(0, runnerIndex).join(' ');
+    })
+    .join(' ');
+}
+
+/** 读取仓库根 package.json 的构建脚本名集合（通用仓可移植，不硬编码 Next.js） */
+async function readBuildScriptNames(root) {
+  try {
+    const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+    return new Set(Object.keys(pkg.scripts ?? {}).filter((name) => /(?:^|[:-])build$|^build[:.-]|^compile$/.test(name)));
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * 独立门禁：特性目录存在 qa-plan.md 时，spec 的 ## 交付命令 必须包含构建步骤。
+ * 命中仓库 package.json 构建脚本名或通用构建器即放行；纯文档/纯脚本项目可在
+ * ## 交付命令 围栏块外正文行写「构建豁免：<理由>」放行并给 1 条 [NOTE]。
+ * 仅在 plan 阶段由 qa-check.mjs 调用，acceptance/review 绝不重复报错。
+ */
+export async function buildCommandIssues(featureDir, specCommands, specText) {
+  if (!await stat(path.join(featureDir, 'qa-plan.md')).catch(() => null)) return { issues: [], notes: [] };
+  const commands = (specCommands ?? []).map((command) => String(command).trim()).filter(Boolean);
+  const root = await gitRoot(featureDir);
+  const buildScriptNames = await readBuildScriptNames(root ?? featureDir);
+  const hasBuild = commands.some((command) => {
+    const segment = stripTestRunnerSegments(command);
+    // 词边界匹配，避免 `pnpm run make-docs` / `npm run build-helper` 因含 make/build 子串被误判为构建
+    if (GENERIC_BUILDERS.some((builder) => new RegExp(`(?:^|\\s)${escapeRegExp(builder)}(?=\\s|$)`).test(segment))) return true;
+    // 命中 package.json scripts 中声明的构建脚本名（如 `build`、`build:web`），不靠裸前缀匹配
+    return [...buildScriptNames].some((name) => new RegExp(`(?:^|\\s)${escapeRegExp(name)}(?=\\s|$)`).test(segment));
+  });
+  if (hasBuild) return { issues: [], notes: [] };
+  const reason = parseBuildExemption(specText);
+  if (reason) return { issues: [], notes: [`[NOTE] 构建已豁免：${reason}`] };
+  return {
+    issues: [issue(
+      'MISSING_BUILD_COMMAND',
+      'FAIL',
+      'spec.md 的 ## 交付命令 未包含任何构建步骤（删除测试运行器参数后既未命中 package.json 构建脚本，也未命中通用构建器）。',
+      '在 ## 交付命令 中补 1 条真实构建命令（如 pnpm build / next build / tsc -b）；仅无构建步骤的纯文档/纯脚本项目可在 ## 交付命令 代码块外的正文行写明「构建豁免：<理由>」。',
+    )],
+    notes: [],
+  };
 }

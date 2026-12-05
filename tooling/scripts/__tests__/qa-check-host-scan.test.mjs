@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkFeature, formatReport } from '../qa-check.mjs';
 
-const SPEC = '## User Stories\n1. 第一条需求\n\n## 交付命令\n\n```bash\nnode --version\n```\n';
+const SPEC = '## User Stories\n1. 第一条需求\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n';
 const DB_PACKAGE = { name: '@fixture/db', version: '0.0.0', dependencies: { '@prisma/client': '^6.0.0' } };
 
 function codes(report) {
@@ -317,7 +317,7 @@ async function reviewRepo(t, method, { receiptHost = 'Claude Code' } = {}) {
   run([REVIEW_PACKAGE, 'collect', feature]);
   const challenge = JSON.parse(await readFile(path.join(feature, '_qa', 'review-challenge.json'), 'utf8'));
   await writeFile(path.join(feature, 'review-report.md'), reportWith(method));
-  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n\n已核对 `tracked.txt` 的本轮改动范围。\n');
   await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
   run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', challenge.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);
   run([REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'verify', '--nonce', challenge.nonce, '--file', 'review/r1-verify.md', '--reviewer-kind', 'subagent', '--host', receiptHost]);

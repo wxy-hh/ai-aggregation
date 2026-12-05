@@ -17,7 +17,7 @@ const BINDING = `\`${TEST_FILE}\` › 第一条断言成立`;
 
 function specText({ commands = [COMMAND] } = {}) {
   const lines = ['## User Stories', '1. 第一条需求', ''];
-  if (commands) lines.push('## 交付命令', '', '```bash', ...commands, '```', '');
+  if (commands) lines.push('## 交付命令', '', '```bash', ...commands, '```', '', '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）');
   return lines.join('\n');
 }
 

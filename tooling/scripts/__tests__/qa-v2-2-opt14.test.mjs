@@ -75,6 +75,7 @@ async function createCollectedReviewRepo(t) {
     '```bash',
     'node --test tests/sample.test.mjs',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   const planBody = [
     'QA Schema: 4',
@@ -115,7 +116,7 @@ async function createCollectedReviewRepo(t) {
   runNode([QA_RUN, feature, 'gate-plan-01', '--', 'node', QA_CHECK, 'plan', feature]);
   runNode([QA_RUN, feature, 'gate-acceptance-01', '--', 'node', QA_CHECK, 'acceptance', feature]);
   runNode([REVIEW_PACKAGE, 'collect', feature]);
-  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review', 'r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
   await writeDeep(path.join(feature, 'review', 'r1-verify.md'), '无发现\n');
   await writeFile(path.join(feature, 'review-report.md'), [
     '审查方式：宿主=Antigravity；独立双轴子代理',

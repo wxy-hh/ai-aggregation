@@ -9,6 +9,7 @@ import {
   CURRENT_SCHEMA,
   PHASES,
   SCRIPTS_DIR,
+  buildCommandIssues,
   deliveryTestDirectoryIssues,
   deriveCaseStatus,
   featureContext,
@@ -48,7 +49,12 @@ export async function checkFeature(featureDir, phase) {
   const validated = validatePlan(plan, specIds);
   const specCommands = parseSpecCommands(specText);
   const commandContract = specCommandIssues(plan, specCommands, phase);
-  if (phase === 'plan') commandContract.issues.push(...await deliveryTestDirectoryIssues(featureDir, specCommands));
+  if (phase === 'plan') {
+    commandContract.issues.push(...await deliveryTestDirectoryIssues(featureDir, specCommands));
+    const build = await buildCommandIssues(featureDir, specCommands, specText);
+    commandContract.issues.push(...build.issues);
+    commandContract.notes.push(...build.notes);
+  }
   const shadow = phase === 'acceptance' ? { issues: [], notes: [] } : await skillShadowIssues(featureDir);
   const structureNotes = phase === 'plan' && !validated.issues.length ? validated.notes : [];
   const planFindings = mergeFindings({ issues: validated.issues, notes: structureNotes }, commandContract);

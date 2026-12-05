@@ -936,6 +936,26 @@ export async function validateReviewReportForSeal({
   const knownIds = new Set([...(reservedIds ?? []), ...(pendingIds ?? [])]);
   issues.push(...validateStructuredFindings(markdown, axis, { knownIds }));
 
+  // v4.1 模块 4：把 code-axis.md:28 已有规范「无发现须简要列出实际核对文件/范围」下沉为机检。
+  // 仅 code 轴（verify 轴已有强制对账表）；剥离标题与文末可选建议后，正文须含反引号路径或非空核对范围说明。
+  if (axis === 'code' && hasNoFinding(markdown)) {
+    const body = stripOptionalSuggestionsSection(markdown)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !/^#{1,6}\s/.test(line))
+      .join('\n');
+    const hasScope = /`[^`]+`/.test(body)
+      || /(?:核对范围|实际核对|已核对|核对文件|核查范围)[:：]?\s*\S/.test(body);
+    if (!hasScope) {
+      issues.push(makeIssue(
+        'CODE_NO_FINDING_NO_SCOPE',
+        'FAIL',
+        'Code 轴审查原文写「无发现」但未列出实际核对文件/范围。',
+        '按 code-axis.md:28 补一句实际核对范围（如「已核对 `path/to/file` 与交付命令解析路径」）后再封存，禁止只交「无发现」3 个字。',
+      ));
+    }
+  }
+
   const axisPendingIds = pendingIds.filter((id) => {
     const owner = axisOfFinding(id);
     return owner === null || owner === axis;
@@ -1081,4 +1101,94 @@ export function computeRequiredAxesFromFacts({
   if (pendingCodeIds.length > 0 || hasCodeDelta) axes.push('code');
   if (pendingVerifyIds.length > 0 || hasVerifyDelta) axes.push('verify');
   return axes.length ? axes : ['code', 'verify'];
+}
+
+// ===== v4.1 · 凭据正则与脱敏单源（模块 1：检测与脱敏共用同一份口径）=====
+
+/**
+ * 凭据/敏感值检测正则常量。供 qa-check/script-scan.mjs 做证据日志检测、
+ * qa-browser-helper.mjs 做诊断文本脱敏共用；严禁两处各写一份口径。
+ * 每项含 label 与 pattern，pattern 必须可复用（不带 g 以避免 lastIndex 副作用）。
+ */
+export const CREDENTIAL_PATTERNS = [
+  // 只取 Set-Cookie: 后首个属性值 token（到空白、; 或 Markdown 反引号前），不吞掉同行后续诊断或闭合反引号
+  { label: 'Set-Cookie 响应头', pattern: /Set-Cookie:\s*[^\s;\r\n`]+/i },
+  { label: 'refresh_token 明文', pattern: /refresh_token\s*=\s*[A-Za-z0-9._-]{8,}/i },
+  { label: 'Bearer 令牌', pattern: /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{20,}/i },
+  { label: 'access_token 高熵赋值', pattern: /access_token\s*[:=]\s*['"]?[A-Za-z0-9._-]{20,}/i },
+  { label: 'password 高熵赋值', pattern: /password\s*[:=]\s*['"]?[A-Za-z0-9._-]{20,}/i },
+  // 通用会话/令牌赋值：覆盖 Set-Cookie 第二个及之后属性里的真凭据，不靠吞多属性实现
+  { label: '会话或令牌赋值', pattern: /\b(?:session|sid|token|auth|jwt)\s*=\s*['"]?[A-Za-z0-9._-]{12,}/i },
+];
+
+/** 脱敏占位符：匹配片段本身是这些字面量时不视为凭据泄露、也不做掩码 */
+export const CREDENTIAL_PLACEHOLDERS = ['***', 'REDACTED', 'mock-token'];
+
+/** 判定单个匹配片段是否为占位符（不对整行/整段做 includes，避免混合行漏报） */
+function isCredentialPlaceholderMatch(match) {
+  const value = match.trim();
+  // 取最后一个赋值/冒号之后的值片段，如 `Set-Cookie: REDACTED` → `REDACTED`
+  const tail = value.split(/[=:]/).pop()?.trim().replace(/^['"]|['"]$/g, '') ?? '';
+  return CREDENTIAL_PLACEHOLDERS.some((placeholder) => tail === placeholder
+    || value === `Set-Cookie: ${placeholder}`);
+}
+
+/**
+ * 对整段文本（含 URL、响应体、堆栈）统一执行凭据掩码，只掩码不阻断。
+ * 检测与脱敏共用 CREDENTIAL_PATTERNS，保证口径锁死在同一份实现；
+ * 逐匹配片段判定占位符，混合行中的真实凭据仍被掩码，非敏感诊断信息不被吞掉。
+ */
+export function redactSensitiveText(text) {
+  let output = String(text ?? '');
+  for (const { pattern } of CREDENTIAL_PATTERNS) {
+    output = output.replace(new RegExp(pattern.source, pattern.flags.replace('g', '') + 'g'), (match) => {
+      if (isCredentialPlaceholderMatch(match)) return match;
+      return '[REDACTED]';
+    });
+  }
+  return output;
+}
+
+/** 检测单个文本是否含需报泄露的凭据片段（供 script-scan 复用，与脱敏同口径） */
+export function hasCredentialLeak(text) {
+  const source = String(text ?? '');
+  return CREDENTIAL_PATTERNS.some(({ pattern }) => {
+    const matches = source.match(new RegExp(pattern.source, pattern.flags.replace('g', '') + 'g')) ?? [];
+    return matches.some((match) => !isCredentialPlaceholderMatch(match));
+  });
+}
+
+/**
+ * 解析 spec 的 `## 交付命令` 段落内、首个围栏代码块之外的正文行
+ * `构建豁免：<理由>`。只匹配该段，spec 其他段落的解释性文本不触发豁免。
+ * 返回理由字符串；无豁免或段落不存在时返回 null。
+ */
+export function parseBuildExemption(specText) {
+  const lines = String(specText ?? '').split(/\r?\n/);
+  const heading = lines.findIndex((line) => /^## 交付命令\s*$/.test(line));
+  if (heading < 0) return null;
+  const sectionEnd = lines.findIndex((line, index) => index > heading && /^##\s/.test(line));
+  const body = lines.slice(heading + 1, sectionEnd < 0 ? lines.length : sectionEnd);
+  const fenceStart = body.findIndex((line) => /^\s*(?:```|~~~)/.test(line));
+  const fenceEnd = fenceStart < 0 ? -1 : body.findIndex((line, index) => index > fenceStart
+    && line.trim().startsWith(body[fenceStart].trim().slice(0, 3)));
+  for (const [index, line] of body.entries()) {
+    if (fenceStart >= 0 && index >= fenceStart && (fenceEnd < 0 || index <= fenceEnd)) continue;
+    const match = line.match(/^\s*构建豁免[：:]\s*(.+?)\s*$/);
+    if (match && match[1]) return match[1].trim();
+  }
+  return null;
+}
+
+/**
+ * 从 qa-plan.md 提取所有显式引用的 evidence/*.log 路径，返回排序去重数组。
+ * 作为 context-bundle.mjs 与 eval-review-variants.mjs 两处的共享单源：
+ * 交付验证段内的证据路径同样是真实活跃引用，故不剥离该段，保持与两处原实现一致。
+ */
+export function extractReferencedEvidenceLogs(planText) {
+  const refs = new Set();
+  for (const match of String(planText ?? '').matchAll(/`?(evidence\/[A-Za-z0-9._/-]+\.log)`?/g)) {
+    refs.add(match[1]);
+  }
+  return [...refs].sort();
 }

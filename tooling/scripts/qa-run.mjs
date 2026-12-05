@@ -6,7 +6,7 @@ import { mkdir, open, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseRunLog } from './qa-spec-review.mjs';
-import { computeEvidenceTreeDigest, readScope, resolveFeature } from './review-package.mjs';
+import { computeEvidenceTreeDigest, computeQaArtifactsDigest, readScope, resolveFeature } from './review-package.mjs';
 
 export { parseRunLog };
 
@@ -101,6 +101,10 @@ async function runEvidence(repo, featureArgument, label, argv, { executor = null
   const relativeLog = path.relative(root, logPath).split(path.sep).join('/');
   const head = headAt(root);
   const tree = await treeAt(root, feature);
+  // v4.1：与 evidenceTree 并列封存 QA 产物摘要，供 qa-worktree finish 的双指纹放行比对。
+  // 该值与 review-package.json 的 qaArtifactsDigest 同源（computeQaArtifactsDigest），
+  // 且随本次运行落盘为「历史」指纹，不再从当前快照反查造成恒等自证。
+  const qaArtifacts = await computeQaArtifactsDigest(feature);
   const started = new Date().toISOString();
   const cwd = path.relative(root, repo).split(path.sep).join('/') || '.';
   const resolvedScript = script
@@ -136,6 +140,7 @@ async function runEvidence(repo, featureArgument, label, argv, { executor = null
       `# head: ${head}`,
       `# node: ${process.version}`,
       `# tree: ${tree}`,
+      `# qa-artifacts: ${qaArtifacts}`,
       `# challengeNonceAtRun: ${reviewContext.nonce ?? 'none'}`,
       `# challengeRoundAtRun: ${reviewContext.round ?? 'none'}`,
       `# axis: none`,

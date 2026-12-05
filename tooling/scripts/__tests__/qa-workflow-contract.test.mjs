@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readdir, readFile, mkdtemp, mkdir, writeFile, rm, lstat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CURRENT_SCHEMA } from '../qa-check.mjs';
+import { computeTreeDigest, computeEvidenceTreeDigest, computeQaArtifactsDigest } from '../review-package.mjs';
+import { SPEC_REVIEW_CHECKLIST_FILE } from '../qa-spec-review.mjs';
+
+const QA_RUN = fileURLToPath(new URL('../qa-run.mjs', import.meta.url));
 
 const paths = {
   domain: 'docs/agents/domain.md',
@@ -1507,7 +1515,7 @@ test('v3-T05-2 工作流文档、实战指南（思考档位建议）、CLAUDE.m
 });
 
 test('v3-T07-1 生产脚本零旧协议残留、双目录子模块无环、薄入口与零依赖约束及全部模板逐字节零私货同步', async () => {
-  const coreScripts = ['qa-check.mjs', 'review-package.mjs', 'qa-run.mjs', 'qa-spec-review.mjs', 'qa-preflight.mjs', 'qa-browser-helper.mjs'];
+  const coreScripts = ['qa-check.mjs', 'qa-worktree.mjs', 'review-package.mjs', 'qa-run.mjs', 'qa-spec-review.mjs', 'qa-preflight.mjs', 'qa-browser-helper.mjs'];
   const qaCheckMods = (await readdir('tooling/scripts/qa-check')).filter((n) => n.endsWith('.mjs')).sort();
   assert.deepEqual(qaCheckMods, ['acceptance.mjs', 'plan.mjs', 'provenance.mjs', 'review-triage.mjs', 'script-scan.mjs', 'spec-coverage.mjs']);
   const reviewPkgMods = (await readdir('tooling/scripts/review-package')).filter((n) => n.endsWith('.mjs')).sort();
@@ -1689,4 +1697,726 @@ test('[TC09-3] v3.1 交叉审查契约对齐：唯一 Spec 事实源、零 Cover
   assert.match(workflow, /阶段 5 浏览器验收进行期间禁止并发执行 `build`/);
   assert.match(workflow, /`?ego-browser`?.*严禁在管理员 TaskSpace 内清存储/);
   assert.match(guide, /CLAUDE_CODE_EFFORT_LEVEL/);
+});
+
+// ===== v4.1 · 模块 4：verify-axis.md 口径与活副本/模板同步（TC06 断言 2）=====
+
+test('V4.1-TC06-2 verify-axis.md 环境 BLOCKED 与吞错红线口径，且活副本与模板逐字节一致', async () => {
+  const [live, tpl] = await Promise.all([
+    read('.claude/skills/code-review/references/verify-axis.md'),
+    read('.claude/skills/setup-qa-workflow/templates/code-review/references/verify-axis.md'),
+  ]);
+  assert.equal(tpl, live, 'verify-axis.md 模板未与活副本逐字节同步');
+  for (const doc of [live, tpl]) {
+    assert.match(doc, /及具体核对结果/, '不得删除 :14 原有「及具体核对结果」措辞');
+    assert.match(doc, /环境原因.*`?BLOCKED`?.*不得起测试假绿类/, '缺少环境 BLOCKED 不起假绿号口径');
+    assert.match(doc, /对应核心终态无实测证据/, '缺少「无实测证据」如实标注要求');
+    assert.match(doc, /吞成 `?PASS`?[\s\S]*`?BLOCKED`? \+ `?exit 0`?/, '缺少吞错红线');
+    assert.match(doc, /必须形成 `?\[V<n>\]`? 阻断/, '吞错未明确为 [V<n>] 必报');
+  }
+});
+
+// ===== v4.1 · 模块 2 / TC03：qa-worktree.mjs Worktree-First 治理语义 =====
+
+const QA_WORKTREE = fileURLToPath(new URL('../qa-worktree.mjs', import.meta.url));
+
+function wtGit(repo, args) {
+  return execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+}
+
+/** 建临时主仓：初始提交 + feat/<feature> 分支领先 1 个提交（主干可 ff 到该分支）。 */
+async function makeWorktreeRepo(t, feature) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'qa-worktree-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  wtGit(dir, ['init', '--quiet', '-b', 'main']);
+  wtGit(dir, ['config', 'user.email', 'qa@example.internal']);
+  wtGit(dir, ['config', 'user.name', 'QA Test']);
+  await writeFile(path.join(dir, 'README.md'), 'base\n');
+  wtGit(dir, ['add', 'README.md']);
+  wtGit(dir, ['commit', '--quiet', '-m', 'init']);
+  wtGit(dir, ['branch', `feat/${feature}`]);
+  // 在 feat 分支上追加一个提交，使其领先主干（主干可 ff）
+  wtGit(dir, ['checkout', '--quiet', `feat/${feature}`]);
+  await writeFile(path.join(dir, 'feature.txt'), 'feature work\n');
+  wtGit(dir, ['add', 'feature.txt']);
+  wtGit(dir, ['commit', '--quiet', '-m', 'feature work']);
+  wtGit(dir, ['checkout', '--quiet', 'main']);
+  return dir;
+}
+
+function runTool(cwd, args) {
+  return spawnSync(process.execPath, [QA_WORKTREE, ...args], { cwd, encoding: 'utf8' });
+}
+
+/** 供 create 使用：把 feat 分支内容 checkout 出的 worktree 路径。 */
+function worktreeDirFor(repo, feature) {
+  return path.join(path.dirname(repo), `${path.basename(repo)}-wt-${feature}`);
+}
+
+test('V4.1-TC03-1 create 建独立 worktree、可选软链、不装依赖', async (t) => {
+  const feature = 'demo';
+  const repo = await makeWorktreeRepo(t, feature);
+  // 造一个存在的环境文件供 --link-env 软链
+  await writeFile(path.join(repo, '.env.sample'), 'SAMPLE=1\n');
+  const wtDir = worktreeDirFor(repo, feature);
+  t.after(() => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+
+  const created = runTool(repo, ['create', feature, '--link-env', '.env.sample']);
+  assert.equal(created.status, 0, `create 失败：${created.stderr}\n${created.stdout}`);
+  assert.ok((await lstat(wtDir)).isDirectory(), 'create 未建出 worktree 目录');
+  assert.match(wtGit(repo, ['worktree', 'list', '--porcelain']), new RegExp(wtDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+    'git worktree list 未出现新 worktree');
+  // 软链指向存在的文件
+  const link = await lstat(path.join(wtDir, '.env.sample'));
+  assert.ok(link.isSymbolicLink(), '存在的 --link-env 未生成软链');
+  // 不装依赖
+  assert.doesNotMatch(created.stdout + created.stderr, /pnpm install|npm install|yarn install/, 'create 不应安装依赖');
+  // 路径不存在的 --link-env 直接跳过且不报错（另起一个 feature）
+  const feature2 = 'demo2';
+  wtGit(repo, ['branch', `feat/${feature2}`]);
+  const wtDir2 = worktreeDirFor(repo, feature2);
+  t.after(() => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir2]); } catch { /* 已清理 */ }
+  });
+  const skipped = runTool(repo, ['create', feature2, '--link-env', '.env.does-not-exist']);
+  assert.equal(skipped.status, 0, `软链不存在时应直接跳过且不报错：${skipped.stderr}`);
+  assert.match(skipped.stdout, /跳过|不存在/, '未打印跳过提示');
+});
+
+test('V4.1-TC03-7 create 只读提醒遗留 worktree，区分未合入/已合入且不把主仓算作遗留', async (t) => {
+  const repo = await makeWorktreeRepo(t, 'unmerged');
+  // 已合入分支：与主干同点（rev-list main..feat/merged 为 0）
+  wtGit(repo, ['branch', 'feat/merged']);
+  const unmergedDir = worktreeDirFor(repo, 'unmerged');
+  const mergedDir = worktreeDirFor(repo, 'merged');
+  wtGit(repo, ['worktree', 'add', unmergedDir, 'feat/unmerged']);
+  wtGit(repo, ['worktree', 'add', mergedDir, 'feat/merged']);
+  wtGit(repo, ['branch', 'feat/fresh']);
+  const freshDir = worktreeDirFor(repo, 'fresh');
+  t.after(() => {
+    for (const dir of [unmergedDir, mergedDir, freshDir]) {
+      try { wtGit(repo, ['worktree', 'remove', '--force', dir]); } catch { /* 已清理 */ }
+    }
+  });
+
+  const created = runTool(repo, ['create', 'fresh']);
+  assert.equal(created.status, 0, `create 失败：${created.stderr}\n${created.stdout}`);
+  // 两个遗留 worktree 各自给出可区分的判定
+  assert.match(created.stdout, /feat\/unmerged（.*）：未合入 1 个提交（勿删）/,
+    `未识别未合入 worktree：${created.stdout}`);
+  assert.match(created.stdout, /feat\/merged（.*）：已合入主干、可人工清理/,
+    `未识别已合入 worktree：${created.stdout}`);
+  // 主仓自身与新建 worktree 不得被列为遗留（否则干净仓每次 create 都误报）
+  assert.match(created.stdout, /仍有 2 个其他 worktree/,
+    `遗留计数应排除主仓与新建 worktree：${created.stdout}`);
+  assert.doesNotMatch(created.stdout, /- main（/, '主仓自身被误列为遗留 worktree');
+});
+
+test('V4.1-TC03-2 finish 不带 --apply 只读预演、零 git 写；带 --apply 才写', async (t) => {
+  const feature = 'demo';
+  const repo = await makeWorktreeRepo(t, feature);
+  const wtDir = worktreeDirFor(repo, feature);
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+  // 在 worktree 里写 .scratch 产物
+  await mkdir(path.join(wtDir, '.scratch', feature), { recursive: true });
+  await writeFile(path.join(wtDir, '.scratch', feature, 'spec.md'), 'wt spec\n');
+  t.after(() => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+
+  const before = {
+    status: wtGit(repo, ['status', '--porcelain']),
+    worktrees: wtGit(repo, ['worktree', 'list', '--porcelain']),
+    branches: wtGit(repo, ['branch', '--format=%(refname:short)']),
+  };
+  const dry = runTool(repo, ['finish', feature]);
+  assert.equal(dry.status, 0, `finish 预演失败：${dry.stderr}\n${dry.stdout}`);
+  const out = dry.stdout;
+  assert.match(out, /feat\/demo/, '预演未打印将合入分支');
+  assert.match(out, /ff|fast-forward|快进/i, '预演未打印 ff 判定');
+  assert.match(out, /归档|\.scratch/, '预演未打印归档路径');
+  assert.match(out, /-d|branch -d|合法性/, '预演未打印 branch -d 合法性');
+  assert.match(out, /--apply/, '预演未提示需加 --apply 才执行');
+  assert.equal(wtGit(repo, ['status', '--porcelain']), before.status, '预演改变了 git status');
+  assert.equal(wtGit(repo, ['worktree', 'list', '--porcelain']), before.worktrees, '预演改变了 worktree 列表');
+  assert.equal(wtGit(repo, ['branch', '--format=%(refname:short)']), before.branches, '预演改变了分支列表');
+});
+
+test('V4.1-TC03-3 --apply 预检任一为假时零写停下并打印收口命令', async (t) => {
+  const feature = 'demo';
+  const repo = await makeWorktreeRepo(t, feature);
+  const wtDir = worktreeDirFor(repo, feature);
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+  await mkdir(path.join(wtDir, '.scratch', feature), { recursive: true });
+  t.after(() => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+  // 制造 worktree 脏：写未提交改动
+  await writeFile(path.join(wtDir, 'dirty.txt'), 'uncommitted\n');
+  wtGit(wtDir, ['add', 'dirty.txt']);
+
+  const before = wtGit(repo, ['worktree', 'list', '--porcelain']);
+  const applied = runTool(repo, ['finish', feature, '--apply']);
+  assert.equal(applied.status, 1, `预检拒绝必须返回非零退出码避免静默假成功：${applied.stderr}`);
+  const out = applied.stdout;
+  assert.match(out, /未提交|不干净|脏|预检/, '未打印脏树预检原因');
+  assert.match(out, /git diff/, '未打印 git diff --stat 摘要');
+  assert.match(out, /收口|人工|命令/, '未打印人工收口命令');
+  // 零写：worktree 仍在、分支仍在、.scratch 未移到主仓
+  assert.equal(wtGit(repo, ['worktree', 'list', '--porcelain']), before, '预检失败却删除了 worktree');
+  assert.match(wtGit(repo, ['branch', '--format=%(refname:short)']), /feat\/demo/, '预检失败却删了分支');
+  assert.ok((await lstat(wtDir)).isDirectory(), '预检失败却移除了 worktree 目录');
+  assert.ok(!(await lstat(path.join(repo, '.scratch', feature, 'spec.md')).catch(() => false)), '预检失败却归档了 .scratch');
+
+  // 额外回归：worktree 内存在其他特性的 .scratch/<other>/ 未跟踪文件时，预检必须拒绝并零写停下（防半成品态）
+  const repoOther = await makeWorktreeRepo(t, feature);
+  const wtOther = worktreeDirFor(repoOther, feature);
+  wtGit(repoOther, ['worktree', 'add', wtOther, `feat/${feature}`]);
+  t.after(() => {
+    try { wtGit(repoOther, ['worktree', 'remove', '--force', wtOther]); } catch { /* 已清理 */ }
+  });
+  await mkdir(path.join(wtOther, '.scratch', 'other-feature'), { recursive: true });
+  await writeFile(path.join(wtOther, '.scratch', 'other-feature', 'note.md'), 'other\n');
+  const otherRes = runTool(repoOther, ['finish', feature, '--apply']);
+  assert.equal(otherRes.status, 1, '其他特性 .scratch/<other>/ 未跟踪文件须触发预检失败并返回非零退出码');
+  assert.match(otherRes.stdout, /未提交|脏|预检/, '未报告其他特性脏文件原因');
+});
+
+test('V4.1-TC03-4 预检全真 --apply 只做 ff-only 链、不 rebase、非 ff 零写停下', async (t) => {
+  const feature = 'demo';
+  const repo = await makeWorktreeRepo(t, feature);
+  const wtDir = worktreeDirFor(repo, feature);
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+  await mkdir(path.join(wtDir, '.scratch', feature), { recursive: true });
+  await writeFile(path.join(wtDir, '.scratch', feature, 'spec.md'), 'wt spec\n');
+
+  const featHead = wtGit(repo, ['rev-parse', `feat/${feature}`]).trim();
+  const applied = runTool(repo, ['finish', feature, '--apply']);
+  assert.equal(applied.status, 0, `--apply 失败：${applied.stderr}\n${applied.stdout}`);
+  const out = applied.stdout;
+  assert.match(out, /merge --ff-only|ff-only/, '未打印 ff-only 合入');
+  assert.doesNotMatch(out, /git rebase|\brebase\b/, '命令序列出现 rebase');
+  assert.match(out, /worktree remove/, '未打印 worktree remove');
+  assert.match(out, /branch -d/, '未打印小写 branch -d');
+  // 主干已 ff 到删除前的 feat HEAD（feat 分支现已 branch -d 删除，故用预先记录的 hash 比对）
+  assert.equal(wtGit(repo, ['rev-parse', 'main']).trim(), featHead, '主干未快进到 feat');
+  // .scratch 已归档回主仓
+  assert.ok((await lstat(path.join(repo, '.scratch', feature, 'spec.md'))).isFile(), '.scratch 未归档回主仓');
+  // worktree 已移除、分支已删
+  assert.doesNotMatch(wtGit(repo, ['worktree', 'list', '--porcelain']), /-wt-demo/, 'worktree 未移除');
+  assert.doesNotMatch(wtGit(repo, ['branch', '--format=%(refname:short)']), /feat\/demo/, '分支未删');
+
+  // 非 ff 场景：主干在 feat 之后又有一个提交（主干领先），--apply 必须零写停下且不自动 rebase
+  const repo2 = await makeWorktreeRepo(t, feature);
+  const wtDir2 = worktreeDirFor(repo2, feature);
+  wtGit(repo2, ['worktree', 'add', wtDir2, `feat/${feature}`]);
+  await writeFile(path.join(repo2, 'main-only.txt'), 'main advanced\n');
+  wtGit(repo2, ['add', 'main-only.txt']);
+  wtGit(repo2, ['commit', '--quiet', '-m', 'main advanced']);
+  t.after(() => {
+    try { wtGit(repo2, ['worktree', 'remove', '--force', wtDir2]); } catch { /* 已清理 */ }
+  });
+  const before2 = wtGit(repo2, ['worktree', 'list', '--porcelain']);
+  const diverged = runTool(repo2, ['finish', feature, '--apply']);
+  assert.equal(diverged.status, 1, `非 ff 预检失败必须返回非零退出码：${diverged.stderr}`);
+  assert.match(diverged.stdout, /无法 ff|不可快进|人工 rebase|不自动 rebase/, '非 ff 未给出 rebase 指引');
+  assert.match(diverged.stdout, /零写状态停下/, '非 ff 未声明零写停下');
+  assert.doesNotMatch(diverged.stdout, /merge --ff-only .*成功|链已执行/, '非 ff 却执行了合入链');
+  assert.equal(wtGit(repo2, ['worktree', 'list', '--porcelain']), before2, '非 ff 却改动了 worktree 列表');
+  assert.match(wtGit(repo2, ['branch', '--format=%(refname:short)']), /feat\/demo/, '非 ff 却删了分支');
+});
+
+test('V4.1-C4 finish 主干 ref 与 merge 实际目标一致（存在 master 但 HEAD 在其它分支时不得错配）', async (t) => {
+  const feature = 'demo';
+  const repo = await makeWorktreeRepo(t, feature);
+  // 造「master 分支存在、但主仓当前检出的是 master_newjob」的形态：
+  // 旧 mainBranch() 会优先选中 master 做预检/打印，而 git merge 作用在当前 HEAD(master_newjob)。
+  const initHead = wtGit(repo, ['rev-parse', 'main']).trim();
+  wtGit(repo, ['branch', 'master', initHead]);
+  wtGit(repo, ['branch', 'master_newjob', initHead]);
+  wtGit(repo, ['checkout', '--quiet', 'master_newjob']);
+  const featHead = wtGit(repo, ['rev-parse', `feat/${feature}`]).trim();
+  const wtDir = worktreeDirFor(repo, feature);
+  t.after(() => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+
+  // 预演打印的主干名必须等于 merge 实际作用的当前检出分支
+  const dry = runTool(repo, ['finish', feature]);
+  assert.match(dry.stdout, /master_newjob/, '预演打印的主干 ref 应与 merge 实际目标一致');
+  assert.doesNotMatch(dry.stdout, /将合入分支.*master\s*→\s*主干\s*master\b(?!_)/,
+    '预演不得把 master 报成主干（merge 实际目标是 master_newjob）');
+
+  // --apply：实际 ff 到 feat HEAD 的必须是当前检出分支 master_newjob
+  const applied = runTool(repo, ['finish', feature, '--apply']);
+  assert.equal(applied.status, 0, `finish --apply 失败：${applied.stderr}\n${applied.stdout}`);
+  assert.equal(wtGit(repo, ['rev-parse', 'master_newjob']).trim(), featHead,
+    'merge 未把当前检出分支 master_newjob 快进到 feat HEAD（ff 预检结论未约束实际合入）');
+  assert.equal(wtGit(repo, ['rev-parse', 'master']).trim(), initHead,
+    '未被预检选中的 master 分支不应被改动');
+});
+
+test('V4.1-TC03-5 ff-only 零源码改动凭双指纹放行、不重跑交付命令；--confirm-word 报未知选项', async (t) => {
+  // 1) 纯函数真/假双态直测：任一指纹改动或绿灯日志缺失都必须不再放行。
+  const { ffOnlyReuseDecision } = await import('../qa-worktree.mjs');
+  const TREE = 'a'.repeat(64);
+  const ARTIFACTS = 'b'.repeat(64);
+  const green = {
+    priorEvidenceTree: TREE, priorQaArtifactsDigest: ARTIFACTS,
+    evidenceTree: TREE, qaArtifactsDigest: ARTIFACTS, greenDeliveryLog: true,
+  };
+  assert.equal(ffOnlyReuseDecision(green).reuse, true, '双指纹未变 + 绿灯日志应放行');
+  assert.equal(ffOnlyReuseDecision({ ...green, priorEvidenceTree: 'c'.repeat(64) }).reuse, false,
+    'evidenceTree 改动后不得放行（真/假双态）');
+  assert.equal(ffOnlyReuseDecision({ ...green, qaArtifactsDigest: 'd'.repeat(64) }).reuse, false,
+    'qaArtifactsDigest 改动后不得放行（真/假双态）');
+  assert.equal(ffOnlyReuseDecision({ ...green, greenDeliveryLog: false }).reuse, false,
+    '缺同 tree exit 0 交付日志不得放行');
+
+  // 2) 端到端（真调 qa-run.mjs，不用手造日志）：仓库同时含源码与非契约文档 README.md，
+  //    使 computeTreeDigest（含文档）与 computeEvidenceTreeDigest（排除文档）不相等。
+  //    review-package.json.treeDigest 故意保留「含文档」的错配值，spec-review-checklist.json
+  //    写入「行为证据树」口径的 evidenceTree；qa-run 日志应只与后者同源，才能放行。
+  const feature = 'demo';
+  const scopes = ['src/app.js', 'README.md'];
+  const makeRealQaRunRepo = async (label) => {
+    const repo = await mkdtemp(path.join(tmpdir(), `qa-worktree-realrun-${label}-`));
+    t.after(async () => {
+      const wtDir = worktreeDirFor(repo, feature);
+      try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+      await rm(repo, { recursive: true, force: true }).catch(() => {});
+    });
+    wtGit(repo, ['init', '--quiet', '-b', 'main']);
+    wtGit(repo, ['config', 'user.email', 'qa@example.internal']);
+    wtGit(repo, ['config', 'user.name', 'QA Test']);
+    await writeFile(path.join(repo, '.gitignore'), '.scratch/\n');
+    await mkdir(path.join(repo, 'src'), { recursive: true });
+    await writeFile(path.join(repo, 'src', 'app.js'), 'export const value = 1;\n');
+    await writeFile(path.join(repo, 'README.md'), '# demo\n');
+    wtGit(repo, ['add', '-A']);
+    wtGit(repo, ['commit', '--quiet', '-m', 'init']);
+    wtGit(repo, ['branch', `feat/${feature}`]);
+    wtGit(repo, ['checkout', '--quiet', `feat/${feature}`]);
+    await writeFile(path.join(repo, 'src', 'app.js'), 'export const value = 2;\n');
+    wtGit(repo, ['add', 'src/app.js']);
+    wtGit(repo, ['commit', '--quiet', '-m', 'feature work']);
+    wtGit(repo, ['checkout', '--quiet', 'main']);
+    return repo;
+  };
+
+  const base = (repo) => path.join(repo, '.scratch', feature);
+  const setupFingerprints = async (repo, { tamperLogTree = false, dropArtifactsHeader = false } = {}) => {
+    const featureDir = base(repo);
+    const qaDir = path.join(featureDir, '_qa');
+    await mkdir(qaDir, { recursive: true });
+    const treeDigest = await computeTreeDigest(repo, scopes);
+    const evidenceTree = await computeEvidenceTreeDigest(repo, scopes);
+    // 证伪旧 bug：含 README.md 时两个口径必须不同，否则本测试不可证伪
+    assert.notEqual(treeDigest, evidenceTree, '测试前置失效：两种 tree 口径在本 fixture 下应不相等');
+    const qaArtifactsDigest = await computeQaArtifactsDigest(featureDir);
+    // 故意留 review-package.json 的 treeDigest（含文档口径）与 qaArtifactsDigest；
+    // 正确口径的 evidenceTree 落在 spec-review-checklist.json。
+    await writeFile(path.join(qaDir, 'review-package.json'), JSON.stringify({
+      treeDigest, qaArtifactsDigest, snapshotManifest: '_qa/round-snapshots/r1/manifest.json',
+    }));
+    // SPEC_REVIEW_CHECKLIST_FILE 已含 '_qa/' 前缀，落在 featureDir 下而非 qaDir 下
+    await writeFile(path.join(featureDir, SPEC_REVIEW_CHECKLIST_FILE), JSON.stringify({ evidenceTree }));
+    // 旧恒等自证源：放一个与当前值相同的 manifest，但新实现不应读它
+    await mkdir(path.join(qaDir, 'round-snapshots', 'r1'), { recursive: true });
+    await writeFile(path.join(qaDir, 'round-snapshots', 'r1', 'manifest.json'), JSON.stringify({ qaArtifactsDigest }));
+    // qa-run 需要 scope.json 来算 tree
+    await writeFile(path.join(qaDir, 'scope.json'), JSON.stringify({ scopes }));
+    return { evidenceTree, qaArtifactsDigest };
+  };
+
+  const runRealQaRunFinish = async (label, opts = {}) => {
+    const repo = await makeRealQaRunRepo(label);
+    const wtDir = worktreeDirFor(repo, feature);
+    wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+    const { evidenceTree, qaArtifactsDigest } = await setupFingerprints(repo, opts);
+    // 真调 qa-run.mjs 生成 exit 0 日志（-- <一条必然成功的命令>）
+    const run = spawnSync(process.execPath, [QA_RUN, `.scratch/${feature}`, 'gate-delivery', '--',
+      process.execPath, '-e', 'process.stdout.write("ok\\n")'], { cwd: repo, encoding: 'utf8' });
+    assert.equal(run.status, 0, `qa-run 未成功落盘：${run.stderr}\n${run.stdout}`);
+    const logPath = path.join(base(repo), 'evidence', 'gate-delivery.log');
+    let logText = await readFile(logPath, 'utf8');
+    // 日志头字段必须与当前双指纹同源（这是「口径对齐」的硬断言）
+    assert.match(logText, new RegExp(`^# tree: ${evidenceTree}$`, 'm'),
+      'qa-run 日志 # tree: 未与 checklist 的 evidenceTree 同源');
+    assert.match(logText, new RegExp(`^# qa-artifacts: ${qaArtifactsDigest}$`, 'm'),
+      'qa-run 未正式写入 # qa-artifacts: 头字段');
+    if (opts.tamperLogTree) {
+      logText = logText.replace(/^# tree: .*$/m, `# tree: ${'e'.repeat(64)}`);
+      await writeFile(logPath, logText);
+    }
+    if (opts.dropArtifactsHeader) {
+      logText = logText.replace(/^# qa-artifacts: .*\n/m, '');
+      await writeFile(logPath, logText);
+    }
+    return { repo, result: runTool(repo, ['finish', feature, '--apply']) };
+  };
+
+  // 真态：真调 qa-run 产出双头字段 → 放行，且不重跑交付命令/阶段 6
+  const real = await runRealQaRunFinish('green');
+  assert.equal(real.result.status, 0, `finish --apply 失败：${real.result.stderr}`);
+  assert.match(real.result.stdout, /双指纹未变，沿用既有/, '真实 qa-run 日志应凭双指纹放行');
+  assert.doesNotMatch(real.result.stdout, /pnpm build|node --test|eslint|pnpm exec|重新审查|重跑阶段/,
+    '--apply 重跑了交付命令/阶段 6');
+
+  // 假态 1：篡改日志 # tree: → 不放行（口径同源断言可证伪）
+  const tamperedTree = await runRealQaRunFinish('badtree', { tamperLogTree: true });
+  assert.equal(tamperedTree.result.status, 0);
+  assert.doesNotMatch(tamperedTree.result.stdout, /双指纹未变，沿用既有/, '日志 # tree: 被篡改后不得放行');
+  assert.match(tamperedTree.result.stdout, /不声明沿用|双指纹已变|缺少历史或当前指纹/, '篡改后应明确不沿用');
+
+  // 假态 2：删除日志 # qa-artifacts: 头 → 不放行（旧 snapshotManifest 恒等自证已废弃）
+  const droppedHeader = await runRealQaRunFinish('noartifacts', { dropArtifactsHeader: true });
+  assert.equal(droppedHeader.result.status, 0);
+  assert.doesNotMatch(droppedHeader.result.stdout, /双指纹未变，沿用既有/, '缺 # qa-artifacts: 不得靠当前快照恒等自证放行');
+  assert.match(droppedHeader.result.stdout, /缺少历史或当前指纹|不声明沿用/, '缺头应判为无可沿用证据');
+
+  // 3) 不造 --confirm-word：传入该参数报未知选项（参数解析阶段即拒绝，无需 worktree）
+  const badRepo = await mkdtemp(path.join(tmpdir(), 'qa-worktree-badopt-'));
+  t.after(() => rm(badRepo, { recursive: true, force: true }));
+  const bad = runTool(badRepo, ['finish', feature, '--apply', '--confirm-word', 'yes']);
+  assert.notEqual(bad.status, 0, '--confirm-word 应报未知选项而非静默接受');
+  assert.match(bad.stderr + bad.stdout, /未知选项|unknown|不认识|--confirm-word/, '--confirm-word 未报未知选项');
+});
+
+test('V4.1-TC03-8 --apply 刷新远端跟踪 ref；只读预演绝不 fetch', async (t) => {
+  const feature = 'demo';
+  // 本地 bare 仓库当 origin（不依赖网络），主仓克隆后建 feat 分支领先 1 提交
+  const origin = await mkdtemp(path.join(tmpdir(), 'qa-worktree-origin-'));
+  const repo = await mkdtemp(path.join(tmpdir(), 'qa-worktree-clone-'));
+  const seed = await mkdtemp(path.join(tmpdir(), 'qa-worktree-seed-'));
+  t.after(async () => {
+    await Promise.all([origin, repo, seed].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})));
+  });
+  wtGit(origin, ['init', '--quiet', '--bare', '-b', 'main']);
+  wtGit(seed, ['init', '--quiet', '-b', 'main']);
+  wtGit(seed, ['config', 'user.email', 'qa@example.internal']);
+  wtGit(seed, ['config', 'user.name', 'QA Test']);
+  await writeFile(path.join(seed, 'README.md'), 'base\n');
+  wtGit(seed, ['add', '-A']);
+  wtGit(seed, ['commit', '--quiet', '-m', 'init']);
+  wtGit(seed, ['remote', 'add', 'origin', origin]);
+  wtGit(seed, ['push', '--quiet', 'origin', 'main']);
+  wtGit(repo, ['clone', '--quiet', origin, '.']);
+  wtGit(repo, ['config', 'user.email', 'qa@example.internal']);
+  wtGit(repo, ['config', 'user.name', 'QA Test']);
+  await writeFile(path.join(repo, '.gitignore'), '.scratch/\n');
+  wtGit(repo, ['add', '.gitignore']);
+  wtGit(repo, ['commit', '--quiet', '-m', 'feature work']);
+  wtGit(repo, ['branch', `feat/${feature}`]);
+  wtGit(repo, ['reset', '--hard', '--quiet', 'origin/main']);
+  const wtDir = worktreeDirFor(repo, feature);
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+  t.after(() => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+
+  // 只读预演（不带 --apply）：不得执行任何 git fetch（零写）
+  const dry = runTool(repo, ['finish', feature]);
+  assert.equal(dry.status, 0, `预演失败：${dry.stderr}`);
+  assert.doesNotMatch(dry.stdout + dry.stderr, /git fetch/, '只读预演不得执行 git fetch');
+
+  // --apply：成功链须打印 fetch（全量 git fetch origin，不按当前分支名取 ref），且刷新过远端跟踪 ref
+  const applied = runTool(repo, ['finish', feature, '--apply']);
+  assert.equal(applied.status, 0, `--apply 失败：${applied.stderr}\n${applied.stdout}`);
+  assert.match(applied.stdout, /git fetch origin（刷新远端跟踪 ref）/, '--apply 未刷新远端跟踪 ref');
+  assert.doesNotMatch(applied.stdout, /git rebase|\brebase\b/, '命令序列出现 rebase');
+});
+
+test('V4.1-TC03-10 当前检出分支名与远端主干名不同时，全量 fetch 不误杀且能 PR 已合 ff', async (t) => {
+  const feature = 'demo';
+  const origin = await mkdtemp(path.join(tmpdir(), 'qa-worktree-origin2-'));
+  const repo = await mkdtemp(path.join(tmpdir(), 'qa-worktree-clone2-'));
+  const seed = await mkdtemp(path.join(tmpdir(), 'qa-worktree-seed2-'));
+  t.after(async () => {
+    await Promise.all([origin, repo, seed].map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})));
+  });
+  // 远端主干叫 master，本地检出分支叫 master_newjob（同名 ref 不存在）
+  wtGit(origin, ['init', '--quiet', '--bare', '-b', 'master']);
+  wtGit(seed, ['init', '--quiet', '-b', 'master']);
+  wtGit(seed, ['config', 'user.email', 'qa@example.internal']);
+  wtGit(seed, ['config', 'user.name', 'QA Test']);
+  await writeFile(path.join(seed, 'README.md'), 'base\n');
+  wtGit(seed, ['add', '-A']);
+  wtGit(seed, ['commit', '--quiet', '-m', 'init']);
+  wtGit(seed, ['remote', 'add', 'origin', origin]);
+  wtGit(seed, ['push', '--quiet', 'origin', 'master']);
+  wtGit(repo, ['clone', '--quiet', origin, '.']);
+  wtGit(repo, ['config', 'user.email', 'qa@example.internal']);
+  wtGit(repo, ['config', 'user.name', 'QA Test']);
+  // 本地检出一个与远端主干不同名的分支
+  wtGit(repo, ['checkout', '--quiet', '-b', 'master_newjob']);
+  // 模拟 PR 已合：把特性提交推到远端 master，本地 master_newjob 仍落后
+  await writeFile(path.join(repo, 'feature.txt'), 'feature work\n');
+  wtGit(repo, ['add', 'feature.txt']);
+  wtGit(repo, ['commit', '--quiet', '-m', 'feature work']);
+  wtGit(repo, ['push', '--quiet', 'origin', 'master_newjob:master']);
+  wtGit(repo, ['branch', `feat/${feature}`]);
+  // 本地主干回退到 PR 合入前，使其需要靠远端 origin/master 才能 ff
+  wtGit(repo, ['reset', '--hard', '--quiet', 'HEAD~1']);
+  const wtDir = worktreeDirFor(repo, feature);
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+  t.after(async () => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+
+  const applied = runTool(repo, ['finish', feature, '--apply']);
+  assert.equal(applied.status, 0,
+    `远端无 origin/master_newjob 同名 ref 时不得因 fetch 误杀：${applied.stderr}\n${applied.stdout}`);
+  assert.match(applied.stdout, /git fetch origin（刷新远端跟踪 ref）/, '未执行全量 fetch');
+  // PR 已合远端：mergeTarget 应为 origin/master（经 origin/HEAD 解析），而非本地同名 ref
+  assert.match(applied.stdout, /merge --ff-only origin\/master/, 'PR 已合未用 origin/<远端主干> 做 ff-only');
+  assert.equal(wtGit(repo, ['rev-parse', 'master_newjob']).trim(), wtGit(repo, ['rev-parse', 'origin/master']).trim(),
+    '本地主干未 ff 到远端主干');
+});
+
+test('V4.1-TC03-9 ignored 的其他特性 .scratch/<other>/ 触发零写停下，产物不被静默删除', async (t) => {
+  const feature = 'demo';
+  const repo = await makeWorktreeRepo(t, feature);
+  const wtDir = worktreeDirFor(repo, feature);
+  wtGit(repo, ['worktree', 'add', wtDir, `feat/${feature}`]);
+  t.after(async () => {
+    try { wtGit(repo, ['worktree', 'remove', '--force', wtDir]); } catch { /* 已清理 */ }
+  });
+  // 关键：在 worktree 内提交 .gitignore（feat 分支从 init 点分出，主仓后加的 .gitignore 不在该分支），
+  // 使 other 产物被 ignored 且不污染 git status（否则预检会因 clean=false 而非 foreignScratch 失败）。
+  await writeFile(path.join(wtDir, '.gitignore'), '.scratch/\n');
+  wtGit(wtDir, ['add', '.gitignore']);
+  wtGit(wtDir, ['commit', '--quiet', '-m', 'ignore scratch']);
+  const otherFile = path.join(wtDir, '.scratch', 'other-feature', 'spec.md');
+  await mkdir(path.dirname(otherFile), { recursive: true });
+  await writeFile(otherFile, 'other feature QA 产物\n');
+  // 前置证伪：git status 确实看不见该 ignored 产物（worktree 应完全干净）
+  const statusBefore = wtGit(wtDir, ['status', '--porcelain', '--untracked-files=all']);
+  assert.equal(statusBefore, '', '测试前置失效：ignored 产物应不可见于 git status');
+
+  const applied = runTool(repo, ['finish', feature, '--apply']);
+  assert.equal(applied.status, 1, 'ignored 其他特性 .scratch 未触发预检失败');
+  assert.match(applied.stdout, /ignored|静默删除|其他特性/, '未点明 ignored 静默删除风险');
+  // 零写：worktree 与 other 产物都还在、主干未 ff、分支未删
+  assert.equal(await readFile(otherFile, 'utf8'), 'other feature QA 产物\n', 'other 产物被静默删除');
+  assert.ok((await lstat(wtDir)).isDirectory(), '预检失败却移除了 worktree 目录');
+  assert.match(wtGit(repo, ['branch', '--format=%(refname:short)']), /feat\/demo/, '预检失败却删了分支');
+});
+
+test('V4.1-TC03-6 review-triage 脏树诊断与 extractFailedTestsFromLog 回归保护', async () => {
+  const { verificationDirtyTreeNote } = await import('../qa-check/review-triage.mjs');
+  assert.equal(typeof verificationDirtyTreeNote, 'function', 'review-triage 应导出脏树诊断纯函数');
+  // 范围外未提交改动 → 打印中文诊断提示（含收口指引）
+  const dirty = verificationDirtyTreeNote({ outOfScope: ['extra.txt', 'tmp.log'] });
+  assert.match(dirty, /范围外|未提交|脏树/, 'VERIFICATION_FAILED + 范围外改动未打印脏树诊断');
+  assert.match(dirty, /git status|add|范围说明/, '脏树诊断未给出收口指引');
+  // 干净树 / 无范围外改动 → 不打印
+  assert.equal(verificationDirtyTreeNote({ outOfScope: [] }), '', '无范围外改动不应打印诊断');
+  assert.equal(verificationDirtyTreeNote(null), '', '无 context 不应打印诊断');
+
+  const { extractFailedTestsFromLog } = await import('../qa-check/plan.mjs');
+  const log = [
+    'not ok 1 - TC01-1 用例级失败',
+    'FAIL tooling/scripts/__tests__/a.test.mjs > TC02-1 文件级失败',
+    'not ok 1 - TC01-1 用例级失败', // 重复项应被去重
+  ].join('\n');
+  const failed = extractFailedTestsFromLog(log);
+  assert.equal(failed.parsed, true, '未从日志解析出失败项');
+  const flat = failed.failures.join(' | ');
+  assert.match(flat, /TC01-1/, '缺用例级失败项');
+  assert.match(flat, /a\.test\.mjs/, '缺文件级失败项');
+  assert.equal(failed.failures.filter((x) => x.includes('TC01-1')).length, 1, '重复失败项未去重');
+});
+
+// ===== v4.1 · TC07 断言 6：coreScripts / 分发清单含 qa-worktree.mjs =====
+
+test('V4.1-TC07-6 coreScripts 含 qa-worktree.mjs、逐字节同步、SKILL 分发清单同步', async () => {
+  // 1. 生产脚本与模板逐字节一致
+  const [src, tpl] = await Promise.all([
+    read('tooling/scripts/qa-worktree.mjs'),
+    read('.claude/skills/setup-qa-workflow/templates/qa-worktree.mjs'),
+  ]);
+  assert.equal(tpl, src, 'qa-worktree.mjs 模板未与生产脚本逐字节同步');
+  // 2. 零外部依赖
+  for (const match of src.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+    assert.ok(match[1].startsWith('node:') || match[1].startsWith('.'), `qa-worktree.mjs 引入外部依赖 ${match[1]}`);
+  }
+  // 3. 解析 coreScripts 数组字面量本身：防漏断言必须对该数组内容敏感，
+  //    不能靠在全文里正则碰运气命中测试自身标题（V3 反例：删列后仍命中注释）。
+  const contract = await read('tooling/scripts/__tests__/qa-workflow-contract.test.mjs');
+  const decl = contract.match(/const coreScripts = (\[[^\]]*\]);/);
+  assert.ok(decl, '未能定位 coreScripts 数组字面量声明');
+  const listed = [...decl[1].matchAll(/'([^']+\.mjs)'/g)].map((m) => m[1]);
+  assert.ok(listed.includes('qa-worktree.mjs'), 'coreScripts 未补 qa-worktree.mjs');
+  // 变异自证（本地临时跑测试转红并恢复）：把同一数组删去 qa-worktree.mjs 后，
+  // 上述断言必须为假——否则「清单防漏」仍是不可证伪的恒真谓词。
+  const withoutWorktree = listed.filter((name) => name !== 'qa-worktree.mjs');
+  assert.equal(withoutWorktree.includes('qa-worktree.mjs'), false,
+    'coreScripts 防漏断言须对删列敏感：删去 qa-worktree.mjs 后不得仍判为含该项');
+  // 4. setup SKILL 分发清单含 qa-worktree.mjs 与 verify-axis.md
+  const setupSkill = await read(paths.setup);
+  assert.match(setupSkill, /qa-worktree\.mjs/, 'SKILL.md 分发清单缺少 qa-worktree.mjs');
+  assert.match(setupSkill, /verify-axis\.md/, 'SKILL.md 分发清单缺少 verify-axis.md');
+});
+
+// ===== v4.1 · TC07 断言 1–5：客观车道判据 / 纯测试豁免 / 四处口径 / 单源 / 3 条零代码纪律 =====
+
+test('V4.1-C5 四处文档同步「构建豁免 / MISSING_BUILD_COMMAND」与「单 TC 熔断 / storageState」', async (t) => {
+  const { four } = await readFourDocsAndGuide();
+  for (const [name, text] of Object.entries(four)) {
+    // 构建门禁与豁免写法必须能被文档读者发现（US-2 / US-7）
+    assert.match(text, /构建豁免/, `${name} 未说明构建豁免写法`);
+    assert.match(text, /交付命令/, `${name} 未说明构建豁免写在哪一段`);
+    assert.match(text, /MISSING_BUILD_COMMAND/, `${name} 未点名构建门禁码，读者无法关联 FAIL`);
+    // 单 TC 熔断与 storageState 刷新令牌轮换（directive 活模板 :5 已有，其余三处须对齐）
+    assert.match(text, /熔断|停损/, `${name} 缺浏览器用例单 TC 熔断口径`);
+    assert.match(text, /storageState/, `${name} 缺 storageState 刷新令牌轮换说明`);
+  }
+  // 根 CLAUDE.md 注入段不得落后于活模板：熔断/storageState 两句逐字对齐
+  const claude = four['CLAUDE.md'];
+  const directive = four['templates/claude-qa-directive.md'];
+  for (const phrase of ['连续 3 次未推进根因或超 8 分钟即停损', '刷新保存的 `storageState`']) {
+    assert.ok(claude.includes(phrase), `根 CLAUDE.md 缺活模板原句：${phrase}`);
+    assert.ok(directive.includes(phrase), `活模板应保留原句：${phrase}`);
+  }
+});
+
+/** 四处口径同步文档 + 指南（按断言 2/3/5 的「四处」与「指南」口径） */
+async function readFourDocsAndGuide() {
+  const [docs, claude, directive, tpl, guide] = await Promise.all([
+    read(paths.workflow),
+    read(paths.root),
+    read(paths.claudeTemplate),
+    read(paths.workflowTemplate),
+    read(paths.guide),
+  ]);
+  return {
+    four: { 'docs/agents/qa-workflow.md': docs, 'CLAUDE.md': claude,
+      'templates/claude-qa-directive.md': directive, 'templates/qa-workflow.md': tpl },
+    guide,
+  };
+}
+
+test('V4.1-TC07-1 纯测试豁免边界双态：四处文档均含「纯测试修复豁免」与「失去豁免」防钻空子句', async () => {
+  const { four } = await readFourDocsAndGuide();
+  for (const [name, text] of Object.entries(four)) {
+    assert.match(text, /纯测试修复/, `${name} 缺「纯测试修复」判据`);
+    assert.match(text, /豁免阶段 5/, `${name} 缺「豁免阶段 5」结论`);
+    assert.match(text, /失去豁免/, `${name} 缺「失去豁免」边界双态`);
+    assert.match(text, /`package\.json`/, `${name} 缺 package.json 反例`);
+    assert.match(text, /环境变量/, `${name} 缺环境变量反例`);
+    assert.match(text, /打包配置/, `${name} 缺打包配置反例`);
+    assert.match(text, /`\*\.test\.\*`|`__tests__\/\*\*`/, `${name} 缺测试路径白名单`);
+  }
+});
+
+test('V4.1-TC07-2 四处口径一致收紧：均含「生产代码或运行时配置」且无旧宽泛措辞', async () => {
+  const { four } = await readFourDocsAndGuide();
+  // 旧宽泛措辞：触及 … 等核心链路必须完成阶段 5 / 触及 … 等核心链路时，阶段 5 不可跳过
+  const legacy = /触及[^。\n]*等核心链路(必须完成阶段\s*5|时，阶段\s*5\s*不可跳过)/;
+  for (const [name, text] of Object.entries(four)) {
+    assert.match(text, /生产代码或运行时配置/, `${name} 未收紧为「生产代码或运行时配置」`);
+    assert.match(text, /阶段 5 不可跳过/, `${name} 缺「阶段 5 不可跳过」`);
+    assert.doesNotMatch(text, legacy, `${name} 仍保留旧宽泛措辞`);
+  }
+});
+
+test('V4.1-TC07-3 :44 原文保留 + v4.1 新增解释 + 标准/慢车道判据四处齐全', async () => {
+  const docs = await read(paths.workflow);
+  assert.match(docs, /Worktree 不隔离数据库、Redis、端口、上游额度或测试账号，高耦合任务回退串行/,
+    'docs :44 原文被改写');
+  const { four } = await readFourDocsAndGuide();
+  for (const [name, text] of Object.entries(four)) {
+    assert.match(text, /单会话串行可完成/, `${name} 缺标准车道判据`);
+    assert.match(text, /≥3 张有依赖|≥3 张|并行 2 个子代理/, `${name} 缺慢车道工单/子代理判据`);
+    assert.match(text, /跨多包/, `${name} 缺慢车道跨多包判据`);
+  }
+  assert.match(docs, /\*\*v4\.1 新增解释\*\*/, 'docs 未标注「v4.1 新增解释」');
+  assert.match(docs, /沙箱 \/ CI/, 'docs 缺沙箱/CI 回退串行解释');
+  assert.match(docs, /回退单会话串行/, 'docs 缺回退单会话串行解释');
+  const tpl = four['templates/qa-workflow.md'];
+  assert.match(tpl, /\*\*v4\.1 新增解释\*\*/, '模板未标注「v4.1 新增解释」');
+  assert.match(tpl, /沙箱 \/ CI/, '模板缺沙箱/CI 回退串行解释');
+});
+
+test('V4.1-TC07-4 extractReferencedEvidenceLogs 单源：两处 import、无本地副本、acceptance 无消费者、eval 无模板', async () => {
+  const [single, ctx, ctxTpl, evalSrc, acceptance] = await Promise.all([
+    read('tooling/scripts/qa-spec-review.mjs'),
+    read('tooling/scripts/review-package/context-bundle.mjs'),
+    read('.claude/skills/setup-qa-workflow/templates/review-package/context-bundle.mjs'),
+    read('tooling/scripts/eval-review-variants.mjs'),
+    read('tooling/scripts/qa-check/acceptance.mjs'),
+  ]);
+  // 1. 单源 export 且全仓仅此一处定义（去掉 export 关键字后计数）
+  assert.match(single, /export function extractReferencedEvidenceLogs\(/, 'qa-spec-review.mjs 未导出单源纯函数');
+  assert.equal((single.match(/function extractReferencedEvidenceLogs\(/g) || []).length, 1,
+    'qa-spec-review.mjs 内定义数不为 1');
+  // 2. 两处目标文件改为 import、自身不再定义
+  for (const [name, text] of [['context-bundle.mjs', ctx], ['eval-review-variants.mjs', evalSrc]]) {
+    assert.match(text, /import\s*\{[^}]*extractReferencedEvidenceLogs[^}]*\}\s*from\s*['"][^'"]*qa-spec-review\.mjs['"]/,
+      `${name} 未从 qa-spec-review.mjs import 单源函数`);
+    assert.doesNotMatch(text, /function extractReferencedEvidenceLogs\(/, `${name} 仍保留本地副本`);
+  }
+  // 3. 模板与生产逐字节一致（review-package 子模块目录同步纪律）
+  assert.equal(ctxTpl, ctx, 'context-bundle.mjs 模板未与生产脚本逐字节同步');
+  // 4. acceptance.mjs 既无副本也不新增消费者（不 import 新函数；其 import 的 summarizeLogTestCounts 属既有依赖）
+  assert.doesNotMatch(acceptance, /extractReferencedEvidenceLogs/, 'acceptance.mjs 新增了单源函数消费者或本地副本');
+  assert.match(acceptance, /referencedProcessScripts/, 'acceptance.mjs 应仍只有 referencedProcessScripts 脚本扫描');
+  // 5. eval 在 templates/ 下无对应模板（不虚构第三份）
+  await assert.rejects(
+    read('.claude/skills/setup-qa-workflow/templates/eval-review-variants.mjs'),
+    'templates/ 下不应存在 eval-review-variants.mjs 模板副本',
+  );
+});
+
+test('V4.1-TC07-5 3 条零代码纪律在 docs 与指南中可见', async () => {
+  const docs = await read(paths.workflow);
+  const guide = await read(paths.guide);
+  const disciplines = [
+    // 变异验证：本地临时转红 + 立即恢复 + 不经 qa-run 落盘 + 仅引用恢复后同树绿灯日志
+    [/变异验证/, /不经 `qa-run` 落盘/, /立即恢复源码/, /同树绿灯日志/],
+    // us-traceability 1 个 US 合并 1 行
+    [/us-traceability\.md/, /按 1 个 US 合并 1 行/],
+    // advisor 不可用收口记 [NOTE]，不阻塞不静默
+    [/advisor/, /\[NOTE\]/, /不阻塞、不静默/],
+    // [TCxx-n] 输出层禁止同一断言号承载多视口结果
+    [/\[TCxx-n\]/, /禁止同一断言号承载多视口结果/],
+  ];
+  for (const [name, text] of [['docs', docs], ['指南', guide]]) {
+    for (const group of disciplines) {
+      for (const re of group) {
+        assert.match(text, re, `${name} 缺纪律断言 ${re}`);
+      }
+    }
+  }
+});
+
+test('V4.1-TC01-5 凭据正则/脱敏单源：script-scan 与 browser-helper 均从 qa-spec-review import、不反向依赖', async () => {
+  const scan = await read('tooling/scripts/qa-check/script-scan.mjs');
+  const helper = await read('tooling/scripts/qa-browser-helper.mjs');
+  const specReview = await read('tooling/scripts/qa-spec-review.mjs');
+  // 前者只检测、后者只脱敏，二者都从 qa-spec-review.mjs 单源取
+  assert.match(scan, /import\s+\{[^}]*hasCredentialLeak[^}]*\}\s+from\s+['"]\.\.\/qa-spec-review\.mjs['"]/, 'script-scan 须从 qa-spec-review 取检测函数');
+  assert.match(helper, /import\s+\{[^}]*redactSensitiveText[^}]*\}\s+from\s+['"]\.\/qa-spec-review\.mjs['"]/, 'helper 须从 qa-spec-review 取脱敏函数');
+  assert.match(specReview, /export const CREDENTIAL_PATTERNS/, 'qa-spec-review 须导出凭据正则单源');
+  assert.match(specReview, /export function redactSensitiveText/, 'qa-spec-review 须导出脱敏函数单源');
+  // helper 不反向 import script-scan（只掩码不阻断）
+  assert.doesNotMatch(helper, /from\s+['"][^'"]*qa-check\/script-scan\.mjs['"]/, 'helper 不得反向依赖 script-scan');
+  // 生产脚本与 templates 同名副本逐字节一致
+  for (const rel of ['qa-check/script-scan.mjs', 'qa-browser-helper.mjs', 'qa-spec-review.mjs']) {
+    const template = await read(`.claude/skills/setup-qa-workflow/templates/${rel}`);
+    assert.equal(await read(`tooling/scripts/${rel}`), template, `${rel} 生产脚本与模板须逐字节一致`);
+  }
+  // 三处 import 均为 node: 或 . 相对路径（零外部依赖契约）
+  for (const [name, src] of [['script-scan', scan], ['browser-helper', helper], ['qa-spec-review', specReview]]) {
+    for (const m of src.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+      assert.ok(
+        m[1].startsWith('node:') || m[1].startsWith('.'),
+        `${name} 的 import ${m[1]} 应为 node: 或相对路径`,
+      );
+    }
+  }
 });

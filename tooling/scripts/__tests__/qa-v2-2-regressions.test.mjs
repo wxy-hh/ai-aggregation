@@ -73,7 +73,7 @@ function buildPlan({
 }
 
 async function setupFeatureRepo(t, {
-  spec = '## User Stories\n1. 第一条能力\n\n## 交付命令\n\n```bash\nnode --version\n```\n',
+  spec = '## User Stories\n1. 第一条能力\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n',
   files = {},
   scopePaths = ['src/app.js', 'GLOSSARY.md'],
   cases = [
@@ -218,7 +218,7 @@ test('[v2.2-TC03-2] P0-1 审查途中修改术语、源码或 spec 均触发 SUP
 
     const targetRound = scenario === 'r1-glossary' ? 'r1' : scenario === 'r2-source' ? 'r2' : 'r4';
     if (scenario !== 'r1-glossary') {
-      await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+      await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
       await writeDeep(path.join(feature, 'review/r1-verify.md'), [
         '无发现',
         '',
@@ -234,7 +234,7 @@ test('[v2.2-TC03-2] P0-1 审查途中修改术语、源码或 spec 均触发 SUP
     assert.equal(col.status, 0, col.stdout + col.stderr);
     const colCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
 
-    await writeDeep(path.join(feature, `review/${targetRound}-code.md`), '无发现\n');
+    await writeDeep(path.join(feature, `review/${targetRound}-code.md`), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
     await writeDeep(path.join(feature, `review/${targetRound}-verify.md`), [
       '无发现',
       '',
@@ -259,7 +259,7 @@ test('[v2.2-TC03-2] P0-1 审查途中修改术语、源码或 spec 均触发 SUP
     } else if (scenario === 'r2-source') {
       await writeFile(path.join(dir, 'src/app.js'), 'export const value = 999;\n');
     } else {
-      await writeFile(path.join(feature, 'spec.md'), '## User Stories\n1. 第一条能力\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n## Out of Scope\n- 抢跑新增说明\n');
+      await writeFile(path.join(feature, 'spec.md'), '## User Stories\n1. 第一条能力\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n\n## Out of Scope\n- 抢跑新增说明\n');
     }
 
     await writeFile(path.join(feature, 'review-report.md'), [
@@ -497,7 +497,7 @@ test('[v2.2-TC04-3] P0-2 collect 2 秒可封存性预检拦截无谓词候选并
   assert.match(editableFail.stderr, /REVIEWER_EDITABLE/);
 
   await writeFile(challengePath, `${JSON.stringify({ ...challenge, round: 'r2' }, null, 2)}\n`);
-  await writeFile(path.join(feature, 'review/r1-code.md'), '无发现\n');
+  await writeFile(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
   const packageFail = runCli(REVIEW_PACKAGE, dir, [
     'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', challenge.nonce,
     '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Claude Code',
@@ -719,7 +719,7 @@ test('[v2.2-TC05-3] P0-3 r2 未变化 reviewUnit 自动 inherited，修改 1 个
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-01', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
 
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '## [V1] TC02 缺少边界检查说明',
     '- 阻断类别：缺失覆盖',
@@ -813,7 +813,7 @@ test('[v2.2-P2-TC04-4] 截图三要素未变才允许继承，任一变化精准
     assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-01', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
     assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
     const shotCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
-    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), [
       '无发现',
       '',
@@ -1166,7 +1166,7 @@ test('[v2.2-P2-TC09-1] OBS-1 collect 与 seal 写入可机读度量字段', asyn
   assert.deepEqual(manifest.reviewUnits, { total: 1, inherited: 0, verified: 0 });
   assert.equal(manifest.repairAndWaitMs, 0);
 
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现',
     '',
@@ -1217,7 +1217,7 @@ test('[v2.2-P2-TC09-3] OBS-1 新字段不破坏旧审查包与模板兼容', asy
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-old', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature]).status, 0);
   const oldPkgCh = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '无发现', '', '## 对账覆盖',
     '| 审查项 | 结论 | 源码位置与谓词摘要 | 计划变更复核 |',

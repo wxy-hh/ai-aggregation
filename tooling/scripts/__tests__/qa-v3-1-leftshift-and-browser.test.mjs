@@ -70,6 +70,7 @@ test('[TC08-1] collect r1 校验 us-traceability.md US 覆盖与文件存在且 
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
     'QA Schema: 4',
@@ -218,7 +219,7 @@ test('[TC08-1] collect r1 校验 us-traceability.md US 覆盖与文件存在且 
   git(numDir, ['add', '-A']);
   git(numDir, ['commit', '--quiet', '-m', 'init']);
   const numFeature = path.join(numDir, '.scratch/f');
-  await writeDeep(path.join(numFeature, 'spec.md'), '# 规范\n## User Stories\n1. 首项能力\n2. 次项能力\n## 交付命令\n```bash\nnode --version\n```\n');
+  await writeDeep(path.join(numFeature, 'spec.md'), '# 规范\n## User Stories\n1. 首项能力\n2. 次项能力\n## 交付命令\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n');
   await writeDeep(path.join(numFeature, 'qa-plan.md'), makePlan().replace('特性全覆盖测试', '数字 US 断言').replace('tests/app.test.mjs', 'tests/a.test.mjs'));
   assert.equal(runCli(REVIEW_PACKAGE, numDir, ['init', numFeature, '--', 'src', 'tests']).status, 0);
   assert.equal(runCli(QA_RUN, numDir, [numFeature, 'u1', '--', process.execPath, '--test', 'tests/a.test.mjs']).status, 0);
@@ -326,7 +327,7 @@ test('[TC08-2] 验证取消跨树 prechange 跑 red-fix 且无反例硬语法门
     git(dir, ['add', '-A']);
     git(dir, ['commit', '--quiet', '-m', 'init']);
     const feat = path.join(dir, '.scratch/f');
-    await writeDeep(path.join(feat, 'spec.md'), '# 规范\n## User Stories\n1. 首项\n## 交付命令\n```bash\nnode --version\n```\n');
+    await writeDeep(path.join(feat, 'spec.md'), '# 规范\n## User Stories\n1. 首项\n## 交付命令\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n');
     assert.equal(runCli(QA_RUN, dir, [feat, 'u1', '--', process.execPath, '--test', 'tests/sample.test.mjs']).status, 0);
     assert.equal(runCli(QA_RUN, dir, [feat, 'd1', '--', 'node', '--version']).status, 0);
     await writeDeep(path.join(feat, 'qa-plan.md'), [

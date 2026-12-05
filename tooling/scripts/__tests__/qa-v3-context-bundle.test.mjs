@@ -156,6 +156,7 @@ async function setupBundleRepo(t) {
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
 
   const cases = [
@@ -409,6 +410,7 @@ test('v3-C2-回归：extractChangedFilesFromDiff 正确解析删除、纯重命�
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   const planCases = [
     '### TC01: 符号索引路径验证',
@@ -490,6 +492,7 @@ test('[TC05-1] buildSymbolIndex 检索未跟踪测试命中，且 r2 只改函�
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
     'QA Schema: 4',
@@ -622,6 +625,7 @@ test('[TC05-2] extractUnitLeafSlice 切出同一文件全部命中断言且 r1 �
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [
     'QA Schema: 4',

@@ -126,6 +126,34 @@ function isScratch(relative) {
   return relative === '.scratch' || relative.startsWith('.scratch/');
 }
 
+/**
+ * v4.1 模块 3：白名单三态过滤 .scratch/ 路径（init 与 add 共用）。
+ * - 当前特性 .scratch/<feature> 本身或其任意子路径 → 自动过滤并打印 1 行提示；
+ * - 其他特性 .scratch/<other>/... → 不静默过滤，直接报错拒绝（守跨特性红线）；
+ * - 过滤后白名单为空 → 报清晰中文错误，不抛 normalizeScopes 原生异常。
+ */
+function filterScratchScopes(root, feature, scopesInput) {
+  const currentFeatureRel = path.relative(root, feature).split(path.sep).join('/');
+  const filtered = [];
+  for (const raw of scopesInput) {
+    if (raw === '--') continue;
+    const value = String(raw ?? '').replaceAll(path.sep, '/').replace(/^\.\//, '').replace(/\/$/, '');
+    if (!isScratch(value)) {
+      filtered.push(raw);
+      continue;
+    }
+    if (value === currentFeatureRel || value.startsWith(`${currentFeatureRel}/`)) {
+      console.log(`已自动过滤当前特性目录路径：${value}（特性产物由 QA 指纹与快照原生托管，不进 scope.json）`);
+      continue;
+    }
+    throw new Error(`拒绝跨特性读取其他 .scratch/ 路径：${value}；白名单不得包含其他特性的 .scratch 目录`);
+  }
+  if (!filtered.length) {
+    throw new Error('白名单须至少包含一个特性目录之外的源码/文档路径（当前特性 .scratch/ 路径已自动过滤）');
+  }
+  return filtered;
+}
+
 async function createDirtyAtInit(root, scopes, status) {
   const inScopePaths = [];
   const outOfScope = {};
@@ -169,18 +197,22 @@ export async function initReviewBase(repo, argument, scopesInput) {
   const { root, feature } = await resolveFeature(repo, argument);
   const scopePath = path.join(feature, QA_DIR, 'scope.json');
   if (await pathInfo(scopePath)) throw new Error('SCOPE_EXISTS：已有开工基线，禁止重置');
-  const scopes = normalizeScopes(scopesInput);
+  const scopes = normalizeScopes(filterScratchScopes(root, feature, scopesInput));
   const base = git(root, ['rev-parse', 'HEAD']).stdout.trim();
   const planPath = path.join(feature, 'qa-plan.md');
   const planText = await readFile(planPath, 'utf8').catch(() => '');
   const schema4 = /^QA Schema:\s*4\s*$/m.test(planText);
   const plannedNew = plannedNewPaths(planText);
   if (schema4) {
+    const unknownPaths = [];
     for (const relative of scopes) {
       if (await pathInfo(path.join(root, relative))) continue;
       if (baseTreeFiles(root, base, [relative]).length) continue;
       if (plannedNew.has(relative)) continue;
-      throw new Error(`UNKNOWN_SCOPE_PATH：${relative} 当前与 base 均不存在，且未在 ## 计划新建路径 声明`);
+      unknownPaths.push(relative);
+    }
+    if (unknownPaths.length) {
+      throw new Error(`UNKNOWN_SCOPE_PATH：${unknownPaths.join('、')} 当前与 base 均不存在，且未在 ## 计划新建路径 声明`);
     }
   }
   const status = git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).stdout;
@@ -229,7 +261,7 @@ export async function addReviewScopes(repo, argument, scopesInput) {
   const scopePath = path.join(feature, QA_DIR, 'scope.json');
   const scope = await readScope(feature);
   if (scope.version !== 2) throw new Error('add 需要 version 2 基线，请用当前版本 init 重新建立');
-  const addedScopes = normalizeScopes(scopesInput);
+  const addedScopes = normalizeScopes(filterScratchScopes(root, feature, scopesInput));
   const previousScopes = new Set(scope.scopes);
   const files = new Set();
   const baseFiles = new Set();

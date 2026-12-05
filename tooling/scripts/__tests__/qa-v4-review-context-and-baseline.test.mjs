@@ -111,6 +111,7 @@ async function setupV4Repo(t) {
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   await writeDeep(path.join(feature, 'us-traceability.md'), [
     '| US 编号 | 实现文件 | 实现要点 |',
@@ -401,6 +402,7 @@ test('[V4-TC04] 交付命令非零退出一律阻断：基线豁免机制已撤�
     '```bash',
     'node --test tests/legacy.test.mjs tests/feature.test.mjs',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
   await writeDeep(path.join(feature, 'us-traceability.md'), [
     '| US | 实现路径 | 要点 |',
@@ -472,7 +474,7 @@ test('[V4-TC04] 交付命令非零退出一律阻断：基线豁免机制已撤�
   assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
 
   const chR1 = JSON.parse(await readFile(path.join(feature, '_qa/review-challenge.json'), 'utf8'));
-  await writeDeep(path.join(feature, 'review/r1-code.md'), '# Code(r1)\n\n无发现\n');
+  await writeDeep(path.join(feature, 'review/r1-code.md'), '# Code(r1)\n\n无发现\n\n已核对 `tests/p0.test.mjs` 的本轮改动范围。\n');
   await writeDeep(path.join(feature, 'review/r1-verify.md'), [
     '# Verify(r1)',
     '',

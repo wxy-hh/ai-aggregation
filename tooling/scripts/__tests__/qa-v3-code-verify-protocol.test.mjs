@@ -84,6 +84,7 @@ async function setupV3Repo(t) {
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
 
   const cases = [
@@ -390,7 +391,7 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
     const manifestR2 = JSON.parse(await readFile(path.join(feature, '_qa/review-package.json'), 'utf8'));
     assert.deepEqual(manifestR2.requiredAxes, ['code'], '只改生产且无待复核 V 编号时仅应触发 code 轴');
 
-    await writeFile(path.join(feature, 'review/r2-code.md'), '[C1] 已修：参数命名清晰，未影响逻辑\n无新增发现\n');
+    await writeFile(path.join(feature, 'review/r2-code.md'), '[C1] 已修：参数命名清晰，未影响逻辑\n无新增发现\n\n已核对 `src/service.js` 的本轮改动范围。\n');
     assert.equal(runCli(REVIEW_PACKAGE, dir, [
       'seal', feature, '--round', 'r2', '--axis', 'code', '--nonce', manifestR2.nonce, '--file', 'review/r2-code.md',
       '--reviewer-kind', 'subagent', '--host', 'Antigravity', '--pending-ids', 'C1',
@@ -414,7 +415,7 @@ test('v3-T04-3 requiredAxes 确定性路由（仅 code、仅 verify 与双轴）
     assert.equal(runCli(QA_RUN, dir, [feature, 'gate-acceptance-r1', '--', process.execPath, QA_CHECK, 'acceptance', feature]).status, 0);
     assert.equal(runCli(REVIEW_PACKAGE, dir, ['collect', feature, '--round', 'r1']).status, 0);
 
-    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), [
       '## [V1] 测试缺负值用例',
       '- 阻断类别：缺失覆盖',
@@ -561,7 +562,7 @@ test('v3-C2-r2-删除场景：r2 仅删除生产文件时 review-triage 与 coll
   git(dir, ['commit', '--quiet', '-m', '初始基线']);
 
   const feature = path.join(dir, '.scratch', 'feature');
-  await writeDeep(path.join(feature, 'spec.md'), '# 规格\n## User Stories\n1. 移除废弃文件\n## 交付命令\n```bash\nnode --version\n```\n');
+  await writeDeep(path.join(feature, 'spec.md'), '# 规格\n## User Stories\n1. 移除废弃文件\n## 交付命令\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n');
   const cases = ['### TC01: 订单总价计算', '- Priority: P0', '- Covers: 1', '- Seam: unit', '#### 验证断言', '1. 正常计算'];
   await writeDeep(path.join(feature, 'qa-plan.md'), buildPlan({ cases, rows: ['| TC01 | 1 | BLOCKED | 尚未执行 | | |'] }));
   assert.equal(runCli(QA_RUN, dir, [feature, 'gate-plan-01', '--', process.execPath, QA_CHECK, 'plan', feature]).status, 0);

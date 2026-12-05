@@ -1,6 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hasCredentialLeak } from '../qa-spec-review.mjs';
 import {
   SCRIPT_EXTENSIONS,
   SCRIPTS_DIR,
@@ -582,5 +583,45 @@ export async function scanProcessScripts(featureDir) {
       notes.push(`RESPONSE_INJECTION_IN_SCRIPT：${relative} 含 ${injections.join('、')}；引用该脚本的用例在对账表标注「响应注入」，其断言只能证明端侧渲染，触及核心链路时须另有真实链路冒烟。`);
     }
   }
+  issues.push(...await scanEvidenceCredentialLeaks(featureDir));
   return { issues, notes, synthetic, injected };
+}
+
+/** 递归列出 evidence/ 下的 .log 文件（扫描面严格收窄，不枚举 .auth/_qa/screenshots） */
+async function listEvidenceLogs(featureDir, relative = 'evidence', depth = 0) {
+  if (depth > 8) return [];
+  let entries;
+  try {
+    entries = await readdir(path.join(featureDir, relative), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const nested = await Promise.all(entries.map(async (entry) => {
+    const child = `${relative}/${entry.name}`;
+    if (entry.isDirectory()) return listEvidenceLogs(featureDir, child, depth + 1);
+    return entry.isFile() && entry.name.toLowerCase().endsWith('.log') ? [child] : [];
+  }));
+  return nested.flat();
+}
+
+/**
+ * v4.1 模块 1：把已有「凭据不得进入日志或证据」禁令下沉为机检。
+ * 仅扫描 evidence 目录下的 .log 文件；命中 CREDENTIAL_PATTERNS 且非脱敏占位符时报不可豁免 FAIL。
+ * 检测与脱敏口径共用 qa-spec-review.mjs 的 CREDENTIAL_PATTERNS。
+ */
+export async function scanEvidenceCredentialLeaks(featureDir) {
+  const issues = [];
+  for (const relative of await listEvidenceLogs(featureDir)) {
+    const text = await readFile(path.join(featureDir, relative), 'utf8');
+    // 与 redactSensitiveText 共用同一份 CREDENTIAL_PATTERNS 与片段级占位符判定
+    if (hasCredentialLeak(text)) {
+      issues.push(issue(
+        'CREDENTIAL_LEAK_IN_EVIDENCE',
+        'FAIL',
+        `${relative} 命中凭据明文模式。`,
+        '凭据不得进入命令行、日志或证据；请用 *** / REDACTED / mock-token 占位符替换后重新经 qa-run 生成证据。该检查不可豁免。',
+      ));
+    }
+  }
+  return issues;
 }

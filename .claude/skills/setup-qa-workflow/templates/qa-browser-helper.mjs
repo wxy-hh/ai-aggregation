@@ -14,10 +14,11 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
+import { redactSensitiveText } from './qa-spec-review.mjs';
 
 /** 仓库根绝对路径；不依赖 process.cwd() */
 export function resolveRepoRoot() {
@@ -441,4 +442,178 @@ export async function withAnonymousContext(browser, fn, contextOptions = {}) {
   } finally {
     await context.close().catch(() => {});
   }
+}
+
+/**
+ * v4.1 · 决策 5：阶段 5 通用浏览器黑匣子诊断（双栈）。
+ *
+ * 包装 fn：fn 抛错时在 <featureDir>/_qa/debug/ 落盘一份已脱敏的诊断现场，
+ * fn 正常返回时不落盘（失败/成功双态）。`_qa/debug/` 不在 computeQaArtifactsDigest
+ * 的 qa-plan.md/scripts/screenshots 三目录内，也不在快照 featureFiles 内，故不污染指纹与对账。
+ *
+ * - Playwright 分支：page.on('response'/'console'/'pageerror') 采最近 5 条 HTTP>=400 与最近 5 条报错；
+ * - ego-browser 分支：page.cdp 先试探 Network.enable，能订阅则 best-effort 采响应体；
+ *   不能则降级 page.evaluate 读 performance.getEntriesByType('resource') 的 responseStatus>=400 条目，
+ *   只保证给出失败 URL/状态码 + DOM 可见交互元素，不保证响应体；绝不劫持 window.fetch。
+ * - 防泄露：绝不打印请求/响应头，响应体只截前 250 字；整段诊断文本统一执行一次
+ *   redactSensitiveText() 掩码（替换为 [REDACTED]，只掩码不阻断）。
+ *
+ * @param {object} page 浏览器页面（Playwright Page 或 ego-browser 页面替身）
+ * @param {Function} fn 被包装的验收回调
+ * @param {{ featureDir?: string, now?: Date, screenShot?: Function }} [options]
+ */
+export async function withFailureDiagnostics(page, fn, options = {}) {
+  if (typeof fn !== 'function') throw new TypeError('withFailureDiagnostics 需要传入回调函数');
+  const featureDir = options.featureDir || process.cwd();
+  const debugDir = path.join(featureDir, '_qa', 'debug');
+  const isPlaywright = typeof page?.on === 'function';
+  const responses = [];
+  const errors = [];
+  const listeners = [];
+
+  const pushBounded = (list, item) => {
+    list.push(item);
+    if (list.length > 5) list.shift(); // 只保留最近 5 条
+  };
+  const statusOf = (r) => (typeof r?.status === 'function' ? r.status() : r?.status);
+  // Playwright Response.text() 返回 Promise；也可能注入同步字符串（测试替身/兼容形态）。
+  // 统一 async + await：同步值原样、Promise 解析、rejected 兜成空串，绝不把 [object Promise]
+  // 写进诊断，也不让响应体异常形成未处理拒绝、掩盖原始断言失败。
+  const bodyOf = async (r) => {
+    try {
+      const text = typeof r?.text === 'function' ? await r.text() : String(r?.body ?? '');
+      return String(text).slice(0, 250); // 响应体只截前 250 字
+    } catch {
+      return '';
+    }
+  };
+
+  if (isPlaywright) {
+    const onResponse = (r) => {
+      const status = Number(statusOf(r));
+      if (Number.isFinite(status) && status >= 400) {
+        // bodyOf 返回 Promise（Playwright 响应体异步）；存 Promise，落盘前统一 await 解析。
+        pushBounded(responses, { url: String(r?.url?.() ?? r?.url ?? ''), status, body: bodyOf(r) });
+      }
+    };
+    const onConsole = (msg) => {
+      if (msg?.type?.() === 'error' || msg?.type === 'error') {
+        pushBounded(errors, String(msg?.text?.() ?? msg?.text ?? msg));
+      }
+    };
+    const onPageError = (err) => pushBounded(errors, String(err?.stack ?? err));
+    for (const [event, handler] of [['response', onResponse], ['console', onConsole], ['pageerror', onPageError]]) {
+      page.on(event, handler);
+      listeners.push([event, handler]);
+    }
+  } else if (page?.cdp) {
+    // ego-browser：试探 session 形态的 page.cdp() + Network.enable（与 captureMobileGeometry 的两参
+    // page.cdp(method, params) 不同；若宿主无 session 形态则 catch 后走下方 performance 只读降级，不保证响应体）
+    try {
+      const session = await page.cdp();
+      if (session?.send) {
+        await session.send('Network.enable');
+        session.on?.('Network.responseReceived', async ({ response, requestId }) => {
+          const status = Number(response?.status);
+          if (!Number.isFinite(status) || status < 400) return;
+          let body = '';
+          try { body = (await session.send('Network.getResponseBody', { requestId })).body ?? ''; } catch { body = ''; }
+          pushBounded(responses, { url: String(response?.url ?? ''), status, body: String(body).slice(0, 250) });
+        });
+      }
+    } catch {
+      // Network.enable 试探失败：不报错、不劫持 fetch，走 performance 降级（在落盘时读取）
+    }
+  }
+
+  const detach = () => {
+    for (const [event, handler] of listeners) {
+      try { page.off?.(event, handler); } catch { /* 忽略卸载异常 */ }
+    }
+  };
+
+  let thrown = null;
+  try {
+    return await fn();
+  } catch (error) {
+    thrown = error;
+  } finally {
+    detach();
+  }
+
+  // 仅失败态落盘。以下采集全部 best-effort，任何单项失败都不阻断原错误抛出。
+  const safe = async (promise, fallback) => { try { return await promise; } catch { return fallback; } };
+  let url = '';
+  let viewport = null;
+  let elements = [];
+  let screenshotPath = '';
+  try {
+    url = isPlaywright ? await safe(page.url?.(), '') : await safe(page.evaluate?.(() => location.href), '');
+    viewport = isPlaywright
+      ? await safe(page.viewportSize?.(), null)
+      : await safe(page.evaluate?.(() => ({ width: innerWidth, height: innerHeight })), null);
+    elements = await safe(page.evaluate?.(() => {
+      const out = [];
+      for (const el of document.querySelectorAll('button, a, input, select, textarea, [role], [aria-label], [placeholder]')) {
+        const box = el.getBoundingClientRect();
+        const visible = box.width > 0 && box.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+        if (!visible) continue;
+        out.push({
+          role: el.getAttribute('role') || el.tagName.toLowerCase(),
+          ariaLabel: el.getAttribute('aria-label') || '',
+          placeholder: el.getAttribute('placeholder') || '',
+          visible,
+        });
+        if (out.length >= 20) break;
+      }
+      return out;
+    }), []);
+    if (!responses.length && !isPlaywright) {
+      // 降级：从 performance resource entries 取 responseStatus >= 400
+      const perf = await safe(page.evaluate?.(() => performance.getEntriesByType('resource')
+        .filter((e) => (e.responseStatus ?? 0) >= 400)
+        .map((e) => ({ url: e.name, status: e.responseStatus }))), []);
+      for (const p of perf.slice(-5)) pushBounded(responses, { url: p.url, status: p.status, body: '' });
+    }
+  } catch { /* 采集失败不阻断 */ }
+
+  const stamp = (options.now instanceof Date ? options.now : new Date()).toISOString().replace(/[:.]/g, '-');
+  const diagPath = path.join(debugDir, `diagnostic-${stamp}.txt`);
+  const shotPath = path.join(debugDir, `failure-${stamp}.png`);
+  try {
+    await mkdir(debugDir, { recursive: true });
+    if (typeof options.screenShot === 'function') {
+      await safe(options.screenShot(shotPath), null);
+      screenshotPath = shotPath;
+    } else if (typeof page?.screenshot === 'function') {
+      await safe(page.screenshot({ path: shotPath }), null);
+      screenshotPath = shotPath;
+    }
+  } catch { /* 截图失败不阻断诊断写入 */ }
+
+  // Playwright 分支的响应体是 Promise：落盘前统一 await 解析成字符串，保证诊断里是真实
+  // 文本而非 [object Promise]；字符串分支（ego / performance 降级）await 后原样不变。
+  // bodyOf 内部已 catch，故此处不会抛、不会掩盖原始断言失败。
+  for (const item of responses) {
+    try { item.body = String(await item.body ?? ''); } catch { item.body = ''; }
+  }
+
+  const section = (title, lines) => [`## ${title}`, ...(lines.length ? lines : ['（无）'])].join('\n');
+  const raw = [
+    `诊断时间：${stamp}`,
+    `当前 URL：${url}`,
+    `视口：${viewport ? `${viewport.width}x${viewport.height}` : '未知'}`,
+    `浏览器栈：${isPlaywright ? 'Playwright' : 'ego-browser（Network 响应体 best-effort）'}`,
+    '',
+    section('最近 5 条 HTTP>=400 响应', responses.map((r) => `- ${r.status} ${r.url}${r.body ? ` | body(250): ${r.body}` : ''}`)),
+    '',
+    section('最近 5 条 console/pageerror 报错', errors.map((e) => `- ${e}`)),
+    '',
+    section('可见交互元素摘要', elements.map((e) => `- role=${e.role} aria-label=${e.ariaLabel} placeholder=${e.placeholder} visible=${e.visible}`)),
+    '',
+    `失败截图：${screenshotPath || '（未生成）'}`,
+  ].join('\n');
+  // 整段统一脱敏一次：URL 查询串、高熵令牌、堆栈中的凭据一律替换为 [REDACTED]
+  await writeFile(diagPath, redactSensitiveText(raw), 'utf8');
+  throw thrown;
 }

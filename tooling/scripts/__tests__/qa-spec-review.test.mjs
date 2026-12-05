@@ -8,11 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { checkFeature, formatReport } from '../qa-check.mjs';
 import { scanHistoricalFindingIds } from '../review-package.mjs';
 import {
+  CREDENTIAL_PATTERNS,
+  extractReferencedEvidenceLogs,
+  hasCredentialLeak,
   hasNoFinding,
+  parseBuildExemption,
   parseFindingDefinitions,
   parseSpecReviewChecklist,
   parseSpecReviewCoverage,
   rawHasFindingOrNoFinding,
+  redactSensitiveText,
   specReviewChecklistDocument,
   specReviewSkeletonDocument,
 } from '../qa-spec-review.mjs';
@@ -116,7 +121,7 @@ function mixedPlanText(phase) {
   ].join('\n');
 }
 
-const SPEC = '## User Stories\n1. 第一条需求\n\n## 交付命令\n\n```bash\nnode --version\n```\n';
+const SPEC = '## User Stories\n1. 第一条需求\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n';
 
 function escapeCell(value) {
   return String(value).replaceAll('|', '\\|').replace(/\r?\n/g, ' ');
@@ -195,7 +200,7 @@ async function newProtocolRepo(t, { seam = 'unit', planFactory = null, autoSeal 
       '',
       '无发现',
     ].join('\n'));
-    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n');
+    await writeDeep(path.join(feature, 'review/r1-code.md'), '无发现\n\n已核对 `tests/p0.test.mjs` 与 `tracked.txt` 的本轮改动范围。\n');
     await writeDeep(path.join(feature, 'review/r1-verify.md'), coverageMarkdown(checklist));
     for (const [axis, file] of [['code', 'review/r1-code.md'], ['verify', 'review/r1-verify.md']]) {
       result = spawnSync(process.execPath, [
@@ -898,4 +903,110 @@ test('S4-TC02-2 specReviewChecklistDocument 与 parseSpecReviewChecklist 往返�
     })),
     /closureInvalidationReasons/,
   );
+});
+
+// ===== v4.1 · qa-spec-review 新纯函数（模块 1/2.2/6 单源）=====
+
+test('V4.1-TC01 redactSensitiveText 掩码凭据片段且不改动其余字节', () => {
+  const input = 'GET /api?access_token=SECRET123456789012345678 200; Set-Cookie: sid=abc; Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig; refresh_token=rt_ABCDEFGHIJKLMNOP; password: "hunter2supersecret"';
+  const out = redactSensitiveText(input);
+  assert.match(out, /\[REDACTED\]/);
+  // 用 assert.ok(!regex.test()) 而非 doesNotMatch：失败时不把含凭据字面量的 actual 打进 qa-run 日志（防模块 1 自扫命中）
+  assert.ok(!/SECRET123456789012345678/.test(out), 'access_token 片段未被掩码');
+  assert.ok(!/eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9/.test(out), 'Bearer 令牌片段未被掩码');
+  assert.ok(!/rt_ABCDEFGHIJKLMNOP/.test(out), 'refresh_token 片段未被掩码');
+  // 占位符与不含凭据模式的文本逐字不变（纯函数、只掩码不阻断）
+  assert.equal(redactSensitiveText('无敏感信息的普通文本 200'), '无敏感信息的普通文本 200');
+  assert.equal(redactSensitiveText('Authorization: Bearer mock-token'), 'Authorization: Bearer mock-token');
+  assert.equal(redactSensitiveText('password: ***'), 'password: ***');
+  assert.equal(redactSensitiveText('refresh_token=REDACTED'), 'refresh_token=REDACTED');
+  // 同一段文本同时含占位符与真实凭据时，真实凭据仍须被掩码（防提前返回恒真）
+  const mixed = 'Authorization: Bearer mock-token; refresh_token=rt_ABCDEFGHIJKLMNOP';
+  assert.ok(!/rt_ABCDEFGHIJKLMNOP/.test(redactSensitiveText(mixed)), '混合文本中真实凭据仍须掩码');
+  // CREDENTIAL_PATTERNS 为导出常量数组，检测与脱敏共用同一份口径
+  assert.ok(Array.isArray(CREDENTIAL_PATTERNS) && CREDENTIAL_PATTERNS.length >= 4);
+  // 证伪：Set-Cookie 行含占位符字样但带真实 cookie 值时，真值仍须掩码，且后续诊断信息不得被整行吞掉
+  const cookieLine = 'Set-Cookie: session=REAL_SESSION_VALUE_1234567890; note=REDACTED | pageerror: TypeError';
+  const redactedCookie = redactSensitiveText(cookieLine);
+  assert.ok(!/REAL_SESSION_VALUE_1234567890/.test(redactedCookie), 'Set-Cookie 真实值未被掩码');
+  assert.ok(/pageerror: TypeError/.test(redactedCookie), '脱敏不得吞掉同行的非敏感诊断信息');
+  // 纯占位符 Set-Cookie 仍整体放行（正/反双态）
+  assert.equal(redactSensitiveText('Set-Cookie: REDACTED'), 'Set-Cookie: REDACTED');
+  // 证伪：多个 cookie 属性时，第二个属性里的真实凭据也必须被掩码，且非 key=value 诊断文本保留
+  const multiCookie = 'Set-Cookie: theme=light; session=REAL_SESSION_VALUE_1234567890; pageerror: TypeError';
+  const redactedMulti = redactSensitiveText(multiCookie);
+  assert.ok(!/REAL_SESSION_VALUE_1234567890/.test(redactedMulti), '第二个 cookie 属性里的真实凭据未被掩码');
+  assert.ok(/pageerror: TypeError/.test(redactedMulti), '脱敏不得吞掉非 key=value 的诊断文本');
+  // 证伪：Set-Cookie 值后无分号、直接跟中文诊断时，只掩码首个值 token，不吞掉后续整行
+  const noSemicolon = 'Set-Cookie: sid=abc 或 Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9... 的日志报 FAIL（正/反双态）';
+  const redactedNoSemicolon = redactSensitiveText(noSemicolon);
+  assert.ok(!/sid=abc/.test(redactedNoSemicolon), 'Set-Cookie 首个值须被掩码');
+  assert.ok(/的日志报 FAIL（正\/反双态）/.test(redactedNoSemicolon), '无分号时后续中文诊断不得被整行吞掉');
+  assert.equal(hasCredentialLeak(redactedNoSemicolon), false, '脱敏后整段不再命中凭据检测');
+});
+
+test('V4.1-TC02 parseBuildExemption 只认交付命令段块外正文行', () => {
+  const spec = [
+    '# 规格',
+    '## User Stories',
+    '1. **US-1**：这里出现「构建豁免：示例说明」不得触发豁免。',
+    '## 交付命令',
+    '',
+    '```bash',
+    'pnpm test',
+    '```',
+    '',
+    '构建豁免：本项目为纯文档项目，无构建步骤',
+    '## Out of Scope',
+    '构建豁免：其他段落的解释文本不得触发豁免',
+  ].join('\n');
+  assert.equal(parseBuildExemption(spec), '本项目为纯文档项目，无构建步骤');
+  // 豁免行放进围栏代码块内（成为命令）→ 不触发
+  const inFence = spec.replace('pnpm test\n```', 'pnpm test\n构建豁免：写进代码块内\n```')
+    .replace('\n构建豁免：本项目为纯文档项目，无构建步骤', '');
+  assert.equal(parseBuildExemption(inFence), null);
+  // 完全没有交付命令段 → 不触发
+  assert.equal(parseBuildExemption('# 规格\n无交付命令段\n构建豁免：x'), null);
+  // 交付命令段存在但无任何豁免行 → null
+  const noExempt = spec.replace('构建豁免：本项目为纯文档项目，无构建步骤', '本段为普通说明文字');
+  assert.equal(parseBuildExemption(noExempt), null);
+});
+
+test('V4.1-TC06 extractReferencedEvidenceLogs 单源纯函数：排序去重、交付验证段引用同样算活跃', () => {
+  const plan = [
+    'QA Schema: 4',
+    '## 执行记录',
+    '| TC01 | 1 | PASS | `evidence/red-1.log` | | |',
+    '| TC01 | 2 | PASS | `evidence/green-1.log` | | |',
+    '| TC01 | 3 | PASS | `evidence/red-1.log` | | |',
+    '## 交付验证',
+    '| `pnpm test` | `evidence/deliver-final-1.log` |',
+  ].join('\n');
+  const refs = extractReferencedEvidenceLogs(plan);
+  assert.deepEqual(refs, ['evidence/deliver-final-1.log', 'evidence/green-1.log', 'evidence/red-1.log']);
+  assert.deepEqual(extractReferencedEvidenceLogs('无日志引用'), []);
+});
+
+// ===== v4.1 · 模块 4：Code 轴无发现机检（TC06 断言 1）=====
+
+test('V4.1-TC06-1 validateReviewReportForSeal 对 code 轴「无发现」须带核对范围', async () => {
+  const { validateReviewReportForSeal } = await import('../qa-spec-review.mjs');
+  const base = { root: process.cwd(), featureDir: process.cwd(), axis: 'code', pendingIds: [] };
+  // 只交「无发现」3 字 → 阻断
+  const bare = await validateReviewReportForSeal({ ...base, markdown: '无发现\n' });
+  assert.equal(bare.ok, false);
+  assert.ok(bare.issues.some((i) => i.code === 'CODE_NO_FINDING_NO_SCOPE'),
+    `裸「无发现」未阻断：${JSON.stringify(bare.issues.map((i) => i.code))}`);
+  // 带反引号路径 → 放行
+  const withPath = await validateReviewReportForSeal({ ...base,
+    markdown: '无发现\n\n已核对 `tooling/scripts/qa-check.mjs` 与 `qa-check/plan.mjs` 的交付命令解析路径。\n' });
+  assert.equal(withPath.ok, true, JSON.stringify(withPath.issues));
+  // 带非空核对范围说明（无反引号）→ 放行
+  const withScope = await validateReviewReportForSeal({ ...base,
+    markdown: '无发现\n\n核对范围：本轮全部变更文件与核心规范。\n' });
+  assert.equal(withScope.ok, true, JSON.stringify(withScope.issues));
+  // verify 轴不受此新增机检影响（verify 已有强制对账表）
+  const verifyBare = await validateReviewReportForSeal({ ...base, axis: 'verify', markdown: '无发现\n' });
+  assert.ok(!verifyBare.issues.some((i) => i.code === 'CODE_NO_FINDING_NO_SCOPE'),
+    'verify 轴不应受 code 轴无发现机检影响');
 });

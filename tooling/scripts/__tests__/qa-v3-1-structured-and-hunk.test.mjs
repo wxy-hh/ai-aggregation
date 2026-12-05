@@ -68,6 +68,7 @@ async function setupStructuredRepo(t, { linesCount = 20, withHelper = false } = 
     '```bash',
     'node --version',
     '```',
+    '构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）',
   ].join('\n'));
 
   const makePlan = (ev = '尚未执行', st = 'BLOCKED', deliv = '待执行') => [

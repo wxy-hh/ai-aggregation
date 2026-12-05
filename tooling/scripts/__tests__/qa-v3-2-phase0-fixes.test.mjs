@@ -281,7 +281,7 @@ test('TC01-1/2/3 Bug-1 加粗已修不回流、Bug-4 INCOMPLETE_TRIAGE 双向修
   const r2Code = await sealPassReport(dir, featureRel, feature, {
     round: 'r2',
     axis: 'code',
-    content: '# Code(r2)\n\n## 复审结论\n- **[C1] 已修**（已确认表达式恢复简洁）\n\n**新发现：无。**\n\n## 可选建议（不阻断）\n- 无\n',
+    content: '# Code(r2)\n\n## 复审结论\n- **[C1] 已修**（已确认表达式恢复简洁）\n\n**新发现：无。**\n\n已核对 `src/app.js` 的本轮改动范围。\n\n## 可选建议（不阻断）\n- 无\n',
   });
   assert.equal(r2Code.sealed.status, 0, r2Code.sealed.stderr);
   const r2Verify = await sealPassReport(dir, featureRel, feature, {
@@ -423,7 +423,7 @@ test('TC03-1/2/3 Bug-7 非必审轴拦截、Bug-5 日志头重命名与 Bug-9 �
     (await sealPassReport(dir, featureRel, feature, {
       round: 'r1',
       axis: 'code',
-      content: '# Code(r1)\n\n**新发现：无。**\n\n## 可选建议（不阻断）\n- 无\n',
+      content: '# Code(r1)\n\n**新发现：无。**\n\n已核对 `src/app.js` 的本轮改动范围。\n\n## 可选建议（不阻断）\n- 无\n',
     })).sealed.status,
     0,
   );
@@ -506,7 +506,7 @@ test('TC03-1/2/3 Bug-7 非必审轴拦截、Bug-5 日志头重命名与 Bug-9 �
   const badResume = runCli(REVIEW_PACKAGE, dir, ['record-resume', featureRel, '--axis', 'code']);
   assert.notEqual(badResume.status, 0);
   assert.match(badResume.stderr, /AXIS_NOT_REQUIRED/);
-  await writeFile(path.join(feature, 'review', 'r2-code.md'), '# Code(r2)\n\n无发现\n');
+  await writeFile(path.join(feature, 'review', 'r2-code.md'), '# Code(r2)\n\n无发现\n\n已核对 `tests/app.test.mjs` 的本轮改动范围。\n');
   const badSeal = runCli(REVIEW_PACKAGE, dir, [
     'seal',
     featureRel,
@@ -544,6 +544,8 @@ test('TC04-1/2/3 --human-approval 门禁、可选建议超 3 条 WARN 与 REVIEW
     '# Code(r1)',
     '',
     '无发现',
+    '',
+    '已核对 `tests/app.test.js` 的本轮改动范围。',
     '',
     '## 可选建议（不阻断）',
     '- 建议一',

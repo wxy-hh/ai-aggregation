@@ -46,8 +46,8 @@
 ## QA & 研发闭环默认执行准则 (Default Workflow Directive)
 
 进行特性开发或架构重构时，默认遵循 [qa-workflow.md](docs/agents/qa-workflow.md)（按快/标准/慢车道剪裁）：
-1. **规划与基线**：未对齐不写码；标准车道 spec 后、慢车道 `/to-tickets` 后运行 `/qa-test-planner`（默认 inline、Schema 4）；开工/`init` 前发现非本需求前置问题时建议新开独立会话解决后再回本会话；证据只认 `qa-run` 日志、`[TCxx-n]` 标记、`绑定` 与截图，`gate-plan-*`/`gate-acceptance-*`/`gate-review-*` 落盘，不新增 Hooks 或自动重试。
-2. **串行与浏览器**：默认单会话串行，仅显式 `--independent`（1 规划）或 `/implement-spec`（最多 2 实现，禁自动选/升模型）；触及认证、对话、图像、视频、语音、历史、计费等核心链路必须完成阶段 5（遵循宿主工具优先级，轻量 DOM/视口且无需桌面登录态优先 Playwright，需复用登录态用 `ego-browser` 可见窗口，默认 1–3 条核心主链路）。
+1. **规划与基线**：未对齐不写码；标准车道 spec 后、慢车道 `/to-tickets` 后运行 `/qa-test-planner`（默认 inline、Schema 4）；开工/`init` 前发现非本需求前置问题时建议新开独立会话解决后再回本会话；证据只认 `qa-run` 日志、`[TCxx-n]` 标记、`绑定` 与截图，`gate-plan-*`/`gate-acceptance-*`/`gate-review-*` 落盘，不新增 Hooks 或自动重试；**构建门禁**：`## 交付命令` 须含真实构建步骤（命中 `package.json` 构建脚本名或通用构建器），缺失由 `qa-check plan` 报 `MISSING_BUILD_COMMAND`；仅无构建步骤的纯文档/纯脚本项目可在 `## 交付命令` 代码块外正文行写「构建豁免：<理由>」放行，其它阶段不重复报错。
+2. **串行与浏览器**：默认单会话串行，仅显式 `--independent`（1 规划）或 `/implement-spec`（最多 2 实现，禁自动选/升模型）；触及认证、对话、图像、视频、语音、历史、计费等核心链路**生产代码或运行时配置**时，阶段 5 不可跳过（遵循宿主工具优先级，轻量 DOM/视口且无需桌面登录态优先 Playwright，需复用登录态用 `ego-browser` 可见窗口，默认 1–3 条核心主链路）；**Q14 纯测试豁免**：纯测试修复（全部改动命中 `*.test.*` / `*.spec.*` / `__tests__/**`、生产代码与运行时配置 0 改动）一律豁免阶段 5，触及任何生产源码、`package.json`、环境变量或打包配置即失去豁免、按核心链路硬跑阶段 5；**客观车道判据**：快车道（文案/样式/纯文档、纯测试修复、≤3 文件单点确定性小修）、标准车道（生产行为变更/新功能/局部架构重构且单会话串行可完成）、慢车道（≥3 张有依赖工单 / `/implement-spec` 并行 2 子代理 / 跨多包公共契约 Schema 协同）；浏览器用例单 TC 建议熔断（连续 3 次未推进根因或超 8 分钟即停损，优先于 15 分钟整体时间盒）；复用登录态时注意 `storageState` 中的刷新令牌轮换，轮换后须刷新保存的 `storageState`，避免会话失效被误判为产品缺陷。
 3. **正交双轴与分流**：快车道走轻量单轴 `Code` 收尾（免审查包与封存）；标准/慢车道经 `collect` 后**仅用 Skill 工具调用 `code-review`**（使用独立上下文，禁直接 Agent 派发与转抄原文）；有 challenge 新轮由子代理自写并运行 `review-package seal`，必审轴未全达终态前冻结全部代码与文档/QA 输入。7 列分流表逐条核对（`C/V` 驳回须引 ADR 或契约，改档按 `requiredAxes` 下轮复核、不成立改为本次修）；默认增量复审自动上限 1 轮（`r2`，超限停在 `WAITING_HUMAN` 交人工决策包）；缺独立返回或凭据时只交付审查包保持待独立审查，禁跑最终 `qa-check review` 或 `git add -N`/自动 commit。
 
 ### 流程自检门禁 (Execution Gate)

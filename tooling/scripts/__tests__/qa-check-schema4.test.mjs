@@ -12,7 +12,7 @@ const QA_CHECK = fileURLToPath(new URL('../qa-check.mjs', import.meta.url));
 const QA_RUN = fileURLToPath(new URL('../qa-run.mjs', import.meta.url));
 const REVIEW_PACKAGE = fileURLToPath(new URL('../review-package.mjs', import.meta.url));
 // 默认 spec 声明与默认计划一致的交付命令，使既有用例不受交付命令契约影响
-const SPEC = '## User Stories\n1. 第一条需求\n2. 第二条需求\n\n## 交付命令\n\n```bash\nnode --version\n```\n';
+const SPEC = '## User Stories\n1. 第一条需求\n2. 第二条需求\n\n## 交付命令\n\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n';
 
 function runLog({
   label = 'run',
@@ -644,6 +644,32 @@ test('交付验证缺失、命令不一致及非零退出分别报错（TC08）'
   assert.ok(codes(mismatch).includes('VERIFICATION_FAILED'));
 });
 
+test('C3 交付验证失败时脏树诊断列出「开工后范围外改动」而非开工前陈旧清单', async (t) => {
+  // outsideChange=true：init 后新出现范围外改动 outside.txt（进入 manifest.outOfScope）；
+  // init 时 outside.txt 已提交，dirtyAtInit.outOfScope 不含它。
+  const { feature } = await reviewRepo(t, {
+    deliveryArgv: ['node', '-e', 'process.exit(2)'],
+    deliveryExit: 2,
+    outsideChange: true,
+  });
+  const report = await checkFeature(feature, 'review');
+  assert.ok(codes(report).includes('VERIFICATION_FAILED'), '构造前置：交付验证须为失败态');
+  const notes = report.notes.map((n) => String(n)).join('\n');
+  assert.match(notes, /outside\.txt/, '脏树诊断漏列开工后真实范围外改动（误取了开工前 dirtyAtInit 清单）');
+  assert.match(notes, /范围外|未提交/, '缺少脏树诊断提示');
+  // 加强反例：手工往 scope.json 的 dirtyAtInit.outOfScope 塞一条开工前陈旧路径，
+  // 诊断不得把它混进来（数据源必须是 manifest.outOfScope 而非 dirtyAtInit）。
+  const scopePath = path.join(feature, '_qa', 'scope.json');
+  const scope = JSON.parse(await readFile(scopePath, 'utf8'));
+  scope.dirtyAtInit = scope.dirtyAtInit ?? {};
+  scope.dirtyAtInit.outOfScope = { 'stale-before-init.txt': 'deadbeef' };
+  await writeFile(scopePath, `${JSON.stringify(scope, null, 2)}\n`);
+  const stale = await checkFeature(feature, 'review');
+  const staleNotes = stale.notes.map((n) => String(n)).join('\n');
+  assert.doesNotMatch(staleNotes, /stale-before-init\.txt/, '脏树诊断误把开工前陈旧路径混入，数据源仍是 dirtyAtInit');
+  assert.match(staleNotes, /outside\.txt/, '开工后真实范围外改动仍应被列出');
+});
+
 test('交付验证的空日志属于无效 qa-run 日志（TC08）', async (t) => {
   const { feature } = await reviewRepo(t);
   await writeFile(path.join(feature, 'evidence', 'delivery.log'), '');
@@ -990,7 +1016,7 @@ test('unit 绑定有效时不报，绑定为空、文件不存在或找不到标
 
 test('[v2.2-P2-TC07-3] plan 预检交付命令中的零测试目录', async (t) => {
   const command = 'node --test src/components/layout';
-  const spec = `## User Stories\n1. 第一条需求\n2. 第二条需求\n\n## 交付命令\n\n\`\`\`bash\n${command}\n\`\`\`\n`;
+  const spec = `## User Stories\n1. 第一条需求\n2. 第二条需求\n\n## 交付命令\n\n\`\`\`bash\n${command}\n\`\`\`\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n`;
   const emptyDir = await workspace(t, {
     spec,
     plan: singlePlan({ deliveryCommand: `\`${command}\`` }),
@@ -3098,7 +3124,7 @@ test('TC02-1 r1 缺少任一轴原文时 review 阻断', async (t) => {
   const challenge = await readChallenge(feature);
   await mkdir(path.join(feature, 'review'), { recursive: true });
   await rm(path.join(feature, 'review', 'r1-verify.md'), { force: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '无发现\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '无发现\n\n已核对 `tests/p0.test.mjs` 的本轮改动范围。\n');
   await writeReceipt(feature, { round: 'r1', axis: 'code', nonce: challenge.nonce });
   const report = await checkFeature(feature, 'review');
   assert.equal(report.status, 'BLOCKED', formatReport(report));
@@ -3596,7 +3622,7 @@ test('端到端 QA Review Coverage: 2：acceptance 生成骨架、seal 拦截 :1
 
   const feature = path.join(dir, '.scratch', 'feature');
   await mkdir(feature, { recursive: true });
-  await writeFile(path.join(feature, 'spec.md'), '## User Stories\n1. 核心需求\n\n## 交付命令\n```bash\nnode --version\n```\n');
+  await writeFile(path.join(feature, 'spec.md'), '## User Stories\n1. 核心需求\n\n## 交付命令\n```bash\nnode --version\n```\n\n构建豁免：最小结构测试夹具无构建步骤（v4.1 门禁）\n');
   const buildPlan = (status) => [
     'QA Schema: 4',
     'QA Mode: inline',
@@ -3654,7 +3680,7 @@ test('端到端 QA Review Coverage: 2：acceptance 生成骨架、seal 拦截 :1
   assert.equal(spawnSync(process.execPath, [REVIEW_PACKAGE, 'collect', feature], { cwd: dir, encoding: 'utf8' }).status, 0);
   const v2Challenge = await readChallenge(feature);
   await mkdir(path.join(feature, 'review'), { recursive: true });
-  await writeFile(path.join(feature, 'review', 'r1-code.md'), '无新增审查发现\n');
+  await writeFile(path.join(feature, 'review', 'r1-code.md'), '无新增审查发现\n\n已核对 `tests/p0.test.mjs` 的本轮改动范围。\n');
   assert.equal(spawnSync(process.execPath, [REVIEW_PACKAGE, 'seal', feature, '--round', 'r1', '--axis', 'code', '--nonce', v2Challenge.nonce, '--file', 'review/r1-code.md', '--reviewer-kind', 'subagent', '--host', 'Kimi Code'], { cwd: dir, encoding: 'utf8' }).status, 0);
 
   // :1 敷衍引用与漏写抽检范围必须在 seal 时同步阻断

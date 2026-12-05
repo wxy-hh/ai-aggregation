@@ -16,6 +16,7 @@ import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   SPEC_REVIEW_CHECKLIST_FILE,
+  extractReferencedEvidenceLogs,
   parseRunLog,
   parseSpecReviewChecklist,
   stripDeliverySection,
@@ -1029,15 +1030,6 @@ function findPredicateLineNear(fileText, startLine, maxOffset = 45) {
     }
   }
   return startLine;
-}
-
-/** 从 qa-plan.md 提取所有显式引用的 evidence/*.log 路径（排除交付验证段中的待执行行） */
-function extractReferencedEvidenceLogs(planText) {
-  const refs = new Set();
-  for (const m of String(planText ?? '').matchAll(/`?(evidence\/[A-Za-z0-9._/-]+\.log)`?/g)) {
-    refs.add(m[1]);
-  }
-  return [...refs].sort();
 }
 
 /** 变量 V2（Node.js <200ms 确定性核验账本 + 屏蔽未引用中间日志 + 隔离 sampled 展开） */

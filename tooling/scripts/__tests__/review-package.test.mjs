@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { computeEvidenceTreeDigest, computeQaArtifactsDigest, computeTreeDigest } from '../review-package/core.mjs';
+
 const SCRIPT = fileURLToPath(new URL('../review-package.mjs', import.meta.url));
 
 function git(repo, args) {
@@ -1193,4 +1195,121 @@ test('[TC01-1] review-package 七子模块拆分无环并保持薄入口（<=180
   ]) {
     assert.ok(pkgExports[symbol] !== undefined, `review-package.mjs 缺少兼容重导出：${symbol}`);
   }
+});
+
+// ===== v4.1 · 模块 3：init/add 三态过滤 .scratch/（TC04）=====
+
+test('V4.1-TC04-1 init 自动过滤当前特性 .scratch 路径且三指纹与仅传源码相等', async (t) => {
+  const dir = await repo(t);
+  const feature = path.join(dir, '.scratch', 'feature');
+  await writeFile(path.join(feature, 'qa-plan.md'), 'QA Schema: 4\n');
+  // 同一 fixture 两次独立 init 无法共用（scope 已存在），改用两个特性目录对比三指纹
+  const featureB = path.join(dir, '.scratch', 'feature-b');
+  await mkdir(featureB, { recursive: true });
+  await writeFile(path.join(featureB, 'qa-plan.md'), 'QA Schema: 4\n');
+  const withScratch = run(dir, 'init', feature, ['tracked.txt', '.scratch/feature', '.scratch/feature/_qa/scope.json']);
+  assert.equal(withScratch.status, 0, withScratch.stderr);
+  assert.match(withScratch.stdout, /过滤|自动过滤|不进|忽略/, '当前特性 .scratch 过滤应有 1 行提示');
+  const scopeA = JSON.parse(await readFile(path.join(feature, '_qa', 'scope.json'), 'utf8'));
+  assert.ok(!scopeA.scopes.some((s) => s.startsWith('.scratch')), 'scope.json 不应含 .scratch 项');
+  const withoutScratch = run(dir, 'init', featureB, ['tracked.txt']);
+  assert.equal(withoutScratch.status, 0, withoutScratch.stderr);
+  const scopeB = JSON.parse(await readFile(path.join(featureB, '_qa', 'scope.json'), 'utf8'));
+  assert.deepEqual(scopeA.scopes.sort(), scopeB.scopes.sort(), '过滤后白名单应与仅传源码一致');
+  // 断言 1 后半段：白名单相同 → 三指纹逐字相等（.scratch/ 对指纹贡献本就是 0）
+  const [treeA, treeB] = await Promise.all([
+    computeTreeDigest(dir, scopeA.scopes),
+    computeTreeDigest(dir, scopeB.scopes),
+  ]);
+  assert.equal(treeA, treeB, 'treeDigest 应逐字相等');
+  assert.equal(
+    await computeEvidenceTreeDigest(dir, scopeA.scopes),
+    await computeEvidenceTreeDigest(dir, scopeB.scopes),
+    'evidenceTree 应逐字相等',
+  );
+  assert.equal(
+    await computeQaArtifactsDigest(feature),
+    await computeQaArtifactsDigest(featureB),
+    'qaArtifactsDigest 应逐字相等',
+  );
+});
+
+test('V4.1-TC04-2 init/add 收到其他特性 .scratch 路径报错拒绝，空白名单报清晰中文错误', async (t) => {
+  const dir = await repo(t);
+  const feature = path.join(dir, '.scratch', 'feature');
+  await writeFile(path.join(feature, 'qa-plan.md'), 'QA Schema: 4\n');
+  const other = run(dir, 'init', feature, ['tracked.txt', '.scratch/other-feature/spec.md']);
+  assert.notEqual(other.status, 0, '其他特性 .scratch 路径不得静默过滤');
+  assert.match(other.stderr + other.stdout, /其他特性|跨特性|拒绝/, '应给出跨特性拒绝的清晰错误');
+  // 断言 2 双态：把同一路径改回当前特性路径后，过滤生效（init 侧）
+  const featureC = path.join(dir, '.scratch', 'feature-c');
+  await mkdir(featureC, { recursive: true });
+  await writeFile(path.join(featureC, 'qa-plan.md'), 'QA Schema: 4\n');
+  const current = run(dir, 'init', featureC, ['tracked.txt', '.scratch/feature-c/spec.md']);
+  assert.equal(current.status, 0, current.stderr);
+  const scopeC = JSON.parse(await readFile(path.join(featureC, '_qa', 'scope.json'), 'utf8'));
+  assert.deepEqual(scopeC.scopes, ['tracked.txt'], '当前特性 .scratch 路径应被自动过滤');
+  // 空白名单（全部被过滤后无剩余）→ 清晰中文错误，不抛 normalizeScopes 原生异常
+  const empty = run(dir, 'init', feature, ['.scratch/feature']);
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.stderr + empty.stdout, /白名单须至少包含一个特性目录之外的源码\/文档路径/);
+  assert.doesNotMatch(empty.stderr + empty.stdout, /normalizeScopes/);
+});
+
+test('V4.1-TC04-3 add 同样过滤当前特性 .scratch 路径（双落点）', async (t) => {
+  const dir = await repo(t);
+  const feature = path.join(dir, '.scratch', 'feature');
+  await writeFile(path.join(feature, 'qa-plan.md'), 'QA Schema: 4\n');
+  assert.equal(run(dir, 'init', feature, ['tracked.txt']).status, 0);
+  const added = run(dir, 'add', feature, ['.scratch/feature/_qa/scope.json', 'delete-me.txt']);
+  assert.equal(added.status, 0, added.stderr);
+  const scope = JSON.parse(await readFile(path.join(feature, '_qa', 'scope.json'), 'utf8'));
+  assert.ok(!scope.scopes.some((s) => s.startsWith('.scratch')), 'add 也应过滤 .scratch');
+  assert.ok(scope.scopes.includes('delete-me.txt'));
+});
+
+test('V4.1-TC04-4 多个缺失路径一次性聚合报出全部 UNKNOWN_SCOPE_PATH，声明后放行', async (t) => {
+  const dir = await repo(t);
+  const feature = path.join(dir, '.scratch', 'feature');
+  await writeFile(path.join(feature, 'qa-plan.md'), 'QA Schema: 4\n');
+  const unknown = run(dir, 'init', feature, ['tracked.txt', 'missing-a.txt', 'missing-b.txt']);
+  assert.notEqual(unknown.status, 0, '多个缺失路径应拒绝');
+  const output = unknown.stderr + unknown.stdout;
+  assert.match(output, /UNKNOWN_SCOPE_PATH/);
+  assert.match(output, /missing-a\.txt/, '聚合消息须含第一个缺失路径');
+  assert.match(output, /missing-b\.txt/, '聚合消息须含第二个缺失路径，而非只报第一个');
+  // 声明/未声明双态：把两个缺失路径写进 ## 计划新建路径 后不再报错
+  const featureB = path.join(dir, '.scratch', 'feature-b');
+  await mkdir(featureB, { recursive: true });
+  await writeFile(
+    path.join(featureB, 'qa-plan.md'),
+    'QA Schema: 4\n\n## 计划新建路径\n- `missing-a.txt`\n- `missing-b.txt`\n',
+  );
+  const planned = run(dir, 'init', featureB, ['tracked.txt', 'missing-a.txt', 'missing-b.txt']);
+  assert.equal(planned.status, 0, planned.stderr);
+  const scope = JSON.parse(await readFile(path.join(featureB, '_qa', 'scope.json'), 'utf8'));
+  assert.ok(scope.scopes.includes('missing-a.txt'));
+  assert.ok(scope.scopes.includes('missing-b.txt'));
+});
+
+test('V4.1-TC04-5 add 侧同样实现三态过滤（其他特性拒绝 / 空白名单清晰错误 / 当前特性过滤）', async (t) => {
+  const dir = await repo(t);
+  const feature = path.join(dir, '.scratch', 'feature');
+  await writeFile(path.join(feature, 'qa-plan.md'), 'QA Schema: 4\n');
+  assert.equal(run(dir, 'init', feature, ['tracked.txt']).status, 0);
+  // 其他特性路径：add 不静默过滤，直接拒绝
+  const other = run(dir, 'add', feature, ['tracked.txt', '.scratch/other-feature/spec.md']);
+  assert.notEqual(other.status, 0, 'add 收到其他特性 .scratch 路径同样不得静默过滤');
+  assert.match(other.stderr + other.stdout, /其他特性|跨特性|拒绝/);
+  // 空白名单：全部被当前特性过滤后，报清晰中文错误且不抛 normalizeScopes 原生异常
+  const empty = run(dir, 'add', feature, ['.scratch/feature']);
+  assert.notEqual(empty.status, 0);
+  assert.match(empty.stderr + empty.stdout, /白名单须至少包含一个特性目录之外的源码\/文档路径/);
+  assert.doesNotMatch(empty.stderr + empty.stdout, /normalizeScopes/);
+  // 当前特性过滤 + 有效源码：正常 add，scope 不含 .scratch 项
+  const ok = run(dir, 'add', feature, ['.scratch/feature/_qa/scope.json', 'delete-me.txt']);
+  assert.equal(ok.status, 0, ok.stderr);
+  const scope = JSON.parse(await readFile(path.join(feature, '_qa', 'scope.json'), 'utf8'));
+  assert.ok(!scope.scopes.some((s) => s.startsWith('.scratch')));
+  assert.ok(scope.scopes.includes('delete-me.txt'));
 });
