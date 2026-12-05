@@ -85,12 +85,12 @@ describe('TC05/TC06 聊天场景边界：短路资格与旧预留请求', () => 
       return new ReadableStream<Uint8Array>({
         async start(controller) {
           controller.enqueue(encodeSseEvent({ type: 'text-delta', text: '对比模型回答' }));
-          await ctx.onFinish({
+          const terminal = await ctx.onFinish({
             outcome: 'success',
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, estimated: false },
             outputText: '对比模型回答',
           });
-          controller.enqueue(encodeSseEvent({ type: 'done' }));
+          controller.enqueue(encodeSseEvent(terminal));
           controller.close();
         },
       });

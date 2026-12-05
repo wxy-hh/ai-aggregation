@@ -7,7 +7,7 @@
  * 2. 装配快照：调用 createUserWebhookToolsSnapshot 合并内置工具与用户 Webhook 工具注册表，
  *    并持有每请求生命周期内的调次闭包计数器；
  * 3. 统一产出完成态观测元数据：finishMetadata() 在流完成时读取实际派发次数，
- *    由编排器随 ChatStreamFinish 一次性交付给结算侧，路由层不再触碰闭包 getter。
+ *    由编排器随 StreamCompletionFact 一次性交付给结算侧，路由层不再触碰闭包 getter。
  *
  * 接口即测试表面：loadUserTools 为可注入数据源（测试替身），baseRegistry 支持注入内存注册表，
  * 全流程可脱离数据库与网络进行确定性验证。

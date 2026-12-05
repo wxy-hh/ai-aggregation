@@ -6,6 +6,7 @@
  */
 
 import type { ProviderName } from '@repo/providers';
+import type { ChatStreamTerminalEvent } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { getRateLimiter } from '@repo/redis';
@@ -15,7 +16,7 @@ import { getBillingRequestId } from '@/lib/billing/request-id';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { getDefaultModel } from '@repo/providers';
 import { createSseResponse } from './sse';
-import { ProviderClientError, type ChatProviderAdapter, type ChatStreamFinish } from './types';
+import { ProviderClientError, type ChatProviderAdapter, type StreamCompletionFact } from './types';
 import { getAvailableQuota } from '@/lib/billing/quota-service';
 import { estimateTextTokens, getCapabilityPack, resolveArtifactContext, parseChatRequestBody, type WireMessage } from '@repo/shared';
 import {
@@ -42,14 +43,23 @@ import type {
 import { createAgentRuntimeContext, type AgentRuntimeContext, type AgentRuntimeContextOptions } from './agent/runtime-context';
 import { runAgent } from './agent/agent-runner';
 import { getDefaultRunRegistry, type RunRegistry } from './agent/run-registry';
-import { createRunSubscriptionStream, pumpRunStream } from './agent/run-stream';
+import {
+  createRunSubscriptionStream,
+  mapTerminalOutcomeToLiveRunStatus,
+  pumpRunStream,
+  type RunTerminalStatus,
+} from './agent/run-stream';
 import {
   ApprovalRejectedError,
   consumeApprovalToken,
   verifyApprovalToken,
 } from '@/lib/agent/approval-token';
 import { createRootTrace, type ObservabilityTrace } from '@/lib/observability/langfuse-client';
-import { ChatCompletionLifecycle, type ChatCompletionContext } from './completion';
+import {
+  ChatCompletionLifecycle,
+  declareNoSettlementCompletion,
+  type ChatCompletionContext,
+} from './completion';
 import { checkAgentEnvironment } from './agent-probe';
 
 export interface ChatHandlerConfig {
@@ -177,18 +187,31 @@ export function createChatHandler(config: ChatHandlerConfig) {
         ? [...messages, { role: 'system', content: artifactResolution.text }]
         : messages;
 
+      // 请求幂等标识与生效提供方/模型在合规拦截之前即可确定：
+      // 无计费短路也要经完成生命周期声明唯一完成事实（ADR-0074），需要这些上下文。
+      const requestId = getBillingRequestId(req, rawBody as Record<string, unknown>);
+      // agent 模式：服务端强制 provider/model（spec §5.2 静默覆盖，不报错）
+      const effectiveProvider: ProviderName = agent ? AGENT_PROVIDER : provider;
+      const modelName = agent ? AGENT_MODEL : model || getDefaultModel(effectiveProvider);
+
       // 合规前置拦截：命中即返回安全话术，不预留额度、不调模型、不计费
       const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user');
       const topic = lastUserMessage ? detectChatSensitiveTopic(lastUserMessage.content) : null;
       if (topic) {
         console.warn('[chat] 输入命中合规拦截', { errorId, userId: user.id, topic });
-        return createSseResponse(createBlockedStream(buildChatBlockedText(topic)));
+        const blockedText = buildChatBlockedText(topic);
+        const terminal = await declareNoSettlementCompletion({
+          userId: user.id,
+          requestId,
+          errorId,
+          effectiveProvider,
+          modelName,
+          messages,
+          outputText: blockedText,
+        });
+        return createSseResponse(createBlockedStream(blockedText, terminal));
       }
 
-      const requestId = getBillingRequestId(req, rawBody as Record<string, unknown>);
-      // agent 模式：服务端强制 provider/model（spec §5.2 静默覆盖，不报错）
-      const effectiveProvider: ProviderName = agent ? AGENT_PROVIDER : provider;
-      const modelName = agent ? AGENT_MODEL : model || getDefaultModel(effectiveProvider);
       const messagesCount = messages.length;
       const attachmentCount = messages.reduce(
         (count, m) => count + (m.attachments?.length ?? 0),
@@ -234,7 +257,17 @@ export function createChatHandler(config: ChatHandlerConfig) {
           userId: user.id,
           question: faqDecision.faq.question,
         });
-        const stream = createFaqShortCircuitStream(faqDecision.faq);
+        const faqText = `💡 **官方标准口径答复**\n\n${faqDecision.faq.answer}`;
+        const terminal = await declareNoSettlementCompletion({
+          userId: user.id,
+          requestId,
+          errorId,
+          effectiveProvider,
+          modelName,
+          messages,
+          outputText: faqText,
+        });
+        const stream = createFaqShortCircuitStream(faqDecision.faq, terminal);
         return createSseResponse(stream);
       }
 
@@ -397,8 +430,29 @@ export function createChatHandler(config: ChatHandlerConfig) {
         },
       };
       const completionLifecycle = new ChatCompletionLifecycle();
-      const onFinish = async (finish: ChatStreamFinish): Promise<void> => {
-        await completionLifecycle.complete(completionContext, finish);
+      const onFinish = async (fact: StreamCompletionFact): Promise<ChatStreamTerminalEvent> => {
+        try {
+          await completionLifecycle.complete(completionContext, fact);
+          // 唯一公共终止事件由完成生命周期投影；调用方在 await 之后才可发出终态帧。
+          return completionLifecycle.terminalEvent()!;
+        } catch (error) {
+          // 完成生命周期本身出现程序契约违例等异常时，仍需保证：
+          // 1) 配额预留不悬空（幂等释放）；2) 一次流恰好发出一个终态帧。
+          // 否则 adapter 的上报回调抛错会让消费端落入 EOF 截断分支。
+          const reason = error instanceof Error ? error.message : String(error);
+          console.warn('[chat] 完成生命周期异常，按失败终态兜底', { errorId, error });
+          try {
+            await session?.release({ reason: '完成生命周期异常兜底释放', meterType: 'tokens' });
+            session = null;
+          } catch (releaseError) {
+            console.warn('[chat] 完成生命周期异常时释放预留失败', { errorId, error: releaseError });
+          }
+          return {
+            type: 'stream_end',
+            outcome: 'failed',
+            error: reason || '生成失败，请重试',
+          };
+        }
       };
 
       // 6. 分流：agent 走多步自主循环编排，其余委派适配器（adapter 只产流）
@@ -424,6 +478,15 @@ export function createChatHandler(config: ChatHandlerConfig) {
             503
           );
         }
+
+        // ADR-0074：LiveRun 终态由完成事实裁决给出，传输层不再从字节反解。
+        // Agent 专用的完成回调在完成生命周期闭环后记录终态，供泵在流结束时读取。
+        let agentTerminalStatus: RunTerminalStatus | undefined;
+        const agentOnFinish = async (fact: StreamCompletionFact): Promise<ChatStreamTerminalEvent> => {
+          const terminal = await onFinish(fact);
+          agentTerminalStatus = mapTerminalOutcomeToLiveRunStatus(terminal.outcome);
+          return terminal;
+        };
 
         const agentStream = runAgent({
           userId: user.id,
@@ -466,12 +529,12 @@ export function createChatHandler(config: ChatHandlerConfig) {
                 enablePlanning: false,
               }
             : {}),
-          onFinish,
+          onFinish: agentOnFinish,
         });
 
         // 泵与响应解耦：客户端断开后继续执行并写满事件日志（此后连接生命周期交由 runAgent 负责）
         runtimeHandedOffToRunner = true;
-        pumpRunStream(agentStream, run);
+        pumpRunStream(agentStream, run, () => agentTerminalStatus);
         stream = createRunSubscriptionStream({
           registry: runRegistry,
           runId: run.runId,

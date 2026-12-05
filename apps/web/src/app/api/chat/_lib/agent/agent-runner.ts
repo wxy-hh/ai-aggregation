@@ -69,11 +69,11 @@ import {
   extractUserPrompt,
 } from './evaluator';
 import { normalizeUsage } from '@/lib/ai-usage';
-import type { WireMessage } from '@repo/shared';
+import type { ChatStreamTerminalEvent, WireMessage } from '@repo/shared';
 import { encodeSseEvent } from '../sse';
 import { buildChatBlockedText, detectChatSensitiveTopic } from '../chat-safety';
 import { resolveChatStreamUsage } from '../chat-usage';
-import type { ChatStreamFinish, EvaluatorAuditMetadata } from '../types';
+import type { StreamCompletionFact, EvaluatorAuditMetadata } from '../types';
 import { summarizeArgs } from '@/lib/agent/tool-policy';
 import { createToolExecutionPipeline } from '@/lib/agent/tool-pipeline';
 import { projectDecisionStream, type RawToolCall } from '@/lib/agent/tool-projector';
@@ -108,7 +108,11 @@ export interface AgentRunOptions {
    * 编排器只经此窄接口取注册表与产出 webhookCalls，不接触工具装配细节。
    */
   runtime: AgentRuntimeContext;
-  onFinish: (finish: ChatStreamFinish) => Promise<void>;
+  /**
+   * 完成事实回调（ADR-0074）：编排器只提供执行事实原料，
+   * 返回值是完成生命周期投影出的唯一公共终止事件。
+   */
+  onFinish: (fact: StreamCompletionFact) => Promise<ChatStreamTerminalEvent>;
   /** 最大模型调用步数（默认为 AGENT_MAX_STEPS = 5），为后续自适应降级预留参数面 */
   maxSteps?: number;
   /** 整请求运行时间预算毫秒数（默认为 AGENT_RUN_TIME_BUDGET_MS = 240,000） */
@@ -235,8 +239,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       const artifactExtractor = createArtifactStreamExtractor();
 
       // P1 工单 02：收集运行记录审计元数据（ADR-0015）
-      const recordedToolCalls: NonNullable<ChatStreamFinish['toolCalls']> = [];
-      const recordedArtifactRefs: NonNullable<ChatStreamFinish['artifactRefs']> = [];
+      const recordedToolCalls: NonNullable<StreamCompletionFact['toolCalls']> = [];
+      const recordedArtifactRefs: NonNullable<StreamCompletionFact['artifactRefs']> = [];
 
       // 服务端搜索调用计数，仅观测
       let searchCallsCount = 0;
@@ -316,19 +320,25 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
        */
       const hasOutput = () => Boolean(text) || toolProducedOutput;
 
-      // 完成快照出口（评审 C5 工单 03）：正常与异常路径共用同一份执行事实生成完成上报，
-      // 审计字段一律取自编排过程累积状态，字段完整性不再依赖两处调用点手工同步
-      const buildFinishPayload = (payload: {
-        outcome: ChatStreamFinish['outcome'];
+      // 完成事实出口（评审 C5 工单 03 / ADR-0074）：正常与异常路径共用同一份执行事实
+      // 生成完成上报，审计字段一律取自编排过程累积状态，字段完整性不再依赖两处调用点手工同步。
+      // 唯一公共终止事件由完成生命周期投影，本出口只提供完成事实原料。
+      const buildCompletionFact = (payload: {
+        outcome: StreamCompletionFact['outcome'];
         reason?: string;
         /** 异常中断路径：steps 只计实际尝试过的决策轮次，不预支未发生的收尾步 */
         abnormal?: boolean;
-      }): ChatStreamFinish => {
+        /** 传输终态；缺省由 outcome 推导 */
+        terminalOutcome?: StreamCompletionFact['terminalOutcome'];
+        /** 用户可读的中文错误文案（失败终态投影用） */
+        errorMessage?: string;
+      }): StreamCompletionFact => {
         const meta = runtime.finishMetadata();
         return {
           outcome: payload.outcome,
           usage: totals,
           outputText: text,
+          billable: true,
           searchCalls: searchCallsCount,
           // 观测元数据由运行时上下文统一产出（ADR-0011）：路由层不接触调次闭包
           webhookCalls: meta.webhookCalls,
@@ -341,6 +351,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           // 计时取整后保底 1ms：0 会被误读为「未记录耗时」（与数据库默认值 0 的失效语义碰撞）
           durationMs: Math.max(1, Math.round(performance.now() - startedAtPerf)),
           ...(payload.reason ? { reason: payload.reason } : {}),
+          ...(payload.terminalOutcome ? { terminalOutcome: payload.terminalOutcome } : {}),
+          ...(payload.errorMessage ? { errorMessage: payload.errorMessage } : {}),
           evaluator: evaluatorMeta,
         };
       };
@@ -1038,10 +1050,24 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
         // 判定是否有产出（正文或工具交付产物任一存在）
         const produced = hasOutput();
-        await onFinish(
-          buildFinishPayload({
+        // 用户主动停止是传输终态（stopped），不进入计费三态枚举（ADR-0074）：
+        // 计费 outcome 仍按既有产出判定，stopped 只体现在公共终止事件上。
+        const userStopped = signal.aborted;
+        // 完成事实 → 完成生命周期闭环 → 唯一公共终止事件（ADR-0074）
+        const terminal = await onFinish(
+          buildCompletionFact({
             outcome: produced ? 'success' : 'failed',
-            ...(produced ? {} : { reason: 'agent 未产生任何回答内容' }),
+            ...(userStopped
+              ? {
+                  reason: '用户已停止本次运行',
+                  terminalOutcome: 'stopped' as const,
+                }
+              : produced
+                ? {}
+                : {
+                    reason: 'agent 未产生任何回答内容',
+                    errorMessage: '模型未返回任何内容，请重试',
+                  }),
           })
         );
 
@@ -1061,22 +1087,21 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           options.trace.end();
         }
 
-        // 先于终止帧释放运行内 MCP 连接（幂等，异常只告警），确保消费方收到 done 时连接已关闭
+        // 先于终止帧释放运行内 MCP 连接（幂等，异常只告警），确保消费方收到终态帧时连接已关闭
         await runtime.dispose?.().catch((disposeError) => {
           console.warn('[agent] 释放运行时连接失败', { errorId, disposeError });
         });
 
-        if (produced) {
-          const normalized = totals ? normalizeUsage(totals) : null;
-          controller.enqueue(
-            encodeSseEvent({
-              type: 'done',
-              usage: resolveChatStreamUsage(normalized, options.messages, text),
-            })
-          );
-        } else {
-          controller.enqueue(encodeSseEvent({ type: 'error', error: '模型未返回任何内容，请重试' }));
-        }
+        // 唯一公共终止事件（ADR-0074）：完成生命周期闭环后才发出，且是最后一个事件
+        const normalized = totals ? normalizeUsage(totals) : null;
+        controller.enqueue(
+          produced
+            ? encodeSseEvent({
+                ...terminal,
+                usage: resolveChatStreamUsage(normalized, options.messages, text),
+              })
+            : encodeSseEvent(terminal)
+        );
         controller.close();
       } catch (error) {
         const cause = error instanceof Error && (error as any).cause ? (error as any).cause : null;
@@ -1095,11 +1120,20 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           Boolean(text) ||
           toolProducedOutput ||
           recordedToolCalls.some((tc) => tc.status === 'success');
-        await onFinish(
-          buildFinishPayload({
+        // 用户主动停止是传输终态（stopped），不进入计费三态枚举（ADR-0074）；
+        // 其余异常按「有产出即 partial」判定。
+        const userStopped = signal.aborted;
+        const terminal = await onFinish(
+          buildCompletionFact({
             outcome: interruptedWithOutput ? 'partial' : 'failed',
             reason,
             abnormal: true,
+            ...(userStopped ? { terminalOutcome: 'stopped' as const } : {}),
+            // 停止终态不携带失败文案：前端在 stopped 时优先展示 error 字段，
+            // 带上内部 reason 会把编排异常细节当成用户可见提示显示出来。
+            ...(interruptedWithOutput || userStopped
+              ? {}
+              : { errorMessage: reason || '生成失败，请重试' }),
           })
         );
         if (options.trace) {
@@ -1117,7 +1151,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           console.warn('[agent] 异常收尾释放运行时连接失败', { errorId, disposeError });
         });
         try {
-          controller.enqueue(encodeSseEvent({ type: 'error', error: reason || '生成失败，请重试' }));
+          // 唯一公共终止事件（ADR-0074）：完成事实闭环后发出，且是最后一个事件
+          controller.enqueue(encodeSseEvent(terminal));
         } catch {
           // 流已被消费者取消（用户中断）：忽略入队异常
         }

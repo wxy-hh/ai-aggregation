@@ -444,7 +444,7 @@ describe('agent-runs 事务落盘集成测试 (ADR-0015 / 工单 02)', () => {
 
     // 3. 流正常收尾（正常结算与 done 事件下发）
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
-    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'stream_end')).toBe(true);
 
     fetchSpy.mockRestore();
   });
@@ -462,12 +462,12 @@ describe('agent-runs 事务落盘集成测试 (ADR-0015 / 工单 02)', () => {
             controller.enqueue(
               encodeSseEvent({ type: 'text-delta', text: '对比分支回答' })
             );
-            await ctx.onFinish({
+            const terminal = await ctx.onFinish({
               outcome: 'success',
               usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
               outputText: '对比分支回答',
             });
-            controller.enqueue(encodeSseEvent({ type: 'done' }));
+            controller.enqueue(encodeSseEvent(terminal));
             controller.close();
           },
         }),
@@ -516,12 +516,12 @@ describe('agent-runs 事务落盘集成测试 (ADR-0015 / 工单 02)', () => {
         new ReadableStream<Uint8Array>({
           async start(controller) {
             controller.enqueue(encodeSseEvent({ type: 'text-delta', text: '普通回答' }));
-            await ctx.onFinish({
+            const terminal = await ctx.onFinish({
               outcome: 'success',
               usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
               outputText: '普通回答',
             });
-            controller.enqueue(encodeSseEvent({ type: 'done' }));
+            controller.enqueue(encodeSseEvent(terminal));
             controller.close();
           },
         }),

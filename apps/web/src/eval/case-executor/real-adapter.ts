@@ -33,7 +33,7 @@ import {
   AGENT_STEP_OUTPUT_LIMIT,
   AGENT_SUMMARY_OUTPUT_LIMIT,
 } from '../../app/api/chat/_lib/agent/agent-config';
-import type { ChatStreamFinish } from '../../app/api/chat/_lib/types';
+import type { StreamCompletionFact } from '../../app/api/chat/_lib/types';
 
 /** 受控评测身份：不复用任何真实用户身份 */
 const CONTROLLED_EVAL_USER_ID = 'eval-case-executor-controlled';
@@ -113,7 +113,7 @@ export function createRealAgentAdapter(config?: AblationConfigSnapshot): CaseExe
       let localTimedOut = false;
       const timer = setTimeout(() => { localTimedOut = true; controller.abort(); }, REAL_RUN_TIMEOUT_MS);
       // 完成事实经持有器回传：直接用 let 变量会被 TypeScript 按闭包外赋值收窄为 null
-      const finishHolder: { value: ChatStreamFinish | null } = { value: null };
+      const finishHolder: { value: StreamCompletionFact | null } = { value: null };
 
       try {
         const stream = runAgent({
@@ -133,7 +133,10 @@ export function createRealAgentAdapter(config?: AblationConfigSnapshot): CaseExe
           },
           // 开关透传到编排器；不可达变量不在本适配器的支持集合内，故不映射
           enablePlanning: appliedConfig.enablePlanning,
-          onFinish: async (f) => { finishHolder.value = f; },
+          onFinish: async (f) => {
+            finishHolder.value = f;
+            return { type: 'stream_end', outcome: f.outcome };
+          },
         });
 
         const events = await collectChatEvents(stream);

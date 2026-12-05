@@ -884,8 +884,15 @@ export async function runChatStreamSession(
     // 用户主动停止后的服务端终态：按「已停止」统一收尾（工具归一/plan 终态/产物收尾），不显示为生成失败
     const stoppedTarget = deps.getMessages().find((m) => m.id === assistantId);
     const stoppedRunId = stoppedTarget?.runId;
-    if (stoppedRunId && userStoppedRunIds.has(stoppedRunId)) {
-      userStoppedRunIds.delete(stoppedRunId);
+    // ADR-0074：服务端明确的 stream_end(outcome='stopped') 是停止终态，不是失败终态。
+    // 本端点过停止时由 userStoppedRunIds 命中；本端未点停止（他端停止 / 本地 abort 标记丢失）
+    // 时改由终态帧的 outcome 判定，两者都收敛为「已停止」，不得显示为「生成失败」。
+    const stoppedOutcome = (err as { outcome?: string }).outcome;
+    if (
+      (stoppedRunId && userStoppedRunIds.has(stoppedRunId)) ||
+      stoppedOutcome === 'stopped'
+    ) {
+      if (stoppedRunId) userStoppedRunIds.delete(stoppedRunId);
       applier.finalize({ kind: 'stopped' });
       return 'aborted';
     }
@@ -1323,11 +1330,14 @@ export const useChatStore = create<ChatState>((set, get) => {
         const status = (error as { status?: number }).status;
         const aborted = (error as { aborted?: boolean }).aborted;
         const isTerminal = (error as { terminal?: boolean }).terminal;
+        // ADR-0074：重放到的 stream_end(outcome='stopped') 是服务端明确停止终态，
+        // 他端挂载也必须显示「已停止」，不能与 failed 混为一种收尾。
+        const outcome = (error as { outcome?: string }).outcome;
         if (status === 410) {
           // 进程重启或日志过期：保留半截内容，明确提示可重新执行（ADR-0061 §5，永不空删）
           finalize({ kind: 'unavailable' });
-        } else if (aborted) {
-          finalize({ kind: 'aborted' });
+        } else if (aborted || outcome === 'stopped') {
+          finalize({ kind: 'stopped' });
         } else if (isTerminal) {
           finalize({ kind: 'failed' });
         } else {

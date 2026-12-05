@@ -89,7 +89,7 @@ vi.mock('./faq-short-circuit', () => ({
         const encode = (value: unknown) =>
           new TextEncoder().encode(`data: ${JSON.stringify(value)}\n\n`);
         controller.enqueue(encode({ type: 'text-delta', text: '官方标准口径答复\n不应出现' }));
-        controller.enqueue(encode({ type: 'done' }));
+        controller.enqueue(encode({ type: 'stream_end', outcome: 'success' }));
         controller.close();
       },
     }),
@@ -235,7 +235,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(response.status).toBe(200);
     const events = await readSseEvents(response);
 
-    expect(events.map((e) => e.type)).toEqual(['text-delta', 'done']);
+    expect(events.map((e) => e.type)).toEqual(['text-delta', 'stream_end']);
     expect(streamTextMock).toHaveBeenCalledTimes(1);
     expect(toolExecuteMock).not.toHaveBeenCalled();
 
@@ -335,7 +335,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       'tool_result',
       'agent_note',
       'text-delta',
-      'done',
+      'stream_end',
     ]);
 
     const toolCall = events[0] as { call: { id: string; name: string; argsSummary: string } };
@@ -463,7 +463,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       'tool_result',
       'agent_note',
       'text-delta',
-      'done',
+      'stream_end',
     ]);
     expect((events[1] as { status: string }).status).toBe('failed');
     expect((events[1] as { summary: string }).summary).toContain('超时');
@@ -578,7 +578,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       'tool_result',
       'agent_note',
       'text-delta',
-      'done',
+      'stream_end',
     ]);
     expect(events[0]).toEqual({ type: 'agent_note', text: '我先查一下这个网页。' });
     expect(events[3]).toEqual({ type: 'agent_note', text: '网页内容已拿到，我来整理。' });
@@ -587,7 +587,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(types.indexOf('tool_call')).toBeLessThan(types.indexOf('tool_result'));
     // 关键保证：tool_result 先于收尾步正文
     expect(types.indexOf('tool_result')).toBeLessThan(types.indexOf('text-delta'));
-    expect(types.at(-1)).toBe('done');
+    expect(types.at(-1)).toBe('stream_end');
   });
 
   // ==================== 请求断开不中止运行（ADR-0061） ====================
@@ -635,7 +635,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     const events = await bodyPromise;
     const toolResult = events.find((e) => e.type === 'tool_result') as { status: string };
     expect(toolResult.status).toBe('success');
-    expect(events.at(-1)?.type).toBe('done');
+    expect(events.at(-1)?.type).toBe('stream_end');
 
     // 执行完成并正常结算，不因请求断开而退款
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
@@ -701,7 +701,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     const events = await readSseEvents(await handler(agentRequest()));
 
     // 有产出 → 终态是 done，不能反过来给用户报 error
-    expect(events.map((e) => e.type)).toEqual(['tool_call', 'tool_result', 'done']);
+    expect(events.map((e) => e.type)).toEqual(['tool_call', 'tool_result', 'stream_end']);
     expect(fakeSession.finalize.mock.calls[0][0]).toBe('success');
   });
 
@@ -715,7 +715,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     expect(response.status).toBe(200);
     const events = await readSseEvents(response);
 
-    expect(events.map((e) => e.type)).toEqual(['text-delta', 'done']);
+    expect(events.map((e) => e.type)).toEqual(['text-delta', 'stream_end']);
     expect(quotaSessionReserveMock).toHaveBeenCalledWith(
       expect.objectContaining({ feature: 'chat-agent' }),
       'user'
@@ -728,7 +728,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       const { ReadableStream: RS } = globalThis;
       return new RS<Uint8Array>({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+          controller.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
           controller.close();
         },
       });
@@ -766,7 +766,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         const { ReadableStream: RS } = globalThis;
         return new RS<Uint8Array>({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+            controller.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
             controller.close();
           },
         });
@@ -820,7 +820,7 @@ describe('agent 模式编排（HTTP 级）', () => {
     // 5 个调用全部成对推送（协议完整：每个 tool_call 都有对应 tool_result）
     expect(types.filter((t) => t === 'tool_call')).toHaveLength(5);
     expect(types.filter((t) => t === 'tool_result')).toHaveLength(5);
-    expect(types.at(-1)).toBe('done');
+    expect(types.at(-1)).toBe('stream_end');
 
     // 超出上限的调用如实标记 failed 并说明原因（用户可见 + 模型可见）
     const results = events.filter((e) => e.type === 'tool_result') as Array<{
@@ -861,7 +861,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       'agent_note',
       'text-delta',
       'warning',
-      'done',
+      'stream_end',
     ]);
     const warning = events.find((e) => e.type === 'warning') as { warning: string };
     expect(warning.warning).toContain('截断');
@@ -874,7 +874,7 @@ describe('agent 模式编排（HTTP 级）', () => {
 
     const events = await readSseEvents(await handler(agentRequest()));
 
-    expect(events.map((e) => e.type)).toEqual(['text-delta', 'warning', 'done']);
+    expect(events.map((e) => e.type)).toEqual(['text-delta', 'warning', 'stream_end']);
   });
 
   // ==================== 二期多步循环与边界退化测试 ====================
@@ -921,7 +921,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       'tool_result',
       'agent_note',
       'text-delta',
-      'done',
+      'stream_end',
     ]);
 
     expect(events[0]).toEqual({ type: 'agent_note', text: '我先查询第一个信息。' });
@@ -981,7 +981,7 @@ describe('agent 模式编排（HTTP 级）', () => {
 
     const textDelta = events.find((e) => e.type === 'text-delta') as { text: string };
     expect(textDelta.text).toBe('最终收尾总结文本。');
-    expect(events.at(-1)?.type).toBe('done');
+    expect(events.at(-1)?.type).toBe('stream_end');
   });
 
   it('跨轮累积达到全局第 11 个工具 → 超出部分不真跑，推成对事件且模型收到未执行结果', async () => {
@@ -1396,7 +1396,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         'user'
       );
 
-      expect(events.map((e) => e.type)).toEqual(['text-delta', 'done']);
+      expect(events.map((e) => e.type)).toEqual(['text-delta', 'stream_end']);
       warnSpy.mockRestore();
     });
 
@@ -1407,7 +1407,7 @@ describe('agent 模式编排（HTTP 级）', () => {
         const { ReadableStream: RS } = globalThis;
         return new RS<Uint8Array>({
           start(controller) {
-            controller.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+            controller.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
             controller.close();
           },
         });
@@ -1796,7 +1796,7 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
       const events = await readSseEvents(response);
 
       expect(events.some((e) => e.type === 'text-delta' && e.text === '观测底座测试回答')).toBe(true);
-      expect(events.some((e) => e.type === 'done')).toBe(true);
+      expect(events.some((e) => e.type === 'stream_end')).toBe(true);
     });
   });
   describe('产物上下文注入（ADR-0037 §4 / AGENT-WORKSPACE 工单 04）', () => {

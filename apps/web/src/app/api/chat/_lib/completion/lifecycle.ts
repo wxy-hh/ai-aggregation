@@ -19,7 +19,8 @@ import {
 } from '@repo/db';
 import { detectChatSensitiveTopic } from '../chat-safety';
 import { flushObservability } from '@/lib/observability/langfuse-client';
-import type { ChatStreamFinish } from '../types';
+import type { ChatStreamTerminalEvent } from '@repo/shared';
+import type { StreamCompletionFact } from '../types';
 import type {
   ChatCompletionContext,
   ChatCompletionDependencies,
@@ -34,6 +35,9 @@ export class ChatCompletionLifecycle {
   private completed = false;
   private initialOutcome: string | null = null;
   private cachedSummary: ChatCompletionSummary | null = null;
+  private cachedTerminal: ChatStreamTerminalEvent | null = null;
+  /** 进行中的完成处理：并发重复完成共享同一结果，避免双结算与双终态 */
+  private completionPromise: Promise<ChatCompletionSummary> | null = null;
 
   private readonly prisma: any;
   private readonly detectSensitiveTopic: (text: string) => string | null;
@@ -62,43 +66,81 @@ export class ChatCompletionLifecycle {
   }
 
   /**
-   * 执行聊天完成生命周期收尾处理
+   * 执行聊天完成生命周期收尾处理，并把完成事实投影为唯一公共终止事件。
+   *
+   * 并发重复完成与串行重复完成同样只生效一次：共享同一完成结果，
+   * 避免双结算、双运行记录与双终态帧（ADR-0074）。
    *
    * @param context 聊天上下文
-   * @param finish 流结束结果事实
+   * @param fact 流完成事实（唯一完成事实的原料）
    * @returns 聊天完成摘要
    */
   async complete(
     context: ChatCompletionContext,
-    finish: ChatStreamFinish
+    fact: StreamCompletionFact
   ): Promise<ChatCompletionSummary> {
-    // 1. 程序契约违例 fail-fast
-    if (!context || !context.userId || !context.requestId || !context.reservedSession) {
-      throw new TypeError('ChatCompletionContext 契约违例: userId, requestId, reservedSession 为必填项');
-    }
-    if (!finish) {
-      throw new TypeError('ChatStreamFinish 契约违例: finish 为必填项');
-    }
-
     // 2. 恰好一次守卫 (Idempotency Guard)
     if (this.completed) {
       this.logger.warn('[chat] 重复完成调用被忽略', {
-        requestId: context.requestId,
+        requestId: context?.requestId,
         initialOutcome: this.initialOutcome,
-        duplicateOutcome: finish.outcome,
+        duplicateOutcome: fact?.outcome,
       });
       return this.cachedSummary!;
     }
+    // 并发重复完成：与串行重复一样只生效一次，复用同一完成结果
+    if (this.completionPromise) {
+      this.logger.warn('[chat] 并发重复完成调用被忽略', {
+        requestId: context?.requestId,
+        initialOutcome: this.initialOutcome,
+        duplicateOutcome: fact?.outcome,
+      });
+      return this.completionPromise;
+    }
+
+    const run = this.runCompletion(context, fact);
+    this.completionPromise = run;
+    try {
+      return await run;
+    } finally {
+      this.completionPromise = null;
+    }
+  }
+
+  /** 完成处理的实际执行体（由 complete 的守卫串行化后调用） */
+  private async runCompletion(
+    context: ChatCompletionContext,
+    fact: StreamCompletionFact
+  ): Promise<ChatCompletionSummary> {
+    // 1. 程序契约违例 fail-fast
+    if (!context || !context.userId || !context.requestId) {
+      throw new TypeError('ChatCompletionContext 契约违例: userId, requestId 为必填项');
+    }
+    if (!fact) {
+      throw new TypeError('StreamCompletionFact 契约违例: fact 为必填项');
+    }
+    // 无计费完成事实（FAQ / 合规短路）没有配额预留；其余完成事实必须有预留会话。
+    // 判定显式：只有 billable === false 才走无结算路径，避免缺省值静默变成免结算。
+    const billable = fact.billable !== false;
+    if (billable && !context.reservedSession) {
+      throw new TypeError('ChatCompletionContext 契约违例: 有计费完成事实必须提供 reservedSession');
+    }
 
     // 3. 非法终态降级为 failed 并输出结构化告警 (TC07-5)
-    const isOutcomeValid = VALID_OUTCOMES.has(finish.outcome);
-    const effectiveOutcome: 'success' | 'partial' | 'failed' = isOutcomeValid ? finish.outcome : 'failed';
+    const isOutcomeValid = VALID_OUTCOMES.has(fact.outcome);
+    const effectiveOutcome: 'success' | 'partial' | 'failed' = isOutcomeValid ? fact.outcome : 'failed';
     if (!isOutcomeValid) {
       this.logger.warn('[chat] 未知完成终态，已降级为 failed', {
         requestId: context.requestId,
-        rawOutcome: finish.outcome,
+        rawOutcome: fact.outcome,
       });
     }
+    // 传输终态：显式声明优先，缺省由计费三态推导（stopped 只能显式声明）
+    const terminalOutcome =
+      fact.terminalOutcome ??
+      (effectiveOutcome === 'success' || effectiveOutcome === 'partial' || effectiveOutcome === 'failed'
+        ? effectiveOutcome
+        : 'failed');
 
     const sideEffects: ChatCompletionSideEffects = {
       safetyFlag: null,
@@ -112,7 +154,7 @@ export class ChatCompletionLifecycle {
     // 副作用 1: 输出合规检测 (输出合规前置，safetyFlag 进入 finalize 元数据)
     let safetyFlag: string | null = null;
     try {
-      safetyFlag = finish.outputText ? this.detectSensitiveTopic(finish.outputText) : null;
+      safetyFlag = fact.outputText ? this.detectSensitiveTopic(fact.outputText) : null;
       if (safetyFlag) {
         this.logger.warn('[chat] 输出命中合规审计', {
           errorId: context.errorId,
@@ -126,65 +168,71 @@ export class ChatCompletionLifecycle {
     sideEffects.safetyFlag = safetyFlag;
 
     // 副作用 2: finalize 结算 (严格同步)
+    // 无计费完成事实（FAQ / 合规短路）没有预留：不触发结算，也不伪造用量。
     let settled = false;
     let settledUnits = 0;
     const isAgent = Boolean(context.agentContext?.enabled);
     const messagesCount = context.messagesCount ?? context.messages.length;
     const attachmentCount = context.attachmentCount ?? 0;
 
-    try {
-      const finalizeResult = await context.reservedSession.finalize(effectiveOutcome, {
-        requestId: context.requestId,
-        action: 'chat-stream',
-        endpoint: '/api/chat',
-        usage: finish.usage,
-        outputText: finish.outputText,
-        reason: finish.reason,
-        provider: context.effectiveProvider,
-        model: context.modelName,
-        userId: context.userId,
-        feature: isAgent ? 'chat-agent' : 'chat',
-        metadata: {
-          errorId: context.errorId,
-          messagesCount,
-          attachmentCount,
-          ...(isAgent
-            ? {
-                agent: true,
-                webhookCalls: finish.webhookCalls ?? 0,
-                mcpCalls: finish.mcpCalls ?? 0,
-                searchCalls: finish.searchCalls ?? 0,
-                ...(context.agentContext?.activeCapabilityPack
-                  ? { capabilityPack: context.agentContext.activeCapabilityPack.key }
-                  : {}),
-                ...(finish.evaluator ? { evaluator: finish.evaluator } : {}),
-              }
-            : {}),
-          ...(isAgent && context.agentContext?.overriddenProvider
-            ? { overriddenProvider: context.agentContext.overriddenProvider }
-            : {}),
-          ...(isAgent && context.agentContext?.overriddenModel
-            ? { overriddenModel: context.agentContext.overriddenModel }
-            : {}),
-          ...(safetyFlag ? { safetyFlag } : {}),
-        },
-      });
-
-      if (finalizeResult && typeof finalizeResult.settled === 'boolean') {
-        settled = finalizeResult.settled;
-        settledUnits = finalizeResult.settledUnits ?? 0;
-      }
-      sideEffects.quotaSettled = settled;
-    } catch (finalizeErr) {
-      this.logger.warn('[chat] 配额结算异常 (容错不阻断):', finalizeErr);
+    if (!billable) {
       sideEffects.quotaSettled = false;
-      settled = false;
-      settledUnits = 0;
+    } else {
+      try {
+        const finalizeResult = await context.reservedSession!.finalize(effectiveOutcome, {
+          requestId: context.requestId,
+          action: 'chat-stream',
+          endpoint: '/api/chat',
+          usage: fact.usage,
+          outputText: fact.outputText,
+          reason: fact.reason,
+          provider: context.effectiveProvider,
+          model: context.modelName,
+          userId: context.userId,
+          feature: isAgent ? 'chat-agent' : 'chat',
+          metadata: {
+            errorId: context.errorId,
+            messagesCount,
+            attachmentCount,
+            ...(isAgent
+              ? {
+                  agent: true,
+                  webhookCalls: fact.webhookCalls ?? 0,
+                  mcpCalls: fact.mcpCalls ?? 0,
+                  searchCalls: fact.searchCalls ?? 0,
+                  ...(context.agentContext?.activeCapabilityPack
+                    ? { capabilityPack: context.agentContext.activeCapabilityPack.key }
+                    : {}),
+                  ...(fact.evaluator ? { evaluator: fact.evaluator } : {}),
+                }
+              : {}),
+            ...(isAgent && context.agentContext?.overriddenProvider
+              ? { overriddenProvider: context.agentContext.overriddenProvider }
+              : {}),
+            ...(isAgent && context.agentContext?.overriddenModel
+              ? { overriddenModel: context.agentContext.overriddenModel }
+              : {}),
+            ...(safetyFlag ? { safetyFlag } : {}),
+          },
+        });
+
+        if (finalizeResult && typeof finalizeResult.settled === 'boolean') {
+          settled = finalizeResult.settled;
+          settledUnits = finalizeResult.settledUnits ?? 0;
+        }
+        sideEffects.quotaSettled = settled;
+      } catch (finalizeErr) {
+        this.logger.warn('[chat] 配额结算异常 (容错不阻断):', finalizeErr);
+        sideEffects.quotaSettled = false;
+        settled = false;
+        settledUnits = 0;
+      }
     }
 
-    // 副作用 3: AgentRun 审计记录落库 (仅 agent 模式，配额成本直接消费结算结果)
+    // 副作用 3: AgentRun 审计记录落库 (仅 agent 模式且有计费完成事实，配额成本直接消费结算结果)
+    // 无计费完成事实（FAQ / 合规短路）不写运行记录：它们没有配额结算也没有 Agent 执行。
     let agentRunId: string | undefined;
-    if (isAgent) {
+    if (isAgent && billable) {
       try {
         const lastUserMessage = [...context.messages].reverse().find((m) => m.role === 'user');
         const goalText = (lastUserMessage?.content || '').slice(0, 2000);
@@ -199,13 +247,13 @@ export class ChatCompletionLifecycle {
               conversationId: context.conversationId ?? null,
               messageId: null,
               goalText: goalText || '无目标文本',
-              steps: finish.steps ?? 1,
-              toolCalls: finish.toolCalls ? (finish.toolCalls as any) : [],
-              artifactRefs: finish.artifactRefs ? (finish.artifactRefs as any) : [],
+              steps: fact.steps ?? 1,
+              toolCalls: fact.toolCalls ? (fact.toolCalls as any) : [],
+              artifactRefs: fact.artifactRefs ? (fact.artifactRefs as any) : [],
               capabilityPack: context.agentContext?.activeCapabilityPack?.key || null,
               outcome: effectiveOutcome,
               quotaCost,
-              durationMs: finish.durationMs ?? 0,
+              durationMs: fact.durationMs ?? 0,
             },
           });
           agentRunId = created?.id;
@@ -220,11 +268,11 @@ export class ChatCompletionLifecycle {
     } else {
       // 非 agent 模式：若携带审计字段，静默告警忽略且不落库 (TC07-6)
       const hasAuditFields =
-        finish.steps !== undefined ||
-        (finish.toolCalls && finish.toolCalls.length > 0) ||
-        (finish.artifactRefs && finish.artifactRefs.length > 0) ||
-        finish.durationMs !== undefined ||
-        finish.evaluator !== undefined;
+        fact.steps !== undefined ||
+        (fact.toolCalls && fact.toolCalls.length > 0) ||
+        (fact.artifactRefs && fact.artifactRefs.length > 0) ||
+        fact.durationMs !== undefined ||
+        fact.evaluator !== undefined;
 
       if (hasAuditFields) {
         this.logger.warn('[chat] 非 Agent 模式携带审计字段，已忽略不落库', {
@@ -236,8 +284,10 @@ export class ChatCompletionLifecycle {
 
     // 副作用 4: 记忆输入消息持久化 (ADR-0058)
     // 只有开启记忆、会话/轮次身份齐全且本轮有完整正文时才写入；写入失败不阻断响应，但跳过派发。
-    let memoryEnabled = context.memorySearchEnabled;
-    if (memoryEnabled === undefined) {
+    // 无计费完成事实（FAQ / 合规短路）不写记忆输入，也不派发索引任务：
+    // 它们不是一次真实对话轮次（无预留、无结算）。
+    let memoryEnabled = billable ? context.memorySearchEnabled : false;
+    if (billable && memoryEnabled === undefined) {
       const prismaClient = this.prisma;
       const dbUser = await (prismaClient?.user?.findUnique
         ? prismaClient.user.findUnique({
@@ -251,7 +301,7 @@ export class ChatCompletionLifecycle {
     if (memoryEnabled) {
       const lastUserMessage = [...context.messages].reverse().find((m) => m.role === 'user');
       const userContent = lastUserMessage?.content ?? '';
-      const assistantContent = finish.outputText ?? '';
+      const assistantContent = fact.outputText ?? '';
 
       if (!context.conversationId || !context.turnId) {
         this.logger.warn('[chat] 记忆输入消息缺少会话或轮次身份，已跳过持久化', {
@@ -337,10 +387,91 @@ export class ChatCompletionLifecycle {
       sideEffects,
     };
 
+    // 投影唯一公共终止事件（ADR-0074）：同一完成事实的传输投影，
+    // 由完成生命周期唯一拥有；调用方据此发出唯一 stream_end 帧。
+    const terminal: ChatStreamTerminalEvent = {
+      type: 'stream_end',
+      outcome: terminalOutcome,
+      ...(fact.displayUsage ? { usage: fact.displayUsage } : {}),
+      ...(fact.errorMessage ? { error: fact.errorMessage } : {}),
+    };
+
     this.completed = true;
-    this.initialOutcome = finish.outcome;
+    this.initialOutcome = fact.outcome;
     this.cachedSummary = summary;
+    this.cachedTerminal = terminal;
 
     return summary;
   }
+
+  /**
+   * 读取该次完成已投影的公共终止事件。
+   * 未完成时返回 null；重复完成时返回首次投影的同一终态（保证「恰好一个终态」）。
+   */
+  terminalEvent(): ChatStreamTerminalEvent | null {
+    return this.cachedTerminal;
+  }
+}
+
+/**
+ * 无计费完成事实的声明通道（ADR-0074）
+ *
+ * FAQ 精准短路与合规拦截不预留额度、不调模型、不计费，但它们同样是一次
+ * 聊天流的结束，必须由完成生命周期声明唯一完成事实并投影唯一公共终止事件，
+ * 不能自造旧终止帧绕过 owner（ADR-0051/0074）。
+ *
+ * 本函数只提供「无预留」的完成事实声明入口；副作用顺序、幂等守卫与
+ * 终态投影仍由 ChatCompletionLifecycle 拥有。
+ */
+
+export interface NoSettlementCompletionInput {
+  userId: string;
+  requestId: string;
+  errorId: string;
+  effectiveProvider: string;
+  modelName: string;
+  /** 本轮正文（用于输出合规检测与记忆写入判定） */
+  outputText: string;
+  /** 消息列表（用于 goalText 提取与记忆写入判定） */
+  messages: Array<{ role?: string; content?: string }>;
+  conversationId?: string | null;
+  turnId?: string;
+  /** 传输终态；缺省 success */
+  terminalOutcome?: 'success' | 'partial' | 'failed' | 'stopped';
+  /** 用户可读的中文错误文案（失败终态投影用） */
+  errorMessage?: string;
+}
+
+/**
+ * 声明一次无计费的完成事实，返回其唯一公共终止事件。
+ *
+ * 无计费路径不触发配额结算、不写 AgentRun 审计记录、不派发记忆索引任务；
+ * 但仍经过 ChatCompletionLifecycle 的恰好一次守卫与副作用顺序。
+ */
+export async function declareNoSettlementCompletion(
+  input: NoSettlementCompletionInput
+): Promise<ChatStreamTerminalEvent> {
+  const lifecycle = new ChatCompletionLifecycle();
+  const context: ChatCompletionContext = {
+    userId: input.userId,
+    requestId: input.requestId,
+    errorId: input.errorId,
+    conversationId: input.conversationId ?? null,
+    turnId: input.turnId,
+    effectiveProvider: input.effectiveProvider,
+    modelName: input.modelName,
+    messages: input.messages,
+    // 无计费完成事实没有配额预留会话
+    reservedSession: undefined,
+    agentContext: { enabled: false },
+  };
+  await lifecycle.complete(context, {
+    outcome: 'success',
+    terminalOutcome: input.terminalOutcome ?? 'success',
+    usage: null,
+    outputText: input.outputText,
+    billable: false,
+    ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
+  });
+  return lifecycle.terminalEvent()!;
 }

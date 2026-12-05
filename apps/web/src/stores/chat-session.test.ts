@@ -128,7 +128,7 @@ describe('runChatStreamSession（评审 C6：统一会话语义映射）', () =>
       sseResponse([
         'data: {"type":"text-delta","text":"你好"}\n\n',
         'data: {"type":"text-delta","text":"世界"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const messages = makeMessages();
@@ -155,7 +155,7 @@ describe('runChatStreamSession（评审 C6：统一会话语义映射）', () =>
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"智能回复"}\n\n',
-        `data: {"type":"done","usage":${JSON.stringify(expectedUsage)}}\n\n`,
+        `data: {"type":"stream_end","outcome":"success","usage":${JSON.stringify(expectedUsage)}}\n\n`,
       ])
     );
     const messages = makeMessages();
@@ -287,7 +287,7 @@ describe('runChatStreamSession（评审 C6：统一会话语义映射）', () =>
             controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"第二段"}\n\n'));
           } else if (step === 2) {
             step++;
-            controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+            controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
             controller.close();
           }
         },
@@ -339,7 +339,7 @@ describe('runChatStreamSession（评审 C6：统一会话语义映射）', () =>
           controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"第二段"}\n\n'));
         };
         closeStream = () => {
-          controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+          controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
           controller.close();
         };
       },
@@ -404,7 +404,7 @@ describe('runChatStreamSession（评审 C6：统一会话语义映射）', () =>
       sseResponse([
         'data: {"type":"text-delta","text":"第一段"}\n\n',
         'data: {"type":"text-delta","text":"最后一帧未flush的内容"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -492,7 +492,7 @@ describe('runChatStreamSession（评审 C6：统一会话语义映射）', () =>
             controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"第二段最新"}\n\n'));
           };
           completeStream = () => {
-            controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+            controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
             controller.close();
           };
         },
@@ -590,7 +590,7 @@ describe('runChatStreamSession（推理流：持久化 / 时长冻结 / 中断�
             controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"正文"}\n\n'));
           };
           sendDone = () => {
-            controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+            controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
             controller.close();
           };
         },
@@ -666,7 +666,7 @@ describe('runChatStreamSession（推理流：持久化 / 时长冻结 / 中断�
             );
           };
           sendDone = () => {
-            controller.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+            controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
             controller.close();
           };
         },
@@ -746,7 +746,7 @@ describe('runChatStreamSession（推理流：持久化 / 时长冻结 / 中断�
         'data: {"type":"reasoning-delta","text":"推理一"}\n\n',
         'data: {"type":"reasoning-delta","text":"推理二"}\n\n',
         'data: {"type":"text-delta","text":"正文"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -1378,7 +1378,7 @@ describe('createStreamEventApplier（共享事件应用编排 / 统一收尾）'
       { type: 'tool_call', call: { id: 'c1', name: 'web_fetch', argsSummary: '' } },
       { type: 'tool_result', callId: 'c1', name: 'web_fetch', status: 'success', summary: 'ok' },
       { type: 'plan_created', plan: { id: 'p1', title: '任务', steps: [] } },
-      { type: 'done', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, estimated: false } },
+      { type: 'stream_end', outcome: 'success', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2, estimated: false } },
     ];
     for (const sample of samples) {
       expect(Object.keys(sample)).not.toContain('seq');
@@ -1395,7 +1395,7 @@ describe('createStreamEventApplier（共享事件应用编排 / 统一收尾）'
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"普通回复"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const messages = makeMessages();

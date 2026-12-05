@@ -9,7 +9,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { encodeChatStreamEvent, parseChatStreamEvent } from '../chat-stream-contract';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  encodeChatStreamEvent,
+  isChatStreamTerminalEvent,
+  parseChatStreamEvent,
+} from '../chat-stream-contract';
 
 const validApproval = {
   callId: 'call-1',
@@ -69,5 +75,106 @@ describe('run_attached 事件契约（ADR-0061）', () => {
     const encoded = encodeChatStreamEvent(event);
     expect(encoded.startsWith('data: ')).toBe(true);
     expect(parseChatStreamEvent(JSON.parse(encoded.slice(6)))).toEqual(event);
+  });
+});
+
+/**
+ * ADR-0074：唯一公共终止事件契约
+ *
+ * 覆盖 qa-plan TC01：
+ * 1. 四种传输终态解析为同名事件并被判定为终止事件；
+ * 2. 旧 done / error / [DONE] 不再被识别为终止事件；
+ * 3. warning 与 artifact_end(error) 不被判定为终止事件；
+ * 4. 非法 outcome 与非法 usage 的降级口径；
+ * 5. 编码解码同源。
+ */
+describe('stream_end 唯一终止事件契约 (ADR-0074)', () => {
+  it('四种传输终态解析为同名事件并被判定为终止事件', () => {
+    for (const outcome of ['success', 'partial', 'failed', 'stopped'] as const) {
+      const event = parseChatStreamEvent({ type: 'stream_end', outcome });
+      expect(event).toEqual({ type: 'stream_end', outcome });
+      expect(event && isChatStreamTerminalEvent(event)).toBe(true);
+    }
+  });
+
+  it('失败终态保留用户可读错误文案', () => {
+    expect(
+      parseChatStreamEvent({ type: 'stream_end', outcome: 'failed', error: '网络连接失败' })
+    ).toEqual({ type: 'stream_end', outcome: 'failed', error: '网络连接失败' });
+  });
+
+  it('旧 done / error / [DONE] 一律不被识别为终止事件', () => {
+    expect(parseChatStreamEvent({ type: 'done' })).toBeNull();
+    expect(parseChatStreamEvent({ type: 'error', error: '失败' })).toBeNull();
+    expect(parseChatStreamEvent('[DONE]')).toBeNull();
+  });
+
+  it('warning 与 artifact_end(error) 不是终止事件', () => {
+    const warning = parseChatStreamEvent({ type: 'warning', warning: '警告' });
+    expect(warning && isChatStreamTerminalEvent(warning)).toBe(false);
+    const artifactEnd = parseChatStreamEvent({
+      type: 'artifact_end',
+      id: 'a1',
+      status: 'error',
+    });
+    expect(artifactEnd && isChatStreamTerminalEvent(artifactEnd)).toBe(false);
+  });
+
+  it('非法 outcome 与缺失 outcome 解析为 null', () => {
+    expect(parseChatStreamEvent({ type: 'stream_end', outcome: 'unknown' })).toBeNull();
+    expect(parseChatStreamEvent({ type: 'stream_end' })).toBeNull();
+  });
+
+  it('非法 usage 被丢弃，终止事件与 outcome 仍保留', () => {
+    expect(
+      parseChatStreamEvent({
+        type: 'stream_end',
+        outcome: 'success',
+        usage: { inputTokens: 10, outputTokens: 20, estimated: false },
+      })
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
+    expect(
+      parseChatStreamEvent({
+        type: 'stream_end',
+        outcome: 'success',
+        usage: 123,
+      })
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
+  });
+
+  it('编码后可原样解析回同一终止事件', () => {
+    const event = {
+      type: 'stream_end' as const,
+      outcome: 'success' as const,
+      usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3, estimated: false },
+    };
+    const encoded = encodeChatStreamEvent(event);
+    expect(encoded.startsWith('data: ')).toBe(true);
+    expect(parseChatStreamEvent(JSON.parse(encoded.slice(6)))).toEqual(event);
+  });
+});
+
+/**
+ * ADR-0074 静态形状核对（TC07-4 / TC07-5）：
+ * 公共协议删除旧终止帧，但内部模型事件与产物错误状态必须保留。
+ * 读源文本断言形状存在，删改后立即翻红，避免 vitest 全量运行冒充静态核对。
+ */
+describe('内部事件形状静态核对 (ADR-0074)', () => {
+  it('内部 ModelStreamEvent 仍保留 done 与 error 形状', () => {
+    const source = readFileSync(
+      path.resolve(__dirname, '../destiny-model-client.ts'),
+      'utf8'
+    );
+    expect(source).toContain("type: 'done'; usage: ModelUsage | null");
+    expect(source).toContain("type: 'error'; error: string");
+  });
+
+  it('产物 artifact_end 仍保留 status:error 形状', () => {
+    const source = readFileSync(
+      path.resolve(__dirname, '../chat-stream-contract.ts'),
+      'utf8'
+    );
+    expect(source).toContain("status: 'complete' | 'error'");
+    expect(source).toContain("ev.status !== 'complete' && ev.status !== 'error'");
   });
 });

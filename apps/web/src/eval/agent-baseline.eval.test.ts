@@ -18,7 +18,7 @@ import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
 import { createToolRegistry } from '@/lib/agent/registry';
 import { runAgent } from '../app/api/chat/_lib/agent/agent-runner';
 import { createAgentRuntimeContext, type AgentRuntimeContext } from '../app/api/chat/_lib/agent/runtime-context';
-import type { ChatStreamFinish } from '../app/api/chat/_lib/types';
+import type { StreamCompletionFact } from '../app/api/chat/_lib/types';
 import { createEvalTrace, evalTraceRecorder } from './eval-tracer';
 import { createKnowledgeSearchTool } from '../app/api/chat/_lib/agent/tools/knowledge-search';
 import { validateCitations } from '@/lib/rag/citation';
@@ -147,7 +147,10 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async (f) => { finishData = f; },
+      onFinish: async (f) => {
+          finishData = f;
+          return { type: 'stream_end', outcome: f.outcome };
+        },
     });
 
     const events = await collectSseEvents(stream);
@@ -236,7 +239,10 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async (f) => { finishData = f; },
+      onFinish: async (f) => {
+          finishData = f;
+          return { type: 'stream_end', outcome: f.outcome };
+        },
     });
 
     const events = await collectSseEvents(stream);
@@ -329,7 +335,7 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async () => {},
+      onFinish: async () => ({ type: 'stream_end', outcome: 'success' }),
     });
 
     const events = await collectSseEvents(stream);
@@ -399,7 +405,10 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
         errorId: traceId,
         trace,
         runtime: await makeTestRuntime(registry),
-        onFinish: async (f) => { finishData = f; },
+        onFinish: async (f) => {
+          finishData = f;
+          return { type: 'stream_end', outcome: f.outcome };
+        },
       });
 
       const events = await collectSseEvents(stream);
@@ -485,7 +494,10 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async (f) => { finishData = f; },
+      onFinish: async (f) => {
+          finishData = f;
+          return { type: 'stream_end', outcome: f.outcome };
+        },
     });
 
     await collectSseEvents(stream);
@@ -579,7 +591,7 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async () => {},
+      onFinish: async () => ({ type: 'stream_end', outcome: 'success' }),
     });
 
     const events = await collectSseEvents(stream);
@@ -691,7 +703,7 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async () => {},
+      onFinish: async () => ({ type: 'stream_end', outcome: 'success' }),
     });
 
     const events = await collectSseEvents(stream);
@@ -862,7 +874,7 @@ describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {
       errorId: traceId,
       trace,
       runtime: await makeTestRuntime(registry),
-      onFinish: async () => {},
+      onFinish: async () => ({ type: 'stream_end', outcome: 'success' }),
     });
 
     const events = await collectSseEvents(stream);

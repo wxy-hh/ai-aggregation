@@ -1007,9 +1007,9 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
 
       const approvalIndex = events.findIndex((e) => e.type === 'tool_approval_request');
       expect(approvalIndex).toBeGreaterThanOrEqual(0);
-      expect(events[events.length - 1].type).toBe('done');
+      expect(events[events.length - 1].type).toBe('stream_end');
       expect(events.some((e) => e.type === 'error')).toBe(false);
-      expect(events.findIndex((e) => e.type === 'done')).toBeGreaterThan(approvalIndex);
+      expect(events.findIndex((e) => e.type === 'stream_end')).toBeGreaterThan(approvalIndex);
       expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
     });
 
@@ -1242,7 +1242,7 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       expect(toolResult).toBeDefined();
       expect(JSON.stringify(toolResult?.content)).toContain('call_n1');
       expect(events.map((e) => e.type)).toContain('text-delta');
-      expect(events[events.length - 1].type).toBe('done');
+      expect(events[events.length - 1].type).toBe('stream_end');
     });
 
     it('4. 恢复请求不调用 Planner，流中没有 plan_created (TC04-4)', async () => {

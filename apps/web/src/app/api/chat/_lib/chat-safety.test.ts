@@ -119,9 +119,12 @@ describe('chat-safety 通用对话服务端合规检测', () => {
   });
 
   describe('createBlockedStream', () => {
-    it('生成合规拦截的 SSE 流，包含 text-delta 与 done（不含 usage）', async () => {
+    it('生成合规拦截的 SSE 流，包含 text-delta 与唯一终止帧（不含 usage）', async () => {
       const blockedText = '这个问题涉及违法犯罪内容，我无法提供帮助。';
-      const stream = createBlockedStream(blockedText);
+      const stream = createBlockedStream(blockedText, {
+        type: 'stream_end',
+        outcome: 'success',
+      });
 
       const reader = stream.getReader();
       const decoder = new TextDecoder();
@@ -147,7 +150,8 @@ describe('chat-safety 通用对话服务端合规检测', () => {
         text: blockedText,
       });
       expect(events[1]).toEqual({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
       });
       expect(events[1]).not.toHaveProperty('usage');
     });

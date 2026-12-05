@@ -163,11 +163,13 @@ describe('POST /api/destiny/copilot 路由测试', () => {
 
     // 验证事件流格式
     const textDeltaEvents = events.filter((e) => e.type === 'text-delta');
-    const doneEvents = events.filter((e) => e.type === 'done');
+    const doneEvents = events.filter((e) => e.type === 'stream_end');
 
     expect(textDeltaEvents).toHaveLength(3);
     expect(textDeltaEvents.map((e) => e.text)).toEqual(['你的八字中', '日主甲木', '财星旺相。']);
     expect(doneEvents).toHaveLength(1);
+    // 公共终态帧只保留 outcome，不携带 usage（既有归档用量由 QuotaStreamControl.finish 单独结算）
+    expect(doneEvents[0]).toEqual({ type: 'stream_end', outcome: 'success' });
 
     // 验证额度预留与成功结算
     expect(quotaSessionMocks.reserve).toHaveBeenCalled();
@@ -182,7 +184,7 @@ describe('POST /api/destiny/copilot 路由测试', () => {
     );
   });
 
-  it('上游模型错误：推送 error 帧与 done 帧，按 failed 终态释放额度', async () => {
+  it('上游模型错误：推送唯一失败终止帧，按 failed 终态释放额度（ADR-0074）', async () => {
     streamModelRef.chunks = ['已接收到部分输入'];
     streamModelRef.error = '火山引擎上游连接异常';
 
@@ -197,14 +199,16 @@ describe('POST /api/destiny/copilot 路由测试', () => {
     expect(response.status).toBe(200);
     const events = await readSseEvents(response);
 
-    const errorEvent = events.find((e) => e.type === 'error');
-    const doneEvent = events.find((e) => e.type === 'done');
+    const terminalEvent = events.find((e) => e.type === 'stream_end');
 
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.error).toBe('火山引擎上游连接异常');
-    expect(doneEvent).toBeDefined();
+    expect(terminalEvent).toBeDefined();
+    expect(terminalEvent?.outcome).toBe('failed');
+    expect(terminalEvent?.error).toBe('火山引擎上游连接异常');
+    expect(events.find((e) => e.type === 'error')).toBeUndefined();
+    // 失败终态后不追加旧 done 帧（旧协议帧不再由生产端发出）
+    expect(events.find((e) => e.type === 'done')).toBeUndefined();
 
-    // 错误卡收尾按 failed 释放
+    // 错误卡收尾按 failed 释放，且只释放一次
     expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
       'failed',
       expect.objectContaining({
@@ -212,6 +216,7 @@ describe('POST /api/destiny/copilot 路由测试', () => {
         reason: '火山引擎上游连接异常',
       })
     );
+    expect(quotaSessionMocks.finalize).toHaveBeenCalledTimes(1);
   });
 
   it('客户端取消流：已有输出内容时，管道兜底按 partial 结算额度', async () => {

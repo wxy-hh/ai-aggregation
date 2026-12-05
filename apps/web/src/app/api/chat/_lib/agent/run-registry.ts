@@ -49,6 +49,12 @@ export interface RunSubscription {
   unsubscribe(): void;
 }
 
+/** 订阅回调集合：帧回调与终态回调分离（ADR-0074：终态不靠解析字节推导） */
+interface RunSubscriber {
+  onFrame(frame: Uint8Array): void;
+  onTerminal(status: TerminalStatus): void;
+}
+
 /** 运行句柄：编排器只通过它追加帧、标记终态与获取中止信号 */
 export interface LiveRunHandle {
   runId: string;
@@ -82,11 +88,15 @@ export interface RunRegistry {
   /**
    * 原子订阅：同步返回历史帧快照并注册后续回调。
    * 非归属用户、run 不存在或已过期返回 null。
+   *
+   * @param onTerminal 运行进入终态时的显式回调（ADR-0074）：订阅据此关闭响应，
+   *   不再从 SSE 字节反解终态。
    */
   subscribe(
     runId: string,
     userId: string,
-    onFrame: (frame: Uint8Array) => void
+    onFrame: (frame: Uint8Array) => void,
+    onTerminal?: (status: TerminalStatus) => void
   ): RunSubscription | null;
   /** 查询某会话当前的活跃 run */
   getActiveByConversation(conversationId: string): { runId: string; userId: string } | null;
@@ -110,7 +120,7 @@ interface RunRecord {
   frames: Uint8Array[];
   bytes: number;
   controller: AbortController;
-  subscribers: Set<(frame: Uint8Array) => void>;
+  subscribers: Set<RunSubscriber>;
   lastAccessAt: number;
   settledAt?: number;
   overLimitWarned: boolean;
@@ -239,7 +249,7 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
           // 订阅者异常不得影响运行主流程
           for (const subscriber of [...record.subscribers]) {
             try {
-              subscriber(frame);
+              subscriber.onFrame(frame);
             } catch (error) {
               record.subscribers.delete(subscriber);
               logger.warn('[run-registry] 订阅回调异常，已移除该订阅', {
@@ -254,13 +264,24 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
           record.status = status;
           record.settledAt = now();
           record.lastAccessAt = record.settledAt;
-          // 终态帧已通过 append 投递；清理订阅，避免长时间持有引用
+          // 终态显式广播给订阅者（ADR-0074）：订阅据此关闭响应，
+          // 不再从 SSE 字节反解终态；广播后清理订阅，避免长时间持有引用。
+          for (const subscriber of [...record.subscribers]) {
+            try {
+              subscriber.onTerminal(status);
+            } catch (error) {
+              logger.warn('[run-registry] 终态回调异常，已移除该订阅', {
+                runId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
           record.subscribers.clear();
         },
       };
     },
 
-    subscribe(runId, userId, onFrame) {
+    subscribe(runId, userId, onFrame, onTerminal) {
       purge();
       const record = runs.get(runId);
       if (!record || record.userId !== userId) return null;
@@ -269,15 +290,26 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
       // 同一同步调用内完成「快照 + 注册」：此间不会有其他帧插入
       const frames = [...record.frames];
       if (record.status === 'running') {
-        record.subscribers.add(onFrame);
+        const subscriber: RunSubscriber = {
+          onFrame,
+          onTerminal: onTerminal ?? (() => {}),
+        };
+        record.subscribers.add(subscriber);
+        return {
+          frames,
+          status: record.status,
+          unsubscribe: () => {
+            record.subscribers.delete(subscriber);
+          },
+        };
       }
 
+      // 已终态：快照即最终结果。终态由调用方按 subscription.status 收口，
+      // 这里不回调 onTerminal（否则会在调用方重放历史帧之前就关闭响应）。
       return {
         frames,
         status: record.status,
-        unsubscribe: () => {
-          record.subscribers.delete(onFrame);
-        },
+        unsubscribe: () => {},
       };
     },
 

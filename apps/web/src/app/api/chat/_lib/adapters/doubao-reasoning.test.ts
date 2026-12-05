@@ -2,6 +2,14 @@ import { describe, it, expect, vi } from 'vitest';
 import { ReadableStream } from 'stream/web';
 import { TextEncoder } from 'util';
 import { DoubaoAdapter } from './doubao';
+import type { ChatStreamTerminalEvent } from '@repo/shared';
+import type { StreamCompletionFact } from '../types';
+
+function assertSingleTerminal(events: Array<Record<string, unknown>>) {
+  const terminals = events.filter((e) => e.type === 'stream_end');
+  expect(terminals).toHaveLength(1);
+  expect(events.at(-1)?.type).toBe('stream_end');
+}
 
 // 构造豆包 SSE 上游流：按给定帧字符串顺序入队后关闭
 function createDoubaoStream(frames: string[]) {
@@ -18,11 +26,21 @@ function createDoubaoStream(frames: string[]) {
 
 // 模拟 onFinish 回调（adapter 只报告流结束物料，结算由 handler 侧 QuotaSession 处理）
 function createMockOnFinish() {
-  const calls: Array<{ outcome: string; usage: unknown; outputText: string; reason?: string }> = [];
+  const calls: StreamCompletionFact[] = [];
   return {
     calls,
-    async onFinish(finish: { outcome: string; usage: unknown; outputText: string; reason?: string }) {
+    async onFinish(finish: StreamCompletionFact) {
       calls.push(finish);
+      // ADR-0074：完成回调返回唯一公共终止事件（与完成生命周期的投影同形）
+      const terminal: ChatStreamTerminalEvent = {
+        type: 'stream_end',
+        outcome:
+          finish.terminalOutcome ??
+          (finish.outcome === 'failed' ? 'failed' : 'success'),
+        ...(finish.displayUsage ? { usage: finish.displayUsage } : {}),
+        ...(finish.errorMessage ? { error: finish.errorMessage } : {}),
+      };
+      return terminal;
     },
   };
 }
@@ -71,6 +89,7 @@ describe('DoubaoAdapter - 推理流打捞与 D1 计费语义', () => {
     const stream = await adapter.stream(createCtx(finisher));
     const output = await new Response(stream).text();
     const events = parseOutputFrames(output);
+    assertSingleTerminal(events);
 
     // 帧顺序：reasoning-delta* → text-delta* → done
     expect(events.map((e) => e.type)).toEqual([
@@ -78,7 +97,7 @@ describe('DoubaoAdapter - 推理流打捞与 D1 计费语义', () => {
       'reasoning-delta',
       'text-delta',
       'text-delta',
-      'done',
+      'stream_end',
     ]);
     expect(events[0].text).toBe('先分析');
     expect(events[1].text).toBe('再推理');
@@ -105,9 +124,10 @@ describe('DoubaoAdapter - 推理流打捞与 D1 计费语义', () => {
     const stream = await adapter.stream(createCtx(finisher));
     const output = await new Response(stream).text();
     const events = parseOutputFrames(output);
+    assertSingleTerminal(events);
 
     // D1：推理-only 截断算 partial——warning + done，而非 error
-    expect(events.map((e) => e.type)).toEqual(['reasoning-delta', 'warning', 'done']);
+    expect(events.map((e) => e.type)).toEqual(['reasoning-delta', 'warning', 'stream_end']);
     expect(output).toContain('回答在此处被截断，内容可能不完整');
     expect(finisher.calls[0].outcome).toBe('partial');
     expect(finisher.calls[0].reason).toBe('上游流截断');
@@ -130,7 +150,10 @@ describe('DoubaoAdapter - 推理流打捞与 D1 计费语义', () => {
     const output = await new Response(stream).text();
 
     expect(output).toContain('模型未返回任何内容');
+    expect(output).toContain('"type":"stream_end","outcome":"failed"');
     expect(output).not.toContain('"type":"done"');
+    assertSingleTerminal(parseOutputFrames(output));
+    expect(output).not.toContain('"type":"error"');
     expect(finisher.calls[0].outcome).toBe('failed');
     expect(finisher.calls[0].reason).toBe('模型未返回任何内容');
   });

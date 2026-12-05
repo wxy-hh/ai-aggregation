@@ -25,7 +25,7 @@ import type { ChatTransportBody } from '@/lib/chat/request-projection';
  * 错误约定：
  * - HTTP !ok：抛 Error（errorData.error 或 `请求失败: ${status}`）；
  * - signal 中止：authFetch 抛出的 AbortError 原样透传（调用方按各自 Abort 语义处理）；
- * - 流被截断（未收到 done/error）：consumeChatResponse 抛「回答流被中断」，原样透传。
+ * - 流被截断（未收到 stream_end）：consumeChatResponse 抛「回答流被中断」，原样透传。
  */
 export interface StreamChatRequest {
   /** POST 请求体（聊天请求传输契约的投影形状，评审 C4；不含 method/signal 等 fetch 选项） */
@@ -494,9 +494,7 @@ export async function consumeChatResponse(
     }
 
     const payload = dataLines.map((line) => line.slice(5).trimStart()).join('\n');
-    if (!payload || payload === '[DONE]') {
-      isDone = true;
-      onDone?.();
+    if (!payload) {
       return;
     }
 
@@ -504,7 +502,7 @@ export async function consumeChatResponse(
       const event = parseChatStreamEvent(JSON.parse(payload));
       if (!event) {
         // 未知事件类型 / 非标准帧：显式忽略（不回调、不终止）。
-        // 只有 done/error/[DONE] 能终止流；EOF 仍未收到终止事件则按截断抛错。
+        // 只有 stream_end 能终止流；EOF 仍未收到终止事件则按截断抛错。
         return;
       }
 
@@ -558,13 +556,21 @@ export async function consumeChatResponse(
         case 'warning':
           onWarning?.(event.warning);
           return;
-        case 'done':
+        case 'stream_end':
+          // 唯一公共终止事件（ADR-0074）：failed / stopped 是终态失败，
+          // 成功与部分交付走正常收尾并携带展示用量。
           isDone = true;
+          if (event.outcome === 'failed' || event.outcome === 'stopped') {
+            const message =
+              event.error ??
+              (event.outcome === 'stopped' ? '已停止' : '流式响应失败');
+            throw Object.assign(new Error(message), {
+              terminal: true,
+              outcome: event.outcome,
+            });
+          }
           onDone?.(event.usage);
           return;
-        case 'error':
-          // 服务端明确失败是终态，重连不应掩盖它
-          throw Object.assign(new Error(event.error || '流式响应失败'), { terminal: true });
       }
     } catch (error) {
       // JSON.parse 的 SyntaxError：非 JSON 帧视为协议外数据，显式忽略
@@ -599,7 +605,7 @@ export async function consumeChatResponse(
       processBlock(rest);
     }
 
-    // 流已关闭但仍未收到完成事件（done/[DONE]/error 都没有）：
+    // 流已关闭但仍未收到完成事件（stream_end 没来）：
     // 视为上游被截断（部署超时、网络中断、上游空流）。
     // 若此处静默返回，runModel 会把该请求标记为「已完成」且内容为空，
     // 表现为"调用成功但没有返回任何内容"。改为显式抛错，让上层能重试。

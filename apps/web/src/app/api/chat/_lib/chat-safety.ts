@@ -15,6 +15,7 @@
  *    生物科普（物种入侵）、账号求助（被盗号找回）等正当讨论不得命中。
  */
 
+import type { ChatStreamTerminalEvent } from '@repo/shared';
 import { encodeSseEvent } from './sse';
 
 export type ChatSensitiveTopic = 'illegal' | 'terror' | 'porn' | 'hate';
@@ -84,13 +85,16 @@ export function buildChatBlockedText(topic: ChatSensitiveTopic): string {
 
 /**
  * 创建合规拦截的 SSE 响应流
- * 合成单条 assistant 安全话术（text-delta + done，done 不带 usage）
+ * 合成单条 assistant 安全话术（text-delta + 唯一终止事件，终止事件不带 usage）
  */
-export function createBlockedStream(text: string): ReadableStream<Uint8Array> {
+export function createBlockedStream(
+  text: string,
+  terminal: ChatStreamTerminalEvent
+): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encodeSseEvent({ type: 'text-delta', text }));
-      controller.enqueue(encodeSseEvent({ type: 'done' }));
+      controller.enqueue(encodeSseEvent(terminal));
       controller.close();
     },
   });

@@ -132,9 +132,11 @@ describe('冻结断言改写可追溯（TC06）', () => {
 describe('源文本契约: 生产空完成哨兵字面量与评测常量一致', () => {
   it('TC02-1: agent-runner.ts 实际上报的 reason 字面量与评测侧哨兵常量逐字一致', () => {
     const source = readFileSync(AGENT_RUNNER_SOURCE, 'utf8');
-    // 生产上报处形如 { reason: 'agent 未产生任何回答内容' }（唯一字面量）
-    const match = source.match(/reason:\s*'([^']+)'\s*\}/);
-    expect(match).not.toBeNull();
-    expect(match![1]).toBe(EMPTY_FINISH_REASON_SENTRY);
+    // 生产上报处形如 reason: 'agent 未产生任何回答内容'（唯一字面量）。
+    // 断言该字面量逐字一致且只出现一次；不依赖它在文件中的位置
+    // （ADR-0074 后同一文件另有用户停止等 reason 字面量）。
+    const literal = `reason: '${EMPTY_FINISH_REASON_SENTRY}'`;
+    const occurrences = source.split(literal).length - 1;
+    expect(occurrences).toBe(1);
   });
 });

@@ -66,12 +66,12 @@ describe('createChatHandler 通用对话处理器合规拦截与审计', () => {
       return new ReadableStream<Uint8Array>({
         async start(controller) {
           controller.enqueue(encodeSseEvent({ type: 'text-delta', text: '你好' }));
-          await ctx.onFinish({
+          const terminal = await ctx.onFinish({
             outcome: 'success',
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, estimated: false },
             outputText: '你好',
           });
-          controller.enqueue(encodeSseEvent({ type: 'done' }));
+          controller.enqueue(encodeSseEvent(terminal));
           controller.close();
         },
       });
@@ -109,7 +109,8 @@ describe('createChatHandler 通用对话处理器合规拦截与审计', () => {
       text: '这个问题涉及违法犯罪内容，我无法提供帮助。如果你有其他问题，欢迎随时问我。',
     });
     expect(events[1]).toEqual({
-      type: 'done',
+      type: 'stream_end',
+      outcome: 'success',
     });
     expect(events[1]).not.toHaveProperty('usage');
 
@@ -186,7 +187,7 @@ describe('createChatHandler 通用对话处理器合规拦截与审计', () => {
 
     const events = await readSseEvents(response);
     expect(events[0]).toEqual({ type: 'text-delta', text: '你好' });
-    expect(events[1]).toEqual({ type: 'done' });
+    expect(events[1]).toEqual({ type: 'stream_end', outcome: 'success' });
 
     expect(quotaSessionReserveMock).toHaveBeenCalledTimes(1);
     expect(quotaSessionReserveMock).toHaveBeenCalledWith(
@@ -207,12 +208,12 @@ describe('createChatHandler 通用对话处理器合规拦截与审计', () => {
         async start(controller) {
           const sensitiveOutput = '这是一段涉及劣等民族言论的输出内容';
           controller.enqueue(encodeSseEvent({ type: 'text-delta', text: sensitiveOutput }));
-          await ctx.onFinish({
+          const terminal = await ctx.onFinish({
             outcome: 'success',
             usage: { inputTokens: 20, outputTokens: 30, totalTokens: 50, estimated: false },
             outputText: sensitiveOutput,
           });
-          controller.enqueue(encodeSseEvent({ type: 'done' }));
+          controller.enqueue(encodeSseEvent(terminal));
           controller.close();
         },
       });
@@ -274,12 +275,12 @@ describe('聊天请求传输契约接入（评审 C4 / ADR-0050）', () => {
       return new ReadableStream<Uint8Array>({
         async start(controller) {
           controller.enqueue(encodeSseEvent({ type: 'text-delta', text: '你好' }));
-          await ctx.onFinish({
+          const terminal = await ctx.onFinish({
             outcome: 'success',
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15, estimated: false },
             outputText: '你好',
           });
-          controller.enqueue(encodeSseEvent({ type: 'done' }));
+          controller.enqueue(encodeSseEvent(terminal));
           controller.close();
         },
       });

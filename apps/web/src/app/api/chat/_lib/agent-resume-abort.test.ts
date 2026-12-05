@@ -197,7 +197,7 @@ describe('断点挂载与主动中止', () => {
         `data: ${JSON.stringify({ type: 'tool_approval_request', approval })}\n\n`
       )
     );
-    run.append(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+    run.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
     run.finalize('completed');
 
     const { resume } = handlers(registry);
@@ -221,5 +221,79 @@ describe('断点挂载与主动中止', () => {
       code: 'RUN_UNAVAILABLE',
       error: '任务已不可用，可重新执行',
     });
+  });
+});
+
+describe('ADR-0074 旧终止帧负向路径（TC04-8/9/10）', () => {
+  const legacyDone = () =>
+    new TextEncoder().encode('data: {"type":"done"}\n\n');
+  const legacyError = () =>
+    new TextEncoder().encode('data: {"type":"error","error":"旧失败"}\n\n');
+
+  it('旧 done 帧写入事件日志后，订阅不因该帧关闭', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(legacyDone());
+    const { resume } = handlers(registry);
+    const response = await resume(resumeRequest(run.runId));
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    // 首帧 run_attached 后，旧 done 帧被重放但不触发订阅关闭（流仍可读）
+    expect(eventFromChunk((await reader.read()).value!)).toMatchObject({ type: 'run_attached' });
+    const second = await reader.read();
+    expect(second.done).toBe(false);
+    expect(eventFromChunk(second.value!)).toBeNull();
+    // 显式终态广播前订阅仍可接收新帧
+    run.append(frame('仍在运行'));
+    const third = await reader.read();
+    expect(third.done).toBe(false);
+    expect(eventFromChunk(third.value!)).toMatchObject({ type: 'text-delta', text: '仍在运行' });
+    await reader.cancel();
+  });
+
+  it('旧 error 帧写入事件日志后，订阅不因该帧关闭', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(legacyError());
+    const { resume } = handlers(registry);
+    const response = await resume(resumeRequest(run.runId));
+    const reader = response.body!.getReader();
+    expect(eventFromChunk((await reader.read()).value!)).toMatchObject({ type: 'run_attached' });
+    const second = await reader.read();
+    expect(second.done).toBe(false);
+    expect(eventFromChunk(second.value!)).toBeNull();
+    run.append(frame('仍在运行'));
+    const third = await reader.read();
+    expect(third.done).toBe(false);
+    expect(eventFromChunk(third.value!)).toMatchObject({ type: 'text-delta', text: '仍在运行' });
+    await reader.cancel();
+  });
+
+  it('追加旧 done 帧后显式 finalize 仍只关闭订阅一次，重放公共终态计数不变', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(frame('回答'));
+    run.append(
+      new TextEncoder().encode(
+        'data: {"type":"stream_end","outcome":"success"}\n\n'
+      )
+    );
+    run.append(legacyDone());
+    const frames = registry.subscribe(run.runId, 'u1', () => {}, () => {})!.frames;
+    const terminals = frames
+      .map(eventFromChunk)
+      .filter((e) => e?.type === 'stream_end');
+    expect(terminals).toHaveLength(1);
+    // 旧 done 帧不是公共事件：解析为 null，公共事件序列只有 text-delta 与 stream_end
+    expect(
+      frames
+        .map(eventFromChunk)
+        .filter((e) => e !== null)
+        .map((e) => e.type)
+    ).toEqual(['text-delta', 'stream_end']);
+    // finalize 幂等：第二次不改变终态
+    run.finalize('completed');
+    run.finalize('failed');
+    expect(registry.inspect(run.runId)?.status).toBe('completed');
   });
 });

@@ -262,7 +262,7 @@ describe('水合恢复统一入口', () => {
       const secondBatch = [
         'data: {"type":"plan_created","plan":{"id":"plan-server","title":"服务端计划","steps":[{"id":"s1","title":"服务端阶段","status":"completed"}]}}\n\n',
         'data: {"type":"text-delta","text":"已完成"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ];
       return new Response(
         new ReadableStream<Uint8Array>({

@@ -180,6 +180,8 @@ export class DoubaoAdapter implements ChatProviderAdapter {
     let text = '';
     // 推理累计文本：与正文 text 平行累计，仅用于 D1 产出判定，不进 onFinish.outputText
     let reasoning = '';
+    // 终态只发一次（ADR-0074）：正常收尾与异常收尾共享这一个守卫
+    let terminalSent = false;
 
     return new ReadableStream({
       async start(controller) {
@@ -204,8 +206,8 @@ export class DoubaoAdapter implements ChatProviderAdapter {
                 const jsonStr = dataLine.slice(6);
                 if (jsonStr === '[DONE]') {
                   hasSentDone = true;
-                  // 不立即发送 done 事件：需等流结束后再检查是否有文本输出，
-                  // 若为空应发送 error 事件而非 done，避免前端展示空消息。
+                  // 不立即发送终态事件：需等流结束后再检查是否有文本输出，
+                  // 若为空应上报 failed 终态，避免前端展示空消息。
                   break;
                 }
 
@@ -244,8 +246,8 @@ export class DoubaoAdapter implements ChatProviderAdapter {
                   if (warning) {
                     controller.enqueue(encodeSseEvent({ type: 'warning', warning }));
                   }
-                  // 不立即发送 done 事件：需等流结束后再检查是否有文本输出，
-                  // 若为空应发送 error 事件而非 done，避免前端展示空消息。
+                  // 不立即发送终态事件：需等流结束后再检查是否有文本输出，
+                  // 若为空应上报 failed 终态，避免前端展示空消息。
                   break;
                 }
               } catch (e) {
@@ -259,70 +261,94 @@ export class DoubaoAdapter implements ChatProviderAdapter {
           // 上游流已关闭：判定完成态并报告给 handler（结算统一由 QuotaSession.finalize 处理，评审 C1）。
           // 正常响应的最后必有 response.done/completed/incomplete（含 usage）；
           // 若未收到任何结束事件即为异常（部署超时截断、网络中断或上游空流），
-          // 不能再静默补发 done——前端会把空回答当作「调用成功」展示。
+          // 不能再静默补发成功终态——前端会把空回答当作「调用成功」展示。
           if (hasSentDone) {
             // 关键修复：即使收到 response.done，也要检查是否有产出。
             // D1：产出判定扩展为 text || reasoning 任一非空（推理-only 也算有产出）。
             // 若两者皆空（模型成功完成但无输出），应标记为 failed 而非 success，
             // 否则前端会把空回答当作「调用成功」展示为空消息。
             if (!text && !reasoning) {
-              // 上游空流：错误事件 + 释放预留（无产出不扣费，取消应退款）
-              controller.enqueue(
-                encodeSseEvent({ type: 'error', error: '模型未返回任何内容，请重试' })
-              );
-              await ctx.onFinish({
+              // 上游空流：错误终态 + 释放预留（无产出不扣费，取消应退款）
+              terminalSent = true;
+              const terminal = await ctx.onFinish({
                 outcome: 'failed',
                 usage: null,
                 outputText: '',
                 reason: '模型未返回任何内容',
+                billable: true,
+                errorMessage: '模型未返回任何内容，请重试',
               });
+              controller.enqueue(encodeSseEvent(terminal));
             } else {
-              // 有产出（正文或推理）：发送 done 事件并结算为 success；
+              // 有产出（正文或推理）：发送终态并结算为 success；
               // outputText 与估算入参始终只传正文 text（推理不进合规审计文本）
-              await ctx.onFinish({
+              terminalSent = true;
+              const terminal = await ctx.onFinish({
                 outcome: 'success',
                 usage,
                 outputText: text,
+                billable: true,
+                displayUsage: resolveChatStreamUsage(usage, ctx.messages, text),
               });
-              const doneUsage = resolveChatStreamUsage(usage, ctx.messages, text);
-              controller.enqueue(encodeSseEvent({ type: 'done', usage: doneUsage }));
+              controller.enqueue(encodeSseEvent(terminal));
             }
           } else if (text || reasoning) {
             // 截断但已有产出（D1：推理-only 截断同样算 partial，正常结算）：
-            // 先补发 warning + done 让前端正常收尾，按 partial 结算
-            controller.enqueue(
-              encodeSseEvent({ type: 'warning', warning: '回答在此处被截断，内容可能不完整' })
-            );
-            controller.enqueue(encodeSseEvent({ type: 'done' }));
-            await ctx.onFinish({
+            // 先补发 warning，再在完成事实闭环后发终态，让前端正常收尾
+            terminalSent = true;
+            const terminal = await ctx.onFinish({
               outcome: 'partial',
               usage,
               outputText: text,
               reason: '上游流截断',
+              billable: true,
             });
-          } else {
-            // 上游空流：错误事件 + 释放预留（无产出不扣费，取消应退款）
             controller.enqueue(
-              encodeSseEvent({ type: 'error', error: '模型未返回任何内容，请重试' })
+              encodeSseEvent({ type: 'warning', warning: '回答在此处被截断，内容可能不完整' })
             );
-            await ctx.onFinish({
+            controller.enqueue(encodeSseEvent(terminal));
+          } else {
+            // 上游空流：错误终态 + 释放预留（无产出不扣费，取消应退款）
+            terminalSent = true;
+            const terminal = await ctx.onFinish({
               outcome: 'failed',
               usage: null,
               outputText: '',
               reason: '模型未返回任何内容',
+              billable: true,
+              errorMessage: '模型未返回任何内容，请重试',
             });
+            controller.enqueue(encodeSseEvent(terminal));
           }
           controller.close();
         } catch (error) {
           console.error('[chat] 豆包流错误:', error);
           // 有产出（正文或推理，D1）→ partial；完全无产出 → failed（取消应退款），结算交给 handler 侧 QuotaSession
-          await ctx.onFinish({
-            outcome: text || reasoning ? 'partial' : 'failed',
-            usage,
-            outputText: text,
-            reason: error instanceof Error ? error.message : String(error),
-          });
-          controller.error(error);
+          const reason = error instanceof Error ? error.message : String(error);
+          // 终态只发一次：若异常路径之前已发出终态帧，不再补发第二帧（ADR-0074）
+          if (!terminalSent) {
+            terminalSent = true;
+            try {
+              const terminal = await ctx.onFinish({
+                outcome: text || reasoning ? 'partial' : 'failed',
+                usage,
+                outputText: text,
+                reason,
+                billable: true,
+                errorMessage: text || reasoning ? undefined : reason,
+              });
+              controller.enqueue(encodeSseEvent(terminal));
+            } catch {
+              // 兜底：完成事实上报失败时仍发唯一终态帧，避免前端无限等待。
+              // 配额释放由 chat-handler 的 onFinish 统一兜底（幂等 release），
+              // 本层不再自行结算，也不绕过完成生命周期。
+              controller.enqueue(
+                encodeSseEvent({ type: 'stream_end', outcome: 'failed', error: reason })
+              );
+            }
+          }
+          // 用 close 而非 error 收尾：error 会清空已入队帧，导致唯一终态帧读不到
+          controller.close();
         } finally {
           reader.releaseLock();
         }

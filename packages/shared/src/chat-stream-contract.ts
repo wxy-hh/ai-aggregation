@@ -28,20 +28,20 @@ import {
 //   - plan_step_update 智能体检查点状态跃迁更新事件（可重复出现；agent 模式专用；实时同步单步状态与摘要）
 //   - tool_approval_request 写操作审批请求（可出现一次；agent 模式专用；ADR-0041）：
 //                      需审批的 Webhook 工具被调用时下发，此时请求尚未出站；
-//                      其后流以 done 正常结束，用户确认后由新请求携带凭证恢复
+//                      其后流以唯一终止事件正常结束，用户确认后由新请求携带凭证恢复
 //   - warning          警告信息（可重复出现；不终止流）
-//   - error            错误（终止事件；随后可选跟 done 帧，消费方在 error 处即终止）
-//   - done             正常终止（终止事件；流中最后一个事件）
+//   - stream_end       唯一终止事件（ADR-0074；一次流恰好一次，且必须是最后一个事件）
+//                      携带显式 outcome（success / partial / failed / stopped 传输语义）、
+//                      可选展示用量与可选用户可读错误文案。
 //
 // 状态机约束（消费端 consumeChatResponse 强制执行）：
-//   - 终止事件 = done | error，每个流只允许出现一次，且必须是最后一个事件；
+//   - 终止事件 = stream_end，每个流只允许出现一次，且必须是最后一个事件；
 //   - 流 EOF（网络关闭）时若未收到任何终止事件，视为上游被截断，消费端必须抛错，
 //     禁止把「无内容空回答」当作成功；
-//   - 消费端解析到 error 时必须抛错并终止；
+//   - 消费端收到 outcome 为 failed 或 stopped 的终止事件时必须抛错并终止；
 //   - 消费端收到未知事件类型时必须显式忽略（协议前向演进时旧端优雅降级）。
 //
 // 线协议：单帧单事件，`data: <JSON>\n\n`；
-// 兼容帧：`data: [DONE]`（等价 done，历史遗留，仅解析侧保留）；
 // 心跳行：实现可能在事件帧之间穿插 `: ping` 注释心跳行，消费方应按 SSE 规范忽略注释行。
 // ============================================
 
@@ -237,7 +237,7 @@ export type ChatStreamPlanStepUpdateEvent = {
   summary?: string;
 };
 
-/** 聊天流式用量统计（done 帧携带） */
+/** 聊天流式展示用量统计（由唯一终止事件 stream_end 携带） */
 export interface ChatStreamUsage {
   inputTokens: number | null;
   outputTokens: number | null;
@@ -259,12 +259,18 @@ export type ChatStreamRunAttachedEvent = {
   resumed: boolean;
 };
 
-/** 正常终止事件 */
-export type ChatStreamDoneEvent = { type: 'done'; usage?: ChatStreamUsage };
+/** 唯一终止事件（ADR-0074）：一次聊天流的结构化完成声明 */
+export type ChatStreamTerminalEvent = {
+  type: 'stream_end';
+  /** 传输层完成语义：success 正常结束 / partial 部分交付 / failed 失败 / stopped 主动停止 */
+  outcome: 'success' | 'partial' | 'failed' | 'stopped';
+  /** 本轮展示用量（仅正常结束或部分交付时有值） */
+  usage?: ChatStreamUsage;
+  /** 用户可读的中文错误文案（失败时给出） */
+  error?: string;
+};
 /** 警告事件（不终止流） */
 export type ChatStreamWarningEvent = { type: 'warning'; warning: string };
-/** 错误事件（终止流） */
-export type ChatStreamErrorEvent = { type: 'error'; error: string };
 
 /** 聊天流式事件联合类型 — 编码（后端）与解码（前端）共用同一类型，杜绝双端字符串漂移 */
 export type ChatStreamEvent =
@@ -280,15 +286,8 @@ export type ChatStreamEvent =
   | ChatStreamPlanCreatedEvent
   | ChatStreamPlanStepUpdateEvent
   | ChatStreamRunAttachedEvent
-  | ChatStreamDoneEvent
-  | ChatStreamWarningEvent
-  | ChatStreamErrorEvent;
-
-/** 终止事件：done / error。作为「流终止」状态条件，供消费端判别 */
-export type ChatStreamTerminalEvent = Extract<
-  ChatStreamEvent,
-  { type: 'done' } | { type: 'error' }
->;
+  | ChatStreamTerminalEvent
+  | ChatStreamWarningEvent;
 
 /**
  * 解析单个 SSE data: 帧的 JSON payload（已 JSON.parse 的结果）为契约事件。
@@ -296,7 +295,7 @@ export type ChatStreamTerminalEvent = Extract<
  * 返回值说明：
  * - 合法的契约事件（见文件头部枚举）→ 对应事件对象；
  * - null → 非 JSON 对象、未知事件类型或字段不合法。消费端必须显式忽略并继续等待
- *   终止事件（未知类型不代表流结束；只有 done/error/[DONE] 才结束流）。
+ *   终止事件（未知类型不代表流结束；只有 stream_end 才结束流）。
  */
 export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
   if (typeof payload !== 'object' || payload === null) return null;
@@ -470,7 +469,20 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
       if (typeof ev.resumed !== 'boolean') return null;
       return { type: 'run_attached', runId: ev.runId, resumed: ev.resumed };
     }
-    case 'done': {
+    case 'stream_end': {
+      const outcome = ev.outcome;
+      if (
+        outcome !== 'success' &&
+        outcome !== 'partial' &&
+        outcome !== 'failed' &&
+        outcome !== 'stopped'
+      ) {
+        return null;
+      }
+      const terminal: ChatStreamTerminalEvent = { type: 'stream_end', outcome };
+      if (typeof ev.error === 'string' && ev.error.length > 0) {
+        terminal.error = ev.error;
+      }
       if (typeof ev.usage === 'object' && ev.usage !== null) {
         const u = ev.usage as Record<string, unknown>;
         const isValidTokenNumber = (v: unknown): v is number =>
@@ -483,33 +495,28 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
           isValidSubToken(u.outputTokens) &&
           typeof u.estimated === 'boolean'
         ) {
-          return {
-            type: 'done',
-            usage: {
-              inputTokens: u.inputTokens,
-              outputTokens: u.outputTokens,
-              totalTokens: u.totalTokens,
-              estimated: u.estimated,
-            },
+          terminal.usage = {
+            inputTokens: u.inputTokens,
+            outputTokens: u.outputTokens,
+            totalTokens: u.totalTokens,
+            estimated: u.estimated,
           };
         }
       }
-      return { type: 'done' };
+      return terminal;
     }
     case 'warning':
       return typeof ev.warning === 'string' ? { type: 'warning', warning: ev.warning } : null;
-    case 'error':
-      return typeof ev.error === 'string' ? { type: 'error', error: ev.error } : null;
     default:
       return null;
   }
 }
 
-/** 是否为流终止事件（done/error） */
+/** 是否为流终止事件（stream_end） */
 export function isChatStreamTerminalEvent(
   event: ChatStreamEvent
 ): event is ChatStreamTerminalEvent {
-  return event.type === 'done' || event.type === 'error';
+  return event.type === 'stream_end';
 }
 
 /**

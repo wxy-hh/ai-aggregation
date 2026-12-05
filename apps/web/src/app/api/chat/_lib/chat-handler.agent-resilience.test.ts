@@ -128,7 +128,7 @@ describe('Agent 运行时连接韧性（HTTP 级）', () => {
         stream: async () =>
           new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+              controller.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
               controller.close();
             },
           }),
@@ -323,7 +323,7 @@ describe('并发与过载保护（ADR-0061 / 工单 06）', () => {
         stream: async () =>
           new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+              controller.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
               controller.close();
             },
           }),
@@ -380,7 +380,7 @@ describe('运行时韧性的边界回归（工单 07 / 11）', () => {
   it('断点挂载已完成运行不会再次结算', async () => {
     const registry = createRunRegistry({ createRunId: () => 'run-settled' });
     const run = registry.start({ userId: 'test-user-id', conversationId: 'conv-settled' })!;
-    run.append(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+    run.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
     run.finalize('completed');
 
     const resume = createAgentResumeHandler({
@@ -403,7 +403,7 @@ describe('运行时韧性的边界回归（工单 07 / 11）', () => {
         stream: async () =>
           new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+              controller.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
               controller.close();
             },
           }),

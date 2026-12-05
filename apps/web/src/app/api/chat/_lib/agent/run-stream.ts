@@ -1,64 +1,49 @@
 /**
- * 运行事件流的泵与订阅 — ADR-0061 / 工单 01
+ * 运行事件流的泵与订阅 — ADR-0061 / 工单 01 / ADR-0074
  *
  * 执行流不再等于 HTTP 响应：
  * - pumpRunStream 与响应无关地读取编排器输出，逐帧追加到运行事件日志；
  * - createRunSubscriptionStream 把事件日志包装成 SSE 响应流，首帧为 run_attached；
  * - 订阅者取消只影响本次响应，不中止运行。
+ *
+ * ADR-0074：传输层不再从 SSE 字节反解终态。运行终态由完成事实裁决后经
+ * 显式的终态信号交给泵；事件日志里的唯一终止帧只负责重放与关闭订阅。
  */
 
 import { encodeSseEvent } from '../sse';
 import type { LiveRunHandle, RunRegistry } from './run-registry';
 
-type TerminalStatus = 'completed' | 'failed';
-
-/** 从单个完整 SSE 帧中识别终态 */
-function terminalTypeOfFrame(frame: Uint8Array | string): TerminalStatus | null {
-  const text = typeof frame === 'string' ? frame : new TextDecoder().decode(frame);
-  for (const block of text.split('\n\n')) {
-    const dataLines = block
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith('data:'));
-    if (dataLines.length === 0) continue;
-    const payload = dataLines.map((line) => line.slice(5).trimStart()).join('\n');
-    if (!payload) continue;
-    try {
-      const event = JSON.parse(payload) as { type?: unknown };
-      if (event.type === 'done') return 'completed';
-      if (event.type === 'error') return 'failed';
-    } catch {
-      // 非 JSON 帧（如心跳注释）忽略
-    }
-  }
-  return null;
+/**
+ * 把公共终止事件的传输 outcome 映射为 LiveRun 终态。
+ *
+ * ADR-0074：`stopped` 只属传输终态，不进入计费三态；这里显式收敛为
+ * LiveRun 的 `aborted`，让「传输终态 → 运行终态」成为可单点断言的纯映射。
+ */
+export function mapTerminalOutcomeToLiveRunStatus(
+  outcome: 'success' | 'partial' | 'failed' | 'stopped'
+): RunTerminalStatus {
+  if (outcome === 'failed') return 'failed';
+  if (outcome === 'stopped') return 'aborted';
+  return 'completed';
 }
 
-/** 从跨 chunk 的文本缓冲中提取终态，并返回未消费的尾部 */
-function consumeTerminal(buffer: string): { rest: string; terminal: TerminalStatus | null } {
-  let rest = buffer;
-  let terminal: TerminalStatus | null = null;
-  let index = rest.indexOf('\n\n');
-  while (index >= 0) {
-    const block = rest.slice(0, index);
-    rest = rest.slice(index + 2);
-    const detected = terminalTypeOfFrame(block);
-    if (detected) terminal = detected;
-    index = rest.indexOf('\n\n');
-  }
-  return { rest, terminal };
-}
+/** 传输层运行终态：与 LiveRun 的终态集合一致 */
+export type RunTerminalStatus = 'completed' | 'aborted' | 'failed';
 
 /**
  * 把编排器输出泵入运行事件日志。
  *
  * 该函数返回后泵仍在后台执行；调用方不得依赖响应生命周期。
+ *
+ * @param getTerminal 读取完成事实裁决的终态（ADR-0074）：由编排器在发出唯一
+ *   终止帧后写入，传输层不再自行从字节猜测；未给出时按 failed 收尾。
  */
-export function pumpRunStream(source: ReadableStream<Uint8Array>, run: LiveRunHandle): void {
+export function pumpRunStream(
+  source: ReadableStream<Uint8Array>,
+  run: LiveRunHandle,
+  getTerminal?: () => RunTerminalStatus | undefined
+): void {
   const reader = source.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let terminal: TerminalStatus | null = null;
 
   void (async () => {
     try {
@@ -68,29 +53,24 @@ export function pumpRunStream(source: ReadableStream<Uint8Array>, run: LiveRunHa
         if (!value) continue;
 
         run.append(value);
-        buffer += decoder.decode(value, { stream: true });
-        const consumed = consumeTerminal(buffer);
-        buffer = consumed.rest;
-        if (consumed.terminal) terminal = consumed.terminal;
       }
     } catch {
-      // 源流异常时补一条终态错误帧，保证订阅者能收尾
-      run.append(encodeSseEvent({ type: 'error', error: '智能体运行中断，请稍后重试' }));
-      terminal = 'failed';
+      // 源流异常时补一条唯一终态错误帧，保证订阅者能收尾
+      run.append(
+        encodeSseEvent({
+          type: 'stream_end',
+          outcome: 'failed',
+          error: '智能体运行中断，请稍后重试',
+        })
+      );
     } finally {
       try {
         reader.releaseLock();
       } catch {
         // 忽略释放锁异常
       }
-      // 正常完成优先；用户中止次之；其余按终止帧或失败收尾
-      const status =
-        terminal === 'completed'
-          ? 'completed'
-          : run.controller.signal.aborted
-            ? 'aborted'
-            : (terminal ?? 'failed');
-      run.finalize(status);
+      // 终态由完成事实裁决给出；编排异常路径未给出时按 failed 收尾
+      run.finalize(getTerminal?.() ?? 'failed');
     }
   })();
 }
@@ -142,16 +122,23 @@ export function createRunSubscriptionStream(
         }
       };
 
-      const subscription = registry.subscribe(runId, userId, (frame) => {
-        if (!enqueue(frame)) return;
-        if (terminalTypeOfFrame(frame)) close();
-      });
+      const subscription = registry.subscribe(
+        runId,
+        userId,
+        (frame) => {
+          enqueue(frame);
+        },
+        // 终态由运行注册表显式广播（ADR-0074）：订阅据此关闭响应，
+        // 传输层不解析 SSE 字节推导终态。
+        () => close()
+      );
 
       if (!subscription) {
         enqueue(encodeSseEvent({ type: 'run_attached', runId, resumed }));
         enqueue(
           encodeSseEvent({
-            type: 'error',
+            type: 'stream_end',
+            outcome: 'failed',
             error: options.unavailableError ?? '任务已不可用，可重新执行',
           })
         );
@@ -162,12 +149,10 @@ export function createRunSubscriptionStream(
       unsubscribe = subscription.unsubscribe;
       enqueue(encodeSseEvent({ type: 'run_attached', runId, resumed }));
 
+      // 重放历史帧：终态帧已在日志中，按序重放即可；
+      // 运行已终态时 subscribe 会立即回调 onTerminal，这里只补一次关闭兜底。
       for (const frame of subscription.frames) {
         if (!enqueue(frame)) return;
-        if (terminalTypeOfFrame(frame)) {
-          close();
-          return;
-        }
       }
 
       if (subscription.status !== 'running') {

@@ -145,12 +145,12 @@ describe('TC04: 智能体环境探针与自动优雅降级', () => {
         return new ReadableStream<Uint8Array>({
           async start(controller) {
             controller.enqueue(encodeSseEvent({ type: 'text-delta', text: '极速回答内容' }));
-            await ctx.onFinish({
+            const terminal = await ctx.onFinish({
               outcome: 'success',
               usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18, estimated: false },
               outputText: '极速回答内容',
             });
-            controller.enqueue(encodeSseEvent({ type: 'done' }));
+            controller.enqueue(encodeSseEvent(terminal));
             controller.close();
           },
         });

@@ -493,7 +493,7 @@ describe('Agent 模式远程 MCP 主接缝测试（工单 04）', () => {
           new ReadableStream({
             start(c) {
               c.enqueue(new TextEncoder().encode('data: {"type":"text-delta","text":"普通"}\n\n'));
-              c.enqueue(new TextEncoder().encode('data: {"type":"done"}\n\n'));
+              c.enqueue(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
               c.close();
             },
           }),
@@ -508,7 +508,7 @@ describe('Agent 模式远程 MCP 主接缝测试（工单 04）', () => {
 
     const res = await handler(makeAgentRequest());
     const events = await readSseEvents(res);
-    expect(events.some((e) => e.type === 'done')).toBe(true);
+    expect(events.some((e) => e.type === 'stream_end')).toBe(true);
     // 只有第 1 步决策 + 收尾步（第 2 次 streamText 调用未挂 tools，不会发出第 4 次工具调用）
     expect(serverHandle.counters.toolsCall).toBe(3);
 
@@ -914,7 +914,7 @@ describe('Agent 模式远程 MCP 主接缝测试（工单 04）', () => {
     const tc10Res = await throwCloseHandler(makeAgentRequest({ conversationId: 'conv-throw-close' }));
     expect(tc10Res.status).toBe(200);
     const tc10Events = await readSseEvents(tc10Res);
-    expect(tc10Events.some((e) => e.type === 'done')).toBe(true);
+    expect(tc10Events.some((e) => e.type === 'stream_end')).toBe(true);
     expect(throwCloseCount).toBe(1);
     warnSpy.mockRestore();
 

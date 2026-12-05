@@ -13,7 +13,7 @@
 
 // ─── 类型 ───
 
-import type { ChatStreamErrorEvent, ChatStreamTextDeltaEvent } from './chat-stream-contract';
+import type { ChatStreamTextDeltaEvent } from './chat-stream-contract';
 import { normalizeUsage } from './usage-normalize';
 
 export type DestinyProvider = 'doubao' | 'deepseek';
@@ -39,12 +39,13 @@ export type ModelUsage = {
   totalTokens: number;
 };
 
-// text-delta / error 与聊天契约（见 chat-stream-contract.ts）同形同义，直接复用，
-// 保证事件名与字段单一来源；done 额外携带 usage（BFF 内部结算用，不外发到前端）。
+// text-delta 与聊天契约（见 chat-stream-contract.ts）同形同义，直接复用，
+// 保证事件名与字段单一来源；内部 done 额外携带 usage（BFF 内部结算用，不外发到前端），
+// 内部 error 事件也不是公共聊天流终止事件（公共终止事件只有 stream_end，ADR-0074）。
 export type ModelStreamEvent =
   | ChatStreamTextDeltaEvent
   | { type: 'done'; usage: ModelUsage | null; rawUsage?: unknown }
-  | ChatStreamErrorEvent;
+  | { type: 'error'; error: string };
 
 export type JsonSchemaRef = {
   name: string;

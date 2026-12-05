@@ -143,7 +143,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
 
   it('链式增量发送：首轮全量且带 maxToolCalls，次轮仅回发增量工具结果带 previousResponseId 与 maxToolCalls', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock
       .mockReturnValueOnce(
@@ -206,7 +206,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
 
   it('收尾步同样链式且无 maxToolCalls：用尽决策步后收尾步仅回发工具结果、带上一步响应 id 且不带 tools 与 maxToolCalls', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 前 3 次决策步均返回工具调用，耗尽常规决策轮次（AGENT_MAX_STEPS = 5：3 轮常规 + 1 步自愈预留 + 1 步收尾）
     // 传入不同的 input 参数，避免触发 runner 的重复调用去重保护
@@ -260,9 +260,57 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
     expect(fifthCall.providerOptions?.openai?.maxToolCalls).toBeUndefined();
   });
 
+  it('用户停止且异常中断无产出：完成事实声明 stopped 传输终态且不携带失败文案（ADR-0074）', async () => {
+    const registry = createToolRegistry([fakeToolSpec]);
+    type FinishFact = {
+      outcome: string;
+      terminalOutcome?: string;
+      errorMessage?: string;
+    };
+    const onFinishMock = vi.fn(async (_fact: FinishFact) => ({
+      type: 'stream_end',
+      outcome: 'success',
+    } as const));
+
+    // 已中止的信号 + 流内抛错：走异常收尾路径，且无产出
+    const controller = new AbortController();
+    controller.abort();
+
+    streamTextMock.mockReturnValueOnce({
+      fullStream: (async function* () {
+        throw new Error('上游连接中断');
+      })(),
+      toolCalls: Promise.resolve([]),
+      usage: Promise.resolve(DEFAULT_USAGE),
+      finishReason: Promise.resolve('error'),
+      response: Promise.resolve({ id: 'resp_1', messages: [{ role: 'assistant', content: 'x' }] }),
+    });
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '测试' }],
+      stepOutputLimit: 2048,
+      signal: controller.signal,
+      errorId: 'test',
+      runtime: await testRuntime(registry),
+      onFinish: onFinishMock,
+    });
+
+    await readSseEvents(stream);
+
+    expect(onFinishMock).toHaveBeenCalledTimes(1);
+    const fact = onFinishMock.mock.calls[0][0];
+    // 传输终态为 stopped（不进入计费三态枚举）
+    expect(fact.terminalOutcome).toBe('stopped');
+    // 停止终态不得携带失败文案：前端在 stopped 时优先展示 error 字段
+    expect(fact.errorMessage).toBeUndefined();
+  });
+
   it('finishReason other 按正常完成：单次决策输出文本，事件流无 warning 且 onFinish 标记 success', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeResult({
@@ -296,7 +344,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
 
   it('finishReason length 触发截断 warning：单次决策输出文本被截断，事件流包含 warning 且文案含截断', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeResult({
@@ -328,7 +376,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
 
   it('收尾步输出包含 <artifact> 标签时，流式下发 artifact_* 事件且剔除普通正文', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 模拟决策步无工具，收尾步产出研报
     streamTextMock.mockReturnValueOnce(
@@ -406,7 +454,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
       signal: new AbortController().signal,
       errorId: 'test',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
     });
 
     const events = await readSseEvents(stream);
@@ -433,7 +481,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
     };
 
     const registry = createToolRegistry([imageToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 第 1 步调用生图工具，第 2 步收尾输出
     streamTextMock
@@ -499,7 +547,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
 
   it('无响应 id 时回退全量发送：两次调用响应均不带 id 时，第 2 次调用全量回发历史与中间消息且无 previousResponseId', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 两次调用的 response 均不带 id 属性
     streamTextMock
@@ -638,7 +686,7 @@ describe('web_search providerExecuted 映射', () => {
 
   it('事件成对映射 + query 摘要', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeStreamResult({
@@ -712,7 +760,7 @@ describe('web_search providerExecuted 映射', () => {
 
   it('providerExecuted-only 步骤路由为最终回答', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeStreamResult({
@@ -762,7 +810,7 @@ describe('web_search providerExecuted 映射', () => {
 
   it('providerExecuted 不计入自有工具上限', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 决策步返回 2 个 providerExecuted 的 web_search + 3 个自有 test_tool 调用（共 5 个）
     streamTextMock
@@ -838,7 +886,7 @@ describe('web_search providerExecuted 映射', () => {
 
   it('searchCalls 只数 web_search', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeStreamResult({
@@ -895,7 +943,7 @@ describe('web_search providerExecuted 映射', () => {
 
   it('query 缺失兜底', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeStreamResult({
@@ -944,7 +992,7 @@ describe('web_search providerExecuted 映射', () => {
 
   it('providerExecuted-only 且无文本：不终结，链上补引导语续跑一轮', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock
       .mockReturnValueOnce(
@@ -1011,7 +1059,7 @@ describe('web_search providerExecuted 映射', () => {
   describe('场景能力包专属注入与 8 步扩容 (ADR-0014 / 工单 01)', () => {
     it('决策步应注入能力包专属 systemPrompt', async () => {
       const registry = createToolRegistry([fakeToolSpec]);
-      const onFinishMock = vi.fn(async () => {});
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
       streamTextMock.mockReturnValueOnce(
         makeFakeStreamResult({
@@ -1045,7 +1093,7 @@ describe('web_search providerExecuted 映射', () => {
 
     it('deep-research 场景下，effectiveMaxSteps 取 8 步，允许执行多轮决策直至收尾', async () => {
       const registry = createToolRegistry([fakeToolSpec]);
-      const onFinishMock = vi.fn(async () => {});
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
       // 8 步 = 6 轮常规工具调用 + 1 步自愈预留（质检通过时不使用）+ 1 轮收尾步（共 7 次 streamText）
       for (let i = 1; i <= 6; i++) {
@@ -1119,7 +1167,7 @@ describe('web_search providerExecuted 映射', () => {
         })),
       };
       const registry = createToolRegistry([toolSpec]);
-      const onFinishMock = vi.fn();
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
       streamTextMock.mockReturnValueOnce(
         makeFakeResult({
@@ -1161,13 +1209,13 @@ describe('可观测性 Generation 记录（工单 01）', () => {
       execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: '完成' })),
     };
     const registry = createToolRegistry([fakeToolSpec]);
-    const mockGeneration = { update: vi.fn(), end: vi.fn() };
-    const mockSpan = { update: vi.fn(), end: vi.fn() };
+    const mockGeneration = { update: vi.fn(async () => {}), end: vi.fn(async () => {}) };
+    const mockSpan = { update: vi.fn(async () => {}), end: vi.fn(async () => {}) };
     const mockTrace: any = {
       generation: vi.fn(() => mockGeneration),
       span: vi.fn(() => mockSpan),
-      update: vi.fn(),
-      end: vi.fn(),
+      update: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
     };
 
     streamTextMock.mockReturnValueOnce(
@@ -1186,7 +1234,7 @@ describe('可观测性 Generation 记录（工单 01）', () => {
       signal: new AbortController().signal,
       errorId: 'test-err',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
       trace: mockTrace,
     });
 
@@ -1240,7 +1288,7 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
 
   it('1. 质检打回触发自愈回路与1次硬熔断 (TC02-1)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 1. 首轮决策：调用搜索工具检索 A 和 B
     streamTextMock.mockReturnValueOnce(
@@ -1330,7 +1378,7 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
       summaryForDisplay: '抓取失败：HTTP 404',
     });
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 首轮决策一次申请 3 个工具调用，全部失败后熔断
     streamTextMock.mockReturnValueOnce(
@@ -1388,7 +1436,7 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
       summaryForDisplay: '抓取失败：HTTP 404',
     });
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     streamTextMock.mockReturnValueOnce(
       makeFakeResult({
@@ -1447,7 +1495,7 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
 
   it('4. 复检仍失败不再自愈并注入局限性约束收尾 (TC02-4 / P-W8)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 首轮决策：检索 A 与 B
     streamTextMock.mockReturnValueOnce(
@@ -1524,7 +1572,7 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
 
   it('2. 步数耗尽平滑注入局限性收尾 (TC02-2)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 设置 maxSteps: 2（只允许 1 次决策步 + 1 次收尾步）
     // 决策步调用工具
@@ -1588,7 +1636,7 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
 
   it('3. 纯直接回答跳过质检节点 (TC02-3)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
     // 模型在第 1 轮决策步直接输出回答，未发起任何工具调用
     streamTextMock.mockReturnValueOnce(
@@ -1685,7 +1733,7 @@ describe('TC03: 质检流式通知、思考区呈现与正文纯净性', () => {
       signal: new AbortController().signal,
       errorId: 'test-tc03-1',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
     });
 
     const events = await readSseEvents(stream);
@@ -1739,7 +1787,7 @@ describe('TC03: 质检流式通知、思考区呈现与正文纯净性', () => {
       signal: new AbortController().signal,
       errorId: 'test-tc03-3',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
     });
     const events = await readSseEvents(stream);
 
@@ -1784,7 +1832,7 @@ describe('TC03: 质检流式通知、思考区呈现与正文纯净性', () => {
       signal: new AbortController().signal,
       errorId: 'test-tc03-4',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
     });
     const events = await readSseEvents(stream);
 
@@ -1829,7 +1877,7 @@ describe('TC03: 质检流式通知、思考区呈现与正文纯净性', () => {
       signal: new AbortController().signal,
       errorId: 'test-tc03-2',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
     });
 
     const events = await readSseEvents(stream);
@@ -1858,13 +1906,13 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
 
   it('1. Langfuse独立Generation记录 (TC04-1)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const mockGeneration = { update: vi.fn(), end: vi.fn() };
-    const mockSpan = { update: vi.fn(), end: vi.fn() };
+    const mockGeneration = { update: vi.fn(async () => {}), end: vi.fn(async () => {}) };
+    const mockSpan = { update: vi.fn(async () => {}), end: vi.fn(async () => {}) };
     const mockTrace: any = {
       generation: vi.fn(() => mockGeneration),
       span: vi.fn(() => mockSpan),
-      update: vi.fn(),
-      end: vi.fn(),
+      update: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
     };
 
     streamTextMock
@@ -1894,7 +1942,7 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
       signal: new AbortController().signal,
       errorId: 'test-obs',
       runtime: await testRuntime(registry),
-      onFinish: vi.fn(async () => {}),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
       trace: mockTrace,
     });
 
@@ -1910,12 +1958,12 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
 
   it('2. onFinish与Trace元数据持久化 (TC04-2)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
-    const onFinishMock = vi.fn(async () => {});
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
     const mockTrace: any = {
-      generation: vi.fn(() => ({ end: vi.fn() })),
-      span: vi.fn(() => ({ end: vi.fn(), update: vi.fn() })),
-      update: vi.fn(),
-      end: vi.fn(),
+      generation: vi.fn(() => ({ end: vi.fn(async () => {}) })),
+      span: vi.fn(() => ({ end: vi.fn(async () => {}), update: vi.fn(async () => {}) })),
+      update: vi.fn(async () => {}),
+      end: vi.fn(async () => {}),
     };
 
     streamTextMock
@@ -1979,7 +2027,7 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
   describe('自适应两阶段收敛与截断规避机制 (ADR-0009 / ADR-0039)', () => {
     it('1. 零工具极简问答：首轮决策直接输出文本时，单步极速交付为最终回答，不触发收尾步且无 agent_note', async () => {
       const registry = createToolRegistry([fakeToolSpec]);
-      const onFinishMock = vi.fn(async () => {});
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
       streamTextMock.mockReturnValueOnce(
         makeFakeResult({
@@ -2025,7 +2073,7 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
 
     it('2. 多轮工具调研：经历工具执行后，决策步停止调用工具时下发思考小结并自动转入 8192 Token 独立收尾步，彻底规避 2048 截断', async () => {
       const registry = createToolRegistry([fakeToolSpec]);
-      const onFinishMock = vi.fn(async () => {});
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
       // 第 1 步：模型调用检索工具
       // 第 2 步：模型判定信息已充足，输出阶段小结（无工具调用）

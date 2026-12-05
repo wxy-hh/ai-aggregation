@@ -148,3 +148,13 @@ describe('运行注册表', () => {
     expect(registry.subscribe(run.runId, 'u2', () => {})).toBeNull();
   });
 });
+
+describe('mapTerminalOutcomeToLiveRunStatus (ADR-0074 / TC04-7)', () => {
+  it('传输终态到 LiveRun 终态的映射是单一纯函数', async () => {
+    const { mapTerminalOutcomeToLiveRunStatus } = await import('./run-stream');
+    expect(mapTerminalOutcomeToLiveRunStatus('success')).toBe('completed');
+    expect(mapTerminalOutcomeToLiveRunStatus('partial')).toBe('completed');
+    expect(mapTerminalOutcomeToLiveRunStatus('failed')).toBe('failed');
+    expect(mapTerminalOutcomeToLiveRunStatus('stopped')).toBe('aborted');
+  });
+});

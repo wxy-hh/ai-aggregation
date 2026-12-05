@@ -68,7 +68,8 @@ describe('TC04: 客户端 Chat Store 计划消费、持久化与干预动作', (
         });
 
         send({
-          type: 'done',
+          type: 'stream_end',
+          outcome: 'success',
         });
         controller.close();
       },
