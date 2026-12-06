@@ -95,7 +95,8 @@ describe('chat-store Artifacts 状态机与工作台联动 (ADR-0015)', () => {
           status: 'complete',
         });
         send({
-          type: 'done',
+          type: 'stream_end',
+          outcome: 'success',
         });
         controller.close();
       },
@@ -310,7 +311,7 @@ describe('chat-store 产物收尾可信化与版本引擎接入 (ADR-0037 / 工�
       deltaEvent('第二次'),
       deltaEvent('的输出'),
       endEvent('complete'),
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     expect(outcome).toBe('sent');
     const [art] = session.getArtifacts();
@@ -352,7 +353,7 @@ describe('chat-store 产物收尾可信化与版本引擎接入 (ADR-0037 / 工�
 
   it('流正常结束但产物未收到 artifact_end 时也被收尾，不残留 streaming', async () => {
     const session = makeSession();
-    await session.run([startEvent(), deltaEvent('没等到结束帧'), { type: 'done' }]);
+    await session.run([startEvent(), deltaEvent('没等到结束帧'), { type: 'stream_end', outcome: 'success' }]);
     const [art] = session.getArtifacts();
     expect(art.status).toBe('error');
     expect(art.content).toBe('没等到结束帧');
@@ -360,11 +361,11 @@ describe('chat-store 产物收尾可信化与版本引擎接入 (ADR-0037 / 工�
 
   it('产物以 error 结束（输出触顶）时：全新产物状态为 error，已有产物保持上一版且不入链', async () => {
     const fresh = makeSession();
-    await fresh.run([startEvent('new'), deltaEvent('被截断', 'new'), endEvent('error', 'new'), { type: 'done' }]);
+    await fresh.run([startEvent('new'), deltaEvent('被截断', 'new'), endEvent('error', 'new'), { type: 'stream_end', outcome: 'success' }]);
     expect(fresh.getArtifacts()[0].status).toBe('error');
 
     const existing = makeSession([completeArtifact()]);
-    await existing.run([startEvent(), deltaEvent('被截断'), endEvent('error'), { type: 'done' }]);
+    await existing.run([startEvent(), deltaEvent('被截断'), endEvent('error'), { type: 'stream_end', outcome: 'success' }]);
     const [art] = existing.getArtifacts();
     expect(art.status).not.toBe('streaming');
     expect(art.content).toBe('旧版正文');
@@ -423,7 +424,7 @@ describe('chat-store 章节补丁接入 (ADR-0037 / 工单 03)', () => {
       patchStart('## 第二章'),
       deltaEvent('## 第二章\n二章新正文\n'),
       endEvent('complete'),
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     expect(outcome).toBe('sent');
     const [art] = session.getArtifacts();
@@ -440,7 +441,7 @@ describe('chat-store 章节补丁接入 (ADR-0037 / 工单 03)', () => {
       patchStart('## 第三章'),
       deltaEvent('## 第三章\n新\n'),
       endEvent('complete'),
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     const [art] = session.getArtifacts();
     expect(art.content).toBe(PATCH_DOC);
@@ -557,7 +558,7 @@ describe('chat-store 章节补丁结果埋点 (ADR-0037 §8 / TC12)', () => {
 
   it('[TC12-4] 补丁应用成功上报 artifact.patch_applied，属性只含类型、版本序号与区间', async () => {
     const session = makeSession([completeArtifact(PATCH_DOC)]);
-    await session.run([patchStart('## 第二章'), deltaEvent('## 第二章\n新\n'), endEvent('complete'), { type: 'done' }]);
+    await session.run([patchStart('## 第二章'), deltaEvent('## 第二章\n新\n'), endEvent('complete'), { type: 'stream_end', outcome: 'success' }]);
 
     expect(eventsOf()).toEqual(['artifact.patch_applied']);
     const props = trackerMock.trackEvent.mock.calls[0][1];
@@ -566,7 +567,7 @@ describe('chat-store 章节补丁结果埋点 (ADR-0037 §8 / TC12)', () => {
 
   it('[TC12-4] 补丁失败上报 artifact.patch_failed，序列化后不含失败章节标题原文', async () => {
     const session = makeSession([completeArtifact(PATCH_DOC)]);
-    await session.run([patchStart('## 第五章'), deltaEvent('## 第五章\n新\n'), endEvent('complete'), { type: 'done' }]);
+    await session.run([patchStart('## 第五章'), deltaEvent('## 第五章\n新\n'), endEvent('complete'), { type: 'stream_end', outcome: 'success' }]);
 
     expect(eventsOf()).toEqual(['artifact.patch_failed']);
     const json = JSON.stringify(trackerMock.trackEvent.mock.calls[0][1]);
@@ -583,7 +584,7 @@ describe('chat-store 章节补丁结果埋点 (ADR-0037 §8 / TC12)', () => {
       patchStart('## 第九章'),
       deltaEvent('## 第九章\n x\n'),
       endEvent('complete'),
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     expect(eventsOf()).toEqual(['artifact.patch_applied', 'artifact.patch_failed']);
   });
@@ -592,5 +593,40 @@ describe('chat-store 章节补丁结果埋点 (ADR-0037 §8 / TC12)', () => {
     const session = makeSession([completeArtifact(PATCH_DOC)]);
     await session.run([patchStart('## 第二章'), deltaEvent('## 第二章\n写了一半'), 'abort']);
     expect(eventsOf()).toEqual([]);
+  });
+});
+
+describe('ADR-0074 产物错误状态与唯一终止事件共存 (TC06-5/6)', () => {
+  const terminal = (outcome: 'success' | 'failed') => ({
+    type: 'stream_end',
+    outcome,
+    ...(outcome === 'failed' ? { error: '上游失败' } : {}),
+  });
+
+  it('artifact_end(error) + stream_end(success)：产物为 error，消费侧以唯一终态正常收尾', async () => {
+    const session = makeSession();
+    const result = await session.run([
+      startEvent('rpt'),
+      deltaEvent('半截内容', 'rpt'),
+      endEvent('error', 'rpt'),
+      terminal('success'),
+    ]);
+    // 消费侧只按 stream_end 收尾：正常返回 sent（未把终态帧误判为截断）
+    expect(result).toBe('sent');
+    // artifact_end(error) 的产物错误语义保留，不被成功终态覆盖
+    expect(session.getArtifacts()[0].status).toBe('error');
+  });
+
+  it('artifact_end(error) + stream_end(failed)：产物为 error，消费侧以失败终态收尾', async () => {
+    const session = makeSession();
+    const result = await session.run([
+      startEvent('rpt'),
+      deltaEvent('半截内容', 'rpt'),
+      endEvent('error', 'rpt'),
+      terminal('failed'),
+    ]);
+    // 失败终态由消费侧抛出并被会话捕获为 failed
+    expect(result).toBe('failed');
+    expect(session.getArtifacts()[0].status).toBe('error');
   });
 });

@@ -33,8 +33,13 @@ export class XunfeiAdapter implements ChatProviderAdapter {
       onText: (chunk) => { text += chunk; },
       onDone: async () => {
         // 流正常结束：报告 success，结算交由 handler 侧 QuotaSession 处理
-        await ctx.onFinish({ outcome: 'success', usage, outputText: text });
-        return resolveChatStreamUsage(usage, ctx.messages, text);
+        return ctx.onFinish({
+          outcome: 'success',
+          usage,
+          outputText: text,
+          billable: true,
+          displayUsage: resolveChatStreamUsage(usage, ctx.messages, text),
+        });
       },
       onError: async (err) => {
         console.error('[chat] 讯飞流式错误:', {
@@ -42,11 +47,14 @@ export class XunfeiAdapter implements ChatProviderAdapter {
           error: err instanceof Error ? err.message : String(err),
         });
         // 有输出文本 → partial；完全无输出 → failed（取消应退款）
-        await ctx.onFinish({
+        const reason = err instanceof Error ? err.message : String(err);
+        return ctx.onFinish({
           outcome: text ? 'partial' : 'failed',
           usage,
           outputText: text,
-          reason: err instanceof Error ? err.message : String(err),
+          reason,
+          billable: true,
+          errorMessage: text ? undefined : reason,
         });
       },
     });

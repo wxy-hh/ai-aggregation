@@ -112,7 +112,7 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
 
   it('3. 拒绝后发送下一条消息，请求历史含「用户拒绝了执行 X」 (TC08-3)', async () => {
     useChatStore.setState({ activeConversationId: 'conv-1', messages: pausedMessages() });
-    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '好的' }, { type: 'done' }]));
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '好的' }, { type: 'stream_end', outcome: 'success' }]));
 
     useChatStore.getState().rejectApproval('a-1');
     await useChatStore.getState().sendMessage('那就不发了');
@@ -124,7 +124,7 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
 
   it('4. 确认卡片发起的恢复请求携带审批凭证、对话历史与计划已完成检查点 (TC08-4)', async () => {
     useChatStore.setState({ activeConversationId: 'conv-1', messages: pausedMessages(makeApproval(), true) });
-    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '已通知' }, { type: 'done' }]));
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '已通知' }, { type: 'stream_end', outcome: 'success' }]));
 
     await useChatStore.getState().confirmApproval('a-1');
 
@@ -198,7 +198,7 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
             expiresAt: Date.now() + 10 * 60 * 1000,
           },
         },
-        { type: 'done' },
+        { type: 'stream_end', outcome: 'success' },
       ])
     );
 
@@ -213,7 +213,7 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
 
   it('9. 用户发送的普通聊天请求体不含审批凭证字段 (TC08-9)', async () => {
     useChatStore.setState({ activeConversationId: 'conv-1', messages: pausedMessages() });
-    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '好' }, { type: 'done' }]));
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '好' }, { type: 'stream_end', outcome: 'success' }]));
 
     await useChatStore.getState().sendMessage('继续聊别的');
 
@@ -224,7 +224,7 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
 
   it('10. 发送新消息后，此前待确认的卡片置为已失效 (TC08-10)', async () => {
     useChatStore.setState({ activeConversationId: 'conv-1', messages: pausedMessages() });
-    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '好' }, { type: 'done' }]));
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '好' }, { type: 'stream_end', outcome: 'success' }]));
 
     await useChatStore.getState().sendMessage('继续聊别的');
 
@@ -245,7 +245,7 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
     expect(state.messages.find((m) => m.id === 'a-1')?.approval?.status).toBe('pending');
     expect(state.error?.message).toContain('请稍后重试');
     // 再次确认能重新发出恢复请求
-    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '已通知' }, { type: 'done' }]));
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse([{ type: 'text-delta', text: '已通知' }, { type: 'stream_end', outcome: 'success' }]));
     await useChatStore.getState().confirmApproval('a-1');
     expect(mockedAuthFetch).toHaveBeenCalledTimes(2);
   });

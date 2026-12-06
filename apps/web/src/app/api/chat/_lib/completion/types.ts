@@ -9,7 +9,6 @@ import type {
   PersistMemoryTurnInput,
   PersistMemoryTurnResult,
 } from '@repo/db';
-import type { ChatStreamFinish } from '../types';
 
 /**
  * 聊天完成生命周期执行上下文
@@ -31,8 +30,12 @@ export interface ChatCompletionContext {
   modelName: string;
   /** 消息列表（用于提取 goalText 与计费元数据） */
   messages: Array<{ role?: string; content?: string }>;
-  /** 配额会话管理器实例 */
-  reservedSession: QuotaSession;
+  /**
+   * 配额会话管理器实例（可选）。
+   * 无计费完成事实（FAQ / 合规短路）没有预留，故为 undefined；
+   * 有计费完成事实必须提供（ADR-0074）。
+   */
+  reservedSession?: QuotaSession;
   /** 会话记忆检索开关（由调用方透传；缺省时内部单查用户表兜底） */
   memorySearchEnabled?: boolean;
   /** Agent 模式运行上下文配置（可选） */

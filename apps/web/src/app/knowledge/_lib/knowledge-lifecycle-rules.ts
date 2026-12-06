@@ -97,6 +97,7 @@ export type RefreshActionType =
   | 'url_import_success'
   | 'metadata_update_success'
   | 'kb_create_success'
+  | 'doc_delete_success'
   | 'top_refresh_click'
   | 'tab_doc_refresh_click';
 
@@ -118,6 +119,7 @@ export function resolveRefreshScope(
   switch (action) {
     case 'file_upload_success':
     case 'url_import_success':
+    case 'doc_delete_success':
       return {
         reloadKnowledgeBases: true,
         reloadDocuments: true,

@@ -9,6 +9,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  applyArtifactEvent,
   findSectionRange,
   parseMarkdownHeadings,
   type ChatStreamEvent,
@@ -22,13 +23,14 @@ import {
 import {
   aggregateMetrics,
   analyzeRun,
+  buildInitialArtifact,
   collectUnchangedBlocks,
   failedRun,
   splitIntoBlocks,
 } from './metrics';
 import { buildConclusion, buildReport } from './report';
 import { MIN_RUNS_FULL_SET, parseArgs, runCli, type CliDeps } from './cli';
-import { buildEvalArtifactPrompt, simulateModelEvents } from './runner';
+import { buildEvalArtifactPrompt, collectChatEvents, simulateModelEvents } from './runner';
 
 const caseById = (id: string): PatchEvalCase => {
   const found = PATCH_EVAL_CASES.find((c) => c.id === id);
@@ -152,7 +154,7 @@ describe('[TC14-2] 度量函数与手算一致', () => {
   it('A 正确补丁：应用 1/1、未改块 5/5、未用整篇替换', () => {
     const run = analyzeRun(single, 0, [
       ...patchEvents('report', single.title, SECTION, `${SECTION}\n改写后的竞争格局。\n`),
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     expect(run).toMatchObject({
       expectedSections: 1,
@@ -167,7 +169,7 @@ describe('[TC14-2] 度量函数与手算一致', () => {
   it('B 标题抄错：应用 0/1、记录 not-found 失败，当前版不变所以未改块仍 5/5', () => {
     const run = analyzeRun(single, 1, [
       ...patchEvents('report', single.title, '## 第三章 竞争态势', '## 第三章 竞争态势\n新内容\n'),
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     expect(run.appliedSections).toBe(0);
     expect(run.patchFailures).toEqual([{ section: '## 第三章 竞争态势', reason: 'not-found' }]);
@@ -179,7 +181,7 @@ describe('[TC14-2] 度量函数与手算一致', () => {
       { type: 'artifact_start', artifact: { id: 'report', type: 'markdown', title: single.title } },
       { type: 'artifact_delta', id: 'report', delta: '# 新能源汽车行业研究\n\n只剩一句话。\n' },
       { type: 'artifact_end', id: 'report', status: 'complete' },
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ]);
     expect(run.usedFullReplacement).toBe(true);
     expect(run.appliedSections).toBe(0);
@@ -408,5 +410,123 @@ describe('[TC14-5] 评测脚本不进入常规测试与构建管线', () => {
     expect(rootScripts['artifact-patch:eval']).toContain('eval-artifact-patch.mts');
     const turbo = readFileSync(resolve(repoRoot, 'turbo.json'), 'utf-8');
     expect(turbo).not.toContain('artifact-patch');
+  });
+});
+
+describe('ADR-0074 评测事件序列与唯一终态 (TC06-8/9/10)', () => {
+  const single = caseById('single-01');
+  const SECTION = '## 第三章 竞争格局';
+  const patchedBody = `${SECTION}\n改写后的竞争格局。\n`;
+
+  const successEvents = (): ChatStreamEvent[] => [
+    ...patchEvents('report', single.title, SECTION, patchedBody),
+    { type: 'stream_end', outcome: 'success' },
+  ];
+
+  function makeDeps(events: ChatStreamEvent[]) {
+    const logs: string[] = [];
+    const deps: CliDeps = {
+      runReal: vi.fn(async () => events),
+      simulate: () => events,
+      writeReport: vi.fn(),
+      log: (message) => logs.push(message),
+      error: vi.fn(),
+      now: () => new Date('2026-10-29T08:00:00Z'),
+      model: { provider: 'deepseek', model: 'deepseek-flash' },
+    };
+    return { deps, logs };
+  }
+
+  it('stream_end(success) 结尾：analyzeRun 按产物事件计算真实度量，cli 不记失败', async () => {
+    const events = successEvents();
+    const run = analyzeRun(single, 0, events);
+    expect(run).toMatchObject({
+      appliedSections: 1,
+      unchangedTotal: 5,
+      unchangedPreserved: 5,
+      usedFullReplacement: false,
+      truncated: false,
+    });
+
+    const { deps, logs } = makeDeps(events);
+    expect(await runCli(['--confirm-real-run', '--cases', 'single-01', '--runs', '1'], deps)).toBe(0);
+    expect(logs.join('\n')).toContain('| 有效运行 / 作废运行 | 1 / 0 |');
+  });
+
+  it('旧 done 帧结尾：collectChatEvents 不产出公共终态，cli 失败终态判定不触发', async () => {
+    const frames = [
+      ...patchEvents('report', single.title, SECTION, patchedBody),
+      { type: 'done' },
+    ];
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(frames.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''))
+        );
+        controller.close();
+      },
+    });
+
+    const collected = await collectChatEvents(stream);
+    expect(collected.map((event) => event.type)).toEqual([
+      'artifact_start',
+      'artifact_delta',
+      'artifact_end',
+    ]);
+    expect(collected.some((event) => event.type === 'stream_end')).toBe(false);
+
+    const { deps, logs } = makeDeps(collected);
+    expect(await runCli(['--confirm-real-run', '--cases', 'single-01', '--runs', '1'], deps)).toBe(0);
+    expect(logs.join('\n')).toContain('| 有效运行 / 作废运行 | 1 / 0 |');
+  });
+
+  it('stream_end(stopped) 结尾：运行被中止，本次运行作废不进分母（ADR-0074）', async () => {
+    // 传输终态 stopped：本地超时中止或用户停止，运行未走到自然结束
+    const events: ChatStreamEvent[] = [
+      ...patchEvents('report', single.title, SECTION, patchedBody),
+      { type: 'stream_end', outcome: 'stopped' },
+    ];
+
+    const { deps, logs } = makeDeps(events);
+    expect(await runCli(['--confirm-real-run', '--cases', 'single-01', '--runs', '1'], deps)).toBe(1);
+    expect(logs.join('\n')).toContain('| 有效运行 / 作废运行 | 0 / 1 |');
+  });
+
+  it('stream_end(partial) 结尾：异常中断的运行作废，不按完整成功样本计入分母（ADR-0074）', async () => {
+    // 计费三态 partial：异常中断且有产出，产物与度量不完整
+    const events: ChatStreamEvent[] = [
+      ...patchEvents('report', single.title, SECTION, patchedBody),
+      { type: 'stream_end', outcome: 'partial' },
+    ];
+
+    const { deps, logs } = makeDeps(events);
+    expect(await runCli(['--confirm-real-run', '--cases', 'single-01', '--runs', '1'], deps)).toBe(1);
+    expect(logs.join('\n')).toContain('| 有效运行 / 作废运行 | 0 / 1 |');
+  });
+
+  it('artifact_end(error) 与 stream_end(success) 并存：已应用补丁不回滚，usedFullReplacement=false', () => {
+    const events: ChatStreamEvent[] = [
+      ...patchEvents('report', single.title, SECTION, patchedBody),
+      // 补丁已 complete 后迟到的错误帧：status 非 streaming，必须原样忽略
+      { type: 'artifact_end', id: 'report', status: 'error' },
+      { type: 'stream_end', outcome: 'success' },
+    ];
+
+    const pool = events.reduce(
+      (artifacts, event) => applyArtifactEvent(artifacts, event, 2),
+      [buildInitialArtifact(single)]
+    );
+    const artifact = pool.find((candidate) => candidate.id === 'report');
+    expect(artifact?.content).toContain('改写后的竞争格局');
+    expect(artifact?.status).toBe('complete');
+    expect(artifact?.patchDraft).toBeUndefined();
+
+    const run = analyzeRun(single, 0, events);
+    expect(run).toMatchObject({
+      appliedSections: 1,
+      usedFullReplacement: false,
+      truncated: false,
+    });
   });
 });

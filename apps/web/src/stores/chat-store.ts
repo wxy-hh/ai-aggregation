@@ -5,7 +5,14 @@ import type { Attachment, Message, ProviderName } from '@/types/chat-message';
 import { getConversationPort } from './conversation-port';
 import { createChatHistoryItem } from '@/lib/utils/history-helpers';
 import { toArchivedMessages } from '@/lib/conversation/message-snapshots';
-import { streamChatResponse, type StreamChatRequest } from '@/lib/utils/chat-stream';
+import {
+  abortAgentRun,
+  attachAgentRunWithReconnect,
+  resumeAgentRun,
+  streamChatResponse,
+  type StreamChatRequest,
+  type StreamChatResponseHandlers,
+} from '@/lib/utils/chat-stream';
 import { checkAndWarnLowBalance } from '@/lib/billing/balance-warning';
 import { useSettingsStore } from '@/stores/settings-store';
 import { trackArtifactEvent } from '@/lib/events/artifact-events';
@@ -106,6 +113,8 @@ export interface ChatState {
   interruptAndResumeWithPlan: (messageId: string, modifiedPlan: AgentPlan) => Promise<void>; // 用户干预计划并中止续跑 (AGENT-PLAN-DAG / ADR-0038)
   confirmApproval: (messageId: string) => Promise<ChatStreamOutcome | 'skipped'>; // 确认写操作审批：发起恢复请求 (AGENT-HITL-ACTION / ADR-0041)
   rejectApproval: (messageId: string) => void; // 拒绝写操作审批：纯前端终止，不发请求 (AGENT-HITL-ACTION / ADR-0041)
+  attachAgentRun: (runId: string, assistantId: string) => Promise<void>; // 断点挂载并重建助手消息 (ADR-0061)
+  resumePendingRuns: () => void; // 网络恢复/回到前台时重试待挂载运行 (ADR-0061)
 
   // ========== 生命周期管理 ==========
   loadConversation: (
@@ -129,6 +138,12 @@ export interface ChatStreamSessionDeps {
   /** 用 updater 改消息列表，返回新列表（供完成/失败后同步到会话列表） */
   updateMessages: (updater: (messages: Message[]) => Message[]) => Message[];
   setError: (error: Error | null) => void;
+  /** 恢复输入草稿（409 并发保护用） */
+  setInput?: (input: string) => void;
+  /** 同会话已有运行：移除本轮占位并挂载现有任务（409 并发保护用） */
+  onRunInProgress?: (runId: string, assistantId: string) => void;
+  /** 传输中断但运行可能仍在后台：交由挂载重连状态机继续（ADR-0061 / 工单 04） */
+  onRunDetached?: (runId: string, assistantId: string) => void;
   activeConversationId: () => string | null;
   /** 获取当前会话产物池快照（可选） */
   getArtifacts?: () => Artifact[];
@@ -170,8 +185,444 @@ interface ContentFlushEntry {
 
 const contentFlushState = new Map<string, ContentFlushEntry>();
 
+/** 正在挂载的 runId 集合：防止打开会话与网络恢复等触发源重复订阅同一运行 */
+const attachingRunIds = new Set<string>();
+/** 当前挂载会话的中止信号：用户停止时终止重连与事件消费 */
+let attachAbortController: AbortController | null = null;
+/** 用户主动停止的 runId：传输错误不得把它误判为可重连 */
+const userStoppedRunIds = new Set<string>();
+
 /** 合帧兜底时暂存的最新流式产出（code-review Standards 轴：复用 ContentFlushEntry 同构类型，消灭匿名类型） */
 type LatestStreamContent = Pick<ContentFlushEntry, 'text' | 'reasoning'>;
+
+// ==================== 共享流事件应用编排（StreamEventApplier） ====================
+// Q1-A：把实时请求与重连挂载两条来源的事件应用与收尾收敛到一处；
+// 传输包装、重连状态机、快进/落盘节奏差异留在各调用方（ADR-0045 / ADR-0061）。
+// 领域投影规则仍来自 chat-projectors.ts 的纯函数，本编排器不复制第二套规则。
+
+/** 一次运行的语义终态事实：由调用方按各自生命周期判定后传入共享收尾器 */
+export type StreamTerminalFact =
+  | { kind: 'done'; usage?: ChatStreamUsage }
+  | { kind: 'aborted' }
+  | { kind: 'stopped' }
+  | { kind: 'failed'; retainContent?: boolean }
+  | { kind: 'unavailable' }
+  | { kind: 'reconnect-failed' }
+  | { kind: 'detached' };
+
+export interface StreamEventApplierConfig {
+  deps: ChatStreamSessionDeps;
+  assistantId: string;
+  /** 落盘出口：由调用方注入（实时侧走 ConversationPort，Attach 侧走自己的 persist） */
+  persist: (next: Message[]) => void;
+  /** 事件来源：影响推理计时、埋点与快进节奏（Q2 白名单 / Q3 阶段化节奏） */
+  source: 'live' | 'replay';
+  /** 可注入的内容刷新调度器（默认 rAF 包装） */
+  scheduleFlush?: (cb: () => void) => () => void;
+  /** 是否上报运行/补丁埋点：重放来源应关闭，避免重复上报（Q2 白名单） */
+  trackMetrics?: boolean;
+  /** 章节补丁埋点回调（实时侧注入，默认不启用） */
+  onPatchReport?: (
+    event: 'artifact.patch_applied' | 'artifact.patch_failed',
+    payload: { type: Artifact['type']; versionSeq: number; contentLength: number }
+  ) => void;
+  /** 完成率埋点回调：由调用方注入，重放来源不触发（Q2 白名单） */
+  onRunMetric?: (payload: {
+    planId: string;
+    durationMs: number;
+    stepCount: number;
+    completionRate: number;
+  }) => void;
+}
+
+export interface StreamEventApplier {
+  /** 统一的 StreamChatResponseHandlers：两个来源共用同一套事件分发 */
+  handlers: StreamChatResponseHandlers;
+  /** 统一收尾：工具归一 / 计划终态 / 产物收尾 / 用量落盘 */
+  finalize: (fact: StreamTerminalFact) => Message[];
+  /** 重连重建或收尾前清理待刷新合帧，防止旧文本覆写（Q3-A rAF 跨重试污染） */
+  resetFlush: () => LatestStreamContent | undefined;
+  /** 只 patch 连接层运行态标记（重连次数/不可用/放弃），由 Attach 生命周期调用 */
+  patchConnectionState: (patch: Partial<Message>) => void;
+  /** 当前累计正文（供 Attach 全量替换语义兜底） */
+  getContent: () => string;
+}
+
+/**
+ * 创建共享事件应用编排器。
+ *
+ * 领域投影经 chat-projectors.ts 纯函数；本函数只编排「事件 → 状态增量 → 落盘/收尾」。
+ * `ChatStreamSessionDeps` 签名保持不变（ADR-0045 §3），不引入平行 Store。
+ */
+export function createStreamEventApplier(config: StreamEventApplierConfig): StreamEventApplier {
+  const { deps, assistantId, persist, source, trackMetrics = true } = config;
+  const scheduleFlush = config.scheduleFlush ?? defaultScheduleFlush;
+  const isReplay = source === 'replay';
+  // 每个编排器实例以干净的计时/合帧状态起步，避免同 assistantId 的两次运行互相污染（TC01）
+  contentFlushState.delete(assistantId);
+  reasoningTimingState.delete(assistantId);
+
+  let streamUsage: ChatStreamUsage | undefined;
+  let content = '';
+  let noteConsumed = 0;
+  // 章节补丁埋点已上报游标：artifactId -> 已上报条数（避免重放或多次 end 重复上报）
+  const reportedPatchCounts = new Map<string, number>();
+  // 快进窗口：重放来源的历史帧一次性灌入，合帧折叠且静默，末尾由 finalize 一次性落盘（Q3-A）。
+  // 退出不依赖分隔事件（协议没有）：首个距节流基准 ≥ 1s 的正文帧自然切回常规 1s 节流——
+  // 仍在后台运行的 run 在终态到来前也会逐步落盘（spec §3「仍在跑则自然进入常规节流」/ US 8）
+  let lastPersistAt = isReplay ? Date.now() : 0;
+  /** 是否仍处于重放快进窗口（实时来源恒为 false） */
+  let fastForwarding = isReplay;
+
+  /**
+   * 快进窗口的纯客户端退出判定：重放来源的正文帧距节流基准 ≥ 1s 时关闭快进。
+   * 只关标志、不动基准——退出帧紧接着会被下方 1s 节流分支捕获（同一条件成立）
+   * 而立即落盘，并由该分支推进基准，恢复常规节奏。
+   */
+  const exitFastForwardIfElapsed = (now: number) => {
+    if (!fastForwarding || now - lastPersistAt < 1000) return;
+    fastForwarding = false;
+  };
+
+  /** 低频事件（工具/计划/审批/产物关联）共用：更新 state 后立即落盘 */
+  const projectAndPersist = (
+    projector: (messages: readonly Message[]) => { messages: Message[]; changed: boolean }
+  ) => {
+    let changed = false;
+    const next = deps.updateMessages((messages) => {
+      const res = projector(messages);
+      changed = res.changed;
+      return res.messages;
+    });
+    if (changed) persist(next);
+    return next;
+  };
+
+  const persistNow = (next: Message[]) => {
+    if (fastForwarding) return; // 快进静默，不逐帧落盘
+    persist(next);
+  };
+
+  const updateAssistant = (updater: (m: Message) => Message) => {
+    const next = deps.updateMessages((messages) =>
+      messages.map((m) => (m.id === assistantId ? updater(m) : m))
+    );
+    persistNow(next);
+    return next;
+  };
+
+  /** 收尾残留的流式产物（正常结束缺 end 帧、中止、失败共用） */
+  const finalizeArtifacts = (): Artifact[] | undefined => {
+    const before = deps.getArtifacts?.();
+    if (!before) return undefined;
+    const res = projectFinalizeArtifacts(before);
+    if (res.changed) deps.updateArtifacts?.(() => res.artifacts);
+    return res.artifacts;
+  };
+
+  /** 把合帧兜底的最新正文/推理与冻结后的推理时长合并进消息（失败/中止收尾前调用） */
+  const mergeLatestAndClear = (reasoningDurationMs?: number) => {
+    const latest = flushLatestContentAndClear(assistantId);
+    if (latest !== undefined || reasoningDurationMs !== undefined) {
+      deps.updateMessages((messages) =>
+        messages.map((m) =>
+          m.id === assistantId ? mergeLatestStreamContent(m, latest, reasoningDurationMs) : m
+        )
+      );
+    }
+    return latest;
+  };
+
+  /** 统一收尾：按语义终态事实产出唯一变更，并驱动落盘 */
+  const finalize = (fact: StreamTerminalFact): Message[] => {
+    const reasoningDurationMs = isReplay ? undefined : freezeReasoningDuration(assistantId);
+    const latest = flushLatestContentAndClear(assistantId);
+    const artifacts = finalizeArtifacts();
+    const finalUsage =
+      (fact.kind === 'done' ? fact.usage : undefined) ?? streamUsage;
+
+    // 两个非终态：detached 马上转 Attach，不收敛计划；
+    // reconnect-failed 只清转圈态、保留待挂载标记，后续重连由 onRunAttached 全量重建
+    // （Q5 收尾矩阵；两者均不置 failed，避免被 message-item.tsx 误显为「生成中断」）。
+    if (fact.kind === 'detached') {
+      const pending = deps.updateMessages((messages) =>
+        messages.map((m) =>
+          m.id === assistantId
+            ? { ...m, isStreaming: false, failed: false, stopped: false, runPending: true }
+            : m
+        )
+      );
+      persist(pending);
+      return pending;
+    }
+    if (fact.kind === 'reconnect-failed') {
+      // 只清转圈态，保留待挂载标记并置重连放弃标记（重连入口 UI 的唯一开关，US 15）；
+      // 不置 failed，避免被 message-item.tsx 误显为「生成中断」。后续重连由 onRunAttached 全量重建。
+      // 计划同步收敛为终态（agent-plan-dag-fix-1 / TC02）：消息层已结束而计划仍停在运行中
+      // 构成用户可见矛盾；收敛口径与同分支「运行不可用」一致（本次挂载已放弃、待后续重建）。
+      const next = deps.updateMessages((messages) =>
+        messages.map((m) =>
+          m.id === assistantId
+            ? sanitizeToolCalls({
+                ...m,
+                ...(m.plan ? { plan: finalizePlanExecution(m.plan, 'aborted') } : {}),
+                isStreaming: false,
+                runPending: true,
+                failed: false,
+                runReconnectFailed: true,
+                reconnectingAttempt: undefined,
+              })
+            : m
+        )
+      );
+      deps.updateArtifacts?.(() => artifacts ?? deps.getArtifacts?.() ?? []);
+      persist(next);
+      return next;
+    }
+
+    const planStatus =
+      fact.kind === 'done'
+        ? ('completed' as const)
+        : fact.kind === 'failed'
+          ? ('failed' as const)
+          : ('aborted' as const);
+
+    // Attach 专有连接层运行态字段（spec §2 白名单：实时路径本就没有，不凭空写入）。
+    // 实时侧只清 stopUnconfirmed——它是实时 stop 5s 兜底可能残留的「停止待确认」标记，
+    // 服务端终态确认时须清；其余四个字段仅 Attach 收尾需要。
+    const connectionCleanup: Partial<Message> = isReplay
+      ? {
+          runPending: false,
+          runUnavailable: false,
+          reconnectingAttempt: undefined,
+          runReconnectFailed: false,
+          stopUnconfirmed: false,
+        }
+      : { stopUnconfirmed: false };
+    const statusFlags: Partial<Message> =
+      fact.kind === 'done'
+        ? { isStreaming: false, ...connectionCleanup }
+        : fact.kind === 'unavailable'
+          ? { isStreaming: false, stopped: true, ...connectionCleanup, runUnavailable: true }
+          : fact.kind === 'stopped'
+            ? { isStreaming: false, stopped: true, failed: false, ...connectionCleanup }
+            : fact.kind === 'failed'
+              ? { isStreaming: false, failed: true, ...connectionCleanup }
+              : { isStreaming: false, stopped: true, failed: false, ...connectionCleanup };
+
+    let finalMessages: Message[];
+    if (fact.kind === 'failed' && fact.retainContent === false) {
+      // 实时侧「空删有留」：零产出移除消息；Attach 侧永不走此分支（ADR-0061 §5）
+      finalMessages = deps.updateMessages((messages) =>
+        messages.filter((m) => m.id !== assistantId)
+      );
+    } else {
+      finalMessages = deps.updateMessages((messages) =>
+        messages.map((m) => {
+          if (m.id !== assistantId) return m;
+          const seeded = {
+            ...m,
+            ...(latest !== undefined ? { content: latest.text } : {}),
+            ...(latest?.reasoning !== undefined ? { reasoningContent: latest.reasoning } : {}),
+            ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
+          };
+          const finalized = projectFinalizeStreamingMessage(seeded, {
+            ...(latest !== undefined ? { latestText: latest.text } : {}),
+            ...(latest?.reasoning !== undefined ? { latestReasoning: latest.reasoning } : {}),
+            ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
+            ...(finalUsage ? { usage: finalUsage } : {}),
+            planStatus,
+          });
+          return { ...finalized, ...statusFlags };
+        })
+      );
+    }
+
+    const conversationId = deps.activeConversationId();
+    if (conversationId) persist(finalMessages);
+
+    // 完成率埋点只在实时真实运行上报一次（Q2 白名单）；
+    // 调用方注入回调时只经回调上报（含真实时长），未注入才直报兜底，避免双报
+    if (fact.kind === 'done' && trackMetrics && !isReplay) {
+      const finished = finalMessages.find((m) => m.id === assistantId);
+      if (finished?.plan) {
+        const payload = {
+          planId: finished.plan.id,
+          durationMs: 0,
+          stepCount: finished.plan.steps.length,
+          completionRate: calculatePlanCompletionRate(finished.plan.steps),
+        };
+        if (config.onRunMetric) {
+          config.onRunMetric(payload);
+        } else {
+          recordAgentRunMetric(payload);
+        }
+      }
+    }
+    contentFlushState.delete(assistantId);
+    reasoningTimingState.delete(assistantId);
+    return finalMessages;
+  };
+
+  const handlers: StreamChatResponseHandlers = {
+    onChunk: (text) => {
+      content = text;
+      if (!isReplay) freezeReasoningDuration(assistantId);
+      let entry = contentFlushState.get(assistantId);
+      if (!entry) {
+        entry = { text, raf: null };
+        contentFlushState.set(assistantId, entry);
+      }
+      entry.text = text;
+      scheduleEntryFlush(assistantId, entry, deps, scheduleFlush);
+      // 渲染与落盘分离：快进静默，实时 1s 节流（后台停帧时不受影响）
+      const now = Date.now();
+      exitFastForwardIfElapsed(now);
+      if (!fastForwarding && now - lastPersistAt >= 1000) {
+        lastPersistAt = now;
+        const conversationId = deps.activeConversationId();
+        if (conversationId) {
+          const persisted = deps
+            .getMessages()
+            .map((m) => (m.id === assistantId ? { ...m, content: text } : m));
+          persist(persisted);
+        }
+      }
+    },
+    onReasoning: (reasoning) => {
+      if (!isReplay) recordReasoningStart(assistantId);
+      let entry = contentFlushState.get(assistantId);
+      if (!entry) {
+        entry = { text: '', raf: null };
+        contentFlushState.set(assistantId, entry);
+      }
+      entry.reasoning = reasoning;
+      scheduleEntryFlush(assistantId, entry, deps, scheduleFlush);
+    },
+    onToolCall: (call) => {
+      projectAndPersist((msgs) => projectToolCall(msgs, assistantId, call));
+    },
+    onToolResult: (result) => {
+      projectAndPersist((msgs) => projectToolResult(msgs, assistantId, result));
+    },
+    onAgentNote: (accumulated) => {
+      const delta = accumulated.slice(noteConsumed);
+      noteConsumed = accumulated.length;
+      if (!delta) return;
+      projectAndPersist((msgs) => projectAgentNote(msgs, assistantId, delta));
+    },
+    onPlanCreated: (plan) => {
+      projectAndPersist((msgs) => projectPlanCreated(msgs, assistantId, plan));
+    },
+    onPlanStepUpdate: (stepId, status, summary) => {
+      projectAndPersist((msgs) => projectPlanStepUpdate(msgs, assistantId, stepId, status, summary));
+    },
+    onToolApprovalRequest: (approval) => {
+      projectAndPersist((msgs) => projectToolApprovalRequest(msgs, assistantId, approval));
+    },
+    onArtifactStart: (artifact) => {
+      deps.updateArtifacts?.((prev) => projectArtifactStart(prev, artifact, Date.now()));
+      deps.setActiveArtifactId?.(artifact.id);
+      deps.setWorkspaceOpen?.(true);
+      projectAndPersist((msgs) => projectAssociateArtifact(msgs, assistantId, artifact.id));
+    },
+    onArtifactDelta: (id, delta) => {
+      deps.updateArtifacts?.((prev) => projectArtifactDelta(prev, id, delta, Date.now()));
+    },
+    onArtifactEnd: (id, status) => {
+      const reportedBefore = reportedPatchCounts.get(id) ?? 0;
+      deps.updateArtifacts?.((prev) => projectArtifactEnd(prev, id, status, Date.now()));
+      const settled = deps.getArtifacts?.().find((a) => a.id === id);
+      const patchReport = settled?.patchReport ?? [];
+      if (trackMetrics && !isReplay && patchReport.length > reportedBefore) {
+        const versions = getArtifactVersions(settled!);
+        const base = {
+          type: settled!.type,
+          versionSeq: versions[versions.length - 1]?.seq ?? 1,
+          contentLength: settled!.content.length,
+        };
+        for (const result of patchReport.slice(reportedBefore)) {
+          config.onPatchReport?.(
+            result.status === 'applied' ? 'artifact.patch_applied' : 'artifact.patch_failed',
+            base
+          );
+        }
+      }
+      reportedPatchCounts.set(id, patchReport.length);
+      persistNow(deps.getMessages());
+    },
+    onRunAttached: (runId, resumed) => {
+      if (isReplay) {
+        if (!resumed) return;
+        // 重连重放：先清理待刷新合帧，再按 ADR-0061 全量重建消息（Q3-A 防旧文本覆写）；
+        // 每次重建把节流基准重置为当前时刻并重开快进窗口（新一轮尝试从历史帧重新灌入）
+        flushLatestContentAndClear(assistantId);
+        content = '';
+        noteConsumed = 0;
+        lastPersistAt = Date.now();
+        fastForwarding = true;
+        updateAssistant((m) => ({
+          ...m,
+          content: '',
+          reasoningContent: undefined,
+          reasoningDurationMs: undefined,
+          toolCalls: [],
+          agentNotes: [],
+          plan: undefined,
+          approval: undefined,
+          artifactIds: [],
+          citations: undefined,
+          usage: undefined,
+          truncationWarning: undefined,
+          isStreaming: true,
+          stopped: false,
+          failed: false,
+          runPending: true,
+          runUnavailable: false,
+        }));
+        return;
+      }
+      // 实时侧：初始请求只在本地快照写入 runId，不重建消息（ADR-0061 / 工单 01）
+      if (resumed) return;
+      projectAndPersist((msgs) => {
+        let changed = false;
+        const messages = msgs.map((m) => {
+          if (m.id !== assistantId || m.runId === runId) return m;
+          changed = true;
+          return { ...m, runId };
+        });
+        return { messages, changed };
+      });
+    },
+    onWarning: (warning) => {
+      updateAssistant((m) => ({ ...m, truncationWarning: warning }));
+    },
+    onDone: (usage) => {
+      streamUsage = usage;
+      fastForwarding = false;
+      // 记账 usage，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
+    },
+  };
+
+  return {
+    handlers,
+    finalize,
+    resetFlush: () => {
+      const latest = flushLatestContentAndClear(assistantId);
+      // 重连尝试重新灌入历史帧：重开快进窗口并重置节流基准（Q3-A）
+      lastPersistAt = Date.now();
+      fastForwarding = true;
+      return latest;
+    },
+    patchConnectionState: (patch) => {
+      const next = deps.updateMessages((messages) =>
+        messages.map((m) => (m.id === assistantId ? { ...m, ...patch } : m))
+      );
+      persistNow(next);
+    },
+    getContent: () => content,
+  };
+}
 
 /** 清理并取消某条消息的待刷新合帧，返回最后暂存的最新正文与推理（若有） */
 function flushLatestContentAndClear(
@@ -347,11 +798,6 @@ export async function runChatStreamSession(
   const port = getConversationPort();
 
   const streamStartTime = Date.now();
-  // 流中节流落盘：每秒最多同步一次会话列表，缩小刷新/切后台时部分内容丢失的窗口
-  let lastPersistAt = 0;
-  let streamUsage: ChatStreamUsage | undefined;
-  // 过程旁白累计值的已消费长度（onAgentNote 回调为累计值，按此切增量）
-  let agentNoteConsumedLength = 0;
   // 工具调用/结果/旁白三类低频事件共用的落盘出口：更新 state 后立即同步会话列表
   const persistConversation = (next: Message[]) => {
     const conversationId = deps.activeConversationId();
@@ -360,7 +806,7 @@ export async function runChatStreamSession(
       port.saveMessages(conversationId, next, currentArtifacts);
     }
   };
-  // 收尾残留的流式产物（正常结束缺 end帧、中止、失败共用）：
+  // 收尾残留的流式产物（AbortError 分支用）：
   // 有上一版则丢弃草稿保留上一版，全新产物保留半成品并标记未完成。返回当前产物池与是否有变化
   const finalizeArtifacts = (): { artifacts: Artifact[] | undefined; changed: boolean } => {
     const before = deps.getArtifacts?.();
@@ -373,165 +819,31 @@ export async function runChatStreamSession(
   };
   // 新一轮开始：清除上一轮的章节补丁合并标记与结果，使本轮补丁产生新版本（ADR-0037）
   deps.updateArtifacts?.((prev) => beginArtifactTurn(prev));
-  // 提炼不可变投影与持久化统一调度辅助函数（S-J4 / P-M1）
-  const projectAndPersist = (
-    projector: (messages: readonly Message[]) => { messages: Message[]; changed: boolean }
-  ) => {
-    let shouldPersist = false;
-    const next = deps.updateMessages((messages) => {
-      const res = projector(messages);
-      if (res.changed) shouldPersist = true;
-      return res.messages;
-    });
-    if (shouldPersist) persistConversation(next);
-  };
+
+  // S-H2 / P-M1：实时侧同样消费共享编排器，事件分发与收尾只有一份 glue；
+  // 409 并发、detached、用户停止、空删有留等生命周期判定仍留在本调用方。
+  const applier = createStreamEventApplier({
+    deps,
+    assistantId,
+    persist: persistConversation,
+    source: 'live',
+    scheduleFlush,
+    onPatchReport: (event, payload) => trackArtifactEvent(event, payload),
+    onRunMetric: (metric) => {
+      recordAgentRunMetric({
+        planId: metric.planId,
+        durationMs: Date.now() - streamStartTime,
+        stepCount: metric.stepCount,
+        completionRate: metric.completionRate,
+      });
+    },
+  });
 
   try {
-    await streamChatResponse(request, {
-      onChunk: (text) => {
-        // 分界点：首个 text-delta 到达即冻结推理时长（未开始推理时为空操作）
-        freezeReasoningDuration(assistantId);
+    await streamChatResponse(request, applier.handlers);
 
-        // 1. rAF 合帧：更新暂存最新文本并调度帧刷新，每帧最多触发一次 setState
-        let entry = contentFlushState.get(assistantId);
-        if (!entry) {
-          entry = { text, raf: null };
-          contentFlushState.set(assistantId, entry);
-        }
-        entry.text = text;
-        scheduleEntryFlush(assistantId, entry, deps, scheduleFlush);
-
-        // 2. 渲染与落盘分离：1s 节流落盘留在 onChunk 同步路径（后台停帧时不受影响）
-        // 基于 deps.getMessages 快照构造新消息列表并 emit，不经过 setState
-        const now = Date.now();
-        if (now - lastPersistAt >= 1000) {
-          lastPersistAt = now;
-          const conversationId = deps.activeConversationId();
-          if (conversationId) {
-            const currentMessages = deps.getMessages();
-            const persistedMessages = currentMessages.map((m) =>
-              m.id === assistantId ? { ...m, content: text } : m
-            );
-            port.saveMessages(conversationId, persistedMessages);
-          }
-        }
-      },
-      onReasoning: (reasoning) => {
-        // 首个推理增量到达：记录思考开始时间戳（store 内部变量，不持久化）
-        recordReasoningStart(assistantId);
-
-        // 推理走与正文相同的 rAF 合帧机制：独立累加器，与正文同帧提交，每帧最多一次 setState
-        let entry = contentFlushState.get(assistantId);
-        if (!entry) {
-          entry = { text: '', raf: null };
-          contentFlushState.set(assistantId, entry);
-        }
-        entry.reasoning = reasoning;
-        scheduleEntryFlush(assistantId, entry, deps, scheduleFlush);
-      },
-      onToolCall: (call) => {
-        // 工具调用开始：经纯投影器追加一条 running 记录（agent 模式）。
-        // 低频事件（一轮至多几次），直接落 state 与本地存储即可，不参与正文的合帧节流；
-        // 立即落盘是为了让「图片生成中」这类长耗时工具在刷新后仍有踪迹（spec §8）。
-        projectAndPersist((msgs) => projectToolCall(msgs, assistantId, call));
-      },
-      onToolResult: (result) => {
-        // 工具执行结束：经纯投影器更新终态，合并附件与引用字典
-        projectAndPersist((msgs) => projectToolResult(msgs, assistantId, result));
-      },
-      onAgentNote: (accumulatedNote) => {
-        // 过程旁白（agent 二期）：切出增量后经纯投影器更新
-        const delta = accumulatedNote.slice(agentNoteConsumedLength);
-        agentNoteConsumedLength = accumulatedNote.length;
-        if (!delta) return;
-        projectAndPersist((msgs) => projectAgentNote(msgs, assistantId, delta));
-      },
-      onArtifactStart: (artifact) => {
-        // 经版本引擎演进产物池：同 identifier 再生成从空草稿开始，不再拼接旧正文（ADR-0037）
-        deps.updateArtifacts?.((prev) => projectArtifactStart(prev, artifact, Date.now()));
-        deps.setActiveArtifactId?.(artifact.id);
-        deps.setWorkspaceOpen?.(true);
-
-        projectAndPersist((msgs) => projectAssociateArtifact(msgs, assistantId, artifact.id));
-      },
-      onArtifactDelta: (id, delta) => {
-        deps.updateArtifacts?.((prev) => projectArtifactDelta(prev, id, delta, Date.now()));
-      },
-      onArtifactEnd: (id, status) => {
-        const reportedBefore = deps.getArtifacts?.().find((a) => a.id === id)?.patchReport?.length ?? 0;
-        deps.updateArtifacts?.((prev) => projectArtifactEnd(prev, id, status, Date.now()));
-        // 章节补丁结果埋点：本次新增的每条结果各上报一次，失败事件不含章节标题（ADR-0037 §8）
-        const settled = deps.getArtifacts?.().find((a) => a.id === id);
-        if (settled?.patchReport) {
-          const versions = getArtifactVersions(settled);
-          const base = {
-            type: settled.type,
-            versionSeq: versions[versions.length - 1]?.seq ?? 1,
-            contentLength: settled.content.length,
-          };
-          for (const result of settled.patchReport.slice(reportedBefore)) {
-            trackArtifactEvent(
-              result.status === 'applied' ? 'artifact.patch_applied' : 'artifact.patch_failed',
-              base
-            );
-          }
-        }
-        persistConversation(deps.getMessages());
-      },
-      onPlanCreated: (plan) => {
-        projectAndPersist((msgs) => projectPlanCreated(msgs, assistantId, plan));
-      },
-      onPlanStepUpdate: (stepId, status, summary) => {
-        projectAndPersist((msgs) => projectPlanStepUpdate(msgs, assistantId, stepId, status, summary));
-      },
-      onToolApprovalRequest: (approval) => {
-        // 审批请求作为消息一等字段落盘（凭证只存在 approval 内，不写入 content）
-        projectAndPersist((msgs) => projectToolApprovalRequest(msgs, assistantId, approval));
-      },
-      onWarning: (warning) => {
-        deps.updateMessages((messages) =>
-          messages.map((m) => (m.id === assistantId ? { ...m, truncationWarning: warning } : m))
-        );
-      },
-      onDone: (usage) => {
-        streamUsage = usage;
-      },
-    });
-
-    // 完成：先 cancelAnimationFrame 并用最新正文/推理兜底 flush
-    // （合并写入最新 content、reasoningContent、reasoningDurationMs 与 usage，移除 isStreaming 标记）
-    const latest = flushLatestContentAndClear(assistantId);
-    // 分界点：done（首个 text-delta 未到达过的纯推理流在此冻结；已冻结则取原值）
-    const reasoningDurationMs = freezeReasoningDuration(assistantId);
-    const finalMessages = deps.updateMessages((messages) =>
-      messages.map((m) => {
-        if (m.id !== assistantId) return m;
-        // 统一收敛至纯函数流式消息收尾投影器（S-J3）
-        return projectFinalizeStreamingMessage(m, {
-          latestText: latest?.text,
-          latestReasoning: latest?.reasoning,
-          reasoningDurationMs,
-          usage: streamUsage,
-          planStatus: 'completed',
-        });
-      })
-    );
-    const finishedAssistantMsg = finalMessages.find((m) => m.id === assistantId);
-    if (finishedAssistantMsg?.plan) {
-      // 记录全周期完成率指标 (TC05-2 / [P-M6])
-      const rate = calculatePlanCompletionRate(finishedAssistantMsg.plan.steps);
-      recordAgentRunMetric({
-        planId: finishedAssistantMsg.plan.id,
-        durationMs: Date.now() - streamStartTime,
-        stepCount: finishedAssistantMsg.plan.steps.length,
-        completionRate: rate,
-      });
-    }
-    const conversationId = deps.activeConversationId();
-    if (conversationId) {
-      const currentArtifacts = finalizeArtifacts().artifacts;
-      port.saveMessages(conversationId, finalMessages, currentArtifacts);
-    }
+    // 完成：统一收尾交给共享编排器（flush 兜底 + 工具归一 + plan 终态 + usage + 产物收尾 + 一次性落盘）
+    const finalMessages = applier.finalize({ kind: 'done' });
     onDone?.(finalMessages);
     return 'sent';
   } catch (err) {
@@ -569,25 +881,73 @@ export async function runChatStreamSession(
       return 'aborted';
     }
 
-    deps.setError(err instanceof Error ? err : new Error('未知错误'));
-    // 失败收尾（有留空删）：有部分内容（正文/推理/工具记录任一）保留并标记 failed（用户已读内容不丢），空内容移除
-    const filtered = deps.updateMessages((messages) => {
-      const target = messages.find((m) => m.id === assistantId);
-      if (!target) return messages;
-      if (hasRetainableContent(target)) {
-        return messages.map((m) =>
-          m.id === assistantId
-            ? sanitizeToolCalls({ ...m, isStreaming: false, failed: true })
-            : m
-        );
-      }
-      return messages.filter((m) => m.id !== assistantId);
-    });
-    const failedArtifacts = finalizeArtifacts().artifacts;
-    const conversationId = deps.activeConversationId();
-    if (conversationId) {
-      port.saveMessages(conversationId, filtered, failedArtifacts);
+    // 用户主动停止后的服务端终态：按「已停止」统一收尾（工具归一/plan 终态/产物收尾），不显示为生成失败
+    const stoppedTarget = deps.getMessages().find((m) => m.id === assistantId);
+    const stoppedRunId = stoppedTarget?.runId;
+    // ADR-0074：服务端明确的 stream_end(outcome='stopped') 是停止终态，不是失败终态。
+    // 本端点过停止时由 userStoppedRunIds 命中；本端未点停止（他端停止 / 本地 abort 标记丢失）
+    // 时改由终态帧的 outcome 判定，两者都收敛为「已停止」，不得显示为「生成失败」。
+    const stoppedOutcome = (err as { outcome?: string }).outcome;
+    if (
+      (stoppedRunId && userStoppedRunIds.has(stoppedRunId)) ||
+      stoppedOutcome === 'stopped'
+    ) {
+      if (stoppedRunId) userStoppedRunIds.delete(stoppedRunId);
+      applier.finalize({ kind: 'stopped' });
+      return 'aborted';
     }
+
+    // 传输中断但运行可能仍在后台（刷新、锁屏、网络跳变）：保留待挂载标记，交给重连状态机
+    const detachedTarget = deps.getMessages().find((m) => m.id === assistantId);
+    const detachedRunId = detachedTarget?.runId;
+    const detachedStatus = (err as { status?: number }).status;
+    const detachedTerminal = (err as { terminal?: boolean }).terminal;
+    if (
+      detachedRunId &&
+      !userStoppedRunIds.has(detachedRunId) &&
+      !detachedTerminal &&
+      detachedStatus !== 401 &&
+      detachedStatus !== 403 &&
+      detachedStatus !== 410
+    ) {
+      // P-M2：detached 终态事实接入共享编排器（保留 runPending，不收敛 plan）
+      applier.finalize({ kind: 'detached' });
+      deps.onRunDetached?.(detachedRunId, assistantId);
+      return 'failed';
+    }
+
+    // 同会话已有任务（ADR-0061 / 工单 06）：不报错、不丢草稿，挂载现有运行
+    const conflictRunId = (err as { runId?: string }).runId;
+    const conflictStatus = (err as { status?: number }).status;
+    if (conflictStatus === 409 && typeof conflictRunId === 'string' && conflictRunId) {
+      const current = deps.getMessages();
+      const assistantIndex = current.findIndex((m) => m.id === assistantId);
+      const removedUser =
+        assistantIndex > 0 && current[assistantIndex - 1]?.role === 'user'
+          ? current[assistantIndex - 1]
+          : null;
+      const next = current.filter((message, index) => {
+        if (message.id === assistantId) return false;
+        if (removedUser && index === assistantIndex - 1) return false;
+        return true;
+      });
+      deps.updateMessages(() => next);
+      if (removedUser?.content) {
+        deps.setInput?.(removedUser.content);
+      }
+      const conversationId = deps.activeConversationId();
+      if (conversationId) {
+        port.saveMessages(conversationId, next, deps.getArtifacts?.());
+      }
+      deps.onRunInProgress?.(conflictRunId, assistantId);
+      return 'failed';
+    }
+
+    deps.setError(err instanceof Error ? err : new Error('未知错误'));
+    // P-M1 / spec §4：失败收尾统一走共享编排器（工具归一 + plan 收敛 failed + 产物收尾 + usage），
+    // 有部分内容保留并标记 failed，零产出按空删有留移除消息。
+    const failedTarget = deps.getMessages().find((m) => m.id === assistantId);
+    applier.finalize({ kind: 'failed', retainContent: failedTarget ? hasRetainableContent(failedTarget) : false });
     return 'failed';
   } finally {
     // 最终防御：确保清理模块级 Map 条目，防止内存泄漏
@@ -619,6 +979,34 @@ export const useChatStore = create<ChatState>((set, get) => {
       return next;
     },
     setError: (error) => set({ error }),
+    setInput: (input) => set({ input }),
+    onRunDetached: (runId, assistantId) => {
+      void get().attachAgentRun(runId, assistantId);
+    },
+    onRunInProgress: (runId, assistantId) => {
+      const existing = get().messages.find(
+        (message) => message.role === 'assistant' && message.runId === runId
+      );
+      if (existing) {
+        void get().attachAgentRun(runId, existing.id);
+        return;
+      }
+      const placeholder: Message = {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        isStreaming: true,
+        runId,
+        runPending: true,
+      };
+      const next = [...get().messages, placeholder];
+      set({ messages: next, isLoading: true });
+      const conversationId = get().activeConversationId;
+      if (conversationId) {
+        getConversationPort().saveMessages(conversationId, next, get().artifacts);
+      }
+      void get().attachAgentRun(runId, assistantId);
+    },
     activeConversationId: () => get().activeConversationId,
     getArtifacts: () => get().artifacts,
     updateArtifacts: (updater) => {
@@ -801,6 +1189,10 @@ export const useChatStore = create<ChatState>((set, get) => {
     // 加载历史对话
     // 用于从对话列表切换到某个历史对话（支持还原绑定的能力包、工具覆盖与产物池，ADR-0014 / ADR-0015）
     loadConversation: (id, messages, provider, model, capabilityPack, toolOverrides, artifacts) => {
+      // 刷新恢复时保留的待挂载运行（ADR-0061）：必须在清洗流式消息前捕获 runId
+      const pendingRun = messages.find(
+        (m) => m.role === 'assistant' && m.runId && (m.runPending || m.isStreaming)
+      );
       // 停止之前的AI生成（如果有）
       finalizeStreamingMessage();
       if (abortController) {
@@ -863,6 +1255,116 @@ export const useChatStore = create<ChatState>((set, get) => {
         isLoading: false, // 重置加载状态
         error: null, // 清空错误
       });
+
+      if (pendingRun?.runId) {
+        void get().attachAgentRun(pendingRun.runId, pendingRun.id);
+      }
+    },
+
+    // 断点挂载：重建既有助手消息并消费运行事件日志（ADR-0061 / 工单 03）
+    // Q1-A：事件应用与收尾统一走 createStreamEventApplier；重连状态机、连接层标记与
+    // 410/aborted/重连放弃的生命周期判定留在本调用方。
+    attachAgentRun: async (runId, assistantId) => {
+      if (attachingRunIds.has(runId)) return;
+      attachingRunIds.add(runId);
+      const attachController = new AbortController();
+      attachAbortController = attachController;
+
+      const deps = sessionDeps();
+      const port = getConversationPort();
+      const persist = (next: Message[]) => {
+        const conversationId = deps.activeConversationId();
+        if (conversationId) {
+          port.saveMessages(conversationId, next, deps.getArtifacts?.());
+        }
+      };
+      const applier = createStreamEventApplier({
+        deps,
+        assistantId,
+        persist,
+        source: 'replay',
+        trackMetrics: false, // Q2 白名单：重放不重复上报埋点
+      });
+
+      let terminal = false;
+      set({ isLoading: true, error: null });
+
+      /** 统一收尾：把语义终态事实交给共享编排器一次性落盘（spec §3） */
+      const finalize = (fact: StreamTerminalFact) => {
+        terminal = true;
+        applier.finalize(fact);
+        set({ isLoading: false });
+      };
+
+      try {
+        await attachAgentRunWithReconnect(
+          runId,
+          async (signal) => {
+            // 每次重连重放前清理待刷新合帧，防止上一轮残留 rAF 把旧文本覆写回重建消息（Q3-A）
+            applier.resetFlush();
+            await resumeAgentRun(runId, applier.handlers, { signal });
+            // Q3-A：onDone 只记账，流结束后统一 flush + finalize，避免与 rAF 兜底 flush 竞争
+            if (!terminal) {
+              finalize({ kind: 'done' });
+            }
+          },
+          {
+            signal: attachController.signal,
+            onReconnectScheduled: (attempt) => {
+              applier.patchConnectionState({
+                isStreaming: true,
+                reconnectingAttempt: attempt,
+                runReconnectFailed: false,
+                runUnavailable: false,
+                failed: false,
+                stopped: false,
+              });
+            },
+          }
+        );
+
+        if (!terminal) {
+          finalize({ kind: 'stopped' });
+        }
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        const aborted = (error as { aborted?: boolean }).aborted;
+        const isTerminal = (error as { terminal?: boolean }).terminal;
+        // ADR-0074：重放到的 stream_end(outcome='stopped') 是服务端明确停止终态，
+        // 他端挂载也必须显示「已停止」，不能与 failed 混为一种收尾。
+        const outcome = (error as { outcome?: string }).outcome;
+        if (status === 410) {
+          // 进程重启或日志过期：保留半截内容，明确提示可重新执行（ADR-0061 §5，永不空删）
+          finalize({ kind: 'unavailable' });
+        } else if (aborted || outcome === 'stopped') {
+          finalize({ kind: 'stopped' });
+        } else if (isTerminal) {
+          finalize({ kind: 'failed' });
+        } else {
+          // 自动重连放弃：保留 runPending，等待网络恢复或用户手动重新连接；
+          // 只清转圈态，后续重连由 onRunAttached 全量重建（Q5 收尾矩阵）
+          finalize({ kind: 'reconnect-failed' });
+        }
+      } finally {
+        attachingRunIds.delete(runId);
+        userStoppedRunIds.delete(runId);
+        if (attachAbortController === attachController) {
+          attachAbortController = null;
+        }
+      }
+    },
+
+    // 网络恢复或回到前台：重试仍待挂载的运行
+    resumePendingRuns: () => {
+      for (const message of get().messages) {
+        if (
+          message.role === 'assistant' &&
+          message.runId &&
+          (message.runPending || message.runReconnectFailed)
+        ) {
+          void get().attachAgentRun(message.runId, message.id);
+        }
+      }
     },
 
     // 重置聊天状态
@@ -895,14 +1397,69 @@ export const useChatStore = create<ChatState>((set, get) => {
     // 停止AI生成
     // 用于用户主动中断AI回复
     stop: () => {
-      // 中止前同步收尾当前流式消息（keepEmptyStopped：用户主动停止，空产出也留「已停止」痕迹）
+      // Agent 运行：先请求服务端停止，等待终态事件；5s 未确认则本地收尾
+      const activeRun = [...get().messages]
+        .reverse()
+        .find(
+          (message) =>
+            message.role === 'assistant' &&
+            message.runId &&
+            (message.isStreaming || message.runPending || message.reconnectingAttempt)
+        );
+
+      if (activeRun?.runId) {
+        const runId = activeRun.runId;
+        const messageId = activeRun.id;
+        userStoppedRunIds.add(runId);
+
+        void abortAgentRun(runId).catch((error) => {
+          console.warn('[chat] 请求停止失败，将在 5 秒后本地收尾', error);
+        });
+
+        setTimeout(() => {
+          const message = get().messages.find((item) => item.id === messageId);
+          if (
+            !message ||
+            (!message.isStreaming && !message.runPending && !message.reconnectingAttempt)
+          ) {
+            return;
+          }
+          // 服务端未在时限内回传终态：终止本地消费并诚实标记「已请求停止」
+          attachAbortController?.abort();
+          attachAbortController = null;
+          if (abortController) {
+            abortController.abort();
+            abortController = null;
+          }
+          const next = get().messages.map((item) =>
+            item.id === messageId
+              ? {
+                  ...item,
+                  isStreaming: false,
+                  runPending: false,
+                  stopped: true,
+                  stopUnconfirmed: true,
+                  reconnectingAttempt: undefined,
+                  runReconnectFailed: false,
+                }
+              : item
+          );
+          set({ messages: next, isLoading: false });
+          userStoppedRunIds.delete(runId);
+          const conversationId = get().activeConversationId;
+          if (conversationId) {
+            getConversationPort().saveMessages(conversationId, next, get().artifacts);
+          }
+        }, 5000);
+        return;
+      }
+
+      // 普通对话维持现状：本地中断即停止
       finalizeStreamingMessage({ keepEmptyStopped: true });
-      // 取消网络请求
       if (abortController) {
         abortController.abort();
         abortController = null;
       }
-      // 更新加载状态
       set({ isLoading: false });
     },
 

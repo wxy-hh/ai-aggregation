@@ -28,20 +28,20 @@ import {
 //   - plan_step_update 智能体检查点状态跃迁更新事件（可重复出现；agent 模式专用；实时同步单步状态与摘要）
 //   - tool_approval_request 写操作审批请求（可出现一次；agent 模式专用；ADR-0041）：
 //                      需审批的 Webhook 工具被调用时下发，此时请求尚未出站；
-//                      其后流以 done 正常结束，用户确认后由新请求携带凭证恢复
+//                      其后流以唯一终止事件正常结束，用户确认后由新请求携带凭证恢复
 //   - warning          警告信息（可重复出现；不终止流）
-//   - error            错误（终止事件；随后可选跟 done 帧，消费方在 error 处即终止）
-//   - done             正常终止（终止事件；流中最后一个事件）
+//   - stream_end       唯一终止事件（ADR-0074；一次流恰好一次，且必须是最后一个事件）
+//                      携带显式 outcome（success / partial / failed / stopped 传输语义）、
+//                      可选展示用量与可选用户可读错误文案。
 //
 // 状态机约束（消费端 consumeChatResponse 强制执行）：
-//   - 终止事件 = done | error，每个流只允许出现一次，且必须是最后一个事件；
+//   - 终止事件 = stream_end，每个流只允许出现一次，且必须是最后一个事件；
 //   - 流 EOF（网络关闭）时若未收到任何终止事件，视为上游被截断，消费端必须抛错，
 //     禁止把「无内容空回答」当作成功；
-//   - 消费端解析到 error 时必须抛错并终止；
+//   - 消费端收到 outcome 为 failed 或 stopped 的终止事件时必须抛错并终止；
 //   - 消费端收到未知事件类型时必须显式忽略（协议前向演进时旧端优雅降级）。
 //
 // 线协议：单帧单事件，`data: <JSON>\n\n`；
-// 兼容帧：`data: [DONE]`（等价 done，历史遗留，仅解析侧保留）；
 // 心跳行：实现可能在事件帧之间穿插 `: ping` 注释心跳行，消费方应按 SSE 规范忽略注释行。
 // ============================================
 
@@ -61,10 +61,12 @@ export type ChatStreamAgentNoteEvent = { type: 'agent_note'; text: string };
 export interface ChatStreamToolCall {
   /** 工具调用 id（与对应 tool_result 的 callId 配对） */
   id: string;
-  /** 工具名（如 image_generate / web_fetch） */
+  /** 工具名（如 image_generate / web_fetch / mcp_<server>_<tool>） */
   name: string;
   /** 参数展示摘要（已截断；无参数工具允许为空串） */
   argsSummary: string;
+  /** 可选来源服务名（仅 MCP 工具携带，供前端展示 `[MCP: <Server>]`） */
+  serverName?: string;
 }
 
 /** 工具调用开始事件（agent 模式专用；与对应 tool_result 按 callId 成对且有序） */
@@ -91,6 +93,8 @@ export type ChatStreamToolResultEvent = {
   status: ChatStreamToolStatus;
   /** 结果展示摘要（已截断） */
   summary: string;
+  /** 可选来源服务名（仅 MCP 工具携带） */
+  serverName?: string;
   /** 产物附件（可选；仅 image_generate 等产出文件的工具携带） */
   attachment?: ChatStreamToolAttachment;
   /** 工具执行真实耗时（毫秒；可选，缺省向后兼容） */
@@ -201,6 +205,8 @@ export interface ChatStreamToolApproval {
   callId: string;
   /** 工具名（模型侧名称，如 wh_notify） */
   toolName: string;
+  /** 个人远程 MCP 所属服务名称（可选，Webhook 缺省） */
+  serverName?: string;
   /** 目标域名（仅 hostname，不含路径与凭证） */
   host: string;
   /** 模型给出的调用参数 */
@@ -231,7 +237,7 @@ export type ChatStreamPlanStepUpdateEvent = {
   summary?: string;
 };
 
-/** 聊天流式用量统计（done 帧携带） */
+/** 聊天流式展示用量统计（由唯一终止事件 stream_end 携带） */
 export interface ChatStreamUsage {
   inputTokens: number | null;
   outputTokens: number | null;
@@ -240,12 +246,31 @@ export interface ChatStreamUsage {
   estimated: boolean;
 }
 
-/** 正常终止事件 */
-export type ChatStreamDoneEvent = { type: 'done'; usage?: ChatStreamUsage };
+/**
+ * 运行挂载事件（ADR-0061）
+ *
+ * 每次连接（初始请求或断点重载）的首帧，告知客户端本次运行标识与是否为重建。
+ * 它属于投递帧，不写入运行事件日志。
+ */
+export type ChatStreamRunAttachedEvent = {
+  type: 'run_attached';
+  runId: string;
+  /** true = 重连挂载（客户端需重建消息）；false = 初始请求 */
+  resumed: boolean;
+};
+
+/** 唯一终止事件（ADR-0074）：一次聊天流的结构化完成声明 */
+export type ChatStreamTerminalEvent = {
+  type: 'stream_end';
+  /** 传输层完成语义：success 正常结束 / partial 部分交付 / failed 失败 / stopped 主动停止 */
+  outcome: 'success' | 'partial' | 'failed' | 'stopped';
+  /** 本轮展示用量（仅正常结束或部分交付时有值） */
+  usage?: ChatStreamUsage;
+  /** 用户可读的中文错误文案（失败时给出） */
+  error?: string;
+};
 /** 警告事件（不终止流） */
 export type ChatStreamWarningEvent = { type: 'warning'; warning: string };
-/** 错误事件（终止流） */
-export type ChatStreamErrorEvent = { type: 'error'; error: string };
 
 /** 聊天流式事件联合类型 — 编码（后端）与解码（前端）共用同一类型，杜绝双端字符串漂移 */
 export type ChatStreamEvent =
@@ -260,15 +285,9 @@ export type ChatStreamEvent =
   | ChatStreamArtifactEndEvent
   | ChatStreamPlanCreatedEvent
   | ChatStreamPlanStepUpdateEvent
-  | ChatStreamDoneEvent
-  | ChatStreamWarningEvent
-  | ChatStreamErrorEvent;
-
-/** 终止事件：done / error。作为「流终止」状态条件，供消费端判别 */
-export type ChatStreamTerminalEvent = Extract<
-  ChatStreamEvent,
-  { type: 'done' } | { type: 'error' }
->;
+  | ChatStreamRunAttachedEvent
+  | ChatStreamTerminalEvent
+  | ChatStreamWarningEvent;
 
 /**
  * 解析单个 SSE data: 帧的 JSON payload（已 JSON.parse 的结果）为契约事件。
@@ -276,7 +295,7 @@ export type ChatStreamTerminalEvent = Extract<
  * 返回值说明：
  * - 合法的契约事件（见文件头部枚举）→ 对应事件对象；
  * - null → 非 JSON 对象、未知事件类型或字段不合法。消费端必须显式忽略并继续等待
- *   终止事件（未知类型不代表流结束；只有 done/error/[DONE] 才结束流）。
+ *   终止事件（未知类型不代表流结束；只有 stream_end 才结束流）。
  */
 export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
   if (typeof payload !== 'object' || payload === null) return null;
@@ -301,11 +320,20 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
       // id / name 是配对与展示的必要字段，必须非空；argsSummary 允许空串（无参数工具）
       const call = ev.call as Record<string, unknown> | null | undefined;
       if (typeof call !== 'object' || call === null) return null;
-      const { id, name, argsSummary } = call as Record<string, unknown>;
+      const { id, name, argsSummary, serverName } = call as Record<string, unknown>;
       if (typeof id !== 'string' || !id) return null;
       if (typeof name !== 'string' || !name) return null;
       if (typeof argsSummary !== 'string') return null;
-      return { type: 'tool_call', call: { id, name, argsSummary } };
+      if (serverName !== undefined && (typeof serverName !== 'string' || !serverName)) return null;
+      return {
+        type: 'tool_call',
+        call: {
+          id,
+          name,
+          argsSummary,
+          ...(typeof serverName === 'string' ? { serverName } : {}),
+        },
+      };
     }
     case 'tool_result': {
       // callId / name 非空；status 必须落在枚举内；summary 允许空串
@@ -313,6 +341,9 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
       if (typeof ev.name !== 'string' || !ev.name) return null;
       if (ev.status !== 'success' && ev.status !== 'failed') return null;
       if (typeof ev.summary !== 'string') return null;
+      if (ev.serverName !== undefined && (typeof ev.serverName !== 'string' || !ev.serverName)) {
+        return null;
+      }
       // durationMs 为可选：若传必须为非负整数，否则视为非法帧废弃
       if (
         ev.durationMs !== undefined &&
@@ -341,6 +372,7 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         name: ev.name,
         status: ev.status,
         summary: ev.summary,
+        ...(typeof ev.serverName === 'string' ? { serverName: ev.serverName } : {}),
         ...(attachment ? { attachment } : {}),
         ...(typeof ev.durationMs === 'number' ? { durationMs: ev.durationMs } : {}),
         ...(citations ? { citations } : {}),
@@ -350,9 +382,10 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
       // 所有字段都是执行审批所必需：任一缺失或类型不对即整帧作废，不降级成残缺卡片
       const approval = ev.approval as Record<string, unknown> | null | undefined;
       if (typeof approval !== 'object' || approval === null) return null;
-      const { callId, toolName, host, params, token, expiresAt } = approval;
+      const { callId, toolName, serverName, host, params, token, expiresAt } = approval;
       if (typeof callId !== 'string' || !callId) return null;
       if (typeof toolName !== 'string' || !toolName) return null;
+      if (serverName !== undefined && (typeof serverName !== 'string' || !serverName)) return null;
       if (typeof host !== 'string' || !host) return null;
       if (typeof params !== 'object' || params === null || Array.isArray(params)) return null;
       if (typeof token !== 'string' || !token) return null;
@@ -364,6 +397,7 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         approval: {
           callId,
           toolName,
+          ...(serverName ? { serverName } : {}),
           host,
           params: params as Record<string, unknown>,
           token,
@@ -430,7 +464,25 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         ...(ev.summary !== undefined ? { summary: ev.summary } : {}),
       };
     }
-    case 'done': {
+    case 'run_attached': {
+      if (typeof ev.runId !== 'string' || ev.runId.length === 0) return null;
+      if (typeof ev.resumed !== 'boolean') return null;
+      return { type: 'run_attached', runId: ev.runId, resumed: ev.resumed };
+    }
+    case 'stream_end': {
+      const outcome = ev.outcome;
+      if (
+        outcome !== 'success' &&
+        outcome !== 'partial' &&
+        outcome !== 'failed' &&
+        outcome !== 'stopped'
+      ) {
+        return null;
+      }
+      const terminal: ChatStreamTerminalEvent = { type: 'stream_end', outcome };
+      if (typeof ev.error === 'string' && ev.error.length > 0) {
+        terminal.error = ev.error;
+      }
       if (typeof ev.usage === 'object' && ev.usage !== null) {
         const u = ev.usage as Record<string, unknown>;
         const isValidTokenNumber = (v: unknown): v is number =>
@@ -443,33 +495,28 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
           isValidSubToken(u.outputTokens) &&
           typeof u.estimated === 'boolean'
         ) {
-          return {
-            type: 'done',
-            usage: {
-              inputTokens: u.inputTokens,
-              outputTokens: u.outputTokens,
-              totalTokens: u.totalTokens,
-              estimated: u.estimated,
-            },
+          terminal.usage = {
+            inputTokens: u.inputTokens,
+            outputTokens: u.outputTokens,
+            totalTokens: u.totalTokens,
+            estimated: u.estimated,
           };
         }
       }
-      return { type: 'done' };
+      return terminal;
     }
     case 'warning':
       return typeof ev.warning === 'string' ? { type: 'warning', warning: ev.warning } : null;
-    case 'error':
-      return typeof ev.error === 'string' ? { type: 'error', error: ev.error } : null;
     default:
       return null;
   }
 }
 
-/** 是否为流终止事件（done/error） */
+/** 是否为流终止事件（stream_end） */
 export function isChatStreamTerminalEvent(
   event: ChatStreamEvent
 ): event is ChatStreamTerminalEvent {
-  return event.type === 'done' || event.type === 'error';
+  return event.type === 'stream_end';
 }
 
 /**

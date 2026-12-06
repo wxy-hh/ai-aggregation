@@ -6,15 +6,15 @@ disable-model-invocation: true
 
 # Setup QA Workflow
 
-在已有 Matt Pocock 基础技能的项目上安装七阶段 QA 闭环：spec → tickets/qa-plan → TDD → 真实验收 → 双轴审查 → PR 证据。
+在已有 Matt Pocock 基础技能的项目上安装七阶段 QA 闭环：spec → tickets/qa-plan → TDD → 真实验收 → 正交双轴审查 → PR 证据。
 
 本技能本身是提示词引导的安装流程，不添加 Hooks。`qa-check.mjs` 是独立、零依赖检查器，只在用户或 Agent 显式调用时运行，不自动重试。
 
 ## 0. 前置条件（不满足则停止）
 
-- 已安装 `to-spec`、`to-tickets`、`implement`、`implement-spec`、`tdd`、`code-review`、`pr`、`retro`、`handoff`、`grill-with-docs`、`diagnosing-bugs`、`improve-codebase-architecture`。
+- 已安装 `to-spec`、`to-tickets`、`implement`、`implement-spec`、`tdd`、`code-review`、`pr`、`retro`、`handoff`、`grill-with-docs`、`diagnosing-bugs`、`resolving-merge-conflicts`、`improve-codebase-architecture`。
 - 已安装 `qa-test-planner`；浏览器技能按宿主能力选择，macOS 可优先 vendor `ego-browser`。
-- 已有 `docs/agents/issue-tracker.md`、`triage-labels.md`、`domain.md`；缺失时先运行 `/setup-matt-pocock-skills`。
+- 已有 `docs/agents/issue-tracker.md`、`domain.md`（`docs/agents/triage-labels.md` 仅安装 `triage` 技能时必选）；缺失时先运行 `/setup-matt-pocock-skills`。
 
 ## 1. 探索
 
@@ -42,8 +42,8 @@ disable-model-invocation: true
 1. 从 `templates/qa-workflow.md` 生成 `docs/agents/qa-workflow.md`，适配核心链路、dev 命令、端口、E2E 参数及测试命令 `{TEST_COMMAND}`。
 2. 从 `templates/prompt-shortcuts.md` 复制思维快捷键；已有文件跳过。
 3. 向真实 `CLAUDE.md` 或 `AGENTS.md` 注入 `templates/claude-qa-directive.md`，不清空其他段落，不直接编辑符号链接。
-4. 按 `templates/skill-customizations.md` 幂等注入 `to-spec`、`to-tickets`、`implement`、`implement-spec`、`code-review`、`handoff`、`tdd`、`pr` 和 issue tracker 的项目约定。
-5. 将 `templates/qa-check.mjs`、`templates/review-package.mjs`、`templates/qa-run.mjs` 与 `templates/qa-spec-review.mjs` 复制到 `tooling/scripts/`；`templates/qa-browser-helper.mjs` 也复制到同一目录，视觉目标原语按仓库薄辅助模块契约使用。不增加 npm 依赖，不得修改宿主 package.json，不添加任何 scripts；四个核心工具与辅助模块直接由 Node 调用，新增纯函数 module 与辅助模块也必须同步。
+4. 按 `templates/skill-customizations.md` 幂等注入 `implement`、`implement-spec`、`code-review`、`handoff`、`tdd`、`pr`、`diagnosing-bugs`、`resolving-merge-conflicts` 和 issue tracker 的项目约定。`to-spec`、`to-tickets` 的定制需要就地替换上游原句，只追加段落会与上游原文冲突，因此整份复制 `templates/to-spec/SKILL.md`、`templates/to-tickets/SKILL.md` 到 `.claude/skills/to-spec/`、`.claude/skills/to-tickets/`：目标尚无 `项目定制` 标记（上游原版）时覆盖；已有标记时不覆盖，只按该清单第 1、4 节报告差异，由用户决定是否升级。
+5. 将 `templates/code-review/`（`SKILL.md` 与 `references/{code-axis,verify-axis,qa-protocol}.md`，其中 `verify-axis.md` 为 v4.1 双轴验收口径正本）复制到 `.claude/skills/code-review/`，并将 `templates/qa-check.mjs`、`templates/qa-check/` 子模块目录（`plan.mjs`、`script-scan.mjs`、`provenance.mjs`、`spec-coverage.mjs`、`acceptance.mjs`、`review-triage.mjs`）、`templates/review-package.mjs`、`templates/review-package/` 子模块目录（`core.mjs`、`snapshot.mjs`、`context-bundle.mjs`、`dispatch-bundle.mjs`、`delta-hunk.mjs`、`seal.mjs`、`triage-scaffold.mjs`）、`templates/qa-run.mjs`、`templates/qa-spec-review.mjs`、`templates/qa-preflight.mjs` 与 v4.1 Worktree-First 治理脚本 `templates/qa-worktree.mjs` 复制到 `tooling/scripts/`（保持 `qa-check/` 与 `review-package/` 子目录结构）；`templates/qa-browser-helper.mjs` 也复制到同一目录，视觉目标原语按仓库薄辅助模块契约使用。不增加 npm 依赖，不得修改宿主 package.json，不添加任何 scripts；核心工具与辅助模块直接由 Node 调用，新增纯函数 module 与辅助模块也必须同步。
 6. 确保 `.scratch/` 被忽略；按用户选择设置 `.claude/skills/` 入库规则，仅忽略本地配置和临时 Worktree。
 7. 创建 `docs/handoff/.gitkeep`（目录不存在时）。不得新增 PreToolUse、Stop、SessionStart 或 Git Hook。
 

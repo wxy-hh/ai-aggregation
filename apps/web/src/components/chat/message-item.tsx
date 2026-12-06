@@ -7,7 +7,15 @@ import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import 'highlight.js/styles/github-dark.css';
 import { cn } from '@/lib/utils';
-import { Square, AlertCircle, ChevronDown, ChevronRight, BookOpen, Sparkles } from 'lucide-react';
+import {
+  Square,
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  BookOpen,
+  Sparkles,
+  Loader2,
+} from 'lucide-react';
 import { CodeBlock } from './code-block';
 import { SafeParagraph } from './markdown-utils';
 import { AgentTrace } from './agent-trace';
@@ -439,7 +447,7 @@ const ThinkingIndicator = memo(function ThinkingIndicator() {
         : null;
 
   return (
-    <div className="w-full max-w-[400px] space-y-3 py-1">
+    <div data-testid="thought-skeleton" className="w-full max-w-[400px] space-y-3 py-1">
       {/* 标题动画 */}
       <div className="flex items-center gap-1 text-sm font-medium text-blue-600 dark:text-blue-400 mb-4 animate-pulse">
         <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
@@ -457,7 +465,7 @@ const ThinkingIndicator = memo(function ThinkingIndicator() {
             d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
           ></path>
         </svg>
-        <span>AI 正在思考</span>
+        <span>🧠 正在规划任务切片...</span>
         <span className="flex gap-0.5 ml-1">
           <span className="animate-bounce delay-0">.</span>
           <span className="animate-bounce delay-150">.</span>
@@ -750,6 +758,13 @@ export const MessageItem = memo(function MessageItem({
                 )}
                 {/* 工具产出附件（当前仅生成图片）：按时间序位于过程卡片之后、正文之前 */}
                 {hasAttachments && <AttachmentList attachments={message.attachments} />}
+                {/* 重连提示必须在流式期间也可见（ADR-0061 / 工单 04） */}
+                {message.reconnectingAttempt ? (
+                  <div className="mt-2 flex items-center gap-1.5 text-xs text-day-muted dark:text-slate-400">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span>正在重新连接（第 {message.reconnectingAttempt} 次）…</span>
+                  </div>
+                ) : null}
                 {isAwaitingFirstByte ? (
                   <ThinkingIndicator />
                 ) : isStreaming ? (
@@ -773,15 +788,62 @@ export const MessageItem = memo(function MessageItem({
                         {message.truncationWarning}
                       </div>
                     )}
-                    {message.stopped && (
+                    {message.runReconnectFailed && message.runId && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
+                        <AlertCircle className="h-3 w-3" />
+                        <span>连接中断，任务可能仍在后台执行</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void useChatStore
+                              .getState()
+                              .attachAgentRun(message.runId!, message.id)
+                          }
+                          className="inline-flex min-h-[44px] items-center px-1 underline underline-offset-2"
+                        >
+                          重新连接
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => useChatStore.getState().stop()}
+                          className="inline-flex min-h-[44px] items-center px-1 underline underline-offset-2"
+                        >
+                          停止
+                        </button>
+                      </div>
+                    )}
+                    {message.runUnavailable && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
+                        <AlertCircle className="h-3 w-3" />
+                        <span>任务已不可用，可重新执行</span>
+                        {onRegenerate && (
+                          <button
+                            type="button"
+                            onClick={() => onRegenerate(message.id)}
+                            className="inline-flex min-h-[44px] items-center px-1 underline underline-offset-2"
+                          >
+                            重新执行
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {message.stopped && !message.runUnavailable && (
                       // DESIGN.md §2.6：浅色次要文字用 day-muted（白底过 AA）；深色中性 slate 表面允许 slate-400
                       // 空内容停止（用户抢先停止且无产出）与部分停止的文案区分（2026-10-15 评审 H3）
                       <div className="mt-2 flex items-center gap-1.5 text-xs text-day-muted dark:text-slate-400">
                         <Square className="h-3 w-3" />
-                        <span>{message.content ? '已停止 · 内容可能不完整' : '已停止 · 未生成内容'}</span>
+                        <span>
+                          {message.stopUnconfirmed
+                            ? message.content
+                              ? '已请求停止 · 内容可能不完整'
+                              : '已请求停止'
+                            : message.content
+                              ? '已停止 · 内容可能不完整'
+                              : '已停止 · 未生成内容'}
+                        </span>
                       </div>
                     )}
-                    {message.failed && (
+                    {message.failed && !message.runReconnectFailed && (
                       <div className="mt-2 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
                         <AlertCircle className="h-3 w-3" />
                         <span>生成中断 · 内容可能不完整</span>

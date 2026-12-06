@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { consumeChatResponse, streamChatResponse } from './chat-stream';
+import {
+  abortAgentRun,
+  attachAgentRunWithReconnect,
+  consumeChatResponse,
+  resumeAgentRun,
+  streamChatResponse,
+} from './chat-stream';
 import { encodeChatStreamEvent, parseChatStreamEvent } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
 
@@ -8,6 +14,12 @@ vi.mock('@/lib/api/client', () => ({
   authFetch: vi.fn(),
   fetchWithAuth: vi.fn(),
   authHeaders: vi.fn(),
+}));
+
+// 降级提示观测点（ADR-0060 / ADR-0073 TC07）：sonner 的 toast.info 只在降级分支被调用
+const { toastInfoMock } = vi.hoisted(() => ({ toastInfoMock: vi.fn() }));
+vi.mock('sonner', () => ({
+  toast: { info: toastInfoMock },
 }));
 
 const mockedAuthFetch = vi.mocked(authFetch);
@@ -33,7 +45,7 @@ describe('consumeChatResponse', () => {
     const res = sseResponse([
       'data: {"type":"text-delta","text":"你好"}\n\n',
       'data: {"type":"text-delta","text":"世界"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
 
@@ -51,7 +63,7 @@ describe('consumeChatResponse', () => {
     };
     const res = sseResponse([
       'data: {"type":"text-delta","text":"内容"}\n\n',
-      `data: {"type":"done","usage":${JSON.stringify(usage)}}\n\n`,
+      `data: {"type":"stream_end","outcome":"success","usage":${JSON.stringify(usage)}}\n\n`,
     ]);
     const onChunk = vi.fn();
     const onDone = vi.fn();
@@ -64,7 +76,7 @@ describe('consumeChatResponse', () => {
   it('正常流 done 未携带 usage 时回调 onDone(undefined)', async () => {
     const res = sseResponse([
       'data: {"type":"text-delta","text":"内容"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onDone = vi.fn();
 
@@ -90,20 +102,36 @@ describe('consumeChatResponse', () => {
     await expect(consumeChatResponse(res, { onChunk: vi.fn() })).rejects.toThrow('回答流被中断');
   });
 
-  it('error 事件直接抛出错误信息', async () => {
+  it('失败终态直接抛出用户可读错误信息（ADR-0074：唯一终止事件承载失败）', async () => {
     const res = sseResponse([
-      'data: {"type":"error","error":"模型未返回任何内容，请重试"}\n\n',
+      'data: {"type":"stream_end","outcome":"failed","error":"模型未返回任何内容，请重试"}\n\n',
     ]);
     await expect(consumeChatResponse(res, { onChunk: vi.fn() })).rejects.toThrow(
       '模型未返回任何内容，请重试'
     );
   });
 
+  it('旧 error 帧不再被识别为终态：流按截断抛错（ADR-0074）', async () => {
+    const res = sseResponse([
+      'data: {"type":"error","error":"模型未返回任何内容，请重试"}\n\n',
+    ]);
+    await expect(consumeChatResponse(res, { onChunk: vi.fn() })).rejects.toThrow(
+      '回答流被中断'
+    );
+  });
+
+  it('主动停止终态抛出停止语义错误，不被当作成功', async () => {
+    const res = sseResponse([
+      'data: {"type":"stream_end","outcome":"stopped","error":"已停止"}\n\n',
+    ]);
+    await expect(consumeChatResponse(res, { onChunk: vi.fn() })).rejects.toThrow('已停止');
+  });
+
   it('warning 事件回调 onWarning 且不终止流', async () => {
     const res = sseResponse([
       'data: {"type":"warning","warning":"回答在此处被截断，内容可能不完整"}\n\n',
       'data: {"type":"text-delta","text":"后续内容"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onWarning = vi.fn();
@@ -117,7 +145,7 @@ describe('consumeChatResponse', () => {
     const res = sseResponse([
       'data: {"type":"response.created","foo":1}\n\n',
       'data: {"type":"text-delta","text":"你好"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
 
@@ -130,7 +158,7 @@ describe('consumeChatResponse', () => {
     // 当前后端不产出此类事件，必须被忽略——内容不回显，也不能终止流。
     const res = sseResponse([
       'data: {"type":"response.output_text.delta","delta":"旧协议文本"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
 
@@ -143,7 +171,7 @@ describe('consumeChatResponse', () => {
   });
 
   it('非 JSON 帧按协议外数据忽略，不当作文本输出', async () => {
-    const res = sseResponse(['data: 纯文本帧\n\n', 'data: {"type":"done"}\n\n']);
+    const res = sseResponse(['data: 纯文本帧\n\n', 'data: {"type":"stream_end","outcome":"success"}\n\n']);
     const onChunk = vi.fn();
 
     await expect(consumeChatResponse(res, { onChunk })).resolves.toBeUndefined();
@@ -157,7 +185,7 @@ describe('consumeChatResponse', () => {
       ': ping\n\n',
       'data: {"type":"text-delta","text":"世界"}\n\n',
       ': ping\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunkWithPing = vi.fn();
 
@@ -169,7 +197,7 @@ describe('consumeChatResponse', () => {
     const resWithoutPing = sseResponse([
       'data: {"type":"text-delta","text":"你好"}\n\n',
       'data: {"type":"text-delta","text":"世界"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunkWithoutPing = vi.fn();
     await expect(consumeChatResponse(resWithoutPing, { onChunk: onChunkWithoutPing })).resolves.toBeUndefined();
@@ -181,7 +209,7 @@ describe('consumeChatResponse', () => {
       'data: {"type":"reasoning-delta","text":"先分析问题"}\n\n',
       'data: {"type":"reasoning-delta","text":"再给出结论"}\n\n',
       'data: {"type":"text-delta","text":"正文"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onReasoning = vi.fn();
@@ -196,7 +224,7 @@ describe('consumeChatResponse', () => {
       'data: {"type":"agent_note","text":"先查查这个"}\n\n',
       'data: {"type":"agent_note","text":"再帮我分析"}\n\n',
       'data: {"type":"text-delta","text":"正文"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onAgentNote = vi.fn();
@@ -210,7 +238,7 @@ describe('consumeChatResponse', () => {
     const res = sseResponse([
       'data: {"type":"reasoning-delta","text":"被忽略的推理"}\n\n',
       'data: {"type":"text-delta","text":"正文"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onDone = vi.fn();
@@ -224,7 +252,7 @@ describe('consumeChatResponse', () => {
     const res = sseResponse([
       'data: {"type":"agent_note","text":"被忽略的旁白"}\n\n',
       'data: {"type":"text-delta","text":"正文"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onDone = vi.fn();
@@ -249,18 +277,22 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
       type: 'agent_note',
       text: '正在规划步骤',
     });
-    expect(parseChatStreamEvent({ type: 'done' })).toEqual({ type: 'done' });
+    expect(parseChatStreamEvent({ type: 'stream_end', outcome: 'success' })).toEqual({
+      type: 'stream_end',
+      outcome: 'success',
+    });
     expect(parseChatStreamEvent({ type: 'warning', warning: '警告' })).toEqual({
       type: 'warning',
       warning: '警告',
     });
-    expect(parseChatStreamEvent({ type: 'error', error: '失败' })).toEqual({
-      type: 'error',
-      error: '失败',
-    });
   });
 
-  it('parseChatStreamEvent 对未知类型 / 非法帧显式返回 null（即忽略）', () => {
+  it('parseChatStreamEvent 只接受唯一结构化终止事件：旧 done / error / [DONE] 一律不是终止事件', () => {
+    // ADR-0074：公共协议只有 stream_end 一个终止事件；旧终止帧不再被识别
+    expect(parseChatStreamEvent({ type: 'stream_end' })).toBeNull();
+    expect(parseChatStreamEvent({ type: 'error', error: '失败' })).toBeNull();
+    expect(parseChatStreamEvent('[DONE]')).toBeNull();
+    // 未知类型 / 非法帧：显式返回 null（消费端忽略，不终止）
     expect(parseChatStreamEvent({ type: 'response.created' })).toBeNull();
     expect(parseChatStreamEvent({ type: 'text-delta', text: '' })).toBeNull();
     expect(parseChatStreamEvent({ type: 'text-delta', text: 123 })).toBeNull();
@@ -272,14 +304,36 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
     expect(parseChatStreamEvent({ type: 'agent_note', text: '' })).toBeNull();
     expect(parseChatStreamEvent({ type: 'agent_note', text: 123 })).toBeNull();
     expect(parseChatStreamEvent({ type: 'agent_note' })).toBeNull();
-    expect(parseChatStreamEvent({ type: 'done', extra: 1 })).toEqual({ type: 'done' });
+    // 终止事件的额外字段被忽略，仍只保留 type 与 outcome
+    expect(parseChatStreamEvent({ type: 'stream_end', outcome: 'success', extra: 1 })).toEqual({
+      type: 'stream_end',
+      outcome: 'success',
+    });
     expect(parseChatStreamEvent(null)).toBeNull();
     expect(parseChatStreamEvent('字符串')).toBeNull();
   });
 
-  it('parseChatStreamEvent 解析带合法 usage 的 done 事件', () => {
+  it('parseChatStreamEvent 解析四种传输终态与用户可读错误文案', () => {
+    expect(parseChatStreamEvent({ type: 'stream_end', outcome: 'partial' })).toEqual({
+      type: 'stream_end',
+      outcome: 'partial',
+    });
+    expect(parseChatStreamEvent({ type: 'stream_end', outcome: 'stopped' })).toEqual({
+      type: 'stream_end',
+      outcome: 'stopped',
+    });
+    expect(
+      parseChatStreamEvent({ type: 'stream_end', outcome: 'failed', error: '网络连接失败' })
+    ).toEqual({ type: 'stream_end', outcome: 'failed', error: '网络连接失败' });
+    // 非法 outcome 不是合法终止帧
+    expect(parseChatStreamEvent({ type: 'stream_end', outcome: 'unknown' })).toBeNull();
+    expect(parseChatStreamEvent({ type: 'stream_end' })).toBeNull();
+  });
+
+  it('parseChatStreamEvent 解析带合法 usage 的终止事件', () => {
     const validFullUsage = {
-      type: 'done' as const,
+      type: 'stream_end' as const,
+      outcome: 'success' as const,
       usage: {
         inputTokens: 100,
         outputTokens: 50,
@@ -290,7 +344,8 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
     expect(parseChatStreamEvent(validFullUsage)).toEqual(validFullUsage);
 
     const validPartialUsage = {
-      type: 'done' as const,
+      type: 'stream_end' as const,
+      outcome: 'partial' as const,
       usage: {
         inputTokens: null,
         outputTokens: null,
@@ -301,70 +356,79 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
     expect(parseChatStreamEvent(validPartialUsage)).toEqual(validPartialUsage);
   });
 
-  it('parseChatStreamEvent 对非法 usage 丢弃 usage 仅保留 done 事件', () => {
+  it('parseChatStreamEvent 对非法 usage 丢弃 usage 仅保留终止事件与 outcome', () => {
     // 缺失 totalTokens
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: 10, outputTokens: 20, estimated: false },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
 
     // totalTokens 为负数或非有限数
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: 10, outputTokens: 20, totalTokens: -1, estimated: false },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: 10, outputTokens: 20, totalTokens: Infinity, estimated: false },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: 10, outputTokens: 20, totalTokens: '100', estimated: false },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
 
     // 分项非法（负数 / 字符串）
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: -5, outputTokens: 20, totalTokens: 15, estimated: false },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: '10', outputTokens: 20, totalTokens: 30, estimated: false },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
 
     // estimated 缺失或非布尔值
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30, estimated: 'true' },
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
 
     // usage 非对象
     expect(
       parseChatStreamEvent({
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: 123,
       })
-    ).toEqual({ type: 'done' });
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
   });
 
   it('parseChatStreamEvent 解析 tool_result 事件（有/无 durationMs 两态均合法）', () => {
@@ -444,9 +508,10 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
       { type: 'text-delta', text: '你好' },
       { type: 'reasoning-delta', text: '推理片段' },
       { type: 'agent_note', text: '过程旁白' },
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
       {
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'success',
         usage: {
           inputTokens: 120,
           outputTokens: 80,
@@ -455,7 +520,8 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
         },
       },
       {
-        type: 'done',
+        type: 'stream_end',
+        outcome: 'partial',
         usage: {
           inputTokens: null,
           outputTokens: null,
@@ -464,7 +530,7 @@ describe('ChatStreamEvent 契约（@repo/shared）', () => {
         },
       },
       { type: 'warning', warning: '警告' },
-      { type: 'error', error: '失败' },
+      { type: 'stream_end', outcome: 'failed', error: '失败' },
     ] as const;
 
     for (const event of events) {
@@ -488,7 +554,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
       return sseResponse([
         'data: {"type":"text-delta","text":"你好"}\n\n',
         'data: {"type":"text-delta","text":"世界"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ]);
     });
     const onChunk = vi.fn();
@@ -519,7 +585,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"文本"}\n\n',
-        `data: {"type":"done","usage":${JSON.stringify(usage)}}\n\n`,
+        `data: {"type":"stream_end","outcome":"success","usage":${JSON.stringify(usage)}}\n\n`,
       ])
     );
     const onDone = vi.fn();
@@ -535,7 +601,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"warning","warning":"回答在此处被截断，内容可能不完整"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const onWarning = vi.fn();
@@ -552,7 +618,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
         'data: {"type":"reasoning-delta","text":"第一步"}\n\n',
         'data: {"type":"reasoning-delta","text":"第二步"}\n\n',
         'data: {"type":"text-delta","text":"正文"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const onChunk = vi.fn();
@@ -574,7 +640,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
       sseResponse([
         'data: {"type":"reasoning-delta","text":"被忽略的推理"}\n\n',
         'data: {"type":"text-delta","text":"正文"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const onChunk = vi.fn();
@@ -594,7 +660,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
         'data: {"type":"agent_note","text":"第一轮思考"}\n\n',
         'data: {"type":"agent_note","text":"，第二轮继续"}\n\n',
         'data: {"type":"text-delta","text":"正文"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const onChunk = vi.fn();
@@ -616,7 +682,7 @@ describe('streamChatResponse（评审 C4：统一编排）', () => {
       sseResponse([
         'data: {"type":"agent_note","text":"被忽略的旁白"}\n\n',
         'data: {"type":"text-delta","text":"正文"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     const onChunk = vi.fn();
@@ -666,7 +732,7 @@ describe('TC02: 前端流式契约解析与兼容降级', () => {
     };
     const res = sseResponse([
       `data: {"type":"plan_created","plan":${JSON.stringify(validPlan)}}\n\n`,
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onPlanCreated = vi.fn();
@@ -680,7 +746,7 @@ describe('TC02: 前端流式契约解析与兼容降级', () => {
     const res = sseResponse([
       'data: {"type":"plan_step_update","stepId":"s1","status":"running"}\n\n',
       'data: {"type":"plan_step_update","stepId":"s1","status":"completed","summary":"数据收集完成"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
     const onPlanStepUpdate = vi.fn();
@@ -695,7 +761,7 @@ describe('TC02: 前端流式契约解析与兼容降级', () => {
     const res = sseResponse([
       'data: {"type":"plan_unknown_event","foo":"bar"}\n\n',
       'data: {"type":"text-delta","text":"正常正文"}\n\n',
-      'data: {"type":"done"}\n\n',
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
     ]);
     const onChunk = vi.fn();
 
@@ -717,3 +783,323 @@ describe('TC02: 前端流式契约解析与兼容降级', () => {
   });
 });
 
+
+describe('Agent 运行断线重连（ADR-0061 / 工单 04）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('按 1/2/4/8/10/10 退避并在成功后停止', async () => {
+    const delays: number[] = [];
+    let attempts = 0;
+
+    await attachAgentRunWithReconnect(
+      'run-retry',
+      async () => {
+        attempts += 1;
+        if (attempts < 7) throw new Error('network down');
+      },
+      {
+        now: () => 0,
+        sleep: async (ms) => {
+          delays.push(ms);
+        },
+      }
+    );
+
+    expect(attempts).toBe(7);
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 10000, 10000]);
+  });
+
+  it('410 不重试', async () => {
+    let attempts = 0;
+    await expect(
+      attachAgentRunWithReconnect('run-gone', async () => {
+        attempts += 1;
+        throw Object.assign(new Error('任务已不可用'), { status: 410 });
+      })
+    ).rejects.toMatchObject({ status: 410 });
+    expect(attempts).toBe(1);
+  });
+
+  it('终态错误不重试', async () => {
+    let attempts = 0;
+    await expect(
+      attachAgentRunWithReconnect('run-terminal', async () => {
+        attempts += 1;
+        throw Object.assign(new Error('模型失败'), { terminal: true });
+      })
+    ).rejects.toMatchObject({ terminal: true });
+    expect(attempts).toBe(1);
+  });
+
+  it('累计重连达到 240s 后停止', async () => {
+    let current = 0;
+    let attempts = 0;
+    await expect(
+      attachAgentRunWithReconnect(
+        'run-timeout',
+        async () => {
+          attempts += 1;
+          throw new Error('still down');
+        },
+        {
+          now: () => current,
+          sleep: async (ms) => {
+            current += ms;
+          },
+        }
+      )
+    ).rejects.toThrow('still down');
+    // 1+2+4+8+10... 在 240s 前最多尝试 24 次左右
+    expect(attempts).toBeLessThan(30);
+    expect(current).toBeGreaterThanOrEqual(240_000);
+  });
+
+  it('25s 无字节时看门狗中止当前尝试并可重试', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start() {
+        // 保持打开且不发送任何字节，复刻移动端僵尸连接
+      },
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await expect(
+      resumeAgentRun('run-silent', {}, { livenessTimeoutMs: 20 })
+    ).rejects.toMatchObject({ retryable: true });
+  });
+
+  it('心跳字节会重置看门狗，不误判断线', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 10);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 20);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 30);
+        setTimeout(() => {
+          controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+          controller.close();
+        }, 40);
+      },
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await expect(
+      resumeAgentRun('run-heartbeat', {}, { livenessTimeoutMs: 25 })
+    ).resolves.toBe('');
+  });
+});
+
+describe('主动中止（ADR-0061 / 工单 05）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('POST /api/chat/agent/abort 携带 runId', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: true, status: 'aborting' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await abortAgentRun('run-stop');
+
+    expect(mockedAuthFetch).toHaveBeenCalledWith(
+      '/api/chat/agent/abort',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ runId: 'run-stop' }),
+      })
+    );
+  });
+
+  it('410 时抛出不可用错误', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      new Response(JSON.stringify({ error: '任务已不可用', code: 'RUN_UNAVAILABLE' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    await expect(abortAgentRun('run-gone')).rejects.toMatchObject({ status: 410 });
+  });
+});
+
+describe('心跳与重连计数（ADR-0061 / 工单 09）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('心跳字节不会触发重连', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 10);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 20);
+        setTimeout(() => controller.enqueue(encoder.encode(': ping\n\n')), 30);
+        setTimeout(() => {
+          controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+          controller.close();
+        }, 40);
+      },
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    let attempts = 0;
+    const scheduled: number[] = [];
+    await attachAgentRunWithReconnect(
+      'run-heartbeat-loop',
+      async () => {
+        attempts += 1;
+        await resumeAgentRun('run-heartbeat-loop', {}, { livenessTimeoutMs: 25 });
+      },
+      { onReconnectScheduled: (next) => scheduled.push(next) }
+    );
+
+    expect(attempts).toBe(1);
+    expect(scheduled).toEqual([]);
+  });
+});
+
+describe('看门狗触发重连（ADR-0061 / 工单 09-1）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+  });
+
+  it('无字节看门狗触发重连并在下一次尝试恢复', async () => {
+    let attempts = 0;
+    const scheduled: number[] = [];
+    const silent = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => controller.close(), 300);
+      },
+    });
+    mockedAuthFetch
+      .mockResolvedValueOnce(
+        new Response(silent, { headers: { 'Content-Type': 'text/event-stream' } })
+      )
+      .mockResolvedValueOnce(
+        sseResponse(['data: {"type":"run_attached","runId":"run-watchdog","resumed":true}\n\n', 'data: {"type":"stream_end","outcome":"success"}\n\n'])
+      );
+
+    await attachAgentRunWithReconnect(
+      'run-watchdog',
+      async (signal) => {
+        attempts += 1;
+        await resumeAgentRun('run-watchdog', {}, { signal, livenessTimeoutMs: 20 });
+      },
+      { onReconnectScheduled: (next) => scheduled.push(next) }
+    );
+
+    expect(attempts).toBe(2);
+    expect(scheduled).toEqual([1]);
+  });
+});
+
+describe('客户端降级提示契约（ADR-0073 TC07）', () => {
+  /** 构造带降级响应头的 SSE 响应 */
+  function fallbackSseResponse(headers: Record<string, string>): Response {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"降级答复"}\n\n'));
+        controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8', ...headers },
+    });
+  }
+
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    toastInfoMock.mockReset();
+  });
+
+  it('TC07-1: 带降级响应头时弹出 1 次解码后的中文原因提示', async () => {
+    const reason = 'Token 余额不足以支持多步智能体运行，已自动为您平滑切换为极速对话';
+    mockedAuthFetch.mockResolvedValue(
+      fallbackSseResponse({
+        'x-agent-fallback': 'true',
+        'x-agent-fallback-reason': encodeURIComponent(reason),
+      })
+    );
+
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+    expect(toastInfoMock).toHaveBeenCalledWith(reason);
+  });
+
+  it('TC07-2: 带降级响应头但缺少原因时提示缺省中文文案', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      fallbackSseResponse({ 'x-agent-fallback': 'true' })
+    );
+
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+    expect(toastInfoMock).toHaveBeenCalledWith('已自动平滑切换为极速对话');
+  });
+
+  it('TC07-3: 无降级响应头时不弹提示', async () => {
+    mockedAuthFetch.mockResolvedValue(fallbackSseResponse({}));
+
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+
+    expect(toastInfoMock).not.toHaveBeenCalled();
+  });
+
+  it('TC07-4: 正反双态 —— 同一替身在带 / 不带降级头下提示次数分别为 1 与 0', async () => {
+    mockedAuthFetch.mockResolvedValueOnce(
+      fallbackSseResponse({
+        'x-agent-fallback': 'true',
+        'x-agent-fallback-reason': encodeURIComponent('已自动为您平滑切换为极速对话'),
+      })
+    );
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+
+    mockedAuthFetch.mockResolvedValueOnce(fallbackSseResponse({}));
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+  });
+});

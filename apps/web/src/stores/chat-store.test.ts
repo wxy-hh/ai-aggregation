@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useChatStore, type Message } from './chat-store';
 import type { Artifact } from '@repo/shared';
 import { resetConversationPort, setConversationPort } from './conversation-port';
@@ -63,7 +63,7 @@ describe('useChatStore.sendMessage（评审 C4：编排语义）', () => {
       sseResponse([
         'data: {"type":"text-delta","text":"你好"}\n\n',
         'data: {"type":"text-delta","text":"世界"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -93,7 +93,7 @@ describe('useChatStore.sendMessage（评审 C4：编排语义）', () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"回复"}\n\n',
-        `data: {"type":"done","usage":${JSON.stringify(expectedUsage)}}\n\n`,
+        `data: {"type":"stream_end","outcome":"success","usage":${JSON.stringify(expectedUsage)}}\n\n`,
       ])
     );
     useChatStore.setState({ activeConversationId: 'conv-test-123' });
@@ -104,6 +104,43 @@ describe('useChatStore.sendMessage（评审 C4：编排语义）', () => {
     const { messages } = useChatStore.getState();
     expect(messages[1].usage).toEqual(expectedUsage);
     expect(mockedCheckAndWarnLowBalance).toHaveBeenCalledWith('conv-test-123');
+  });
+
+  it('实时路径收到服务端 stream_end(stopped) 且本端未点停止：按已停止收尾，不收敛为生成失败（ADR-0074）', async () => {
+    // 响应注入：服务端明确停止终态（他端停止 / 本端 abort 标记丢失）
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"已生成部分"}\n\n',
+        'data: {"type":"stream_end","outcome":"stopped","error":"已停止"}\n\n',
+      ])
+    );
+
+    const result = await useChatStore.getState().sendMessage();
+
+    expect(result).toBe('aborted');
+    const { messages, error } = useChatStore.getState();
+    const assistant = messages.find((m) => m.role === 'assistant');
+    expect(assistant?.stopped).toBe(true);
+    expect(assistant?.failed).not.toBe(true);
+    expect(assistant?.isStreaming).toBe(false);
+    expect(error).toBeNull();
+  });
+
+  it('实时路径收到服务端 stream_end(failed) 时仍按生成失败收尾（ADR-0074 反例）', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"半截内容"}\n\n',
+        'data: {"type":"stream_end","outcome":"failed","error":"上游异常"}\n\n',
+      ])
+    );
+
+    const result = await useChatStore.getState().sendMessage();
+
+    expect(result).toBe('failed');
+    const { messages } = useChatStore.getState();
+    const assistant = messages.find((m) => m.role === 'assistant');
+    expect(assistant?.failed).toBe(true);
+    expect(assistant?.stopped).not.toBe(true);
   });
 
   it('HTTP !ok：返回 failed，设置 error 并移除空的 assistant 消息，不触发预警', async () => {
@@ -152,7 +189,7 @@ describe('useChatStore.sendMessage（推理流）', () => {
       sseResponse([
         'data: {"type":"reasoning-delta","text":"推理片段"}\n\n',
         'data: {"type":"text-delta","text":"正文"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -256,7 +293,7 @@ describe('useChatStore.reload（重新生成守卫与行为）', () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"新第 2 轮回答"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     useChatStore.setState({
@@ -293,7 +330,7 @@ describe('useChatStore.reload（重新生成守卫与行为）', () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"重新生成成功"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     useChatStore.setState({
@@ -441,7 +478,7 @@ describe('useChatStore.sendMessage（agent 过程旁白，二期）', () => {
         'data: {"type":"tool_call","call":{"id":"c2","name":"web_fetch","argsSummary":"https://b.example.com"}}\n\n',
         'data: {"type":"tool_result","callId":"c2","name":"web_fetch","status":"success","summary":"已抓取 B"}\n\n',
         'data: {"type":"text-delta","text":"A 与 B 的对比结果"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     useChatStore.setState({ activeConversationId: 'conv-agent-notes' });
@@ -499,7 +536,7 @@ describe('useChatStore.sendMessage（tool_result durationMs 耗时合并，工�
         'data: {"type":"tool_call","call":{"id":"c2","name":"web_fetch","argsSummary":"url2"}}\n\n',
         'data: {"type":"tool_result","callId":"c2","name":"web_fetch","status":"success","summary":"抓取2完成"}\n\n',
         'data: {"type":"text-delta","text":"完成回答"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -600,7 +637,7 @@ describe('useChatStore 会话级工具临时启停覆盖 (toolOverrides · ADR-0
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"收到"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
     useChatStore.setState({ activeConversationId: 'conv-turn-send', input: '记住暗号' });
@@ -616,7 +653,7 @@ describe('useChatStore 会话级工具临时启停覆盖 (toolOverrides · ADR-0
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"已排除画图工具回答"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -646,7 +683,7 @@ describe('useChatStore 会话级工具临时启停覆盖 (toolOverrides · ADR-0
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
         'data: {"type":"text-delta","text":"全开回答"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -669,7 +706,7 @@ describe('useChatStore 会话级工具临时启停覆盖 (toolOverrides · ADR-0
   });
   describe('产物上下文请求字段（ADR-0037 §4 / TC13）', () => {
     const doneSse = () =>
-      sseResponse(['data: {"type":"text-delta","text":"好"}\n\n', 'data: {"type":"done"}\n\n']);
+      sseResponse(['data: {"type":"text-delta","text":"好"}\n\n', 'data: {"type":"stream_end","outcome":"success"}\n\n']);
     const artifact = (id: string, content: string) => ({
       id,
       type: 'markdown' as const,
@@ -733,5 +770,598 @@ describe('useChatStore 会话级工具临时启停覆盖 (toolOverrides · ADR-0
       const body = JSON.parse(mockedAuthFetch.mock.calls[0][1]?.body as string);
       expect('artifactContext' in body).toBe(false);
     });
+  });
+});
+
+describe('run_attached 持久化（ADR-0061 / 工单 01）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+  });
+
+  it('收到 run_attached 后把 runId 写入助手消息并随快照落盘', async () => {
+    const saved: Message[][] = [];
+    setConversationPort({
+      saveMessages: (_id, messages) => saved.push(messages),
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    useChatStore.setState({ activeConversationId: 'conv-run-attached' });
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-xyz","resumed":false}\n\n',
+        'data: {"type":"text-delta","text":"回答"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    try {
+      expect(await useChatStore.getState().sendMessage()).toBe('sent');
+      const assistant = useChatStore.getState().messages[1];
+      expect(assistant.runId).toBe('run-xyz');
+      expect(saved.at(-1)?.[1]?.runId).toBe('run-xyz');
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('断点挂载与消息重建（ADR-0061 / 工单 03）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+  });
+
+  it('加载含 runId 的流式消息时自动挂载并清空重建', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-r","resumed":true}\n\n',
+        'data: {"type":"text-delta","text":"完整回答"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    useChatStore.getState().loadConversation(
+      'conv-attach',
+      [
+        { id: 'u1', role: 'user', content: '问题' },
+        { id: 'a1', role: 'assistant', content: '半截内容', isStreaming: true, runId: 'run-r' },
+      ],
+      'xunfei',
+      'lite'
+    );
+
+    await vi.waitFor(() => {
+      expect(mockedAuthFetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/chat/agent/resume?runId=run-r'),
+        expect.anything()
+      );
+    });
+
+    await vi.waitFor(() => {
+      const assistant = useChatStore.getState().messages.find((m) => m.id === 'a1');
+      expect(assistant?.content).toBe('完整回答');
+      expect(assistant?.isStreaming).toBe(false);
+      expect(assistant?.runPending).toBe(false);
+      expect(assistant?.runUnavailable).toBe(false);
+    });
+  });
+
+  it('挂载返回 410 时保留半截内容并标记任务不可用', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      new Response(JSON.stringify({ error: '任务已不可用，可重新执行', code: 'RUN_UNAVAILABLE' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    useChatStore.getState().loadConversation(
+      'conv-gone',
+      [
+        { id: 'u1', role: 'user', content: '问题' },
+        { id: 'a1', role: 'assistant', content: '半截内容', isStreaming: true, runId: 'run-gone' },
+      ],
+      'xunfei',
+      'lite'
+    );
+
+    await vi.waitFor(() => {
+      const assistant = useChatStore.getState().messages.find((m) => m.id === 'a1');
+      expect(assistant?.runUnavailable).toBe(true);
+      expect(assistant?.runPending).toBe(false);
+      expect(assistant?.content).toBe('半截内容');
+    });
+  });
+});
+
+describe('停止真实生效（ADR-0061 / 工单 05）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('请求服务端中止，5s 未收到终态时本地提示已请求停止', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    useChatStore.setState({
+      activeConversationId: 'conv-stop',
+      isLoading: true,
+      messages: [
+        { id: 'u1', role: 'user', content: '问题' },
+        { id: 'a1', role: 'assistant', content: '半截内容', isStreaming: true, runId: 'run-stop' },
+      ],
+    });
+    mockedAuthFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: true, status: 'aborting' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    try {
+      useChatStore.getState().stop();
+      expect(mockedAuthFetch).toHaveBeenCalledWith(
+        '/api/chat/agent/abort',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ runId: 'run-stop' }),
+        })
+      );
+
+      await vi.advanceTimersByTimeAsync(5000);
+      const assistant = useChatStore.getState().messages.find((m) => m.id === 'a1');
+      expect(assistant?.stopped).toBe(true);
+      expect(assistant?.stopUnconfirmed).toBe(true);
+      expect(assistant?.isStreaming).toBe(false);
+      expect(assistant?.content).toBe('半截内容');
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('并发保护（ADR-0061 / 工单 06）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+  });
+
+  it('409 时移除本轮占位、恢复草稿并挂载现有任务', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: '当前任务仍在执行，请先停止或等待完成',
+            code: 'RUN_IN_PROGRESS',
+            runId: 'run-active',
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"type":"run_attached","runId":"run-active","resumed":true}\n\n',
+          'data: {"type":"text-delta","text":"已有任务继续"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
+        ])
+      );
+
+    useChatStore.setState({ input: '新问题', activeConversationId: 'conv-409' });
+
+    try {
+      const result = await useChatStore.getState().sendMessage();
+      expect(result).toBe('failed');
+      expect(useChatStore.getState().input).toBe('新问题');
+
+      await vi.waitFor(() => {
+        const messages = useChatStore.getState().messages;
+        expect(
+          messages.some(
+            (message) => message.runId === 'run-active' && message.content === '已有任务继续'
+          )
+        ).toBe(true);
+      });
+      expect(mockedAuthFetch).toHaveBeenLastCalledWith(
+        expect.stringContaining('/api/chat/agent/resume?runId=run-active'),
+        expect.anything()
+      );
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('传输中断自动转入挂载重连（ADR-0061 / 工单 04 回归）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+  });
+
+  it('流被截断时保留待挂载并重连取回完整结果，不标记失败', async () => {
+    const saved: Message[][] = [];
+    setConversationPort({
+      saveMessages: (_id, messages) => saved.push(messages),
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"type":"run_attached","runId":"run-drop","resumed":false}\n\n',
+          'data: {"type":"text-delta","text":"半截内容"}\n\n',
+        ])
+      )
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"type":"run_attached","runId":"run-drop","resumed":true}\n\n',
+          'data: {"type":"tool_result","callId":"c1","name":"web_fetch","status":"success","summary":"已抓取"}\n\n',
+          'data: {"type":"artifact_start","artifact":{"id":"a1","type":"markdown","title":"交付物"}}\n\n',
+          'data: {"type":"tool_approval_request","approval":{"callId":"c2","toolName":"wh_notify","host":"hooks.example.com","params":{"message":"hi"},"token":"tok-123","expiresAt":9999999999999}}\n\n',
+          'data: {"type":"text-delta","text":"完整回答"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
+        ])
+      );
+
+    useChatStore.setState({ input: '问题', activeConversationId: 'conv-drop' });
+
+    try {
+      await useChatStore.getState().sendMessage();
+      await vi.waitFor(() => {
+        const assistant = useChatStore.getState().messages.find((m) => m.role === 'assistant');
+        expect(assistant?.content).toBe('完整回答');
+        expect(assistant?.runPending).toBe(false);
+        expect(assistant?.failed).not.toBe(true);
+        expect(assistant?.toolCalls).toHaveLength(1);
+        expect(assistant?.artifactIds).toContain('a1');
+        expect(assistant?.approval?.toolName).toBe('wh_notify');
+        expect(assistant?.approval?.token).toBe('tok-123');
+      });
+      expect(saved.at(-1)?.filter((message) => message.role === 'assistant')).toHaveLength(1);
+      expect(mockedAuthFetch).toHaveBeenLastCalledWith(
+        expect.stringContaining('/api/chat/agent/resume?runId=run-drop'),
+        expect.anything()
+      );
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('重连状态（ADR-0061 / 工单 04）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('重连期间 isStreaming 保持 true 并记录尝试次数', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch
+      .mockRejectedValueOnce(new TypeError('network down'))
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"type":"run_attached","runId":"run-reconnect","resumed":true}\n\n',
+          'data: {"type":"tool_result","callId":"c1","name":"web_fetch","status":"success","summary":"已抓取"}\n\n',
+          'data: {"type":"artifact_start","artifact":{"id":"a1","type":"markdown","title":"交付物"}}\n\n',
+          'data: {"type":"tool_approval_request","approval":{"callId":"c2","toolName":"wh_notify","host":"hooks.example.com","params":{"message":"hi"},"token":"tok-123","expiresAt":9999999999999}}\n\n',
+          'data: {"type":"text-delta","text":"完整回答"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
+        ])
+      );
+    useChatStore.setState({
+      activeConversationId: 'conv-reconnect',
+      messages: [
+        {
+          id: 'a1',
+          role: 'assistant',
+          content: '半截',
+          isStreaming: false,
+          runPending: true,
+          runId: 'run-reconnect',
+        },
+      ],
+    });
+
+    try {
+      const attach = useChatStore.getState().attachAgentRun('run-reconnect', 'a1');
+      await vi.advanceTimersByTimeAsync(0);
+      const mid = useChatStore.getState().messages.find((m) => m.id === 'a1');
+      expect(mid?.isStreaming).toBe(true);
+      expect(mid?.reconnectingAttempt).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await attach;
+      const done = useChatStore.getState().messages.find((m) => m.id === 'a1');
+      expect(done?.content).toBe('完整回答');
+      expect(done?.runPending).toBe(false);
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('Attach 统一收尾（StreamEventApplier / Q5）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+  });
+
+  it('重放 done 后：running 工具归一、running 计划收敛、streaming 产物收尾、usage 落盘', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    // 响应注入：构造「工具已开始但无结果、计划步骤 running、产物 streaming 无 end」的重放前置
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-finalize","resumed":true}\n\n',
+        'data: {"type":"tool_call","call":{"id":"c1","name":"web_fetch","argsSummary":"抓取"}}\n\n',
+        'data: {"type":"plan_created","plan":{"id":"p1","title":"任务","steps":[{"id":"s1","title":"步骤一","status":"pending"}]}}\n\n',
+        'data: {"type":"plan_step_update","stepId":"s1","status":"completed"}\n\n',
+        'data: {"type":"artifact_start","artifact":{"id":"a1","type":"markdown","title":"交付物"}}\n\n',
+        'data: {"type":"text-delta","text":"完整回答"}\n\n',
+        'data: {"type":"stream_end","outcome":"success","usage":{"inputTokens":5,"outputTokens":7,"totalTokens":12,"estimated":false}}\n\n',
+      ])
+    );
+    useChatStore.setState({
+      activeConversationId: 'conv-finalize',
+      messages: [
+        { id: 'a1', role: 'assistant', content: '半截', isStreaming: false, runPending: true, runId: 'run-finalize' },
+      ],
+    });
+
+    try {
+      await useChatStore.getState().attachAgentRun('run-finalize', 'a1');
+      const m = useChatStore.getState().messages.find((x) => x.id === 'a1')!;
+      expect(m.content).toBe('完整回答');
+      expect(m.isStreaming).toBe(false);
+      expect(m.toolCalls?.[0]?.status).toBe('failed');
+      expect(m.plan?.steps[0]?.status).toBe('completed');
+      expect(m.usage?.totalTokens).toBe(12);
+      expect(useChatStore.getState().artifacts.find((a) => a.id === 'a1')?.status).not.toBe('streaming');
+    } finally {
+      resetConversationPort();
+    }
+  });
+
+  it('重放 stream_end(outcome=stopped) 时按已停止收尾，不收敛为生成失败（ADR-0074 / C1）', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    // 响应注入：他端挂载重放到服务端明确停止终态
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-stopped","resumed":true}\n\n',
+        'data: {"type":"text-delta","text":"已生成部分"}\n\n',
+        'data: {"type":"stream_end","outcome":"stopped","error":"已停止"}\n\n',
+      ])
+    );
+    useChatStore.setState({
+      activeConversationId: 'conv-stopped',
+      messages: [
+        { id: 'a1', role: 'assistant', content: '', isStreaming: true, runPending: true, runId: 'run-stopped' },
+      ],
+    });
+
+    try {
+      await useChatStore.getState().attachAgentRun('run-stopped', 'a1');
+      const m = useChatStore.getState().messages.find((x) => x.id === 'a1')!;
+      expect(m.stopped).toBe(true);
+      expect(m.failed).not.toBe(true);
+      expect(m.isStreaming).toBe(false);
+      expect(m.runPending).toBe(false);
+    } finally {
+      resetConversationPort();
+    }
+  });
+
+  it('重放 stream_end(outcome=failed) 时仍按生成失败收尾（ADR-0074 / C1 反例）', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-failed","resumed":true}\n\n',
+        'data: {"type":"stream_end","outcome":"failed","error":"上游异常"}\n\n',
+      ])
+    );
+    useChatStore.setState({
+      activeConversationId: 'conv-failed',
+      messages: [
+        { id: 'a1', role: 'assistant', content: '', isStreaming: true, runPending: true, runId: 'run-failed' },
+      ],
+    });
+
+    try {
+      await useChatStore.getState().attachAgentRun('run-failed', 'a1');
+      const m = useChatStore.getState().messages.find((x) => x.id === 'a1')!;
+      expect(m.failed).toBe(true);
+      expect(m.stopped).not.toBe(true);
+    } finally {
+      resetConversationPort();
+    }
+  });
+
+  it('410 不可用时保留半截消息并标记 runUnavailable，绝不空删（ADR-0061 §5 / Q5）', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '任务已不可用，可重新执行', code: 'RUN_UNAVAILABLE' }), {
+        status: 410,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    useChatStore.setState({
+      activeConversationId: 'conv-410',
+      messages: [
+        { id: 'a1', role: 'assistant', content: '半截内容', isStreaming: false, runPending: true, runId: 'run-410' },
+      ],
+    });
+
+    try {
+      await useChatStore.getState().attachAgentRun('run-410', 'a1');
+      const list = useChatStore.getState().messages.filter((m) => m.id === 'a1');
+      expect(list).toHaveLength(1);
+      expect(list[0].content).toBe('半截内容');
+      expect(list[0].runUnavailable).toBe(true);
+      expect(list[0].stopped).toBe(true);
+      expect(list[0].failed).not.toBe(true);
+      expect(list[0].isStreaming).toBe(false);
+    } finally {
+      resetConversationPort();
+    }
+  });
+});
+
+describe('双来源真实入口一致性（P-W1 / Q2）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    mockedCheckAndWarnLowBalance.mockReset();
+    resetState();
+  });
+
+  const sequence = (resumed: boolean) => [
+    `data: {"type":"run_attached","runId":"run-dual","resumed":${resumed}}\n\n`,
+    'data: {"type":"reasoning-delta","text":"思考片段"}\n\n',
+    'data: {"type":"text-delta","text":"正文"}\n\n',
+    'data: {"type":"text-delta","text":"正文续写"}\n\n',
+    'data: {"type":"tool_call","call":{"id":"c1","name":"web_fetch","argsSummary":"抓取"}}\n\n',
+    'data: {"type":"tool_result","callId":"c1","name":"web_fetch","status":"success","summary":"已抓取"}\n\n',
+    'data: {"type":"plan_created","plan":{"id":"p1","title":"任务","steps":[{"id":"s1","title":"步骤一","status":"pending"}]}}\n\n',
+    'data: {"type":"plan_step_update","stepId":"s1","status":"completed"}\n\n',
+    'data: {"type":"artifact_start","artifact":{"id":"a1","type":"markdown","title":"交付物"}}\n\n',
+    'data: {"type":"artifact_delta","id":"a1","delta":"产物正文"}\n\n',
+    'data: {"type":"artifact_end","id":"a1","status":"complete"}\n\n',
+    'data: {"type":"stream_end","outcome":"success","usage":{"inputTokens":5,"outputTokens":7,"totalTokens":12,"estimated":false}}\n\n',
+  ];
+
+  /** 取最终 assistant 消息的可比领域字段（排除连接层运行态与真实推理时长白名单） */
+  const comparable = () => {
+    const m = useChatStore.getState().messages.find((x) => x.role === 'assistant')!;
+    return {
+      content: m.content,
+      toolCalls: m.toolCalls,
+      plan: m.plan,
+      artifactIds: m.artifactIds,
+      usage: m.usage,
+      isStreaming: m.isStreaming ?? false,
+      failed: m.failed ?? false,
+      stopped: m.stopped ?? false,
+      reasoningContent: m.reasoningContent,
+      citations: m.citations,
+      artifacts: useChatStore.getState().artifacts.map((a) => ({
+        id: a.id,
+        type: a.type,
+        content: a.content,
+        status: a.status,
+        versions: a.versions?.length ?? 0,
+      })),
+    };
+  };
+
+  it('同一事件序列经实时 sendMessage 与重放 attachAgentRun 后，可比字段一致、白名单区分', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+
+    // 实时入口：真实 sendMessage → streamChatResponse → 共享编排器(live)。
+    // TC01-3 半边（实时 reasoningDurationMs > 0）：对 reasoningTiming 的纯函数时钟做 spy，
+    // 仅在本用例内把 Date.now 推进——首个 reasoning-delta 记 startedAt、
+    // 首个 text-delta 冻结时长，两者之间的时钟差即为推理时长（不污染其他用例）
+    const realNow = Date.now();
+    let clock = realNow;
+    const clockSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    mockedAuthFetch.mockImplementationOnce(async () => {
+      const frames = sequence(false);
+      const encoder = new TextEncoder();
+      let index = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (index >= frames.length) {
+            controller.close();
+            return;
+          }
+          // 每帧推进 50ms，模拟帧间真实间隔（推理时长因此为 50 而非 0）
+          clock += 50;
+          controller.enqueue(encoder.encode(frames[index]));
+          index += 1;
+        },
+      });
+      return new Response(stream, {
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+    useChatStore.setState({ input: '问题', activeConversationId: 'conv-dual' });
+    const liveOutcome = await useChatStore.getState().sendMessage();
+    // 流结束即恢复真实时钟，重放侧与后续断言不受 spy 影响
+    clockSpy.mockRestore();
+    const live = comparable();
+    const liveMsg = useChatStore.getState().messages.find((x) => x.role === 'assistant')!;
+    // TC01-3 半边：实时来源推理真实发生，时长为大于 0 的数值
+    expect(liveMsg.reasoningDurationMs).toBeGreaterThan(0);
+    // TC01-4 半边：实时来源不因共享编排器凭空新增 Attach 专有连接字段（字段本身不得出现，false 也不算）。
+    // stopUnconfirmed 除外——它是实时 stop 流程自己的字段（5s 兜底写 true、终态确认时清 false），不属于 Attach 专有集
+    for (const field of ['runPending', 'runUnavailable', 'runReconnectFailed', 'reconnectingAttempt'] as const) {
+      expect(field in liveMsg).toBe(false);
+    }
+
+    // 重放入口：真实 attachAgentRun → resumeAgentRun → 共享编排器(replay)
+    resetState();
+    mockedAuthFetch.mockResolvedValueOnce(sseResponse(sequence(true)));
+    useChatStore.setState({
+      activeConversationId: 'conv-dual',
+      // Q4 已知缺陷拆出：重放前显式清空产物池，使两来源从同一干净基线起步
+      artifacts: [],
+      messages: [
+        { id: 'a-dual', role: 'assistant', content: '半截', isStreaming: false, runPending: true, runId: 'run-dual' },
+      ],
+    });
+    await useChatStore.getState().attachAgentRun('run-dual', 'a-dual');
+    const replay = comparable();
+
+    expect(liveOutcome).toBe('sent');
+    expect(JSON.stringify(replay)).toBe(JSON.stringify(live));
+    // 白名单：重放不伪造推理时长、不产生连接层运行态标记
+    const replayMsg = useChatStore.getState().messages.find((x) => x.role === 'assistant')!;
+    expect(replayMsg.reasoningDurationMs).toBeUndefined();
+    // TC01-4 另半边：重放收尾后五个连接字段全部清空复位（Attach 生命周期合法持有，终态须归位）
+    expect(replayMsg.reconnectingAttempt).toBeUndefined();
+    expect(replayMsg.runPending).toBe(false);
+    expect(replayMsg.runUnavailable).toBe(false);
+    expect(replayMsg.runReconnectFailed).toBe(false);
+    expect(replayMsg.stopUnconfirmed).toBe(false);
+
+    resetConversationPort();
   });
 });

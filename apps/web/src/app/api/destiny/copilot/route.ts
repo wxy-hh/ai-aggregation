@@ -252,14 +252,21 @@ function createCopilotStream({
   })[Symbol.asyncIterator]();
 
   let usagePayload: unknown = null;
+  let terminalSent = false;
 
   return new ReadableStream<Uint8Array>({
     async pull(streamController) {
       try {
         const { value: ev, done } = await streamIterator.next();
         if (done) {
-          // 流结束：显式声明成功并关闭
+          // 流结束：显式声明成功并关闭（唯一公共终止事件，ADR-0074）
           await control.finish({ outcome: 'success', usage: usagePayload });
+          if (!terminalSent) {
+            terminalSent = true;
+            streamController.enqueue(
+              encodeChatSseEvent({ type: 'stream_end', outcome: 'success' })
+            );
+          }
           streamController.close();
           return;
         }
@@ -269,7 +276,6 @@ function createCopilotStream({
           streamController.enqueue(encodeChatSseEvent({ type: 'text-delta', text: ev.text }));
         } else if (ev.type === 'done') {
           usagePayload = ev.rawUsage ?? usagePayload;
-          streamController.enqueue(encodeChatSseEvent({ type: 'done' }));
         } else if (ev.type === 'error') {
           throw new ModelUpstreamError(ev.error, 502);
         }
@@ -281,18 +287,18 @@ function createCopilotStream({
               ? error.message
               : '追问失败，请稍后重试';
 
-        streamController.enqueue(
-          encodeChatSseEvent({
-            type: 'error',
-            error: reason,
-          })
-        );
-        // 对齐聊天契约终止序列：error 后同样补发 done，
-        // 确保「error 即终止」的消费方与依赖终止帧的消费方行为一致。
-        streamController.enqueue(encodeChatSseEvent({ type: 'done' }));
-
         // 显式声明失败终态（ADR-0001 决策 5：错误卡收尾均为 failed，不再走 partial），释放预留
         await control.finish({ outcome: 'failed', reason });
+        if (!terminalSent) {
+          terminalSent = true;
+          streamController.enqueue(
+            encodeChatSseEvent({
+              type: 'stream_end',
+              outcome: 'failed',
+              error: reason,
+            })
+          );
+        }
         streamController.close();
       }
     },

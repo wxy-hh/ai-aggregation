@@ -6,26 +6,39 @@
  */
 
 import type { ProviderName } from '@repo/providers';
-import type { WireMessage } from '@repo/shared';
+import type { ChatStreamTerminalEvent, ChatStreamUsage, WireMessage } from '@repo/shared';
 
 /**
- * 聊天流结束结果（adapter → handler 的唯一结算输入）。
+ * 流完成事实（ADR-0074）——一次聊天流在服务端闭环的唯一领域事实。
  *
- * - outcome='success'：流正常结束（收到终止事件且无异常）。
- * - outcome='partial'：流异常结束但已有部分输出文本（上游截断、网络中断、用户中断）。
- * - outcome='failed'：流异常结束且没有任何输出文本（上游空流、取消、初始化失败）。
+ * 生产者（ProviderAdapter / AgentRunner / FAQ 与合规短路）只提供原料；
+ * 由 ChatCompletionLifecycle 拥有「完成之后」的副作用顺序，并把同一事实
+ * 投影为唯一公共终止事件 `ChatStreamTerminalEvent`。
  *
- * adapter 只负责报告流的物理完成态，不做任何结算分支；
- * 三态结算决策由 handler 侧 QuotaSession.finalize 统一处理（评审 C1）。
+ * `outcome` 是计费三态：success / partial / failed，对应 `QuotaSession.finalize`
+ * 的唯一决策表；用户主动停止不是计费终态，它只出现在 `terminalOutcome`
+ * 这一传输终态里（stopped）。
  */
-export interface ChatStreamFinish {
+export interface StreamCompletionFact {
+  /** 计费三态语义：success / partial / failed（QuotaSession.finalize 的唯一输入） */
   outcome: 'success' | 'partial' | 'failed';
+  /** 传输层终态语义；缺省由 outcome 推导（stopped 只能显式声明） */
+  terminalOutcome?: 'success' | 'partial' | 'failed' | 'stopped';
   /** 上游返回的 usage（可为 null；无效时由结算侧按估算兜底） */
   usage: unknown;
   /** 累计的输出文本（用于输出 token 估算兜底） */
   outputText: string;
   /** 失败/取消原因（release 记录与日志用） */
   reason?: string;
+  /** 用户可读的中文错误文案（失败终态投影到公共终止事件时使用） */
+  errorMessage?: string;
+  /** 本轮展示用量（公共终止事件携带；缺省时不投影 usage） */
+  displayUsage?: ChatStreamUsage;
+  /**
+   * 本次请求是否经过配额预留；false 表示 FAQ/合规等无计费短路。
+   * 缺省为 true（普通聊天与 Agent 均有预留）。
+   */
+  billable?: boolean;
   /** agent 模式观测计数：服务端执行的联网搜索次数（providerExecuted，不计入自有工具上限；仅观测，不影响计费） */
   searchCalls?: number;
   /**
@@ -34,6 +47,8 @@ export interface ChatStreamFinish {
    * 路由层不再持有快照闭包 getter。仅观测，不影响计费。
    */
   webhookCalls?: number;
+  /** agent 模式观测计数：本次请求用户 MCP 工具实际派发次数（仅作结算 metadata 留痕，不改变一口价） */
+  mcpCalls?: number;
   /** P1 工单 02：执行步数（ADR-0015） */
   steps?: number;
   /** P1 工单 02：工具调用流水（ADR-0015） */
@@ -41,6 +56,7 @@ export interface ChatStreamFinish {
     id: string;
     name: string;
     argsSummary: string;
+    serverName?: string;
     status: 'success' | 'failed';
     summary: string;
     durationMs?: number;
@@ -77,10 +93,14 @@ export interface ChatContext {
   /** 是否开启深度思考模式（ADR-0016 / 工单 03） */
   thinking?: boolean;
   /**
-   * 流结束时回调：结算由 handler 侧的 QuotaSession 统一处理，
-   * adapter 不持有任何结算句柄、不写结算逻辑。
+   * 流完成事实回调（ADR-0074）：adapter 只报告流的物理完成态与原料，
+   * 不做结算分支、不构造完成事实语义；由 ChatCompletionLifecycle 统一收口并
+   * 投影唯一公共终止事件。
+   *
+   * 返回值是该次完成投影出的公共终止事件：调用方必须在 `await` 之后
+   * 才发出该终止帧（终态帧先于完成生命周期闭环即为顺序违约）。
    */
-  onFinish: (finish: ChatStreamFinish) => Promise<void>;
+  onFinish: (fact: StreamCompletionFact) => Promise<ChatStreamTerminalEvent>;
 }
 
 export interface ChatProviderAdapter {

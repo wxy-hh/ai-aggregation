@@ -223,3 +223,122 @@ describe('MessageItem 引用角标与来源', () => {
     expect(userAvatar).toHaveClass('h-[22px]', 'w-[22px]');
   });
 });
+
+describe('运行时状态入口（ADR-0061 / 工单 03-04）', () => {
+  it('任务不可用提示旁提供重新执行入口', () => {
+    const message: Message = {
+      id: 'msg-unavailable',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: false,
+      runUnavailable: true,
+    };
+    const onRegenerate = vi.fn();
+
+    render(<MessageItem message={message} onRegenerate={onRegenerate} />);
+
+    expect(screen.getByText('任务已不可用，可重新执行')).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: '重新执行' });
+    expect(retry).toBeInTheDocument();
+    fireEvent.click(retry);
+    expect(onRegenerate).toHaveBeenCalledWith('msg-unavailable');
+  });
+
+  it('重连放弃后提供重新连接与停止入口', () => {
+    const message: Message = {
+      id: 'msg-reconnect-failed',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: false,
+      runId: 'run-reconnect',
+      runPending: true,
+      runReconnectFailed: true,
+      failed: true,
+    };
+
+    render(<MessageItem message={message} />);
+
+    expect(screen.getByText('连接中断，任务可能仍在后台执行')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新连接' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '停止' })).toBeInTheDocument();
+  });
+
+  it('流式重连期间显示正在重新连接文案', () => {
+    const message: Message = {
+      id: 'msg-reconnecting',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: true,
+      runId: 'run-reconnecting',
+      runPending: true,
+      reconnectingAttempt: 2,
+    };
+
+    render(<MessageItem message={message} />);
+
+    // 文案必须在流式期间可见（P-W01：不得挪回非流式分支）
+    expect(screen.getByText('正在重新连接（第 2 次）…')).toBeInTheDocument();
+  });
+
+  it('重连文案不依赖重连放弃态', () => {
+    const message: Message = {
+      id: 'msg-reconnecting-active',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: true,
+      runId: 'run-reconnecting-active',
+      runPending: true,
+      runReconnectFailed: false,
+      reconnectingAttempt: 3,
+    };
+
+    render(<MessageItem message={message} />);
+
+    // runReconnectFailed 为 false 时仍应显示，证明文案绑定 reconnectingAttempt 而非放弃态
+    expect(message.isStreaming).toBe(true);
+    expect(message.runReconnectFailed).toBe(false);
+    expect(screen.getByText('正在重新连接（第 3 次）…')).toBeInTheDocument();
+  });
+
+  it('无 reconnectingAttempt 时不显示重连文案', () => {
+    const message: Message = {
+      id: 'msg-streaming-normal',
+      role: 'assistant',
+      content: '正常流式内容',
+      isStreaming: true,
+      runId: 'run-streaming-normal',
+    };
+
+    render(<MessageItem message={message} />);
+
+    expect(screen.queryByText(/正在重新连接（第/)).not.toBeInTheDocument();
+  });
+});
+
+
+describe('审批卡片与运行态入口（ADR-0041 / ADR-0061）', () => {
+  it('审批卡片显示且凭证随消息保留', () => {
+    const approval = {
+      callId: 'c1',
+      toolName: 'wh_notify',
+      host: 'hooks.example.com',
+      params: { message: '你好' },
+      token: 'tok-123',
+      expiresAt: Date.now() + 60_000,
+      status: 'pending' as const,
+    };
+    const message: Message = {
+      id: 'msg-approval',
+      role: 'assistant',
+      content: '',
+      isStreaming: false,
+      approval,
+    };
+
+    render(<MessageItem message={message} />);
+
+    expect(screen.getAllByTestId('approval-card')).toHaveLength(1);
+    expect(screen.getByText('wh_notify')).toBeInTheDocument();
+    expect(message.approval?.token).toHaveLength('tok-123'.length);
+  });
+});

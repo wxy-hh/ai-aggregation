@@ -55,7 +55,7 @@ function createControlledStream() {
       );
     },
     pushDone() {
-      controllerRef.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+      controllerRef.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
       controllerRef.close();
     },
   };
@@ -123,7 +123,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (body.model === 'lite') {
         return sseResponse([
           'data: {"type":"text-delta","text":"我是讯飞"}\n\n',
-          'data: {"type":"done"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
         ]);
       }
       // doubao 模型失败：HTTP 500
@@ -181,12 +181,12 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (body.model === 'lite') {
         return sseResponse([
           'data: {"type":"text-delta","text":"讯飞内容"}\n\n',
-          `data: ${JSON.stringify({ type: 'done', usage: xunfeiUsage })}\n\n`,
+          `data: ${JSON.stringify({ type: 'stream_end', outcome: 'success', usage: xunfeiUsage })}\n\n`,
         ]);
       }
       return sseResponse([
         'data: {"type":"text-delta","text":"豆包内容"}\n\n',
-        `data: ${JSON.stringify({ type: 'done', usage: doubaoUsage })}\n\n`,
+        `data: ${JSON.stringify({ type: 'stream_end', outcome: 'success', usage: doubaoUsage })}\n\n`,
       ]);
     });
 
@@ -229,7 +229,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       }
       return sseResponse([
         'data: {"type":"text-delta","text":"回答内容"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ]);
     });
 
@@ -304,7 +304,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (url === '/api/chat') {
         return sseResponse([
           'data: {"type":"text-delta","text":"追问回答"}\n\n',
-          'data: {"type":"done"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
         ]);
       }
       return new Response(JSON.stringify({ error: '404' }), { status: 404 });
@@ -364,7 +364,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (url === '/api/chat') {
         return sseResponse([
           'data: {"type":"text-delta","text":"重试后的新回答"}\n\n',
-          'data: {"type":"done"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
         ]);
       }
       return new Response(JSON.stringify({ error: '404' }), { status: 404 });

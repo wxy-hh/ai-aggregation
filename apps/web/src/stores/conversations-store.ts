@@ -45,6 +45,35 @@ function generateId(): string {
     return `conv-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
 
+// 按会话 ID 去重：若本地持久化或运行时混入重复 ID，保留 updatedAt 较新（相同时保留消息更多/先出现）的记录，并维持首次出现顺序
+export function dedupeConversations(conversations: Conversation[]): Conversation[] {
+    const indexById = new Map<string, number>();
+    const result: Conversation[] = [];
+
+    for (const conv of conversations) {
+        if (!conv?.id) continue;
+        const existingIndex = indexById.get(conv.id);
+        if (existingIndex === undefined) {
+            indexById.set(conv.id, result.length);
+            result.push(conv);
+        } else {
+            const existing = result[existingIndex];
+            const nextUpdatedAt = conv.updatedAt ?? 0;
+            const prevUpdatedAt = existing.updatedAt ?? 0;
+            const nextMsgCount = conv.messages?.length ?? 0;
+            const prevMsgCount = existing.messages?.length ?? 0;
+            if (
+                nextUpdatedAt > prevUpdatedAt ||
+                (nextUpdatedAt === prevUpdatedAt && nextMsgCount > prevMsgCount)
+            ) {
+                result[existingIndex] = conv;
+            }
+        }
+    }
+
+    return result;
+}
+
 // 根据时间戳获取日期分组标题
 function getDateGroup(timestamp: number): string {
     const now = new Date();
@@ -144,9 +173,9 @@ export const useConversationsStore = create<ConversationsState>()(
                 return conversations.find(c => c.id === currentConversationId) || null;
             },
 
-            // 获取分组对话
+            // 获取分组对话（先按 ID 去重，防止历史脏数据导致 React 列表 key 冲突）
             getGroupedConversations: () => {
-                const { conversations } = get();
+                const conversations = dedupeConversations(get().conversations);
                 return conversations.reduce((groups, conv) => {
                     const groupTitle = getDateGroup(conv.updatedAt);
                     const existingGroup = groups.find(g => g.title === groupTitle);
@@ -325,6 +354,16 @@ export const useConversationsStore = create<ConversationsState>()(
                 lastActiveSingleId: state.lastActiveSingleId,
                 lastActiveCompareId: state.lastActiveCompareId,
             }),
+            merge: (persistedState, currentState) => {
+                const persisted = (persistedState ?? {}) as Partial<ConversationsState>;
+                return {
+                    ...currentState,
+                    ...persisted,
+                    conversations: Array.isArray(persisted.conversations)
+                        ? dedupeConversations(persisted.conversations)
+                        : currentState.conversations,
+                };
+            },
             onRehydrateStorage: () => (state) => {
                 // 水合只标记加载完成；刷新恢复规则由 conversationOrchestrator.initialize 统一执行，
                 // 避免水合回调与页面初始化各走一套恢复路径
