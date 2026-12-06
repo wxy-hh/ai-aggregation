@@ -18,6 +18,7 @@ import {
 import { createToolRegistry } from '@/lib/agent/registry';
 import type { WireMessage } from '@repo/shared';
 import { runAgent } from '../../app/api/chat/_lib/agent/agent-runner';
+import { createAgentRuntimeScope } from '../../app/api/chat/_lib/agent/runtime-scope';
 import {
   AGENT_MAX_STEPS,
   AGENT_MODEL,
@@ -94,10 +95,11 @@ export async function runRealOnce(testCase: PatchEvalCase): Promise<ChatStreamEv
       maxSteps: AGENT_MAX_STEPS,
       signal: controller.signal,
       errorId: `artifact-patch-eval-${testCase.id}`,
-      runtime: {
+      // 运行时替身走 scope 形状（ADR-0073）：入口交接所有权，无 dispose 即天然无连接可释放
+      runtime: createAgentRuntimeScope({
         registry: createToolRegistry([]),
         finishMetadata: () => ({ webhookCalls: 0 }),
-      },
+      }),
       artifactContextPrompt: buildEvalArtifactPrompt(testCase),
       // 评测夹具必须如实反映被测运行的完成事实，否则真实失败会被记为成功。
       onFinish: async (fact) => ({

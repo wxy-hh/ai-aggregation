@@ -16,6 +16,12 @@ vi.mock('@/lib/api/client', () => ({
   authHeaders: vi.fn(),
 }));
 
+// 降级提示观测点（ADR-0060 / ADR-0073 TC07）：sonner 的 toast.info 只在降级分支被调用
+const { toastInfoMock } = vi.hoisted(() => ({ toastInfoMock: vi.fn() }));
+vi.mock('sonner', () => ({
+  toast: { info: toastInfoMock },
+}));
+
 const mockedAuthFetch = vi.mocked(authFetch);
 
 /** 构造 SSE 字符串流对应的 Response */
@@ -994,5 +1000,106 @@ describe('看门狗触发重连（ADR-0061 / 工单 09-1）', () => {
 
     expect(attempts).toBe(2);
     expect(scheduled).toEqual([1]);
+  });
+});
+
+describe('客户端降级提示契约（ADR-0073 TC07）', () => {
+  /** 构造带降级响应头的 SSE 响应 */
+  function fallbackSseResponse(headers: Record<string, string>): Response {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"降级答复"}\n\n'));
+        controller.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8', ...headers },
+    });
+  }
+
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    toastInfoMock.mockReset();
+  });
+
+  it('TC07-1: 带降级响应头时弹出 1 次解码后的中文原因提示', async () => {
+    const reason = 'Token 余额不足以支持多步智能体运行，已自动为您平滑切换为极速对话';
+    mockedAuthFetch.mockResolvedValue(
+      fallbackSseResponse({
+        'x-agent-fallback': 'true',
+        'x-agent-fallback-reason': encodeURIComponent(reason),
+      })
+    );
+
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+    expect(toastInfoMock).toHaveBeenCalledWith(reason);
+  });
+
+  it('TC07-2: 带降级响应头但缺少原因时提示缺省中文文案', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      fallbackSseResponse({ 'x-agent-fallback': 'true' })
+    );
+
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+    expect(toastInfoMock).toHaveBeenCalledWith('已自动平滑切换为极速对话');
+  });
+
+  it('TC07-3: 无降级响应头时不弹提示', async () => {
+    mockedAuthFetch.mockResolvedValue(fallbackSseResponse({}));
+
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+
+    expect(toastInfoMock).not.toHaveBeenCalled();
+  });
+
+  it('TC07-4: 正反双态 —— 同一替身在带 / 不带降级头下提示次数分别为 1 与 0', async () => {
+    mockedAuthFetch.mockResolvedValueOnce(
+      fallbackSseResponse({
+        'x-agent-fallback': 'true',
+        'x-agent-fallback-reason': encodeURIComponent('已自动为您平滑切换为极速对话'),
+      })
+    );
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
+
+    mockedAuthFetch.mockResolvedValueOnce(fallbackSseResponse({}));
+    await streamChatResponse(
+      {
+        body: { messages: [], provider: 'xunfei', model: 'lite', thinking: false },
+        signal: new AbortController().signal,
+      },
+      { onChunk: vi.fn(), onWarning: vi.fn() }
+    );
+    expect(toastInfoMock).toHaveBeenCalledTimes(1);
   });
 });

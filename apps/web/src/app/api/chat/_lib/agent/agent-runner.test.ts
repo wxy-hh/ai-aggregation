@@ -21,7 +21,8 @@ import { createToolRegistry } from '@/lib/agent/registry';
 import { AGENT_MAX_TOOL_CALLS_PER_ROUND } from './agent-config';
 import { runAgent } from './agent-runner';
 import { generateAgentPlan } from './planner';
-import { createAgentRuntimeContext, type AgentRuntimeContext } from './runtime-context';
+import { createAgentRuntimeContext } from './runtime-context';
+import { createAgentRuntimeScope, type AgentRuntimeScope } from './runtime-scope';
 
 const { evaluateAgentProgressMock } = vi.hoisted(() => {
   return {
@@ -110,15 +111,18 @@ async function readSseEvents(stream: ReadableStream<Uint8Array>) {
 }
 
 /**
- * 用内存注册表构造 Agent 运行时上下文（测试不触库：用户工具加载注入为空实现）。
- * baseRegistry 原样透传 → 快照直接复用该注册表，行为与旧 `registry` 入参完全等价。
+ * 用内存注册表构造 Agent 运行时所有权 scope（测试不触库：用户工具加载注入为空实现）。
+ * baseRegistry 原样透传 → 快照直接复用该注册表，行为与旧 `registry` 入参完全等价；
+ * scope 形状与生产一致（ADR-0073）：入口交接所有权，终态由执行期释放。
  */
-function testRuntime(registry: ToolRegistry): Promise<AgentRuntimeContext> {
-  return createAgentRuntimeContext({
-    userId: 'u1',
-    loadUserTools: async () => [],
-    baseRegistry: registry,
-  });
+async function testRuntime(registry: ToolRegistry): Promise<AgentRuntimeScope> {
+  return createAgentRuntimeScope(
+    await createAgentRuntimeContext({
+      userId: 'u1',
+      loadUserTools: async () => [],
+      baseRegistry: registry,
+    })
+  );
 }
 
 describe('agent-runner 链式迁移测试（runner 级）', () => {

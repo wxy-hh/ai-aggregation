@@ -25,6 +25,7 @@ import {
 } from '../../../../../packages/shared/src/eval/real-adapter-facts';
 import { createToolRegistry } from '@/lib/agent/registry';
 import { runAgent } from '../../app/api/chat/_lib/agent/agent-runner';
+import { createAgentRuntimeScope } from '../../app/api/chat/_lib/agent/runtime-scope';
 import { collectChatEvents } from '../artifact-patch/runner';
 import {
   AGENT_MAX_STEPS,
@@ -127,10 +128,11 @@ export function createRealAgentAdapter(config?: AblationConfigSnapshot): CaseExe
           signal: controller.signal,
           errorId: `eval-case-${testCase.id}`,
           // 显式空工具集合：不挂载任何私有 Webhook / MCP 工具，不自动审批、不放宽守卫
-          runtime: {
+          // 运行时替身同样走 scope 形状（ADR-0073）：入口交接所有权，无 dispose 即天然无连接可释放
+          runtime: createAgentRuntimeScope({
             registry: createToolRegistry([]),
             finishMetadata: () => ({ webhookCalls: 0 }),
-          },
+          }),
           // 开关透传到编排器；不可达变量不在本适配器的支持集合内，故不映射
           enablePlanning: appliedConfig.enablePlanning,
           onFinish: async (f) => {

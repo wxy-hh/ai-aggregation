@@ -17,7 +17,8 @@ import type { WireMessage } from '@repo/shared';
 import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
 import { createToolRegistry } from '@/lib/agent/registry';
 import { runAgent } from '../app/api/chat/_lib/agent/agent-runner';
-import { createAgentRuntimeContext, type AgentRuntimeContext } from '../app/api/chat/_lib/agent/runtime-context';
+import { createAgentRuntimeContext } from '../app/api/chat/_lib/agent/runtime-context';
+import { createAgentRuntimeScope, type AgentRuntimeScope } from '../app/api/chat/_lib/agent/runtime-scope';
 import type { StreamCompletionFact } from '../app/api/chat/_lib/types';
 import { createEvalTrace, evalTraceRecorder } from './eval-tracer';
 import { createKnowledgeSearchTool } from '../app/api/chat/_lib/agent/tools/knowledge-search';
@@ -97,17 +98,19 @@ async function collectSseEvents(stream: ReadableStream<Uint8Array>) {
     });
 }
 
-/** 辅助函数：构造不触碰数据库的内存运行时上下文 */
+/** 辅助函数：构造不触碰数据库的内存运行时所有权 scope（ADR-0073） */
 async function makeTestRuntime(
   registry: ToolRegistry,
   options?: { hasKnowledgeBases?: boolean }
-): Promise<AgentRuntimeContext> {
-  return createAgentRuntimeContext({
-    userId: 'test_eval_user',
-    loadUserTools: async () => [],
-    baseRegistry: registry,
-    hasKnowledgeBases: async () => options?.hasKnowledgeBases ?? true,
-  });
+): Promise<AgentRuntimeScope> {
+  return createAgentRuntimeScope(
+    await createAgentRuntimeContext({
+      userId: 'test_eval_user',
+      loadUserTools: async () => [],
+      baseRegistry: registry,
+      hasKnowledgeBases: async () => options?.hasKnowledgeBases ?? true,
+    })
+  );
 }
 
 describe('Phase 0: Agent 基线冒烟评测与防御机制验证', () => {

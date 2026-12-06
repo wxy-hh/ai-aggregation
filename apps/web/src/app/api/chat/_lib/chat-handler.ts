@@ -17,15 +17,11 @@ import { QuotaSession } from '@/lib/billing/quota-session';
 import { getDefaultModel } from '@repo/providers';
 import { createSseResponse } from './sse';
 import { ProviderClientError, type ChatProviderAdapter, type StreamCompletionFact } from './types';
-import { getAvailableQuota } from '@/lib/billing/quota-service';
-import { estimateTextTokens, getCapabilityPack, resolveArtifactContext, parseChatRequestBody, type WireMessage } from '@repo/shared';
+import { getCapabilityPack, resolveArtifactContext, parseChatRequestBody, type WireMessage } from '@repo/shared';
 import {
-  AGENT_MIN_STEPS,
   AGENT_MODEL,
   AGENT_PROVIDER,
   AGENT_SUMMARY_OUTPUT_LIMIT,
-  fullAgentStepBudget,
-  resolveAgentStepBudget,
   type AgentStepBudget,
 } from './agent/agent-config';
 import { type UserWebhookTool } from '@repo/db';
@@ -40,7 +36,15 @@ import type {
   FaqMatchFacts,
   KnowledgeFaqMatchDecision,
 } from './faq-match-policy';
-import { createAgentRuntimeContext, type AgentRuntimeContext, type AgentRuntimeContextOptions } from './agent/runtime-context';
+import { type AgentRuntimeContextOptions } from './agent/runtime-context';
+import { type AgentRuntimeScope } from './agent/runtime-scope';
+import {
+  admitAgentRequest,
+  probeAgentEnvironment,
+  AgentAdmissionConflictError,
+  AgentAdmissionOverloadedError,
+  type AgentQuotaSnapshot,
+} from './agent-admission';
 import { runAgent } from './agent/agent-runner';
 import { getDefaultRunRegistry, type RunRegistry } from './agent/run-registry';
 import {
@@ -52,7 +56,6 @@ import {
 import {
   ApprovalRejectedError,
   consumeApprovalToken,
-  verifyApprovalToken,
 } from '@/lib/agent/approval-token';
 import { createRootTrace, type ObservabilityTrace } from '@/lib/observability/langfuse-client';
 import {
@@ -108,8 +111,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
     const startTime = Date.now();
     // 提升到 try 外：初始化/适配器启动失败时也需释放预留与运行时连接
     let session: QuotaSession | null = null;
-    let agentRuntime: AgentRuntimeContext | null = null;
-    let runtimeHandedOffToRunner = false;
+    // 运行时所有权 scope（ADR-0073）：准入期持有，交接给执行期后由执行期唯一释放
+    let agentScope: AgentRuntimeScope | null = null;
 
     try {
       // 1. 鉴权
@@ -152,29 +155,25 @@ export function createChatHandler(config: ChatHandlerConfig) {
         approvalScope,
       } = parsed.body;
 
-      // 智能体环境探针检测（ADR-0060）：若启用探针则前置校验凭据与可用配额
+      // 智能体环境探针检测（ADR-0060）与准入早段额度快照（ADR-0073）：
+      // 早段位于合规拦截与 FAQ 直出之前，只做一次可用额度读取、环境探针与降级判定；
+      // 成功读取的快照在准入晚段换算步数预算时复用，整条请求只读一次额度。
       let agent = rawAgent;
       let agentFallback = false;
       let agentFallbackReason = '';
+      let quotaSnapshot: AgentQuotaSnapshot | undefined;
 
       if (agent && config.checkAgentEnvironment) {
-        let availableQuota: number | undefined;
-        try {
-          availableQuota = await getAvailableQuota(user.id);
-        } catch (error) {
-          console.warn('[chat] 余额预检读取异常', { errorId, userId: user.id, error });
-        }
-
-        const probeResult = config.checkAgentEnvironment({ availableQuota });
-        if (probeResult.fallback) {
-          console.warn('[chat] 智能体环境探针触发自动优雅降级', {
-            errorId,
-            userId: user.id,
-            reason: probeResult.reason,
-          });
+        const probe = await probeAgentEnvironment({
+          userId: user.id,
+          errorId,
+          checkAgentEnvironment: config.checkAgentEnvironment,
+        });
+        quotaSnapshot = probe.snapshot;
+        if (!probe.proceedAsAgent) {
           agent = false;
           agentFallback = true;
-          agentFallbackReason = probeResult.reason || '已自动切换为极速对话';
+          agentFallbackReason = probe.fallbackReason;
         }
       }
 
@@ -272,78 +271,40 @@ export function createChatHandler(config: ChatHandlerConfig) {
       }
 
       // 4. 配额管理：QuotaSession 统一 reserve → finalize（评审 C1 唯一决策表）
-      // agent 模式：计算可负担步数，按实际步数预留；不足下限拒绝；预检失败兜底满配
-      // （步数 ↔ token 的换算唯一出处是 agent-config 的 resolveAgentStepBudget）
+      // agent 模式：准入晚段（ADR-0073）用早段快照换算步数预算、创建运行时、
+      // 执行审批恢复验签与过载 / 容量守卫，交回带释放责任的 scope；
+      // 额度不足、验签拒绝与守卫拒绝都在配额预留之前完成，不产生任何扣费。
       let agentBudget: AgentStepBudget | null = null;
       // agent 运行时上下文：工具装配与调次统计全部内聚在运行时内部（Candidate 04 / ADR-0011），
       // 路由层只负责创建它并把 userId 交给它
       let agentTrace: ObservabilityTrace | null = null;
       let verifiedResume: { nonce: string } | null = null;
+      const runRegistry = config.runRegistry ?? getDefaultRunRegistry();
       if (agent) {
-        let affordable;
-        try {
-          affordable = resolveAgentStepBudget(
-            await getAvailableQuota(user.id),
-            estimateTextTokens(billingMessages),
-            activeCapabilityPack?.maxSteps
-          );
-        } catch (error) {
-          console.warn('[chat] 余额预检异常，按满配步数尝试预留', {
-            errorId,
-            userId: user.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          affordable = null;
-        }
-
-        if (affordable && affordable.steps < AGENT_MIN_STEPS) {
-          throw new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以处理本次对话', {
-            requestId,
-          });
-        }
-        agentBudget = affordable ?? fullAgentStepBudget(activeCapabilityPack?.maxSteps);
-
-        // 创建运行时上下文：按需加载用户 Webhook / MCP 工具并依据能力包白名单严格收敛内置工具
-        agentRuntime = await createAgentRuntimeContext({
+        const admission = await admitAgentRequest({
           userId: user.id,
           errorId,
-          loadUserTools: config.getUserTools,
-          loadMcpServers: config.getMcpServers,
-          createMcpClient: config.createMcpClient,
-          mcpClientOptions: config.mcpClientOptions,
-          mcpCallAudit: config.mcpCallAudit,
-          capabilityPack: activeCapabilityPack?.key,
-          disabledToolKeys,
+          requestId,
+          snapshot: quotaSnapshot,
+          billingMessages,
+          capabilityPack: activeCapabilityPack,
+          conversationId,
+          approvalResume,
+          approvalScope,
+          runRegistry,
+          runtimeOptions: {
+            loadUserTools: config.getUserTools,
+            loadMcpServers: config.getMcpServers,
+            createMcpClient: config.createMcpClient,
+            mcpClientOptions: config.mcpClientOptions,
+            mcpCallAudit: config.mcpCallAudit,
+            capabilityPack: activeCapabilityPack?.key,
+            disabledToolKeys,
+          },
         });
-
-        // 审批恢复验签（ADR-0041 §4）：先验签名/绑定/有效期，再确认工具仍可用；
-        // 都在预留额度之前完成，被拒绝的恢复请求不产生任何扣费。
-        if (approvalResume) {
-          // 工具已停用、删除或不再需要审批：没有可绑定的工具身份，直接视为不可用
-          const resumeApproval = agentRuntime.registry.get(approvalResume.toolName)?.approval;
-          if (!resumeApproval) {
-            throw new ApprovalRejectedError('tool_unavailable');
-          }
-          // 工具 ID、目标域名与 MCP 配置指纹全部取自当前服务端配置与快照，不接受请求体传入；
-          // 修改 URL / 鉴权 / 刷新 Schema / 停用 Server / 改策略后旧凭证一律失效
-          verifiedResume = verifyApprovalToken(approvalResume.token, {
-            userId: user.id,
-            scope: approvalScope,
-            toolName: approvalResume.toolName,
-            toolId: resumeApproval.toolId,
-            host: resumeApproval.host,
-            params: approvalResume.params,
-            ...(resumeApproval.mcp
-              ? {
-                  mcp: {
-                    serverId: resumeApproval.mcp.serverId,
-                    snapshotVersion: resumeApproval.mcp.snapshotVersion,
-                    configFingerprint: resumeApproval.mcp.configFingerprint,
-                  },
-                }
-              : {}),
-          });
-        }
+        agentBudget = admission.budget;
+        agentScope = admission.scope;
+        verifiedResume = admission.verifiedResume;
 
         // 统一创建 Root Trace：traceId=errorId、runId=requestId、关联 conversationId（工单 01）
         agentTrace = createRootTrace({
@@ -362,29 +323,6 @@ export function createChatHandler(config: ChatHandlerConfig) {
             thinking,
           },
         });
-      }
-
-      // 并发与过载守卫（ADR-0061 / 工单 06）：必须在配额预留之前拒绝
-      const runRegistry = config.runRegistry ?? getDefaultRunRegistry();
-      if (agent && conversationId) {
-        const activeRun = runRegistry.getActiveByConversation(conversationId);
-        if (activeRun) {
-          return jsonResponse(
-            {
-              error: '当前任务仍在执行，请先停止或等待完成',
-              code: 'RUN_IN_PROGRESS',
-              errorId,
-              ...(activeRun.userId === user.id ? { runId: activeRun.runId } : {}),
-            },
-            409
-          );
-        }
-      }
-      if (agent && !runRegistry.hasCapacity()) {
-        return jsonResponse(
-          { error: '当前任务过多，请稍后再试', code: 'AGENT_RUN_OVERLOADED', errorId },
-          503
-        );
       }
 
       const reservedSession = await QuotaSession.reserve({
@@ -457,7 +395,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
 
       // 6. 分流：agent 走多步自主循环编排，其余委派适配器（adapter 只产流）
       let stream: ReadableStream<Uint8Array>;
-      if (agentBudget && agentRuntime) {
+      if (agentBudget && agentScope) {
         const run = runRegistry.start({
           userId: user.id,
           conversationId: conversationId ?? '',
@@ -511,7 +449,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           // 执行信号来自 LiveRun：HTTP 请求断开不再等于任务结束（ADR-0061）
           signal: run.controller.signal,
           errorId,
-          runtime: agentRuntime,
+          runtime: agentScope,
           capabilityPack: activeCapabilityPack?.key,
           disabledToolKeys,
           thinking,
@@ -533,7 +471,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
         });
 
         // 泵与响应解耦：客户端断开后继续执行并写满事件日志（此后连接生命周期交由 runAgent 负责）
-        runtimeHandedOffToRunner = true;
+        // 运行时所有权已在 runAgent 入口一次性交接（ADR-0073），此处不再重复释放
         pumpRunStream(agentStream, run, () => agentTerminalStatus);
         stream = createRunSubscriptionStream({
           registry: runRegistry,
@@ -583,10 +521,11 @@ export function createChatHandler(config: ChatHandlerConfig) {
       }
       return handleError(error, errorId, startTime);
     } finally {
-      // 若运行时已创建但未进入 runAgent（验签拒绝、额度不足、活跃冲突、容量不足、预留失败或任何提前 return/catch），
-      // 必须在这里幂等释放连接，防止连接泄漏。
-      if (agentRuntime && !runtimeHandedOffToRunner) {
-        await agentRuntime.dispose?.().catch((disposeError) => {
+      // 准入期若未把运行时所有权交接给执行期（额度不足、验签拒绝、活跃冲突、容量不足、
+      // 预留失败或任何提前 return/catch），由 scope 幂等释放连接，防止连接泄漏；
+      // 已交接的请求在此处释放为空操作，连接只由执行期终态释放（ADR-0073 §3 单 owner）。
+      if (agentScope) {
+        await agentScope.release().catch((disposeError) => {
           console.warn('[chat] 提前退出释放运行时连接失败', { errorId, disposeError });
         });
       }
@@ -662,6 +601,26 @@ function handleError(error: unknown, errorId: string, startTime: number): Respon
   // 审批被拒绝（ADR-0041）：文案本身就是给用户的下一步指引
   if (error instanceof ApprovalRejectedError) {
     return jsonResponse({ error: error.message, errorId }, error.status);
+  }
+
+  // 准入守卫拒绝（ADR-0073 / ADR-0061）：同会话已有活跃任务或运行容量已满，
+  // 两者都在配额预留之前判定，不产生扣费。
+  if (error instanceof AgentAdmissionConflictError) {
+    return jsonResponse(
+      {
+        error: error.message,
+        code: 'RUN_IN_PROGRESS',
+        errorId,
+        ...(error.runId ? { runId: error.runId } : {}),
+      },
+      409
+    );
+  }
+  if (error instanceof AgentAdmissionOverloadedError) {
+    return jsonResponse(
+      { error: error.message, code: 'AGENT_RUN_OVERLOADED', errorId },
+      503
+    );
   }
 
   // 计费错误

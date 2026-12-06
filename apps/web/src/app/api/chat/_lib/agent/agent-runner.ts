@@ -90,7 +90,7 @@ import {
 } from './agent-config';
 import { isZodParameters, type ToolRegistry } from '@/lib/agent/registry';
 import type { ObservabilityTrace } from '@/lib/observability/langfuse-client';
-import type { AgentRuntimeContext } from './runtime-context';
+import type { AgentRuntimeScope } from './runtime-scope';
 
 export interface AgentRunOptions {
   userId: string;
@@ -104,10 +104,11 @@ export interface AgentRunOptions {
   signal: AbortSignal;
   errorId: string;
   /**
-   * 运行时上下文（ADR-0011）：工具注册表与完成态观测元数据的唯一来源。
-   * 编排器只经此窄接口取注册表与产出 webhookCalls，不接触工具装配细节。
+   * 运行时所有权 scope（ADR-0073 §3）：工具注册表与完成态观测元数据的唯一来源。
+   * 编排器只经此窄接口取注册表与产出 webhookCalls，不接触工具装配细节；
+   * 入口一次性交接所有权，此后由编排器的全部终态唯一释放运行时连接。
    */
-  runtime: AgentRuntimeContext;
+  runtime: AgentRuntimeScope;
   /**
    * 完成事实回调（ADR-0074）：编排器只提供执行事实原料，
    * 返回值是完成生命周期投影出的唯一公共终止事件。
@@ -192,6 +193,9 @@ function guardToolContent(content: string, toolName: string): string {
 export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
   const { runtime, signal, errorId, stepOutputLimit, onFinish } = options;
   const registry = runtime.registry;
+  // 运行时所有权一次性交接（ADR-0073 §3）：准入期的 scope 交由执行期接管，
+  // 此后准入侧释放为空操作，连接只由本执行期的全部终态释放。
+  runtime.transfer();
 
   return new ReadableStream<Uint8Array>({
     async start(controller) {
