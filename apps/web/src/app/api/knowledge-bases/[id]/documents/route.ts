@@ -1,15 +1,16 @@
 /**
- * 知识库文档列表与上传路由（工单 04 / 知识检索 RAG）
+ * 知识库文档列表、上传与批量软删除路由（工单 04 / 知识检索 RAG）
  *
  * 接口契约：
- * - GET  /api/knowledge-bases/[id]/documents：获取指定知识库的未删除文档列表
- * - POST /api/knowledge-bases/[id]/documents：向知识库上传文档（multipart/form-data）
+ * - GET    /api/knowledge-bases/[id]/documents：获取指定知识库的未删除文档列表
+ * - POST   /api/knowledge-bases/[id]/documents：向知识库上传文档（multipart/form-data）
  *   - 仅支持 PDF/Markdown/TXT，超限与非法文件立即拒绝且 DB/Storage 零残留
  *   - 配额检查（50 文档/20000 切片）超限返回 429
  *   - 对象存储 key 由 @repo/shared 的 buildFileStorageKey 统一构造：docs/{userId}/{documentId}/v{version}/{filename}
  *   - 幂等性：相同 userId+requestId 不产生重复行
  *   - 同文档重上传：version+1 且状态置为 pending
  *   - DB 行 status=pending 即返回 202
+ * - DELETE /api/knowledge-bases/[id]/documents：批量软删除文档（请求体 { documentIds: string[] }，单次上限 100 篇）
  */
 
 import { NextRequest } from 'next/server';
@@ -316,5 +317,71 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
     console.error('[knowledge-bases/documents] 文档上传失败:', error);
     return ApiError.internalError('文档上传失败，请稍后重试');
+  }
+}
+
+const MAX_BATCH_DELETE_DOCUMENTS = 100;
+
+/**
+ * 批量软删除知识库文档
+ * 原子标记 deletedAt，幂等且严格校验归属权，删除后立即退出检索召回
+ */
+export async function DELETE(req: NextRequest, context: RouteContext) {
+  try {
+    const user = await getCurrentUser(req);
+    const { id: knowledgeBaseId } = await context.params;
+
+    const kb = await prisma.knowledgeBase.findUnique({
+      where: { id: knowledgeBaseId },
+    });
+
+    if (!kb || kb.userId !== user.id) {
+      return ApiError.notFound('知识库不存在');
+    }
+
+    const body = await req.json().catch(() => null);
+    if (!body || !Array.isArray(body.documentIds)) {
+      return ApiError.badRequest('请提供要删除的文档 ID 列表');
+    }
+
+    const uniqueIds: string[] = Array.from(
+      new Set<string>(
+        body.documentIds
+          .filter((id: unknown): id is string => typeof id === 'string')
+          .map((id: string) => id.trim())
+          .filter((id: string) => id.length > 0)
+      )
+    );
+
+    if (uniqueIds.length === 0) {
+      return ApiError.badRequest('请至少选择一篇要删除的文档');
+    }
+
+    if (uniqueIds.length > MAX_BATCH_DELETE_DOCUMENTS) {
+      return ApiError.badRequest(`单次最多批量删除 ${MAX_BATCH_DELETE_DOCUMENTS} 篇文档`);
+    }
+
+    const result = await prisma.document.updateMany({
+      where: {
+        id: { in: uniqueIds },
+        knowledgeBaseId,
+        userId: user.id,
+        deletedAt: null,
+      },
+      data: {
+        deletedAt: new Date(),
+      },
+    });
+
+    return createSuccessResponse(
+      { deletedCount: result.count },
+      `已删除 ${result.count} 篇文档`
+    );
+  } catch (error) {
+    if (error instanceof AuthError) {
+      return handleAuthError(error);
+    }
+    console.error('[knowledge-bases/documents] 批量删除文档失败:', error);
+    return ApiError.internalError('批量删除文档失败，请稍后重试');
   }
 }

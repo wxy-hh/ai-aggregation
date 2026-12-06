@@ -23,10 +23,12 @@ import { Badge } from '@/components/ui/badge';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
 } from '@/components/ui/dialog';
+import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/api/client';
 import { RetrievalDebugger } from './_components/retrieval-debugger';
 import { DocumentPreviewDrawer } from './_components/document-preview-drawer';
@@ -53,6 +55,7 @@ import {
   LayoutGrid,
   AlertCircle,
   X,
+  Trash2,
 } from 'lucide-react';
 
 export type { KnowledgeBaseItem, DocumentItem };
@@ -127,13 +130,41 @@ export function KnowledgeWorkspace() {
     handleUrlImportSuccess,
     handleMetadataSuccess,
     handleCreateKbSuccess,
+    handleDocumentDeleteSuccess,
   } = useKnowledgeLifecycle({ activeTab });
 
-  // 切换知识库时清空文档筛选条件
+  // 多选与删除确认弹窗状态
+  const [selectedDocIds, setSelectedDocIds] = React.useState<Set<string>>(() => new Set());
+  const [deleteConfirmDocs, setDeleteConfirmDocs] = React.useState<DocumentItem[]>([]);
+  const [deleteSubmitting, setDeleteSubmitting] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+
+  // 切换知识库时清空文档筛选条件与勾选态
   React.useEffect(() => {
     setDocSearch('');
     setStatusFilter('all');
+    setSelectedDocIds(new Set());
   }, [selectedKbId]);
+
+  // 搜索词或状态筛选变化时清空勾选态，避免误删不可见文档
+  React.useEffect(() => {
+    setSelectedDocIds(new Set());
+  }, [docSearch, statusFilter]);
+
+  // 文档列表刷新后自动剔除已不存在的勾选 ID
+  React.useEffect(() => {
+    const validIds = new Set(documents.map((d) => d.id));
+    setSelectedDocIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [documents]);
 
   // 新建知识库弹窗状态
   const [isCreateOpen, setIsCreateOpen] = React.useState(false);
@@ -216,6 +247,127 @@ export function KnowledgeWorkspace() {
       );
     });
   }, [documents, docSearch, statusFilter]);
+
+  const visibleDocIds = React.useMemo(
+    () => filteredDocuments.map((doc) => doc.id),
+    [filteredDocuments]
+  );
+
+  const selectedVisibleDocs = React.useMemo(
+    () => filteredDocuments.filter((doc) => selectedDocIds.has(doc.id)),
+    [filteredDocuments, selectedDocIds]
+  );
+
+  const allVisibleSelected =
+    visibleDocIds.length > 0 && visibleDocIds.every((id) => selectedDocIds.has(id));
+  const someVisibleSelected =
+    visibleDocIds.some((id) => selectedDocIds.has(id)) && !allVisibleSelected;
+
+  const listSelectAllRef = React.useRef<HTMLInputElement>(null);
+  const barSelectAllRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (listSelectAllRef.current) {
+      listSelectAllRef.current.indeterminate = someVisibleSelected;
+    }
+    if (barSelectAllRef.current) {
+      barSelectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const toggleSelectDoc = React.useCallback((docId: string) => {
+    setSelectedDocIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  }, []);
+
+  const toggleSelectAllVisible = React.useCallback(() => {
+    setSelectedDocIds((prev) => {
+      if (visibleDocIds.length === 0) return prev;
+      const isAllSelected = visibleDocIds.every((id) => prev.has(id));
+      if (isAllSelected) {
+        return new Set();
+      }
+      return new Set(visibleDocIds);
+    });
+  }, [visibleDocIds]);
+
+  const clearSelection = React.useCallback(() => {
+    setSelectedDocIds(new Set());
+  }, []);
+
+  const requestDeleteDocs = React.useCallback((targets: DocumentItem[]) => {
+    if (targets.length === 0) return;
+    setDeleteError(null);
+    setDeleteConfirmDocs(targets);
+  }, []);
+
+  const handleConfirmDelete = React.useCallback(async () => {
+    if (!selectedKbId || deleteConfirmDocs.length === 0 || deleteSubmitting) return;
+
+    setDeleteSubmitting(true);
+    setDeleteError(null);
+
+    try {
+      const targetIds = deleteConfirmDocs.map((doc) => doc.id);
+      const isBatch = targetIds.length > 1;
+
+      const res = isBatch
+        ? await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}/documents`, {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ documentIds: targetIds }),
+          })
+        : await fetchWithAuth(
+            `/api/knowledge-bases/${selectedKbId}/documents/${targetIds[0]}`,
+            {
+              method: 'DELETE',
+            }
+          );
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || json.message || '删除文档失败，请稍后重试');
+      }
+
+      const deletedIdSet = new Set(targetIds);
+      setDeleteConfirmDocs([]);
+      setSelectedDocIds((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        deletedIdSet.forEach((id) => next.delete(id));
+        return next;
+      });
+
+      setPreviewState((prev) =>
+        prev.isOpen && prev.documentId && deletedIdSet.has(prev.documentId)
+          ? { isOpen: false, documentId: null }
+          : prev
+      );
+
+      await handleDocumentDeleteSuccess();
+
+      if (isBatch) {
+        const deletedCount =
+          typeof json.data?.deletedCount === 'number'
+            ? json.data.deletedCount
+            : targetIds.length;
+        toast.success(`已删除 ${deletedCount} 篇文档`);
+      } else {
+        toast.success(`已删除文档「${deleteConfirmDocs[0].name}」`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '删除文档失败，请稍后重试';
+      console.error('[knowledge] 删除文档失败:', err);
+      setDeleteError(msg);
+      toast.error(msg);
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  }, [selectedKbId, deleteConfirmDocs, deleteSubmitting, handleDocumentDeleteSuccess]);
 
   const openDocumentPreview = React.useCallback((doc: DocumentItem) => {
     setPreviewState({
@@ -714,48 +866,290 @@ export function KnowledgeWorkspace() {
                         重置筛选条件
                       </Button>
                     </div>
-                  ) : viewMode === 'list' ? (
-                    <div className="space-y-2">
-                      {/* 桌面端表头 */}
-                      <div className="hidden grid-cols-[minmax(0,1fr)_124px_92px_156px] items-center gap-3 px-4 pb-1 text-[11px] font-semibold text-muted-foreground md:grid">
-                        <span>文档名称</span>
-                        <span>版本 / 切片</span>
-                        <span>索引状态</span>
-                        <span className="text-right">操作</span>
-                      </div>
+                  ) : (
+                    <>
+                      {/* 勾选 >= 1 篇时浮出的批量操作栏 */}
+                      {selectedVisibleDocs.length > 0 && (
+                        <div
+                          data-testid="batch-action-bar"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--kb-accent-border)] bg-[var(--kb-accent-soft)] px-3.5 py-2 sm:px-4"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <label className="inline-flex min-h-[44px] sm:min-h-[32px] cursor-pointer items-center gap-2 text-xs font-semibold text-foreground select-none">
+                              <input
+                                ref={barSelectAllRef}
+                                type="checkbox"
+                                checked={allVisibleSelected}
+                                onChange={toggleSelectAllVisible}
+                                aria-label="全选当前筛选文档"
+                                className="h-4 w-4 rounded border-[var(--kb-border)] accent-[var(--kb-accent)] cursor-pointer"
+                              />
+                              <span>
+                                已选 <span className="tabular-nums">{selectedVisibleDocs.length}</span> 篇
+                              </span>
+                            </label>
+                            <span className="text-[11px] text-muted-foreground hidden sm:inline">
+                              共 {filteredDocuments.length} 篇可见
+                            </span>
+                          </div>
 
-                      {filteredDocuments.map((doc) => {
-                        const fmt = getDocumentFormatMeta(doc);
-                        return (
-                          <div
-                            key={doc.id}
-                            data-testid={`doc-card-${doc.id}`}
-                            className="kb-doc-surface flex flex-col gap-2.5 rounded-2xl p-3.5 md:grid md:grid-cols-[minmax(0,1fr)_124px_92px_156px] md:items-center md:gap-3 md:px-4 md:py-3"
-                          >
-                            {/* 列 1：格式标签 + 文件名 + 标签 / 单行错误摘要 */}
-                            <div className="flex items-start justify-between gap-2 min-w-0 md:items-center">
-                              <div className="flex items-start gap-2.5 min-w-0 flex-1 md:items-center">
-                                <Badge
-                                  variant="outline"
-                                  data-testid={
-                                    doc.sourceType === 'chat_artifact'
-                                      ? 'doc-source-chat-badge'
-                                      : undefined
-                                  }
-                                  className={`shrink-0 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${fmt.badgeClass}`}
-                                >
-                                  {fmt.label}
-                                </Badge>
-                                <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={clearSelection}
+                              disabled={deleteSubmitting}
+                              className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-3 text-xs text-muted-foreground hover:text-foreground"
+                            >
+                              取消选择
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              data-testid="batch-delete-button"
+                              onClick={() => requestDeleteDocs(selectedVisibleDocs)}
+                              disabled={deleteSubmitting}
+                              className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-3.5 text-xs font-semibold"
+                            >
+                              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                              <span>批量删除 ({selectedVisibleDocs.length})</span>
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {viewMode === 'list' ? (
+                        <div className="space-y-2">
+                          {/* 桌面端表头（含全选勾选框） */}
+                          <div className="hidden grid-cols-[32px_minmax(0,1fr)_120px_88px_196px] items-center gap-3 px-4 pb-1 text-[11px] font-semibold text-muted-foreground md:grid">
+                            <label className="flex h-6 w-6 cursor-pointer items-center justify-center">
+                              <input
+                                ref={listSelectAllRef}
+                                type="checkbox"
+                                checked={allVisibleSelected}
+                                onChange={toggleSelectAllVisible}
+                                aria-label="全选文档"
+                                data-testid="select-all-docs-checkbox"
+                                className="h-4 w-4 rounded border-[var(--kb-border)] accent-[var(--kb-accent)] cursor-pointer"
+                              />
+                            </label>
+                            <span>文档名称</span>
+                            <span>版本 / 切片</span>
+                            <span>索引状态</span>
+                            <span className="text-right">操作</span>
+                          </div>
+
+                          {filteredDocuments.map((doc) => {
+                            const fmt = getDocumentFormatMeta(doc);
+                            const isSelected = selectedDocIds.has(doc.id);
+                            return (
+                              <div
+                                key={doc.id}
+                                data-testid={`doc-card-${doc.id}`}
+                                data-selected={isSelected ? 'true' : 'false'}
+                                className="kb-doc-surface flex flex-col gap-2.5 rounded-2xl p-3.5 md:grid md:grid-cols-[32px_minmax(0,1fr)_120px_88px_196px] md:items-center md:gap-3 md:px-4 md:py-3"
+                              >
+                                {/* 桌面端独立勾选列 */}
+                                <label className="hidden md:flex h-8 w-8 cursor-pointer items-center justify-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => toggleSelectDoc(doc.id)}
+                                    aria-label={`选择文档 ${doc.name}`}
+                                    data-testid={`select-doc-${doc.id}`}
+                                    className="h-4 w-4 rounded border-[var(--kb-border)] accent-[var(--kb-accent)] cursor-pointer"
+                                  />
+                                </label>
+
+                                {/* 列 1：移动端勾选 + 格式标签 + 文件名 + 标签 / 单行错误摘要 */}
+                                <div className="flex items-start justify-between gap-2 min-w-0 md:items-center">
+                                  <div className="flex items-start gap-2.5 min-w-0 flex-1 md:items-center">
+                                    <label className="md:hidden -ml-2 -mt-2 flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center">
+                                      <input
+                                        type="checkbox"
+                                        checked={isSelected}
+                                        onChange={() => toggleSelectDoc(doc.id)}
+                                        aria-label={`选择文档 ${doc.name}`}
+                                        className="h-4 w-4 rounded border-[var(--kb-border)] accent-[var(--kb-accent)] cursor-pointer"
+                                      />
+                                    </label>
+                                    <Badge
+                                      variant="outline"
+                                      data-testid={
+                                        doc.sourceType === 'chat_artifact'
+                                          ? 'doc-source-chat-badge'
+                                          : undefined
+                                      }
+                                      className={`shrink-0 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${fmt.badgeClass}`}
+                                    >
+                                      {fmt.label}
+                                    </Badge>
+                                    <div className="min-w-0 flex-1">
+                                      <div
+                                        className="truncate text-[13px] font-semibold text-foreground"
+                                        title={doc.name}
+                                      >
+                                        {doc.name}
+                                      </div>
+                                      {doc.tags && doc.tags.length > 0 && (
+                                        <div
+                                          className="mt-1 flex flex-wrap items-center gap-1"
+                                          data-testid={`doc-tags-list-${doc.id}`}
+                                        >
+                                          {doc.tags.slice(0, 3).map((tag) => (
+                                            <span
+                                              key={tag}
+                                              className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                            >
+                                              #{tag}
+                                            </span>
+                                          ))}
+                                          {doc.tags.length > 3 && (
+                                            <span className="text-[10px] text-muted-foreground/75">
+                                              +{doc.tags.length - 3}
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                      {doc.errorMessage && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openDocumentPreview(doc)}
+                                          className="mt-1 flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
+                                          title={doc.errorMessage}
+                                        >
+                                          <AlertCircle className="h-3 w-3 shrink-0" />
+                                          <span className="truncate">{doc.errorMessage}</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* 移动端右上角状态胶囊 */}
+                                  <div className="md:hidden shrink-0">
+                                    {renderStatusPill(doc.status)}
+                                  </div>
+                                </div>
+
+                                {/* 列 2：版本与切片（桌面端独立列） */}
+                                <div className="hidden text-xs tabular-nums text-muted-foreground md:block">
+                                  v{doc.version} · {doc.chunkCount} 切片
+                                </div>
+
+                                {/* 列 3：状态胶囊（桌面端独立列） */}
+                                <div className="hidden md:block">
+                                  {renderStatusPill(doc.status)}
+                                </div>
+
+                                {/* 列 4：移动端底部元信息 + 触区 >= 44px 操作按钮 */}
+                                <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2 md:justify-end md:border-t-0 md:pt-0">
+                                  <span className="text-[11.5px] tabular-nums text-muted-foreground md:hidden">
+                                    版本: v{doc.version} · 切片: {doc.chunkCount} 个
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => setMetadataTargetDoc(doc)}
+                                      data-testid={`edit-tags-button-${doc.id}`}
+                                      className="min-h-[44px] rounded-xl px-2.5 text-xs text-muted-foreground hover:bg-[var(--kb-subtle)] hover:text-foreground md:min-h-[34px] md:h-8"
+                                    >
+                                      <Tag className="mr-1 h-3.5 w-3.5" />
+                                      <span>标签</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      data-testid={`preview-doc-${doc.id}`}
+                                      onClick={() => openDocumentPreview(doc)}
+                                      className="min-h-[44px] rounded-xl px-2.5 text-xs font-semibold text-[var(--kb-accent)] hover:bg-[var(--kb-accent-soft)] hover:text-[var(--kb-accent)] md:min-h-[34px] md:h-8"
+                                    >
+                                      <Eye className="mr-1 h-3.5 w-3.5" />
+                                      <span>{doc.status === 'failed' ? '诊断' : '预览'}</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="icon"
+                                      variant="ghost"
+                                      data-testid={`delete-doc-${doc.id}`}
+                                      aria-label={`删除文档 ${doc.name}`}
+                                      title="删除文档"
+                                      onClick={() => requestDeleteDocs([doc])}
+                                      className="min-h-[44px] min-w-[44px] rounded-xl text-muted-foreground hover:bg-destructive/10 hover:text-destructive md:min-h-[34px] md:h-8 md:w-8 md:min-w-0"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        /* 卡片网格视图：严格等高，错误单行折叠不撑爆行高 */
+                        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+                          {filteredDocuments.map((doc) => {
+                            const fmt = getDocumentFormatMeta(doc);
+                            const isSelected = selectedDocIds.has(doc.id);
+                            return (
+                              <div
+                                key={doc.id}
+                                data-testid={`doc-card-${doc.id}`}
+                                data-selected={isSelected ? 'true' : 'false'}
+                                className="kb-doc-surface flex min-h-[144px] flex-col justify-between gap-3 rounded-[18px] p-4"
+                              >
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <label className="-ml-1.5 flex min-h-[44px] min-w-[44px] sm:min-h-[28px] sm:min-w-[28px] shrink-0 cursor-pointer items-center justify-center">
+                                        <input
+                                          type="checkbox"
+                                          checked={isSelected}
+                                          onChange={() => toggleSelectDoc(doc.id)}
+                                          aria-label={`选择文档 ${doc.name}`}
+                                          data-testid={`select-doc-${doc.id}`}
+                                          className="h-4 w-4 rounded border-[var(--kb-border)] accent-[var(--kb-accent)] cursor-pointer"
+                                        />
+                                      </label>
+                                      <Badge
+                                        variant="outline"
+                                        data-testid={
+                                          doc.sourceType === 'chat_artifact'
+                                            ? 'doc-source-chat-badge'
+                                            : undefined
+                                        }
+                                        className={`rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${fmt.badgeClass}`}
+                                      >
+                                        {fmt.label}
+                                      </Badge>
+                                    </div>
+                                    {renderStatusPill(doc.status)}
+                                  </div>
+
                                   <div
                                     className="truncate text-[13px] font-semibold text-foreground"
                                     title={doc.name}
                                   >
                                     {doc.name}
                                   </div>
-                                  {doc.tags && doc.tags.length > 0 && (
+
+                                  {doc.errorMessage ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDocumentPreview(doc)}
+                                      className="flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
+                                      title={doc.errorMessage}
+                                    >
+                                      <AlertCircle className="h-3 w-3 shrink-0" />
+                                      <span className="truncate">{doc.errorMessage}</span>
+                                    </button>
+                                  ) : doc.tags && doc.tags.length > 0 ? (
                                     <div
-                                      className="mt-1 flex flex-wrap items-center gap-1"
+                                      className="flex flex-wrap items-center gap-1"
                                       data-testid={`doc-tags-list-${doc.id}`}
                                     >
                                       {doc.tags.slice(0, 3).map((tag) => (
@@ -772,176 +1166,62 @@ export function KnowledgeWorkspace() {
                                         </span>
                                       )}
                                     </div>
+                                  ) : (
+                                    <p className="text-[11px] text-muted-foreground">
+                                      {doc.status === 'ready'
+                                        ? '已完成双路向量与全文索引'
+                                        : '正在解析文档并生成语义切片...'}
+                                    </p>
                                   )}
-                                  {doc.errorMessage && (
-                                    <button
+                                </div>
+
+                                <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2.5">
+                                  <span className="text-[11.5px] tabular-nums text-muted-foreground">
+                                    v{doc.version} · {doc.chunkCount} 切片
+                                  </span>
+                                  <div className="flex items-center gap-1">
+                                    <Button
                                       type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      onClick={() => setMetadataTargetDoc(doc)}
+                                      data-testid={`edit-tags-button-${doc.id}`}
+                                      className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-2.5 text-xs text-muted-foreground hover:bg-[var(--kb-subtle)] hover:text-foreground"
+                                    >
+                                      <Tag className="mr-1 h-3.5 w-3.5" />
+                                      <span>标签</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      data-testid={`preview-doc-${doc.id}`}
                                       onClick={() => openDocumentPreview(doc)}
-                                      className="mt-1 flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
-                                      title={doc.errorMessage}
+                                      className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-2.5 text-xs font-semibold text-[var(--kb-accent)] hover:bg-[var(--kb-accent-soft)] hover:text-[var(--kb-accent)]"
                                     >
-                                      <AlertCircle className="h-3 w-3 shrink-0" />
-                                      <span className="truncate">{doc.errorMessage}</span>
-                                    </button>
-                                  )}
+                                      <Eye className="mr-1 h-3.5 w-3.5" />
+                                      <span>{doc.status === 'failed' ? '诊断' : '预览'}</span>
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="icon"
+                                      variant="ghost"
+                                      data-testid={`delete-doc-${doc.id}`}
+                                      aria-label={`删除文档 ${doc.name}`}
+                                      title="删除文档"
+                                      onClick={() => requestDeleteDocs([doc])}
+                                      className="min-h-[44px] min-w-[44px] sm:min-h-[34px] sm:h-8 sm:w-8 sm:min-w-0 rounded-xl text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
                                 </div>
                               </div>
-
-                              {/* 移动端右上角状态胶囊 */}
-                              <div className="md:hidden shrink-0">
-                                {renderStatusPill(doc.status)}
-                              </div>
-                            </div>
-
-                            {/* 列 2：版本与切片（桌面端独立列） */}
-                            <div className="hidden text-xs tabular-nums text-muted-foreground md:block">
-                              v{doc.version} · {doc.chunkCount} 切片
-                            </div>
-
-                            {/* 列 3：状态胶囊（桌面端独立列） */}
-                            <div className="hidden md:block">
-                              {renderStatusPill(doc.status)}
-                            </div>
-
-                            {/* 列 4：移动端底部元信息 + 触区 >= 44px 操作按钮 */}
-                            <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2 md:justify-end md:border-t-0 md:pt-0">
-                              <span className="text-[11.5px] tabular-nums text-muted-foreground md:hidden">
-                                版本: v{doc.version} · 切片: {doc.chunkCount} 个
-                              </span>
-                              <div className="flex items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setMetadataTargetDoc(doc)}
-                                  data-testid={`edit-tags-button-${doc.id}`}
-                                  className="min-h-[44px] rounded-xl px-2.5 text-xs text-muted-foreground hover:bg-[var(--kb-subtle)] hover:text-foreground md:min-h-[34px] md:h-8"
-                                >
-                                  <Tag className="mr-1 h-3.5 w-3.5" />
-                                  <span>标签</span>
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  data-testid={`preview-doc-${doc.id}`}
-                                  onClick={() => openDocumentPreview(doc)}
-                                  className="min-h-[44px] rounded-xl px-3 text-xs font-semibold text-[var(--kb-accent)] hover:bg-[var(--kb-accent-soft)] hover:text-[var(--kb-accent)] md:min-h-[34px] md:h-8"
-                                >
-                                  <Eye className="mr-1 h-3.5 w-3.5" />
-                                  <span>{doc.status === 'failed' ? '诊断' : '预览'}</span>
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    /* 卡片网格视图：严格等高，错误单行折叠不撑爆行高 */
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
-                      {filteredDocuments.map((doc) => {
-                        const fmt = getDocumentFormatMeta(doc);
-                        return (
-                          <div
-                            key={doc.id}
-                            data-testid={`doc-card-${doc.id}`}
-                            className="kb-doc-surface flex min-h-[144px] flex-col justify-between gap-3 rounded-[18px] p-4"
-                          >
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <Badge
-                                  variant="outline"
-                                  data-testid={
-                                    doc.sourceType === 'chat_artifact'
-                                      ? 'doc-source-chat-badge'
-                                      : undefined
-                                  }
-                                  className={`rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold ${fmt.badgeClass}`}
-                                >
-                                  {fmt.label}
-                                </Badge>
-                                {renderStatusPill(doc.status)}
-                              </div>
-
-                              <div
-                                className="truncate text-[13px] font-semibold text-foreground"
-                                title={doc.name}
-                              >
-                                {doc.name}
-                              </div>
-
-                              {doc.errorMessage ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openDocumentPreview(doc)}
-                                  className="flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
-                                  title={doc.errorMessage}
-                                >
-                                  <AlertCircle className="h-3 w-3 shrink-0" />
-                                  <span className="truncate">{doc.errorMessage}</span>
-                                </button>
-                              ) : doc.tags && doc.tags.length > 0 ? (
-                                <div
-                                  className="flex flex-wrap items-center gap-1"
-                                  data-testid={`doc-tags-list-${doc.id}`}
-                                >
-                                  {doc.tags.slice(0, 3).map((tag) => (
-                                    <span
-                                      key={tag}
-                                      className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                                    >
-                                      #{tag}
-                                    </span>
-                                  ))}
-                                  {doc.tags.length > 3 && (
-                                    <span className="text-[10px] text-muted-foreground/75">
-                                      +{doc.tags.length - 3}
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <p className="text-[11px] text-muted-foreground">
-                                  {doc.status === 'ready'
-                                    ? '已完成双路向量与全文索引'
-                                    : '正在解析文档并生成语义切片...'}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2.5">
-                              <span className="text-[11.5px] tabular-nums text-muted-foreground">
-                                v{doc.version} · {doc.chunkCount} 切片
-                              </span>
-                              <div className="flex items-center gap-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setMetadataTargetDoc(doc)}
-                                  data-testid={`edit-tags-button-${doc.id}`}
-                                  className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-2.5 text-xs text-muted-foreground hover:bg-[var(--kb-subtle)] hover:text-foreground"
-                                >
-                                  <Tag className="mr-1 h-3.5 w-3.5" />
-                                  <span>标签</span>
-                                </Button>
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  data-testid={`preview-doc-${doc.id}`}
-                                  onClick={() => openDocumentPreview(doc)}
-                                  className="min-h-[44px] sm:min-h-[34px] sm:h-8 rounded-xl px-2.5 text-xs font-semibold text-[var(--kb-accent)] hover:bg-[var(--kb-accent-soft)] hover:text-[var(--kb-accent)]"
-                                >
-                                  <Eye className="mr-1 h-3.5 w-3.5" />
-                                  <span>{doc.status === 'failed' ? '诊断' : '预览'}</span>
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </TabsContent>
 
@@ -1055,7 +1335,94 @@ export function KnowledgeWorkspace() {
         initialStatus={previewState.initialStatus}
         initialErrorMessage={previewState.initialErrorMessage}
         sourceUrl={previewState.sourceUrl}
+        onDelete={(docId) => {
+          const target = documents.find((d) => d.id === docId);
+          if (target) {
+            requestDeleteDocs([target]);
+          }
+        }}
       />
+
+      {/* 文档删除二次确认弹窗（单删与批量删共用） */}
+      <Dialog
+        open={deleteConfirmDocs.length > 0}
+        onOpenChange={(open) => {
+          if (!open && !deleteSubmitting) {
+            setDeleteConfirmDocs([]);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-md rounded-2xl"
+          data-testid="delete-doc-confirm-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">
+              {deleteConfirmDocs.length > 1
+                ? `确认批量删除 ${deleteConfirmDocs.length} 篇文档`
+                : '确认删除文档'}
+            </DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              删除后文档将立即退出知识库检索，且暂不支持在页面恢复。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1">
+            {deleteConfirmDocs.length === 1 ? (
+              <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-3.5 py-2.5 text-xs font-medium text-foreground break-all">
+                {deleteConfirmDocs[0].name}
+              </div>
+            ) : deleteConfirmDocs.length > 1 ? (
+              <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-3.5 py-2.5 space-y-1.5">
+                <ul className="space-y-1 text-xs font-medium text-foreground">
+                  {deleteConfirmDocs.slice(0, 3).map((doc) => (
+                    <li key={doc.id} className="truncate" title={doc.name}>
+                      · {doc.name}
+                    </li>
+                  ))}
+                </ul>
+                {deleteConfirmDocs.length > 3 && (
+                  <p className="text-[11px] text-muted-foreground">
+                    等共 {deleteConfirmDocs.length} 篇文档
+                  </p>
+                )}
+              </div>
+            ) : null}
+
+            {deleteError && (
+              <p className="rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
+                {deleteError}
+              </p>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 pt-1 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteConfirmDocs([]);
+                setDeleteError(null);
+              }}
+              disabled={deleteSubmitting}
+              className="min-h-[44px] rounded-xl text-xs"
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="confirm-delete-doc-button"
+              onClick={handleConfirmDelete}
+              disabled={deleteSubmitting}
+              className="min-h-[44px] rounded-xl text-xs font-semibold"
+            >
+              {deleteSubmitting ? '删除中...' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

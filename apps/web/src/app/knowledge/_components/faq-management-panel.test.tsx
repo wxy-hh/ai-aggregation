@@ -9,6 +9,13 @@ vi.mock('@/lib/api/client', () => ({
   fetchWithAuth: (...args: any[]) => mockFetchWithAuth(...args),
 }));
 
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
 describe('FaqManagementPanel 组件单元与交互测试 (ADR-0027)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -187,5 +194,58 @@ describe('FaqManagementPanel 组件单元与交互测试 (ADR-0027)', () => {
 
     expect(screen.getByText('批量导入问答对 (CSV)')).toBeInTheDocument();
     expect(screen.getByText('下载标准模板')).toBeInTheDocument();
+  });
+
+  it('6. 删除问答对：弹出统一确认弹窗，确认后调用 DELETE 接口并移除条目', async () => {
+    const user = userEvent.setup();
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_del_1',
+                knowledgeBaseId: 'kb_test_1',
+                userId: 'user_1',
+                question: '什么是量子纠缠',
+                answer: '量子力学现象',
+                enabled: true,
+                hitCount: 0,
+                similarQuestions: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true }),
+      });
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('什么是量子纠缠')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('delete-faq-faq_del_1'));
+
+    expect(screen.getByTestId('delete-faq-confirm-dialog')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '确认删除问答对' })).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('confirm-delete-faq-button'));
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledWith(
+        '/api/knowledge-bases/kb_test_1/faqs/faq_del_1',
+        { method: 'DELETE' }
+      );
+      expect(screen.queryByText('什么是量子纠缠')).not.toBeInTheDocument();
+    });
   });
 });

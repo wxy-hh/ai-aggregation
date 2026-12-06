@@ -1,10 +1,23 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import * as React from 'react';
 import { KnowledgeWorkspace } from './knowledge-workspace';
 import * as lifecycleModule from './_lib/use-knowledge-lifecycle';
 import type { KnowledgeBaseItem, DocumentItem } from './_lib/knowledge-lifecycle-rules';
+
+const fetchWithAuthMock = vi.fn();
+
+vi.mock('@/lib/api/client', () => ({
+  fetchWithAuth: (...args: unknown[]) => fetchWithAuthMock(...args),
+}));
+
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}));
 
 // Mock 子组件，使装配测试轻量且专注于页面编排
 vi.mock('./_components/retrieval-debugger', () => ({
@@ -20,7 +33,27 @@ vi.mock('./_components/faq-management-panel', () => ({
 }));
 
 vi.mock('./_components/document-preview-drawer', () => ({
-  DocumentPreviewDrawer: () => <div data-testid="mock-preview-drawer" />,
+  DocumentPreviewDrawer: ({
+    open,
+    documentId,
+    onDelete,
+  }: {
+    open: boolean;
+    documentId: string | null;
+    onDelete?: (docId: string) => void;
+  }) => (
+    <div data-testid="mock-preview-drawer" data-open={open ? 'true' : 'false'}>
+      {open && documentId && onDelete && (
+        <button
+          type="button"
+          data-testid="mock-preview-delete-btn"
+          onClick={() => onDelete(documentId)}
+        >
+          抽屉删除
+        </button>
+      )}
+    </div>
+  ),
 }));
 
 vi.mock('./_components/url-import-dialog', () => ({
@@ -63,6 +96,38 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     updatedAt: '2026-01-01',
   };
 
+  const mockProcessingDoc: DocumentItem = {
+    id: 'doc-3',
+    name: '索引中文档.pdf',
+    status: 'processing',
+    version: 1,
+    chunkCount: 0,
+    errorMessage: null,
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+  };
+
+  function mockLifecycle(overrides: Partial<lifecycleModule.UseKnowledgeLifecycleResult> = {}) {
+    return vi.spyOn(lifecycleModule, 'useKnowledgeLifecycle').mockReturnValue({
+      knowledgeBases: [mockKb1, mockKb2],
+      selectedKbId: 'kb-1',
+      selectedKb: mockKb1,
+      documents: [mockDoc],
+      loading: false,
+      docsLoading: false,
+      isPolling: false,
+      setSelectedKbId: vi.fn(),
+      refreshAll: vi.fn(),
+      refreshCurrentDocs: vi.fn(),
+      handleFileUploadSuccess: vi.fn(),
+      handleUrlImportSuccess: vi.fn(),
+      handleMetadataSuccess: vi.fn(),
+      handleCreateKbSuccess: vi.fn(),
+      handleDocumentDeleteSuccess: vi.fn().mockResolvedValue(undefined),
+      ...overrides,
+    });
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -71,22 +136,7 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     const setSelectedKbId = vi.fn();
     const refreshAll = vi.fn();
 
-    vi.spyOn(lifecycleModule, 'useKnowledgeLifecycle').mockReturnValue({
-      knowledgeBases: [mockKb1, mockKb2],
-      selectedKbId: 'kb-1',
-      selectedKb: mockKb1,
-      documents: [mockDoc],
-      loading: false,
-      docsLoading: false,
-      isPolling: false,
-      setSelectedKbId,
-      refreshAll,
-      refreshCurrentDocs: vi.fn(),
-      handleFileUploadSuccess: vi.fn(),
-      handleUrlImportSuccess: vi.fn(),
-      handleMetadataSuccess: vi.fn(),
-      handleCreateKbSuccess: vi.fn(),
-    });
+    mockLifecycle({ setSelectedKbId, refreshAll });
 
     render(<KnowledgeWorkspace />);
 
@@ -119,21 +169,9 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       updatedAt: '2026-01-01',
     };
 
-    vi.spyOn(lifecycleModule, 'useKnowledgeLifecycle').mockReturnValue({
+    mockLifecycle({
       knowledgeBases: [mockKb1],
-      selectedKbId: 'kb-1',
-      selectedKb: mockKb1,
       documents: [mockDoc, failedDoc],
-      loading: false,
-      docsLoading: false,
-      isPolling: false,
-      setSelectedKbId: vi.fn(),
-      refreshAll: vi.fn(),
-      refreshCurrentDocs: vi.fn(),
-      handleFileUploadSuccess: vi.fn(),
-      handleUrlImportSuccess: vi.fn(),
-      handleMetadataSuccess: vi.fn(),
-      handleCreateKbSuccess: vi.fn(),
     });
 
     render(<KnowledgeWorkspace />);
@@ -159,21 +197,9 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
   });
 
   it('点击「新建知识库」按钮能够打开新建 Dialog', () => {
-    vi.spyOn(lifecycleModule, 'useKnowledgeLifecycle').mockReturnValue({
+    mockLifecycle({
       knowledgeBases: [mockKb1],
-      selectedKbId: 'kb-1',
-      selectedKb: mockKb1,
       documents: [],
-      loading: false,
-      docsLoading: false,
-      isPolling: false,
-      setSelectedKbId: vi.fn(),
-      refreshAll: vi.fn(),
-      refreshCurrentDocs: vi.fn(),
-      handleFileUploadSuccess: vi.fn(),
-      handleUrlImportSuccess: vi.fn(),
-      handleMetadataSuccess: vi.fn(),
-      handleCreateKbSuccess: vi.fn(),
     });
 
     render(<KnowledgeWorkspace />);
@@ -184,5 +210,115 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     expect(screen.getByRole('heading', { name: '新建知识库' })).toBeInTheDocument();
     expect(screen.getByPlaceholderText('知识库名称')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '确认创建' })).toBeInTheDocument();
+  });
+
+  it('支持单篇文档删除（含二次确认弹窗、接口调用与生命周期刷新）', async () => {
+    const handleDocumentDeleteSuccess = vi.fn().mockResolvedValue(undefined);
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [mockDoc, mockProcessingDoc],
+      handleDocumentDeleteSuccess,
+    });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, message: '文档已删除' }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    // 索引中的文档同样可以直接点击删除
+    fireEvent.click(screen.getByTestId('delete-doc-doc-3'));
+
+    expect(screen.getByTestId('delete-doc-confirm-dialog')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '确认删除文档' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('confirm-delete-doc-button'));
+
+    await waitFor(() => {
+      expect(fetchWithAuthMock).toHaveBeenCalledWith(
+        '/api/knowledge-bases/kb-1/documents/doc-3',
+        { method: 'DELETE' }
+      );
+      expect(handleDocumentDeleteSuccess).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('支持多选批量删除，且搜索词变化时自动清空勾选避免误删', async () => {
+    const handleDocumentDeleteSuccess = vi.fn().mockResolvedValue(undefined);
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [mockDoc, mockProcessingDoc],
+      handleDocumentDeleteSuccess,
+    });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: { deletedCount: 2 } }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    // 先勾选一篇，然后修改搜索词，验证批量操作栏自动收起
+    fireEvent.click(screen.getByTestId('select-doc-doc-1'));
+    expect(screen.getByTestId('batch-action-bar')).toBeInTheDocument();
+
+    const searchInput = screen.getByPlaceholderText('搜索文件名或标签...');
+    fireEvent.change(searchInput, { target: { value: '索引' } });
+    expect(screen.queryByTestId('batch-action-bar')).not.toBeInTheDocument();
+
+    // 清空搜索词后点击表头全选并触发批量删除
+    fireEvent.change(searchInput, { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('select-all-docs-checkbox'));
+    expect(screen.getByTestId('batch-action-bar')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('batch-delete-button'));
+    expect(screen.getByRole('heading', { name: '确认批量删除 2 篇文档' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('confirm-delete-doc-button'));
+
+    await waitFor(() => {
+      expect(fetchWithAuthMock).toHaveBeenCalledWith(
+        '/api/knowledge-bases/kb-1/documents',
+        expect.objectContaining({
+          method: 'DELETE',
+          body: JSON.stringify({ documentIds: ['doc-1', 'doc-3'] }),
+        })
+      );
+      expect(handleDocumentDeleteSuccess).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('预览抽屉内触发删除后自动关闭抽屉并刷新列表', async () => {
+    const handleDocumentDeleteSuccess = vi.fn().mockResolvedValue(undefined);
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [mockDoc],
+      handleDocumentDeleteSuccess,
+    });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, message: '文档已删除' }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    // 打开预览抽屉
+    fireEvent.click(screen.getByTestId('preview-doc-doc-1'));
+    expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'true');
+
+    // 在抽屉内点击删除并确认
+    fireEvent.click(screen.getByTestId('mock-preview-delete-btn'));
+    fireEvent.click(screen.getByTestId('confirm-delete-doc-button'));
+
+    await waitFor(() => {
+      expect(fetchWithAuthMock).toHaveBeenCalledWith(
+        '/api/knowledge-bases/kb-1/documents/doc-1',
+        { method: 'DELETE' }
+      );
+      expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'false');
+      expect(handleDocumentDeleteSuccess).toHaveBeenCalledTimes(1);
+    });
   });
 });

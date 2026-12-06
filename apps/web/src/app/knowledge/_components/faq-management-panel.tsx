@@ -17,6 +17,15 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { toast } from 'sonner';
+import {
   Plus,
   Search,
   Upload,
@@ -46,6 +55,9 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
   const [isEditOpen, setIsEditOpen] = React.useState(false);
   const [editingFaq, setEditingFaq] = React.useState<KnowledgeFaqItem | null>(null);
   const [isImportOpen, setIsImportOpen] = React.useState(false);
+  const [deleteTargetFaq, setDeleteTargetFaq] = React.useState<KnowledgeFaqItem | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
   // 1. 获取 FAQ 列表
   const loadFaqs = React.useCallback(async () => {
@@ -106,23 +118,40 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
     }
   };
 
-  // 3. 删除
-  const handleDelete = async (faqId: string) => {
-    if (!window.confirm('确定要删除这条问答对吗？删除后将无法恢复。')) return;
+  // 3. 删除确认与执行
+  const requestDeleteFaq = (faq: KnowledgeFaqItem) => {
+    setDeleteError(null);
+    setDeleteTargetFaq(faq);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetFaq || deleteSubmitting) return;
+
+    setDeleteSubmitting(true);
+    setDeleteError(null);
 
     try {
       const res = await fetchWithAuth(
-        `/api/knowledge-bases/${knowledgeBaseId}/faqs/${faqId}`,
+        `/api/knowledge-bases/${knowledgeBaseId}/faqs/${deleteTargetFaq.id}`,
         {
           method: 'DELETE',
         }
       );
-      const json = await res.json();
-      if (json.success) {
-        setFaqs((prev) => prev.filter((f) => f.id !== faqId));
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || json.message || '删除问答对失败，请稍后重试');
       }
-    } catch (err) {
+
+      setFaqs((prev) => prev.filter((f) => f.id !== deleteTargetFaq.id));
+      setDeleteTargetFaq(null);
+      toast.success('已删除问答对');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '删除问答对失败，请稍后重试';
       console.error('[faq-panel] 删除失败:', err);
+      setDeleteError(msg);
+      toast.error(msg);
+    } finally {
+      setDeleteSubmitting(false);
     }
   };
 
@@ -382,9 +411,11 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
                       <Button
                         variant="ghost"
                         size="icon"
-                        onClick={() => handleDelete(faq.id)}
+                        onClick={() => requestDeleteFaq(faq)}
+                        aria-label={`删除问答「${faq.question}」`}
                         title="删除问答对"
-                        className="min-h-[44px] min-w-[44px] text-muted-foreground hover:text-destructive"
+                        data-testid={`delete-faq-${faq.id}`}
+                        className="min-h-[44px] min-w-[44px] text-muted-foreground hover:text-destructive hover:bg-destructive/10"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -411,6 +442,68 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
         onClose={() => setIsImportOpen(false)}
         onImport={handleImportCsv}
       />
+
+      {/* 问答对删除二次确认弹窗（与文档删除弹窗视觉统一） */}
+      <Dialog
+        open={!!deleteTargetFaq}
+        onOpenChange={(open) => {
+          if (!open && !deleteSubmitting) {
+            setDeleteTargetFaq(null);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-md rounded-2xl"
+          data-testid="delete-faq-confirm-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">确认删除问答对</DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              删除后该问答对及其相似问将立即失效，且无法恢复。
+            </DialogDescription>
+          </DialogHeader>
+
+          {deleteTargetFaq && (
+            <div className="space-y-3 py-1">
+              <div className="rounded-xl border border-[var(--kb-border,hsl(var(--border)))] bg-[var(--kb-subtle,hsl(var(--muted)/0.4))] px-3.5 py-2.5 text-xs font-medium text-foreground break-all">
+                {deleteTargetFaq.question}
+              </div>
+
+              {deleteError && (
+                <p className="rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
+                  {deleteError}
+                </p>
+              )}
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 pt-1 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setDeleteTargetFaq(null);
+                setDeleteError(null);
+              }}
+              disabled={deleteSubmitting}
+              className="min-h-[44px] rounded-xl text-xs"
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="confirm-delete-faq-button"
+              onClick={handleConfirmDelete}
+              disabled={deleteSubmitting}
+              className="min-h-[44px] rounded-xl text-xs font-semibold"
+            >
+              {deleteSubmitting ? '删除中...' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -40,6 +40,7 @@ import {
   Hash,
   Sparkles,
   Info,
+  Trash2,
 } from 'lucide-react';
 import type { DocumentPreviewData } from '@/lib/rag/document-preview-contract';
 import type { DocumentStatus } from '@repo/shared';
@@ -66,6 +67,8 @@ export interface DocumentPreviewDrawerProps {
   fallbackSnippet?: string;
   /** 外链来源 URL (ADR-0028) */
   sourceUrl?: string | null;
+  /** 可选删除回调（仅在 /knowledge 工作区传入，/chat 引用抽屉不展示删除入口） */
+  onDelete?: (documentId: string) => void;
 }
 
 /** sourceFormat 的用户可读徽标文案；unknown 不得冒充 Markdown */
@@ -130,6 +133,7 @@ export function DocumentPreviewDrawer({
   modal = true,
   fallbackSnippet,
   sourceUrl,
+  onDelete,
 }: DocumentPreviewDrawerProps) {
   const [data, setData] = React.useState<DocumentPreviewData | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -432,6 +436,21 @@ export function DocumentPreviewDrawer({
                     )}
                     <span className="hidden sm:inline">{downloadActionLabel}</span>
                   </a>
+                </Button>
+              )}
+
+              {onDelete && documentId && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => onDelete(documentId)}
+                  aria-label="删除文档"
+                  title="删除文档"
+                  data-testid="preview-delete-doc-button"
+                  className="min-h-[44px] min-w-[44px] w-11 h-11 rounded-xl text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                >
+                  <Trash2 className="w-4 h-4" />
                 </Button>
               )}
 

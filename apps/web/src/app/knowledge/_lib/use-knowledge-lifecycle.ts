@@ -55,6 +55,7 @@ export interface UseKnowledgeLifecycleResult {
   handleUrlImportSuccess: () => Promise<void>;
   handleMetadataSuccess: (patch: { id: string; tags: string[] }) => void;
   handleCreateKbSuccess: (newKbId: string) => Promise<void>;
+  handleDocumentDeleteSuccess: () => Promise<void>;
 }
 
 export function useKnowledgeLifecycle(
@@ -232,6 +233,13 @@ export function useKnowledgeLifecycle(
     [applyRefreshPlan]
   );
 
+  const handleDocumentDeleteSuccess = React.useCallback(async () => {
+    const plan = resolveRefreshScope('doc_delete_success', {
+      currentSelectedKbId: selectedKbIdRef.current,
+    });
+    await applyRefreshPlan(plan);
+  }, [applyRefreshPlan]);
+
   const refreshAll = React.useCallback(async () => {
     const plan = resolveRefreshScope('top_refresh_click', {
       currentSelectedKbId: selectedKbIdRef.current,
@@ -266,5 +274,6 @@ export function useKnowledgeLifecycle(
     handleUrlImportSuccess,
     handleMetadataSuccess,
     handleCreateKbSuccess,
+    handleDocumentDeleteSuccess,
   };
 }

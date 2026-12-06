@@ -553,5 +553,32 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       expect((client.fetchKnowledgeBases as ReturnType<typeof vi.fn>).mock.calls.length).toBe(kbCallsBefore);
       expect(client.fetchDocuments).toHaveBeenCalledWith('kb-1');
     });
+
+    it('文档删除成功触发知识库列表与文档列表双重刷新', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([{ ...mockKb1, documentCount: 1 }]);
+      client.fetchDocuments = vi.fn().mockResolvedValue([]);
+
+      await act(async () => {
+        await result.current.handleDocumentDeleteSuccess();
+      });
+
+      expect(client.fetchKnowledgeBases).toHaveBeenCalledTimes(1);
+      expect(client.fetchDocuments).toHaveBeenCalledWith('kb-1');
+      expect(result.current.selectedKb?.documentCount).toBe(1);
+      expect(result.current.documents).toEqual([]);
+    });
   });
 });

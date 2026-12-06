@@ -152,7 +152,13 @@
   transition:
     transform 0.2s var(--kb-ease),
     border-color 0.2s var(--kb-ease),
+    background-color 0.2s var(--kb-ease),
     box-shadow 0.2s var(--kb-ease);
+}
+
+.kb-doc-surface[data-selected='true'] {
+  border-color: var(--kb-accent-border);
+  background: color-mix(in srgb, var(--kb-accent-soft) 45%, var(--kb-card));
 }
 
 @media (hover: hover) {
