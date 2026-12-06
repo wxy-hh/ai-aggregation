@@ -982,3 +982,788 @@
     padding-right: env(safe-area-inset-right, 0px);
   }
 }
+
+/* ═══════════════════════════════════════════════════════════════
+   /chat 与全局悬浮玻璃岛侧边栏改版样式与动效规范
+   - 严格对齐 .oil-ui/chat-redesign/index.html 与 MIGRATION.md
+   - 支持三档材质（data-chat-intensity="rich | mist | corner"）与深色模式（.dark）
+   ═══════════════════════════════════════════════════════════════ */
+
+/* 1. AI 头像轻度思考态动效（1.5px 细流光描边环 + 柔和呼吸光晕 + 轻度图标呼吸） */
+@keyframes aiThinkRingSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes aiHaloPulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.92;
+  }
+}
+@keyframes aiLobeBreathe {
+  0%,
+  100% {
+    transform: scale(0.97);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+@keyframes aiMarkBreathe {
+  0%,
+  100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes aiTextShimmer {
+  0% {
+    background-position: 120% 0;
+  }
+  100% {
+    background-position: -120% 0;
+  }
+}
+@keyframes shimmerSweep {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.ai-avatar-shell {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: linear-gradient(145deg, #ffffff 0%, #f5f9ff 100%);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 8px 18px -10px rgba(74, 114, 245, 0.24),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.96);
+  transition:
+    box-shadow 280ms var(--ease-out),
+    border-color 240ms ease,
+    transform 140ms var(--ease-out);
+}
+.dark .ai-avatar-shell {
+  background: linear-gradient(145deg, #1b2438 0%, #121827 100%);
+  border-color: rgba(148, 163, 184, 0.2);
+  box-shadow:
+    0 8px 20px -8px rgba(0, 0, 0, 0.65),
+    inset 0 1px 1.5px rgba(255, 255, 255, 0.14);
+}
+.ai-core-halo {
+  position: absolute;
+  inset: -5px;
+  border-radius: 17px;
+  background: radial-gradient(
+    circle,
+    rgba(100, 214, 234, 0.26) 0%,
+    rgba(74, 114, 245, 0.18) 52%,
+    transparent 74%
+  );
+  opacity: 0;
+  transform: scale(0.9);
+  pointer-events: none;
+  z-index: -2;
+  transition:
+    opacity 280ms var(--ease-out),
+    transform 280ms var(--ease-out);
+}
+.ai-think-ring {
+  position: absolute;
+  inset: -2px;
+  border-radius: 15px;
+  padding: 1.5px;
+  pointer-events: none;
+  z-index: -1;
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity 280ms var(--ease-out);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}
+.ai-think-ring::before {
+  content: '';
+  position: absolute;
+  inset: -50%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 215deg,
+    rgba(100, 214, 234, 0.78) 295deg,
+    rgba(74, 114, 245, 0.9) 342deg,
+    transparent 360deg
+  );
+  will-change: transform;
+}
+.ai-avatar-shell.is-busy {
+  border-color: rgba(74, 114, 245, 0.22);
+  box-shadow:
+    0 10px 22px -10px rgba(74, 114, 245, 0.34),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.96);
+}
+.ai-avatar-shell.is-busy .ai-think-ring {
+  opacity: 1;
+}
+.ai-avatar-shell.is-busy .ai-think-ring::before {
+  animation: aiThinkRingSpin 1.8s linear infinite;
+}
+.ai-avatar-shell.is-busy .ai-core-halo {
+  opacity: 1;
+  animation: aiHaloPulse 2.4s var(--ease-in-out) infinite;
+}
+.ai-avatar-shell.is-busy .ai-lobe-icon {
+  animation: aiLobeBreathe 2.2s var(--ease-in-out) infinite;
+}
+
+/* 雾蓝光学扫光文字 & 骨架屏 & 呼吸光标 */
+.ai-live-status-text {
+  background: linear-gradient(
+    90deg,
+    #64748b 0%,
+    #4a72f5 38%,
+    #47c5e8 50%,
+    #4a72f5 62%,
+    #64748b 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: aiTextShimmer 1.8s linear infinite;
+}
+.dark .ai-live-status-text {
+  background: linear-gradient(
+    90deg,
+    #94a3b8 0%,
+    #7d98ff 38%,
+    #7de8e0 50%,
+    #7d98ff 62%,
+    #94a3b8 100%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.ai-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #64d6ea, #4a72f5);
+  box-shadow: 0 0 10px rgba(74, 114, 245, 0.65);
+  animation: aiMarkBreathe 1.1s ease-in-out infinite;
+}
+.chat-skeleton-line {
+  position: relative;
+  height: 11px;
+  border-radius: 999px;
+  background: rgba(74, 114, 245, 0.1);
+  overflow: hidden;
+}
+.dark .chat-skeleton-line {
+  background: rgba(125, 152, 255, 0.14);
+}
+.chat-skeleton-line::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(100, 214, 234, 0.34) 45%,
+    rgba(74, 114, 245, 0.28) 55%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: shimmerSweep 1.35s var(--ease-in-out) infinite;
+}
+.chat-stream-cursor {
+  display: inline-block;
+  width: 2.5px;
+  height: 15px;
+  margin-left: 3px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #64d6ea, #4a72f5);
+  vertical-align: -2px;
+  animation: aiMarkBreathe 0.9s ease-in-out infinite;
+}
+
+/* 2. Blur-bridged 图标形态切换（复制切勾 / 发送↔停止 / 深浅色主题） */
+.icon-swap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon-swap .icon-a,
+.icon-swap .icon-b {
+  position: absolute;
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out),
+    filter 180ms var(--ease-out);
+}
+.icon-swap .icon-a {
+  opacity: 1;
+  transform: scale(1);
+  filter: blur(0px);
+}
+.icon-swap .icon-b {
+  opacity: 0;
+  transform: scale(0.92);
+  filter: blur(1.5px);
+}
+.is-swapped .icon-swap .icon-a {
+  opacity: 0;
+  transform: scale(0.92);
+  filter: blur(1.5px);
+}
+.is-swapped .icon-swap .icon-b {
+  opacity: 1;
+  transform: scale(1);
+  filter: blur(0px);
+}
+
+/* 3. 可打断 CSS Grid 思考块折叠 */
+.thinking-accordion-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--ease-out),
+    opacity 200ms var(--ease-out);
+}
+.thinking-accordion-content.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.thinking-accordion-inner {
+  overflow: hidden;
+}
+
+/* 4. Hold-to-delete 长按 clip-path 确认删除 */
+.hold-del-fill {
+  position: absolute;
+  inset: 0;
+  background: #e11d48;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  clip-path: inset(0 100% 0 0);
+  transition: clip-path 180ms var(--ease-out);
+  pointer-events: none;
+}
+.hold-del-btn.is-holding .hold-del-fill {
+  clip-path: inset(0 0 0 0);
+  transition: clip-path 650ms linear;
+}
+
+/* 5. 全局悬浮玻璃岛侧边栏（84px 固定宽度 + 独立瓷砖 + 柔雾轻染色激活态 + 双态图标 + 悬浮快捷栈） */
+.global-rail-island {
+  --rail-accent-a: #64d6ea;
+  --rail-accent-b: #4a72f5;
+  --rail-glow-rgb: 94, 132, 251;
+  background: linear-gradient(
+    168deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(246, 249, 255, 0.6) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.76);
+  backdrop-filter: blur(24px) saturate(165%);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  box-shadow:
+    0 20px 42px -16px rgba(59, 130, 246, 0.14),
+    0 8px 20px -10px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+}
+.global-rail-island::before {
+  content: '';
+  position: absolute;
+  inset-inline: 14px;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.95), transparent);
+  opacity: 0.72;
+  pointer-events: none;
+}
+.dark .global-rail-island {
+  background: linear-gradient(
+    168deg,
+    rgba(20, 27, 45, 0.78) 0%,
+    rgba(12, 16, 28, 0.72) 100%
+  );
+  border-color: rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 24px 48px -16px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+.dark .global-rail-island::before {
+  opacity: 0.25;
+}
+
+.rail-tile-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  color: #5b677d;
+  box-shadow:
+    0 4px 12px -6px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  transition:
+    transform 200ms var(--ease-out),
+    background-color 180ms ease,
+    color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 200ms ease;
+}
+.rail-tile-box::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(135deg, var(--item-a, #64d6ea) 0%, var(--item-b, #4a72f5) 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-out);
+}
+.rail-tile-box svg {
+  position: relative;
+  z-index: 1;
+}
+.dark .rail-tile-box {
+  background-color: rgba(30, 41, 59, 0.48);
+  border-color: rgba(255, 255, 255, 0.09);
+  color: #94a3b8;
+  box-shadow:
+    0 4px 12px -6px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.rail-nav-item:active .rail-tile-box {
+  transform: scale(0.95);
+  transition-duration: 120ms;
+}
+@media (hover: hover) and (pointer: fine) {
+  .rail-nav-item:hover:not(.is-active) .rail-tile-box {
+    transform: translateY(-1px);
+    background-color: rgba(255, 255, 255, 0.92);
+    border-color: rgba(var(--item-rgb, 94, 132, 251), 0.28);
+    color: var(--item-b, #4a72f5);
+    box-shadow:
+      0 10px 20px -10px rgba(var(--item-rgb, 94, 132, 251), 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  }
+  .dark .rail-nav-item:hover:not(.is-active) .rail-tile-box {
+    background-color: rgba(30, 41, 59, 0.88);
+    border-color: rgba(var(--item-rgb, 94, 132, 251), 0.38);
+    color: var(--item-a, #7d98ff);
+    box-shadow:
+      0 10px 22px -10px rgba(0, 0, 0, 0.65),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+  .rail-nav-item:hover:not(.is-active) .rail-nav-caption {
+    color: var(--item-b, #4a72f5);
+  }
+  .dark .rail-nav-item:hover:not(.is-active) .rail-nav-caption {
+    color: var(--item-a, #93c5fd);
+  }
+}
+
+.rail-nav-item.is-active .rail-tile-box {
+  background-color: rgba(255, 255, 255, 0.9);
+  border-color: rgba(var(--item-rgb, 94, 132, 251), 0.24);
+  color: var(--item-b, #4a72f5);
+  box-shadow:
+    0 8px 18px -10px rgba(var(--item-rgb, 94, 132, 251), 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.96);
+}
+.rail-nav-item.is-active .rail-tile-box::before {
+  opacity: 0.16;
+}
+.dark .rail-nav-item.is-active .rail-tile-box {
+  background-color: rgba(30, 41, 59, 0.8);
+  border-color: rgba(var(--item-rgb, 94, 132, 251), 0.36);
+  color: var(--item-a, #7d98ff);
+  box-shadow:
+    0 8px 20px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 1px rgba(255, 255, 255, 0.12);
+}
+.dark .rail-nav-item.is-active .rail-tile-box::before {
+  opacity: 0.24;
+}
+.rail-nav-item.is-active .rail-nav-caption {
+  color: var(--item-b, #4a72f5);
+  font-weight: 600;
+}
+.dark .rail-nav-item.is-active .rail-nav-caption {
+  color: var(--item-a, #7d98ff);
+}
+
+/* 侧边栏现代双态图标（Outline ↔ Duotone） */
+.rail-tile-box svg .ico-duotone {
+  fill: currentColor;
+  fill-opacity: 0.1;
+  transition: fill-opacity 200ms ease;
+}
+.rail-nav-item.is-active .rail-tile-box svg .ico-duotone {
+  fill-opacity: 0.18;
+}
+.rail-tile-box svg .ico-solid {
+  fill: currentColor;
+  fill-opacity: 0.2;
+  transition: fill-opacity 200ms ease;
+}
+.rail-nav-item.is-active .rail-tile-box svg .ico-solid {
+  fill-opacity: 0.85;
+}
+.rail-nav-item.is-active .rail-tile-box svg {
+  stroke-width: 1.95;
+}
+
+/* 底部悬浮毛玻璃快捷栈（非对称进出 180ms / 125ms + 4px 缝隙桥接） */
+.rail-quick-stack {
+  transform-origin: bottom center;
+  transform: translateX(-50%) translateY(8px) scale(0.94);
+  opacity: 0;
+  pointer-events: none;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  box-shadow:
+    0 16px 32px -12px rgba(74, 114, 245, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  transition:
+    opacity 125ms var(--ease-out),
+    transform 125ms var(--ease-out);
+}
+.rail-quick-stack::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -10px;
+  height: 10px;
+}
+.dark .rail-quick-stack {
+  background: rgba(17, 24, 39, 0.86);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 18px 34px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.rail-footer-open .rail-quick-stack {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+
+/* 6. /chat 三档材质极光背景、Hero 面与 Gradient Series 快捷卡 */
+.chat-surface-shell {
+  --chat-canvas: #f4f7fb;
+  background-color: var(--chat-canvas);
+  transition: background-color 220ms ease;
+}
+.chat-surface-shell[data-chat-intensity='rich'] {
+  --chat-canvas: #edf2fa;
+}
+.chat-surface-shell[data-chat-intensity='mist'] {
+  --chat-canvas: #f4f7fb;
+}
+.chat-surface-shell[data-chat-intensity='corner'] {
+  --chat-canvas: #f8f9fb;
+}
+.dark .chat-surface-shell[data-chat-intensity='rich'] {
+  --chat-canvas: #070a14;
+}
+.dark .chat-surface-shell[data-chat-intensity='mist'] {
+  --chat-canvas: #0a0c12;
+}
+.dark .chat-surface-shell[data-chat-intensity='corner'] {
+  --chat-canvas: #0c0d12;
+}
+
+.chat-ambient-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 300ms ease;
+}
+.chat-ambient-layer--rich {
+  background:
+    radial-gradient(38% 60% at 6% 36%, rgba(116, 220, 240, 0.28), transparent 72%),
+    radial-gradient(42% 48% at 88% 12%, rgba(115, 138, 255, 0.24), transparent 70%),
+    radial-gradient(38% 44% at 62% 86%, rgba(164, 148, 252, 0.18), transparent 72%);
+}
+.chat-ambient-layer--mist {
+  background:
+    radial-gradient(32% 58% at 5% 44%, rgba(134, 236, 228, 0.17), transparent 72%),
+    radial-gradient(38% 42% at 88% 12%, rgba(125, 145, 255, 0.14), transparent 70%),
+    radial-gradient(34% 40% at 56% 86%, rgba(168, 194, 255, 0.11), transparent 72%);
+}
+.chat-ambient-layer--corner {
+  background:
+    radial-gradient(24% 42% at 4% 48%, rgba(148, 163, 184, 0.08), transparent 72%),
+    radial-gradient(26% 32% at 94% 8%, rgba(94, 132, 251, 0.06), transparent 72%);
+}
+.dark .chat-ambient-layer--rich {
+  background:
+    radial-gradient(38% 60% at 6% 36%, rgba(56, 189, 248, 0.18), transparent 72%),
+    radial-gradient(42% 48% at 88% 12%, rgba(99, 102, 241, 0.2), transparent 70%),
+    radial-gradient(38% 44% at 62% 86%, rgba(139, 92, 246, 0.14), transparent 72%);
+}
+.dark .chat-ambient-layer--mist {
+  background:
+    radial-gradient(32% 58% at 5% 44%, rgba(93, 124, 250, 0.12), transparent 72%),
+    radial-gradient(38% 42% at 88% 12%, rgba(129, 140, 248, 0.1), transparent 70%);
+}
+.chat-surface-shell[data-chat-intensity='rich'] .chat-ambient-layer--rich,
+.chat-surface-shell[data-chat-intensity='mist'] .chat-ambient-layer--mist,
+.chat-surface-shell[data-chat-intensity='corner'] .chat-ambient-layer--corner {
+  opacity: 1;
+}
+
+.chat-hero-surface {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 30px;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 16px 36px -18px rgba(74, 114, 245, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  transition: border-color 200ms ease;
+}
+.dark .chat-hero-surface {
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 18px 36px -16px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.chat-hero-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.15;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M22 15.5 C22.5 19.6 24.4 21.5 28.5 22 C24.4 22.5 22.5 24.4 22 28.5 C21.5 24.4 19.6 22.5 15.5 22 C19.6 21.5 21.5 19.6 22 15.5 Z' fill='%23ffffff'/%3E%3C/svg%3E");
+  background-size: 42px 42px;
+  mask-image: linear-gradient(180deg, transparent 10%, rgba(0, 0, 0, 0.65) 55%, rgba(0, 0, 0, 0.95) 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 10%, rgba(0, 0, 0, 0.65) 55%, rgba(0, 0, 0, 0.95) 100%);
+}
+.chat-surface-shell[data-chat-intensity='mist'] .chat-hero-surface {
+  background:
+    radial-gradient(96% 84% at 92% 6%, #ffffff 0%, rgba(255, 255, 255, 0.94) 40%, rgba(255, 255, 255, 0) 76%),
+    linear-gradient(198deg, #ffffff 0%, #ddf8f6 44%, #c2e7fd 74%, #a8c2ff 100%);
+}
+.chat-surface-shell[data-chat-intensity='rich'] .chat-hero-surface {
+  background:
+    radial-gradient(88% 76% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.9) 28%, rgba(255, 255, 255, 0) 66%),
+    linear-gradient(198deg, #f3fdff 0%, #7de8e0 38%, #57b9f2 68%, #4a72f5 100%);
+}
+.chat-surface-shell[data-chat-intensity='rich'] .chat-hero-surface::before {
+  opacity: 0.22;
+}
+.chat-surface-shell[data-chat-intensity='corner'] .chat-hero-surface {
+  background:
+    radial-gradient(64% 68% at 96% 100%, rgba(94, 132, 251, 0.22) 0%, rgba(134, 236, 228, 0.14) 44%, transparent 74%),
+    #ffffff;
+}
+.chat-surface-shell[data-chat-intensity='corner'] .chat-hero-surface::before {
+  opacity: 0.08;
+}
+.dark .chat-surface-shell .chat-hero-surface {
+  background:
+    radial-gradient(94% 80% at 14% 96%, rgba(94, 132, 251, 0.26) 0%, rgba(127, 228, 232, 0.1) 48%, transparent 78%),
+    #111624;
+}
+.dark .chat-surface-shell[data-chat-intensity='rich'] .chat-hero-surface {
+  background:
+    radial-gradient(86% 72% at 94% 4%, rgba(127, 228, 232, 0.2) 0%, transparent 66%),
+    linear-gradient(198deg, #131b2e 0%, #173452 46%, #24478f 100%);
+}
+
+/* Gradient Series 四色快捷卡与能力包卡 */
+.chat-gs-card {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 24px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #ffffff;
+  transition:
+    transform 200ms var(--ease-out),
+    box-shadow 200ms ease,
+    border-color 200ms ease;
+}
+.dark .chat-gs-card {
+  border-color: rgba(255, 255, 255, 0.09);
+  background: #121826;
+}
+.chat-gs-card:active {
+  transform: scale(0.98);
+  transition-duration: 120ms;
+}
+.chat-gs-blue {
+  --glow: 94, 132, 251;
+  --glow2: 127, 228, 232;
+  --accent-fg: #4a72f5;
+  --accent-bg: rgba(94, 132, 251, 0.11);
+}
+.chat-gs-green {
+  --glow: 52, 125, 91;
+  --glow2: 154, 212, 173;
+  --accent-fg: #2f7a59;
+  --accent-bg: rgba(52, 125, 91, 0.11);
+}
+.chat-gs-violet {
+  --glow: 115, 96, 238;
+  --glow2: 178, 155, 249;
+  --accent-fg: #6d5ce7;
+  --accent-bg: rgba(115, 96, 238, 0.11);
+}
+.chat-gs-amber {
+  --glow: 204, 94, 40;
+  --glow2: 247, 189, 101;
+  --accent-fg: #cc5e28;
+  --accent-bg: rgba(204, 94, 40, 0.11);
+}
+.dark .chat-gs-blue {
+  --accent-fg: #7d98ff;
+  --accent-bg: rgba(125, 152, 255, 0.15);
+}
+.dark .chat-gs-green {
+  --accent-fg: #6ee7b7;
+  --accent-bg: rgba(52, 211, 153, 0.14);
+}
+.dark .chat-gs-violet {
+  --accent-fg: #b8a5ff;
+  --accent-bg: rgba(139, 92, 246, 0.17);
+}
+.dark .chat-gs-amber {
+  --accent-fg: #fbb582;
+  --accent-bg: rgba(245, 158, 11, 0.15);
+}
+
+.chat-surface-shell[data-chat-intensity='corner'] .chat-gs-card,
+.chat-surface-shell[data-chat-intensity='mist'] .chat-gs-card {
+  background:
+    radial-gradient(72% 72% at 96% 100%, rgba(var(--glow), 0.18), rgba(var(--glow2), 0.1) 46%, transparent 74%),
+    #ffffff;
+}
+.chat-surface-shell[data-chat-intensity='rich'] .chat-gs-card {
+  background:
+    radial-gradient(92% 78% at 94% 6%, rgba(255, 255, 255, 0.85) 0%, transparent 66%),
+    radial-gradient(88% 82% at 14% 100%, rgba(var(--glow), 0.26), rgba(var(--glow2), 0.16) 52%, transparent 78%),
+    #ffffff;
+}
+.dark .chat-surface-shell .chat-gs-card {
+  background:
+    radial-gradient(80% 76% at 96% 100%, rgba(var(--glow), 0.24), rgba(var(--glow2), 0.08) 46%, transparent 76%),
+    #121826;
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-gs-card:hover {
+    transform: translateY(-3px);
+    border-color: rgba(var(--glow), 0.36);
+    box-shadow: 0 18px 36px -16px rgba(var(--glow), 0.26);
+  }
+  .chat-gs-card:hover .chat-gs-arrow {
+    transform: translateX(2px);
+    background-color: var(--accent-fg);
+    color: #ffffff;
+  }
+}
+
+/* 7. 统一聊天输入坞聚焦光环（去掉 textarea 内蓝框，收敛至外层 :focus-within） */
+.chat-composer-box {
+  border-radius: 24px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 12px 28px -16px rgba(15, 23, 42, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  transition:
+    border-color 160ms var(--ease-out),
+    box-shadow 180ms var(--ease-out),
+    background-color 160ms ease;
+}
+.chat-composer-box:focus-within {
+  border-color: rgba(74, 114, 245, 0.42);
+  box-shadow:
+    0 0 0 3px rgba(94, 132, 251, 0.11),
+    0 16px 34px -16px rgba(74, 114, 245, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+.dark .chat-composer-box {
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 18px 36px -16px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+.dark .chat-composer-box:focus-within {
+  border-color: rgba(125, 152, 255, 0.45);
+  box-shadow:
+    0 0 0 3px rgba(125, 152, 255, 0.14),
+    0 18px 36px -16px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* 8. 无障碍减动效：定向关闭流光环/呼吸晕/扫光，思考态改为静态 2px 雾蓝描边 */
+@media (prefers-reduced-motion: reduce) {
+  .ai-think-ring::before,
+  .ai-core-halo,
+  .ai-lobe-icon,
+  .chat-skeleton-line::after,
+  .ai-live-status-text,
+  .ai-live-dot,
+  .chat-stream-cursor {
+    animation: none !important;
+  }
+  .ai-avatar-shell.is-busy {
+    box-shadow: 0 0 0 2px rgba(74, 114, 245, 0.35) !important;
+  }
+  .ai-live-status-text {
+    background: none !important;
+    color: #4a72f5 !important;
+  }
+  .dark .ai-live-status-text {
+    color: #7d98ff !important;
+  }
+  .hold-del-btn.is-holding .hold-del-fill {
+    transition: clip-path 650ms linear !important;
+  }
+}

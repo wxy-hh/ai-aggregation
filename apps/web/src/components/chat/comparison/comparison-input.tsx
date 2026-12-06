@@ -174,17 +174,8 @@ export const ComparisonInput = memo(function ComparisonInput() {
         </p>
       ) : null}
 
-      {/* 输入坞（与 ChatInput 同系 G-2 玻璃） */}
-      <div
-        className={cn(
-          'flex items-end gap-1 rounded-2xl p-1.5',
-          'border border-white/60 bg-white/60 shadow-sm backdrop-blur-xl',
-          'transition-all duration-200',
-          'hover:border-slate-300/80 dark:border-white/10 dark:bg-slate-900/60 dark:hover:border-slate-700/80',
-          'focus-within:border-blue-500/50 focus-within:bg-white/70 focus-within:shadow-[0_0_0_2px_rgba(59,130,246,0.12),0_4px_12px_-2px_rgba(59,130,246,0.15)]',
-          'dark:focus-within:border-blue-500/40 dark:focus-within:bg-slate-950/75'
-        )}
-      >
+      {/* 统一输入坞：移除内层焦点蓝框，由 .chat-composer-box:focus-within 统一渲染 3px 雾蓝光环 */}
+      <div className="chat-composer-box flex items-end gap-2 bg-white px-3.5 py-2.5 dark:bg-[#121826]">
         <Textarea
           ref={textareaRef}
           rows={1}
@@ -195,7 +186,7 @@ export const ComparisonInput = memo(function ComparisonInput() {
           onCompositionEnd={() => setIsComposing(false)}
           placeholder={hasTurns ? '继续追问，各模型将基于各自上下文作答…' : '输入问题，同时发送给所选模型…'}
           title="Enter 发送，Shift + Enter 换行"
-          className="max-h-[140px] min-h-[40px] flex-1 resize-none border-0 bg-transparent px-2 py-1.5 text-sm leading-5 text-slate-800 shadow-none placeholder:text-slate-400 focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100"
+          className="max-h-[140px] min-h-[40px] flex-1 resize-none border-0 bg-transparent px-0.5 py-1.5 text-[14.5px] leading-[1.58] text-slate-900 shadow-none outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100 dark:caret-[#7d98ff]"
         />
 
         <button
@@ -204,11 +195,10 @@ export const ComparisonInput = memo(function ComparisonInput() {
           disabled={!canSend}
           aria-label="同时发送"
           className={cn(
-            'mb-0.5 mr-0.5 flex h-11 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-semibold text-white transition duration-200',
-            'border border-blue-400/20 bg-gradient-to-br from-blue-600 via-blue-500 to-indigo-500',
-            'shadow-[0_4px_12px_-2px_rgba(59,130,246,0.35)] hover:brightness-105 active:scale-[0.98]',
-            'disabled:cursor-not-allowed disabled:border-slate-200 disabled:from-slate-200 disabled:via-slate-200 disabled:to-slate-200 disabled:text-slate-400 disabled:shadow-none',
-            'dark:disabled:border-slate-700 dark:disabled:from-slate-700 dark:disabled:via-slate-700 dark:disabled:to-slate-700'
+            'mb-0.5 flex h-10 shrink-0 items-center gap-1.5 rounded-full border-0 px-4 text-sm font-semibold text-white transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-[var(--ease-out)] active:scale-[0.96]',
+            'bg-[#14181f] shadow-[0_8px_20px_-8px_rgba(20,24,31,0.48)] dark:bg-[#5d7cfa] dark:shadow-[0_8px_20px_-8px_rgba(93,124,250,0.45)]',
+            '[@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#222936] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#6e8bff]',
+            'disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none'
           )}
         >
           {isStreaming ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}

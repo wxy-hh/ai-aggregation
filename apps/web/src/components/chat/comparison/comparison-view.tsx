@@ -109,27 +109,82 @@ const TurnSection = memo(function TurnSection({
   );
 });
 
-// 空状态：引导选模型并发问
-// 2026-10-15 评审 L2：已选模型 chips 上提至空态中央，与引导语合成一个看板，
-// 避免「顶部下拉入口 / 中央文案 / 底部 chips」三处分散导致视线来回跳跃
+import { ModelBrandIcon } from '@/components/chat/model-brand-icon';
+
+// 空状态：同源三档材质 Hero + Spark VS DeepSeek Lobe Icons 轻雾玻璃对比块 + 选中模型槽位卡
 const EmptyState = memo(function EmptyState({ models }: { models: SelectedModel[] }) {
+  const firstModel = models[0];
+  const secondModel = models[1];
+
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-16 text-center">
-      <div className="relative">
-        <span
-          aria-hidden
-          className="pointer-events-none absolute -inset-4 rounded-full bg-gradient-to-br from-blue-400/20 via-indigo-400/[0.14] to-cyan-400/20 blur-2xl"
-        />
-        <div className="relative flex h-16 w-16 items-center justify-center rounded-3xl border border-white/60 bg-white/70 text-blue-600 shadow-lg backdrop-blur-xl dark:border-white/10 dark:bg-slate-800/70 dark:text-blue-300">
-          <GitCompareArrows className="h-8 w-8" />
+    <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col justify-center gap-4 px-4 py-6 sm:px-6">
+      <section className="chat-hero-surface flex flex-col items-start justify-between gap-5 px-6 py-6 sm:flex-row sm:items-center sm:px-7">
+        <div className="relative z-10 text-left">
+          <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/75 px-3 py-1 text-[11px] font-bold tracking-[0.02em] text-[#2f55d4] backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-[#dbeafe]">
+            Parallel Compare · 并行对比
+          </span>
+          <h2 className="text-[22px] font-extrabold tracking-[-0.02em] text-slate-900 dark:text-slate-50">
+            一题多问，横向比对
+          </h2>
+          <p className="mt-1.5 max-w-[48ch] text-[13px] leading-[1.55] text-slate-900/75 dark:text-[#a6aed2]">
+            已选 {models.length} 个模型。同题并发调用多个大模型，直观比对推理深度、响应耗时与 Token 成本。
+          </p>
         </div>
-      </div>
-      <div className="space-y-1.5">
-        <h2 className="text-xl font-bold text-slate-800 dark:text-slate-100">并行对比，一题多问</h2>
-        <p className="mx-auto max-w-md text-sm leading-6 text-slate-500 dark:text-slate-400">
-          已选 {models.length} 个模型。在下方输入同一个问题，点「同时发送」。
-        </p>
-      </div>
+
+        <div
+          aria-hidden="true"
+          className="relative z-10 inline-flex shrink-0 items-center gap-2 rounded-[20px] border border-white/90 bg-white/65 p-1.5 shadow-[0_10px_26px_-14px_rgba(74,114,245,0.28),inset_0_1px_0_rgba(255,255,255,0.92)] backdrop-blur-md dark:border-slate-400/20 dark:bg-slate-900/55 dark:shadow-[0_12px_26px_-12px_rgba(0,0,0,0.55)]"
+        >
+          <div className="flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-slate-900/[0.06] bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] dark:border-slate-400/15 dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]">
+            <ModelBrandIcon
+              provider={firstModel?.provider ?? 'xunfei'}
+              modelName={firstModel?.label ?? 'Spark'}
+              size={22}
+            />
+          </div>
+          <span className="select-none px-1 text-[10.5px] font-bold tracking-[0.06em] text-[#4a72f5] dark:text-[#7d98ff]">
+            VS
+          </span>
+          <div className="flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-slate-900/[0.06] bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] dark:border-slate-400/15 dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]">
+            <ModelBrandIcon
+              provider={secondModel?.provider ?? 'deepseek'}
+              modelName={secondModel?.label ?? 'DeepSeek'}
+              size={22}
+            />
+          </div>
+        </div>
+      </section>
+
+      {models.length > 0 && (
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          {models.slice(0, 2).map((m, idx) => (
+            <div
+              key={`${m.provider}:${m.model}`}
+              className={cn(
+                'chat-gs-card flex items-center justify-between gap-3 p-[18px] text-left',
+                idx === 0 ? 'chat-gs-blue' : 'chat-gs-violet'
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-900/[0.06] bg-white/90 dark:border-white/10 dark:bg-slate-800/80">
+                  <ModelBrandIcon provider={m.provider} modelName={m.label} size={20} />
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-[14.5px] font-bold text-slate-900 dark:text-slate-100">
+                    {m.label}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {idx === 0 ? '主对比模型 · 独立上下文' : '对照模型 · 并发响应'}
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-full border border-slate-900/[0.08] bg-slate-50/85 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-400">
+                {idx === 0 ? '左列' : '右列'}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 });

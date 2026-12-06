@@ -16,6 +16,7 @@ import { useIsMobile } from '@/hooks/use-is-mobile';
 import { CHAT_MODEL_CATALOG, MAX_COMPARE_MODELS, MIN_COMPARE_MODELS } from '@/lib/constants/chat-models';
 import { toModelKey } from '@/types/comparison';
 import { useSelectedModels, useComparisonActions } from '@/stores/comparison-store';
+import { ModelBrandIcon } from '@/components/chat/model-brand-icon';
 
 // 模型勾选列表（桌面 Popover 与移动 Dialog 共用）
 function ModelPickerList() {
@@ -75,6 +76,7 @@ function ModelPickerList() {
                   >
                     {checked && <Check className="h-3 w-3" strokeWidth={3} />}
                   </span>
+                  <ModelBrandIcon provider={item.provider} modelName={item.label} size={15} />
                   <span className="flex-1 truncate">{item.label}</span>
                 </button>
               );

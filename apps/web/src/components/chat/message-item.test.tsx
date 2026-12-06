@@ -202,7 +202,7 @@ describe('MessageItem 引用角标与来源', () => {
     expect(screen.getByText('《珀金协议规范》')).toBeInTheDocument();
   });
 
-  it('用户消息正确渲染角色标识、完整人物轮廓头像与气泡内容', () => {
+  it('用户消息正确渲染角色标识、两级降级头像（无头像时兜底剪影）与气泡内容', () => {
     const message: Message = {
       id: 'msg-user-1',
       role: 'user',
@@ -217,10 +217,39 @@ describe('MessageItem 引用角标与来源', () => {
     // 2. 消息气泡正文正常呈现
     expect(screen.getByText('调研一下各个厂商的 token plan 的套餐用量')).toBeInTheDocument();
 
-    // 3. 用户头像包含完整的 SVG 人物轮廓（ChatUserMark）
-    const userAvatar = container.querySelector('div.rounded-2xl svg[viewBox="0 0 24 24"]');
-    expect(userAvatar).toBeInTheDocument();
-    expect(userAvatar).toHaveClass('h-[22px]', 'w-[22px]');
+    // 3. 无 avatar 时展示浅雾蓝双色剪影兜底头像（38×38 rounded-[13px]）
+    const userAvatar = screen.getByTestId('user-avatar');
+    expect(userAvatar).toHaveAttribute('data-user-mode', 'fallback');
+    const silhouetteSvg = container.querySelector('[data-testid="user-avatar"] svg[viewBox="0 0 24 24"]');
+    expect(silhouetteSvg).toBeInTheDocument();
+  });
+
+  it('AI 头像在流式/等待首字节期间激活 .is-busy 流光环，收敛态自动移除；思考块支持 CSS Grid 可打断折叠', () => {
+    const streamingMsg: Message = {
+      id: 'msg-ai-busy',
+      role: 'assistant',
+      content: '',
+      isStreaming: true,
+    };
+    const { rerender } = render(<MessageItem message={streamingMsg} />);
+    expect(screen.getByTestId('ai-avatar')).toHaveClass('is-busy');
+    expect(screen.getByTestId('thought-skeleton')).toBeInTheDocument();
+
+    const settledMsg: Message = {
+      id: 'msg-ai-busy',
+      role: 'assistant',
+      content: '已完成分析。',
+      reasoningContent: '第一步：整理要点',
+      reasoningDurationMs: 2000,
+      isStreaming: false,
+    };
+    rerender(<MessageItem message={settledMsg} />);
+    expect(screen.getByTestId('ai-avatar')).not.toHaveClass('is-busy');
+
+    const thinkingBtn = screen.getByRole('button', { name: '展开思考过程' });
+    expect(thinkingBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(thinkingBtn);
+    expect(screen.getByRole('button', { name: '收起思考过程' })).toHaveAttribute('aria-expanded', 'true');
   });
 });
 

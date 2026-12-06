@@ -17,12 +17,11 @@ describe('ModeSegmentedControl 对话模式分段控制器 (单聊 / 并行对�
     expect(singleTab).toHaveAttribute('aria-selected', 'true');
     expect(compareTab).toHaveAttribute('aria-selected', 'false');
 
-    // 严防空白按钮：两个按钮必须具有可见的完整中文标签
     expect(singleTab.textContent?.trim()).toBe('单聊');
     expect(compareTab.textContent?.trim()).toBe('并行对比');
 
-    // 检查高亮文本类名与非高亮文本类名
-    expect(singleTab.className).toContain('text-white');
+    // 去黑化浅瓷白滑块：选中态深色文字，未选中态柔和灰字
+    expect(singleTab.className).toContain('text-slate-900');
     expect(compareTab.className).toContain('text-slate-500');
   });
 
@@ -40,7 +39,7 @@ describe('ModeSegmentedControl 对话模式分段控制器 (单聊 / 并行对�
     expect(compareTab.textContent?.trim()).toBe('并行对比');
 
     expect(singleTab.className).toContain('text-slate-500');
-    expect(compareTab.className).toContain('text-white');
+    expect(compareTab.className).toContain('text-slate-900');
   });
 
   it('点击未选中按钮触发 onChange 回调', () => {
@@ -54,20 +53,20 @@ describe('ModeSegmentedControl 对话模式分段控制器 (单聊 / 并行对�
     expect(onChange).toHaveBeenCalledWith('compare');
   });
 
-  it('物理滑动高亮胶囊常驻 DOM（aria-hidden 且不随条件渲染丢失）', () => {
+  it('物理滑动浅瓷白胶囊常驻 DOM 并使用纯 translateX 合成层位移', () => {
     const { container, rerender } = render(
       <ModeSegmentedControl mode="single" onChange={vi.fn()} id="test-ctrl" />
     );
 
     const indicator = container.querySelector('[aria-hidden="true"]');
     expect(indicator).toBeInTheDocument();
-    expect(indicator?.className).toContain('bg-blue-600');
-    expect(indicator?.className).toContain('left-0.5');
+    expect(indicator?.className).toContain('bg-white');
+    expect(indicator?.className).toContain('translate-x-0');
 
     // 切换为对比模式
     rerender(<ModeSegmentedControl mode="compare" onChange={vi.fn()} id="test-ctrl" />);
     const indicatorAfter = container.querySelector('[aria-hidden="true"]');
     expect(indicatorAfter).toBeInTheDocument();
-    expect(indicatorAfter?.className).toContain('left-[calc(50%+1px)]');
+    expect(indicatorAfter?.className).toContain('translate-x-full');
   });
 });

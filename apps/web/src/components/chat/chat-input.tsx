@@ -1039,7 +1039,7 @@ export function ChatInput({
     <Button
       type="button"
       variant="ghost"
-      size="icon"
+      size="sm"
       onClick={handleToggleAgentMode}
       aria-pressed={agentModeEnabled}
       aria-label={agentModeEnabled ? '关闭 Agent 工具调用' : '开启 Agent 工具调用'}
@@ -1049,25 +1049,24 @@ export function ChatInput({
           : '开启 Agent 模式：让 AI 在回答中调用工具'
       }
       className={cn(
-        "relative h-9 w-9 shrink-0 rounded-xl select-none after:absolute after:-inset-1 after:content-['']",
-        'transition-[color,background-color,transform] duration-fast ease-out-expo active:scale-95',
+        "relative h-[34px] shrink-0 gap-1.5 rounded-full border px-3 text-xs font-semibold select-none after:absolute after:-inset-1 after:content-['']",
+        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
         agentModeEnabled
-          ? 'border border-blue-400/30 bg-blue-500/10 text-blue-600 hover:bg-blue-500/15 dark:text-blue-400'
-          : 'text-slate-400 hover:bg-white/50 hover:text-slate-600 dark:hover:bg-white/5 dark:hover:text-slate-300'
+          ? 'border-[#5e84fb]/30 bg-[#5e84fb]/[0.11] text-[#4a72f5] hover:bg-[#5e84fb]/[0.16] dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
+          : 'border-slate-900/[0.08] bg-slate-50/85 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/[0.09] dark:bg-slate-800/75 dark:text-slate-300 dark:hover:bg-slate-800'
       )}
     >
-      <Wrench className="h-4 w-4" />
+      <Wrench className="h-3.5 w-3.5" />
+      <span className="hidden sm:inline">Agent 模式</span>
     </Button>
   );
 
   // 深度思考模式开关（ADR-0016 / 工单 03）
-  // 视觉 36px 与 Agent/附件按钮同级；用伪元素补出 44px 命中区（DESIGN.md §8.1），
-  // 移动端拇指易触达，点亮时展示科技紫微光。
   const thinkingButton = (
     <Button
       type="button"
       variant="ghost"
-      size="icon"
+      size="sm"
       data-testid="thinking-mode-toggle"
       onClick={toggleThinkingMode}
       aria-pressed={thinkingModeEnabled}
@@ -1078,14 +1077,15 @@ export function ChatInput({
           : '开启深度思考：让模型进行深入推理（耗时与消耗稍高）'
       }
       className={cn(
-        "relative h-9 w-9 shrink-0 rounded-xl select-none after:absolute after:-inset-1 after:content-['']",
-        'transition-[color,background-color,transform] duration-fast ease-out-expo active:scale-95',
+        "relative h-[34px] shrink-0 gap-1.5 rounded-full border px-3 text-xs font-semibold select-none after:absolute after:-inset-1 after:content-['']",
+        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
         thinkingModeEnabled
-          ? 'border border-purple-400/30 bg-purple-500/10 text-purple-600 hover:bg-purple-500/15 dark:text-purple-400'
-          : 'text-slate-400 hover:bg-white/50 hover:text-slate-600 dark:hover:bg-white/5 dark:hover:text-slate-300'
+          ? 'border-[#7360ee]/30 bg-[#7360ee]/[0.11] text-[#6d5ce7] hover:bg-[#7360ee]/[0.16] dark:border-[#a78bfa]/35 dark:bg-[#8b5cf6]/[0.17] dark:text-[#b8a5ff]'
+          : 'border-slate-900/[0.08] bg-slate-50/85 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/[0.09] dark:bg-slate-800/75 dark:text-slate-300 dark:hover:bg-slate-800'
       )}
     >
-      <Brain className="h-4 w-4" />
+      <Brain className="h-3.5 w-3.5" />
+      <span className="hidden sm:inline">深度思考</span>
     </Button>
   );
 
@@ -1093,12 +1093,16 @@ export function ChatInput({
   const showIntentChip =
     Boolean(detectedIntent) && !agentModeEnabled && !isDraftDismissed;
 
+  const isSendDisabled = isLoading
+    ? false
+    : (!input.trim() && !attachment) || attachment?.status === 'uploading';
+
   return (
-    <div className="mx-auto w-full max-w-3xl">
+    <div className="mx-auto w-full max-w-[820px]">
       {/* 附件预览：仅在有附件时占用额外高度 */}
       {attachment && (
         <div className="mb-2 flex items-center gap-2 px-1">
-          <div className="inline-flex max-w-full items-center gap-2 rounded-xl bg-white/50 px-2 py-1 backdrop-blur-md dark:bg-slate-800/50">
+          <div className="inline-flex max-w-full items-center gap-2 rounded-xl border border-slate-900/[0.06] bg-white/70 px-2.5 py-1.5 backdrop-blur-md dark:border-white/10 dark:bg-slate-800/60">
             {attachment.status === 'uploading' ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-500" />
             ) : attachment.type === 'image' ? (
@@ -1112,7 +1116,7 @@ export function ChatInput({
                 )}
               </div>
             ) : (
-              <FileText className="h-3.5 w-3.5 shrink-0 text-blue-500" />
+              <FileText className="h-3.5 w-3.5 shrink-0 text-[#4a72f5]" />
             )}
             <span className="truncate text-xs text-slate-700 dark:text-slate-200 max-w-[140px] sm:max-w-[200px]">
               {attachment.name}
@@ -1156,20 +1160,20 @@ export function ChatInput({
               }
             }}
             className={cn(
-              'group inline-flex items-center gap-2 rounded-full border border-blue-400/30 bg-blue-50/80 px-3 py-1.5 text-xs text-blue-600 shadow-sm backdrop-blur-md',
-              'transition-[background-color,border-color,box-shadow,transform] duration-fast ease-out-expo hover:bg-blue-100/90 active:scale-[0.98] cursor-pointer select-none',
-              'dark:border-blue-500/30 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50'
+              'group inline-flex items-center gap-2 rounded-full border border-[#5e84fb]/30 bg-[#5e84fb]/[0.11] px-3 py-1.5 text-xs text-[#4a72f5] shadow-sm backdrop-blur-md',
+              'transition-[background-color,border-color,box-shadow,transform] duration-fast ease-out-expo hover:bg-[#5e84fb]/[0.18] active:scale-[0.98] cursor-pointer select-none',
+              'dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.15] dark:text-[#93c5fd] dark:hover:bg-[#7d98ff]/[0.22]'
             )}
           >
             <span className="flex items-center gap-1 font-medium">
-              <Globe className="h-3.5 w-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
+              <Globe className="h-3.5 w-3.5 shrink-0 text-[#4a72f5] dark:text-[#7d98ff]" />
               <span>联网查一下？</span>
             </span>
             <button
               type="button"
               onClick={handleChipDismiss}
               aria-label="关闭联网查询提示"
-              className="relative -mr-1 flex h-6 w-6 items-center justify-center rounded-full text-blue-400 hover:bg-blue-200/50 hover:text-blue-700 dark:text-blue-300 dark:hover:bg-blue-800/50 dark:hover:text-blue-100 after:absolute after:-inset-2.5 after:content-['']"
+              className="relative -mr-1 flex h-6 w-6 items-center justify-center rounded-full text-[#4a72f5]/70 hover:bg-[#5e84fb]/20 hover:text-[#2f55d4] dark:text-[#93c5fd] dark:hover:bg-[#7d98ff]/20 after:absolute after:-inset-2.5 after:content-['']"
             >
               <X className="h-3 w-3" />
             </button>
@@ -1183,7 +1187,7 @@ export function ChatInput({
           <div className="flex flex-wrap items-center gap-2">
             <div
               data-testid="agent-mode-notice"
-              className="flex items-center gap-1.5 text-[10px] sm:text-[11px] leading-tight text-blue-600 dark:text-blue-400"
+              className="flex items-center gap-1.5 text-[10px] sm:text-[11px] leading-tight text-[#4a72f5] dark:text-[#7d98ff]"
             >
               <Wrench className="h-3 w-3 shrink-0" />
               <span>Agent 模式 · 已切换至 DeepSeek Flash · 额度消耗更高</span>
@@ -1193,26 +1197,26 @@ export function ChatInput({
             {activeCapabilityPack && (
               <div
                 data-testid="capability-pack-badge"
-                className="inline-flex items-center gap-1.5 rounded-full border border-blue-400/30 bg-blue-50/90 px-2.5 py-0.5 text-[11px] font-medium text-blue-700 shadow-sm backdrop-blur-md dark:border-blue-500/30 dark:bg-blue-950/50 dark:text-blue-300"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#5e84fb]/30 bg-[#5e84fb]/[0.11] px-2.5 py-0.5 text-[11px] font-medium text-[#2f55d4] shadow-sm backdrop-blur-md dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.15] dark:text-[#93c5fd]"
               >
                 <span className="flex items-center gap-1">
                   {activeCapabilityPack.key === 'deep-research' ? (
-                    <Search className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                    <Search className="h-3 w-3 text-[#4a72f5] dark:text-[#7d98ff]" />
                   ) : activeCapabilityPack.key === 'knowledge-qa' ? (
-                    <BookOpen className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                    <BookOpen className="h-3 w-3 text-[#2f7a59] dark:text-[#6ee7b7]" />
                   ) : (
-                    <FileText className="h-3 w-3 text-blue-600 dark:text-blue-400" />
+                    <FileText className="h-3 w-3 text-[#6d5ce7] dark:text-[#b8a5ff]" />
                   )}
                   <span>{activeCapabilityPack.name}</span>
                 </span>
-                <span className="text-[10px] text-blue-500/80 dark:text-blue-400/80">
+                <span className="text-[10px] opacity-80">
                   ({activeCapabilityPack.maxSteps} 步上限)
                 </span>
                 <button
                   type="button"
                   onClick={() => setCapabilityPackKey(null)}
                   aria-label="取消选择能力包"
-                  className="ml-0.5 rounded-full p-0.5 text-blue-400 hover:bg-blue-200/50 hover:text-blue-700 dark:text-blue-300 dark:hover:bg-blue-800/50"
+                  className="ml-0.5 rounded-full p-0.5 hover:bg-[#5e84fb]/20"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -1222,18 +1226,9 @@ export function ChatInput({
         </div>
       )}
 
-      {/* G-2 输入坞：与聊天卡片同系磨砂玻璃，上下分层复合架构（DESIGN.md §8.2） */}
-      <div
-        className={cn(
-          'flex flex-col rounded-2xl p-2',
-          'border border-white/60 bg-white/60 shadow-sm backdrop-blur-xl',
-          'transition-[border-color,background-color,box-shadow] duration-fast ease-out-expo',
-          'hover:border-slate-300/80 dark:border-white/10 dark:bg-slate-900/60 dark:hover:border-slate-700/80',
-          'focus-within:border-blue-500/50 focus-within:bg-white/70 focus-within:shadow-[0_0_0_2px_rgba(59,130,246,0.12),0_4px_12px_-2px_rgba(59,130,246,0.15)]',
-          'dark:focus-within:border-blue-500/40 dark:focus-within:bg-slate-950/75'
-        )}
-      >
-        {/* 上层：多行文本输入区（独占 100% 宽度，自增高上限至 200px） */}
+      {/* 统一输入坞：彻底移除内层 textarea:focus-visible 蓝框，收敛至外层 .chat-composer-box:focus-within 3px 雾蓝光环 */}
+      <div className="chat-composer-box flex flex-col bg-white px-3.5 pt-3 pb-2.5 dark:bg-[#121826]">
+        {/* 上层：多行文本输入区（独占 100% 宽度，无内聚焦框，自增高上限至 200px） */}
         <Textarea
           ref={textareaRef}
           rows={1}
@@ -1245,14 +1240,14 @@ export function ChatInput({
           onCompositionEnd={handleCompositionEnd}
           placeholder={attachment ? '补充说明…' : '输入消息…'}
           title="按 ↵ 发送，Shift + ↵ 换行"
-          className="min-h-[38px] max-h-[200px] w-full resize-none border-0 bg-transparent px-2.5 pt-1.5 pb-1 text-sm leading-5 text-slate-800 shadow-none placeholder:text-slate-400 focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100"
+          className="min-h-[40px] max-h-[200px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-[14.5px] leading-[1.58] text-slate-900 shadow-none outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100 dark:caret-[#7d98ff]"
           disabled={isLoading}
         />
 
-        {/* 下层：工具栏与主操作底栏（固定吸附在底部两侧，不随输入增高上下漂移） */}
-        <div className="mt-1 flex items-center justify-between gap-2 px-1 pt-0.5">
+        {/* 下层：工具栏与唯一暗色圆形发送/停止主钮 */}
+        <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-900/[0.06] pt-2 dark:border-white/[0.08]">
           {/* 左侧：场景模式与功能开关 */}
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
             {agentButton}
 
             {thinkingButton}
@@ -1265,7 +1260,7 @@ export function ChatInput({
             )}
           </div>
 
-          {/* 右侧：字数辅助与发送/停止主按钮 */}
+          {/* 右侧：字数辅助与发送↔停止轻模糊形态桥接主按钮 */}
           <div className="flex items-center gap-2">
             {input.length > 50 && (
               <span className="text-[11px] tabular-nums text-slate-400/80 dark:text-slate-500/80 select-none">
@@ -1276,21 +1271,33 @@ export function ChatInput({
             <Button
               type="button"
               onClick={isLoading ? stop : handleSend}
-              disabled={
+              disabled={isSendDisabled}
+              className={cn(
+                "relative h-10 w-10 shrink-0 rounded-full border-0 p-0 text-white select-none transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-[var(--ease-out)] active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none after:absolute after:-inset-1 after:content-['']",
                 isLoading
-                  ? false
-                  : (!input.trim() && !attachment) || attachment?.status === 'uploading'
-              }
-              className="relative h-9 w-9 shrink-0 rounded-xl border border-blue-400/20 bg-gradient-to-br from-blue-600 via-blue-500 to-indigo-500 p-0 text-white shadow-[0_4px_12px_-2px_rgba(59,130,246,0.35)] select-none transition-[box-shadow,transform,filter] duration-fast ease-out-expo hover:brightness-105 active:scale-[0.93] disabled:border-slate-200 disabled:bg-slate-200 disabled:from-slate-200 disabled:via-slate-200 disabled:to-slate-200 disabled:text-slate-400 disabled:shadow-none dark:disabled:border-slate-700 dark:disabled:from-slate-700 dark:disabled:via-slate-700 dark:disabled:to-slate-700 after:absolute after:-inset-1 after:content-['']"
+                  ? 'is-swapped bg-[#e11d48] shadow-[0_8px_20px_-8px_rgba(225,29,72,0.45)] hover:bg-[#be123c]'
+                  : 'bg-[#14181f] shadow-[0_8px_20px_-8px_rgba(20,24,31,0.48)] dark:bg-[#5d7cfa] dark:shadow-[0_8px_20px_-8px_rgba(93,124,250,0.45)] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#222936] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#6e8bff]'
+              )}
               size="icon"
               aria-label={isLoading ? '停止生成' : '发送'}
               title={isLoading ? '停止生成' : '发送'}
             >
-              {isLoading ? (
-                <Square className="h-3.5 w-3.5 fill-current" />
-              ) : (
-                <Send className="h-4 w-4" />
-              )}
+              <span className="icon-swap h-4 w-4">
+                <svg
+                  className="icon-a h-4 w-4"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="12" y1="19" x2="12" y2="5" />
+                  <polyline points="5 12 12 5 19 12" />
+                </svg>
+                <Square className="icon-b h-3.5 w-3.5 fill-current text-white" aria-hidden="true" />
+              </span>
             </Button>
           </div>
         </div>
@@ -1312,7 +1319,7 @@ export function ChatInput({
       />
 
       {/* 辅助说明：无额外边框，弱对比融入底板 */}
-      <p className="mt-1.5 px-1 text-center text-[10px] leading-tight text-slate-400/75 dark:text-slate-500/80">
+      <p className="mt-1.5 px-1 text-center text-[11px] leading-tight text-slate-400/85 dark:text-slate-500">
         <span className="hidden sm:inline">
           {isLoading ? 'AI 正在回复… · ' : ''}
           ↵ 发送 · Shift+↵ 换行 ·{' '}

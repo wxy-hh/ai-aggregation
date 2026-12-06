@@ -29,6 +29,8 @@ import { CitationReferenceCard } from './citation-reference-card';
 import { extractCitationIndices } from '@/lib/rag/citation';
 import type { Attachment, Message } from '@/stores/chat-store';
 import { useChatStore } from '@/stores/chat-store';
+import { useAuthStore } from '@/stores/auth-store';
+import { ModelBrandIcon } from './model-brand-icon';
 import { RelayAction } from '@/components/relay/relay-action';
 import { RelayMenu } from '@/components/relay/relay-menu';
 import { useRelayLauncher } from '@/components/relay/use-relay-launcher';
@@ -68,7 +70,7 @@ const AttachmentList = memo(function AttachmentList({
   );
 });
 
-// 流式内容组件 - 呈现纯文本与实时引用徽标 + 光标
+// 流式内容组件 - 呈现纯文本与实时引用徽标 + 雾蓝呼吸光标
 const StreamingContent = memo(function StreamingContent({
   content,
   anchorMap,
@@ -79,21 +81,18 @@ const StreamingContent = memo(function StreamingContent({
   onOpenCitation?: (anchor: CitationAnchor) => void;
 }) {
   return (
-    <div className="whitespace-pre-wrap text-[15px] leading-7 text-slate-700 dark:text-slate-200">
+    <div className="whitespace-pre-wrap text-[14.5px] leading-[1.72] text-slate-800 dark:text-slate-100">
       {injectCitationBadges(content, anchorMap, onOpenCitation)}
-      <span className="ml-1 inline-block h-5 w-2 rounded-sm bg-blue-500 align-[-3px] animate-pulse" />
+      <span className="chat-stream-cursor" aria-hidden="true" />
     </div>
   );
 });
 
-// 操作按钮共享样式（2026-10-15 评审 H2/M2：全断点常显 + 触屏 44px 热区）
-// 浅色常态文字用 day-muted（DESIGN.md §2.6 白底 AA），深色 slate 表面允许 slate-400；
-// 尺寸：触屏或 <md 恒 44px；仅「md 及以上 + 精细指针（桌面鼠标）」降 32px 小档，
-// 避免 iPad 等 md 断点触屏设备被 md:h-8 压回 32px 不达标
+// 操作按钮共享样式（全断点常显 + 触屏 44px 热区 + 桌面精细指针 32px）
 const ACTION_BTN_CLASS =
-  'flex h-11 w-11 items-center justify-center rounded-full border border-transparent text-day-muted select-none transition-[color,background-color,border-color,transform] duration-fast ease-out-expo hover:border-slate-200 hover:bg-white/80 hover:text-slate-600 md:pointer-fine:h-8 md:pointer-fine:w-8 dark:text-slate-400 dark:hover:border-slate-700 dark:hover:bg-slate-800/80 dark:hover:text-slate-300 active:scale-[0.90]';
+  'flex h-11 w-11 items-center justify-center rounded-full border border-transparent text-day-muted select-none transition-[color,background-color,border-color,transform] duration-[150ms] ease-[var(--ease-out)] md:pointer-fine:h-8 md:pointer-fine:w-8 dark:text-slate-400 active:scale-[0.94] [@media(hover:hover)_and_(pointer:fine)]:hover:border-slate-900/[0.08] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-white/10 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-100';
 
-// 操作按钮组件
+// 操作按钮组件（复制带 blur 切勾动效 + 真实点赞选中态）
 const ActionButtons = memo(function ActionButtons({
   onCopy,
   onRegenerate,
@@ -113,83 +112,72 @@ const ActionButtons = memo(function ActionButtons({
   };
 }) {
   const [copied, setCopied] = useState(false);
+  const [liked, setLiked] = useState(false);
 
   const handleCopy = useCallback(() => {
     onCopy();
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    setTimeout(() => setCopied(false), 1600);
   }, [onCopy]);
 
   return (
     <div
       className={cn(
-        // 全断点常显（2026-10-15 评审 H2）：hover 无法作为触屏端唯一发现手段；
-        // 常态低对比（slate-400 图标），hover 仅增强按钮自身底色
-        'mt-2 flex items-center gap-1 px-1 transition-opacity duration-fast ease-out-expo',
+        'mt-1.5 flex items-center gap-1 px-1 transition-opacity duration-fast ease-out-expo',
         isUser ? 'flex-row-reverse' : ''
       )}
     >
-      {/* 复制按钮 */}
+      {/* 复制按钮（blur-bridged 切勾微动效） */}
       <button
+        type="button"
         onClick={handleCopy}
-        className={ACTION_BTN_CLASS}
+        className={cn(ACTION_BTN_CLASS, copied && 'is-swapped')}
         title="复制"
         aria-label="复制消息内容"
       >
-        {copied ? (
-          <svg
-            className="w-4 h-4 text-emerald-500 animate-in zoom-in-75 duration-fast ease-out-expo"
-            fill="none"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+        <span className="icon-swap h-4 w-4">
+          <svg className="icon-a h-[15px] w-[15px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
           </svg>
-        ) : (
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-            />
+          <svg className="icon-b h-[15px] w-[15px] text-[#2f7a59] dark:text-[#6ee7b7]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.4}>
+            <polyline points="20 6 9 17 4 12" />
           </svg>
-        )}
+        </span>
       </button>
 
       {/* 重新生成按钮 - 仅对 AI 消息显示 */}
       {!isUser && onRegenerate && (
         <button
+          type="button"
           onClick={onRegenerate}
           className={ACTION_BTN_CLASS}
           title="重新生成"
           aria-label="重新生成回答"
         >
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-            />
+          <svg className="h-[15px] w-[15px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <polyline points="23 4 23 10 17 10" />
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
           </svg>
         </button>
       )}
 
-      {/* 点赞按钮 - 仅对 AI 消息显示 */}
+      {/* 点赞按钮 - 仅对 AI 消息显示，支持真实选中态 */}
       {!isUser && (
         <button
-          className={ACTION_BTN_CLASS}
+          type="button"
+          onClick={() => setLiked((prev) => !prev)}
+          aria-pressed={liked}
+          className={cn(
+            ACTION_BTN_CLASS,
+            liked &&
+              'border-[#5e84fb]/[0.28] bg-[#5e84fb]/[0.11] text-[#4a72f5] dark:border-[#7d98ff]/[0.34] dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
+          )}
           title="赞"
           aria-label="点赞"
         >
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M14 10h4.764a2 2 0 011.789 2.894l-3.5 7A2 2 0 0115.263 21h-4.017c-.163 0-.326-.02-.485-.06L7 20m7-10V5a2 2 0 00-2-2h-.095c-.5 0-.905.405-.905.905 0 .714-.211 1.412-.608 2.006L7 11v9m7-10h-2M7 20H5a2 2 0 01-2-2v-6a2 2 0 012-2h2.5"
-            />
+          <svg className="h-[15px] w-[15px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" />
           </svg>
         </button>
       )}
@@ -325,120 +313,103 @@ const MarkdownContent = memo(function MarkdownContent({
   );
 });
 
-/** 用户发言标识：消息气泡内人物轮廓 */
-function ChatUserMark({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path
-        d="M4.5 5.5h12a2.25 2.25 0 0 1 2.25 2.25v5a2.25 2.25 0 0 1-2.25 2.25H10.8l-3.3 2.9V15h-3a2.25 2.25 0 0 1-2.25-2.25V7.75A2.25 2.25 0 0 1 4.5 5.5z"
-        fill="currentColor"
-        fillOpacity="0.1"
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth="1.35"
-      />
-      <circle cx="11.25" cy="9.85" r="2" stroke="currentColor" strokeWidth="1.35" />
-      <path
-        d="M7.6 14.55c.75-1.65 2.1-2.55 3.65-2.55s2.9.9 3.65 2.55"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeWidth="1.35"
-      />
-    </svg>
-  );
-}
-
-/** 智能对话助手标识：对话气泡 + 星芒 + 流式回复点 */
-function ChatAiMark({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" aria-hidden>
-      <path
-        d="M4.5 5.75h12.25a2.25 2.25 0 0 1 2.25 2.25v5.25a2.25 2.25 0 0 1-2.25 2.25h-4.1l-3.35 2.95V15.5H4.5a2.25 2.25 0 0 1-2.25-2.25V8a2.25 2.25 0 0 1 2.25-2.25z"
-        fill="currentColor"
-        fillOpacity="0.2"
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth="1.35"
-      />
-      <path
-        d="M11.35 9.1l.72 2.15 2.15.72-2.15.72-.72 2.15-.72-2.15-2.15-.72 2.15-.72.72-2.15z"
-        fill="currentColor"
-      />
-      <circle cx="8.55" cy="12.55" r="0.55" fill="currentColor" opacity="0.55" />
-      <circle cx="10.75" cy="12.55" r="0.55" fill="currentColor" opacity="0.8" />
-      <circle cx="12.95" cy="12.55" r="0.55" fill="currentColor" opacity="0.55" />
-      <path
-        d="M16.75 7.1v1.35M16.75 11.15v1.35M14.7 9.12h1.35M18.8 9.12h1.35"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeOpacity="0.75"
-        strokeWidth="1.1"
-      />
-    </svg>
-  );
-}
-
-// 用户头像：发言者（G-2 玻璃底 + 消息气泡人物标识）
+// 用户头像：38×38 rounded-[13px] 两级无感降级（QQ 真实头像 → 浅雾蓝柔和双色剪影）
 const UserAvatar = memo(function UserAvatar() {
+  const user = useAuthStore((s) => s.user);
+  const avatarSrc = user?.avatar?.trim() || null;
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarSrc]);
+
+  const showPhoto = Boolean(avatarSrc) && !imgFailed;
+
   return (
     <div
+      data-testid="user-avatar"
+      data-user-mode={showPhoto ? 'photo' : 'fallback'}
       className={cn(
-        'flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl',
-        'border border-white/60 bg-white/60 text-slate-600 backdrop-blur-xl',
-        'shadow-[inset_0_1px_0_0_rgba(255,255,255,0.35),0_8px_20px_-6px_rgba(76,95,154,0.12)]',
-        'dark:border-white/10 dark:bg-slate-900/60 dark:text-slate-300',
-        'dark:shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_8px_20px_-6px_rgba(0,0,0,0.35)]'
+        'relative flex h-[38px] w-[38px] shrink-0 items-center justify-center overflow-hidden rounded-[13px] border transition-[transform,box-shadow] duration-200 ease-[var(--ease-out)]',
+        showPhoto
+          ? 'border-transparent bg-white shadow-[0_8px_18px_-10px_rgba(15,23,42,0.24)] dark:bg-[#121826]'
+          : 'border-[#4a72f5]/[0.16] bg-[linear-gradient(145deg,#eef4ff_0%,#dce8ff_100%)] text-[#4a72f5] shadow-[0_6px_14px_-8px_rgba(74,114,245,0.18),inset_0_1px_1px_rgba(255,255,255,0.9)] dark:border-[#7d98ff]/[0.22] dark:bg-[linear-gradient(145deg,#1d2842_0%,#141c30_100%)] dark:text-[#8aa4ff] dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]'
       )}
     >
-      <ChatUserMark className="h-[22px] w-[22px]" />
+      {showPhoto ? (
+        <>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={avatarSrc!}
+            alt={user?.name ? `${user.name}头像` : '用户头像'}
+            onError={() => setImgFailed(true)}
+            className="block h-full w-full object-cover"
+          />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-[inset_0_0_0_1px_rgba(15,23,42,0.08)] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.14)]"
+          />
+        </>
+      ) : (
+        <svg
+          width="19"
+          height="19"
+          viewBox="0 0 24 24"
+          fill="currentColor"
+          aria-hidden="true"
+          className="h-[19px] w-[19px]"
+        >
+          <circle cx="12" cy="8.4" r="3.8" fillOpacity="0.92" />
+          <path
+            d="M5.2 19.6c1.1-3.5 3.6-5.2 6.8-5.2s5.7 1.7 6.8 5.2a.8.8 0 0 1-.76 1.05H5.96a.8.8 0 0 1-.76-1.05z"
+            fillOpacity="0.46"
+          />
+        </svg>
+      )}
     </div>
   );
 });
 
-// AI 头像：智能对话助手（低饱和蓝青背光 + 外层呼吸光晕）
-const AIAvatar = memo(function AIAvatar() {
+// AI 头像：38×38 rounded-[13px] 瓷白微拟态圆角框 + Lobe Icons + 1.5px 轻度思考流光环
+const AIAvatar = memo(function AIAvatar({
+  isBusy,
+  provider,
+  modelName,
+}: {
+  isBusy: boolean;
+  provider?: string | null;
+  modelName?: string | null;
+}) {
   return (
-    <div className="relative h-10 w-10 shrink-0">
-      {/* 外层柔和光晕（呼吸动效，系统减少动效时自动弱化） */}
-      <span
-        aria-hidden
-        className={cn(
-          'pointer-events-none absolute -inset-2 rounded-[20px]',
-          'bg-gradient-to-br from-blue-400/[0.22] via-indigo-400/[0.14] to-cyan-400/20',
-          'blur-[7px] motion-safe:animate-avatar-glow-breathe',
-          'dark:from-blue-500/[0.28] dark:via-indigo-500/[0.18] dark:to-cyan-500/[0.22]'
-        )}
+    <div
+      data-testid="ai-avatar"
+      aria-label={modelName || 'AI 助手'}
+      className={cn('ai-avatar-shell', isBusy && 'is-busy')}
+    >
+      <span className="ai-core-halo" aria-hidden="true" />
+      <span className="ai-think-ring" aria-hidden="true" />
+      <ModelBrandIcon
+        provider={provider}
+        modelName={modelName}
+        size={22}
+        className="ai-lobe-icon"
       />
-      <div
-        className={cn(
-          'relative z-[1] flex h-10 w-10 items-center justify-center rounded-2xl',
-          'border border-blue-200/55 bg-gradient-to-br from-blue-500/[0.14] via-indigo-500/10 to-cyan-500/[0.14]',
-          'text-blue-600 backdrop-blur-xl',
-          'shadow-[inset_0_1px_0_0_rgba(255,255,255,0.45),0_6px_16px_-6px_rgba(59,130,246,0.14)]',
-          'dark:border-blue-500/[0.22] dark:from-blue-500/[0.18] dark:via-indigo-500/[0.12] dark:to-cyan-500/[0.16]',
-          'dark:text-blue-300',
-          'dark:shadow-[inset_0_1px_0_0_rgba(255,255,255,0.06),0_6px_16px_-6px_rgba(59,130,246,0.1)]'
-        )}
-      >
-        <ChatAiMark className="h-[22px] w-[22px]" />
-      </div>
     </div>
   );
 });
 
-// 首字节等待骨架屏（语义：等待上游首个增量到达的加载态，不冒充思考内容）
-// 2026-10-15 评审 H3：长时间无反馈死锁——加入已等待秒数与分级提示（10s/45s 两档）
+// 首字节等待骨架屏：雾蓝扫光文案 + 计时（tabular-nums）+ 3 行雾蓝扫光骨架屏
 const FIRST_BYTE_HINT_SLOW_MS = 10_000;
 const FIRST_BYTE_HINT_STUCK_MS = 45_000;
 
-const ThinkingIndicator = memo(function ThinkingIndicator() {
+const ThinkingIndicator = memo(function ThinkingIndicator({ modelLabel }: { modelLabel: string }) {
   const [elapsedMs, setElapsedMs] = useState(0);
   useEffect(() => {
     const startedAt = Date.now();
-    const timer = setInterval(() => setElapsedMs(Date.now() - startedAt), 1000);
+    const timer = setInterval(() => setElapsedMs(Date.now() - startedAt), 100);
     return () => clearInterval(timer);
   }, []);
-  const elapsedSeconds = Math.floor(elapsedMs / 1000);
+  const elapsedSec = (elapsedMs / 1000).toFixed(1);
   const hint =
     elapsedMs >= FIRST_BYTE_HINT_STUCK_MS
       ? '响应时间较长，可停止后换个模型重试'
@@ -447,54 +418,24 @@ const ThinkingIndicator = memo(function ThinkingIndicator() {
         : null;
 
   return (
-    <div data-testid="thought-skeleton" className="w-full max-w-[400px] space-y-3 py-1">
-      {/* 标题动画 */}
-      <div className="flex items-center gap-1 text-sm font-medium text-blue-600 dark:text-blue-400 mb-4 animate-pulse">
-        <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
-          <circle
-            className="opacity-25"
-            cx="12"
-            cy="12"
-            r="10"
-            stroke="currentColor"
-            strokeWidth="4"
-          ></circle>
-          <path
-            className="opacity-75"
-            fill="currentColor"
-            d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-          ></path>
-        </svg>
-        <span>🧠 正在规划任务切片...</span>
-        <span className="flex gap-0.5 ml-1">
-          <span className="animate-bounce delay-0">.</span>
-          <span className="animate-bounce delay-150">.</span>
-          <span className="animate-bounce delay-300">.</span>
+    <div data-testid="thought-skeleton" className="w-full max-w-[380px] space-y-2.5 py-0.5">
+      <div className="inline-flex items-center gap-2 text-[12.5px] font-semibold tabular-nums">
+        <span className="ai-live-dot" aria-hidden="true" />
+        <span className="ai-live-status-text">
+          {modelLabel} 正在思考… {elapsedSec}s
         </span>
-        {elapsedSeconds > 0 && (
-          <span className="tabular-nums text-xs font-normal text-day-muted dark:text-slate-400">
-            已等待 {elapsedSeconds} 秒
-          </span>
-        )}
       </div>
-      {hint && (
-        <p className="text-xs text-day-muted dark:text-slate-400 -mt-2">{hint}</p>
-      )}
-
-      {/* 骨架屏线条 */}
-      <div className="space-y-2.5">
-        <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded-md w-full animate-pulse" />
-        <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded-md w-[90%] animate-pulse delay-75" />
-        <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded-md w-[95%] animate-pulse delay-150" />
-        <div className="h-4 bg-slate-200 dark:bg-slate-700 rounded-md w-[80%] animate-pulse delay-200" />
+      {hint && <p className="text-xs text-day-muted dark:text-slate-400">{hint}</p>}
+      <div className="flex w-[min(360px,72vw)] max-w-full flex-col gap-[9px] pt-0.5">
+        <div className="chat-skeleton-line w-[92%]" />
+        <div className="chat-skeleton-line w-[78%]" />
+        <div className="chat-skeleton-line w-[60%]" />
       </div>
     </div>
   );
 });
 
-// 思考过程块：渲染模型真实推理流（reasoning-delta 驱动），豆包官方同款折叠时序。
-// 状态机见 docs/features/2026-10-01-chat-reasoning-stream/spec.md §5：
-// 推理期（流式且无正文）默认展开 → 首个正文增量到达即自动折叠（仅这一次）→ 用户手动操作后不再自动干预。
+// 思考过程块：双向可打断 CSS Grid 手风琴（grid-template-rows: 0fr ↔ 1fr，240ms var(--ease-out)）
 const ThinkingBlock = memo(function ThinkingBlock({
   reasoning,
   durationMs,
@@ -502,18 +443,13 @@ const ThinkingBlock = memo(function ThinkingBlock({
   isStreaming,
 }: {
   reasoning: string;
-  /** 冻结后的思考时长（分界点写入）；未冻结表示推理仍在进行 */
   durationMs?: number;
-  /** 默认展开态纯数据驱动：流式中且无正文时为 true；正文一旦到达转为 false 且不可逆（自动折叠只发生一次） */
   defaultExpanded: boolean;
   isStreaming: boolean;
 }) {
-  // 用户手动展开/收起的覆盖态：一旦设置，该消息内不再被自动时序干预
   const [userOverride, setUserOverride] = useState<boolean | null>(null);
   const expanded = userOverride ?? defaultExpanded;
 
-  // 计时：组件随首个 reasoning-delta 挂载，推理流式中按 1s 跳动；durationMs 冻结后定格
-  // （DESIGN.md §9：计时数字强制 tabular-nums）
   const mountTsRef = useRef(Date.now());
   const [elapsedMs, setElapsedMs] = useState(0);
   const ticking = isStreaming && durationMs === undefined;
@@ -526,20 +462,23 @@ const ThinkingBlock = memo(function ThinkingBlock({
     durationMs !== undefined ? Math.round(durationMs / 1000) : Math.round(elapsedMs / 1000);
 
   return (
-    <div className="mb-3 rounded-xl border-l-2 border-slate-300 pl-3 dark:border-slate-600">
-      {/* 折叠头：整行可点；DESIGN.md §2.6 浅色次要文字用 day-muted，深色中性 slate 表面允许 slate-400 */}
+    <div
+      data-testid="thinking-block"
+      className="mb-3 border-l-2 border-[#5e84fb]/[0.28] pl-3 dark:border-[#7d98ff]/[0.34]"
+    >
       <button
         type="button"
         onClick={() => setUserOverride(!expanded)}
         aria-expanded={expanded}
         aria-label={expanded ? '收起思考过程' : '展开思考过程'}
-        className="flex min-h-[44px] w-full items-center gap-1.5 text-xs text-day-muted dark:text-slate-400 md:min-h-[32px]"
+        className="flex min-h-[44px] w-full items-center gap-1.5 text-xs font-semibold text-day-muted transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 md:min-h-[30px]"
       >
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5" />
-        )}
+        <ChevronRight
+          className={cn(
+            'h-3.5 w-3.5 transition-transform duration-[160ms] ease-[var(--ease-out)]',
+            expanded && 'rotate-90'
+          )}
+        />
         <span className="tabular-nums">
           {ticking
             ? `思考中… ${shownSeconds} 秒`
@@ -548,16 +487,21 @@ const ThinkingBlock = memo(function ThinkingBlock({
               : '已思考'}
         </span>
       </button>
-      {/* 推理内容：纯文本渲染（不跑 markdown，省流式重渲染预算），弱化于正文 */}
-      {expanded && (
-        <div className="whitespace-pre-wrap pb-2 text-xs leading-6 text-day-muted dark:text-slate-400 animate-in fade-in-0 duration-fast">
-          {reasoning}
-          {/* 流式光标：与正文 StreamingContent 同款的蓝条 pulse（DESIGN.md §10 chat 标志装置） */}
-          {isStreaming && (
-            <span className="ml-1 inline-block h-4 w-1.5 rounded-sm bg-blue-500 align-[-2px] animate-pulse" />
-          )}
+      {/* 可打断 CSS Grid 折叠：不卸载节点，展开/收起随时平滑可逆 */}
+      <div
+        className={cn(
+          'thinking-accordion-content',
+          expanded && 'is-open'
+        )}
+        aria-hidden={!expanded}
+      >
+        <div className="thinking-accordion-inner">
+          <div className="whitespace-pre-wrap pt-1 pb-2 text-[12.5px] leading-[1.65] text-day-muted dark:text-slate-400">
+            {reasoning}
+            {isStreaming && expanded && <span className="chat-stream-cursor" aria-hidden="true" />}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 });
@@ -673,12 +617,17 @@ export const MessageItem = memo(function MessageItem({
         )}
       >
         {/* 头像 */}
-        {isUser ? <UserAvatar /> : <AIAvatar />}
+        {isUser ? (
+          <UserAvatar />
+        ) : (
+          <AIAvatar
+            isBusy={isStreaming || isAwaitingFirstByte}
+            provider={currentProvider}
+            modelName={currentModel}
+          />
+        )}
 
         {/* 内容 */}
-        {/* min-w-0：解除 flex 子项「min-width:auto = min-content」下限。否则气泡内
-            不换行长内容（如 agent 过程卡里 truncate 的参数摘要）会把祖先 flex 子项
-            撑宽到超出消息列表，滚动容器因此出现横向导航条 */}
         <div
           className={cn(
             'relative group flex flex-col min-w-0',
@@ -692,7 +641,7 @@ export const MessageItem = memo(function MessageItem({
               isUser ? 'self-end md:flex-row-reverse' : 'self-start'
             )}
           >
-            <span className={cn('font-medium', isAwaitingFirstByte ? 'text-blue-500 animate-pulse' : '')}>
+            <span className={cn('font-medium', isAwaitingFirstByte ? 'text-[#4a72f5] dark:text-[#7d98ff]' : '')}>
               {isUser ? '用户' : isAwaitingFirstByte ? 'AI 思考中...' : 'AI 助手'}
             </span>
           </div>
@@ -703,15 +652,11 @@ export const MessageItem = memo(function MessageItem({
             onContextMenu={!isUser ? relay.onContextMenu : undefined}
             {...(!isUser ? relay.longPressProps : {})}
             className={cn(
-              // min-w-0：气泡是纵向 flex 容器的子项，同上解除 min-content 下限，
-              // 让宽度由消息容器（而非内部最长不换行内容）决定
-              'max-w-full min-w-0 break-words rounded-[24px] px-5 py-4 text-[15px] leading-relaxed shadow-[0_10px_26px_rgba(76,95,154,0.08)]',
-              // AI 回复用实色面而非长渐变：近似等亮度的长半透明渐变会被渲染器抖出色带，在缩放或高分屏下呈横向条纹
+              'max-w-full min-w-0 break-words rounded-[22px] px-[18px] py-[14px] text-[14.5px] leading-[1.72]',
               isUser
-                ? 'w-full rounded-tr-[10px] border border-blue-400/20 bg-[linear-gradient(135deg,#4969E9_0%,#5D7CFA_56%,#7D91FF_100%)] text-white md:w-fit'
-                : 'rounded-tl-[10px] border border-slate-200/70 bg-white text-slate-800 dark:border-slate-700/80 dark:bg-slate-800 dark:text-slate-200',
-              // 首字节等待态下，气泡宽度设为更宽以容纳骨架屏
-              isAwaitingFirstByte ? 'w-full max-w-[500px]' : ''
+                ? 'w-full rounded-tr-[8px] bg-[linear-gradient(135deg,#4a72f5_0%,#5d84fb_56%,#64c7ea_100%)] text-white shadow-[0_12px_26px_-12px_rgba(74,114,245,0.45)] md:w-fit'
+                : 'rounded-tl-[8px] border border-slate-900/[0.08] bg-white text-slate-900 shadow-[0_10px_26px_-14px_rgba(15,23,42,0.08)] dark:border-white/[0.09] dark:bg-[#121826] dark:text-slate-100',
+              isAwaitingFirstByte ? 'w-full max-w-[460px]' : ''
             )}
           >
             {isUser ? (
@@ -766,7 +711,7 @@ export const MessageItem = memo(function MessageItem({
                   </div>
                 ) : null}
                 {isAwaitingFirstByte ? (
-                  <ThinkingIndicator />
+                  <ThinkingIndicator modelLabel={currentModel || 'AI 助手'} />
                 ) : isStreaming ? (
                   // 推理阶段（无正文）此处渲染为空，流式光标由思考块内部承担
                   message.content ? (
