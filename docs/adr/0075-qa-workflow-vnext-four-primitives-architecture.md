@@ -87,3 +87,235 @@
 1. **效率轨**：中等改动（10–20 文件）端到端活跃耗时较 v4 基线压降 **≥35%**；阶段 6 `seal` 一次通过率 **≥95%**（格式重试为 0）；同树重复命令税 **≤5%**；特性快照占用 **<50 KB**。
 2. **质量防线轨**：`eval-blind-mutations.mjs` 6 处盲注（`B1-C1~C3`、`B1-V1~V2`、`B1-R2-C1`）静态预检 + 独立双轴总检出 **6/6（100%）**，其中 `B1-V1` 在阶段 4 静态预检即提前拦截；误继承率 **0.0%**；`.git/index` 零污染。
 3. **复杂度轨**：核心运行脚本总量 **≤5,500 LOC**，正则表达式总数较现行 825 条下降 **≥80%**，全量工具单测与 ESLint 0 错误。
+
+## 附录：Schema 5 正式 JSON 契约定义
+
+设计原则：**单一事实源、零派生冗余、判别联合（Discriminated Union）取代自由文本前缀解析**。以下 4 组 JSON 构成 `.scratch/<feature>/` 的全部机器真源（`spec.md` 保持手写 Markdown）；其余 `.md` 均为只读单向渲染视图。
+
+### 1. `qa-plan.json`（测试规划、执行记录与交付验证真源）
+
+```ts
+interface QaPlanV5 {
+  schemaVersion: 5;
+  feature: string; // 如 ".scratch/faq-scene-eligibility"
+  mode: "inline" | "independent";
+  kind: "feature" | "fix";
+  plannedNewPaths: string[]; // 取代 ## 计划新建路径 正则，init 前声明尚未存在的新路径
+
+  cases: Array<{
+    id: string; // ^TC\d{2,}$
+    title: string;
+    priority: "P0" | "P1" | "P2";
+    covers: number[]; // US 编号列表，每条 US 至少被一个 TC 覆盖
+    seam: "browser" | "api" | "integration" | "unit" | "static";
+    visualTarget?: {
+      region: string; // 语义区域描述
+      locator: string; // 稳定定位器
+      viewports?: string[]; // 如 ["1440x900", "390x844"]
+    };
+    reproductionLog?: string; // 仅 kind === "fix" 时必填，指向修复前同 argv 红日志
+    assertions: Array<{
+      num: number; // 从 1 递增
+      text: string; // 当前断言正文
+      frozenText?: string; // init 冻结时自动写入；此后 text !== frozenText 必须填 changeReason
+      changeReason?: string; // 取代 ## 计划变更 散文解析
+    }>;
+  }>;
+
+  executions: Array<{
+    id: string; // ^TC\d{2,}-\d+$，与 cases/assertions 1-to-1 对应
+    status: "PASS" | "FAIL" | "BLOCKED";
+    evidenceLogs: string[]; // 相对特性目录，严格限 evidence/*.log
+    screenshots?: string[]; // 相对特性目录，严格限 screenshots/*.png
+    binding?: {
+      file: string; // 相对仓库根路径，取代 `file` › title 正则解析
+      title: string; // 源码叶子用例字面标题
+    };
+    script?: string; // browser/api 过程脚本，严格限 scripts/*.mjs
+    observed?: string; // browser/api 实测值或 FAIL/BLOCKED 原因
+    noRerunReason?: string; // 非空时放行非行为文档变更，取代备注列「不重跑：」正则
+    flags?: Array<"response-injection" | "synthetic-input">;
+  }>;
+
+  // 计算 qaTreeOid 时通过对象解构 `const { deliveries, ...forHash } = plan` 物理剔除，
+  // 彻底消灭 stripDeliverySection() Markdown 切段正则与阶段 7 回填自触发过期。
+  deliveries: Array<{
+    command: string; // 必须与 spec.md ## 交付命令 逐项对齐
+    log: string | null; // evidence/*.log，非零退出一律 VERIFICATION_FAILED
+  }>;
+}
+```
+
+**核心校验不变量**：
+- `kind === "fix"` 时每个 `cases[]` 必须提供有效 `reproductionLog`（更早、`exit !== 0` 且 `codeTreeOid` 不同于当前树）。
+- `seam` 为 `unit` / `integration` 且 `status === "PASS"` 时必填 `binding`；`seam` 为 `browser` / `api` 且 `status === "PASS"` 时必填 `script` 与 `observed`。
+- `frozenText` 一经 `init` 写入禁止删除；任何 `text !== frozenText` 且缺少 `changeReason` 直接报 `UNDECLARED_PLAN_CHANGE`。
+
+### 2. `review/r<n>-{code,verify}.json`（独立审查子代理输出真源）
+
+```ts
+type CodeCategory =
+  | "Spec缺失"
+  | "行为缺陷/竞态"
+  | "安全/权限"
+  | "明显冗余/死代码"
+  | "规范/ADR红线";
+
+type VerifyCategory =
+  | "假绿/不可证伪"
+  | "证据失真/跳过"
+  | "缺失覆盖";
+
+type FindingLocation =
+  | { kind: "line"; path: string; line: number; endLine?: number }
+  | { kind: "missing"; path: string; reason?: string };
+
+interface ReviewAxisReportV5 {
+  schemaVersion: 5;
+  round: string; // ^r[1-9]\d*$
+  axis: "code" | "verify";
+  checkedScope: string[]; // 实际核对的文件/范围；code 轴 findings & rereviews 均为空时必填非空
+
+  rereviews: Array<{
+    id: string; // 必须属于本轴历史 pendingIds
+    status: "已修" | "未修" | "修错" | "改档成立" | "改档不成立";
+    note: string;
+  }>;
+
+  findings: Array<{
+    id: string; // code 轴 ^C\d+$，verify 轴 ^V\d+$；严禁与 knownIds 碰撞
+    title: string;
+    category: CodeCategory | VerifyCategory; // 严格按 axis 校验合法子集
+    location: FindingLocation; // 判别联合，取代 parsePrimaryLocationAnchor 括号分号正则
+    source?: "r1-missed"; // 仅 r2+ 允许标明增量审时发现的 r1 漏检阻断
+    invariant: string; // 违背的 Spec / ADR / 契约不变量
+    evidence: string; // 具体静态证据或追踪路径
+  }>;
+
+  // 仅 axis === "verify" 必填；axis === "code" 禁止出现
+  coverage?: {
+    units: Array<{
+      ids: string[]; // 对应必审/失效单元的 TCxx-n 列表
+      verdict: "已核实" | "未核实";
+      citation: { path: string; line: number }; // 校验存在且命中 AST 断言谓词，封堵 :1 敷衍
+      summary: string; // 一句话反证摘要（支持任意字符包括 | 和括号，彻底免疫表格列数错误）
+      changeReview: "不适用" | "变更成立" | "变更不成立";
+      linkedFindingId?: string; // verdict === "未核实" 时必填，且必须存在于本文件 findings[].id
+      note?: string;
+    }>;
+    sampled?: {
+      files: string[]; // 实际抽检的 sampled 候选测试文件
+      summary: string; // 非空且禁占位符；无异常写「无发现」
+    };
+  };
+
+  optionalSuggestions: string[]; // 最多 3 条一句话，不编号、不进 triage、不触发复审
+}
+```
+
+**核心校验不变量（`qa review seal` 毫秒级同步拦截）**：
+- `pendingIds` 中属于本轴的每一条编号都必须出现在 `rereviews[]`，缺漏报 `FINDING_NOT_REREVIEWED`。
+- `findings[].id` 禁止与 `_qa/round-state.json` 中 `reservedIds` 冲突（`FINDING_ID_COLLISION`），且必须严格按 `nextIds` 递增。
+- `verify` 轴中，每个必审 `reviewUnit` 的 `rowIds` 必须 100% 被 `coverage.units` 覆盖且无重复；若 `verdict === "未核实"` 则 `linkedFindingId` 必指向本轮真实定义的 `V<n>`。
+- 校验通过后，`seal` 才写出 `review/r<n>-<axis>.source.json` 并单向渲染只读 `review/r<n>-<axis>.md`。
+
+### 3. `triage.json`（结构化分流与人工终审真源）
+
+```ts
+interface TriageV5 {
+  schemaVersion: 5;
+  host: string; // 如 "claude-code" | "antigravity" | "codex"
+  mode: "subagent" | "external-session" | "manual";
+
+  items: Array<{
+    id: string; // ^[CV]\d+$
+    axis: "code" | "verify";
+    foundRound: string; // ^r\d+$
+    tier: "本次修" | "转专项" | "驳回";
+    status: "待修" | "已修" | "未修" | "修错" | "改档成立" | "改档不成立" | "人工接受";
+    reviewRound: string | null;
+    evidenceLogs: string[]; // evidence/*.log 或 screenshots/*.png
+    staticReason?: string; // 仅纯文档/删除类修复允许；源码/测试改动不得借此绕过 delta hunk 检验
+    relocation?: {
+      path: string; // 跨文件重构移位目标，取代「移位：<path:line>（原因）」正则
+      line: number;
+      reason: string;
+    };
+    mutationCheck?: string; // 负向/边界断言本地变异转红确认的一句话说明
+    reason?: string; // 转专项/驳回/人工接受必填（引用 ADR、契约或人工裁决）
+  }>;
+
+  divergences: Array<{
+    topic: string;
+    codePosition: string;
+    verifyPosition: string;
+    resolution?: string;
+  }>;
+
+  scopeNotes: string[]; // 范围外改动说明，取代 ## 范围说明
+
+  // 仅主代理与人类可见，collect 生成派发包时物理隔离，严禁传入审查子代理
+  repairAttempts: Array<{
+    round: string;
+    findingId: string;
+    summary: string;
+    outcome: "failed" | "succeeded";
+  }>;
+}
+```
+
+### 4. `_qa/scope.json` 与 `_qa/round-state.json`（机管不可变基线与单轨轮次状态）
+
+合并原 `review-package.json` 与 `review-challenge.json` 的双写冗余，收口为「1 份不可变基线 + 1 份当轮状态」：
+
+```ts
+interface ScopeV5 {
+  schemaVersion: 5;
+  baseCommit: string; // 40 位 HEAD commit hash
+  baseTreeOid: string; // init 时 git write-tree 生成的 40 字节树 OID（取代 prechange/files/ 拷贝）
+  createdAt: string; // ISO-8601
+  scopes: string[]; // 排序去重白名单（自动过滤当前特性 .scratch/<feature>，拒绝跨特性 .scratch）
+  fromBase: string[]; // 经 add 从 base 扩入的路径
+  skipped: Array<{ path: string; reason: string; sha256: string | null }>;
+  dirtyAtInit: { inScope: string[]; outOfScope: Record<string, string | null> };
+}
+
+interface RoundStateV5 {
+  schemaVersion: 5;
+  feature: string;
+  round: string; // ^r[1-9]\d*$
+  nonce: string; // UUID v4
+  codeTreeOid: string; // 本轮范围代码树 OID（与 qa-run 日志锚点 100% 同口径）
+  qaTreeOid: string; // 本轮 QA 产物树 OID（qa-plan.json 去 deliveries + scripts + screenshots）
+  prevCodeTreeOid: string | null; // r2+ 用于单次 git diff-tree 计算 delta.diff
+  packagedAt: string;
+  requiredAxes: Array<"code" | "verify">;
+  initialReviewAxes: Array<"code" | "verify">;
+  pendingIds: { code: string[]; verify: string[] };
+  reservedIds: string[];
+  nextIds: { C: string; V: string };
+  manualRoundApproval?: { reason: string; recordedAt: string };
+  axes: Partial<Record<"code" | "verify", {
+    dispatchedAt: string;
+    completedAt?: string;
+    wallClockMs?: number;
+    effectiveWallClockMs?: number;
+    sealAttempts: number;
+    resumeCount: number; // 硬上限 1
+    terminalState: "dispatched" | "returned" | "failed";
+    errorClass: "REVIEWER_EDITABLE" | "PACKAGE_INVALID" | "INFRA_UNAVAILABLE" | null;
+    liveDriftDetected: boolean;
+  }>>;
+}
+```
+
+### Schema 4 → Schema 5 复杂性消除对照
+
+| Schema 4 痛点 / 脆弱正则 | Schema 5 JSON 契约直接消除方式 |
+| --- | --- |
+| `splitMarkdownRow` 未转义 `\|`、加粗 `**已修**`、括号内中文分号截断 | 原生 JSON 字段 + 判别联合 `FindingLocation`，0 正则 |
+| `stripDeliverySection` + `qaPlanDigest` 与 `qaArtifactsDigest` 双重切片 | `const { deliveries, ...forHash } = qaPlan` 直接算 `qaTreeOid` |
+| `prechange/files/` + `round-snapshots/r<n>/` 兆字节目录拷贝 | 40 字节 `baseTreeOid` + `codeTreeOid` + `prevCodeTreeOid` |
+| `treeDigest` vs `evidenceTree` 口径漂移 + `challenge` / `package` 双写 | 收口为单份 `_qa/round-state.json` 的双正交 OID |
+| `移位：` / `不重跑：` / `` `file` › title `` 内嵌微语法解析 | 一等结构化字段 `relocation` / `noRerunReason` / `binding: { file, title }` |
+| `review-challenge.json` 与 `review-package.json` 重复维护 `axes` 指标 | 仅存于 `_qa/round-state.json` 单一位置 |

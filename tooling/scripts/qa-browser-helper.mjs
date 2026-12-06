@@ -18,7 +18,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { redactSensitiveText } from './qa-spec-review.mjs';
+import { redactSensitiveText } from './qa-vnext/ts-ast-lint.mjs';
 
 /** 仓库根绝对路径；不依赖 process.cwd() */
 export function resolveRepoRoot() {

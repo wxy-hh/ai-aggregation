@@ -203,13 +203,7 @@ test('TC09-1 QA 过程脚本可解析根级 Playwright 直接依赖', async () =
   assert.equal(typeof chromium.launch, 'function');
 });
 
-test('TC08 安装模板与浏览器辅助模块保持逐字一致', async () => {
-  const [tool, template] = await Promise.all([
-    readFile(HELPER, 'utf8'),
-    readFile(new URL('../../../.claude/skills/setup-qa-workflow/templates/qa-browser-helper.mjs', import.meta.url), 'utf8'),
-  ]);
-  assert.equal(tool, template);
-});
+// 注：ADR-0075 决策 3-A 已淘汰 templates/*.mjs 镜像，安装器直接单源复制 tooling/scripts/qa-browser-helper.mjs
 
 test('TC09-3 几何断言必填且等待异步断言成功后才截图', async () => {
   const { captureMobileGeometry } = await import(HELPER.href);
@@ -320,7 +314,7 @@ test('P1-TC01-1 captureMobileGeometry 兼容仅提供 setViewportSize 的 Playwr
   assert.deepEqual(shotViewport, { width: 1366, height: 768 });
 });
 
-test('P1-TC01-2 captureMobileGeometry 在缺少 cdp 与 setViewportSize 时抛 TypeError 且模板保持一致', async () => {
+test('P1-TC01-2 captureMobileGeometry 在缺少 cdp 与 setViewportSize 时抛 TypeError', async () => {
   const { captureMobileGeometry } = await import(HELPER.href);
   const unsupportedPage = {
     evaluate: async (probe, target) => probe(target),
@@ -335,11 +329,6 @@ test('P1-TC01-2 captureMobileGeometry 在缺少 cdp 与 setViewportSize 时抛 T
     }),
     (err) => err instanceof TypeError && /page\.cdp/.test(err.message) && /setViewportSize/.test(err.message),
   );
-  const [tool, template] = await Promise.all([
-    readFile(HELPER, 'utf8'),
-    readFile(new URL('../../../.claude/skills/setup-qa-workflow/templates/qa-browser-helper.mjs', import.meta.url), 'utf8'),
-  ]);
-  assert.equal(tool, template);
 });
 
 // ─────────── v4.1 · TC05 阶段 5 通用浏览器黑匣子诊断（US-5） ───────────
@@ -482,7 +471,7 @@ test('V4.1-TC05-2 Playwright 分支采满 5 条上限；注入 0 条为明确空
 
 test('V4.1-TC05-3 诊断文本统一 redactSensitiveText 掩码、不含请求/响应头、响应体只截 250 字', async (t) => {
   const { withFailureDiagnostics } = await import(HELPER.href);
-  const { redactSensitiveText } = await import(new URL('../qa-spec-review.mjs', import.meta.url).href);
+  const { redactSensitiveText } = await import(new URL('../qa-vnext/ts-ast-lint.mjs', import.meta.url).href);
   const feature = await fakeFeature(t);
   const longBody = 'A'.repeat(400);
   const page = fakePlaywrightPage({
@@ -564,50 +553,25 @@ test('V4.1-TC05-4 ego 分支 Network.enable 失败降级 performance、不劫持
   assert.match(text2, /ego-body/, '可订阅态未采到响应体');
 });
 
-test('V4.1-TC05-5 _qa/debug/ 写入前后 computeQaArtifactsDigest 逐字不变，scripts/screenshots 边界反例；模板逐字一致', async (t) => {
+test('V4.1-TC05-5 _qa/debug/ 写入前后 computeQaTreeOid 逐字不变，scripts/screenshots 边界反例', async (t) => {
   const { withFailureDiagnostics } = await import(HELPER.href);
-  const { computeQaArtifactsDigest } = await import(new URL('../review-package.mjs', import.meta.url).href);
+  const { computeQaTreeOid } = await import(new URL('../qa-vnext/git-snapshot.mjs', import.meta.url).href);
+  const repoRoot = path.resolve('.');
   const feature = await fakeFeature(t);
-  const before = await computeQaArtifactsDigest(feature);
+  const before = await computeQaTreeOid(repoRoot, feature);
   const page = fakePlaywrightPage();
   try { await withFailureDiagnostics(page, () => { throw new Error('x'); }, { featureDir: feature }); } catch { /* 预期 */ }
   assert.ok((await diagFiles(feature)).length > 0, '诊断未落盘');
-  const after = await computeQaArtifactsDigest(feature);
-  assert.equal(after, before, '_qa/debug/ 写入改变了 computeQaArtifactsDigest');
+  const after = await computeQaTreeOid(repoRoot, feature);
+  assert.equal(after, before, '_qa/debug/ 写入改变了 computeQaTreeOid');
 
   // 边界反例：同一诊断写进 scripts/ 或 screenshots/ 会改变指纹
   const feature2 = await fakeFeature(t);
-  const before2 = await computeQaArtifactsDigest(feature2);
+  const before2 = await computeQaTreeOid(repoRoot, feature2);
   await writeFile(path.join(feature2, 'scripts', 'diag.txt'), 'diag');
-  assert.notEqual(await computeQaArtifactsDigest(feature2), before2, '写入 scripts/ 应改变指纹');
+  assert.notEqual(await computeQaTreeOid(repoRoot, feature2), before2, '写入 scripts/ 应改变指纹');
   const feature3 = await fakeFeature(t);
-  const before3 = await computeQaArtifactsDigest(feature3);
+  const before3 = await computeQaTreeOid(repoRoot, feature3);
   await writeFile(path.join(feature3, 'screenshots', 'diag.txt'), 'diag');
-  assert.notEqual(await computeQaArtifactsDigest(feature3), before3, '写入 screenshots/ 应改变指纹');
-
-  // 模板逐字节一致
-  const [tool, template] = await Promise.all([
-    readFile(HELPER, 'utf8'),
-    readFile(new URL('../../../.claude/skills/setup-qa-workflow/templates/qa-browser-helper.mjs', import.meta.url), 'utf8'),
-  ]);
-  assert.equal(tool, template, 'qa-browser-helper.mjs 与模板逐字节不一致');
-});
-
-test('V4.1-TC05-6 三处文档同步：脚本与截图隔离条仅删探针子句、单 TC 熔断与 storageState 说明', async () => {
-  const [guide, tplWf, directive] = await Promise.all([
-    readFile(new URL('../../../docs/agents/qa-workflow.md', import.meta.url), 'utf8'),
-    readFile(new URL('../../../.claude/skills/setup-qa-workflow/templates/qa-workflow.md', import.meta.url), 'utf8'),
-    readFile(new URL('../../../.claude/skills/setup-qa-workflow/templates/claude-qa-directive.md', import.meta.url), 'utf8'),
-  ]);
-  for (const [name, text] of [['docs/agents/qa-workflow.md', guide], ['templates/qa-workflow.md', tplWf]]) {
-    assert.match(text, /含响应注入的用例必须独立成脚本文件/, `${name} 丢了「响应注入隔离」前半段`);
-    assert.match(text, /运行标签|时间戳/, `${name} 丢了截图文件名带运行标签/时间戳`);
-    assert.match(text, /禁止覆写/, `${name} 丢了「禁止覆写」`);
-    assert.doesNotMatch(text, /最小余额\/端点探针/, `${name} 未删除末尾探针子句`);
-    assert.match(text, /脚本运行前确认后台.*node -v >= 18/, `${name} 丢了 node -v 独立分句`);
-  }
-  for (const [name, text] of [['docs/agents/qa-workflow.md', guide], ['templates/qa-workflow.md', tplWf], ['templates/claude-qa-directive.md', directive]]) {
-    assert.match(text, /单 TC 建议熔断|连续 3 次未推进根因|超 8 分钟/, `${name} 缺单 TC 熔断说明`);
-    assert.match(text, /storageState|刷新令牌轮换/, `${name} 缺 storageState/刷新令牌轮换说明`);
-  }
+  assert.notEqual(await computeQaTreeOid(repoRoot, feature3), before3, '写入 screenshots/ 应改变指纹');
 });

@@ -19,13 +19,13 @@ description: "沿职责零重叠的正交双轴 Code（规格实现、生产代�
    - 派发 **1 个独立 `Code` 子代理**直审基线 `git diff`（规范、漏洞、回归风险；若附精简 P0 计划则一并核对 P0 断言）。
    - 不建审查包、challenge 凭据或分流报告；完成后汇报发现供主对话闭环。
 
-3. **QA 标准 / 慢车道审查**：
-   - 完整遵循 [`references/qa-protocol.md`](references/qa-protocol.md) 的不可变快照、派发包、瞬时屏障与冻结契约。
-   - 派发前对每个必审轴运行 `record-dispatch`，原样传入 `collect` 生成的 `_qa/review-dispatch/r<n>-{code,verify}.md` 与骨架 `_qa/skeleton-{code,verify}.md`（只读探索型代理不担任审查者），不手写冗长 Prompt，不新增阻塞轮询。
-   - 借助宿主原生并发等待全部必审轴返还后，先跑 `node tooling/scripts/review-package.mjs check-ready .scratch/<feature>` 确认全 `requiredAxes` 封存齐备（未封存且支持原会话续接时至多调用 1 次 `record-resume` + 固定 `*-resume.md`），再运行 `scaffold-report` 汇报汇总。
+3. **QA 标准 / 慢车道审查（`QA Schema: 5`，ADR-0075）**：
+   - 完整遵循 [`references/qa-protocol.md`](references/qa-protocol.md) 的不可变 Git `treeOid` 快照、冻结屏障与双轴契约。
+   - 派发前对每个必审轴运行 `node tooling/scripts/qa-vnext/cli.mjs dispatch .scratch/<feature> <code|verify>`；子代理直接写出结构化 JSON 事实源 `review/r<n>-{code,verify}.json` 并调用 `node tooling/scripts/qa-vnext/cli.mjs review seal .scratch/<feature> --axis <axis> --round r<n> --nonce <nonce> --host <host> --file review/r<n>-<axis>.json`（自动校验并单向渲染只读 `.md` 与 `.source.json`）。
+   - 等待全部必审轴返还后，先跑 `node tooling/scripts/qa-vnext/cli.mjs check-ready .scratch/<feature>` 确认全 `requiredAxes` 封存齐备（未封存且支持原会话续接时至多调用 1 次 `cli.mjs resume`），再运行 `node tooling/scripts/qa-vnext/cli.mjs triage scaffold .scratch/<feature>` 生成 `triage.json` 与只读 `review-report.md`。
 
 ## 汇总准则
 
 - 双轴返回按 `## Code` 与 `## Verify` 分列呈现，保留原貌、互不覆盖。
-- 仅阻断交付的缺陷带编号（`[C<n>]` / `[V<n>]`）；可选偏好建议附各自原文末 `## 可选建议（不阻断）`（最多 3 条一句话），不入分流表。
-- 完成标准：所选分支路由的每一轴均已输出实际核对范围与（有则列编号或写「无发现」），QA 标准/慢车道均已落盘独立 `review/` 原文与匹配 nonce 的 `.source.json`。
+- 仅阻断交付的缺陷带编号（`C<n>` / `V<n>`）；可选偏好建议写入 JSON `optionalSuggestions`（最多 3 条一句话），不编号、不入分流表。
+- 完成标准：所选分支路由的每一轴均已落盘独立 `review/r<n>-{code,verify}.json`、自动渲染只读 `.md` 与匹配 nonce 的 `.source.json`。

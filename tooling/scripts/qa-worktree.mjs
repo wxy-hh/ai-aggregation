@@ -28,7 +28,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, symlinkSync, mkdirSync, cpSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { SPEC_REVIEW_CHECKLIST_FILE } from './qa-spec-review.mjs';
+import { ROUND_STATE_FILE } from './qa-vnext/review-engine.mjs';
 
 export const WORKTREE_USAGE = [
   '用法: node tooling/scripts/qa-worktree.mjs <create|finish> <feature> [选项]',
@@ -175,22 +175,13 @@ function readReuseFingerprints(repo, feature) {
     evidenceTree: null, qaArtifactsDigest: null, greenDeliveryLog: false,
   };
   const featureRoot = path.join(repo, '.scratch', feature);
-  const artifactDir = path.join(featureRoot, '_qa');
-  const checklist = path.join(featureRoot, SPEC_REVIEW_CHECKLIST_FILE);
-  const manifest = path.join(artifactDir, 'review-package.json');
-  if (existsSync(checklist)) {
+  const roundStatePath = path.join(featureRoot, ROUND_STATE_FILE);
+  if (existsSync(roundStatePath)) {
     try {
-      const data = JSON.parse(readFileSync(checklist, 'utf8'));
-      if (typeof data.evidenceTree === 'string' && data.evidenceTree) result.evidenceTree = data.evidenceTree;
-    } catch { /* 清单不可解析视为缺字段 */ }
-  }
-  if (existsSync(manifest)) {
-    try {
-      const data = JSON.parse(readFileSync(manifest, 'utf8'));
-      if (typeof data.qaArtifactsDigest === 'string' && data.qaArtifactsDigest) {
-        result.qaArtifactsDigest = data.qaArtifactsDigest;
-      }
-    } catch { /* 产物不可解析视为缺字段 */ }
+      const data = JSON.parse(readFileSync(roundStatePath, 'utf8'));
+      if (typeof data.codeTreeOid === 'string' && data.codeTreeOid) result.evidenceTree = data.codeTreeOid;
+      if (typeof data.qaTreeOid === 'string' && data.qaTreeOid) result.qaArtifactsDigest = data.qaTreeOid;
+    } catch { /* 状态不可解析视为缺字段 */ }
   }
   const evidenceDir = path.join(featureRoot, 'evidence');
   if (existsSync(evidenceDir)) {
@@ -200,9 +191,8 @@ function readReuseFingerprints(repo, feature) {
       let text = '';
       try { text = readFileSync(path.join(evidenceDir, name), 'utf8'); } catch { continue; }
       if (!/^# exit: 0\s*$/m.test(text)) continue;
-      const tree = text.match(/^# tree:\s*(\S+)\s*$/m)?.[1] ?? null;
-      const artifacts = text.match(/^# qa-artifacts:\s*(\S+)\s*$/m)?.[1] ?? null;
-      // 两个头字段必须同时存在：缺任一说明不是 v4.1 真实 qa-run 日志（或日志被手造/截断），不放行。
+      const tree = text.match(/^# (?:codeTreeOid|tree):\s*(\S+)\s*$/m)?.[1] ?? null;
+      const artifacts = text.match(/^# (?:qaTreeOid|qa-artifacts):\s*(\S+)\s*$/m)?.[1] ?? null;
       if (!tree || !artifacts) continue;
       const candidate = { priorEvidenceTree: tree, priorQaArtifactsDigest: artifacts, greenDeliveryLog: true };
       if (result.evidenceTree && tree === result.evidenceTree) {
@@ -276,7 +266,7 @@ export function finishPreflight({ repoRoot, wtPath, branch, main, feature = null
 function manualCloseout(branch, main) {
   return [
     `1) git -C <主仓> merge --ff-only ${branch}  # 或人工 rebase 后再合入`,
-    `2) node tooling/scripts/qa-run.mjs .scratch/<feature> <标签> -- <交付命令>  # 重跑交付验证`,
+    `2) node tooling/scripts/qa-vnext/cli.mjs run .scratch/<feature> <标签> -- <交付命令>  # 重跑交付验证`,
     `3) node tooling/scripts/qa-worktree.mjs finish <feature> --apply  # 预检全真后再收口`,
   ];
 }

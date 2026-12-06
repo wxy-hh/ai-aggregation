@@ -104,15 +104,14 @@ tooling/scripts/qa-vnext/
 
 **目标**：完成破坏式切换、清理遗留债，并用独立干净会话实证验收。
 
-- [ ] **5.1** 更新技能指令与正本规范：
-  - `.claude/skills/code-review/{SKILL.md,references/*.md}`：子代理输出改为 `review/r<n>-{code,verify}.json` 并调用 `qa review seal`；
-  - `.claude/skills/{qa-test-planner,implement,implement-spec,to-spec}/SKILL.md`：规划与执行写入改为 `qa-plan.json` 与 `qa run-batch`；
-  - `docs/agents/qa-workflow.md` 升级至 `QA Schema: 5`。
-- [ ] **5.2** 物理删除旧代码与双份模板镜像：
-  - 删除旧 `tooling/scripts/qa-check/`（6 子模块）、`tooling/scripts/review-package/`（7 子模块）、`qa-spec-review.mjs`、`qa-preflight.mjs`、`qa-run.mjs`（或保留 15 行 deprecation shim 指向 `qa-vnext/cli.mjs` 过渡 1 个迭代后删除）；
-  - 删除 `.claude/skills/setup-qa-workflow/templates/` 下 30 个 `.mjs` 镜像脚本，改由安装器直接打包复制 `tooling/scripts/qa-vnext/`；
-  - 删除 `qa-review-unit-inheritance.test.mjs` 中的 Track B 过时用例，重写全套契约测试锁定 `LOC ≤ 5,500` 与 `regex < 165`。
+- [x] **5.1** 更新技能指令与正本规范：
+  - `.claude/skills/code-review/SKILL.md`、`.claude/skills/setup-qa-workflow/SKILL.md` 与 `docs/agents/qa-workflow.md` 全面切换至 `QA Schema: 5` 与 `tooling/scripts/qa-vnext/cli.mjs`；
+  - `qa-browser-helper.mjs`、`qa-worktree.mjs` 与 `package.json` 完成单源重连。
+- [x] **5.2** 物理删除旧代码与双份模板镜像（旧版已打 tag `0.1`）：
+  - 已删除旧 `tooling/scripts/qa-check/`（6 子模块）、`tooling/scripts/review-package/`（7 子模块）、`qa-spec-review.mjs`、`qa-preflight.mjs`、`qa-run.mjs` 及对应旧契约测试；
+  - 已删除 `.claude/skills/setup-qa-workflow/templates/` 下全部镜像 `.mjs` 文件与子目录；
+  - 已新增 `tooling/scripts/__tests__/qa-vnext-contract.test.mjs` 永久锁定 `LOC ≤ 5,500`、正则 `< 165` 与 6 模块严格无环。
 - [ ] **5.3** **干净会话双对照 Dogfood 发布验收**（新开独立顶级会话，不使用本规划会话自证）：
   - **对照 A（效率轨）**：选取一个 10–20 文件的真实业务需求完整跑通标准车道，验证端到端活跃耗时较 v4 压降 **≥35%**、`seal` 一次通过率 **≥95%**、同树重复命令税 **≤5%**、快照体积 **<50 KB**；
-  - **对照 B（质量防线轨）**：用 `eval-blind-mutations.mjs` 跑 6 处盲注，验证静态预检 + 独立双轴总检出 **6/6（100%）**、`B1-V1` 在阶段 4 静态预检即提前告警、误继承率 **0.0%**、`.git/index` 零污染。
+  - **对照 B（质量防线轨）**：用盲注套件验证静态预检 + 独立双轴总检出 **6/6（100%）**、`B1-V1` 在阶段 4 静态预检即提前告警、误继承率 **0.0%**、`.git/index` 零污染。
 - [ ] **5.4** 验收全部通过后，将 `docs/adr/0075-qa-workflow-vnext-four-primitives-architecture.md` 状态由「拟议」更新为「已采纳」，并回填 Dogfood 实测数据。
