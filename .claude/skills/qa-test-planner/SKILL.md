@@ -1,81 +1,74 @@
 ---
 name: qa-test-planner
-description: "QA 测试规划器：根据 spec 生成 Schema 4 的 qa-plan.md（冻结断言、接缝选择、执行记录与交付验证），供 QA 工作流阶段 3B 使用。"
+description: "QA 测试规划器：根据 spec 生成 Schema 5 的 qa-plan.json（冻结断言、接缝选择、执行记录与交付验证）并单向渲染只读 qa-plan.md，供 QA 工作流阶段 3B 使用。"
 ---
 
-# QA Test Planner
+# QA Test Planner（QA Schema 5）
 
 ## 项目约定
 
-输出落盘与全流程见 `docs/agents/qa-workflow.md`。
+输出落盘与全流程见 `docs/agents/qa-workflow.md` 与 `docs/adr/0075-qa-workflow-vnext-four-primitives-architecture.md`。
 
 ### 规划原则
 
-1. **自动化友好定位器**：浏览器操作步骤标注按钮/链接文案、语义角色、占位符或 `data-testid`；非浏览器用例标注实际命令和公开接缝。
-2. **可量化断言**：预期具体到页面文案、URL、HTTP 状态、元素状态、命令退出码或持久化终态，且必须推导自 spec/PRD/工单；禁止先观察实现再反向固化预期。
-3. **优先级与视口**：按 P0 → P1 → P2 执行；涉及响应式导航或操作栏时注明桌面/移动入口，并过滤可见元素。
-4. **对抗清单**：按改动风险检查重复提交、并发、弱网、超时、中断、越权、隐私、脏数据和恢复，不机械地为每个需求堆满全部场景。
-5. **关键决策覆盖**：对短路、权限、状态切换、降级等关键决策，按风险核对触发条件、排除条件和降级路径；`Covers` 只承担需求追踪，不等于风险覆盖完整，不机械要求每个 US、P0 或 TC 都增加正反用例。
-6. **目标行为与合适接缝**：模型是否调用、下载响应、权限过滤、持久化等系统侧结果优先由 api、integration、unit 或 static 证明；browser 负责真实入口、交互和用户可见终态，不把全部断言堆到浏览器。浏览器断言必须关联本次操作新产生的结果，不能以页面旧文本、按钮可用或固定等待代替目标行为；视口、输入方式和数值阈值须与冻结断言一致，环境降级或证据不足记 BLOCKED，不改弱断言冒充通过。测试夹具优先使用共享强类型契约和有出处的生产形状样本；不跨 app 强引生产内部构造器，也不规定所有低风险测试都走真实工厂。
-7. **条件断言**：写明前置状态与构造方式（例如接口响应注入，并在备注写明）；给不出构造方式的分支改到能触发它的接缝。依赖故障才出现的 UI 状态按“接口响应注入前置状态 + 真实输入”规划，从真实故障到该状态由 integration 证明。响应注入只构造前端前置或故障态，备注写「响应注入」，断言只写端侧结果，不写工具调用、质检、持久化、计费等服务端行为；触及核心链路时另规划一条真实链路冒烟，只断言本次新产生的终态。
-8. **原子断言与负向反例自证**：每条断言只陈述一个可由单一证据单元判定的结论（unit/integration 为一个测试用例，browser/api 为一条断言标记，static 为一项检查）；不同分支、故障模式写成不同断言。断言声称了约束或边界（如次数上限、超时、权限），或声称了「不出现 / 禁止 / 恒为 0」等负向断言，就必须同时在测试内规划配对的正/反双态反例/变异输入用例自证可证伪，禁止用 `overflow-x-hidden` 或单一正常用例掩盖负向边界。数量、顺序和否定约束必须可证伪，不能用“正常”“合理”“有内容”或测试标题代替观察条件。`init` 冻结前逐条自查：断言之间是否互相矛盾、每条是否可证伪，以及前置怎么构造、观察什么、由哪个证据单元证明；任一答不出就拆分或换接缝。
-9. **Spec CLI 与术语前置对账**：规划或 `baseline-*` 前，对 spec 引用的 CLI 命令以无副作用方式（如 `--help`、`--dry-run` 或参数校验）实跑确认真实支持，引用的 DB 列名与 `GLOSSARY.md` 同名术语先 grep 对账一致。
+1. **自动化友好定位器**：浏览器用例通过 `visualTarget: { region, locator, viewports }` 显式冻结语义区域与稳定定位器；非浏览器用例标注实际命令和公开接缝。
+2. **可量化断言**：预期推导自 `spec.md`/工单，禁止先看实现再反向固化预期。
+3. **优先级与接缝**：按 P0 → P1 → P2 规划，`P0` 严格收窄至安全、权限、计费、核心主链路与不可恢复风险；browser 默认 1–3 条核心主链路（15 分钟时间盒），其余下沉到 `api`/`integration`/`unit`/`static`。
+4. **原子断言与正反双态反例**：每条断言对应单一可证伪结论；声称边界或「不出现/禁止」的负向断言须规划配对正/反双态反例。
+5. **Spec CLI 与术语前置对账**：规划前确认 spec 引用的 CLI 命令真实存在、DB 列名与 `GLOSSARY.md` 一致。
+6. **计划边界**：只测产品外部可观察行为，禁止把工作流合规性写成元用例（TC）。
 
 ### 成本边界
 
-- 默认 `QA Mode: inline`，由主 Agent 规划，不新增子代理。认证、计费、权限、隐私、物理删除/迁移和公共契约可建议使用独立规划，但不自动派发、不阻断交付。
-- 只有用户显式 `/qa-test-planner --independent` 才允许增加 **1 个**新上下文规划子代理。调用不传 `model`、不自动升级模型、不允许再次派发；只提供 spec、必要领域文档和本契约，主 Agent 负责落盘。
-- fresh context 不等于 different model。阶段 5 浏览器验收始终由主 Agent inline 执行，不交给独立 QA。
-- 阶段 6 沿用 `Code` + `Verify` 正交双轴，不额外增加第三名 QA 或裁决代理。
-- 未改动后端或治理能力的存量功能只写「保持契约 + 既有回归测试集合」，引用既有测试集合，不逐条新建 US 或人工重审义务；不得把存量能力自动或泛化提升为 `P0`。
-- `P0` 严格收窄至安全、权限、计费、核心主链路与不可恢复风险；普通兼容、文档和工具改进按实际影响使用 `P1/P2`。
-- browser 默认只规划 1–3 条核心主链路；15 分钟时间盒内仍无法取得目标证据时，停止堆叠浏览器分支，通过换接缝停损，核心链路环境不足则记 `BLOCKED`。
+- 默认 `mode: "inline"`，由主 Agent 规划；仅用户显式 `/qa-test-planner --independent` 时增加 1 个规划子代理（不传 `model`、不自动升级）。
+- 阶段 5 浏览器验收始终由主 Agent inline 执行；阶段 6 沿用正交 `Code` + `Verify` 双轴。
 
-### Schema 4 输出契约
+### Schema 5 输出契约（JSON 唯一事实源）
 
-计划声明 `QA Schema: 4`、`QA Mode: inline|independent`、可选 `QA Kind: feature|fix`（默认 feature）；新计划仅支持声明 `QA Review Coverage: 2`（由 acceptance 生成按过程脚本/测试文件聚合的分组 `reviewUnits` 清单、哈希继承字段与预填骨架；历史旧计划可省略该字段）。未实质改动源码或测试的存量回归测试由机器校验与风险抽检兜底，仅将真正高风险核心行为标为 `P0`。Spec 保持 `## User Stories` 数字列表；每个 TC 使用 `### TC01: ...` 形式，包含 Priority、Covers、Seam 和连续编号的验证断言：
+直接生成 `.scratch/<feature>/qa-plan.json`（禁止手写 `qa-plan.md`，由 CLI 单向渲染只读视图）：
 
-```markdown
-QA Schema: 4
-QA Mode: inline
-QA Kind: feature
-QA Review Coverage: 2
-
-### TC01: 示例场景
-- Priority: P0
-- Covers: 1, 2
-- Seam: browser
-
-#### 验证断言
-1. 第一条可量化预期。
-
-## 执行记录
-| 用例 | 断言序号 | 状态 | 证据 | 绑定 | 备注 |
-| --- | --- | --- | --- | --- | --- |
-| TC01 | 1 | BLOCKED | 尚未执行 | | |
-
-## 交付验证
-| 命令 | 证据 |
-| --- | --- |
-| `node --test 'tooling/scripts/__tests__/*.test.mjs'` | 待执行 |
-
-## 计划变更
-- 无
+```json
+{
+  "schemaVersion": 5,
+  "feature": ".scratch/<feature>",
+  "mode": "inline",
+  "kind": "feature",
+  "plannedNewPaths": [],
+  "cases": [
+    {
+      "id": "TC01",
+      "title": "示例场景",
+      "priority": "P0",
+      "covers": [1],
+      "seam": "unit",
+      "assertions": [
+        { "num": 1, "text": "第一条可量化预期。" }
+      ]
+    }
+  ],
+  "executions": [
+    {
+      "id": "TC01-1",
+      "status": "BLOCKED",
+      "evidenceLogs": []
+    }
+  ],
+  "deliveries": [
+    { "command": "node --test ...", "log": null }
+  ]
+}
 ```
 
-- **Seam 选择**：选最高的合适接缝；browser 只用于 DOM、交互与视觉，其他断言下沉到 api、integration、unit 或 static。阶段 5 默认只规划 1–3 条核心真实浏览器主链路与关键视口，组件测试能覆盖的故障注入与分支矩阵不下放到浏览器；browser 时间盒默认 ≤5 条/15 分钟。
-- **计划边界**：`qa-plan.md` 只测产品外部可观察行为，禁止把 `qa-check` 结果、截图独立性、`review/`、`review-report.md` 或 `handoff.md` 合规性写成元用例（TC），也不得在 `scripts/` 自写元校验脚本。
-- **红灯门禁**：仅 `QA Kind: fix` 要求每个 TC 引用修复前红灯复现日志；`QA Kind: feature` 不设修复前复现日志门禁，所有 QA Kind 的阶段 4 TDD 垂直切片红灯证据要求不变。
-- **证据**：只认特性目录内文件；browser 的 PASS 需要 `screenshots/` 下独立截图和 exit 0 的 qa-run 日志，其他接缝需要 exit 0 的 qa-run 日志。同一截图不得跨 TC，自由文本命令不算证据。视觉类断言的证据仍是几何硬断言加目标区域截图：先写 `- Target: <语义区域> | <稳定定位器>` 冻结 **VisualTarget**；几何硬断言与目标区域裁剪截图必须使用同一对象，不能用标题、状态卡或整页替代。仓库 Helper 的 `captureTargetGeometry` 校验同一 target 和有效矩形，硬断言后才裁剪；自定义脚本仍按同一契约审查。
-- **断言标记与绑定**：browser/api 断言由 `scripts/` 下过程脚本逐条输出 `[TC01-1] PASS 实测：<观察值>`，规划时把断言写成能输出具体观察值的形式；unit/integration 断言在执行记录「绑定」列写 `` `<测试文件>` › <用例标题> ``；static 不绑定。
-- **状态**：只使用 `PASS / FAIL / BLOCKED`；未执行、环境降级和证据不足均为 BLOCKED，不设置 DEGRADED。全部断言 PASS 才通过，任一 FAIL 则失败，其余为阻塞。
-- **交付验证**：原样复制 spec `## 交付命令` 的每条命令（`qa-check plan` 校验包含关系），可按改动范围追加 typecheck、测试和 lint，不得删减，确需缩减先改 spec 并写明理由；禁止在表格中手写带括号统计数字（如 `（11 全绿）`，统一由 `qa-check acceptance` 直接解析证据日志展示）。最终代码上用 qa-run 执行并核对 argv、exit 和 tree。
-- **修复轮**：修复已交付特性时使用 `QA Kind: fix` 和独立修复目录；每个 TC 增加 `## 修复前复现` 行，红绿日志必须同 argv、红日志更早且 tree 不同。`QA Kind: feature` 不要求红灯复现日志。
-- **计划冻结**：计划在 init 时冻结。删除 TC、改 Seam、减 Covers、改写或删除既有断言、改删交付命令，必须在 `## 计划变更` 说明；追加不受限，规划时就要写准。
-- **只认 Schema 4**：其他或未声明的 Schema 报 `UNSUPPORTED_SCHEMA`，按 Schema 4 结构重建。
-
-计划完成后经 qa-run 保存门禁：plan 用 `gate-plan-*`，acceptance 用 `gate-acceptance-*`，最终 review 用 `gate-review-*`。失败时一次查看全部问题，不自动重试，不为追求退出码修改业务断言。
+- `kind: "fix"` 时每个 `cases[]` 必填 `reproductionLog`（修复前红灯日志路径）；`kind: "feature"` 免修复前复现日志。
+- `deliveries[]` 原样复制 `spec.md` `## 交付命令` 围栏代码块中的每条命令，可追加不可删减。
+- 白名单若含当前与 `HEAD` 均不存在的新建路径，必须逐项写入 `plannedNewPaths[]`，否则 `cli.mjs init` 报 `UNKNOWN_SCOPE_PATH`。
 
 ### 阶段收口
 
-开工/`init` 前若发现非本需求前置问题（如既有核心基线大面积失败或阻塞性环境/构建故障），停止继续推进并明确建议用户新开独立会话解决提交后再回本会话继续；规划通过后、init 之前，用 qa-run 跑 `baseline-*` 交付命令，基线检查实行「默认只读、一次聚合汇报」：无关既有红灯标注为既有失败后继续；确需修改 git tracked 文件时离开本特性另起任务，不改变 tracked 文件的本机环境恢复（如 `pnpm install --offline`）经一次明确确认后可就地执行。计划内基线时尚不存在的新测试路径导致的「No test files」不算红灯但记基线不适用；`No projects matched`、找不到测试或 0 项测试触发 `EMPTY_EVIDENCE`，不得作为绿基线。Schema 4 白名单若含当前与 base 均不存在的新路径，必须在 qa-plan 增加 `## 计划新建路径`，逐项写 `- \`path\``，否则 init 报 `UNKNOWN_SCOPE_PATH`。随后 init 冻结计划并 add 阶段 1–2 产物；规划门禁以 `gate-plan-*` 经 qa-run 落盘。报告当前已完成阶段 3B、车道（沿用当前车道）与产物；标准车道**建议下一步：`/implement`**，慢车道**建议下一步：`/implement-spec`**，只写一个命令。
+1. 运行 `node tooling/scripts/qa-vnext/cli.mjs plan verify .scratch/<feature>` 校验 `qa-plan.json` 与 `spec.md` 交付命令一致性并生成只读 `qa-plan.md`。
+2. 经 `node tooling/scripts/qa-vnext/cli.mjs run .scratch/<feature> baseline-1 -- <交付命令>` 跑基线（默认只读、一次聚合汇报；若发现非本需求大面积红灯停下建议新开会话解决）。
+3. 依次运行：
+   - `node tooling/scripts/qa-vnext/cli.mjs plan freeze .scratch/<feature>`（原地写入 `frozenText` 并刷新 `qa-plan.md`）
+   - `node tooling/scripts/qa-vnext/cli.mjs init .scratch/<feature> -- <路径白名单>`（固化 40 字节 `baseTreeOid`）
+   - 如有阶段 1–2 产物需纳入，运行 `node tooling/scripts/qa-vnext/cli.mjs add .scratch/<feature> -- <路径...>`
+4. 汇报已完成阶段 3B、车道与产物；标准车道**建议下一步：`/implement`**，慢车道**建议下一步：`/implement-spec`**，只写一个命令。

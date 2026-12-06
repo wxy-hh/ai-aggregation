@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 在已有 Matt Pocock 基础技能的项目上安装七阶段 QA 闭环：spec → tickets/qa-plan → TDD → 真实验收 → 正交双轴审查 → PR 证据。
 
-本技能本身是提示词引导的安装流程，不添加 Hooks。`qa-check.mjs` 是独立、零依赖检查器，只在用户或 Agent 显式调用时运行，不自动重试。
+本技能本身是提示词引导的安装流程，不添加 Hooks。`tooling/scripts/qa-vnext/cli.mjs` 是独立 CLI 引擎，只在用户或 Agent 显式调用时运行，不自动重试。
 
 ## 0. 前置条件（不满足则停止）
 
@@ -31,7 +31,7 @@ disable-model-invocation: true
 ## 2. 分层幂等规则
 
 - 已有 `docs/agents/qa-workflow.md` 时**绝不重写任何既有文档**，但仍检查检查器是否缺失，并继续环境检查。
-- 已有 `tooling/scripts/qa-check.mjs` 时不覆盖；与模板不一致只报告差异，由用户决定是否升级。
+- 已有 `tooling/scripts/qa-vnext/cli.mjs` 时不覆盖；与源目录不一致只报告差异，由用户决定是否升级。
 - 通用安装器不得修改宿主 package.json，不注入任何 scripts 别名；项目已有 scripts 保留原样。
 - 新安装项目执行完整模板写入；已配置项目只补齐缺失项，不借“更新”覆盖本地定制。
 

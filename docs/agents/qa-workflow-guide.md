@@ -1,5 +1,7 @@
 # QA 工作流实战指南 (QA Workflow Guide)
 
+> **历史版本提示（v4 / Schema 4）**：本指南撰写于 Schema 4 时期，文中的 `qa-check.mjs`、`review-package.mjs`、`qa-run.mjs` 等旧脚本已在 `ADR-0075`（QA Schema 5）物理切换中退役（可从 Git tag `0.1` 查阅旧版）。**现行规则与命令一律以 `docs/agents/qa-workflow.md`（Schema 5 正本）和 `tooling/scripts/qa-vnext/cli.mjs` 为准，本文件不约束 Agent。**
+
 > 本文件是给组员看的说明书：讲设计动机、产物长什么样、常见坑和 FAQ。**规则以 `docs/agents/qa-workflow.md`（正本）为准，本文件不约束 Agent**；两者不一致时改本文件。
 
 ## 目录
