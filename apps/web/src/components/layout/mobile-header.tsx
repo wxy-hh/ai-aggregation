@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { APP_CONFIGS } from './apps-modal';
-import { Sparkles } from 'lucide-react';
+import { SidebarAppLogoMark } from './sidebar-app-logo';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { cn } from '@/lib/utils';
@@ -57,13 +57,16 @@ export function MobileHeader({ pathname }: MobileHeaderProps) {
       <div className="flex items-center gap-3">
         <div
           className={cn(
-            'flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-tr text-white shadow-lg transition-all duration-500',
+            'flex h-10 w-10 items-center justify-center rounded-[14px] border transition-all duration-300',
             night
-              ? 'from-[#8B5CF6] to-[#6D28D9] shadow-violet-500/30'
-              : 'from-[#5D7CFA] to-[#8794FF] shadow-indigo-500/20'
+              ? 'border-[#E7C873]/25 bg-[#191d38] text-[#EDE7DA] shadow-violet-500/20'
+              : 'border-slate-900/[0.07] bg-[linear-gradient(150deg,#ffffff_0%,#eef4fc_100%)] text-[#1e293b] shadow-[0_8px_18px_-10px_rgba(30,58,138,0.22),inset_0_1px_1.5px_rgba(255,255,255,0.96)] dark:border-white/[0.14] dark:bg-[linear-gradient(150deg,#1d2740_0%,#111827_100%)] dark:text-[#f8fafc]'
           )}
         >
-          <Sparkles className="h-5 w-5" />
+          <SidebarAppLogoMark
+            className="h-5 w-5"
+            accentColor={night ? '#E7C873' : '#4a72f5'}
+          />
         </div>
         <div className="min-w-0">
           <p

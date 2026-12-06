@@ -34,7 +34,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     <div
       className="flex min-h-screen flex-col bg-[#F5F7FA] dark:bg-[#0A0B10] transition-colors duration-500 lg:flex-row"
       style={{
-        ['--app-global-nav-w' as string]: '100px',
+        ['--app-global-nav-w' as string]: '102px',
         // 移动端固定顶栏/底栏的让位尺寸：main 内边距与需确定视口高度的页面（chat/video 应用壳）共用同一来源
         ['--app-mobile-chrome-top' as string]: 'calc(env(safe-area-inset-top) + 4.5rem)',
         ['--app-mobile-chrome-bottom' as string]: 'calc(env(safe-area-inset-bottom) + 5.5rem)',
