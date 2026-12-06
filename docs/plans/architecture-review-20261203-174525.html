@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>架构深化审查 · /chat 与 /knowledge · AI-Aggregation</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .serif { font-family: ui-serif, Georgia, "Songti SC", serif; }
+      .seam { stroke-dasharray: 5 4; }
+      .leak { stroke: #dc2626; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+      .band { border-left-width: 4px; }
+      .tag { letter-spacing: .08em; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .card { box-shadow: 0 1px 2px rgba(15,23,42,.04), 0 12px 30px -18px rgba(15,23,42,.35); }
+      .hair { border-color: #e7e5e4; }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900">
+    <main class="max-w-6xl mx-auto px-6 py-14 space-y-16">
+
+      <header class="border-b hair pb-8">
+        <p class="text-xs uppercase tracking-widest text-slate-500">Architecture review · 2026-12-03</p>
+        <h1 class="serif text-4xl sm:text-5xl mt-3 leading-tight">/chat 与 /knowledge 的深化机会</h1>
+        <p class="mt-4 text-slate-600 max-w-3xl leading-relaxed">
+          AI-Aggregation · 只呈现收拢后残留的 seam 与跨 module 编排。ADR-0008～0011、0045/0046、0050、0051、0053、0055 已决策的方向不重提。
+        </p>
+        <div class="mt-6 flex flex-wrap gap-x-7 gap-y-2 text-xs text-slate-500">
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-5 h-3 border border-slate-700 bg-white"></span> 实线框 = module</span>
+          <span class="inline-flex items-center gap-2"><svg width="26" height="8"><line class="seam" x1="0" y1="4" x2="26" y2="4" stroke="#64748b" stroke-width="1.5"/></svg> 虚线 = seam</span>
+          <span class="inline-flex items-center gap-2"><svg width="26" height="8"><line x1="0" y1="4" x2="22" y2="4" stroke="#dc2626" stroke-width="2"/><path d="M22 1 L26 4 L22 7" fill="#dc2626"/></svg> 红箭头 = 泄漏</span>
+          <span class="inline-flex items-center gap-2"><span class="inline-block w-5 h-3 deep rounded-sm"></span> 深色厚框 = deep module</span>
+        </div>
+      </header>
+
+      <section class="rounded-xl border border-amber-200 bg-amber-50/70 px-5 py-4 text-sm text-amber-900 leading-relaxed">
+        <strong>边界声明。</strong>本报告不提出任何新 interface。仓库既有审查已把工具治理、流投影、链式状态、运行时装配、请求契约、完成生命周期、DocumentPreview 投影与 KnowledgeFaq 政策做成 deep module；以下候选只针对这些 module <em>之间</em>残留的编排、范围裁决与传输 seam。已关闭项与不做项见文末，不重复立项。
+      </section>
+
+      <section id="candidates" class="space-y-20">
+
+        <!-- 候选 01 -->
+        <article id="c1" class="card rounded-2xl border hair bg-white p-6 sm:p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-widest text-slate-400">01</p>
+              <h2 class="serif text-2xl sm:text-3xl mt-1">让 KnowledgeFaq 场景资格回到单一 owner</h2>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span class="rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold px-3 py-1">Strong</span>
+              <span class="rounded-full bg-slate-100 text-slate-600 text-xs font-mono px-3 py-1">in-process</span>
+            </div>
+          </div>
+
+          <div class="mt-5 mono text-xs text-slate-600 bg-stone-50 rounded-lg p-4 leading-relaxed">
+            apps/web/src/app/api/chat/_lib/chat-handler.ts:194-224<br/>
+            apps/web/src/app/api/chat/_lib/faq-short-circuit.ts:11-46<br/>
+            apps/web/src/app/api/chat/_lib/faq-match-policy.ts:83-184<br/>
+            apps/web/src/app/api/chat/_lib/chat-handler.faq-scene.test.ts · faq-match-policy.test.ts
+          </div>
+
+          <div class="mt-6 grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">Before · 两半资格，两个 seam</p>
+              <pre class="mermaid">
+flowchart TB
+  H["ChatHandler<br/>资格条件 A<br/>!approvalResume · !agent<br/>chatScene · !reservationId<br/>lastUserMsg 形状"]
+  W["checkFaqShortCircuit<br/>薄 adapter：字段映射"]
+  P["KnowledgeFaqMatchPolicy<br/>资格条件 B<br/>scene · 附件 · 500 字符<br/>阈值 · 选库 · 仲裁"]
+  H -. "scene 硬编码<br/>'chat-short-circuit'" .-> W
+  W -.leak.-> P
+  T1["faq-scene.test<br/>只测 A"] -.-> H
+  T2["faq-match-policy.test<br/>只测 B"] -.-> P
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class W leak
+              </pre>
+              <p class="text-xs text-slate-500 mt-2 leading-relaxed">红色：handler 与政策 module 各自持有一半资格，中间只靠一个硬编码 scene 字符串缝合。</p>
+            </div>
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">After · 一个 deep module 拥有完整资格</p>
+              <div class="relative h-[248px] flex items-center justify-center">
+                <div class="deep rounded-xl px-7 py-8 text-center w-full max-w-[300px] shadow-lg">
+                  <p class="text-[10px] uppercase tracking-widest text-slate-400">Small interface</p>
+                  <p class="text-white font-semibold mt-1">KnowledgeFaq 决策</p>
+                  <div class="mt-4 border-t border-slate-600 pt-4 space-y-1.5 text-[11px] text-slate-300 text-left">
+                    <div>· ChatRequestContract 场景事实</div>
+                    <div>· 资格矩阵（A ∪ B）</div>
+                    <div>· FaqMatchScope / 仲裁 / 阈值</div>
+                    <div>· FaqHitCount 归属</div>
+                    <div>· FaqMatchingFallback</div>
+                  </div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">ChatHandler 只投影请求事实；测试跨同一个 seam 断言复合条件。</p>
+            </div>
+          </div>
+
+          <div class="mt-6 grid sm:grid-cols-3 gap-5 text-sm leading-relaxed">
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Problem</h3><p class="mt-2">FaqShortCircuit 的资格被切成 handler 过程代码与政策 module 两半，两套测试各测一半，中间没有用例守护「谁负责哪一半」。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Solution</h3><p class="mt-2">把 ChatRequestContract 的场景事实与全部资格条件收进 KnowledgeFaq 政策 module，删掉薄 adapter；handler 只消费判别结果。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Benefits</h3><ul class="mt-2 space-y-1 list-disc list-inside"><li>locality：复合条件改一处</li><li>interface 收窄为一次判别</li><li>两套测试合并跨同一 seam</li><li>删掉 1 个 shallow adapter</li></ul></div>
+          </div>
+
+          <div class="mt-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 leading-relaxed">
+            <strong>ADR 关系：</strong>ADR-0055 §7 已要求场景标识由三条路径显式投影、§8 已划定 Agent 执行边界——本候选是已决策方向的<strong>未完成收口</strong>，不冲突。
+          </div>
+        </article>
+
+        <!-- 候选 02 -->
+        <article id="c2" class="card rounded-2xl border hair bg-white p-6 sm:p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-widest text-slate-400">02</p>
+              <h2 class="serif text-2xl sm:text-3xl mt-1">让 ChatStreamFinish 的触发时机有 owner</h2>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span class="rounded-full bg-amber-100 text-amber-800 text-xs font-semibold px-3 py-1">Worth exploring</span>
+              <span class="rounded-full bg-slate-100 text-slate-600 text-xs font-mono px-3 py-1">ports &amp; adapters</span>
+            </div>
+          </div>
+
+          <div class="mt-5 mono text-xs text-slate-600 bg-stone-50 rounded-lg p-4 leading-relaxed">
+            apps/web/src/app/api/chat/_lib/sse.ts:141-193<br/>
+            apps/web/src/app/api/chat/_lib/adapters/generic.ts:37-58 · xunfei.ts:32-47<br/>
+            apps/web/src/app/api/chat/_lib/adapters/doubao.ts:273-325<br/>
+            apps/web/src/app/api/chat/_lib/types.ts:71-91
+          </div>
+
+          <div class="mt-6 grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">Before · 顺序不变量藏在实现与注释里</p>
+              <div class="space-y-1.5 py-1">
+                <div class="band h-10 border-slate-300 bg-slate-50 flex items-center px-3 text-[11px] uppercase tracking-wider">textStreamToSse · 三回调 onText / onDone / onError</div>
+                <div class="band h-10 border-rose-300 bg-rose-50 flex items-center px-3 text-[11px]">await onDone() → 返回值塞进 done 帧（顺序隐含，无断言）</div>
+                <div class="band h-10 border-slate-300 bg-slate-50 flex items-center px-3 text-[11px] uppercase tracking-wider">GenericAdapter · 构造 ChatStreamFinish</div>
+                <div class="band h-10 border-slate-300 bg-slate-50 flex items-center px-3 text-[11px] uppercase tracking-wider">XunfeiAdapter · 再构造一次 ChatStreamFinish</div>
+                <div class="band h-10 border-slate-300 bg-slate-50 flex items-center px-3 text-[11px] uppercase tracking-wider">DoubaoAdapter · 手写 4 处 onFinish 分支</div>
+                <div class="band h-10 border-slate-300 bg-slate-50 flex items-center px-3 text-[11px] uppercase tracking-wider">ChatCompletionLifecycle · 只管「完成之后」</div>
+              </div>
+              <p class="text-xs text-slate-500 mt-3 leading-relaxed">六条薄带，每条都要求调用方知道「完成事实何时算、带什么字段」。</p>
+            </div>
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">After · 一个 deep module 拥有何时／带什么</p>
+              <div class="relative h-[248px] flex items-center justify-center">
+                <div class="deep rounded-xl px-7 py-8 text-center w-full max-w-[300px] shadow-lg">
+                  <p class="text-[10px] uppercase tracking-widest text-slate-400">Small interface</p>
+                  <p class="text-white font-semibold mt-1">流完成事实 owner</p>
+                  <div class="mt-4 border-t border-slate-600 pt-4 space-y-1.5 text-[11px] text-slate-300 text-left">
+                    <div>· 终态识别（success / partial / failed）</div>
+                    <div>· ChatStreamFinish 载荷构造</div>
+                    <div>· onFinish 先于 done 帧</div>
+                    <div>· usage 结算口径</div>
+                    <div>· 三个 ProviderAdapter 共用</div>
+                  </div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">接口只剩「喂入上游流，产出事件序列 + 完成事实」。</p>
+            </div>
+          </div>
+
+          <div class="mt-6 grid sm:grid-cols-3 gap-5 text-sm leading-relaxed">
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Problem</h3><p class="mt-2">ADR-0051 收走了完成之后的副作用，却把「何时算完成、带什么事实」留给三个 adapter 各自实现；顺序契约以注释存在，sse.test.ts 零覆盖。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Solution</h3><p class="mt-2">把终态识别、ChatStreamFinish 构造与「onFinish 先于 done 帧」收进单一 module，三个 ProviderAdapter 退化为只产上游字节。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Benefits</h3><ul class="mt-2 space-y-1 list-disc list-inside"><li>leverage：一份顺序，3 个 adapter</li><li>locality：新 provider 不重答时序</li><li>顺序不变量进入测试表面</li><li>消除 Doubao 的 4 处重复</li></ul></div>
+          </div>
+
+          <div class="mt-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 leading-relaxed">
+            <strong>ADR 关系：</strong>ADR-0051 §2/§4 明确「同步边界维持现状、副作用在 done 前 await」——本候选只把该顺序的 owner 补齐，不改变语义，不冲突。
+          </div>
+        </article>
+
+        <!-- 候选 03 -->
+        <article id="c3" class="card rounded-2xl border hair bg-white p-6 sm:p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-widest text-slate-400">03</p>
+              <h2 class="serif text-2xl sm:text-3xl mt-1">收拢 Agent 前置资格与配额查询</h2>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span class="rounded-full bg-amber-100 text-amber-800 text-xs font-semibold px-3 py-1">Worth exploring</span>
+              <span class="rounded-full bg-slate-100 text-slate-600 text-xs font-mono px-3 py-1">in-process</span>
+            </div>
+          </div>
+
+          <div class="mt-5 mono text-xs text-slate-600 bg-stone-50 rounded-lg p-4 leading-relaxed">
+            apps/web/src/app/api/chat/_lib/chat-handler.ts:134-158 · 226-256 · 319-360 · 507-515<br/>
+            apps/web/src/app/api/chat/_lib/agent-probe.ts:1-46<br/>
+            apps/web/src/app/api/chat/_lib/agent/agent-config.ts
+          </div>
+
+          <div class="mt-6 grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">Before · 一次请求两次查同一事实</p>
+              <pre class="mermaid">
+sequenceDiagram
+  participant H as ChatHandler
+  participant Q as QuotaService
+  participant P as AgentProbe
+  participant B as AgentStepBudget
+  H->>Q: getAvailableQuota(userId) ① 环境探针
+  Q-->>H: availableQuota
+  H->>P: checkAgentEnvironment({availableQuota})
+  P-->>H: fallback / ok
+  H->>Q: getAvailableQuota(userId) ② 步数预算
+  Q-->>H: availableQuota
+  H->>B: resolveAgentStepBudget(...)
+  Note over H: 顺序不变量散在注释：<br/>验签/过载守卫「在预留之前」<br/>consume「在预留成功之后」<br/>finally 靠布尔 flag 释放连接
+              </pre>
+            </div>
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">After · 一个 deep module 拥有资格与顺序</p>
+              <div class="relative h-[248px] flex items-center justify-center">
+                <div class="deep rounded-xl px-7 py-8 text-center w-full max-w-[300px] shadow-lg">
+                  <p class="text-[10px] uppercase tracking-widest text-slate-400">Small interface</p>
+                  <p class="text-white font-semibold mt-1">Agent 准入决策</p>
+                  <div class="mt-4 border-t border-slate-600 pt-4 space-y-1.5 text-[11px] text-slate-300 text-left">
+                    <div>· 一次可用额度读取</div>
+                    <div>· checkAgentEnvironment 降级</div>
+                    <div>· AgentStepBudget 换算</div>
+                    <div>· 验签 / 过载 / 容量守卫顺序</div>
+                    <div>· 预留与 consume 的时序</div>
+                    <div>· runtime 连接的释放责任</div>
+                  </div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">输出一个准入结果；handler 不再靠布尔 flag 记住「走到第几步」。</p>
+            </div>
+          </div>
+
+          <div class="mt-6 grid sm:grid-cols-3 gap-5 text-sm leading-relaxed">
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Problem</h3><p class="mt-2">可用额度在一次请求内被读取两次（探针、步数预算），且准入资格、验签、过载与预留的先后规则以过程注释和 <span class="mono text-xs">runtimeHandedOffToRunner</span> 布尔量承载。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Solution</h3><p class="mt-2">把额度读取与整段准入时序收进单一 module，产出准入决策；handler 只消费结果与错误。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Benefits</h3><ul class="mt-2 space-y-1 list-disc list-inside"><li>locality：顺序规则集中一处</li><li>删掉重复查库与桥接布尔</li><li>复合条件可跨同一 interface 测</li><li>leverage：探针 / 预算 / 守卫共用</li></ul></div>
+          </div>
+
+          <div class="mt-5 rounded-lg border border-slate-200 bg-stone-50 px-4 py-3 text-xs text-slate-600 leading-relaxed">
+            <strong>Deletion test 诚实标注：</strong>删掉这段过程代码，复杂度只会回到唯一调用方 <span class="mono">route.ts</span>，<em>不是</em>「散回 N 个调用方」。所以它不是 shallow module，而是「深化未完成」——故定级 Worth exploring，不以 620 行作为拆分理由（backlog「明确不做」）。
+          </div>
+        </article>
+
+        <!-- 候选 04 -->
+        <article id="c4" class="card rounded-2xl border hair bg-white p-6 sm:p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-widest text-slate-400">04</p>
+              <h2 class="serif text-2xl sm:text-3xl mt-1">让 FaqMatchScope 与文档检索范围共用一次裁决</h2>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span class="rounded-full bg-amber-100 text-amber-800 text-xs font-semibold px-3 py-1">Worth exploring</span>
+              <span class="rounded-full bg-slate-100 text-slate-600 text-xs font-mono px-3 py-1">local-substitutable</span>
+            </div>
+          </div>
+
+          <div class="mt-5 mono text-xs text-slate-600 bg-stone-50 rounded-lg p-4 leading-relaxed">
+            apps/web/src/app/api/chat/_lib/agent/tools/knowledge-search.ts:84-108 · 147-172<br/>
+            apps/web/src/app/api/chat/_lib/agent/tools/knowledge-outline.ts:65-92 · 155<br/>
+            apps/web/src/app/api/chat/_lib/faq-match-policy-defaults.ts · faq-match-policy.ts
+          </div>
+
+          <div class="mt-6 grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">Before · 三套各自读库、各自「取三库」</p>
+              <pre class="mermaid">
+flowchart LR
+  KB[("KnowledgeBase<br/>active · 归属")]
+  A["knowledge_search<br/>默认范围<br/>orderBy createdAt desc<br/>slice(0,3)"]
+  B["knowledge_outline<br/>文档总览<br/>orderBy updatedAt desc<br/>take 10"]
+  C["FaqMatchScope<br/>orderBy updatedAt<br/>最多 3 库"]
+  KB -.leak.-> A
+  KB -.leak.-> B
+  KB -.leak.-> C
+  A -. "显式选库另走<br/>verifyKnowledgeBase" .-> KB
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class A,B,C leak
+              </pre>
+              <p class="text-xs text-slate-500 mt-2 leading-relaxed">红箭头：租户归属、活跃状态、默认范围与显式选库校验从数据库 seam 泄漏进三个 module。</p>
+            </div>
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">After · 范围裁决成为 deep module</p>
+              <div class="relative h-[248px] flex items-center justify-center">
+                <div class="deep rounded-xl px-7 py-8 text-center w-full max-w-[300px] shadow-lg">
+                  <p class="text-[10px] uppercase tracking-widest text-slate-400">Small interface</p>
+                  <p class="text-white font-semibold mt-1">知识库访问范围裁决</p>
+                  <div class="mt-4 border-t border-slate-600 pt-4 space-y-1.5 text-[11px] text-slate-300 text-left">
+                    <div>· 租户归属 + active（不降级）</div>
+                    <div>· 显式 knowledgeBaseId 校验</div>
+                    <div>· FaqMatchScope 默认三库</div>
+                    <div>· 文档检索三库 / 大纲十篇</div>
+                    <div>· 一次查询，多个消费者复用</div>
+                  </div>
+                </div>
+              </div>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">ADR-0055 §3 已明确「两套范围可以用不同集合」——收拢的是校验与读取，不是抹平差异。</p>
+            </div>
+          </div>
+
+          <div class="mt-6 grid sm:grid-cols-3 gap-5 text-sm leading-relaxed">
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Problem</h3><p class="mt-2">租户归属、active 状态与「取前三库」在 knowledge_search、knowledge_outline 与 FaqMatchScope 各写一遍；显式选库校验又另走一条查询。ADR-0055 §6 要求归属拒绝不属于可降级异常，散落时容易在一处被降级绕过。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Solution</h3><p class="mt-2">把归属与活跃校验、显式选库校验、默认范围裁决收进单一 module，三个消费者只声明各自的集合口径。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Benefits</h3><ul class="mt-2 space-y-1 list-disc list-inside"><li>locality：ACL 拒绝只一处</li><li>leverage：一次读库 3 个消费者</li><li>删除重复 defaultFind 函数</li><li>测试跨同一 seam 断言越权</li></ul></div>
+          </div>
+
+          <div class="mt-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 leading-relaxed">
+            <strong>ADR 关系：</strong>与 ADR-0021 §1（双保险多租户隔离）、ADR-0055 §3/§6 同向；<strong>不</strong>推翻「FAQ 范围与文档范围相互独立」这一已决策差异。ARCH-CK-05 已保留 <span class="mono">RerankProvider</span> seam，本候选不动它。
+          </div>
+        </article>
+
+        <!-- 候选 05 -->
+        <article id="c5" class="card rounded-2xl border hair bg-white p-6 sm:p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-widest text-slate-400">05</p>
+              <h2 class="serif text-2xl sm:text-3xl mt-1">消费 RunEventLog 时不再反解 SSE 字节</h2>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span class="rounded-full bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1">Speculative</span>
+              <span class="rounded-full bg-slate-100 text-slate-600 text-xs font-mono px-3 py-1">in-process</span>
+            </div>
+          </div>
+
+          <div class="mt-5 mono text-xs text-slate-600 bg-stone-50 rounded-lg p-4 leading-relaxed">
+            apps/web/src/app/api/chat/_lib/agent/run-stream.ts:16-50 · 70-94 · 145-171<br/>
+            apps/web/src/app/api/chat/_lib/agent/agent-runner.ts:1041-1046<br/>
+            apps/web/src/app/api/chat/_lib/agent-resume-abort.test.ts:43
+          </div>
+
+          <div class="mt-6 grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">Before · 传输字节成为第二套事实来源</p>
+              <div class="rounded-lg border border-rose-200 bg-rose-50/60 p-3">
+                <p class="mono text-[11px] text-slate-700 leading-relaxed">
+                  frame → TextDecoder → split('\n\n') →<br/>
+                  filter('data:') → JSON.parse → event.type<br/>
+                  → done = completed / error = failed
+                </p>
+              </div>
+              <div class="mt-3 flex items-center justify-between gap-2 text-[11px]">
+                <span class="rounded border hair px-2 py-1 bg-white">pumpRunStream</span>
+                <svg width="40" height="10"><line class="leak" x1="0" y1="5" x2="36" y2="5" stroke-width="2"/><path d="M36 2 L40 5 L36 8" fill="#dc2626"/></svg>
+                <span class="rounded border hair px-2 py-1 bg-white">订阅回调</span>
+                <svg width="40" height="10"><line class="leak" x1="0" y1="5" x2="36" y2="5" stroke-width="2"/><path d="M36 2 L40 5 L36 8" fill="#dc2626"/></svg>
+                <span class="rounded border hair px-2 py-1 bg-white">历史重放</span>
+              </div>
+              <p class="text-xs text-slate-500 mt-3 leading-relaxed">测试夹具自己又写一遍分帧，编码/解码不对称永远测不出来。</p>
+            </div>
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">After · 终态由领域事件声明</p>
+              <pre class="mermaid">
+flowchart LR
+  R["AgentRunner<br/>onFinish 终态事实"] --> E["RunEventLog<br/>领域事件序列"]
+  E --> P["pumpRunStream<br/>只追加帧"]
+  E --> S["订阅 / 重放<br/>只编码与重放"]
+  R -. "唯一终态来源" .-> E
+  classDef deep fill:#0f172a,color:#fff,stroke:#0f172a;
+  class R deep
+              </pre>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">传输层不推断领域状态；<span class="mono">terminalTypeOfFrame</span> 收敛为单一用途或删除。</p>
+            </div>
+          </div>
+
+          <div class="mt-6 grid sm:grid-cols-3 gap-5 text-sm leading-relaxed">
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Problem</h3><p class="mt-2">LiveRun 终态由 SSE 字节反解得出，与 AgentRunner 已有的 onFinish 终态事实并存；传输契约变更时这条 seam 不会同步。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Solution</h3><p class="mt-2">由 AgentRunner 声明唯一终态事实，泵与订阅只负责追加、编码与重放，不再各自反解 done/error。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Benefits</h3><ul class="mt-2 space-y-1 list-disc list-inside"><li>locality：终态只有一个 owner</li><li>interface 不再暴露字节格式</li><li>删除测试夹具里的解析器副本</li><li>与 ChatStreamContract 同源</li></ul></div>
+          </div>
+
+          <div class="mt-5 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 leading-relaxed">
+            <strong>⚠ 与既有清单冲突，仅在重开条件成立时推进。</strong>该方向是 <span class="mono">docs/plans/architecture-optimization-checklist-20261126.md</span> 的 OPT-6，Q1 已于 2026-12-02 <strong>明确关闭并降级为观察项</strong>：LiveRun 三种终态在生产中无读取方，缺口仅限「他端停止显示为失败」，补中止帧须改公共流协议、按原方案全做须触碰计费决策表。清单给出的重开条件为：出现生产读取方 / 产品要求他端显示已停止 / 新增不发终态帧的 runner 退出路径。<strong>本报告不主张现在重开</strong>，仅记录为已被评审过、条件变了才值得动的观察项。
+          </div>
+        </article>
+
+        <!-- 候选 06 -->
+        <article id="c6" class="card rounded-2xl border hair bg-white p-6 sm:p-8">
+          <div class="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <p class="text-xs uppercase tracking-widest text-slate-400">06</p>
+              <h2 class="serif text-2xl sm:text-3xl mt-1">收口 ChatEntryIntent 的两个剩余入口</h2>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <span class="rounded-full bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1">Speculative</span>
+              <span class="rounded-full bg-slate-100 text-slate-600 text-xs font-mono px-3 py-1">in-process</span>
+            </div>
+          </div>
+
+          <div class="mt-5 mono text-xs text-slate-600 bg-stone-50 rounded-lg p-4 leading-relaxed">
+            apps/web/src/components/home/home-content.tsx:191<br/>
+            apps/web/src/app/chat/chat-workspace.tsx:402-420<br/>
+            docs/plans/2026-10-30-chat-knowledge-architecture-backlog.md · ARCH-CK-07 / ARCH-CK-08
+          </div>
+
+          <div class="mt-6 grid md:grid-cols-2 gap-4">
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">Before · 入口意图有两条未被消费的事实</p>
+              <pre class="mermaid">
+flowchart LR
+  Home["首页灵感入口<br/>?new=true&amp;prompt=..."]
+  Goal["?goal= 入口"]
+  Intent["ChatEntryIntent<br/>固定优先级互斥"]
+  Input["对话输入预填"]
+  Goal --> Intent --> Input
+  Home -.leak.-> Input
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class Home leak
+              </pre>
+              <p class="text-xs text-slate-500 mt-2 leading-relaxed">红箭头：<span class="mono">prompt</span> 生成后无处消费；同一意图两个参数，只有一条生效。</p>
+            </div>
+            <div class="rounded-lg border hair bg-white p-4">
+              <p class="text-xs uppercase tracking-wider font-bold text-slate-500 mb-3">After · 同一意图字段，单一入口</p>
+              <pre class="mermaid">
+flowchart LR
+  Home["首页灵感入口"]
+  Goal["?goal= 入口"]
+  Intent["ChatEntryIntent<br/>prompt / goal 等价归一<br/>优先级唯一"]
+  Input["对话输入预填"]
+  Home --> Intent
+  Goal --> Intent
+  Intent --> Input
+  classDef deep fill:#0f172a,color:#fff,stroke:#0f172a;
+  class Intent deep
+              </pre>
+              <p class="text-xs text-slate-500 mt-1 leading-relaxed">不改首页跳转文案，不新增自动发送；URL 清理后不残留已消费参数。</p>
+            </div>
+          </div>
+
+          <div class="mt-6 grid sm:grid-cols-3 gap-5 text-sm leading-relaxed">
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Problem</h3><p class="mt-2">ARCH-CK-07 仍为「待分析」：首页灵感入口生成 <span class="mono">?prompt=</span>，ChatWorkspace 只消费 <span class="mono">goal/pack/agent/new</span>，意图事实被静默丢弃；ARCH-CK-08 的对比视图顶部避让同样未收口。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Solution</h3><p class="mt-2">在既有 ChatEntryIntent 内把 prompt 与 goal 归一为同一意图字段并定优先级；对比视图避让并入同一页面编排回合，不新建第二条 URL 解析路径。</p></div>
+            <div><h3 class="text-xs uppercase tracking-wider font-bold text-slate-500">Benefits</h3><ul class="mt-2 space-y-1 list-disc list-inside"><li>locality：入口规则只一处</li><li>不新增平行 seam</li><li>窄屏与桌面端共用同一断言</li><li>复用 ARCH-CK-04 已确认契约</li></ul></div>
+          </div>
+
+          <div class="mt-5 rounded-lg border border-slate-200 bg-stone-50 px-4 py-3 text-xs text-slate-600 leading-relaxed">
+            <strong>定级说明：</strong>这是仓库 backlog 已登记、已定界、只差立项的<strong>剩余待办</strong>，不是新架构发现。按 fast lane 局部修正处理即可，故为 Speculative；不因「看起来小」而默认重做布局或协议。
+          </div>
+        </article>
+
+      </section>
+
+      <section class="rounded-xl border hair bg-white p-6">
+        <h2 class="serif text-2xl">已关闭 / 明确不做 · 不重复立项</h2>
+        <div class="mt-4 grid sm:grid-cols-2 gap-x-8 gap-y-2 text-sm text-slate-600 leading-relaxed">
+          <p>· <strong>ToolExecutionPipeline / StreamEventApplier / AgentRuntimeContext</strong>：ADR-0008～0011、0045/0046 已做深，不以 agent-runner 行数为由重拆。</p>
+          <p>· <strong>ConversationOrchestrator 与双快照</strong>：ADR-0046 唯一协调位置，不引入事件总线、不拆平行 Store。</p>
+          <p>· <strong>ChatRequestContract / ChatCompletionLifecycle</strong>：ADR-0050/0051 已收口；仅其残留编排见候选 01/02。</p>
+          <p>· <strong>CrossEncoderRerank 政策</strong>：ADR-0030 已权威，不另写多库精排政策。</p>
+          <p>· <strong>DocumentPreviewDrawer</strong>：deletion test 表明已有良好 depth / leverage / locality，明确不拆。</p>
+          <p>· <strong>KnowledgeFaq 政策 module 本身</strong>：ADR-0055 已建立，不重议实体分层与阈值数值。</p>
+          <p>· <strong>RerankProvider / ChatStreamSessionDeps 等 seam</strong>：ARCH-CK-05 已逐字段审查并保留，不为「更易 mock」新增 seam。</p>
+          <p>· <strong>旧版 RAG 索引版本护栏</strong>：核心评审 §10.1 判为局部并发正确性修正，不需要新架构层。</p>
+        </div>
+      </section>
+
+      <section id="top-recommendation" class="deep rounded-2xl p-8 sm:p-10 text-white">
+        <p class="text-xs uppercase tracking-widest text-slate-400">Top recommendation</p>
+        <h2 class="serif text-3xl sm:text-4xl mt-3">先做 01 · 让 KnowledgeFaq 场景资格回到单一 owner</h2>
+        <p class="mt-5 text-slate-300 leading-relaxed max-w-3xl">
+          它不是架构重做，而是 ADR-0055 已决策方向的未完成收口：资格被 handler 过程代码与政策 module 各持一半，两套测试各测一半，复合条件（场景 × 附件 × 500 字符 × 审批恢复 × 预留号）没有用例守护那道缝。改动面最小、漏判风险最高，且不触碰任何已做深的 Agent / 工具 / 完成生命周期 module。
+        </p>
+        <a href="#c1" class="inline-block mt-6 text-sm font-semibold text-emerald-300 underline underline-offset-4">查看候选 01 →</a>
+      </section>
+
+      <footer class="text-xs text-slate-400 border-t hair pt-6 leading-relaxed">
+        本报告为只读架构走查产物，写入 OS 临时目录，不落入仓库。词汇取自 <span class="mono">GLOSSARY.md</span> 与 codebase-design；未提出任何具体 interface；结论以所列源码行、ADR 与 backlog 状态为依据，未执行测试或浏览器验收。
+      </footer>
+
+    </main>
+  </body>
+</html>
