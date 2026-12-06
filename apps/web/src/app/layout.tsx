@@ -27,12 +27,9 @@ export const metadata: Metadata = {
   title: 'AI 聚合平台',
   description: '多模型 AI 聚合服务平台',
   icons: {
-    icon: [
-      { url: '/favicon.svg', type: 'image/svg+xml' },
-      { url: '/xingpan.svg', type: 'image/svg+xml' },
-    ],
+    icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
     shortcut: '/favicon.svg',
-    apple: '/xingpan.svg',
+    apple: '/favicon.svg',
   },
 };
 
