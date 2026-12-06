@@ -250,11 +250,24 @@ export async function captureTreeOid(root, relPaths) {
   }
 
   if (regularPaths.length) {
-    const oids = git(root, ['hash-object', '-w', '--stdin-paths'], {
-      input: `${regularPaths.join('\n')}\n`,
-    }).stdout.trim().split('\n');
+    const simplePaths = [];
+    const simpleModes = [];
     for (let i = 0; i < regularPaths.length; i += 1) {
-      entries.push({ mode: regularModes[i], oid: oids[i], path: regularPaths[i] });
+      if (regularPaths[i].includes('\n') || regularPaths[i].includes('\r')) {
+        const oid = git(root, ['hash-object', '-w', '--', path.join(root, regularPaths[i])]).stdout.trim();
+        entries.push({ mode: regularModes[i], oid, path: regularPaths[i] });
+      } else {
+        simplePaths.push(regularPaths[i]);
+        simpleModes.push(regularModes[i]);
+      }
+    }
+    if (simplePaths.length) {
+      const oids = git(root, ['hash-object', '-w', '--stdin-paths'], {
+        input: `${simplePaths.join('\n')}\n`,
+      }).stdout.trim().split('\n');
+      for (let i = 0; i < simplePaths.length; i += 1) {
+        entries.push({ mode: simpleModes[i], oid: oids[i], path: simplePaths[i] });
+      }
     }
   }
 
@@ -439,7 +452,7 @@ export async function readScope(featureDir) {
 }
 
 /** 初始化 Schema 5 开工基线：仅写 _qa/scope.json（40 字节 baseTreeOid），不拷贝 prechange/files/ */
-export async function initScope(repo, featureArg, scopesInput) {
+export async function initScope(repo, featureArg, scopesInput, { fromBase = false, acceptDirty = false } = {}) {
   const { root, feature } = await resolveFeature(repo, featureArg);
   const scopePath = path.join(feature, QA_DIR, 'scope.json');
   if (await lstat(scopePath).catch(() => null)) {
@@ -466,25 +479,48 @@ export async function initScope(repo, featureArg, scopesInput) {
 
   const comparable = [];
   const skipped = [];
+  const skippedSet = new Set();
   for (const rel of listFiles(root, scopes)) {
     const info = await lstat(path.join(root, rel)).catch(() => null);
     if (!info) continue;
     const reason = await skippedReason(root, rel);
     if (reason) {
       skipped.push({ path: rel, reason, sha256: await hashFileOrNull(root, rel) });
+      skippedSet.add(rel);
       continue;
     }
     comparable.push(rel);
   }
 
-  const baseTreeOid = await captureTreeOid(root, comparable);
+  const dirtyComparableInScope = dirtyAtInit.inScope.filter((rel) => !skippedSet.has(rel));
+  if (dirtyComparableInScope.length > 0 && !fromBase && !acceptDirty) {
+    throw new Error(
+      `DIRTY_IN_SCOPE_AT_INIT：白名单内存在未提交改动（${dirtyComparableInScope.join('、')}）；若这些改动属于本特性请加 --from-base 以 baseCommit 为基线，若为无关前置改动请加 --accept-dirty 显式豁免`,
+    );
+  }
+
+  let baseTreeOid;
+  if (fromBase) {
+    const baseEntries = [];
+    for (const entry of baseTreeEntries(root, baseCommit, scopes)) {
+      if (skippedSet.has(entry.path)) continue;
+      const buf = git(root, ['cat-file', 'blob', entry.oid], { encoding: null }).stdout;
+      if (baseSkippedReason(entry.path, buf, entry.mode)) continue;
+      baseEntries.push(entry);
+    }
+    baseTreeOid = await writeTreeFromEntries(root, baseEntries);
+  } else {
+    baseTreeOid = await captureTreeOid(root, comparable);
+  }
+
   const scope = {
     schemaVersion: SCHEMA_VERSION,
     baseCommit,
     baseTreeOid,
+    baselineMode: fromBase ? 'baseCommit' : (dirtyComparableInScope.length > 0 ? 'workspace-accept-dirty' : 'workspace'),
     createdAt: new Date().toISOString(),
     scopes,
-    fromBase: [],
+    fromBase: fromBase ? [...scopes] : [],
     skipped: skipped.sort((a, b) => a.path.localeCompare(b.path)),
     dirtyAtInit,
   };

@@ -21,19 +21,28 @@ const NEXTJS_CONVENTION_EXPORTS = new Set([
 ]);
 
 const CREDENTIAL_PATTERNS = [
-  { label: 'Set-Cookie 响应头', pattern: /Set-Cookie:\s*[^\s;\r\n`]+/i },
-  { label: 'refresh_token 明文', pattern: /refresh_token\s*=\s*[A-Za-z0-9._-]{8,}/i },
-  { label: 'Bearer 令牌', pattern: /Authorization:\s*Bearer\s+[A-Za-z0-9._-]{20,}/i },
-  { label: 'access_token 高熵赋值', pattern: /access_token\s*[:=]\s*['"]?[A-Za-z0-9._-]{20,}/i },
-  { label: 'password 高熵赋值', pattern: /password\s*[:=]\s*['"]?[A-Za-z0-9._-]{20,}/i },
-  { label: '会话或令牌赋值', pattern: /\b(?:session|sid|token|auth|jwt)\s*=\s*['"]?[A-Za-z0-9._-]{12,}/i },
+  // Set-Cookie 只认「键=值」形态的真实 Cookie 头，避免中文注释里的「Set-Cookie: 前缀」等描述性文字误报
+  { label: 'Set-Cookie 响应头', pattern: /Set-Cookie:\s*[A-Za-z0-9._-]+=[^;\s]{8,}/i },
+  { label: 'URL 查询串凭据', pattern: /[?&](?:access_token|refresh_token|token|api_key)=[A-Za-z0-9._/+=-]{12,}/i },
+  { label: 'refresh_token 明文', pattern: /\brefresh_token\s*=\s*(?:['"][A-Za-z0-9._/+=-]{12,}['"]|[A-Za-z0-9._/+=-]{16,})/i },
+  { label: 'Bearer 令牌', pattern: /Authorization:\s*Bearer\s+[A-Za-z0-9._/+=-]{20,}/i },
+  { label: '云厂商与平台密钥前缀', pattern: /['"](?:sk-(?:proj-|live-|ant-|or-)?[A-Za-z0-9_-]{12,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,})['"]/ },
+  { label: 'API Key / Secret 字面量赋值', pattern: /\b(?:api[_-]?key|client[_-]?secret|private[_-]?key|secret)\s*[:=]\s*['"][A-Za-z0-9._/+=-]{16,}['"]/i },
+  { label: 'access_token 字面量赋值', pattern: /\baccess_token\s*[:=]\s*['"][A-Za-z0-9._/+=-]{16,}['"]/i },
+  { label: 'password 字面量赋值', pattern: /\bpassword\s*[:=]\s*['"][^\s'"`]{16,}['"]/i },
+  { label: '会话或令牌高熵字面量赋值', pattern: /\b(?:session|sid|token|auth|jwt)\s*[:=]\s*['"](?=[A-Za-z0-9._/+=-]*\d)[A-Za-z0-9._/+=-]{16,}['"]/i },
 ];
 const CREDENTIAL_PLACEHOLDERS = ['***', 'REDACTED', 'mock-token'];
+const TEST_PLACEHOLDER_PREFIX_RE = /^(?:\*+|REDACTED|mock[-_]|test[-_]|dummy[-_]|fake[-_]|example[-_]|sample[-_]|placeholder)/i;
+const HIGH_ENTROPY_MIX_RE = /(?=[A-Za-z0-9._/+=-]*[A-Z])(?=[A-Za-z0-9._/+=-]*[a-z])(?=[A-Za-z0-9._/+=-]*\d)/;
 
 function isCredentialPlaceholder(match) {
   const value = match.trim();
   const tail = value.split(/[=:]/).pop()?.trim().replace(/^['"]|['"]$/g, '') ?? '';
-  return CREDENTIAL_PLACEHOLDERS.some((p) => tail === p || value === `Set-Cookie: ${p}`);
+  if (CREDENTIAL_PLACEHOLDERS.some((p) => tail === p || value === `Set-Cookie: ${p}`)) return true;
+  // 仅放行低熵占位符；含大写+小写+数字混合高熵串或 sk- 前缀一律拦截
+  if (/^sk-/i.test(tail) || HIGH_ENTROPY_MIX_RE.test(tail)) return false;
+  return TEST_PLACEHOLDER_PREFIX_RE.test(tail);
 }
 
 export function hasCredentialLeak(text) {
@@ -112,7 +121,7 @@ function isPseudoAssertionCall(ts, node) {
   if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression) && expr.expression.text === 'assert' && expr.name.text === 'ok') {
     return arg0?.kind === ts.SyntaxKind.TrueKeyword;
   }
-  // expect(<lit>).toBe(<same-lit>)
+  // expect(<lit>).toBe(<same-lit>) 或 expect(<id>).toBe(<same-id>)
   if (
     ts.isPropertyAccessExpression(expr)
     && IDENTICAL_LITERAL_MATCHERS.has(expr.name.text)
@@ -120,11 +129,35 @@ function isPseudoAssertionCall(ts, node) {
     && ts.isIdentifier(expr.expression.expression)
     && expr.expression.expression.text === 'expect'
   ) {
-    const lhs = literalKey(ts, expr.expression.arguments[0]);
+    const lhsNode = expr.expression.arguments[0];
+    const lhs = literalKey(ts, lhsNode);
     const rhs = literalKey(ts, arg0);
-    return lhs !== null && lhs === rhs;
+    if (lhs !== null && lhs === rhs) return true;
+    if (lhsNode && arg0 && ts.isIdentifier(lhsNode) && ts.isIdentifier(arg0) && lhsNode.text === arg0.text) {
+      return true;
+    }
   }
   return false;
+}
+
+/** 测试文件支持显式可审计豁免注释 `qa-lint-ignore CREDENTIAL_LEAK`（过程脚本 scripts/ 永不豁免） */
+function stripIgnoredCredentialLines(source) {
+  const lines = String(source ?? '').split(/\r?\n/);
+  const kept = [];
+  let skipNext = false;
+  for (const line of lines) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (/qa-lint-ignore-next-line\s+CREDENTIAL_LEAK/.test(line)) {
+      skipNext = true;
+      continue;
+    }
+    if (/qa-lint-ignore\s+CREDENTIAL_LEAK/.test(line)) continue;
+    kept.push(line);
+  }
+  return kept.join('\n');
 }
 
 /** 对测试文件（*.test.* / *.spec.*）执行 AST 伪断言（ERROR）与弱断言（WARN，左移 B1-V1）检查 */
@@ -133,8 +166,8 @@ export function analyzeTestFileAst(ts, relPath, source) {
   const errors = [];
   const warnings = [];
 
-  if (hasCredentialLeak(source)) {
-    errors.push({ code: 'CREDENTIAL_LEAK', level: 'ERROR', file: relPath, line: 1, message: '检测到疑似凭据或令牌明文泄露' });
+  if (hasCredentialLeak(stripIgnoredCredentialLines(source))) {
+    errors.push({ code: 'CREDENTIAL_LEAK', level: 'ERROR', file: relPath, line: 1, message: '检测到疑似凭据或令牌明文泄露（若为脱敏器合成测试样本请标注 // qa-lint-ignore CREDENTIAL_LEAK）' });
   }
 
   function isTestBlockCall(node) {
@@ -142,7 +175,15 @@ export function analyzeTestFileAst(ts, relPath, source) {
     const expr = node.expression;
     if (ts.isIdentifier(expr) && (expr.text === 'it' || expr.text === 'test')) return true;
     if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression) && (expr.expression.text === 'it' || expr.expression.text === 'test')) {
-      return expr.name.text !== 'skip' && expr.name.text !== 'todo';
+      return expr.name.text !== 'skip' && expr.name.text !== 'todo' && expr.name.text !== 'each';
+    }
+    // 支持 it.each(rows)('title', fn) / test.each(rows)('title', fn) / it.only.each(rows)(...)
+    if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression) && expr.expression.name.text === 'each') {
+      const target = expr.expression.expression;
+      if (ts.isIdentifier(target) && (target.text === 'it' || target.text === 'test')) return true;
+      if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && (target.expression.text === 'it' || target.expression.text === 'test')) {
+        return target.name.text !== 'skip' && target.name.text !== 'todo';
+      }
     }
     return false;
   }
@@ -248,6 +289,19 @@ function subtreeHasFailOrExit(ts, sf, node) {
   return found;
 }
 
+const TC_PASS_DYNAMIC_RE = /\[TC[^\]]*\]\s+PASS/;
+
+function flattenStringConcat(ts, node) {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  if (ts.isTemplateExpression(node)) {
+    return node.head.text + node.templateSpans.map((s) => `01${s.literal.text}`).join('');
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return `${flattenStringConcat(ts, node.left)}${flattenStringConcat(ts, node.right)}`;
+  }
+  return '01';
+}
+
 function subtreePrintsPassMarker(ts, node) {
   let found = false;
   function scan(n) {
@@ -256,7 +310,11 @@ function subtreePrintsPassMarker(ts, node) {
       found = true;
       return;
     }
-    if (ts.isTemplateExpression(n) && TC_PASS_MARKER_RE.test(n.head.text)) {
+    if (ts.isTemplateExpression(n) && TC_PASS_DYNAMIC_RE.test(flattenStringConcat(ts, n))) {
+      found = true;
+      return;
+    }
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken && TC_PASS_DYNAMIC_RE.test(flattenStringConcat(ts, n))) {
       found = true;
       return;
     }
@@ -276,7 +334,28 @@ export function analyzeScriptAst(ts, relPath, source) {
     errors.push({ code: 'CREDENTIAL_LEAK', level: 'ERROR', file: relPath, line: 1, message: '过程脚本含疑似凭据或令牌明文' });
   }
 
+  // 轻量单跳存储别名追踪（捕获 const s = localStorage; s.setItem('sessionToken', ...)）
+  const storageAliases = new Set();
+
+  function isNetworkRequestCall(expr) {
+    if (ts.isIdentifier(expr) && expr.text === 'fetch') return true;
+    if (ts.isPropertyAccessExpression(expr)) {
+      const prop = expr.name.text;
+      const objText = expr.expression.getText(sf);
+      if (/^(?:window|globalThis)\.fetch$/.test(`${objText}.${prop}`)) return true;
+      if (/(?:^|\.)(?:axios|request|apiClient|got|superagent)$/.test(objText) && /^(?:post|put|patch|get|fetch|delete|request)$/i.test(prop)) return true;
+    }
+    return false;
+  }
+
   function walk(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const initText = node.initializer.getText(sf);
+      if (/(?:^|\.)(?:localStorage|sessionStorage)$/.test(initText)) {
+        storageAliases.add(node.name.text);
+      }
+    }
+
     if (isPseudoAssertionCall(ts, node)) {
       errors.push({
         code: 'PSEUDO_ASSERTION',
@@ -301,10 +380,21 @@ export function analyzeScriptAst(ts, relPath, source) {
       }
     }
 
-    // 2. 函数调用：require DB / addCookies / localStorage.setItem / page.route / dispatchEvent
+    // 2. 函数调用：动态 import / require DB / addCookies / localStorage.setItem / page.route / dispatchEvent
     if (ts.isCallExpression(node)) {
       const expr = node.expression;
       const arg0 = node.arguments[0];
+      if (expr.kind === ts.SyntaxKind.ImportKeyword && arg0 && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0))) {
+        if (DB_DRIVER_PATTERNS.some((re) => re.test(arg0.text))) {
+          errors.push({
+            code: 'AUTH_BYPASS_IN_SCRIPT',
+            level: 'ERROR',
+            file: relPath,
+            line: lineOf(sf, node),
+            message: `过程脚本禁止动态导入数据存储驱动：${arg0.text}`,
+          });
+        }
+      }
       if (ts.isIdentifier(expr) && expr.text === 'require' && arg0 && ts.isStringLiteral(arg0)) {
         if (DB_DRIVER_PATTERNS.some((re) => re.test(arg0.text))) {
           errors.push({
@@ -328,7 +418,8 @@ export function analyzeScriptAst(ts, relPath, source) {
             message: `过程脚本禁止注入 Cookie 或在脚本内登录：${prop}()`,
           });
         }
-        if (prop === 'setItem' && /(?:localStorage|sessionStorage)$/.test(objText) && arg0 && ts.isStringLiteral(arg0) && AUTH_STORAGE_KEY_RE.test(arg0.text)) {
+        const isStorageTarget = /(?:localStorage|sessionStorage)$/.test(objText) || storageAliases.has(objText);
+        if (prop === 'setItem' && isStorageTarget && arg0 && ts.isStringLiteral(arg0) && AUTH_STORAGE_KEY_RE.test(arg0.text)) {
           errors.push({
             code: 'AUTH_BYPASS_IN_SCRIPT',
             level: 'ERROR',
@@ -356,8 +447,8 @@ export function analyzeScriptAst(ts, relPath, source) {
           });
         }
       }
-      // 登录接口调用
-      if (arg0 && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && LOGIN_ENDPOINT_RE.test(arg0.text)) {
+      // 仅对真实网络请求调用拦截登录/注册接口（放行 console.log / page.goto 等非 API 调用）
+      if (isNetworkRequestCall(expr) && arg0 && (ts.isStringLiteral(arg0) || ts.isNoSubstitutionTemplateLiteral(arg0)) && LOGIN_ENDPOINT_RE.test(arg0.text)) {
         errors.push({
           code: 'AUTH_BYPASS_IN_SCRIPT',
           level: 'ERROR',

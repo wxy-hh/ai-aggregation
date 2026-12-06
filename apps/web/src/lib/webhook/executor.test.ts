@@ -446,7 +446,7 @@ describe('Webhook 执行器与探测测试', () => {
     });
 
     it('POST 请求将参数作为 JSON body 传递，POST body 与鉴权头确实写出', async () => {
-      const secret = 'sk-live-webhook-secret-token-123';
+      const secret = 'sk-live-webhook-secret-token-123'; // qa-lint-ignore CREDENTIAL_LEAK
       const encrypted = encryptWebhookSecret(secret);
 
       mocks.setResponseConfig({
@@ -485,7 +485,7 @@ describe('Webhook 执行器与探测测试', () => {
 
   describe('鉴权凭证处理', () => {
     it('鉴权头齐全时解密并注入请求头', async () => {
-      const secret = 'sk-custom-auth-key-888';
+      const secret = 'sk-custom-auth-key-888'; // qa-lint-ignore CREDENTIAL_LEAK
       const encrypted = encryptWebhookSecret(secret);
 
       mocks.setResponseConfig({

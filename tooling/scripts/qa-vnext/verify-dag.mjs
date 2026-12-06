@@ -215,18 +215,32 @@ export async function runCommandWithEvidence(
 
 /**
  * 内容寻址并行验证 DAG：
- * - 无副作用独立检查（typecheck / lint / unit_test）并发执行；
+ * - 无副作用独立检查（typecheck / lint / unit_test）按 concurrency 上限并发执行；
  * - 有副作用任务（build / 浏览器脚本）串行排队执行。
  */
-export async function runVerificationBatch(root, featureDir, tasks, { useCache = true } = {}) {
+export async function runVerificationBatch(root, featureDir, tasks, { useCache = true, concurrency = 4 } = {}) {
   const parallelTasks = tasks.filter(isParallelSafe);
   const serialTasks = tasks.filter((t) => !isParallelSafe(t));
+  const limit = Number.isInteger(concurrency) && concurrency >= 1 ? concurrency : 4;
 
   const t0 = performance.now();
-  // 并发任务延迟合并写入 run-cache.json，彻底消除并发写覆盖竞态
-  const parallelResults = parallelTasks.length
-    ? await Promise.all(parallelTasks.map((t) => runCommandWithEvidence(root, featureDir, { ...t, useCache, deferCacheWrite: true })))
-    : [];
+  // 并发任务按 limit 限流执行并延迟合并写入 run-cache.json，彻底消除并发写覆盖竞态
+  const parallelResults = new Array(parallelTasks.length);
+  if (parallelTasks.length) {
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(limit, parallelTasks.length) }, async () => {
+      while (cursor < parallelTasks.length) {
+        const idx = cursor;
+        cursor += 1;
+        parallelResults[idx] = await runCommandWithEvidence(root, featureDir, {
+          ...parallelTasks[idx],
+          useCache,
+          deferCacheWrite: true,
+        });
+      }
+    });
+    await Promise.all(workers);
+  }
   const pendingCacheEntries = parallelResults.map((r) => r._cacheEntry).filter(Boolean);
   if (pendingCacheEntries.length) {
     const cache = await readRunCache(featureDir);

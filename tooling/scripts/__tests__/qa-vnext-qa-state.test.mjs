@@ -350,8 +350,8 @@ test('Phase2-4: sealReviewJson、scaffoldTriage、decideTriage 与 CLI 端到端
   assert.match(reportMd, /GENERATED VIEW: DO NOT EDIT/);
   assert.match(reportMd, /\| C1 \| code \| r1 \| 驳回 \| 人工接受 \|/);
 
-  // CLI 端到端测试 triage decide 与 plan verify
-  await fs.writeFile(path.join(featureDir, 'spec.md'), '# Spec\n## 交付命令\n```bash\nnode --test src/core.test.ts\n```\n');
+  // CLI 端到端测试 triage decide 与 plan verify（含构建豁免）
+  await fs.writeFile(path.join(featureDir, 'spec.md'), '# Spec\n## 交付命令\n构建豁免：纯脚本单测无编译构建产物\n```bash\nnode --test src/core.test.ts\n```\n');
   await fs.writeFile(path.join(featureDir, 'qa-plan.json'), JSON.stringify(samplePlan(), null, 2));
   const verifyRun = spawnSync(process.execPath, [CLI_PATH, 'plan', 'verify', '.scratch/demo'], {
     cwd: root,

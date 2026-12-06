@@ -99,8 +99,10 @@ export function parseSpecDeliveryCommands(specMarkdown) {
   return { commands, buildExemption };
 }
 
+const BUILD_COMMAND_RE = /\b(?:build|tsc|compile|next\s+build|vite\s+build|webpack|rspack|turbo\s+[^\n]*build)\b/i;
+
 /** 校验 Schema 5 qa-plan.json 完整性与不变量 */
-export function validateQaPlan(plan, { specCommands = null } = {}) {
+export function validateQaPlan(plan, { specCommands = null, buildExemption = null, requireBuild = false } = {}) {
   const issues = [];
   if (!plan || typeof plan !== 'object') {
     return { ok: false, issues: [makeIssue('INVALID_QA_PLAN', 'FAIL', 'qa-plan.json 必须为对象')] };
@@ -211,11 +213,19 @@ export function validateQaPlan(plan, { specCommands = null } = {}) {
 
   if (!Array.isArray(plan.deliveries)) {
     issues.push(makeIssue('INVALID_DELIVERIES', 'FAIL', 'deliveries 必须为数组'));
-  } else if (Array.isArray(specCommands) && specCommands.length) {
+  } else {
     const planCmds = plan.deliveries.map((d) => String(d?.command ?? '').trim());
-    for (const cmd of specCommands) {
-      if (!planCmds.includes(cmd)) {
-        issues.push(makeIssue('DELIVERY_COMMAND_MISMATCH', 'FAIL', `qa-plan.json deliveries 缺少 spec 交付命令：${cmd}`));
+    if (Array.isArray(specCommands) && specCommands.length) {
+      for (const cmd of specCommands) {
+        if (!planCmds.includes(cmd)) {
+          issues.push(makeIssue('DELIVERY_COMMAND_MISMATCH', 'FAIL', `qa-plan.json deliveries 缺少 spec 交付命令：${cmd}`));
+        }
+      }
+    }
+    if (requireBuild && !isNonEmptyStr(buildExemption)) {
+      const hasBuild = planCmds.some((cmd) => BUILD_COMMAND_RE.test(cmd));
+      if (!hasBuild) {
+        issues.push(makeIssue('MISSING_BUILD_COMMAND', 'FAIL', 'deliveries 缺少真实构建步骤，且 spec.md 未声明「构建豁免：<理由>」'));
       }
     }
   }
@@ -227,7 +237,7 @@ export function validateQaPlan(plan, { specCommands = null } = {}) {
 export function validateReviewReport(
   doc,
   expectedAxis,
-  { knownIds = [], pendingIds = [], requiredUnitRowIds = null, hasSampledUnits = false } = {},
+  { knownIds = [], pendingIds = [], nextIds = null, requiredUnitRowIds = null, hasSampledUnits = false } = {},
 ) {
   const issues = [];
   if (!doc || typeof doc !== 'object') {
@@ -245,7 +255,13 @@ export function validateReviewReport(
 
   const allowedCats = expectedAxis === 'code' ? CODE_CATEGORIES : VERIFY_CATEGORIES;
   const knownSet = new Set(knownIds);
+  const pendingSet = new Set(pendingIds);
   const definedIds = new Set();
+  const prefix = expectedAxis === 'code' ? 'C' : 'V';
+  const expectedStartStr = nextIds?.[prefix];
+  let expectedSeqNum = typeof expectedStartStr === 'string' && /^[CV]\d+$/.test(expectedStartStr)
+    ? Number(expectedStartStr.slice(1))
+    : null;
 
   if (!Array.isArray(doc.findings)) {
     issues.push(makeIssue('INVALID_FINDINGS', 'FAIL', 'findings 必须为数组'));
@@ -261,6 +277,13 @@ export function validateReviewReport(
       }
       if (definedIds.has(id)) {
         issues.push(makeIssue('DUPLICATE_FINDING_ID', 'FAIL', `本轮重复定义编号：${id}`));
+      }
+      if (expectedSeqNum !== null) {
+        const expectedId = `${prefix}${expectedSeqNum}`;
+        if (id !== expectedId) {
+          issues.push(makeIssue('FINDING_ID_SEQUENCE_INVALID', 'FAIL', `编号 ${id} 未按 nextIds 严格递增（期望 ${expectedId}）`));
+        }
+        expectedSeqNum += 1;
       }
       definedIds.add(id);
       if (!allowedCats.has(f.category)) {
@@ -285,6 +308,14 @@ export function validateReviewReport(
     for (const r of doc.rereviews) {
       if (!isNonEmptyStr(r?.id) || !REREVIEW_STATUSES.has(r.status)) {
         issues.push(makeIssue('INVALID_REREVIEW_ENTRY', 'FAIL', `复审回应非法：${r?.id} -> ${r?.status}`));
+        continue;
+      }
+      if (definedIds.has(r.id)) {
+        issues.push(makeIssue('SELF_CERTIFIED_REREVIEW', 'FAIL', `禁止在同一份报告内定义并自证复审编号：${r.id}`));
+        continue;
+      }
+      if (!pendingSet.has(r.id)) {
+        issues.push(makeIssue('UNEXPECTED_REREVIEW_ID', 'FAIL', `复审编号 ${r.id} 不在当前待复核清单内`));
         continue;
       }
       reviewedIds.add(r.id);
@@ -337,11 +368,17 @@ export function validateReviewReport(
           issues.push(makeIssue('UNVERIFIED_WITHOUT_FINDING', 'BLOCKED', `${u.ids.join('、')} 标为未核实但未关联本轮 V<n> 阻断发现`));
         }
       }
-      if (Array.isArray(requiredUnitRowIds)) {
+      if (Array.isArray(requiredUnitRowIds) && requiredUnitRowIds.length > 0) {
+        // r1 全量对账：必审单元必须 100% 被 coverage.units 覆盖
         const missing = requiredUnitRowIds.filter((id) => !seenCovIds.has(id));
         if (missing.length) {
           issues.push(makeIssue('SPEC_REVIEW_COVERAGE_MISSING', 'BLOCKED', `缺少必审项对账覆盖：${missing.join('、')}`));
         }
+      } else if (doc.coverage.units.length === 0) {
+        // R-5：r2+ 增量轮次下必审单元集合未知，但 coverage.units 恒不可为空——
+        // 空 coverage 意味着未对任何断言单元做过对账核验，属 Verify 轴职责缺失；
+        // 不得因本轮恰好报出了 findings 就放行（否则「零覆盖 + 报问题」可绕过覆盖度要求）。
+        issues.push(makeIssue('SPEC_REVIEW_COVERAGE_MISSING', 'BLOCKED', 'Verify 轴 coverage.units 不可为空：必须至少对账覆盖一个断言单元'));
       }
       if (hasSampledUnits) {
         const s = doc.coverage.sampled;
@@ -631,6 +668,7 @@ export async function sealReviewJson(
     fileRel,
     knownIds = [],
     pendingIds = [],
+    nextIds = null,
     requiredUnitRowIds = null,
     hasSampledUnits = false,
     codeTreeOid = null,
@@ -659,7 +697,7 @@ export async function sealReviewJson(
     throw new Error(`REVIEWER_EDITABLE：JSON 内 round（${doc.round}）与 --round（${round}）不一致`);
   }
 
-  const checked = validateReviewReport(doc, axis, { knownIds, pendingIds, requiredUnitRowIds, hasSampledUnits });
+  const checked = validateReviewReport(doc, axis, { knownIds, pendingIds, nextIds, requiredUnitRowIds, hasSampledUnits });
   if (!checked.ok) {
     throw new Error(`REVIEWER_EDITABLE：${checked.issues.map((i) => `${i.code}: ${i.message}`).join('；')}`);
   }

@@ -98,7 +98,7 @@ describe('TC04: 智能体环境探针与自动优雅降级', () => {
     const prevModel = process.env.DEEPSEEK_MODEL;
     try {
       delete process.env.DEEPSEEK_API_KEY;
-      process.env.DEEPSEEK_MODEL = 'sk-legacy-test-model-key';
+      process.env.DEEPSEEK_MODEL = 'sk-legacy-test-model-key'; // qa-lint-ignore CREDENTIAL_LEAK
       const envResult = checkAgentEnvironment();
       expect(envResult.fallback).toBe(false);
       expect(envResult.reason).toBeUndefined();
@@ -171,7 +171,7 @@ describe('TC04: 智能体环境探针与自动优雅降级', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        cookie: 'refresh_token=test-session-cookie',
+        cookie: 'refresh_token=test-session-cookie', // qa-lint-ignore CREDENTIAL_LEAK
       },
       body: JSON.stringify({
         messages: [{ role: 'user', content: '测试智能体降级' }],

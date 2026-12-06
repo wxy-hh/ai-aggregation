@@ -33,7 +33,7 @@ function stripTestFilesFromDiff(fullPatch) {
   const sections = fullPatch.split(/(?=^diff --git )/m).filter(Boolean);
   return sections
     .filter((sec) => {
-      const m = sec.match(/^diff --git a\/(.+?) b\/(.+?)$/m);
+      const m = sec.match(/^diff --git "?a\/(.+?)"? "?b\/(.+?)"?$/m);
       if (!m) return true;
       return !isTestCodePath(m[1]) && !isTestCodePath(m[2]);
     })
@@ -107,19 +107,26 @@ async function scanHistoricalFindings(featureDir, upToRound) {
     if (roundNum >= upToRound) continue;
     const doc = await readFile(path.join(reviewDir, name), 'utf8').then(JSON.parse, () => null);
     if (!doc) continue;
+    const definedInThisDoc = new Set();
     for (const f of doc.findings ?? []) {
       const id = f?.id;
       if (!id) continue;
+      definedInThisDoc.add(id);
       if (!seen.has(id)) {
         seen.add(id);
         allIds.push(id);
       }
       const pm = id.match(/^([CV])(\d+)$/);
       if (pm) maxNum[pm[1]] = Math.max(maxNum[pm[1]], Number(pm[2]));
-      if (!latestStatus.has(id)) latestStatus.set(id, { status: '待修', round: roundNum });
+      if (!latestStatus.has(id)) latestStatus.set(id, { status: '待修', round: roundNum, foundRound: roundNum });
     }
+    // 禁止同轮自证：仅允许更新此前更早轮次已定义编号的状态
     for (const r of doc.rereviews ?? []) {
-      if (r?.id) latestStatus.set(r.id, { status: r.status, round: roundNum });
+      if (!r?.id || definedInThisDoc.has(r.id)) continue;
+      const prev = latestStatus.get(r.id);
+      if (prev && prev.foundRound < roundNum) {
+        latestStatus.set(r.id, { ...prev, status: r.status, round: roundNum });
+      }
     }
   }
 
@@ -128,6 +135,29 @@ async function scanHistoricalFindings(featureDir, upToRound) {
     latestStatus,
     nextIds: { C: `C${maxNum.C + 1}`, V: `V${maxNum.V + 1}` },
   };
+}
+
+/** 检查某轮次中哪些必审轴已具备匹配 nonce 与 sha256 的有效封存凭据 */
+async function getValidSealedAxes(featureDir, state) {
+  const sealed = [];
+  const missing = [];
+  for (const axis of state?.requiredAxes ?? []) {
+    const receiptPath = path.join(featureDir, 'review', `${state.round}-${axis}.source.json`);
+    const jsonPath = path.join(featureDir, 'review', `${state.round}-${axis}.json`);
+    const receipt = await readFile(receiptPath, 'utf8').then(JSON.parse, () => null);
+    const rawJson = await readFile(jsonPath, 'utf8').catch(() => null);
+    const ok = Boolean(
+      receipt
+      && rawJson !== null
+      && receipt.round === state.round
+      && receipt.axis === axis
+      && receipt.nonce === state.nonce
+      && sha256(rawJson) === receipt.sha256,
+    );
+    if (ok) sealed.push(axis);
+    else missing.push(axis);
+  }
+  return { sealed, missing };
 }
 
 /** 阶段 5→6 串行硬前置校验（决策 4-B）：禁止在阶段 5 失败或证据过期时抢跑 collect */
@@ -150,13 +180,15 @@ async function assertStage5Ready(featureDir, codeTreeOid) {
       if (!ex.evidenceLogs?.length) {
         throw new Error(`PACKAGE_INVALID：${ex.id} 标为 PASS 但缺少证据日志`);
       }
-      if (!ex.noRerunReason) {
-        for (const logRel of ex.evidenceLogs) {
-          const text = await readFile(path.join(featureDir, logRel), 'utf8').catch(() => null);
-          const parsed = parseRunLogV5(text);
-          if (!parsed?.complete || parsed.exit !== 0 || parsed.codeTreeOid !== codeTreeOid) {
-            throw new Error(`PACKAGE_INVALID：${ex.id} 证据日志 ${logRel} 缺失、非 0 退出或已过期（STALE_EVIDENCE）`);
-          }
+      for (const logRel of ex.evidenceLogs) {
+        const text = await readFile(path.join(featureDir, logRel), 'utf8').catch(() => null);
+        const parsed = parseRunLogV5(text);
+        if (!parsed?.complete || parsed.exit !== 0) {
+          throw new Error(`PACKAGE_INVALID：${ex.id} 证据日志 ${logRel} 缺失、不完整或非 0 退出`);
+        }
+        // noRerunReason 仅豁免 codeTreeOid 过期，不得跳过日志存在性与 exit=0 校验
+        if (!ex.noRerunReason && parsed.codeTreeOid !== codeTreeOid) {
+          throw new Error(`PACKAGE_INVALID：${ex.id} 证据日志 ${logRel} 已过期（STALE_EVIDENCE）`);
         }
       }
     }
@@ -174,10 +206,42 @@ export async function collectRound(
   { roundInput = null, skipLint = false, allowManualRound = false, humanApproval = '' } = {},
 ) {
   const prevState = await readRoundStateOrNull(featureDir);
-  const nextNum = prevState ? Number(prevState.round.slice(1)) + 1 : 1;
-  const round = roundInput ? (roundInput.startsWith('r') ? roundInput : `r${roundInput}`) : `r${nextNum}`;
+  const scope = await readScope(featureDir);
+  const [codeTreeOid, qaTreeOid, liveReviewOid] = await Promise.all([
+    computeCodeTreeOid(root, scope.scopes),
+    computeQaTreeOid(root, featureDir),
+    computeReviewTreeOid(root, scope.scopes),
+  ]);
+
+  // 防轮次预算烧毁与同轮重跑死锁（S1-2）
+  const prevSealed = prevState ? await getValidSealedAxes(featureDir, prevState) : { sealed: [], missing: [] };
+  const normalizedInput = roundInput ? (roundInput.startsWith('r') ? roundInput : `r${roundInput}`) : null;
+  let round;
+  if (normalizedInput) {
+    round = normalizedInput;
+  } else if (!prevState) {
+    round = 'r1';
+  } else if (prevSealed.missing.length === 0) {
+    round = `r${Number(prevState.round.slice(1)) + 1}`;
+  } else if (prevSealed.sealed.length === 0) {
+    // 当前轮次尚未产生任何封存凭据：同轮幂等重建，不烧毁下一轮预算
+    round = prevState.round;
+  } else {
+    throw new Error(`PREV_ROUND_INCOMPLETE：轮次 ${prevState.round} 已有轴封存（${prevSealed.sealed.join('、')}）但尚未齐备（缺失：${prevSealed.missing.join('、')}），禁止自增推进或覆写`);
+  }
+
   const roundNum = Number(round.slice(1));
   if (!Number.isInteger(roundNum) || roundNum < 1) throw new Error(`INVALID_ROUND：${round}`);
+
+  // 同轮已封存时的幂等保护：未漂移直接复用原 state/nonce，已漂移拒绝覆写
+  if (prevState && round === prevState.round && prevSealed.sealed.length > 0) {
+    if (codeTreeOid === prevState.codeTreeOid && qaTreeOid === prevState.qaTreeOid) {
+      const baseDiff = await diffTreeOids(root, scope.baseTreeOid, liveReviewOid);
+      const deltaDiff = prevState.prevCodeTreeOid ? await diffTreeOids(root, prevState.prevCodeTreeOid, codeTreeOid) : null;
+      return { state: prevState, baseDiff, deltaDiff, reused: true };
+    }
+    throw new Error(`ROUND_ALREADY_SEALED：轮次 ${round} 已有有效封存凭据且工作区已漂移，禁止同轮重封，请推进至下一轮`);
+  }
 
   if (roundNum > MAX_AUTO_REVIEW_ROUND && !allowManualRound) {
     throw new Error(`WAITING_HUMAN：轮次 ${round} 超过自动复审上限（r${MAX_AUTO_REVIEW_ROUND}），请由人工裁决或传 --allow-manual-round --human-approval`);
@@ -185,13 +249,6 @@ export async function collectRound(
   if (roundNum > MAX_AUTO_REVIEW_ROUND && allowManualRound && !String(humanApproval ?? '').trim()) {
     throw new Error('HUMAN_APPROVAL_REQUIRED：追加人工复审轮次必须提供非空 --human-approval');
   }
-
-  const scope = await readScope(featureDir);
-  const [codeTreeOid, qaTreeOid, liveReviewOid] = await Promise.all([
-    computeCodeTreeOid(root, scope.scopes),
-    computeQaTreeOid(root, featureDir),
-    computeReviewTreeOid(root, scope.scopes),
-  ]);
 
   // 严守阶段 5→6 冻结屏障（决策 4-B）
   await assertStage5Ready(featureDir, codeTreeOid);
@@ -253,16 +310,26 @@ export async function collectRound(
     await writeFile(path.join(qaDir, 'review-package-delta.diff'), deltaDiff.patch);
   }
 
+  // R-1：同轮未封存且双 OID 未漂移时复用原 nonce 与 axes，避免在途子代理因 nonce 失配无法封存
+  const canReuseNonce = Boolean(
+    prevState
+    && round === prevState.round
+    && prevSealed.sealed.length === 0
+    && codeTreeOid === prevState.codeTreeOid
+    && qaTreeOid === prevState.qaTreeOid
+    && typeof prevState.nonce === 'string'
+    && prevState.nonce.length > 0,
+  );
   const state = {
     schemaVersion: SCHEMA_VERSION,
     feature: path.relative(root, featureDir).split(path.sep).join('/'),
     round,
-    nonce: randomUUID(),
+    nonce: canReuseNonce ? prevState.nonce : randomUUID(),
     codeTreeOid,
     qaTreeOid,
     verifySignature,
     prevCodeTreeOid: prevState?.codeTreeOid ?? null,
-    packagedAt: new Date().toISOString(),
+    packagedAt: canReuseNonce ? prevState.packagedAt : new Date().toISOString(),
     requiredAxes,
     initialReviewAxes,
     pendingIds,
@@ -271,13 +338,13 @@ export async function collectRound(
     ...(roundNum > MAX_AUTO_REVIEW_ROUND
       ? { manualRoundApproval: { reason: String(humanApproval).trim(), recordedAt: new Date().toISOString() } }
       : {}),
-    axes: {},
+    axes: canReuseNonce ? (prevState.axes ?? {}) : {},
   };
   await writeRoundState(featureDir, state);
-  return { state, baseDiff, deltaDiff };
+  return { state, baseDiff, deltaDiff, reused: canReuseNonce };
 }
 
-/** 派发前记录真实尝试时间并硬拦截非必审轴 */
+/** 派发前记录真实尝试时间并硬拦截非必审轴及已封存终态 */
 export async function recordDispatch(featureDir, axis) {
   const state = await readRoundStateOrNull(featureDir);
   if (!state) throw new Error('MISSING_ROUND_STATE：请先运行 collect');
@@ -285,6 +352,9 @@ export async function recordDispatch(featureDir, axis) {
     throw new Error(`AXIS_NOT_REQUIRED：本轮（${state.round}）必审轴为 [${state.requiredAxes.join(', ')}]，禁止派发 ${axis}`);
   }
   const prev = state.axes[axis] ?? { sealAttempts: 0, resumeCount: 0 };
+  if (prev.terminalState === 'returned') {
+    throw new Error(`AXIS_ALREADY_RETURNED：${axis} 轴在 ${state.round} 已完成封存终态，禁止重复派发重置`);
+  }
   state.axes[axis] = {
     ...prev,
     dispatchedAt: new Date().toISOString(),
@@ -296,14 +366,20 @@ export async function recordDispatch(featureDir, axis) {
   return state.axes[axis];
 }
 
-/** 受控单次续传（ADR-0070）：硬上限 1 次，排除 INFRA_UNAVAILABLE */
+/** 受控单次续传（ADR-0070）：必须先 dispatch、硬上限 1 次，排除 INFRA_UNAVAILABLE 与已终态 */
 export async function recordResume(featureDir, axis) {
   const state = await readRoundStateOrNull(featureDir);
   if (!state) throw new Error('MISSING_ROUND_STATE：请先运行 collect');
   if (!state.requiredAxes.includes(axis)) {
     throw new Error(`AXIS_NOT_REQUIRED：本轮（${state.round}）禁止续传非必审轴 ${axis}`);
   }
-  const cur = state.axes[axis] ?? { sealAttempts: 0, resumeCount: 0 };
+  const cur = state.axes[axis];
+  if (!cur?.dispatchedAt) {
+    throw new Error(`AXIS_NOT_DISPATCHED：${axis} 轴在 ${state.round} 尚未派发，禁止直接续传`);
+  }
+  if (cur.terminalState === 'returned') {
+    throw new Error(`AXIS_ALREADY_RETURNED：${axis} 轴在 ${state.round} 已完成封存终态，禁止续传`);
+  }
   if (cur.errorClass === 'INFRA_UNAVAILABLE') {
     throw new Error('WAITING_INFRA：基础设施错误禁止自动续传');
   }
@@ -332,59 +408,91 @@ export async function sealRoundAxis(
   if (!state.requiredAxes.includes(axis)) {
     throw new Error(`AXIS_NOT_REQUIRED：本轮（${state.round}）禁止封存非必审轴 ${axis}`);
   }
+  if (round !== state.round) {
+    throw new Error(`ROUND_MISMATCH：--round（${round}）与当前 _qa/round-state.json 轮次（${state.round}）不一致`);
+  }
+  const expectedFileRel = `review/${state.round}-${axis}.json`;
+  const normalizedFileRel = path.posix.normalize(String(fileRel ?? '').replaceAll('\\', '/'));
+  if (normalizedFileRel !== expectedFileRel) {
+    throw new Error(`INVALID_REVIEW_FILE_FOR_ROUND：--file 必须为 ${expectedFileRel}，收到：${fileRel}`);
+  }
   if (nonce !== state.nonce) {
     throw new Error('NONCE_MISMATCH：--nonce 与当前 _qa/round-state.json 不匹配');
   }
 
-  if (axis === 'verify' && root) {
-    const ts = loadHostTypeScript(root);
-    if (ts) {
-      const doc = JSON.parse(await readFile(path.resolve(featureDir, fileRel), 'utf8'));
-      for (const u of doc?.coverage?.units ?? []) {
-        const cit = u?.citation;
-        if (!cit?.path || !Number.isInteger(cit.line)) continue;
-        const abs = cit.path.startsWith('scripts/')
-          ? path.resolve(featureDir, cit.path)
-          : path.resolve(root, cit.path);
-        const src = await readFile(abs, 'utf8').catch(() => null);
-        if (src === null || !hasAstPredicateNearLine(ts, cit.path, src, cit.line)) {
-          throw new Error(`REVIEWER_EDITABLE：SPEC_REVIEW_SOURCE_INVALID: ${cit.path}:${cit.line} 未命中 AST 断言谓词（禁止 :1 敷衍）`);
+  const cur = state.axes[axis] ?? { sealAttempts: 0, resumeCount: 0 };
+  const attempts = (cur.sealAttempts ?? 0) + 1;
+
+  try {
+    // S1-3：Verify 轴首次完整审查时，必须 100% 覆盖 qa-plan.json 全部断言单元
+    let requiredUnitRowIds = null;
+    if (axis === 'verify' && (state.initialReviewAxes ?? []).includes('verify')) {
+      const plan = await readFile(path.join(featureDir, 'qa-plan.json'), 'utf8').then(JSON.parse, () => null);
+      if (plan && Array.isArray(plan.executions)) {
+        requiredUnitRowIds = plan.executions.map((e) => e.id).filter(Boolean);
+      }
+    }
+
+    if (axis === 'verify' && root) {
+      const ts = loadHostTypeScript(root);
+      if (ts) {
+        const doc = JSON.parse(await readFile(path.resolve(featureDir, normalizedFileRel), 'utf8'));
+        for (const u of doc?.coverage?.units ?? []) {
+          const cit = u?.citation;
+          if (!cit?.path || !Number.isInteger(cit.line)) continue;
+          const abs = cit.path.startsWith('scripts/')
+            ? path.resolve(featureDir, cit.path)
+            : path.resolve(root, cit.path);
+          const src = await readFile(abs, 'utf8').catch(() => null);
+          if (src === null || !hasAstPredicateNearLine(ts, cit.path, src, cit.line)) {
+            throw new Error(`REVIEWER_EDITABLE：SPEC_REVIEW_SOURCE_INVALID: ${cit.path}:${cit.line} 未命中 AST 断言谓词（禁止 :1 敷衍）`);
+          }
         }
       }
     }
+
+    const sealed = await sealReviewJson(featureDir, {
+      axis,
+      round,
+      nonce,
+      host,
+      reviewerKind,
+      fileRel: normalizedFileRel,
+      knownIds: state.reservedIds ?? [],
+      pendingIds: state.pendingIds?.[axis] ?? [],
+      nextIds: state.nextIds ?? null,
+      requiredUnitRowIds,
+      codeTreeOid: state.codeTreeOid,
+      qaTreeOid: state.qaTreeOid,
+    });
+
+    const scope = await readScope(featureDir).catch(() => null);
+    const liveCodeOid = scope && root ? await computeCodeTreeOid(root, scope.scopes) : state.codeTreeOid;
+    const liveQaOid = root ? await computeQaTreeOid(root, featureDir) : state.qaTreeOid;
+    const dispatchedMs = Date.parse(cur.dispatchedAt ?? state.packagedAt);
+    const completedMs = Date.parse(sealed.receipt.completedAt);
+    state.axes[axis] = {
+      ...cur,
+      sealAttempts: attempts,
+      completedAt: sealed.receipt.completedAt,
+      wallClockMs: Number.isFinite(dispatchedMs) && Number.isFinite(completedMs) ? Math.max(0, completedMs - dispatchedMs) : 0,
+      terminalState: 'returned',
+      errorClass: null,
+      liveDriftDetected: liveCodeOid !== state.codeTreeOid || liveQaOid !== state.qaTreeOid,
+    };
+    await writeRoundState(featureDir, state);
+    return sealed;
+  } catch (error) {
+    const msg = String(error?.message ?? '');
+    state.axes[axis] = {
+      ...cur,
+      sealAttempts: attempts,
+      terminalState: 'failed',
+      errorClass: msg.startsWith('REVIEWER_EDITABLE') ? 'REVIEWER_EDITABLE' : 'PACKAGE_INVALID',
+    };
+    await writeRoundState(featureDir, state).catch(() => {});
+    throw error;
   }
-
-  const cur = state.axes[axis] ?? { sealAttempts: 0, resumeCount: 0 };
-  const attempts = (cur.sealAttempts ?? 0) + 1;
-  const sealed = await sealReviewJson(featureDir, {
-    axis,
-    round,
-    nonce,
-    host,
-    reviewerKind,
-    fileRel,
-    knownIds: state.reservedIds ?? [],
-    pendingIds: state.pendingIds?.[axis] ?? [],
-    codeTreeOid: state.codeTreeOid,
-    qaTreeOid: state.qaTreeOid,
-  });
-
-  const scope = await readScope(featureDir).catch(() => null);
-  const liveCodeOid = scope && root ? await computeCodeTreeOid(root, scope.scopes) : state.codeTreeOid;
-  const liveQaOid = root ? await computeQaTreeOid(root, featureDir) : state.qaTreeOid;
-  const dispatchedMs = Date.parse(cur.dispatchedAt ?? state.packagedAt);
-  const completedMs = Date.parse(sealed.receipt.completedAt);
-  state.axes[axis] = {
-    ...cur,
-    sealAttempts: attempts,
-    completedAt: sealed.receipt.completedAt,
-    wallClockMs: Number.isFinite(dispatchedMs) && Number.isFinite(completedMs) ? Math.max(0, completedMs - dispatchedMs) : 0,
-    terminalState: 'returned',
-    errorClass: null,
-    liveDriftDetected: liveCodeOid !== state.codeTreeOid || liveQaOid !== state.qaTreeOid,
-  };
-  await writeRoundState(featureDir, state);
-  return sealed;
 }
 
 /** 双轴终态屏障检查：校验全部必审轴已有效封存、无工作区漂移，并判定是否 REVIEW_CONVERGED */
@@ -401,26 +509,18 @@ export async function checkReady(root, featureDir) {
     throw new Error('REVIEW_SUPERSEDED：审查期间工作区或 QA 产物发生漂移，当轮审查已作废');
   }
 
-  const missing = [];
-  let unresolvedNewFindings = 0;
-  let unresolvedRereviews = 0;
-
-  for (const axis of state.requiredAxes) {
-    const receiptPath = path.join(featureDir, 'review', `${state.round}-${axis}.source.json`);
-    const jsonPath = path.join(featureDir, 'review', `${state.round}-${axis}.json`);
-    const receipt = await readFile(receiptPath, 'utf8').then(JSON.parse, () => null);
-    const rawJson = await readFile(jsonPath, 'utf8').catch(() => null);
-    if (!receipt || rawJson === null || receipt.nonce !== state.nonce || sha256(rawJson) !== receipt.sha256) {
-      missing.push(axis);
-      continue;
-    }
-    const doc = JSON.parse(rawJson);
-    unresolvedNewFindings += (doc.findings ?? []).length;
-    unresolvedRereviews += (doc.rereviews ?? []).filter((r) => !['已修', '改档成立'].includes(r.status)).length;
-  }
-
+  const { missing } = await getValidSealedAxes(featureDir, state);
   if (missing.length) {
     throw new Error(`AXES_NOT_READY：必审轴尚未全部完成有效封存（缺失：${missing.join('、')}），禁止提前改码`);
+  }
+
+  let unresolvedNewFindings = 0;
+  let unresolvedRereviews = 0;
+  for (const axis of state.requiredAxes) {
+    const jsonPath = path.join(featureDir, 'review', `${state.round}-${axis}.json`);
+    const doc = JSON.parse(await readFile(jsonPath, 'utf8'));
+    unresolvedNewFindings += (doc.findings ?? []).length;
+    unresolvedRereviews += (doc.rereviews ?? []).filter((r) => !['已修', '改档成立'].includes(r.status)).length;
   }
 
   const converged = unresolvedNewFindings === 0 && unresolvedRereviews === 0;
@@ -432,7 +532,7 @@ export async function checkReady(root, featureDir) {
   };
 }
 
-/** 阶段 7 最终交付门禁：核对交付日志、双 OID 新鲜度与分流闭环 */
+/** 阶段 7 最终交付门禁：核对审查封存凭据、交付日志、双 OID 新鲜度与分流闭环 */
 export async function checkReviewGate(root, featureDir) {
   const issues = [];
   const state = await readRoundStateOrNull(featureDir);
@@ -454,10 +554,44 @@ export async function checkReviewGate(root, featureDir) {
     issues.push({ code: 'STALE_QA_ARTIFACTS', level: 'BLOCKED', message: 'QA 产物 tree 已变化，请重新验收与 collect' });
   }
 
+  // S1-1 & 抗篡改：requiredAxes 不可为空，r1 必须含双轴，且历史累计必须覆盖双轴
+  const roundNumForGate = Number(String(state.round ?? '').slice(1));
+  const reqAxes = Array.isArray(state.requiredAxes) ? state.requiredAxes : [];
+  const validAxisNames = reqAxes.filter((a) => a === 'code' || a === 'verify');
+  if (validAxisNames.length === 0 || (roundNumForGate === 1 && (!validAxisNames.includes('code') || !validAxisNames.includes('verify')))) {
+    issues.push({
+      code: 'INVALID_ROUND_STATE',
+      level: 'BLOCKED',
+      message: `_qa/round-state.json 的 requiredAxes 非法（${JSON.stringify(state.requiredAxes)}），禁止绕过双轴审查`,
+    });
+  } else {
+    const { missing: missingAxes } = await getValidSealedAxes(featureDir, state);
+    if (missingAxes.length) {
+      issues.push({
+        code: 'AXES_NOT_READY',
+        level: 'BLOCKED',
+        message: `阶段 6 必审轴尚未全部完成有效封存（缺失：${missingAxes.join('、')}），禁止通过阶段 7 门禁`,
+      });
+    }
+    const completedEver = await scanCompletedAxes(featureDir, roundNumForGate + 1);
+    const missingEver = ['code', 'verify'].filter((a) => !completedEver.has(a));
+    if (missingEver.length) {
+      issues.push({
+        code: 'AXES_NOT_READY',
+        level: 'BLOCKED',
+        message: `阶段 6 缺少完整正交双轴历史封存（缺失：${missingEver.join('、')}）`,
+      });
+    }
+  }
+
   // 校验阶段 7 交付命令日志全部同 tree 且 exit 0（零既有失败豁免）
   const specText = await readFile(path.join(featureDir, 'spec.md'), 'utf8').catch(() => null);
-  const specCommands = specText ? parseSpecDeliveryCommands(specText).commands : null;
-  const planCheck = validateQaPlan(plan, { specCommands });
+  const parsedSpec = specText ? parseSpecDeliveryCommands(specText) : null;
+  const planCheck = validateQaPlan(plan, {
+    specCommands: parsedSpec?.commands ?? null,
+    buildExemption: parsedSpec?.buildExemption ?? null,
+    requireBuild: Boolean(parsedSpec && parsedSpec.commands.length > 0),
+  });
   if (!planCheck.ok) issues.push(...planCheck.issues);
 
   for (const d of plan.deliveries ?? []) {
@@ -474,7 +608,7 @@ export async function checkReviewGate(root, featureDir) {
     }
   }
 
-  // 校验分流闭环
+  // 校验分流闭环（禁止未经过后续独立复审就自标已修/改档成立）
   const roundNum = Number(state.round.slice(1));
   const hist = await scanHistoricalFindings(featureDir, roundNum + 1);
   if (hist.allIds.length) {
@@ -484,6 +618,17 @@ export async function checkReviewGate(root, featureDir) {
     for (const item of triage?.items ?? []) {
       if (!['已修', '改档成立', '人工接受'].includes(item.status)) {
         issues.push({ code: 'UNRESOLVED_FINDINGS', level: 'BLOCKED', message: `${item.id} 尚未闭环（状态：${item.status}）` });
+        continue;
+      }
+      if (item.status === '已修' || item.status === '改档成立') {
+        const latest = hist.latestStatus.get(item.id);
+        if (!latest || latest.status !== item.status || latest.round <= latest.foundRound) {
+          issues.push({
+            code: 'UNREVIEWED_FIX_CLAIM',
+            level: 'BLOCKED',
+            message: `${item.id} 标为「${item.status}」但缺少后续独立轮次复审确认`,
+          });
+        }
       }
     }
   }

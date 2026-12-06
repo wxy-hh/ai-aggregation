@@ -343,7 +343,7 @@ function fakePlaywrightPage(overrides = {}) {
       handlers.set(event, list.filter((x) => x !== fn));
     },
     emit(event, payload) { for (const fn of handlers.get(event) ?? []) fn(payload); },
-    url: () => 'https://app.example/page?access_token=SECRET123456789012345678',
+    url: () => 'https://app.example/page?access_token=SECRET123456789012345678', // qa-lint-ignore CREDENTIAL_LEAK
     viewportSize: () => ({ width: 390, height: 844 }),
     evaluate: async () => [],
     screenshot: async ({ path: p }) => { await writeFile(p, 'fake-png'); },
@@ -475,15 +475,15 @@ test('V4.1-TC05-3 诊断文本统一 redactSensitiveText 掩码、不含请求/�
   const feature = await fakeFeature(t);
   const longBody = 'A'.repeat(400);
   const page = fakePlaywrightPage({
-    url: () => 'https://app.example/p?access_token=SECRET123456789012345678',
+    url: () => 'https://app.example/p?access_token=SECRET123456789012345678', // qa-lint-ignore CREDENTIAL_LEAK
     evaluate: async (fn) => (String(fn).includes('querySelectorAll')
       ? [{ role: 'link', ariaLabel: 'x', placeholder: '', visible: true }]
       : 'https://app.example/p'),
   });
   try {
     await withFailureDiagnostics(page, () => {
-      page.emit('response', { status: () => 500, url: () => 'https://api.example/f?refresh_token=tok_abcdefghijklmnop', text: () => longBody });
-      page.emit('console', { type: () => 'error', text: () => 'Set-Cookie: sid=abc; Authorization: Bearer sk-1234567890abcdefghijklmnop' });
+      page.emit('response', { status: () => 500, url: () => 'https://api.example/f?refresh_token=tok_abcdefghijklmnop', text: () => longBody }); // qa-lint-ignore CREDENTIAL_LEAK
+      page.emit('console', { type: () => 'error', text: () => 'Set-Cookie: sid=abc; Authorization: Bearer sk-1234567890abcdefghijklmnop' }); // qa-lint-ignore CREDENTIAL_LEAK
       throw new Error('x');
     }, { featureDir: feature });
   } catch { /* 预期 */ }

@@ -42,7 +42,7 @@ test('Phase3-1: loadHostTypeScript 自动探测宿主 TS 并在非 TS 仓平滑�
   // 模拟无 typescript 的非 TS 仓降级路径
   const root = await createTempRepo();
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  await writeRepoFile(root, '.scratch/demo/scripts/leak.mjs', 'console.log("Authorization: Bearer secret_token_1234567890abcdef");\n');
+  await writeRepoFile(root, '.scratch/demo/scripts/leak.mjs', 'console.log("Authorization: Bearer secret_token_1234567890abcdef");\n'); // qa-lint-ignore CREDENTIAL_LEAK
   git(root, ['add', '-f', '.scratch/demo/scripts/leak.mjs']);
   git(root, ['commit', '-m', 'init']);
 

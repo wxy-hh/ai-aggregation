@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFile, writeFile } from 'node:fs/promises';
+import { lstat, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   addScope,
@@ -28,26 +28,27 @@ import {
   sealRoundAxis,
 } from './review-engine.mjs';
 import { runAstLint } from './ts-ast-lint.mjs';
-import { runCommandWithEvidence } from './verify-dag.mjs';
+import { runCommandWithEvidence, runVerificationBatch } from './verify-dag.mjs';
 
 function printHelp() {
   console.log([
     '用法：node tooling/scripts/qa-vnext/cli.mjs <command> ...',
     '',
     '快照与基线命令：',
-    '  init <featureDir> -- <scope...>   初始化 Schema 5 开工基线（40 字节 baseTreeOid）',
-    '  add  <featureDir> -- <scope...>   以 baseCommit 为前值扩大范围并重建 baseTreeOid',
-    '  tree <featureDir>                 输出当前 codeTreeOid 与 qaTreeOid（JSON）',
-    '  diff <featureDir>                 输出相对 baseTreeOid 的原生 git diff-tree -M -U8 补丁',
+    '  init <featureDir> [--from-base|--accept-dirty] -- <scope...>  初始化 Schema 5 开工基线',
+    '  add  <featureDir> -- <scope...>                               以 baseCommit 为前值扩大范围',
+    '  tree <featureDir>                                             输出当前 codeTreeOid 与 qaTreeOid（JSON）',
+    '  diff <featureDir>                                             输出相对 baseTreeOid 的原生 diff-tree 补丁',
     '',
     'JSON 事实源与单向渲染命令：',
     '  plan freeze <featureDir>          冻结 qa-plan.json 断言并渲染只读 qa-plan.md',
-    '  plan verify <featureDir>          校验 qa-plan.json 与 spec.md 交付命令并渲染 qa-plan.md',
-    '  review seal <featureDir> --axis <code|verify> --round <rN> --nonce <uuid> --host <host> --file <rel>',
+    '  plan verify <featureDir>          校验 qa-plan.json 与 spec.md 交付命令（含构建豁免）并渲染 qa-plan.md',
+    '  review seal <featureDir> --axis <code|verify> --round <rN> --nonce <uuid> --host <host> [--reviewer-kind <subagent|external-session>] --file <rel>',
     '  triage scaffold <featureDir> [--host <host>] [--mode <mode>]',
-    '  triage decide <featureDir> <id> [--tier ...] [--status ...] [--reason ...] [--evidence <log>]',
+    '  triage decide <featureDir> <id> [--tier ...] [--status ...] [--reason ...] [--evidence <log>] [--relocation-path <p> --relocation-line <n> --relocation-reason <r>]',
     '  lint <featureDir> [--strict] [--json]   运行 TS AST 静态预检（认证绕过/伪断言/弱断言/孤立导出）',
     '  run <featureDir> <label> [--no-cache] -- <cmd...>  内容寻址执行并落盘 v5 日志',
+    '  batch <featureDir> [--no-cache] [--concurrency N]  并行执行 qa-plan.json 交付命令 DAG 并自动回填日志',
     '  collect <featureDir> [--round rN] [--allow-manual-round --human-approval "..."]',
     '  dispatch <featureDir> <code|verify>     记录派发并拦截非必审轴',
     '  resume <featureDir> <code|verify>       受控单次续传（硬上限 1 次）',
@@ -100,11 +101,18 @@ async function main() {
   const cwd = process.cwd();
 
   if (command === 'init') {
-    const [featureArg, ...scopes] = rest;
+    const [featureArg, ...afterFeature] = rest;
     if (!featureArg) throw new Error('缺少特性目录参数（如 .scratch/<feature>）');
-    const { scope } = await initScope(cwd, featureArg, scopes);
+    const dashIdx = afterFeature.indexOf('--');
+    const optArgs = dashIdx >= 0 ? afterFeature.slice(0, dashIdx) : afterFeature.filter((a) => a.startsWith('--'));
+    const scopes = dashIdx >= 0 ? afterFeature.slice(dashIdx + 1) : afterFeature.filter((a) => !a.startsWith('--'));
+    const { flags } = parseFlags(optArgs);
+    const { scope } = await initScope(cwd, featureArg, scopes, {
+      fromBase: Boolean(flags['from-base']),
+      acceptDirty: Boolean(flags['accept-dirty']),
+    });
     console.log(
-      `已记录 Schema 5 基线 ${scope.baseCommit.slice(0, 7)}（baseTreeOid ${scope.baseTreeOid.slice(0, 12)}），范围 ${scope.scopes.length} 项，跳过 ${scope.skipped.length} 项。`,
+      `已记录 Schema 5 基线 ${scope.baseCommit.slice(0, 7)}（baseTreeOid ${scope.baseTreeOid.slice(0, 12)}，mode=${scope.baselineMode}），范围 ${scope.scopes.length} 项，跳过 ${scope.skipped.length} 项。`,
     );
     return;
   }
@@ -155,8 +163,12 @@ async function main() {
     if (sub === 'verify') {
       const plan = JSON.parse(await readFile(path.join(featureDir, 'qa-plan.json'), 'utf8'));
       const specText = await readFile(path.join(featureDir, 'spec.md'), 'utf8').catch(() => null);
-      const specCommands = specText ? parseSpecDeliveryCommands(specText).commands : null;
-      const checked = validateQaPlan(plan, { specCommands });
+      const parsedSpec = specText ? parseSpecDeliveryCommands(specText) : null;
+      const checked = validateQaPlan(plan, {
+        specCommands: parsedSpec?.commands ?? null,
+        buildExemption: parsedSpec?.buildExemption ?? null,
+        requireBuild: Boolean(parsedSpec && parsedSpec.commands.length > 0),
+      });
       if (!checked.ok) {
         throw new Error(checked.issues.map((i) => `${i.code}: ${i.message}`).join('\n'));
       }
@@ -201,6 +213,13 @@ async function main() {
       const evidenceLogs = flags.evidence
         ? (Array.isArray(flags.evidence) ? flags.evidence : [flags.evidence])
         : undefined;
+      const relocation = flags['relocation-path']
+        ? {
+          path: flags['relocation-path'],
+          line: Number(flags['relocation-line']),
+          reason: flags['relocation-reason'],
+        }
+        : undefined;
       await decideTriage(featureDir, id, {
         tier: flags.tier,
         status: flags.status,
@@ -208,6 +227,7 @@ async function main() {
         reviewRound: flags['review-round'],
         evidenceLogs,
         staticReason: flags['static-reason'],
+        relocation,
         mutationCheck: flags['mutation-check'],
       });
       console.log(`已更新分流项 ${id} 并重渲染 review-report.md。`);
@@ -256,6 +276,45 @@ async function main() {
     const res = await runCommandWithEvidence(root, feature, { label, argv, useCache: !flags['no-cache'] });
     console.log(JSON.stringify(res));
     if (res.exit !== 0) process.exitCode = res.exit;
+    return;
+  }
+
+  if (command === 'batch') {
+    const [featureArg, ...flagArgs] = rest;
+    if (!featureArg) throw new Error('用法：batch <featureDir> [--no-cache] [--concurrency N]');
+    const { flags } = parseFlags(flagArgs);
+    const { root, feature } = await resolveFeature(cwd, featureArg);
+    const planPath = path.join(feature, 'qa-plan.json');
+    const plan = JSON.parse(await readFile(planPath, 'utf8'));
+    const deliveries = plan.deliveries ?? [];
+    if (!deliveries.length) throw new Error('qa-plan.json deliveries 为空，无可批量执行的交付命令');
+    const tasks = [];
+    for (let idx = 0; idx < deliveries.length; idx += 1) {
+      const baseLabel = `delivery-${idx + 1}`;
+      let label = baseLabel;
+      let seq = 2;
+      while (await lstat(path.join(feature, 'evidence', `${label}.log`)).catch(() => null)) {
+        label = `${baseLabel}-${seq}`;
+        seq += 1;
+      }
+      tasks.push({
+        label,
+        argv: ['sh', '-lc', String(deliveries[idx].command)],
+        parallel: !/\b(?:build|migrate|prisma)\b/i.test(String(deliveries[idx].command)),
+      });
+    }
+    const batchRes = await runVerificationBatch(root, feature, tasks, {
+      useCache: !flags['no-cache'],
+      concurrency: flags.concurrency ? Number(flags.concurrency) : 4,
+    });
+    for (let i = 0; i < deliveries.length; i += 1) {
+      const matched = batchRes.results.find((r) => r.label === tasks[i].label);
+      if (matched?.logRel) deliveries[i].log = matched.logRel;
+    }
+    await writeFile(planPath, `${JSON.stringify(plan, null, 2)}\n`);
+    await writeFile(path.join(feature, 'qa-plan.md'), renderQaPlanMd(plan));
+    console.log(JSON.stringify(batchRes));
+    if (!batchRes.ok) process.exitCode = 1;
     return;
   }
 
