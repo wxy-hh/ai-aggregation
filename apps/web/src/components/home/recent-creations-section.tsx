@@ -151,7 +151,10 @@ export function RecentCreationsSection({ className }: RecentCreationsSectionProp
         />
       </form>
 
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:gap-6 xl:grid-cols-4">
+      <div
+        data-testid="recent-creations-grid"
+        className="grid grid-cols-2 gap-3 sm:gap-4 lg:gap-6 xl:grid-cols-4"
+      >
         {showSkeleton &&
           Array.from({ length: 3 }).map((_, index) => (
             <RecentCreationSkeleton key={`skeleton-${index}`} />
@@ -172,14 +175,14 @@ export function RecentCreationsSection({ className }: RecentCreationsSectionProp
           type="button"
           onClick={handleNewProject}
           className={cn(
-            'min-w-[240px] sm:min-w-0 snap-start shrink-0 sm:shrink',
-            'flex min-h-[168px] flex-col items-center justify-center gap-3 rounded-2xl',
+            'min-w-0 w-full',
+            'flex min-h-[156px] sm:min-h-[168px] flex-col items-center justify-center gap-3 rounded-2xl',
             'border border-dashed border-slate-200 dark:border-slate-700',
             'bg-white/40 dark:bg-slate-900/20',
             'text-slate-500 dark:text-slate-400',
             'select-none transition-[border-color,background-color,color,transform] duration-fast ease-out-expo',
-            'hover:border-blue-300 hover:bg-blue-50/60 hover:text-blue-600',
-            'dark:hover:border-blue-700 dark:hover:bg-blue-950/20 dark:hover:text-blue-400',
+            '[@media(hover:hover)_and_(pointer:fine)]:hover:border-blue-300 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-blue-50/60 [@media(hover:hover)_and_(pointer:fine)]:hover:text-blue-600',
+            'dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-blue-700 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-blue-950/20 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-blue-400',
             'active:scale-[0.97]'
           )}
         >
@@ -244,30 +247,28 @@ function RecentCreationCard({
   return (
     <button
       type="button"
+      data-testid="recent-creation-card"
       onClick={onOpen}
       className={cn(
-        'min-w-[240px] sm:min-w-0 snap-start shrink-0 sm:shrink text-left',
+        'min-w-0 w-full text-left',
         'group flex h-full flex-col overflow-hidden rounded-2xl',
         'border border-slate-200/80 dark:border-slate-800/80',
         'bg-white/70 dark:bg-slate-900/50 backdrop-blur-md',
-        'shadow-sm select-none transition-[transform,box-shadow,border-color] duration-normal ease-out-expo',
-        'hover:-translate-y-1 hover:border-blue-200 hover:shadow-[0_12px_28px_-12px_rgba(59,130,246,0.22)]',
-        'dark:hover:border-blue-800/60',
+        'shadow-sm select-none transition-[transform,box-shadow,border-color] duration-200 ease-out-expo',
+        '[@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-1 [@media(hover:hover)_and_(pointer:fine)]:hover:border-blue-200 [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_12px_28px_-12px_rgba(59,130,246,0.22)]',
+        'dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-blue-800/60',
         'active:scale-[0.97]'
       )}
     >
-      <div className="relative aspect-[16/10] overflow-hidden bg-slate-50 dark:bg-slate-950/80">
+      <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-50 dark:bg-slate-950/80">
         {item.type === 'image' && 'imageUrl' in item && item.imageUrl ? (
           <img
             src={item.imageUrl}
             alt={item.title}
-            className="h-full w-full object-cover transition-transform duration-normal ease-out-expo group-hover:scale-[1.03]"
+            className="h-full w-full object-cover transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-[1.03]"
           />
         ) : (
-          <div className="flex h-full flex-col justify-between p-4">
-            <span className={cn('inline-flex w-fit rounded-full px-2 py-0.5 text-[10px] font-medium', meta.chip)}>
-              {meta.label}
-            </span>
+          <div className="flex h-full flex-col justify-end p-3 pt-9 sm:p-4 sm:pt-10">
             <p className="line-clamp-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               {preview}
             </p>
@@ -277,8 +278,9 @@ function RecentCreationCard({
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/25 to-transparent" />
 
         <span
+          data-testid="recent-creation-type-badge"
           className={cn(
-            'absolute left-3 top-3 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium backdrop-blur-md',
+            'absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium backdrop-blur-md sm:left-3 sm:top-3',
             item.type === 'image' ? 'bg-black/45 text-white' : meta.chip
           )}
         >
@@ -287,13 +289,18 @@ function RecentCreationCard({
         </span>
       </div>
 
-      <div className="flex flex-1 flex-col gap-1 p-4 pt-3">
+      <div className="flex flex-1 flex-col gap-1 p-3 pt-2.5 sm:p-4 sm:pt-3">
         <h3 className="line-clamp-1 text-sm font-semibold text-slate-800 dark:text-slate-100">
           {item.title}
         </h3>
         <div className="mt-auto flex items-center justify-between gap-2 text-xs text-slate-400">
-          <span>{formatRelativeTime(item.updatedAt || item.createdAt)}</span>
-          <span className={cn('font-medium opacity-0 transition-opacity group-hover:opacity-100', meta.accent)}>
+          <span className="truncate">{formatRelativeTime(item.updatedAt || item.createdAt)}</span>
+          <span
+            className={cn(
+              'shrink-0 font-medium opacity-80 transition-opacity duration-fast [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100',
+              meta.accent
+            )}
+          >
             继续
           </span>
         </div>
@@ -306,7 +313,7 @@ function RecentCreationEmpty({ query }: { query: string }) {
   return (
     <div
       className={cn(
-        'min-w-[280px] sm:min-w-0 snap-start shrink-0 sm:shrink sm:col-span-2 xl:col-span-3',
+        'min-w-0 w-full col-span-2 xl:col-span-3',
         'flex flex-col justify-center rounded-2xl border border-slate-200/70 dark:border-slate-800/70',
         'bg-white/50 dark:bg-slate-900/30 px-5 py-8 backdrop-blur-sm'
       )}
@@ -344,7 +351,7 @@ function RecentCreationEmpty({ query }: { query: string }) {
 
 function RecentCreationSkeleton() {
   return (
-    <div className="min-w-[240px] sm:min-w-0 snap-start shrink-0 sm:shrink overflow-hidden rounded-2xl border border-slate-200/60 dark:border-slate-800/60 bg-white/60 dark:bg-slate-900/40">
+    <div className="min-w-0 w-full overflow-hidden rounded-2xl border border-slate-200/60 dark:border-slate-800/60 bg-white/60 dark:bg-slate-900/40">
       <div className="aspect-[16/10] animate-pulse bg-slate-100 dark:bg-slate-800/80" />
       <div className="space-y-2 p-4">
         <div className="h-4 w-2/3 animate-pulse rounded bg-slate-100 dark:bg-slate-800" />

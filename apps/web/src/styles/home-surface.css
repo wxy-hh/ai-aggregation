@@ -6,10 +6,10 @@
    ═══════════════════════════════════════════════════════════════ */
 
 .home-surface-shell {
-  --home-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --home-ease: cubic-bezier(0.23, 1, 0.32, 1);
   --home-canvas: #f4f7fb;
   background-color: var(--home-canvas);
-  transition: background-color 0.45s var(--home-ease);
+  transition: background-color 240ms var(--home-ease);
 }
 
 .home-surface-shell[data-home-intensity='rich'] {
@@ -44,7 +44,7 @@
   position: absolute;
   inset: 0;
   opacity: 0;
-  transition: opacity 0.55s var(--home-ease);
+  transition: opacity 280ms var(--home-ease);
 }
 
 .home-ambient-layer--rich {
@@ -99,7 +99,7 @@
 .home-command-dock {
   position: relative;
   overflow: hidden;
-  transition: background-color 0.35s var(--home-ease), border-color 0.35s var(--home-ease);
+  transition: background-color 220ms var(--home-ease), border-color 220ms var(--home-ease);
 }
 .home-command-dock::after {
   content: '';
@@ -117,7 +117,7 @@
   );
   pointer-events: none;
   opacity: 0.65;
-  transition: opacity 0.45s var(--home-ease), transform 0.45s var(--home-ease);
+  transition: opacity 240ms var(--home-ease), transform 240ms var(--home-ease);
 }
 .home-surface-shell[data-home-intensity='rich'] .home-command-dock::after {
   opacity: 1;
@@ -164,9 +164,9 @@
     0 4px 16px -8px rgba(var(--glow-primary), 0.1),
     inset 0 1px 0 rgba(255, 255, 255, 0.84);
   transition:
-    transform 0.42s var(--home-ease),
-    box-shadow 0.48s var(--home-ease),
-    border-color 0.42s var(--home-ease);
+    transform 220ms var(--home-ease),
+    box-shadow 240ms var(--home-ease),
+    border-color 220ms var(--home-ease);
 }
 
 .dark .home-gradient-card {
@@ -224,10 +224,10 @@
       rgba(var(--glow-primary), 0.08) 46%,
       transparent 78%
     );
-  transition: opacity 0.52s var(--home-ease), transform 0.6s var(--home-ease);
+  transition: opacity 220ms var(--home-ease), transform 240ms var(--home-ease);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .home-gradient-card:hover {
     transform: translateY(-4px);
     border-color: rgba(var(--glow-primary), 0.36);
@@ -260,8 +260,8 @@
 }
 
 .home-gradient-card:active {
-  transform: translateY(-1px) scale(0.985);
-  transition-duration: 0.14s;
+  transform: scale(0.98);
+  transition-duration: 120ms;
 }
 
 /* ═══ 档位 1：饱和参考 (rich) ═══ */
@@ -511,10 +511,6 @@
   border-color: rgba(255, 255, 255, 0.44);
   color: #ffffff;
 }
-.home-surface-shell[data-home-intensity='rich'] .home-gradient-card:hover .home-card-action-bar {
-  background: rgba(255, 255, 255, 0.28);
-  border-color: rgba(255, 255, 255, 0.72);
-}
 .home-surface-shell[data-home-intensity='rich'] .home-card-arrow {
   background: rgba(255, 255, 255, 0.22);
   border-color: rgba(255, 255, 255, 0.56);
@@ -535,13 +531,11 @@
   border-color: rgba(255, 255, 255, 0.86);
   color: #111827;
 }
-.home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-action-bar {
-  background: rgba(255, 255, 255, 0.84);
-}
 .home-surface-shell[data-home-intensity='mist'] .home-card-arrow {
-  background: #14181f;
-  border-color: transparent;
-  color: #ffffff;
+  background: rgba(var(--glow-primary), 0.12);
+  border-color: rgba(var(--glow-primary), 0.18);
+  color: rgb(var(--glow-primary));
+  transition: background-color 180ms var(--home-ease), border-color 180ms var(--home-ease), color 180ms var(--home-ease), transform 180ms var(--home-ease);
 }
 
 .dark .home-surface-shell[data-home-intensity='mist'] .home-card-metrics {
@@ -558,13 +552,10 @@
   border-color: rgba(255, 255, 255, 0.14);
   color: #f1f5f9;
 }
-.dark .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-action-bar {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.24);
-}
 .dark .home-surface-shell[data-home-intensity='mist'] .home-card-arrow {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+  background: rgba(var(--glow-primary), 0.22);
+  border-color: rgba(var(--glow-primary), 0.3);
+  color: #f8fafc;
 }
 
 .home-surface-shell[data-home-intensity='corner'] .home-card-metrics {
@@ -582,9 +573,10 @@
   color: #111827;
 }
 .home-surface-shell[data-home-intensity='corner'] .home-card-arrow {
-  background: #14181f;
-  border-color: transparent;
-  color: #ffffff;
+  background: rgba(var(--glow-primary), 0.12);
+  border-color: rgba(var(--glow-primary), 0.18);
+  color: rgb(var(--glow-primary));
+  transition: background-color 180ms var(--home-ease), border-color 180ms var(--home-ease), color 180ms var(--home-ease), transform 180ms var(--home-ease);
 }
 
 .dark .home-surface-shell[data-home-intensity='corner'] .home-card-metrics {
@@ -602,6 +594,42 @@
   color: #f1f5f9;
 }
 .dark .home-surface-shell[data-home-intensity='corner'] .home-card-arrow {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
+  background: rgba(var(--glow-primary), 0.22);
+  border-color: rgba(var(--glow-primary), 0.3);
+  color: #f8fafc;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .home-surface-shell[data-home-intensity='rich'] .home-gradient-card:hover .home-card-action-bar {
+    background: rgba(255, 255, 255, 0.28);
+    border-color: rgba(255, 255, 255, 0.72);
+  }
+  .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-action-bar {
+    background: rgba(255, 255, 255, 0.84);
+  }
+  .dark .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-action-bar {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-arrow,
+  .home-surface-shell[data-home-intensity='corner'] .home-gradient-card:hover .home-card-arrow {
+    background: rgb(var(--glow-primary));
+    border-color: transparent;
+    color: #ffffff;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-surface-shell,
+  .home-ambient-layer,
+  .home-command-dock,
+  .home-command-dock::after,
+  .home-gradient-card,
+  .home-gradient-card::after,
+  .home-card-arrow {
+    transition: none !important;
+  }
+  .home-gradient-card:active {
+    transform: none;
+  }
 }
