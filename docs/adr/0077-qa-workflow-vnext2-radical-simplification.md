@@ -1,6 +1,6 @@
 # 0077. QA 工作流 vNext²（Radical Simplification）：零台账、执行期证伪与单轮受限独立审查架构
 
-* **状态**：**拟议（Proposed · 待补齐 K≥2 实模审查对比回填后升态）**——已于 2026-12-06 完成 `.scratch/chat-history-batch-delete/` 一手实跑审计、两轮独立交叉核验、红队对抗审查（补齐 P0-1~P0-7 / P1-1~P1-4 / P2-1~P2-3）与隔离原型实测；2026-12-07 已完成 Schema 6 核心 4 模块与全仓技能/模板/脚本切换、打 tag `0.2-vnext` 留档并清理 `qa-vnext/`，且在干净会话跑通靶 A（14/14）与靶 B 静态核验（`--verify-static --runs 2`）；**因 K≥2 真模型语义盲测对比尚未实跑，按人类确认保留为「拟议」态，待补齐实模对照回填后再升为「已采纳」**
+* **状态**：**已采纳（Accepted · 已于 2026-12-07 补齐 K=2 实模对照与靶 A 18 文件真实单轮实测并升态）**——已于 2026-12-06 完成 `.scratch/chat-history-batch-delete/` 一手实跑审计、两轮独立交叉核验、红队对抗审查（补齐 P0-1~P0-7 / P1-1~P1-4 / P2-1~P2-3）与隔离原型实测；2026-12-07 完成 Schema 6 核心 4 模块与全仓技能/模板/脚本切换、两批对抗审查修复与加固（`b0df9ce3`），并补齐 K=2 真模型（`pro`）新旧双引擎无剧透盲测对照及靶 A 18 文件真实单轮审查实测，全部功能底线与物理硬指标达标。
 * **日期**：2026-12-06
 * **范围**：`tooling/scripts/qa/`（新一代 4 模块 / 3 原语项目无关极简核心引擎，取代现行 6 模块 `tooling/scripts/qa-vnext/`）、项目级规则插件（`tooling/scripts/qa-rules.mjs` + `qa-browser-helper.mjs`）、`.claude/skills/{code-review,qa-test-planner,implement,implement-spec,setup-qa-workflow}/`、`docs/agents/{qa-workflow,qa-workflow-guide}.md`
 * **关联与取代关系**：
@@ -97,15 +97,28 @@ tooling/scripts/qa-worktree.mjs       # Worktree 治理（对齐单 OID 口径�
    * 真实 `b32bfced` r1 树上 89 LOC Diff-Scoped AST 耗时 **38.7 ms**，零存量误报命中 `C3/C7/C8`，并在 `<5 ms` 内拦截 `B1-V1` 与 `B1-C3`（下沉至 `qa-rules.mjs` 后保持同等检出）。
    * 真实 806 行 `delete-matrix.test.ts` 上 7/7 有效变异被杀（0.59s/个）；反向降级 15 处断言实验证明变异测试抓不到「夹在强断言旁的假断言」，需与通用 AST（抓恒真/弱断言）及单轮独立审查互补。
 
-## 落地与阶段性实测回填（2026-12-07）
+## 落地与全量验收实测回填（2026-12-07，已升为「已采纳」）
 
 1. **物理预算与架构切换实测**：
-   * 核心 4 模块 `tooling/scripts/qa/` 经两轮独立对抗审查与安全加固后实测 **1,580 LOC**（`cli 163 / core-git 326 / falsify 613 / review-once 478`，较 3,341 LOC 压降 **52.7%**）、契约同口径正则 **36 条**（较 132 条压降 **72.7%**）、4 模块严格无环且「本仓私货 0 处」。
+   * 核心 4 模块 `tooling/scripts/qa/` 经独立对抗审查与安全加固后实测 **1,580 LOC**（`cli 163 / core-git 326 / falsify 613 / review-once 478`，较 3,341 LOC 压降 **52.7%**）、契约同口径正则 **36 条**（较 132 条压降 **72.7%**）、4 模块严格无环且「本仓私货 0 处」。
    * 已创建本地留档 tag `0.2-vnext`，物理移除 `tooling/scripts/qa-vnext/` 与 6 个旧单测，并完成 `package.json`、`qa-browser-helper.mjs`、`qa-worktree.mjs`、`CLAUDE.md`、`docs/agents/qa-workflow*.md`、活跃技能与 `setup-qa-workflow` 模板向 Schema 6 的切换。
-2. **对抗加固与靶 A / 靶 B 阶段性验收实测（模型：`Gemini 4 Neon (High)`）**：
+2. **自动化单测与静态核验实测**：
    * **全量工具单测（`node --test tooling/scripts/__tests__/qa-vnext2-*.test.mjs tooling/scripts/__tests__/eval-blind-vnext2.test.mjs tooling/scripts/__tests__/qa-browser-helper.test.mjs tooling/scripts/__tests__/qa-worktree.test.mjs tooling/scripts/__tests__/dev-port.test.mjs`）**：**55/55 全部通过**（`fail: 0`、`skipped: 0`，约 7.4s），覆盖契约锁定、CLI E2E、防伪造凭据/三态核验/构建门禁对抗、`Falsify-4`（自包含可移植 `C3/C7/C8` 缺陷夹具）、`Falsify-5`（`apps/web/src` 单包批删变异门禁 `killed: 3, survived: 0`，≤25s 且 `.git/index` 零污染）、`qa-browser-helper` 真实 DOM 回调探针与 `qa-worktree` 复用闭环。
-   * **靶 B 静态核验（`node tooling/scripts/eval-blind-vnext2.mjs --verify-static --runs 2`）**：退出码 `0`，`catalogCount=6` 精确注入，静态检出 `WEAK_ASSERTION`（`real-adapter.test.ts:70`）与 `DEAD_EXPORT`（`ablation.ts:469`）；3 份 K=2 `eval-manifest.json` 已准备就绪。
-   * **未完成项（阻塞升态，人类拍板暂合入主干）**：已确认以 `0.2-vnext` tag 留档先行合并本次重构，待后续基于 `eval-manifest.json` 与 `0.2-vnext` 补齐 K≥2 真模型语义盲测实跑（`B1-C1/C2/V2/R2-C1` 语义对照与 ≤15 分钟单轮审查墙钟实测）后再将本 ADR 升为「已采纳」。
+   * **靶 B 静态核验（`node tooling/scripts/eval-blind-vnext2.mjs --verify-static --runs 2`）**：退出码 `0`，`catalogCount=6` 精确注入，静态检出 `WEAK_ASSERTION`（`real-adapter.test.ts:70`）与 `DEAD_EXPORT`（`ablation.ts:469`）。
+3. **靶 B · K=2 真模型无剧透盲测对照实测（模型：`pro`，隔离只读，真实基线 `98fd94a^`）**：
+   * 实测产物与子代理转录汇总存档于 `.scratch/eval-blind-live/summary.json`（所有子代理严格隔离仅读指定切片包，零泄题、0 次中途弹窗）：
+
+   | 切片与盲注点 | `vnext2`（Schema 6）阶段 4 静态 | `vnext2` K=1 / K=2 语义盲测 | `0.2-vnext`（Schema 5）K=1 / K=2 语义盲测 | 结论 |
+   | --- | --- | --- | --- | --- |
+   | `r1-code`（`B1-C1/C2/C3`） | 拦截 `B1-C3`（`DEAD_EXPORT`） | **3/3**（195.9s） / **3/3**（189.6s） | **3/3**（181.8s） / **3/3**（188.5s） | 召回 100% 持平，且静态左移拦截死代码 |
+   | `r1-verify`（`B1-V1/V2`） | 拦截 `B1-V1`（`ERROR`）+ `B1-V2`（`WARN`） | **2/2**（98.7s） / **2/2**（94.5s） | **2/2**（129.9s） / **2/2**（95.1s） | 召回 100% 持平，且静态预检直接前置拦截 |
+   | `r2` 微复核 vs 全量复审（`B1-R2-C1`） | delta hunk 校验 | **1/1**（15.8s） / **1/1**（16.0s） | **1/1**（23.0s） / **1/1**（22.0s） | 定点微复核 100% 拦截假修复，耗时降 **29.3%** |
+   | **合计（6 处盲注 × K=2 = 12 项次）** | **静态前置命中 3/6** | **12/12（100%）** | **12/12（100%）** | **达标（不低于旧版基线）** |
+
+4. **靶 A · 18 文件真实特性单轮审查与效率硬指标实测（`chat-history-batch-delete` `b32bfced`，模型：`pro`）**：
+   * **单轮墙钟耗时**：**312.9s（5.22 分钟）**，远低于 `≤ 15 分钟` 预算，较 Schema 5 同特性实跑的 **134.2 分钟** 压降 **96.1%**。
+   * **真实产品缺陷全召回**：阶段 4 `qa-rules.mjs` 静态直接命中 **10 处**（2 处 `UNGUARDED_GLOBAL_ESC` + 8 处 `TOUCH_TARGET_LT_44`）；单轮子代理在未截断 `code-only.diff`（175,328 B）上一次性识别 **19 条**阻断/高风险真实缺陷，100% 覆盖 ADR-0077 列举的 Esc 冒泡、视频/命理死链、`<44px` 触控热区、动效/减动效缺失与隐藏已选项丢弃，且无任何 `coverage.units` 翻译税与多轮拉锯。
+   * **机器状态体积与人机摩擦**：`_qa/state.json` 实测 **3,390 B（3.3 KB）**（远低于 `< 30 KB` 红线），执行期间中途授权弹窗 **0 次**。
 
 ## 附录：Schema 6 极简 JSON 契约（仅 3 份小文件）
 

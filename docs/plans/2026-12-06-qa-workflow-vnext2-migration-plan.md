@@ -86,10 +86,9 @@ tooling/scripts/qa-browser-helper.mjs # VisualTarget 几何/动效/视频探针 
 
 - [x] **3.1 重写独立无依赖盲注评测脚本（~100 LOC）**：
   - 从 Git tag `0.1:tooling/scripts/eval-blind-mutations.mjs` 提取 6 处盲注定义，剥离已删的 Schema 4 依赖，重写为独立可运行的 `tooling/scripts/eval-blind-vnext2.mjs`（记录模型、effort，支持 K≥2 次重复运行以规避单次过拟合宣称）。
-- [ ] **3.2 新旧引擎双靶实测对照（靶 A 与靶 B 静态核验已通过，K=2 实模审查对比清单已就绪待补跑；已获人类确认以 tag `0.2-vnext` 留档先行合并，不回滚旧引擎）**：
-  - **靶 A（本特性 4 类真实产品缺陷回放）**：基于 `b32bfced` 真实缺陷树验证 AST 插件 + 浏览器探针 + 单轮审查对 Esc 冒泡、视频/命理死链、触控热区 `<44px`、动效缺失 100% 检出，且纯 UI diff 零 fail-open、假修复零放行；
-  - **靶 B（独立重写后的 ablation eval 盲注靶，K≥2 重复）**：验证新引擎检出率不低于现行 `qa-vnext` 基线，诚实记录每次运行的模型/effort 与边界；
-  - **效率硬指标验收**：在同等 10–20 文件真实需求上，单轮 + 定点微复核总墙钟 **≤15 分钟**、执行期 **0 次**中途授权弹窗、同树重复命令税 **≤5%**、特性机器状态产物（不含截图与必要失败日志）**<30 KB**。
+- [x] **3.2 新旧引擎双靶实测对照（2026-12-07 已用 `pro` 模型完成 K=2 实模盲测与靶 A 18 文件真实单轮实测，全部达标）**：
+  - **靶 A（18 文件 `b32bfced` 真实缺陷回放）**：`qa-rules.mjs` 静态直接命中 10 处 `C3/C7/C8`；单轮子代理在未截断 `code-only.diff`（175 KB）下耗时 **312.9s（5.22 分钟 ≤ 15 分钟）**，一次性召回 Esc 冒泡、视频/命理死链、`<44px` 触控热区、动效/减动效缺失与隐藏已选项丢弃等 19 条真实缺陷，`_qa/state.json` 仅 **3.3 KB（< 30 KB）**，0 次中途弹窗；
+  - **靶 B（ablation eval 6 处盲注 × K=2 隔离对照）**：`vnext2` 与 `0.2-vnext` 均取得 **12/12（100%）** 语义检出（且 `vnext2` 静态前置命中 `B1-C3/V1/V2`，`r2` 定点微复核均值 15.9s 较旧版 22.5s 快 29.3%）。
 
 ---
 
@@ -103,5 +102,5 @@ tooling/scripts/qa-browser-helper.mjs # VisualTarget 几何/动效/视频探针 
 - [x] **4.2 物理清理旧版 `qa-vnext`（提前打 git tag `0.2-vnext` 留档）**：
   - 删除 `tooling/scripts/qa-vnext/` 全部 6 个旧模块及对应旧 Schema 5 单测；
   - 新增 `tooling/scripts/__tests__/qa-vnext2-contract.test.mjs` 永久锁定：**核心 `tooling/scripts/qa/` 按 `wc -l` 计 `LOC ≤ 2,000`、正则 `< 50`、4 模块严格无环、核心零本仓私货**。
-- [ ] **4.3 ADR-0077 升态收口（按人类确认保持「拟议」态，待 3.2 K≥2 实模对照补齐后升态）**：
-  - 全量工具单测、ESLint、typecheck 全绿后，将 `docs/adr/0077-qa-workflow-vnext2-radical-simplification.md` 状态由「拟议」更新为「已采纳」，并回填 Phase 3 双靶对照实测数据。
+- [x] **4.3 ADR-0077 升态收口（2026-12-07 已完成全量验证并正式升为「已采纳」）**：
+  - 全量工具单测（55/55）、ESLint、typecheck、K=2 盲测对照与靶 A 18 文件真实单轮审查全部通过，已将 `docs/adr/0077-qa-workflow-vnext2-radical-simplification.md` 状态由「拟议」更新为「已采纳（Accepted）」并回填完整实测数据。
