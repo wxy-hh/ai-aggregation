@@ -509,4 +509,50 @@ describe('历史大厅布局升级与批量删除 (ADR-0076)', () => {
     });
     expect(screen.queryByTestId('history-batch-action-bar')).not.toBeInTheDocument();
   });
+
+  it('列表视图清洗摘要中的 Markdown 标记，并支持按时间分组三态全选', () => {
+    searchParamsRef.current = new URLSearchParams('view=list');
+    useHistoryStore.setState({
+      items: [
+        {
+          ...chatItem('chat-md', '周报模板'),
+          preview: '# 通用周报 ## 本周完成 - **任务执行**：落地改版',
+          date: '刚刚',
+        },
+        {
+          ...chatItem('chat-today-2', '计划整理'),
+          date: '刚刚',
+        },
+        {
+          ...voiceItem('voice-old', '历史录音'),
+          date: '昨天 16:40',
+        },
+      ],
+    });
+
+    render(<HistoryWorkspace />);
+
+    const mdRow = screen.getByTestId('history-list-row-chat-md');
+    expect(mdRow).toHaveTextContent('通用周报 本周完成 · 任务执行：落地改版');
+    expect(mdRow).not.toHaveTextContent('**');
+    expect(screen.getByText('今天')).toBeInTheDocument();
+    expect(screen.getByText('昨天')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('history-batch-manage-button'));
+    const todayGroupCheckbox = screen.getByLabelText('选择今天分组全部记录') as HTMLInputElement;
+    expect(todayGroupCheckbox.checked).toBe(false);
+    expect(todayGroupCheckbox.indeterminate).toBe(false);
+
+    // 选中「今天」分组中的 1 条 → 分组复选框进入半选态 indeterminate
+    fireEvent.click(screen.getByTestId('select-record-chat-md'));
+    expect(todayGroupCheckbox.checked).toBe(false);
+    expect(todayGroupCheckbox.indeterminate).toBe(true);
+
+    // 点击分组复选框 → 全选「今天」分组的 2 条，不影响「昨天」分组
+    fireEvent.click(todayGroupCheckbox);
+    expect(todayGroupCheckbox.checked).toBe(true);
+    expect(todayGroupCheckbox.indeterminate).toBe(false);
+    expect(screen.getByTestId('select-record-chat-today-2')).toBeChecked();
+    expect(screen.getByTestId('select-record-voice-old')).not.toBeChecked();
+  });
 });
