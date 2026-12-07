@@ -9,16 +9,20 @@
  * - `captureTargetGeometry()`：硬断言后优先元素 `locator.screenshot()`，失败才按实际 DPR 退化裁剪视口；
  * - `captureMobileGeometry()`：在显式目标截图外增加移动视口设置与复位；
  * - `withAnonymousContext()`：为未登录或需清存储用例创建独立无痕上下文，并在结束或异常时强制关闭，不污染管理员会话。
+ * - `assertTouchTargets44()` / `assertMotionDefined()` / `assertMediaUrlsValid()`：触控热区、动效收敛与媒体/链接探活。
+ * - `ego-browser nodejs` 内联代码硬约束：脚本经 stdin 注入执行且默认 cwd=/、不继承环境变量且禁止外部相对 import；
+ *   因此内联脚本中若需读取本仓文件或调用工具，必须以 `resolveRepoRoot()` 或绝对路径显式定位，且严禁劫持 `window.fetch`。
  * - 精确 390px 且含真实点击时优先原生 Playwright；仅复用桌面登录态时使用 ego-browser。
  */
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync, inflateSync } from 'node:zlib';
-import { redactSensitiveText } from './qa-vnext/ts-ast-lint.mjs';
+import { redactSensitiveText } from './qa/falsify.mjs';
 
 /** 仓库根绝对路径；不依赖 process.cwd() */
 export function resolveRepoRoot() {
@@ -35,10 +39,14 @@ function normalizeBaseUrl(value) {
   }
 }
 
-/** 优先读取 QA_WEB_URL，否则通过 dev-port 的实际探活结果解析地址 */
+/** 优先读取 QA_WEB_URL，否则通过项目级 dev-port 探活解析地址 */
 export async function resolveBaseUrl({ root = resolveRepoRoot(), env = process.env } = {}) {
   if (env.QA_WEB_URL) return normalizeBaseUrl(env.QA_WEB_URL);
-  const result = spawnSync(process.execPath, [path.join(root, 'tooling/scripts/dev-port.mjs'), '--probe'], {
+  const devPortPath = path.join(root, 'tooling/scripts/dev-port.mjs');
+  if (!existsSync(devPortPath)) {
+    throw new Error('未设置 QA_WEB_URL 且项目不存在 tooling/scripts/dev-port.mjs，请通过环境变量 QA_WEB_URL 指定目标地址');
+  }
+  const result = spawnSync(process.execPath, [devPortPath, '--probe'], {
     cwd: root,
     env,
     encoding: 'utf8',
@@ -448,8 +456,8 @@ export async function withAnonymousContext(browser, fn, contextOptions = {}) {
  * v4.1 · 决策 5：阶段 5 通用浏览器黑匣子诊断（双栈）。
  *
  * 包装 fn：fn 抛错时在 <featureDir>/_qa/debug/ 落盘一份已脱敏的诊断现场，
- * fn 正常返回时不落盘（失败/成功双态）。`_qa/debug/` 不在 computeQaArtifactsDigest
- * 的 qa-plan.md/scripts/screenshots 三目录内，也不在快照 featureFiles 内，故不污染指纹与对账。
+ * fn 正常返回时不落盘（失败/成功双态）。`_qa/debug/` 不在代码作用域
+ * `computeCodeTreeOid` 范围内，故不污染代码指纹与对账。
  *
  * - Playwright 分支：page.on('response'/'console'/'pageerror') 采最近 5 条 HTTP>=400 与最近 5 条报错；
  * - ego-browser 分支：page.cdp 先试探 Network.enable，能订阅则 best-effort 采响应体；
@@ -616,4 +624,114 @@ export async function withFailureDiagnostics(page, fn, options = {}) {
   // 整段统一脱敏一次：URL 查询串、高熵令牌、堆栈中的凭据一律替换为 [REDACTED]
   await writeFile(diagPath, redactSensitiveText(raw), 'utf8');
   throw thrown;
+}
+
+/**
+ * 触控热区 ≥44×44px 浏览器实测探针（覆盖显式尺寸与 after:-inset 伪元素扩展热区）
+ * @param {object} page 浏览器页面对象
+ * @param {{ selectors?: string[], minPx?: number, ignoreHidden?: boolean }} [options]
+ */
+export async function assertTouchTargets44(page, {
+  selectors = ['button', 'a[href]', '[role="button"]'],
+  minPx = 44,
+  ignoreHidden = true,
+} = {}) {
+  if (typeof page?.evaluate !== 'function') throw new Error('assertTouchTargets44 需要有效的 page.evaluate');
+  const violations = await page.evaluate(({ sels, minSize, skipHidden }) => {
+    const bad = [];
+    for (const el of document.querySelectorAll(sels.join(','))) {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+      if (skipHidden && !visible) continue;
+      const afterStyle = getComputedStyle(el, '::after');
+      const hasAfterExpansion = afterStyle && afterStyle.content && afterStyle.content !== 'none'
+        && afterStyle.position === 'absolute'
+        && (parseFloat(afterStyle.width) >= minSize && parseFloat(afterStyle.height) >= minSize);
+      if (hasAfterExpansion) continue;
+      if (rect.width < minSize || rect.height < minSize) {
+        bad.push({
+          tag: el.tagName.toLowerCase(),
+          testId: el.getAttribute('data-testid') || '',
+          label: el.getAttribute('aria-label') || (el.textContent || '').trim().slice(0, 32),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        });
+      }
+    }
+    return bad;
+  }, { sels: selectors, minSize: minPx, skipHidden: ignoreHidden });
+
+  if (violations.length) {
+    throw new Error(`TOUCH_TARGET_LT_${minPx}：发现 ${violations.length} 个交互控件低于 ${minPx}px：${JSON.stringify(violations)}`);
+  }
+  return { ok: true, minPx };
+}
+
+/**
+ * 动效曲线与 reduced-motion 实测探针（校验声明了非零且 ≤maxMs 的过渡/动画）
+ * @param {object} page 浏览器页面对象
+ * @param {{ selector: string, maxMs?: number }} options
+ */
+export async function assertMotionDefined(page, { selector, maxMs = 300 } = {}) {
+  if (!selector) throw new Error('assertMotionDefined 缺少 selector 参数');
+  const info = await page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return null;
+    const style = getComputedStyle(el);
+    const parseMs = (raw) => Math.max(0, ...String(raw || '0s').split(',').map((s) => {
+      const t = s.trim();
+      const val = t.endsWith('ms') ? parseFloat(t) : parseFloat(t) * 1000;
+      return Number.isFinite(val) ? val : 0;
+    }));
+    return {
+      transitionMs: parseMs(style.transitionDuration),
+      animationMs: parseMs(style.animationDuration),
+      reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false,
+    };
+  }, selector);
+  if (!info) throw new Error(`MOTION_TARGET_MISSING：未找到动效目标元素 ${selector}`);
+  const effectiveMs = Math.max(info.transitionMs, info.animationMs);
+  if (!Number.isFinite(effectiveMs) || (!info.reducedMotion && (effectiveMs <= 0 || effectiveMs > maxMs))) {
+    throw new Error(`MOTION_OUT_OF_BUDGET：${selector} 动效时长 ${effectiveMs}ms 不在 (0, ${maxMs}]ms 范围内`);
+  }
+  return { ok: true, ...info, effectiveMs };
+}
+
+/**
+ * 媒体与导航链接 DOM 静态探针（拦截图片加载失败、视频无源/解码错/无可用源、空 href、跨域或命中禁用前缀的链接）
+ * @param {object} page 浏览器页面对象
+ * @param {{ selector?: string, allowExternal?: boolean, forbiddenHrefPrefixes?: string[] }} [options]
+ */
+export async function assertMediaUrlsValid(page, { selector = 'img, video, a[href]', allowExternal = true, forbiddenHrefPrefixes = [] } = {}) {
+  if (typeof page?.evaluate !== 'function') throw new Error('assertMediaUrlsValid 需要有效的 page.evaluate');
+  const broken = await page.evaluate(({ sel, allowExt, forbiddenPrefixes }) => {
+    const list = [];
+    for (const el of document.querySelectorAll(sel)) {
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'img') {
+        const src = el.getAttribute('src') || '';
+        if (!src || (el.complete && el.naturalWidth === 0)) list.push({ tag, src, reason: '图片加载失败或 naturalWidth=0' });
+      } else if (tag === 'video') {
+        const src = el.getAttribute('src') || el.querySelector('source')?.getAttribute('src') || '';
+        if (!src || el.error || (el.readyState === 0 && el.networkState === 3)) {
+          list.push({ tag, src, reason: '视频源缺失、无可用源或解码出错' });
+        }
+      } else if (tag === 'a') {
+        const href = (el.getAttribute('href') || '').trim();
+        if (!href || href === '#' || href.startsWith('javascript:')) {
+          list.push({ tag, href, reason: '链接目标为空或无效占位' });
+        } else if (forbiddenPrefixes.some((p) => href.startsWith(p))) {
+          list.push({ tag, href, reason: '链接命中禁止前缀（疑为错误占位或死链）' });
+        } else if (!allowExt && /^https?:\/\//i.test(href) && !href.startsWith(location.origin)) {
+          list.push({ tag, href, reason: '不允许跨域外链' });
+        }
+      }
+    }
+    return list;
+  }, { sel: selector, allowExt: allowExternal, forbiddenPrefixes: forbiddenHrefPrefixes });
+  if (broken.length) {
+    throw new Error(`BROKEN_MEDIA_OR_LINK：发现 ${broken.length} 处媒体或链接异常：${JSON.stringify(broken)}`);
+  }
+  return { ok: true };
 }

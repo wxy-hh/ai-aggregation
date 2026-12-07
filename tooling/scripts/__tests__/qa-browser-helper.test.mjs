@@ -356,7 +356,7 @@ async function fakeFeature(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(path.join(dir, 'scripts'), { recursive: true });
   await mkdir(path.join(dir, 'screenshots'), { recursive: true });
-  await writeFile(path.join(dir, 'qa-plan.md'), 'QA Schema: 4\n## 交付验证\n| 命令 | 证据 |\n| --- | --- |\n| `pnpm test` | 待执行 |\n');
+  await writeFile(path.join(dir, 'spec.md'), '# 测试夹具\n## 交付命令\n构建豁免：单测\n```bash\npnpm test\n```\n');
   await writeFile(path.join(dir, 'scripts', 'tc01.mjs'), 'console.log("ok");\n');
   await writeFile(path.join(dir, 'screenshots', 'TC01.png'), 'png1');
   return dir;
@@ -471,7 +471,7 @@ test('V4.1-TC05-2 Playwright 分支采满 5 条上限；注入 0 条为明确空
 
 test('V4.1-TC05-3 诊断文本统一 redactSensitiveText 掩码、不含请求/响应头、响应体只截 250 字', async (t) => {
   const { withFailureDiagnostics } = await import(HELPER.href);
-  const { redactSensitiveText } = await import(new URL('../qa-vnext/ts-ast-lint.mjs', import.meta.url).href);
+  const { redactSensitiveText } = await import(new URL('../qa/falsify.mjs', import.meta.url).href);
   const feature = await fakeFeature(t);
   const longBody = 'A'.repeat(400);
   const page = fakePlaywrightPage({
@@ -553,25 +553,135 @@ test('V4.1-TC05-4 ego 分支 Network.enable 失败降级 performance、不劫持
   assert.match(text2, /ego-body/, '可订阅态未采到响应体');
 });
 
-test('V4.1-TC05-5 _qa/debug/ 写入前后 computeQaTreeOid 逐字不变，scripts/screenshots 边界反例', async (t) => {
+test('V4.1-TC05-5 _qa/debug/ 写入前后代码作用域 computeCodeTreeOid 逐字不变，修改源码改变指纹', async (t) => {
   const { withFailureDiagnostics } = await import(HELPER.href);
-  const { computeQaTreeOid } = await import(new URL('../qa-vnext/git-snapshot.mjs', import.meta.url).href);
-  const repoRoot = path.resolve('.');
-  const feature = await fakeFeature(t);
-  const before = await computeQaTreeOid(repoRoot, feature);
+  const { computeCodeTreeOid } = await import(new URL('../qa/core-git.mjs', import.meta.url).href);
+  const { execFileSync } = await import('node:child_process');
+  const osMod = await import('node:os');
+  const tmpRepo = await mkdtemp(path.join(osMod.default.tmpdir(), 'qa-bh-oid-'));
+  t.after(() => rm(tmpRepo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: tmpRepo });
+  execFileSync('git', ['config', 'user.email', 'qa@example.com'], { cwd: tmpRepo });
+  execFileSync('git', ['config', 'user.name', 'QA'], { cwd: tmpRepo });
+  await mkdir(path.join(tmpRepo, 'src'), { recursive: true });
+  await writeFile(path.join(tmpRepo, 'src', 'index.ts'), 'export const v = 1;\n');
+  execFileSync('git', ['add', '.'], { cwd: tmpRepo });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo });
+
+  const feature = path.join(tmpRepo, '.scratch', 'demo');
+  await mkdir(path.join(feature, '_qa', 'debug'), { recursive: true });
+  const before = await computeCodeTreeOid(tmpRepo, ['src']);
   const page = fakePlaywrightPage();
   try { await withFailureDiagnostics(page, () => { throw new Error('x'); }, { featureDir: feature }); } catch { /* 预期 */ }
   assert.ok((await diagFiles(feature)).length > 0, '诊断未落盘');
-  const after = await computeQaTreeOid(repoRoot, feature);
-  assert.equal(after, before, '_qa/debug/ 写入改变了 computeQaTreeOid');
+  assert.equal(await computeCodeTreeOid(tmpRepo, ['src']), before, '_qa/debug/ 写入不应改变 codeTreeOid');
 
-  // 边界反例：同一诊断写进 scripts/ 或 screenshots/ 会改变指纹
-  const feature2 = await fakeFeature(t);
-  const before2 = await computeQaTreeOid(repoRoot, feature2);
-  await writeFile(path.join(feature2, 'scripts', 'diag.txt'), 'diag');
-  assert.notEqual(await computeQaTreeOid(repoRoot, feature2), before2, '写入 scripts/ 应改变指纹');
-  const feature3 = await fakeFeature(t);
-  const before3 = await computeQaTreeOid(repoRoot, feature3);
-  await writeFile(path.join(feature3, 'screenshots', 'diag.txt'), 'diag');
-  assert.notEqual(await computeQaTreeOid(repoRoot, feature3), before3, '写入 screenshots/ 应改变指纹');
+  // 边界正例：修改代码作用域内源码文件必须改变 codeTreeOid
+  await writeFile(path.join(tmpRepo, 'src', 'index.ts'), 'export const v = 2;\n');
+  assert.notEqual(await computeCodeTreeOid(tmpRepo, ['src']), before, '修改源码必须改变 codeTreeOid');
+});
+
+test('vNext2-Probes(P0-9 & P1-5): 在真实执行回调的 DOM 替身下验证探针逻辑与缺失 dev-port 兜底', async (t) => {
+  const { assertTouchTargets44, assertMotionDefined, assertMediaUrlsValid, resolveBaseUrl } = await import(HELPER.href);
+  const osMod = await import('node:os');
+
+  async function withFakeDom(domImpl, fn) {
+    const prev = {
+      document: globalThis.document,
+      getComputedStyle: globalThis.getComputedStyle,
+      window: globalThis.window,
+      location: globalThis.location,
+    };
+    Object.assign(globalThis, domImpl);
+    try {
+      return await fn({ evaluate: async (cb, arg) => cb(arg) });
+    } finally {
+      for (const [k, v] of Object.entries(prev)) {
+        if (v === undefined) delete globalThis[k];
+        else globalThis[k] = v;
+      }
+    }
+  }
+
+  const mkBtn = ({ w, h, afterW = null, afterH = null, testId = 'btn' }) => ({
+    tagName: 'BUTTON',
+    textContent: '操作',
+    getAttribute: (k) => (k === 'data-testid' ? testId : null),
+    getBoundingClientRect: () => ({ width: w, height: h }),
+    _style: { visibility: 'visible', display: 'inline-flex' },
+    _after: afterW ? { content: '""', position: 'absolute', width: `${afterW}px`, height: `${afterH}px` } : { content: 'none', position: 'static', width: '0px', height: '0px' },
+  });
+
+  // 1) assertTouchTargets44: 宽 44px 高 16px 的残缺伪元素必须被拦截（不能用 || 放行）
+  await withFakeDom({
+    document: { querySelectorAll: () => [mkBtn({ w: 24, h: 16, afterW: 44, afterH: 16, testId: 'bad-after' })] },
+    getComputedStyle: (el, pseudo) => (pseudo === '::after' ? el._after : el._style),
+  }, async (page) => {
+    await assert.rejects(() => assertTouchTargets44(page), /TOUCH_TARGET_LT_44.*bad-after/);
+  });
+
+  await withFakeDom({
+    document: { querySelectorAll: () => [mkBtn({ w: 28, h: 28, afterW: 44, afterH: 44 })] },
+    getComputedStyle: (el, pseudo) => (pseudo === '::after' ? el._after : el._style),
+  }, async (page) => {
+    assert.deepEqual(await assertTouchTargets44(page), { ok: true, minPx: 44 });
+  });
+
+  // 2) assertMotionDefined: 空串/NaN 必须被拦截（不能 NaN 静默放行），200ms 与 reduced-motion 放行
+  await withFakeDom({
+    document: { querySelector: () => ({}) },
+    getComputedStyle: () => ({ transitionDuration: '', animationDuration: 'invalid' }),
+    window: { matchMedia: () => ({ matches: false }) },
+  }, async (page) => {
+    await assert.rejects(() => assertMotionDefined(page, { selector: '.bar' }), /MOTION_OUT_OF_BUDGET/);
+  });
+
+  await withFakeDom({
+    document: { querySelector: () => ({}) },
+    getComputedStyle: () => ({ transitionDuration: '200ms', animationDuration: '0s' }),
+    window: { matchMedia: () => ({ matches: false }) },
+  }, async (page) => {
+    const ok = await assertMotionDefined(page, { selector: '.bar' });
+    assert.equal(ok.effectiveMs, 200);
+  });
+
+  // 3) assertMediaUrlsValid: 真实检测 video readyState=0 & networkState=3、碎裂 img 与禁止前缀链接
+  const mkEl = (tag, attrs, extra = {}) => ({
+    tagName: tag.toUpperCase(),
+    getAttribute: (k) => attrs[k] ?? null,
+    querySelector: () => null,
+    ...extra,
+  });
+  await withFakeDom({
+    document: {
+      querySelectorAll: () => [
+        mkEl('video', { src: '/v.mp4' }, { readyState: 0, networkState: 3, error: null }),
+        mkEl('a', { href: '/search?q=broken' }),
+      ],
+    },
+    location: { origin: 'http://localhost:3000' },
+  }, async (page) => {
+    await assert.rejects(
+      () => assertMediaUrlsValid(page, { forbiddenHrefPrefixes: ['/search'] }),
+      /BROKEN_MEDIA_OR_LINK/,
+    );
+  });
+
+  await withFakeDom({
+    document: {
+      querySelectorAll: () => [
+        mkEl('img', { src: '/ok.png' }, { complete: true, naturalWidth: 120 }),
+        mkEl('video', { src: '/v.mp4' }, { readyState: 4, networkState: 1, error: null }),
+        mkEl('a', { href: '/history' }),
+      ],
+    },
+    location: { origin: 'http://localhost:3000' },
+  }, async (page) => {
+    assert.deepEqual(await assertMediaUrlsValid(page, { forbiddenHrefPrefixes: ['/search'] }), { ok: true });
+  });
+
+  // 4) P1-5: 跨项目缺少 dev-port.mjs 时给出通用错误提示而非子进程 ENOENT
+  const foreignRoot = await mkdtemp(path.join(osMod.default.tmpdir(), 'qa-bh-nodp-'));
+  t.after(() => rm(foreignRoot, { recursive: true, force: true }));
+  await assert.rejects(() => resolveBaseUrl({ root: foreignRoot, env: {} }), /未设置 QA_WEB_URL/);
 });

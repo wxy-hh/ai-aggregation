@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * QA 工作流 v4.1 · Worktree-First 治理工具（US-3 / TC03）。
+ * QA 工作流 vNext2（Schema 6）· Worktree-First 治理工具。
  *
  * 两个子命令：
  *   create <feature> [--link-env <relPath>]  建独立 worktree + 可选环境文件软链，不装依赖、不销毁遗留 worktree
@@ -11,24 +11,21 @@
  * - --apply 前置只读预检三项（可 ff / worktree 干净 / branch -d 合法性）任一为假即零写停下，
  *   打印 git diff --stat 摘要与 3 条人工收口命令，绝不自动 rebase、绝不自动清理。
  * - 预检全真只做确定性链：merge --ff-only → 归档 .scratch/<feature>/ → worktree remove → 小写 branch -d。
- * - ff-only 零源码改动时凭 evidenceTree + qaArtifactsDigest 双指纹未变 + 既有 exit 0 交付日志放行，
- *   不重跑全量交付命令、不重跑阶段 6。当前 evidenceTree 取自 _qa/spec-review-checklist.json
- *   （与 qa-run 日志 # tree: 同为 computeEvidenceTreeDigest 口径），历史双指纹取自 qa-run 落盘的
- *   # tree: 与 # qa-artifacts:，绝不拿 review-package.json 的 treeDigest（computeTreeDigest，含非契约文档）
- *   冒充行为证据树，也不从当前快照反查历史指纹造成恒等自证。
+ * - ff-only 零源码改动时凭单一 codeTreeOid 未变且存在同 codeTreeOid 的 exit 0 校验/交付日志放行，
+ *   不重跑全量交付命令、不重跑已封存单轮审查。当前 codeTreeOid 取自 _qa/state.json。
  * - --apply 在合入前对已配置 origin 的仓库刷新远端跟踪 ref；只读预演（不带 --apply）绝不写。
  * - .scratch/ 被 .gitignore 忽略，git status 看不见 ignored 文件；预检显式扫描其他特性的
  *   .scratch/<other>/ 目录，避免 git worktree remove 静默删除其 QA 产物。
  * - 不提供 --confirm-word；「对话二次确认」由「不带 --apply 零写预演 / 带 --apply 才写」对照承担。
  *
- * 本模块只用 node: 内置模块与相对 import（零外部依赖），并与安装模板逐字节同步。
+ * 本模块只用 node: 内置模块与相对 import（零外部依赖），供 setup-qa-workflow 单源直接分发（ADR-0077）。
  */
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, symlinkSync, mkdirSync, cpSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { ROUND_STATE_FILE } from './qa-vnext/review-engine.mjs';
+import { STATE_FILE } from './qa/core-git.mjs';
 
 export const WORKTREE_USAGE = [
   '用法: node tooling/scripts/qa-worktree.mjs <create|finish> <feature> [选项]',
@@ -133,13 +130,10 @@ function worktreeClean(wtPath, feature = null) {
 }
 
 /**
- * ff-only 零源码改动「沿用既有绿灯」判定（纯函数，供直测真/假双态）。
+ * ff-only 零源码改动「沿用既有绿灯」判定（纯函数，对齐 Schema 6 单 OID 口径）。
  *
- * 语义对齐 spec.md:61 / qa-plan.md TC03-5：仅当历史双指纹（qa-run 日志封存的
- * # tree: + # qa-artifacts:）与当前双指纹（spec-review-checklist.json 的 evidenceTree +
- * review-package.json 的 qaArtifactsDigest）逐字相等、且存在同 tree 的 exit 0 交付日志时才放行；
- * 任一改动或缺失即不放行。
- * 「不放行」只影响放行声明，不改变确定性 ff-only 链本身（--apply 从不重跑交付命令）。
+ * 仅当历史日志的 codeTreeOid 与当前 _qa/state.json 的 codeTreeOid 一致、且存在同 tree 的 exit 0 日志时才放行；
+ * 任一缺失或变更即不放行。「不放行」只影响声明文案，不阻断确定性 ff-only 链。
  */
 export function ffOnlyReuseDecision({
   priorEvidenceTree, priorQaArtifactsDigest, evidenceTree, qaArtifactsDigest, greenDeliveryLog,
@@ -149,25 +143,17 @@ export function ffOnlyReuseDecision({
   if (!allPresent) {
     return { reuse: false, reason: '缺少历史或当前指纹记录，无可沿用的同 tree 绿灯证据' };
   }
-  if (priorEvidenceTree !== evidenceTree || priorQaArtifactsDigest !== qaArtifactsDigest) {
-    return { reuse: false, reason: '双指纹已变（evidenceTree 或 qaArtifactsDigest 不再一致），不沿用既有绿灯放行' };
+  if (priorEvidenceTree !== evidenceTree || (qaArtifactsDigest && priorQaArtifactsDigest && priorQaArtifactsDigest !== qaArtifactsDigest)) {
+    return { reuse: false, reason: 'codeTreeOid 或产物指纹已变，不沿用既有绿灯放行' };
   }
   if (!greenDeliveryLog) {
-    return { reuse: false, reason: '未发现同 tree 的 exit 0 交付日志，不沿用既有绿灯放行' };
+    return { reuse: false, reason: '未发现同 codeTreeOid 的 exit 0 日志，不沿用既有绿灯放行' };
   }
-  return { reuse: true, reason: '双指纹未变且有同 tree exit 0 交付日志，沿用既有绿灯放行' };
+  return { reuse: true, reason: 'codeTreeOid 未变且存在同 tree exit 0 日志，沿用既有绿灯放行' };
 }
 
 /**
- * 只读采集放行判定所需的历史/当前指纹与绿灯日志。
- * - 当前 evidenceTree：.scratch/<feature>/_qa/spec-review-checklist.json 的 evidenceTree
- *   （acceptance 落盘，口径为 computeEvidenceTreeDigest，与 qa-run 日志 # tree: 同源）；
- * - 当前 qaArtifactsDigest：_qa/review-package.json 的 qaArtifactsDigest（computeQaArtifactsDigest）；
- * - 历史双指纹：qa-run 落盘的 evidence/*.log 中 exit 0 日志的 `# tree:` 与 `# qa-artifacts:`。
- *   v4.1 起 qa-run 正式写这两个头字段，二者缺任一即视为无有效历史指纹，不放行；
- *   绝不从当前快照 manifest 反查 qaArtifactsDigest（那只是当前值的恒等自证）。
- * 优先匹配与当前 evidenceTree 一致的绿灯日志，避免早期旧日志遮蔽最终交付日志。
- * 缺文件不抛错，返回 null 字段交由纯函数判为不放行。
+ * 只读采集 Schema 6 放行判定所需的历史日志与当前 codeTreeOid（兼容读取 _qa/state.json 与 _qa/logs/*.log）。
  */
 function readReuseFingerprints(repo, feature) {
   const result = {
@@ -175,26 +161,28 @@ function readReuseFingerprints(repo, feature) {
     evidenceTree: null, qaArtifactsDigest: null, greenDeliveryLog: false,
   };
   const featureRoot = path.join(repo, '.scratch', feature);
-  const roundStatePath = path.join(featureRoot, ROUND_STATE_FILE);
-  if (existsSync(roundStatePath)) {
+  const statePath = path.join(featureRoot, STATE_FILE);
+  if (existsSync(statePath)) {
     try {
-      const data = JSON.parse(readFileSync(roundStatePath, 'utf8'));
-      if (typeof data.codeTreeOid === 'string' && data.codeTreeOid) result.evidenceTree = data.codeTreeOid;
-      if (typeof data.qaTreeOid === 'string' && data.qaTreeOid) result.qaArtifactsDigest = data.qaTreeOid;
+      const data = JSON.parse(readFileSync(statePath, 'utf8'));
+      const oid = data.lastCheck?.codeTreeOid || data.review?.codeTreeOid || data.baseTreeOid || null;
+      if (typeof oid === 'string' && oid) {
+        result.evidenceTree = oid;
+        result.qaArtifactsDigest = oid;
+      }
     } catch { /* 状态不可解析视为缺字段 */ }
   }
-  const evidenceDir = path.join(featureRoot, 'evidence');
-  if (existsSync(evidenceDir)) {
+  for (const logDir of [path.join(featureRoot, '_qa', 'logs'), path.join(featureRoot, 'evidence')]) {
+    if (!existsSync(logDir)) continue;
     let fallback = null;
-    for (const name of readdirSync(evidenceDir).sort()) {
+    for (const name of readdirSync(logDir).sort()) {
       if (!name.endsWith('.log')) continue;
       let text = '';
-      try { text = readFileSync(path.join(evidenceDir, name), 'utf8'); } catch { continue; }
+      try { text = readFileSync(path.join(logDir, name), 'utf8'); } catch { continue; }
       if (!/^# exit: 0\s*$/m.test(text)) continue;
-      const tree = text.match(/^# (?:codeTreeOid|tree):\s*(\S+)\s*$/m)?.[1] ?? null;
-      const artifacts = text.match(/^# (?:qaTreeOid|qa-artifacts):\s*(\S+)\s*$/m)?.[1] ?? null;
-      if (!tree || !artifacts) continue;
-      const candidate = { priorEvidenceTree: tree, priorQaArtifactsDigest: artifacts, greenDeliveryLog: true };
+      const tree = text.match(/^# codeTreeOid:\s*(\S+)\s*$/m)?.[1] ?? null;
+      if (!tree) continue;
+      const candidate = { priorEvidenceTree: tree, priorQaArtifactsDigest: tree, greenDeliveryLog: true };
       if (result.evidenceTree && tree === result.evidenceTree) {
         return { ...result, ...candidate };
       }
@@ -266,7 +254,7 @@ export function finishPreflight({ repoRoot, wtPath, branch, main, feature = null
 function manualCloseout(branch, main) {
   return [
     `1) git -C <主仓> merge --ff-only ${branch}  # 或人工 rebase 后再合入`,
-    `2) node tooling/scripts/qa-vnext/cli.mjs run .scratch/<feature> <标签> -- <交付命令>  # 重跑交付验证`,
+    `2) node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run <标签> -- <交付命令>  # 重跑交付验证`,
     `3) node tooling/scripts/qa-worktree.mjs finish <feature> --apply  # 预检全真后再收口`,
   ];
 }
@@ -450,17 +438,16 @@ function finishWorktree(repo, args) {
   }
   steps.push('git branch -d（小写 -d）');
 
-  // 放行声明由真实指纹判定驱动（不再是空实现的常量文案）：合入后读取主仓产物，
-  // 当前 evidenceTree 取 spec-review-checklist.json（行为证据树口径），历史取 qa-run 日志双头字段。
+  // 放行声明由真实 codeTreeOid 指纹判定驱动：合入后读取主仓 _qa/state.json 与日志。
   const reuse = ffOnlyReuseDecision(readReuseFingerprints(repo, args.feature));
   const lines = [
     `[finish --apply] 确定性 ff-only 链已执行（命令序列仅含 ff-only 合入、归档、worktree remove、branch -d）：`,
     ...steps.map((s, i) => `  ${i + 1}. ${s}`),
     '',
     reuse.reuse
-      ? `ff-only 零源码改动：evidenceTree + qaArtifactsDigest 双指纹未变，沿用既有同 tree、exit 0 交付日志放行；`
+      ? `ff-only 零源码改动：codeTreeOid 未变，沿用既有同 tree、exit 0 日志放行；`
       : `ff-only 零源码改动：${reuse.reason}；本次仅做确定性 ff-only 合入，不声明沿用既有绿灯。`,
-    '不重跑全量交付命令、不重跑已封存阶段 6 独立审查。',
+    '不重跑全量交付命令、不重跑已封存单轮独立审查。',
   ];
   return { code: 0, out: lines.join('\n'), err: '' };
 }

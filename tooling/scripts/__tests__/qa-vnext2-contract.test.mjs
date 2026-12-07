@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+
+const QA_DIR = path.resolve('tooling/scripts/qa');
+const FORBIDDEN_REPO_TOKENS = [
+  'apps/web', 'packages/', '@repo/', 'chunfen',
+  'history-workspace', 'chat-workspace', 'postgres:5432', 'dev-port', '44px',
+  'ego-browser', 'Q14',
+];
+
+test('vNext2-Contract-1: 核心 4 模块 LOC ≤2,000、正则 <50、严格无环且本仓私货 0 处', async () => {
+  const files = (await fs.readdir(QA_DIR)).filter((f) => f.endsWith('.mjs')).sort();
+  assert.deepEqual(files, ['cli.mjs', 'core-git.mjs', 'falsify.mjs', 'review-once.mjs']);
+
+  let totalLoc = 0;
+  let totalRegex = 0;
+  const graph = new Map();
+
+  for (const file of files) {
+    const src = await fs.readFile(path.join(QA_DIR, file), 'utf8');
+    totalLoc += src.split('\n').length - 1;
+    totalRegex += (src.match(/\/[^/\n*][^/\n]+\/[gimsuy]*/g) || []).length;
+    graph.set(file, [...src.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)].map((m) => m[1]));
+    for (const token of FORBIDDEN_REPO_TOKENS) {
+      assert.equal(src.includes(token), false, `${file} 禁止出现本仓私货标识：${token}`);
+    }
+  }
+
+  assert.ok(totalLoc <= 2000, `核心代码量超 2000 LOC 预算：${totalLoc}`);
+  assert.ok(totalRegex < 50, `核心正则数超 50 预算：${totalRegex}`);
+
+  const visiting = new Set();
+  const visited = new Set();
+  function dfs(node) {
+    if (visiting.has(node)) throw new Error(`检测到模块循环依赖：${node}`);
+    if (visited.has(node)) return;
+    visiting.add(node);
+    for (const dep of graph.get(node) ?? []) dfs(dep);
+    visiting.delete(node);
+    visited.add(node);
+  }
+  for (const file of files) dfs(file);
+});
+
+test('vNext2-Contract-2: 旧版 qa-vnext 目录已彻底物理清理', async () => {
+  await assert.rejects(() => fs.stat(path.resolve('tooling/scripts/qa-vnext')), /ENOENT/);
+});
+
+test('vNext2-Contract-3: 安装模板零本仓私货且零旧版 QA 符号残留', async () => {
+  const tplDir = path.resolve('.claude/skills/setup-qa-workflow/templates');
+  const legacyTokens = [
+    'qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'coverage.units',
+    'WAITING_HUMAN', 'review-report.md', 'qa-check', 'qa-run', 'verify-axis',
+    'Schema 4', 'Schema 5',
+  ];
+  const files = [];
+  async function walk(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else files.push(full);
+    }
+  }
+  await walk(tplDir);
+  assert.ok(files.length >= 6, '模板目录文件数量异常');
+  for (const full of files) {
+    const src = await fs.readFile(full, 'utf8');
+    const rel = path.relative(tplDir, full);
+    for (const token of FORBIDDEN_REPO_TOKENS) {
+      assert.equal(src.includes(token), false, `模板 ${rel} 禁止含本仓私货：${token}`);
+    }
+    for (const old of legacyTokens) {
+      assert.equal(src.includes(old), false, `模板 ${rel} 禁止残留旧版符号：${old}`);
+    }
+  }
+});
+
+test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版 Schema 4/5 与 qa-vnext 残留', async () => {
+  const targets = [
+    path.resolve('docs/agents/qa-workflow.md'),
+    path.resolve('docs/agents/qa-workflow-guide.md'),
+    path.resolve('docs/agents/issue-tracker.md'),
+  ];
+  async function collectDir(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await collectDir(full);
+      else targets.push(full);
+    }
+  }
+  await collectDir(path.resolve('.claude/skills'));
+
+  const legacyTokens = ['qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'WAITING_HUMAN', 'coverage.units', 'Schema 4', 'Schema 5'];
+  for (const full of targets) {
+    const src = await fs.readFile(full, 'utf8');
+    const rel = path.relative(path.resolve('.'), full);
+    for (const old of legacyTokens) {
+      assert.equal(src.includes(old), false, `${rel} 禁止残留旧版符号：${old}`);
+    }
+  }
+});

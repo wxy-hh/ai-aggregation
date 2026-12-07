@@ -57,7 +57,7 @@ Iterate until the user approves the breakdown.
 
 ### 5. Publish the tickets to the local tracker（`.scratch/<feature-slug>/issues/`，项目定制，上游升级时保留）
 
-Publish the approved tickets one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on, and "**Covers:**" lists the US numbers from `spec.md`（必填，以便 `/qa-test-planner` 与 `/implement-spec` 对齐；`Acceptance criteria` 只写工单完成后用户可见的结果，不写测试级冻结断言——测试断言由后续 `qa-plan.md` 单源冻结）. Use the per-ticket file template below: one ticket per file, never a single combined file.
+Publish the approved tickets one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on, and "**Covers:**" lists the US numbers from `spec.md`（必填，以便 `/qa-test-planner` 与 `/implement-spec` 对齐；`Acceptance criteria` 只写工单完成后用户可见的结果，不写实现步骤细节）. Use the per-ticket file template below: one ticket per file, never a single combined file.
 
 Work the **frontier**: any ticket whose blockers are all done. For a purely linear chain that means top to bottom.
 

@@ -1,6 +1,6 @@
 # 0075. QA 工作流 vNext：四原语极简架构（Git 内容寻址快照、JSON 事实源、AST 静态左移与验证 DAG）
 
-* **状态**：**拟议（Proposed）**——架构方向与四项核心取舍（`1-B` / `2-A` / `3-A` / `4-B`）已于 2026-12-06 经第一性原理诊断与三组隔离原型实测确认；待分阶段实施并通过干净会话双对照 Dogfood 验收后升为「已采纳」
+* **状态**：**已取代 / 历史归档（Superseded by ADR-0077，未验收即取代）**——已完成 Schema 5 存储 JSON 化与 6 模块落地（`wc -l` 实测 3,341 LOC / 132 正则），但原 Phase 5.3 干净会话双对照 Dogfood 从未完成，本 ADR 从未进入「已采纳」态；`.scratch/chat-history-batch-delete/` 实跑证明其未突破流程范式天花板（阶段 6 墙钟 134.2 分钟、56 份日志缓存 0% 命中、51 KB `qa-plan.json` 与 109 KB Verify 对账通胀），经 2026-12-06 零基减法复盘与红队对抗审查，正式由 **`docs/adr/0077-qa-workflow-vnext2-radical-simplification.md`** 取代，不再回填旧 Phase 5.3 Dogfood
 * **日期**：2026-12-06
 * **范围**：`tooling/scripts/qa-vnext/`（新一代 6 模块核心引擎，取代现有 18 模块 `qa-check/`、`review-package/`、`qa-spec-review.mjs`、`qa-preflight.mjs`、`qa-run.mjs`）、`.claude/skills/{code-review,qa-test-planner,implement,implement-spec,setup-qa-workflow}/`、`docs/agents/{qa-workflow,qa-workflow-guide}.md`
 * **关联与取代关系**：

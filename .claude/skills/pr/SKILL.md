@@ -163,9 +163,9 @@ Screenshots are S-tier - when the environment is set up for it and the change is
 
 Execution-based evidence is A-tier. Test results, console output. Show the exact test that now fails and passes, using pseudocode.
 
-项目约定（上游升级时保留）：若存在 `.scratch/<feature>/qa-plan.md` 的「执行记录」，优先从 `.scratch/<feature>/screenshots/` 提取关键验收截图作为 Before/After 证据。
+项目约定（上游升级时保留）：若存在 `.scratch/<feature>/screenshots/` 或 `_qa/logs/`，优先提取关键验收截图与红→绿执行摘要作为 Before/After 证据。
 
-项目约定（上游升级时保留）：走过 QA 工作流的 PR 在 Merge Danger 之后追加 `## 遗留事项`：原样引用 `node tooling/scripts/qa-vnext/cli.mjs gate` 的结果（未运行写“待独立审查”及原因），列出 `triage.json` 中的待人工裁决编号与未验证项，没有则写“无”。
+项目约定（上游升级时保留）：走过 QA 工作流的 PR 在 Merge Danger 之后追加 `## 遗留事项`：原样引用 `node tooling/scripts/qa/cli.mjs ship` 生成的 `ship-receipt.json` `verdict`（未运行写“待独立审查”及原因），列出 `unresolvedForHuman[]` 中的待人工裁决编号与未验证项，没有则写“无”。
 
 ### Merge Danger
 

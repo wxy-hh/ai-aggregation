@@ -1,28 +1,28 @@
-# `Code` 轴审查准则（`--axis code` · 编号 `C<n>` · Schema 5）
+# `Code` 独立审查准则（Schema 6 · ADR-0077）
 
-`Code` 轴专责审计**生产实现、需求完备性与明显冗余**，与 `Verify` 轴职责零重叠。
+本准则覆盖 QA Schema 6 单轮全量独立审查与手动/快车道审查，聚焦**生产实现、需求完备性、测试真实性与 ADR 一致性**。
 
-## 审查对象与信息隔离
+## 审查输入与工具预算约束
 
-- **QA 标准/慢车道**：优先读取 `_qa/code-only.diff`（已物理剔除测试文件）、`spec.md`、`docs/adr/*.md`、`GLOSSARY.md` 与按需读取的改动生产源码；`r2+` 聚焦 `_qa/review-package-delta.diff` 与 `pendingIds.code`，禁止回扫未变动全量基线 diff。
-- **手动 / 快车道**：直读 `git diff`、`spec.md` 与改动源码。
-- **成文规范**：按改动领域读取 `.claude/rules/`，UI 改动加 `DESIGN.md`，工作流改动加 `docs/agents/qa-workflow.md`。
-- **信息隔离**：**不读取**测试文件谓词、QA 执行记录、`scripts/` 过程脚本、验收截图或 `triage.json` 中的 `repairAttempts`。
+- **QA 标准/慢车道**：优先读取 `_qa/review-package.md`（已包含 90 KB 软预算源码/大纲、自动注入的关联 ADR 约束、`qa check` 机器事实、`uncoveredUiFiles[]`、`outOfScopePackages[]` 与完整未截断 `_qa/code-only.diff`）。
+- **活跃日志白名单（P0-2）**：仅允许按审查包中列出的活跃 `evidenceLogs` 白名单路径定点读取日志；**严禁**回扫无关历史日志目录或翻阅其他 `.scratch/` 特性目录。
+- **成文规范**：按改动领域读取 `.claude/rules/`，UI 改动核对 `DESIGN.md` 与移动端 44px 热区红线，工作流改动核对 `docs/agents/qa-workflow.md`。
+- **只读与预算红线**：不得重跑测试、`typecheck`、`lint` 或启动服务；严禁修改源码或执行任何 `git` 写操作；单轮工具调用应克制聚焦（优先直读审查包与 Diff，避免无序全仓漫游）。
 
 ## 审计维度（有真实证据才报告）
 
-1. **Spec 实现完整性与边界**：是否漏掉 US、错解状态转换、范围蔓延或遗留半成品分支。
+1. **Spec 实现与 ADR 方向一致性（防 P0-7）**：逐条核对审查包注入的关联 ADR 核心约束与 `spec.md` US 边界，严防语义反转、漏掉 US 或遗留半成品分支。
 2. **漏洞、竞态与生命周期**：空指针、并发/流式状态竞态、异步清理缺失、异常吞错、安全/权限/隐私/计费越权。
-3. **明显冗余与死代码**：孤立导出、无用适配层、重复逻辑（同文件细碎问题可合并为一条 `C<n>`）。
-4. **规范与 ADR 红线**：`DESIGN.md`（44px 热区、减动效、禁止非白名单硬编码色值等）与成文工程规范违规。
+3. **测试可证伪性与 `UNCOVERED_BY_MUTATION` 盲区**：核查关联测试（`@spec(US-x)` 锚点）与 `uncoveredUiFiles[]` / `outOfScopePackages[]` 是否存在弱断言、死链、动效缺失或未测行为分支。
+4. **明显冗余与规范红线**：孤立导出、无用适配层、重复逻辑与成文工程规范违规。
 
-## Schema 5 JSON 输出契约（`review/r<n>-code.json`）
+## Schema 6 JSON 输出契约（`review.json`）
 
-- 必填顶层字段：`schemaVersion: 5`、`round`、`axis: "code"`、`checkedScope: string[]`（无发现时必填非空）、`rereviews: []`、`findings: []`、`optionalSuggestions: []`（最多 3 条一句话，不编号）。
-- `findings[]` 每项必填：`id`（接续 `nextIds.C`，禁止与 `reservedIds` 碰撞）、`title`、`category`（五选一：`Spec缺失 | 行为缺陷/竞态 | 安全/权限 | 明显冗余/死代码 | 规范/ADR红线`）、`location`（`{ kind: "line", path, line }` 或 `{ kind: "missing", path, reason? }`）、`invariant`、`evidence`。
-- `r2+` 复审必须在 `rereviews[]` 逐条回应 `pendingIds.code`（`status` 五选一：`已修 | 未修 | 修错 | 改档成立 | 改档不成立`）；仅允许对 delta 新引入回归或 `source: "r1-missed"` 真阻断起新号，严禁将 r1 可选建议升格。
+- 必填顶层字段：`schemaVersion: 6`、`codeTreeOid`、`checkedScope: string[]`、`adrChecks: string[]`、`findings: []`、`optionalSuggestions: []`（最多 3 条一句话）。
+- **严禁出现已退役旧版审查字段**（如旧版覆盖率对账与多轮复审字段）。
+- `findings[]` 每项必填：`id`（如 `F1`）、`severity`（二选一：`"blocking" | "high-risk"`）、`verificationMode`（三选一：`"mutation" | "browser-probe" | "targeted-micro-review"`）、`category`、`path`、`line?`、`invariant`、`evidence`。
 
 ## 完成标准
 
-- 普通/快车道：输出核对范围与 `C<n>` 列表（或无发现）。
-- QA 标准/慢车道：写出 `review/r<n>-code.json` 并成功运行 `node tooling/scripts/qa-vnext/cli.mjs review seal .scratch/<feature> --axis code --round r<n> --nonce <nonce> --host "<宿主名>" --file review/r<n>-code.json` 返回 `QA_REVIEW_RECEIPT`。
+- 普通/快车道：输出核对范围与阻塞缺陷列表（或无发现）。
+- QA 标准/慢车道：写出 `review.json` 并成功运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature> --seal --nonce <nonce> --host "<宿主名>" --file review.json` 返回 `QA_REVIEW_RECEIPT`。

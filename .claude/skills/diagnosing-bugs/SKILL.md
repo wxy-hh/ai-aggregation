@@ -141,4 +141,4 @@ Required before declaring done:
 
 ## 项目定制（QA 工作流调用时，上游升级时保留本节）
 
-- 在 QA 工作流内修复已交付特性（`kind: "fix"`）时，将 Phase 1 构造出的最小红灯复现命令经 `node tooling/scripts/qa-vnext/cli.mjs run .scratch/<feature>-fix-<n> red-<标签> -- <命令>` 落盘，并绑定到 `qa-plan.json` 对应 TC 的 `reproductionLog` 字段；修复后用完全相同的命令参数再跑绿灯验证，确保红绿日志 `argv` 全等、红日志更早且 `codeTreeOid` 不同。
+- 在 QA 工作流内修复已交付特性（`kind: "fix"`）时，将 Phase 1 构造出的最小红灯复现命令经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>-fix-<n> --run repro -- <命令>` 落盘到 `_qa/state.json` 的 `firstFail` 槽位；修复后用完全相同的命令参数再跑绿灯验证更新 `latest` 槽位，构成不可抵赖的红→绿证据链。

@@ -1,16 +1,16 @@
 ## QA & 研发闭环默认执行准则 (Default Workflow Directive)
 
-进行特性开发或架构重构时，默认遵循 `docs/agents/qa-workflow.md`（按快/标准/慢车道剪裁）：
-1. **规划与基线**：未对齐不写码；标准车道 spec 后、慢车道 `/to-tickets` 后运行 `/qa-test-planner`（默认 inline、Schema 4）；开工/`init` 前发现非本需求前置问题时建议新开独立会话解决后再回本会话；证据只认 `qa-run` 日志、`[TCxx-n]` 标记、`绑定` 与截图，`gate-plan-*`/`gate-acceptance-*`/`gate-review-*` 落盘，不新增 Hooks 或自动重试；**构建门禁**：`## 交付命令` 须含真实构建步骤（命中 `package.json` 构建脚本名或通用构建器），缺失由 `qa-check plan` 报 `MISSING_BUILD_COMMAND`；仅无构建步骤的纯文档/纯脚本项目可在 `## 交付命令` 代码块外正文行写「构建豁免：<理由>」放行，其它阶段不重复报错。
-2. **串行与浏览器**：默认单会话串行，仅显式 `--independent`（1 规划）或 `/implement-spec`（最多 2 实现，禁自动选/升模型）；触及 {CORE_LINKS} 等核心链路**生产代码或运行时配置**时，阶段 5 不可跳过（遵循宿主工具优先级，轻量 DOM/视口且无需桌面登录态优先 Playwright，需复用登录态用 `ego-browser` 可见窗口，默认 1–3 条核心主链路）；**Q14 纯测试豁免**：纯测试修复（全部改动命中 `*.test.*` / `*.spec.*` / `__tests__/**`、生产代码与运行时配置 0 改动）一律豁免阶段 5，触及任何生产源码、`package.json`、环境变量或打包配置即失去豁免、按 {CORE_LINKS} 硬跑阶段 5；**客观车道判据**：快车道（文案/样式/纯文档、纯测试修复、≤3 文件单点确定性小修）、标准车道（生产行为变更/新功能/局部架构重构且单会话串行可完成）、慢车道（≥3 张有依赖工单 / `/implement-spec` 并行 2 子代理 / 跨多包公共契约 Schema 协同）；浏览器用例单 TC 建议熔断（连续 3 次未推进根因或超 8 分钟即停损，优先于 15 分钟整体时间盒）；复用登录态时注意 `storageState` 中的刷新令牌轮换，轮换后须刷新保存的 `storageState`，避免会话失效被误判为产品缺陷。
-3. **正交双轴与分流**：快车道走轻量单轴 `Code` 收尾（免审查包与封存）；标准/慢车道经 `collect` 后**仅用 Skill 工具调用 `code-review`**（使用独立上下文，禁直接 Agent 派发与转抄原文）；有 challenge 新轮由子代理自写并运行 `review-package seal`，必审轴未全达终态前冻结全部代码与文档/QA 输入。7 列分流表逐条核对（`C/V` 驳回须引 ADR 或契约，改档按 `requiredAxes` 下轮复核、不成立改为本次修）；默认增量复审自动上限 1 轮（`r2`，超限停在 `WAITING_HUMAN` 交人工决策包）；缺独立返回或凭据时只交付审查包保持待独立审查，禁跑最终 `qa-check review` 或 `git add -N`/自动 commit。
+进行特性开发或架构重构时，默认遵循 `docs/agents/qa-workflow.md`（`QA Schema: 6`，统一入口 `node tooling/scripts/qa/cli.mjs`，按快/标准/慢车道剪裁）：
+1. **零台账与基线**：未对齐不写码；标准车道 `spec.md` 后、慢车道 `/to-tickets` 后运行 `/qa-test-planner`（确认 P0/P1 测试接缝、`@spec(US-x)` 锚点与 `## 交付命令` 后执行 `cli.mjs init .scratch/<feature> -- <作用域>`）；废除散文计划与逐行对账台账，全部证据以测试源码（`@spec(US-x)`）+ `_qa/state.json` 双槽红绿记录 + 变异门禁 + 浏览器探针为准；`spec.md` 的 `## 交付命令` 须含真实构建步骤（纯文档/纯脚本项目可在代码块外正文行写「构建豁免：<理由>」）。
+2. **串行与浏览器**：默认单会话串行，仅显式 `--independent`（1 规划）或 `/implement-spec`（最多 2 实现，禁自动选/升模型）；触及 {CORE_LINKS} 等核心链路**生产代码或运行时配置**时，阶段 5 不可跳过（遵循宿主工具优先级，轻量 DOM/视口且无需桌面登录态优先 Playwright，需复用登录态用可见浏览器窗口，默认 1–3 条核心主链路）；**纯测试豁免**：纯测试修复（全部改动命中 `*.test.*` / `*.spec.*` / `__tests__/**`、生产代码与运行时配置 0 改动）一律豁免阶段 5，触及任何生产源码、`package.json`、环境变量或打包配置即失去豁免、按 {CORE_LINKS} 硬跑阶段 5；**客观车道判据**：快车道（文案/样式/纯文档、纯测试修复、≤3 文件单点确定性小修）、标准车道（生产行为变更/新功能/局部架构重构且单会话串行可完成）、慢车道（≥3 张有依赖工单 / `/implement-spec` 并行 2 子代理 / 跨多包公共契约 Schema 协同）；浏览器用例单 TC 建议熔断（连续 3 次未推进根因或超 8 分钟即停损）。
+3. **执行期证伪与单轮受限审查**：实现与验收期间运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>`（并发检查 + Diff-Scoped AST + 单包变异门禁 + 反 fail-open 路由）。快车道走轻量单轴直审；标准/慢车道待 `qa check` 全绿后运行 `cli.mjs review .scratch/<feature>`（生成不截断 `_qa/code-only.diff` + 90 KB 源码内联与大纲 + 自动注入关联 ADR 约束），**仅用 Skill 工具调用 `code-review`**（独立上下文，禁直接 Agent 派发与转抄原文）；子代理仅可按活跃 `evidenceLogs` 白名单定点读日志，写出 `review.json` 并运行 `cli.mjs review --seal`。全量独立审查严格封顶 **1 轮**；修复后运行 `cli.mjs ship .scratch/<feature>` 执行**三态核验**（仅对无自动探针的 `high-risk` 缺陷自动触发 **1 次 ≤5 分钟定点微复核**，`--seal-micro` 封存，0 中途授权弹窗），残余争议写入 `ship-receipt.json` 的 `unresolvedForHuman[]` 交人类 `--accept-human` 防篡改落盘并输出 `report.md`。
 
 ### 流程自检门禁 (Execution Gate)
 
 涉及代码编写或架构重构的任务，只在任务首轮与宣称交付时完整声明以下内容；其他回合不重复，状态变化时只写一行中文：
 - **QA 阶段与车道**：[阶段、spec/工单来源、快/标准/慢车道]
-- **核心链路与浏览器验收**：[是否触及 {CORE_LINKS} 等核心链路；触及时给出 qa-plan 路径与工具，未触及时说明豁免理由]
-- **代码审查状态**：首轮写 [未到审查阶段 / 快车道轻量单轴]；交付时不自填，直接引用 `node tooling/scripts/qa-check.mjs review` 结果行（缺独立返回写“待独立审查”）。其 `结果: PASS` 只称“机器校验通过”，不证明独立来源、不判断证据语义、不构成交付授权，不替代独立审查与人工终审；未通过或未豁免时禁提 commit、禁用完成态表述
+- **核心链路与浏览器验收**：[是否触及 {CORE_LINKS} 等核心链路；触及时给出 `spec.md` 与 `_qa/state.json` 路径及浏览器工具，未触及时说明豁免理由]
+- **代码审查状态**：首轮写 [未到审查阶段 / 快车道轻量单轴]；交付时不自填，直接引用 `node tooling/scripts/qa/cli.mjs ship` 生成的 `ship-receipt.json` `verdict`（缺独立返回写“待独立审查”）。其 `READY` 只称“机器校验与交付命令通过”，不证明独立来源、不替代人工终审；未通过或未豁免时禁提 commit、禁用完成态表述
 - **当前动作**：[本轮具体流程动作]
 
 未声明上述状态即直接写码或声称交付完成，视为流程违规。详见 `docs/agents/qa-workflow.md`。
