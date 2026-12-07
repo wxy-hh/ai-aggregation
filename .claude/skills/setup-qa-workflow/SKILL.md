@@ -10,54 +10,59 @@ disable-model-invocation: true
 
 本技能本身是提示词引导的安装流程，不添加 Hooks。`tooling/scripts/qa/cli.mjs` 是独立 CLI 引擎，只在用户或 Agent 显式调用时运行，不自动重试。
 
-## 0. 前置条件（不满足则停止）
+## 0. 前置条件（极简自包含，不再因缺文档而阻塞）
 
-- 已安装 `to-spec`、`to-tickets`、`implement`、`implement-spec`、`tdd`、`code-review`、`pr`、`retro`、`handoff`、`grill-with-docs`、`diagnosing-bugs`、`resolving-merge-conflicts`、`improve-codebase-architecture`。
-- 已安装 `qa-test-planner`；浏览器技能按宿主能力选择，macOS 可优先 vendor `ego-browser`。
-- 已有 `docs/agents/issue-tracker.md`、`domain.md`（`docs/agents/triage-labels.md` 仅安装 `triage` 技能时必选）；缺失时先运行 `/setup-matt-pocock-skills`。
+- 当前工作目录为 Git 仓库，本机已安装 Node.js ≥ 20。
+- 本技能**完全自包含**：通用核心脚本（`templates/scripts/`）、规则插件骨架（`templates/qa-rules.template.mjs`）、工作流文档与本地问题跟踪约定（`templates/issue-tracker.md`、`templates/domain.md`）均内置在本技能目录中。
+- 若目标项目缺失其他协作技能（如 `to-spec`、`to-tickets`、`implement`、`tdd`、`code-review` 等），照常完成脚本、文档与配置安装，并在末尾列出缺失技能提醒按需补齐即可。
 
 ## 1. 探索
 
-只读确认：
+只读探测目标项目：
 
-- 根 `package.json` 的 dev 命令、包管理器、首选端口与测试命令；
-- Playwright 配置、E2E 目录和运行命令；选择原生 Node 驱动时，只读检查宿主根 `package.json` 是否将 `playwright` 声明为根级直接开发依赖，仅安装在工作区子包中不算；
-- `CLAUDE.md` / `AGENTS.md` 及其符号链接关系；
-- `docs/agents/`、`docs/handoff/`、`.gitignore` 和 `.claude/skills/` 是否入库；
-- 用户可见核心链路，以及 `docs/agents/qa-workflow.md`、`tooling/scripts/` 核心工具是否已存在。
+- 包管理器（`pnpm` / `npm` / `yarn` / `bun`）与根 `package.json` 的 `dev`、`typecheck`、`lint`、`test`、`build` 命令；
+- 源码目录结构（如 `src/` 或单包前端目录）与工作区配置（如 `pnpm-workspace.yaml` 或 `package.json#workspaces`），确定 `{IN_SCOPE}`、`{PACKAGE_ROOT}`、`{WORKSPACE_PACKAGES}`、`{CHECK_COMMANDS}`、`{AFFECTED_TEST_ARGV}`、`{MUTATION_RUNNER}`；
+- Playwright 配置、E2E 目录与可用浏览器能力（若宿主提供可用浏览器工具）；
+- `CLAUDE.md` / `AGENTS.md` 及其符号链接关系，以及 `.agents/skills` 是否需要软链兼容；
+- `docs/agents/`、`docs/adr/`、`.gitignore` 与 `tooling/scripts/` 现状；
+- 用户可见核心链路 `{CORE_LINKS}`、开发端口 `{WEB_PORT}`。
 
-向用户汇总 `{DEV_COMMAND}`、`{WEB_PORT}`、`{E2E_COMMAND}`、`{E2E_DIR}`、`{CORE_LINKS}`、`{TEST_COMMAND}` 和技能入库选择，确认后再写入。不得读取或打印秘密值。探索不等于修改，安装过程不得修改宿主 package.json。
+向用户简要确认关键探测参数（`{DEV_COMMAND}`、`{WEB_PORT}`、`{TEST_COMMAND}`、`{CORE_LINKS}`、`{IN_SCOPE}`）后即执行一键写入；不得读取或打印秘密值，也不得修改宿主 `package.json`。
 
 ## 2. 分层幂等规则
 
-- 已有 `docs/agents/qa-workflow.md` 时**绝不重写任何既有文档**，但仍检查检查器是否缺失，并继续环境检查。
-- 已有 `tooling/scripts/qa/cli.mjs` 时不覆盖；与源目录不一致只报告差异，由用户决定是否升级。
-- 通用安装器不得修改宿主 package.json，不注入任何 scripts 别名；项目已有 scripts 保留原样。
-- 新安装项目执行完整模板写入；已配置项目只补齐缺失项，不借“更新”覆盖本地定制。
+- 已有 `docs/agents/qa-workflow.md`、`tooling/scripts/qa-rules.mjs` 或 `docs/agents/{issue-tracker,domain}.md` 时**绝不强行覆盖既有定制**，只补缺或报告差异。
+- 已有 `tooling/scripts/qa/*.mjs` 时不直接覆盖；若与技能内 `templates/scripts/` 版本不一致，报告差异供用户决定是否升级。
+- 通用安装器不修改宿主 `package.json`，不强制注入 npm scripts。
 
-## 3. 写入
+## 3. 自包含一键写入
 
-所有模板占位符必须替换为确认值，不留 `{PLACEHOLDER}`：
+所有模板占位符必须替换为实际探测或确认值，不留 `{PLACEHOLDER}` / `__PLACEHOLDER__`：
 
-1. 从 `templates/qa-workflow.md` 生成 `docs/agents/qa-workflow.md`，适配核心链路、dev 命令、端口、E2E 参数及测试命令 `{TEST_COMMAND}`。
-2. 从 `templates/prompt-shortcuts.md` 复制思维快捷键；已有文件跳过。
-3. 向真实 `CLAUDE.md` 或 `AGENTS.md` 注入 `templates/claude-qa-directive.md`，不清空其他段落，不直接编辑符号链接。
-4. 按 `templates/skill-customizations.md` 幂等注入 `implement`、`implement-spec`、`code-review`、`handoff`、`tdd`、`pr`、`diagnosing-bugs`、`resolving-merge-conflicts` 和 issue tracker 的项目约定。`to-spec`、`to-tickets` 的定制需要就地替换上游原句，只追加段落会与上游原文冲突，因此整份复制 `templates/to-spec/SKILL.md`、`templates/to-tickets/SKILL.md` 到 `.claude/skills/to-spec/`、`.claude/skills/to-tickets/`：目标尚无 `项目定制` 标记（上游原版）时覆盖；已有标记时不覆盖，只按该清单第 1、4 节报告差异，由用户决定是否升级。
-5. 将 `templates/code-review/` 复制到 `.claude/skills/code-review/`；核心工具脚本采取**单源无镜像分发（ADR-0077）**——直接从本仓 `tooling/scripts/qa/`（4 模块：`cli.mjs`、`core-git.mjs`、`falsify.mjs`、`review-once.mjs`）以及辅助脚本 `tooling/scripts/qa-browser-helper.mjs`、`tooling/scripts/qa-worktree.mjs` 复制到目标项目的 `tooling/scripts/`，不再在 `templates/` 下维护逐字节重复的 `.mjs` 镜像，也不复制项目私有 `qa-rules.mjs`（若宿主需要特定规则，可自行创建可选的 `tooling/scripts/qa-rules.mjs` 插件）。不增加 npm 依赖（自动探测宿主已安装的 `typescript`，无 TS 仓自动降级），不得修改宿主 `package.json`。
-6. 确保 `.scratch/` 被忽略；按用户选择设置 `.claude/skills/` 入库规则，仅忽略本地配置和临时 Worktree。
-7. 创建 `docs/handoff/.gitkeep`（目录不存在时）。不得新增 PreToolUse、Stop、SessionStart 或 Git Hook。
+1. **一键安装 6 个通用工具脚本（完全自包含）**：
+   - 从本技能目录 `templates/scripts/` 逐字节复制到目标项目的 `tooling/scripts/`：
+     - `templates/scripts/qa/{cli,core-git,falsify,review-once}.mjs` → `tooling/scripts/qa/`
+     - `templates/scripts/qa-browser-helper.mjs` → `tooling/scripts/qa-browser-helper.mjs`
+     - `templates/scripts/qa-worktree.mjs` → `tooling/scripts/qa-worktree.mjs`
+2. **一键生成项目级插件 `tooling/scripts/qa-rules.mjs`**：
+   - 基于 `templates/qa-rules.template.mjs` 替换 `__IN_SCOPE__`、`__PACKAGE_ROOT__`、`__WORKSPACE_PACKAGES__`、`__CHECK_COMMANDS__`、`__AFFECTED_TEST_ARGV__`、`__MUTATION_RUNNER__`（若项目尚无单测运行器可配置 `runner: null`，有 vitest / node:test 时自动填入实际命令），生成可直接执行的 `tooling/scripts/qa-rules.mjs`。
+3. **补齐工作流文档与目录骨架**：
+   - 从 `templates/qa-workflow.md` 生成 `docs/agents/qa-workflow.md`；
+   - 缺失时从 `templates/prompt-shortcuts.md`、`templates/issue-tracker.md`、`templates/domain.md` 自动补齐 `docs/agents/` 对应文件；
+   - 确保 `docs/adr/.gitkeep` 与 `docs/handoff/.gitkeep` 存在。
+4. **注入项目指令与对齐技能**：
+   - 向真实 `CLAUDE.md` 或 `AGENTS.md`（不直接编辑符号链接）幂等追加 `templates/claude-qa-directive.md`；
+   - 将 `templates/code-review/` 复制到 `.claude/skills/code-review/`；按 `templates/skill-customizations.md` 对已安装的 `implement`、`implement-spec`、`handoff`、`tdd`、`pr`、`diagnosing-bugs`、`resolving-merge-conflicts` 幂等补齐定制；对 `to-spec`、`to-tickets` 在无 `项目定制` 标记时从 `templates/` 同步。
+5. **配置 `.gitignore` 与多宿主技能路径**：
+   - 确保 `.gitignore` 包含 `.scratch/`；
+   - 若目标项目同时存在需要兼容 `.agents/skills` 的宿主工具且目录尚未建立，提示或创建 `.agents/skills -> ../.claude/skills`（或 `.claude/skills`）软链；不得新增任何 Git/Hook。
 
 ## 4. 完成检查
 
-报告实际写入、跳过和冲突项，并检查：
+报告实际写入、跳过和冲突项，并自动运行以下冒烟检查：
 
-- Node 版本满足项目要求，依赖已安装；
-- `implement` / `implement-spec` 能在验收后实际调用 `code-review` 并取得独立上下文的真实独立审查返回；无独立上下文能力时只交付审查包并保持待独立审查，不运行最终 `ship` 校验；
-- `node tooling/scripts/qa/cli.mjs --help` 能正常输出用法（`init / check / review / ship`）；
-- 能用 `node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run smoke -- <命令>` 生成不可覆盖的 `# qa-run v6` 证据日志；
-- dev 服务与端口锚点可用；
-- 浏览器工具符合宿主优先级，ego-browser 不可用时说明 Playwright 降级；
-- 必需环境变量仅报告 SET/UNSET，不显示值；
-- 异步链路所需 Worker/队列健康。
-
-后续可直接编辑 `docs/agents/qa-workflow.md`。重复运行只允许补缺和报告，不得覆盖已有文件。
+- `node tooling/scripts/qa/cli.mjs --help` 正常输出 `init / check / review / ship`；
+- `node -e "import('./tooling/scripts/qa-rules.mjs').then((m) => console.log(Object.keys(m)))"` 能正常加载 `mutationConfig` 与 `checkCommands`；
+- 宿主是否已安装 `typescript`（有则自动启用完整 Diff-Scoped TS AST，无则自动降级为基础凭据检查）；
+- 检查 `.claude/skills/` 是否存在从源仓库带入但与目标项目业务无关的私有技能，如有则在汇报中列出清单供用户自行清理；
+- 验证目标项目可按 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <作用域>` → `check` → `review` → `ship` 立即开工。

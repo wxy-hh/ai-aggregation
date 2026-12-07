@@ -1,4 +1,4 @@
-# 研发与真实浏览器验收闭环工作流（QA Schema 6 · vNext²）
+# 研发与真实浏览器验收闭环工作流（QA Schema 6）
 
 > 模板说明：本文件由 `/setup-qa-workflow` 生成。`{DEV_COMMAND}`、`{WEB_PORT}`、`{E2E_COMMAND}`、`{E2E_DIR}`、`{CORE_LINKS}`、`{TEST_COMMAND}` 为安装时确认的项目参数；后续结构变化时直接编辑本文件，无需重跑技能。
 

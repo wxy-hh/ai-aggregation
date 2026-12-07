@@ -412,3 +412,21 @@ test('Falsify-9(P1-2 & P1-3): --worktree-mutate 诚实报错与完整树隔离�
   const aff = cmds.find((c) => c.label === 'affected_tests');
   assert.ok(aff && aff.argv.some((a) => a.includes('conversation-orchestrator.test.ts')), '修改生产文件应反查关联单测');
 });
+
+test('Falsify-10(P2-3): 无插件 pnpm monorepo 仅识别真实本地包软链，不误判 .pnpm 第三方依赖', async (t) => {
+  const root = await setupMiniRepo(t);
+  await fs.mkdir(path.join(root, 'node_modules/.pnpm/zod@3.0.0/node_modules/zod'), { recursive: true });
+  await fs.mkdir(path.join(root, 'node_modules/@acme'), { recursive: true });
+  await fs.mkdir(path.join(root, 'libs/core'), { recursive: true });
+  await fs.writeFile(path.join(root, 'libs/core/index.ts'), 'export const CORE = 1;\n');
+  await fs.symlink(path.join(root, 'node_modules/.pnpm/zod@3.0.0/node_modules/zod'), path.join(root, 'node_modules/zod'), 'dir');
+  await fs.symlink(path.join(root, 'libs/core'), path.join(root, 'node_modules/@acme/core'), 'dir');
+
+  const mut = await runMutationGate(root, {
+    changedFiles: ['libs/core/index.ts', 'src/math.ts'],
+    changedLineMap: new Map(),
+    plugin: null,
+  });
+  assert.deepEqual(mut.outOfScopePackages.map((p) => p.file), ['libs/core/index.ts']);
+  assert.equal(mut.uncoveredUiFiles.some((u) => u.file === 'src/math.ts'), true);
+});

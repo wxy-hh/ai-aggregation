@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { cp, lstat, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -355,7 +355,7 @@ export async function runDiffAstLint(root, { changedFiles, changedLineMap, scope
     for (const exp of candidateExports) {
       const refs = contents.filter(({ f, txt }) => f !== exp.file && hasIdentifierRef(txt, exp.name));
       if (refs.length === 0) {
-        errors.push({ code: 'DEAD_EXPORT', file: exp.file, line: exp.line, message: `新增导出符号「${exp.name}」在作用域内零引用（B1-C3）` });
+        errors.push({ code: 'DEAD_EXPORT', file: exp.file, line: exp.line, message: `新增导出符号「${exp.name}」在作用域内零引用` });
       }
     }
   }
@@ -402,17 +402,27 @@ function runProcess(cmd, args, cwd) {
 
 async function detectWorkspacePackages(root) {
   const nm = path.join(root, 'node_modules');
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
   const found = [];
+  const inspectLink = async (linkPath) => {
+    const target = await realpath(linkPath).catch(() => null);
+    if (!target || !target.startsWith(`${rootReal}${path.sep}`)) return;
+    const rel = path.relative(rootReal, target).replaceAll('\\', '/');
+    if (!rel || rel.startsWith('node_modules/') || rel.startsWith('../')) return;
+    found.push(rel.endsWith('/') ? rel : `${rel}/`);
+  };
   const entries = await readdir(nm, { withFileTypes: true }).catch(() => []);
   for (const e of entries) {
     const full = path.join(nm, e.name);
     if (e.name.startsWith('@') && e.isDirectory()) {
       for (const sub of await readdir(full, { withFileTypes: true }).catch(() => [])) {
-        if (sub.isSymbolicLink()) found.push(path.posix.join('packages', sub.name));
+        if (sub.isSymbolicLink()) await inspectLink(path.join(full, sub.name));
       }
-    } else if (e.isSymbolicLink()) found.push(path.posix.join('packages', e.name));
+    } else if (e.isSymbolicLink()) {
+      await inspectLink(full);
+    }
   }
-  return [...new Set(found)];
+  return [...new Set(found)].sort();
 }
 
 async function createSinglePackageCopy(root, packageRoot) {
@@ -423,13 +433,10 @@ async function createSinglePackageCopy(root, packageRoot) {
     if (item === 'node_modules' || item === '.next' || item === 'dist') continue;
     await cp(path.join(srcPkg, item), path.join(base, item), { recursive: true });
   }
-  for (const nm of [path.join(srcPkg, 'node_modules'), path.join(root, 'node_modules')]) {
-    const st = await lstat(nm).catch(() => null);
-    if (st) {
-      const dst = nm === path.join(srcPkg, 'node_modules') ? path.join(base, 'node_modules') : path.join(base, '_root_node_modules');
-      await symlink(nm, dst, 'dir').catch(() => {});
-    }
-  }
+  const pkgNm = path.join(srcPkg, 'node_modules');
+  const fallbackNm = path.join(root, 'node_modules');
+  const nmTarget = (await lstat(pkgNm).catch(() => null)) ? pkgNm : ((await lstat(fallbackNm).catch(() => null)) ? fallbackNm : null);
+  if (nmTarget) await symlink(nmTarget, path.join(base, 'node_modules'), 'dir').catch(() => {});
   return base;
 }
 

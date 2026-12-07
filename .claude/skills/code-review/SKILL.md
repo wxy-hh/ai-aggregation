@@ -17,7 +17,7 @@ description: "对分支/提交执行独立 Code 审查（规格实现、生产�
    - 派发 **1 个独立审查子代理**直审基线 `git diff`（规范、漏洞、测试真实性与回归风险）。
    - 不建审查包或 `review.json` 封存；完成后汇报发现供主对话闭环。
 
-3. **QA 标准 / 慢车道审查（`QA Schema: 6`，ADR-0077）**：
+3. **QA 标准 / 慢车道审查（`QA Schema: 6`）**：
    - 完整遵循 [`references/qa-protocol.md`](references/qa-protocol.md) 的不可变 `codeTreeOid` 快照、不截断 `_qa/code-only.diff`、ADR 约束注入与工具预算上限。
    - **单轮全量封顶**：主代理运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 生成审查包后，派发 1 个独立子代理写出 `review.json` 并调用 `node tooling/scripts/qa/cli.mjs review .scratch/<feature> --seal --nonce <nonce> --host "<宿主名>" --file review.json`。严禁开启多轮全量复审。
    - **`high-risk` 定点微复核**：当 `qa ship` 对无自动探针的 `high-risk` 缺陷生成 `_qa/micro-reviews/<id>.md` 时，派发 1 个独立子代理仅读该单条任务单（严禁读取全量 diff），随后执行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --seal-micro <id> --nonce <nonce> --host "<宿主名>" --verdict <fixed|unresolved> --reason "<依据>"`。

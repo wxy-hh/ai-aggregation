@@ -7,7 +7,7 @@
 - **前置门禁**：主代理运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 前，当前 `codeTreeOid` 下的 `qa check`（含必要的浏览器探针）必须全部通过。
 - **权威输入**：`_qa/state.json`（40 字节 `baseTreeOid` / `codeTreeOid`、双槽命令缓存、`lastCheck`、`nonce`）、`_qa/review-package.md`（90 KB 源码软预算 + 关联 ADR 约束 + 机器事实 + 活跃 `evidenceLogs` 白名单）、`_qa/code-only.diff`（物理剔除测试，**绝不截断生产 hunk**）、`spec.md`。
 - **只读与隔离红线**：不得重跑测试、`typecheck`、`lint` 或启动服务；不得修改源码或执行任何 `git` 写操作；仅可按活跃 `evidenceLogs` 白名单定点读取日志；严禁跨特性读取其他 `.scratch/` 目录。
-- **单轮封顶红线（Q1-B）**：全量独立审查严格封顶 **1 轮**；`review.json` 封存后严禁重新派发第 2 轮全量审查，也无中途人类授权弹窗。
+- **单轮封顶红线**：全量独立审查严格封顶 **1 轮**；`review.json` 封存后严禁重新派发第 2 轮全量审查，也无中途人类授权弹窗。
 
 ## 2. 结构化 JSON 产出与 `--seal` 封存
 
@@ -25,7 +25,7 @@
 ## 3. `qa ship` 三态核验与 `high-risk` 定点微复核
 
 主代理修复全部发现并跑通 `qa check`（及所需浏览器探针）后，执行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>`：
-1. **反假修复硬拦截（P0-6）**：对每条 finding 计算 `reviewCodeTreeOid → finalCodeTreeOid` 的有效代码 delta hunk（剥离纯注释与空行）；若有效变更为空，直接报 `FAKE_FIX_COMMENT_ONLY` 阻断。
+1. **反假修复硬拦截**：对每条 finding 计算 `reviewCodeTreeOid → finalCodeTreeOid` 的有效代码 delta hunk（剥离纯注释与空行）；若有效变更为空，直接报 `FAKE_FIX_COMMENT_ONLY` 阻断。
 2. **三态核验路由**：
    - `mutation` 类：有效代码 delta hunk 命中 **且** 变异门禁实测击杀 `killed > 0 && survived === 0`；
    - `browser-probe` 类：有效代码 delta hunk 命中 **且** 当前 `codeTreeOid` 下 `kind === 'browser'` 探针实测通过；

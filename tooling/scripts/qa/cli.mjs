@@ -152,7 +152,7 @@ async function main() {
     return 1;
   }
 
-  throw new Error(`未知命令「${cmd}」；vNext2 仅支持 init / check / review / ship`);
+  throw new Error(`未知命令「${cmd}」；仅支持 init / check / review / ship`);
 }
 
 main()

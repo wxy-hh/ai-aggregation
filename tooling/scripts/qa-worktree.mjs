@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * QA 工作流 vNext2（Schema 6）· Worktree-First 治理工具。
+ * QA 工作流（Schema 6）· Worktree-First 治理工具。
  *
  * 两个子命令：
  *   create <feature> [--link-env <relPath>]  建独立 worktree + 可选环境文件软链，不装依赖、不销毁遗留 worktree
@@ -18,7 +18,7 @@
  *   .scratch/<other>/ 目录，避免 git worktree remove 静默删除其 QA 产物。
  * - 不提供 --confirm-word；「对话二次确认」由「不带 --apply 零写预演 / 带 --apply 才写」对照承担。
  *
- * 本模块只用 node: 内置模块与相对 import（零外部依赖），供 setup-qa-workflow 单源直接分发（ADR-0077）。
+ * 本模块只用 node: 内置模块与相对 import（零外部依赖），与 templates/scripts/qa-worktree.mjs 逐字节同步（由契约测试锁定）。
  */
 
 import { spawnSync } from 'node:child_process';

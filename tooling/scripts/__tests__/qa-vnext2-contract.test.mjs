@@ -8,6 +8,7 @@ const FORBIDDEN_REPO_TOKENS = [
   'apps/web', 'packages/', '@repo/', 'chunfen',
   'history-workspace', 'chat-workspace', 'postgres:5432', 'dev-port', '44px',
   'ego-browser', 'Q14',
+  'ADR-0077', '0077-qa-workflow', 'Q1-B', 'P0-2', 'P0-6', 'P0-7', 'B1-C3',
 ];
 
 test('vNext2-Contract-1: 核心 4 模块 LOC ≤2,000、正则 <50、严格无环且本仓私货 0 处', async () => {
@@ -48,8 +49,9 @@ test('vNext2-Contract-2: 旧版 qa-vnext 目录已彻底物理清理', async () 
   await assert.rejects(() => fs.stat(path.resolve('tooling/scripts/qa-vnext')), /ENOENT/);
 });
 
-test('vNext2-Contract-3: 安装模板零本仓私货且零旧版 QA 符号残留', async () => {
+test('vNext2-Contract-3: 安装模板文档零本仓私货且零旧版 QA 符号残留', async () => {
   const tplDir = path.resolve('.claude/skills/setup-qa-workflow/templates');
+  const scriptsMirrorDir = path.join(tplDir, 'scripts');
   const legacyTokens = [
     'qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'coverage.units',
     'WAITING_HUMAN', 'review-report.md', 'qa-check', 'qa-run', 'verify-axis',
@@ -59,12 +61,13 @@ test('vNext2-Contract-3: 安装模板零本仓私货且零旧版 QA 符号残留
   async function walk(dir) {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
+      if (full === scriptsMirrorDir) continue;
       if (entry.isDirectory()) await walk(full);
       else files.push(full);
     }
   }
   await walk(tplDir);
-  assert.ok(files.length >= 6, '模板目录文件数量异常');
+  assert.ok(files.length >= 9, '模板目录文件数量异常');
   for (const full of files) {
     const src = await fs.readFile(full, 'utf8');
     const rel = path.relative(tplDir, full);
@@ -77,27 +80,53 @@ test('vNext2-Contract-3: 安装模板零本仓私货且零旧版 QA 符号残留
   }
 });
 
-test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版 Schema 4/5 与 qa-vnext 残留', async () => {
-  const targets = [
+test('vNext2-Contract-5: setup-qa-workflow 内置 6 个通用脚本镜像与源脚本逐字节一致', async () => {
+  const pairs = [
+    ['tooling/scripts/qa/cli.mjs', '.claude/skills/setup-qa-workflow/templates/scripts/qa/cli.mjs'],
+    ['tooling/scripts/qa/core-git.mjs', '.claude/skills/setup-qa-workflow/templates/scripts/qa/core-git.mjs'],
+    ['tooling/scripts/qa/falsify.mjs', '.claude/skills/setup-qa-workflow/templates/scripts/qa/falsify.mjs'],
+    ['tooling/scripts/qa/review-once.mjs', '.claude/skills/setup-qa-workflow/templates/scripts/qa/review-once.mjs'],
+    ['tooling/scripts/qa-browser-helper.mjs', '.claude/skills/setup-qa-workflow/templates/scripts/qa-browser-helper.mjs'],
+    ['tooling/scripts/qa-worktree.mjs', '.claude/skills/setup-qa-workflow/templates/scripts/qa-worktree.mjs'],
+  ];
+  for (const [srcRel, tplRel] of pairs) {
+    const [srcBuf, tplBuf] = await Promise.all([
+      fs.readFile(path.resolve(srcRel)),
+      fs.readFile(path.resolve(tplRel)),
+    ]);
+    assert.equal(tplBuf.equals(srcBuf), true, `模板镜像 ${tplRel} 与源文件 ${srcRel} 不同步`);
+  }
+});
+
+test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版 Schema 4/5 与 qa-vnext 残留，且技能包零本仓 ADR-0077', async () => {
+  const docTargets = [
     path.resolve('docs/agents/qa-workflow.md'),
     path.resolve('docs/agents/qa-workflow-guide.md'),
     path.resolve('docs/agents/issue-tracker.md'),
   ];
+  const skillTargets = [];
   async function collectDir(dir) {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) await collectDir(full);
-      else targets.push(full);
+      else skillTargets.push(full);
     }
   }
   await collectDir(path.resolve('.claude/skills'));
 
   const legacyTokens = ['qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'WAITING_HUMAN', 'coverage.units', 'Schema 4', 'Schema 5'];
-  for (const full of targets) {
+  for (const full of [...docTargets, ...skillTargets]) {
     const src = await fs.readFile(full, 'utf8');
     const rel = path.relative(path.resolve('.'), full);
     for (const old of legacyTokens) {
       assert.equal(src.includes(old), false, `${rel} 禁止残留旧版符号：${old}`);
+    }
+  }
+  for (const full of skillTargets) {
+    const src = await fs.readFile(full, 'utf8');
+    const rel = path.relative(path.resolve('.'), full);
+    for (const token of ['ADR-0077', '0077-qa-workflow']) {
+      assert.equal(src.includes(token), false, `可分发技能 ${rel} 禁止引用本仓演进文档：${token}`);
     }
   }
 });

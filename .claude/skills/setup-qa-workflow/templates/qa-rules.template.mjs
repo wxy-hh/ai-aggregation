@@ -1,0 +1,100 @@
+import { readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+
+/**
+ * 项目级 QA 规则插件（由 /setup-qa-workflow 生成，Schema 6）。
+ * 按项目结构定义并发预检命令、单包变异作用域与可选领域 AST / 环境探活规则。
+ */
+
+const SCOPE_DIRS = __IN_SCOPE__;
+const PKG_ROOT = '__PACKAGE_ROOT__';
+const WORKSPACE_PKGS = __WORKSPACE_PACKAGES__;
+const BASE_CHECK_COMMANDS = __CHECK_COMMANDS__;
+const GENERIC_STEMS = new Set(['index', 'page', 'route', 'layout', 'loading', 'error', 'types', 'utils', 'constants']);
+
+async function collectTests(root) {
+  const results = [];
+  for (const dirRel of SCOPE_DIRS) {
+    const startDir = path.join(root, dirRel);
+    const walk = async (dir) => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (e.name !== 'node_modules' && e.name !== 'dist' && e.name !== '.next') await walk(full);
+        } else if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(e.name)) {
+          results.push(path.posix.relative(root.replaceAll('\\', '/'), full.replaceAll('\\', '/')));
+        }
+      }
+    };
+    await walk(startDir);
+  }
+  return results;
+}
+
+export const extraDbPackages = [];
+
+export const mutationConfig = {
+  inScope: SCOPE_DIRS,
+  workspacePackages: WORKSPACE_PKGS,
+  packageRoot: PKG_ROOT,
+  async resolveTests(relPath, root) {
+    const allTests = await collectTests(root);
+    const stem = path.posix.basename(relPath).replace(/\.[cm]?[jt]sx?$/, '');
+    const dir = path.posix.dirname(relPath);
+    const tier1 = [];
+    const tier2 = [];
+    const tier3 = [];
+    for (const t of allTests) {
+      const base = path.posix.basename(t);
+      if (t.startsWith(`${dir}/`) && (base.startsWith(`${stem}.test.`) || base.startsWith(`${stem}.spec.`))) {
+        tier1.unshift(t);
+        continue;
+      }
+      if (t.startsWith(`${dir}/`) && base.startsWith(`${stem}.`)) {
+        tier1.push(t);
+        continue;
+      }
+      const txt = await readFile(path.join(root, t), 'utf8').catch(() => '');
+      if (!txt) continue;
+      if (t.startsWith(`${dir}/`) && (txt.includes(`'./${stem}'`) || txt.includes(`"./${stem}"`) || txt.includes(`./${stem}.`))) {
+        tier2.push(t);
+        continue;
+      }
+      if (!GENERIC_STEMS.has(stem) && (txt.includes(`/${stem}'`) || txt.includes(`/${stem}"`))) {
+        tier3.push(t);
+      }
+    }
+    return [...new Set([...tier1, ...tier2, ...tier3])].slice(0, 6);
+  },
+  __MUTATION_RUNNER__
+};
+
+export async function checkCommands({ root, changedFiles }) {
+  const cmds = BASE_CHECK_COMMANDS.map((c) => ({ ...c, kind: 'check' }));
+  const affected = new Set(
+    changedFiles.filter((f) => SCOPE_DIRS.some((d) => f.startsWith(d)) && /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)),
+  );
+  if (root) {
+    for (const f of changedFiles) {
+      if (!SCOPE_DIRS.some((d) => f.startsWith(d)) || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f) || !/\.[cm]?[jt]sx?$/.test(f)) continue;
+      for (const t of await mutationConfig.resolveTests(f, root)) affected.add(t);
+    }
+  }
+  const testArgvPrefix = __AFFECTED_TEST_ARGV__;
+  if (affected.size && Array.isArray(testArgvPrefix) && testArgvPrefix.length) {
+    const relTargets = PKG_ROOT === '.' ? [...affected] : [...affected].map((f) => path.posix.relative(PKG_ROOT, f));
+    cmds.push({ label: 'affected_tests', kind: 'check', argv: [...testArgvPrefix, ...relTargets] });
+  }
+  return cmds;
+}
+
+/** 项目级 Diff-Scoped AST 扩展规则（可按需补充领域红线） */
+export function astRules() {
+  return [];
+}
+
+/** 项目级环境探活（可按需检测本地数据库或开发服务端口） */
+export async function probeEnvironment() {
+  return { ok: true, checks: [] };
+}
