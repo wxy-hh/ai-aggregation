@@ -24,6 +24,7 @@ import { isNearBottom } from '@/lib/utils/scroll';
 import { useSettingsStore } from '@/stores/settings-store';
 import { CAPABILITY_PACKS, type CitationAnchor } from '@repo/shared';
 import { DocumentPreviewDrawer } from '@/app/knowledge/_components/document-preview-drawer';
+import { ChatBatchDeleteDialog } from '@/app/chat/_components/chat-batch-delete-dialog';
 import { collectDocumentAnchors } from '@/lib/chat/citation-anchors';
 import type { MatchedCitationAnchor } from '@/types/citation';
 
@@ -171,6 +172,41 @@ function HoldToDeleteButton({ onConfirm }: { onConfirm: () => void }) {
   );
 }
 
+/** 分组选择复选框：三态（全选 / 部分选中 / 未选），部分选中由原生 indeterminate 表达 */
+function GroupSelectCheckbox({
+  checked,
+  indeterminate,
+  onChange,
+  label,
+  testId,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  onChange: () => void;
+  label: string;
+  testId?: string;
+}) {
+  const checkboxRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (checkboxRef.current) {
+      checkboxRef.current.indeterminate = indeterminate;
+    }
+  }, [indeterminate]);
+
+  return (
+    <input
+      ref={checkboxRef}
+      type="checkbox"
+      checked={checked}
+      onChange={onChange}
+      aria-label={label}
+      data-testid={testId}
+      className="h-4 w-4 shrink-0 cursor-pointer accent-[#4a72f5]"
+    />
+  );
+}
+
 // ============ 对话模式分段控制器 ============
 // 纯 transform: translateX 合成层位移 + 去黑化浅瓷白浮起滑块（严格对齐 MIGRATION.md）
 export function ModeSegmentedControl({
@@ -275,6 +311,70 @@ export default function ChatWorkspace() {
   // 搜索框的输入内容
   // 用于过滤左侧的历史对话列表
   const [searchQuery, setSearchQuery] = useState('');
+
+  // ============ 侧边栏批量管理态（ADR-0076） ============
+  // 进入管理态后会话图标原位让位给选择控件；已选集合跨搜索保留，
+  // 但批量删除只作用于当前可见项，避免误删被搜索隐藏的会话。
+  const [manageMode, setManageMode] = useState(false);
+  const [selectedConversationIds, setSelectedConversationIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [isBatchDeleting, setIsBatchDeleting] = useState(false);
+
+  const enterManageMode = useCallback(() => {
+    setManageMode(true);
+    setSelectedConversationIds(new Set());
+  }, []);
+
+  const exitManageMode = useCallback(() => {
+    setManageMode(false);
+    setSelectedConversationIds(new Set());
+    setBatchDeleteOpen(false);
+  }, []);
+
+  const toggleConversationSelection = useCallback((id: string) => {
+    setSelectedConversationIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  /** 分组级全选/取消：作用域是该分组当前可见的会话 */
+  const toggleGroupSelection = useCallback((ids: string[]) => {
+    setSelectedConversationIds((previous) => {
+      const next = new Set(previous);
+      const allSelected = ids.length > 0 && ids.every((id) => next.has(id));
+      ids.forEach((id) => {
+        if (allSelected) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+      });
+      return next;
+    });
+  }, []);
+
+  // Esc 立即退出管理态（键盘触发不加延迟动画）
+  useEffect(() => {
+    if (!manageMode) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        // 确认弹窗打开时，Esc 归弹窗处理，不连带退出管理态并清空已选
+        if (document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        exitManageMode();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [manageMode, exitManageMode]);
 
   // 知识库文档全文预览抽屉状态 (ADR-0025 / KB-CHAT-CITE)
   const [citationPreviewState, setCitationPreviewState] = useState<{
@@ -621,6 +721,28 @@ export default function ChatWorkspace() {
     );
   }, [groupedConversations, searchQuery]); // 依赖项：对话列表或搜索关键词变化时重新计算
 
+  // 批量操作的作用域是当前可见的会话：被搜索隐藏的已选项保留在集合中但不参与删除
+  const visibleSelectedConversations = useMemo(
+    () =>
+      filteredGroups
+        .flatMap((group) => group.items)
+        .filter((item) => selectedConversationIds.has(item.id)),
+    [filteredGroups, selectedConversationIds]
+  );
+
+  const handleConfirmBatchDelete = useCallback(async () => {
+    const ids = visibleSelectedConversations.map((item) => item.id);
+    if (ids.length === 0) return;
+    setIsBatchDeleting(true);
+    try {
+      await conversationOrchestrator.deleteConversations(ids);
+      toast.success(`已删除 ${ids.length} 条对话`);
+      exitManageMode();
+    } finally {
+      setIsBatchDeleting(false);
+    }
+  }, [visibleSelectedConversations, exitManageMode]);
+
   // ============ 当前模型显示名称 ============
   // 根据当前选中的 provider 和 model，获取要显示的模型名称
 
@@ -688,6 +810,7 @@ export default function ChatWorkspace() {
           handleNewConversation();
           onSelect?.();
         }}
+        data-testid="new-conversation-button"
         className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[16px] border border-[#4a72f5]/[0.22] bg-[linear-gradient(135deg,rgba(235,245,255,0.92)_0%,rgba(238,242,255,0.92)_100%)] px-4 text-[13.5px] font-semibold text-[#2f55d4] shadow-[0_6px_16px_-10px_rgba(74,114,245,0.28),inset_0_1px_0_rgba(255,255,255,0.92)] select-none transition-[transform,border-color,box-shadow,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] dark:border-[#7d98ff]/[0.34] dark:bg-[#5d7cfa]/[0.16] dark:text-[#dbeafe] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#4a72f5]/[0.42] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_10px_22px_-10px_rgba(74,114,245,0.34),inset_0_1px_0_rgba(255,255,255,0.96)]"
       >
         <Plus className="h-4 w-4" strokeWidth={2.4} />
@@ -713,33 +836,78 @@ export default function ChatWorkspace() {
             {searchQuery ? '未找到匹配的对话' : '暂无对话记录'}
           </div>
         ) : (
-          filteredGroups.map((group) => (
+          filteredGroups.map((group) => {
+            const groupIds = group.items.map((item) => item.id);
+            const groupSelectedCount = groupIds.filter((id) =>
+              selectedConversationIds.has(id)
+            ).length;
+            const groupAllSelected =
+              groupIds.length > 0 && groupSelectedCount === groupIds.length;
+            const groupPartiallySelected =
+              groupSelectedCount > 0 && !groupAllSelected;
+            return (
             <div key={group.title}>
-              <div className="px-2 pb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                {group.title}
-              </div>
+              {manageMode ? (
+                <div className="flex min-h-[44px] items-center justify-between gap-2 px-2">
+                  <label className="flex min-h-[44px] flex-1 cursor-pointer items-center gap-2">
+                    <GroupSelectCheckbox
+                      checked={groupAllSelected}
+                      indeterminate={groupPartiallySelected}
+                      onChange={() => toggleGroupSelection(groupIds)}
+                      label={`全选${group.title}分组`}
+                      testId={`select-group-${group.title}`}
+                    />
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {group.title}
+                    </span>
+                  </label>
+                  <span
+                    className="shrink-0 text-[11px] tabular-nums text-slate-400 dark:text-slate-500"
+                    data-testid={`group-selected-count-${group.title}`}
+                  >
+                    已选 {groupSelectedCount}/{groupIds.length}
+                  </span>
+                </div>
+              ) : (
+                <div className="px-2 pb-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  {group.title}
+                </div>
+              )}
               <div className="space-y-1">
                 {group.items.map((item) => {
                   const isActive = item.id === currentConversationId;
                   const isCompare = item.mode === 'compare';
+                  const isSelected = selectedConversationIds.has(item.id);
                   return (
                     <div
                       key={item.id}
                       role="button"
                       tabIndex={0}
+                      data-testid={`conversation-item-${item.id}`}
                       className={cn(
                         'group relative flex min-h-[40px] w-full cursor-pointer items-center gap-2 rounded-[12px] border px-2.5 py-2 pl-3 text-left text-[13px] transition-[background-color,color,border-color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.985]',
-                        isActive
-                          ? 'border-[#5e84fb]/[0.28] bg-white font-semibold text-slate-900 shadow-[0_6px_18px_-12px_rgba(74,114,245,0.28)] dark:border-[#7d98ff]/[0.34] dark:bg-[#121826] dark:text-slate-100'
-                          : 'border-transparent text-slate-600 dark:text-slate-400 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-900/[0.04] [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/[0.05] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-100'
+                        manageMode && 'min-h-[44px]',
+                        manageMode && isSelected
+                          ? 'border-[#5e84fb]/[0.34] bg-[#5e84fb]/[0.08] font-semibold text-slate-900 dark:border-[#7d98ff]/[0.40] dark:bg-[#5d7cfa]/[0.14] dark:text-slate-100'
+                          : isActive
+                            ? 'border-[#5e84fb]/[0.28] bg-white font-semibold text-slate-900 shadow-[0_6px_18px_-12px_rgba(74,114,245,0.28)] dark:border-[#7d98ff]/[0.34] dark:bg-[#121826] dark:text-slate-100'
+                            : 'border-transparent text-slate-600 dark:text-slate-400 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-900/[0.04] [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/[0.05] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-100'
                       )}
                       onClick={() => {
+                        if (manageMode) {
+                          toggleConversationSelection(item.id);
+                          return;
+                        }
                         switchConversation(item.id);
                         onSelect?.();
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
+                          if (manageMode) {
+                            toggleConversationSelection(item.id);
+                            return;
+                          }
                           switchConversation(item.id);
                           onSelect?.();
                         }
@@ -752,7 +920,22 @@ export default function ChatWorkspace() {
                           className="pointer-events-none absolute left-[3px] top-[9px] bottom-[9px] w-[3px] rounded-full bg-[linear-gradient(180deg,#64d6ea,#4a72f5)]"
                         />
                       )}
-                      {isCompare ? (
+                      {manageMode ? (
+                        // label 包裹：把 14px 复选框的有效命中区扩到 44×44（input 是替换元素，伪元素扩展无效）
+                        <label
+                          className="-m-4 flex shrink-0 cursor-pointer items-center justify-center p-4"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleConversationSelection(item.id)}
+                            aria-label={`选择会话 ${item.title}`}
+                            data-testid={`select-conversation-${item.id}`}
+                            className="h-3.5 w-3.5 cursor-pointer accent-[#4a72f5]"
+                          />
+                        </label>
+                      ) : isCompare ? (
                         <GitCompareArrows
                           className={cn(
                             'h-3.5 w-3.5 shrink-0',
@@ -773,19 +956,58 @@ export default function ChatWorkspace() {
                           对比
                         </span>
                       )}
-                      <HoldToDeleteButton onConfirm={() => deleteConversation(item.id)} />
+                      {!manageMode && (
+                        <HoldToDeleteButton onConfirm={() => deleteConversation(item.id)} />
+                      )}
                     </div>
                   );
                 })}
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
 
-      <div className="mt-auto flex items-center justify-between border-t border-slate-900/[0.08] pt-2 text-[11px] text-slate-400 dark:border-white/[0.09] dark:text-slate-500">
-        <span>长按垃圾桶确认删除</span>
-        <span>Mist Blue</span>
+      <div className="mt-auto flex items-center justify-between gap-2 border-t border-slate-900/[0.08] pt-2 text-[11px] text-slate-400 dark:border-white/[0.09] dark:text-slate-500">
+        {manageMode ? (
+          <>
+            <span data-testid="manage-selected-count" className="tabular-nums">
+              已选 {visibleSelectedConversations.length} 条
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={exitManageMode}
+                data-testid="manage-cancel-button"
+                className="min-h-[44px] min-w-[44px] rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => setBatchDeleteOpen(true)}
+                disabled={visibleSelectedConversations.length === 0}
+                data-testid="manage-batch-delete-button"
+                className="min-h-[44px] min-w-[44px] rounded-xl bg-rose-500 px-2.5 text-xs font-semibold text-white transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40"
+              >
+                删除
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <span>长按垃圾桶确认删除</span>
+            <button
+              type="button"
+              onClick={enterManageMode}
+              data-testid="sidebar-manage-button"
+              className="min-h-[44px] min-w-[44px] rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97] hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            >
+              管理
+            </button>
+          </>
+        )}
       </div>
     </>
   );
@@ -1556,7 +1778,26 @@ export default function ChatWorkspace() {
           </div>
         )}
 
-        <Dialog open={showConversationDrawer} onOpenChange={setShowConversationDrawer}>
+        {/* 侧边栏批量删除的二次确认弹窗 */}
+        <ChatBatchDeleteDialog
+          open={batchDeleteOpen}
+          titles={visibleSelectedConversations.map((item) => item.title)}
+          count={visibleSelectedConversations.length}
+          deleting={isBatchDeleting}
+          onOpenChange={setBatchDeleteOpen}
+          onConfirm={() => {
+            void handleConfirmBatchDelete();
+          }}
+        />
+
+        <Dialog
+          open={showConversationDrawer}
+          onOpenChange={(open) => {
+            setShowConversationDrawer(open);
+            // 关闭移动端会话抽屉时退出管理态并清空已选
+            if (!open && manageMode) exitManageMode();
+          }}
+        >
           <DialogContent className="inset-x-0 bottom-0 top-auto w-full max-w-none translate-x-0 translate-y-0 rounded-t-[28px] rounded-b-none border-0 bg-white p-0 data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom dark:bg-slate-950 lg:hidden">
             <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <DialogTitle className="text-left text-base font-semibold text-slate-900 dark:text-white">

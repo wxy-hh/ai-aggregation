@@ -109,6 +109,19 @@ export interface HistoryFilter {
   dateTo?: string;
 }
 
+/**
+ * 批量选择态的统一入参：卡片与列表行共用。
+ * 选择态下整条记录的可点区域切换为「切换选中」而非「打开记录」。
+ */
+export interface HistorySelectionProps {
+  /** 是否处于批量选择态 */
+  selectionMode?: boolean;
+  /** 当前记录是否已选中 */
+  selected?: boolean;
+  /** 切换选中态 */
+  onToggleSelect?: (id: string) => void;
+}
+
 export interface HistoryStats {
   total: number;
   chat: number;

@@ -11,7 +11,7 @@
 
 import { useEffect } from 'react';
 import { toast } from 'sonner';
-import { deleteConversations } from '@/lib/api/conversations';
+import { deleteConversations as deleteServerConversations } from '@/lib/api/conversations';
 import { useConversationsStore } from './conversations-store';
 import { useChatStore } from './chat-store';
 import { useComparisonStore } from './comparison-store';
@@ -48,14 +48,28 @@ const defaultConversationPort: ConversationPort = {
 setConversationPort(defaultConversationPort);
 
 /**
+ * 服务端记忆清理的单批上限，与 DELETE /api/conversations 的 MAX_IDS 一致。
+ * 超过上限时由客户端分片并发发出，服务端契约不变。
+ */
+const SERVER_PURGE_BATCH_SIZE = 100;
+
+/**
  * 清理服务端记忆会话（ADR-0058）。本地删除保持即时；失败时提示用户重试，
  * 不静默吞掉「服务端仍有记忆」的隐私缺口。
+ *
+ * 超过单批上限时按上限分片并发清理；单片失败不影响其余分片完成，
+ * 只要有分片失败就提示用户重试。
  */
 async function purgeServerMemory(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
-  try {
-    await deleteConversations(ids);
-  } catch {
+  const batches: string[][] = [];
+  for (let index = 0; index < ids.length; index += SERVER_PURGE_BATCH_SIZE) {
+    batches.push(ids.slice(index, index + SERVER_PURGE_BATCH_SIZE));
+  }
+  const results = await Promise.allSettled(
+    batches.map((batch) => deleteServerConversations(batch))
+  );
+  if (results.some((result) => result.status === 'rejected')) {
     toast.error('服务端记忆清理失败，请重试');
   }
 }
@@ -231,6 +245,44 @@ const removeConversationsAndRebind = (ids: string[]): void => {
   } else {
     useConversationsStore.setState(pointerPatch);
   }
+};
+
+/**
+ * 会话侧传播内核（ADR-0076）：停流 → 移除会话并重绑指针 → 删除历史归档 → 标记接力来源失效 → 清服务端记忆。
+ *
+ * 批量删除的两条命令（会话域与历史域）共用本内核，保证传播规则只有一份；
+ * 调用方必须在会话被移除前收集接力来源 id，否则接力包命中不到来源、不会显示「来源已删」。
+ *
+ * @param conversationIds 会话域 id：停流、移除重绑与服务端记忆清理的作用域
+ * @param historyIds 历史域 id：历史归档移除的作用域（历史域命令含语音/图片等非对话记录）
+ * @param sourceIds 接力来源 id（含会话内消息 id）
+ */
+const purgeChatConversations = async (
+  conversationIds: string[],
+  historyIds: string[],
+  sourceIds: string[]
+): Promise<void> => {
+  if (conversationIds.length === 0 && historyIds.length === 0) return;
+  conversationIds.forEach(stopStreamIfGenerating);
+  if (conversationIds.length > 0) {
+    removeConversationsAndRebind(conversationIds);
+  }
+  if (historyIds.length > 0) {
+    useHistoryStore.getState().deleteItems(historyIds);
+  }
+  markSourcesInvalidBySourceIds(sourceIds);
+  await purgeServerMemory(conversationIds);
+};
+
+/**
+ * 把待删 id 解析为会话域 id：只保留会话列表中真实存在的会话，
+ * 未知 id 不产生任何删除副作用与服务端请求。
+ */
+const resolveConversationIds = (ids: string[]): string[] => {
+  const existing = new Set(
+    useConversationsStore.getState().conversations.map((conversation) => conversation.id)
+  );
+  return ids.filter((id) => existing.has(id));
 };
 
 /**
@@ -746,21 +798,39 @@ export const conversationOrchestrator = {
   },
 
   /**
+   * 侧边栏批量删会话：会话移除 → 历史归档同步移除 → 接力来源失效 → 清服务端记忆。
+   * 与历史页批删共用会话侧传播内核，保证传播规则只有一份。
+   */
+  async deleteConversations(ids: string[]): Promise<void> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    const conversationIds = resolveConversationIds(unique);
+    if (conversationIds.length === 0) return;
+
+    // 会话移除前收集来源 id（含会话内消息 id），确保接力包能被标记失效
+    const sourceIds = collectRelaySourceIds(conversationIds);
+    await purgeChatConversations(conversationIds, conversationIds, sourceIds);
+  },
+
+  /**
    * 历史页批删：先按删除前的记录快照分类，再一次性移除历史并传播关联副作用。
+   * 投影会话（只存在于会话列表、尚未写入历史归档的对话）按对话范围一并处理。
    */
   async deleteHistoryItems(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
 
-    const items = useHistoryStore.getState().items.filter((item) => ids.includes(item.id));
-    const chatIds = items.filter((item) => item.type === 'chat').map((item) => item.id);
+    const unique = [...new Set(ids.filter(Boolean))];
+    const items = useHistoryStore.getState().items.filter((item) => unique.includes(item.id));
     const voiceIds = items.filter((item) => item.type === 'voice').map((item) => item.id);
-    const sourceIds = collectRelaySourceIds(ids);
+    // 对话域 = 已归档的对话记录 + 命中会话列表的投影会话
+    const chatIds = [
+      ...new Set([
+        ...items.filter((item) => item.type === 'chat').map((item) => item.id),
+        ...resolveConversationIds(unique),
+      ]),
+    ];
+    const sourceIds = collectRelaySourceIds(unique);
 
-    useHistoryStore.getState().deleteItems(ids);
-    chatIds.forEach(stopStreamIfGenerating);
-    removeConversationsAndRebind(chatIds);
-
-    await purgeServerMemory(chatIds);
+    await purgeChatConversations(chatIds, unique, sourceIds);
 
     // 各语音记录相互独立，并发删除避免逐条等待 IndexedDB 事务
     await Promise.all(
@@ -768,8 +838,6 @@ export const conversationOrchestrator = {
         useAudioHistoryStore.getState().deleteAudioItemOnly(voiceId)
       )
     );
-
-    markSourcesInvalidBySourceIds(sourceIds);
   },
 
   /**

@@ -12,17 +12,11 @@ import { VideoHistoryCard } from '@/components/history/video-history-card';
 import { DestinyHistoryCard } from '@/components/history/destiny-history-card';
 import { AgentRunHistoryView } from '@/components/history/agent-run-history-view';
 import { HistoryMasonryGrid, HistoryMasonryItem } from '@/components/history/history-masonry-grid';
+import { HistoryListRow } from '@/components/history/history-list-row';
+import { HistoryDeleteDialog } from '@/components/history/history-delete-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog';
 import { useHistoryStore } from '@/stores/history-store';
 import { useConversationsStore } from '@/stores/conversations-store';
 import {
@@ -31,9 +25,10 @@ import {
   mergeHistoryWithConversations,
 } from '@/lib/history/project-conversations';
 import { conversationOrchestrator } from '@/stores/conversation-orchestrator';
-import { motion } from 'framer-motion';
 import { AuthGuard } from '@/components/auth/auth-guard';
-import type { HistoryType, ImageHistoryItem } from '@/types/history';
+import { X } from 'lucide-react';
+import { toast } from 'sonner';
+import type { HistoryItem, HistoryType, ImageHistoryItem, VideoHistoryItem } from '@/types/history';
 
 const tabs = [
   { id: 'all', label: '全部' },
@@ -45,11 +40,18 @@ const tabs = [
   { id: 'agent', label: '智能体' },
 ];
 
+/** 媒体类视图：保留瀑布流以适配多比例媒体，不提供列表视图 */
+const MEDIA_TABS = new Set<HistoryType>(['image', 'video']);
+
 export default function HistoryWorkspace() {
-  const [previewItem, setPreviewItem] = useState<ImageHistoryItem | null>(null);
-  const [deleteId, setDeleteId] = useState<string | null>(null);
-  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [previewItem, setPreviewItem] = useState<ImageHistoryItem | VideoHistoryItem | null>(null);
+  const [deleteTargets, setDeleteTargets] = useState<HistoryItem[]>([]);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [isHydrated, setIsHydrated] = useState(false);
+  /** 批量选择态：只有显式入口可进入，进入后勾选控件常驻 */
+  const [selectionMode, setSelectionMode] = useState(false);
+  /** 已选记录 id 集合：跨筛选保留，但批量操作只作用于当前可见项 */
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
 
   // 从 store 获取状态和操作
   const filter = useHistoryStore((state) => state.filter);
@@ -67,6 +69,26 @@ export default function HistoryWorkspace() {
 
   const activeTab = filter.type || 'all';
   const searchQuery = filter.search || '';
+
+  /**
+   * 视图切换是页面级状态：初始值取自 URL（刷新后保持用户上次的选择），
+   * 切换时同步写回 URL，便于分享与回退。
+   */
+  const [viewMode, setViewModeState] = useState<'grid' | 'list'>(() =>
+    searchParams.get('view') === 'list' ? 'list' : 'grid'
+  );
+
+  const setViewMode = useCallback(
+    (mode: 'grid' | 'list') => {
+      setViewModeState(mode);
+      const params = new URLSearchParams(searchParams.toString());
+      if (mode === 'list') params.set('view', 'list');
+      else params.delete('view');
+      const next = params.toString();
+      router.replace(next ? `/history?${next}` : '/history', { scroll: false });
+    },
+    [searchParams, router]
+  );
 
   const setActiveTab = (type: string) => {
     setFilter({ type: type as HistoryType | 'all' });
@@ -91,6 +113,22 @@ export default function HistoryWorkspace() {
     }
   }, [filter.search, setFilter, urlQuery]);
 
+  // Esc 立即退出多选态（键盘触发不加延迟动画）
+  useEffect(() => {
+    if (!selectionMode) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        // 确认弹窗打开时，Esc 归弹窗处理，不连带退出多选态并清空已选
+        if (document.querySelector('[role="dialog"]')) return;
+        event.preventDefault();
+        setSelectionMode(false);
+        setSelectedIds(new Set());
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectionMode]);
+
   const mergedHistory = useMemo(
     () => mergeHistoryWithConversations(items, conversations),
     [conversations, items]
@@ -111,152 +149,325 @@ export default function HistoryWorkspace() {
         destiny: 0,
       };
 
-  // 处理删除历史记录
-  const handleDeleteItem = useCallback((id: string) => {
-    setDeleteId(id);
-    setIsDeleteDialogOpen(true);
+  const isMediaTab = MEDIA_TABS.has(activeTab as HistoryType);
+  const showViewToggle = activeTab !== 'agent' && !isMediaTab;
+  const useListView = !isMediaTab && viewMode === 'list';
+
+  // ============ 批量选择 ============
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
   }, []);
 
-  const confirmDelete = useCallback(() => {
-    if (deleteId) {
-      // 删除传播（会话、音频侧、接力失效）由编排模块统一执行
-      void conversationOrchestrator.deleteHistoryItem(deleteId);
-      setIsDeleteDialogOpen(false);
-      setDeleteId(null);
-    }
-  }, [deleteId]);
+  /** 已选且当前可见的记录：批量操作与计数都只认这一部分 */
+  const visibleSelectedItems = useMemo(
+    () => filteredHistory.filter((item) => selectedIds.has(item.id)),
+    [filteredHistory, selectedIds]
+  );
 
-  // 处理图片下载
-  const handleDownloadImage = useCallback(async (item: ImageHistoryItem) => {
+  const selectAllVisible = useCallback(() => {
+    // 合并而非替换：被筛选或搜索隐藏的已选项保留在集合中
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      filteredHistory.forEach((item) => next.add(item.id));
+      return next;
+    });
+  }, [filteredHistory]);
+
+  const clearSelection = useCallback(() => {
+    // 只取消当前可见项的选中，被筛选或搜索隐藏的已选项保留
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      filteredHistory.forEach((item) => next.delete(item.id));
+      return next;
+    });
+  }, [filteredHistory]);
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+  }, []);
+
+  // 批量操作条的出入场：入场 200ms、退场 150ms（退场快于入场）；reduce-motion 下只保留淡入淡出
+  const [dockMounted, setDockMounted] = useState(false);
+  const [dockVisible, setDockVisible] = useState(false);
+
+  useEffect(() => {
+    if (visibleSelectedItems.length > 0) {
+      setDockMounted(true);
+      const timer = setTimeout(() => setDockVisible(true), 0);
+      return () => clearTimeout(timer);
+    }
+    setDockVisible(false);
+    const timer = setTimeout(() => setDockMounted(false), 150);
+    return () => clearTimeout(timer);
+  }, [visibleSelectedItems.length]);
+
+  // ============ 删除 ============
+  // 处理删除历史记录（单删与批量删共用同一个确认弹窗）
+  const handleDeleteItem = useCallback((id: string) => {
+    const item = useHistoryStore.getState().getItemById(id);
+    const projected = mergedHistory.find((entry) => entry.id === id);
+    const target = item ?? projected;
+    if (!target) return;
+    setDeleteTargets([target]);
+  }, [mergedHistory]);
+
+  const handleBatchDelete = useCallback(() => {
+    if (visibleSelectedItems.length === 0) return;
+    setDeleteTargets(visibleSelectedItems);
+  }, [visibleSelectedItems]);
+
+  const confirmDelete = useCallback(async () => {
+    const ids = deleteTargets.map((item) => item.id);
+    if (ids.length === 0) return;
+    setIsDeleting(true);
     try {
-      // 获取图片数据
-      const response = await fetch(item.imageUrl);
+      if (ids.length === 1) {
+        // 单删：传播（会话、音频侧、接力失效）由编排模块按单条契约执行
+        await conversationOrchestrator.deleteHistoryItem(ids[0]);
+      } else {
+        await conversationOrchestrator.deleteHistoryItems(ids);
+      }
+      toast.success(`已删除 ${ids.length} 条记录`);
+      setDeleteTargets([]);
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+    } finally {
+      setIsDeleting(false);
+    }
+  }, [deleteTargets]);
+
+  // 处理媒体下载（图片与视频共用）
+  const handleDownloadMedia = useCallback(async (item: ImageHistoryItem | VideoHistoryItem) => {
+    try {
+      // 获取媒体数据
+      const sourceUrl = item.type === 'video' ? item.videoUrl : item.imageUrl;
+      const response = await fetch(sourceUrl);
       const blob = await response.blob();
 
       // 创建下载链接
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${item.title || 'image'}-${Date.now()}.png`;
+      const extension = item.type === 'video' ? 'mp4' : 'png';
+      link.download = `${item.title || 'media'}-${Date.now()}.${extension}`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       window.URL.revokeObjectURL(url);
     } catch (error) {
-      console.error('下载图片失败:', error);
+      console.error('下载媒体失败:', error);
       // 备用方案：直接打开新窗口
-      window.open(item.imageUrl, '_blank');
+      window.open(item.type === 'video' ? item.videoUrl : item.imageUrl, '_blank');
     }
   }, []);
+
+  /** 打开记录：与卡片一致的唤起路径（视频记录内联播放，无唤起路径） */
+  const handleOpenItem = useCallback(
+    (item: HistoryItem) => {
+      if (item.type === 'chat') {
+        if (item.mode === 'compare' && item.conversationId) {
+          router.push(`/chat?comparisonId=${item.conversationId}`);
+        } else {
+          router.push(`/chat?historyId=${item.id}`);
+        }
+        return;
+      }
+      if (item.type === 'voice') {
+        router.push(`/voice?historyId=${item.id}`);
+        return;
+      }
+      if (item.type === 'image' || item.type === 'video') {
+        // 图片与视频都进入媒体预览；视频在列表视图里没有其它唤起路径
+        setPreviewItem(item);
+        return;
+      }
+      if (item.type === 'destiny') {
+        // 合盘档案挂在八字工作区恢复，tab 映射到 bazi 并保留 historyId
+        const tab = item.subType === 'bazi-compatibility' ? 'bazi' : item.subType;
+        router.push(`/destiny?tab=${tab}&historyId=${item.id}`);
+      }
+    },
+    [router]
+  );
+
+  /** 渲染单张卡片：卡片视图与瀑布流视图共用，接入统一的选择态入参 */
+  const renderCard = (item: HistoryItem): React.ReactNode => {
+    const selectionProps = {
+      selectionMode,
+      selected: selectedIds.has(item.id),
+      onToggleSelect: toggleSelect,
+    };
+
+    if (item.type === 'chat') {
+      return <ChatHistoryCard key={item.id} item={item} onDelete={handleDeleteItem} {...selectionProps} />;
+    }
+    if (item.type === 'voice') {
+      return <VoiceHistoryCard key={item.id} item={item} onDelete={handleDeleteItem} {...selectionProps} />;
+    }
+    if (item.type === 'image') {
+      return (
+        <ImageHistoryCard
+          key={item.id}
+          item={item}
+          onPreview={setPreviewItem}
+          onDelete={handleDeleteItem}
+          variant={isMediaTab ? 'masonry' : 'card'}
+          {...selectionProps}
+        />
+      );
+    }
+    if (item.type === 'video') {
+      return (
+        <VideoHistoryCard
+          key={item.id}
+          item={item}
+          onDelete={handleDeleteItem}
+          variant={isMediaTab ? 'masonry' : 'card'}
+          {...selectionProps}
+        />
+      );
+    }
+    if (item.type === 'destiny') {
+      return <DestinyHistoryCard key={item.id} item={item} onDelete={handleDeleteItem} {...selectionProps} />;
+    }
+    return null;
+  };
 
   return (
     <AuthGuard>
       <AppLayout>
       <div className="flex w-full h-full bg-slate-50 dark:bg-slate-950 overflow-hidden flex-col">
-        {/* 头部：全断点单行（标题+徽章左、操作图标右），移动端 369px 宽度足够容纳，无需折行 */}
-        <header className="flex-none bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-4 md:px-6 md:py-4 flex items-center justify-between gap-3 z-10 shadow-sm">
-          <div className="min-w-0">
-            <h1 className="text-lg md:text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
+        {/* 第一层：页头（标题 + 总数徽章 ｜ 视图切换 + 批量管理） */}
+        <header
+          data-testid="history-header"
+          className="flex-none border-b border-slate-200 dark:border-slate-800 px-4 py-3 md:px-6"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="flex min-w-0 items-center gap-2 text-lg font-bold text-slate-900 dark:text-white md:text-xl">
               生成历史
               <Badge
                 variant="secondary"
-                className="shrink-0 whitespace-nowrap px-2 py-0.5 bg-blue-100/50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300 text-xs rounded font-normal hover:bg-blue-100 dark:hover:bg-blue-900/40 border-0"
+                className="shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-xs font-normal text-blue-600 dark:text-blue-300"
               >
                 {stats.total} 条记录
               </Badge>
             </h1>
-          </div>
-          <div className="flex items-center justify-end gap-2 sm:gap-3">
-            <Button
-              variant="ghost"
-              className="hidden md:inline-flex text-sm font-medium text-slate-500 hover:text-slate-800 dark:hover:text-white transition-colors"
-            >
-              文档
-            </Button>
-            <Button
-              variant="ghost"
-              className="hidden md:inline-flex text-sm font-medium text-slate-500 hover:text-slate-800 dark:hover:text-white transition-colors"
-            >
-              社区
-            </Button>
-            <div className="hidden md:block h-4 w-px bg-slate-200 dark:bg-slate-700 mx-1"></div>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"
-                />
-              </svg>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-                />
-              </svg>
-            </Button>
+
+            <div className="flex items-center gap-2">
+              {showViewToggle && (
+                <div
+                  role="group"
+                  aria-label="视图切换"
+                  data-testid="history-view-toggle"
+                  className="flex items-center gap-0.5 rounded-xl bg-slate-100 p-0.5 dark:bg-slate-900/60"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grid')}
+                    aria-pressed={viewMode === 'grid'}
+                    data-testid="history-view-grid"
+                    className={cn(
+                      'min-h-[44px] lg:min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+                      viewMode === 'grid'
+                        ? 'bg-white text-[#2f55d4] shadow-[0_4px_12px_-8px_rgba(74,114,245,0.35)] dark:bg-[#121826] dark:text-[#8ea4ff]'
+                        : 'text-slate-600 dark:text-slate-400'
+                    )}
+                  >
+                    卡片
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('list')}
+                    aria-pressed={viewMode === 'list'}
+                    data-testid="history-view-list"
+                    className={cn(
+                      'min-h-[44px] lg:min-h-[36px] rounded-lg px-3 text-xs font-semibold transition-[background-color,color] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+                      viewMode === 'list'
+                        ? 'bg-white text-[#2f55d4] shadow-[0_4px_12px_-8px_rgba(74,114,245,0.35)] dark:bg-[#121826] dark:text-[#8ea4ff]'
+                        : 'text-slate-600 dark:text-slate-400'
+                    )}
+                  >
+                    列表
+                  </button>
+                </div>
+              )}
+
+              {activeTab !== 'agent' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => {
+                    if (selectionMode) {
+                      exitSelectionMode();
+                    } else {
+                      setSelectionMode(true);
+                    }
+                  }}
+                  data-testid="history-batch-manage-button"
+                  className="min-h-[44px] rounded-xl px-3 text-xs font-bold text-slate-700 transition-colors dark:text-slate-200"
+                >
+                  {selectionMode ? '完成' : '批量管理'}
+                </Button>
+              )}
+            </div>
           </div>
         </header>
 
-        {/* 筛选栏 */}
-        <div className="flex-none px-4 py-4 md:px-6 md:py-4 flex flex-col gap-3 md:gap-4 md:justify-between md:h-auto">
-          {/* 选项卡 */}
-          <div
-            data-testid="history-tabs"
-            className="bg-slate-100 dark:bg-slate-900/50 p-1 rounded-xl flex items-center gap-1 w-full overflow-x-auto hide-scrollbar"
-          >
-            {tabs.map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={cn(
-                    // 移动端按内容宽度排布并横向滑动（原 flex-1 均分导致标签被挤成两行），热区 ≥44px
-                    'relative px-4 md:px-6 rounded-lg text-sm font-bold shrink-0 flex items-center justify-center transition-colors duration-200 outline-none select-none active:scale-[0.97] h-11 sm:h-9',
-                    isActive
-                      ? 'text-white'
-                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-                  )}
-                >
-                  {isActive && (
-                    <motion.div
-                      layoutId="activeHistoryTab"
-                      className="absolute inset-0 rounded-lg bg-blue-600 shadow-sm"
-                      transition={{ type: 'spring', stiffness: 450, damping: 35 }}
-                    />
-                  )}
-                  <span className="relative z-10 flex items-center whitespace-nowrap">
-                    {tab.label}
-                    {tab.id !== 'all' && stats[tab.id as keyof typeof stats] !== undefined && (
-                      <span className={cn('ml-1.5 text-xs', isActive ? 'opacity-90' : 'opacity-60')}>
-                        ({stats[tab.id as keyof typeof stats]})
-                      </span>
+        {/* 第二层：工具条（分类 Tab ｜ 搜索） */}
+        <div className="flex-none px-4 py-3 md:px-6">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            {/* 选项卡 */}
+            <div
+              data-testid="history-tabs"
+              className="bg-slate-100 dark:bg-slate-900/50 p-1 rounded-xl flex items-center gap-1 w-full md:w-auto overflow-x-auto hide-scrollbar"
+            >
+              {tabs.map((tab) => {
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={cn(
+                      // 移动端按内容宽度排布并横向滑动，热区 ≥44px
+                      'relative px-4 md:px-6 rounded-lg text-sm font-bold shrink-0 flex items-center justify-center transition-[background-color,color,box-shadow] duration-[160ms] ease-[var(--ease-out)] outline-none select-none active:scale-[0.97] h-11 sm:h-9',
+                      isActive
+                        ? 'bg-white text-[#2f55d4] shadow-[0_6px_18px_-12px_rgba(74,114,245,0.30)] dark:bg-[#121826] dark:text-[#8ea4ff]'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                     )}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                  >
+                    {/* 左侧 3px 品牌强调竖条：与 /chat 侧栏、/knowledge 导航项同一套激活语言 */}
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-full bg-[linear-gradient(180deg,#64d6ea,#4a72f5)]"
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center whitespace-nowrap">
+                      {tab.label}
+                      {tab.id !== 'all' && stats[tab.id as keyof typeof stats] !== undefined && (
+                        <span className={cn('ml-1.5 text-xs', isActive ? 'opacity-90' : 'opacity-60')}>
+                          ({stats[tab.id as keyof typeof stats]})
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-          {/* 搜索与筛选：仅非智能体 Tab（本地历史资产流）展示 */}
-          {activeTab !== 'agent' && (
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full">
-              <div className="relative flex-1 sm:w-80">
+            {/* 搜索：仅非智能体 Tab（本地历史资产流）展示 */}
+            {activeTab !== 'agent' && (
+              <div className="relative w-full md:max-w-xs">
                 <svg
                   className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"
                   fill="none"
@@ -275,67 +486,66 @@ export default function HistoryWorkspace() {
                   placeholder={activeTab === 'image' ? '搜索提示词...' : '搜索历史记录...'}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 rounded-xl text-sm focus-visible:ring-blue-500/20 focus-visible:border-blue-500 h-[42px] transition-[border-color,box-shadow] duration-200 ease-out"
+                  className="w-full pl-10 pr-11 py-2 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 rounded-xl text-sm focus-visible:ring-blue-500/20 focus-visible:border-blue-500 h-11 transition-[border-color,box-shadow] duration-200 ease-out"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="清空搜索"
+                    data-testid="history-search-clear"
+                    className="absolute right-0 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-xl text-slate-400 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-700 active:scale-[0.97] dark:hover:text-slate-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
-              <Button
-                variant="outline"
-                className="w-full sm:w-auto flex items-center justify-center gap-2 px-4 py-2.5 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors h-[42px]"
-              >
-                <svg
-                  className="w-4 h-4 text-slate-500"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4"
-                  />
-                </svg>
-                筛选
-              </Button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        {/* 内容展示区 */}
-        <div className="flex-1 overflow-y-auto px-4 pb-4 md:px-6 md:pb-6 custom-scrollbar">
+        {/* 内容展示区：批量操作条挂载时留出底部空间，末行卡片不被压住 */}
+        <div
+          className={cn(
+            'flex-1 overflow-y-auto px-4 md:px-6 custom-scrollbar transition-[padding-bottom] duration-[200ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+            dockMounted
+              ? 'pb-[calc(var(--app-mobile-chrome-bottom)+7rem)] lg:pb-24'
+              : 'pb-4 md:pb-6'
+          )}
+        >
           {activeTab === 'agent' ? (
             <AgentRunHistoryView />
           ) : !historyReady || isLoading ? (
             <div className="flex items-center justify-center h-64">
               <div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full" />
             </div>
-          ) : (
+          ) : useListView ? (
+            <div className="flex flex-col gap-2" data-testid="history-list-view">
+              {filteredHistory.map((item) => (
+                <HistoryListRow
+                  key={item.id}
+                  item={item}
+                  selectionMode={selectionMode}
+                  selected={selectedIds.has(item.id)}
+                  onToggleSelect={toggleSelect}
+                  onDelete={handleDeleteItem}
+                  onOpen={handleOpenItem}
+                />
+              ))}
+            </div>
+          ) : isMediaTab ? (
             <HistoryMasonryGrid variant={activeTab === 'image' ? 'image' : 'default'}>
-              {filteredHistory.map((item) => {
-                let card: React.ReactNode = null;
-                if (item.type === 'chat') {
-                  card = <ChatHistoryCard item={item} onDelete={handleDeleteItem} />;
-                } else if (item.type === 'voice') {
-                  card = <VoiceHistoryCard item={item} onDelete={handleDeleteItem} />;
-                } else if (item.type === 'image') {
-                  card = (
-                    <ImageHistoryCard
-                      item={item}
-                      onPreview={setPreviewItem}
-                      onDelete={handleDeleteItem}
-                    />
-                  );
-                } else if (item.type === 'video') {
-                  card = <VideoHistoryCard item={item} onDelete={handleDeleteItem} />;
-                } else if (item.type === 'destiny') {
-                  card = <DestinyHistoryCard item={item} onDelete={handleDeleteItem} />;
-                }
-                if (!card) return null;
-                return (
-                  <HistoryMasonryItem key={item.id}>{card}</HistoryMasonryItem>
-                );
-              })}
+              {filteredHistory.map((item) => (
+                <HistoryMasonryItem key={item.id}>{renderCard(item)}</HistoryMasonryItem>
+              ))}
             </HistoryMasonryGrid>
+          ) : (
+            <div
+              data-testid="history-card-grid"
+              className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-stretch"
+            >
+              {filteredHistory.map((item) => renderCard(item))}
+            </div>
           )}
 
           {historyReady && !isLoading && activeTab !== 'agent' && filteredHistory.length === 0 && (
@@ -350,7 +560,7 @@ export default function HistoryWorkspace() {
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   strokeWidth={2}
-                  d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"
+                  d="M19 11H5m14 0a7 7 0 01-7 7m7 7v1m0-1a7 7 0 01-7-7m7 7h-4m4 0a7 7 0 01-3 6M9 18h.01M9 18a7 7 0 11-7-7"
                 />
               </svg>
               <p>{searchQuery ? `没有和「${searchQuery}」有关的记录` : '没有找到相关历史记录'}</p>
@@ -360,6 +570,60 @@ export default function HistoryWorkspace() {
             </div>
           )}
         </div>
+
+        {/* 批量操作条：仅在存在可见已选项时出现；层级高于底部导航、低于确认弹窗 */}
+        {dockMounted && (
+          <div
+            className={cn(
+              'pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-3 pb-[calc(var(--app-mobile-chrome-bottom)+0.5rem)] lg:pb-6 transition-[transform,opacity] duration-[150ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+              dockVisible ? 'translate-y-0 opacity-100 duration-[200ms]' : 'translate-y-full opacity-0'
+            )}
+          >
+            <div
+              data-testid="history-batch-action-bar"
+              className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-white/70 bg-white/90 px-2.5 py-2 shadow-[0_18px_42px_-18px_rgba(30,58,138,0.28)] backdrop-blur-xl dark:border-white/[0.13] dark:bg-[#0f1420]/90"
+            >
+              <span
+                className="shrink-0 px-1 text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200"
+                data-testid="history-batch-selected-count"
+              >
+                已选 {visibleSelectedItems.length} 条
+              </span>
+              <button
+                type="button"
+                onClick={selectAllVisible}
+                data-testid="history-batch-select-all"
+                className="min-h-[44px] shrink-0 rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-900 active:scale-[0.97] dark:text-slate-300 dark:hover:text-white"
+              >
+                全选当前 ({filteredHistory.length})
+              </button>
+              <button
+                type="button"
+                onClick={clearSelection}
+                data-testid="history-batch-clear-selection"
+                className="min-h-[44px] shrink-0 rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-900 active:scale-[0.97] dark:text-slate-300 dark:hover:text-white"
+              >
+                取消全选
+              </button>
+              <button
+                type="button"
+                onClick={exitSelectionMode}
+                data-testid="history-batch-cancel"
+                className="min-h-[44px] shrink-0 rounded-xl px-2.5 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-900 active:scale-[0.97] dark:text-slate-300 dark:hover:text-white"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleBatchDelete}
+                data-testid="history-batch-delete"
+                className="min-h-[44px] shrink-0 rounded-xl bg-rose-500 px-3 text-xs font-semibold text-white transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]"
+              >
+                批量删除 ({visibleSelectedItems.length})
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 预览弹窗 */}
         {previewItem && (
@@ -373,11 +637,11 @@ export default function HistoryWorkspace() {
               variant="ghost"
               size="icon"
               onClick={() => setPreviewItem(null)}
-              className="absolute top-6 right-6 md:top-10 md:right-10 z-[60] p-2 md:p-3 text-white/70 hover:text-white transition-[background-color,color,transform,box-shadow] duration-200 ease-out bg-white/10 hover:bg-white/20 rounded-full backdrop-blur-xl border border-white/20 group hover:scale-105 active:scale-95 shadow-2xl h-12 w-12"
+              className="absolute top-6 right-6 md:top-10 md:right-10 z-[60] p-2 md:p-3 text-white/70 hover:text-white transition-[background-color,color,transform,box-shadow] duration-200 ease-out bg-white/10 hover:bg-white/20 rounded-full backdrop-blur-xl border border-white/20 active:scale-[0.97] shadow-2xl h-12 w-12"
               title="关闭预览"
             >
               <svg
-                className="w-6 h-6 md:w-8 md:h-8 transform group-hover:rotate-90 transition-transform duration-300"
+                className="w-6 h-6 md:w-8 md:h-8"
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
@@ -398,11 +662,21 @@ export default function HistoryWorkspace() {
             >
               {/* 左侧：图片容器（移动端固定 45dvh，避免 flex-1 无上限把信息面板挤没；桌面端维持 flex-1） */}
               <div className="flex-none h-[45dvh] md:h-auto md:flex-1 bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden md:min-h-0">
-                <img
-                  src={previewItem.imageUrl}
-                  alt={previewItem.title}
-                  className="max-w-full max-h-full object-contain"
-                />
+                {previewItem.type === 'video' ? (
+                  <video
+                    src={previewItem.videoUrl}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="max-w-full max-h-full object-contain"
+                  />
+                ) : (
+                  <img
+                    src={previewItem.imageUrl}
+                    alt={previewItem.title}
+                    className="max-w-full max-h-full object-contain"
+                  />
+                )}
               </div>
 
               {/* 右侧：信息面板（内容区独立滚动，按钮行固定不随长 prompt 被推出屏幕） */}
@@ -428,7 +702,7 @@ export default function HistoryWorkspace() {
                         Prompt 描述
                       </h3>
                       <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700/50 text-sm text-slate-600 dark:text-slate-300 rounded-2xl leading-relaxed italic">
-                        “{previewItem.prompt}”
+                        “{'prompt' in previewItem ? previewItem.prompt : ''}”
                       </div>
                     </div>
                   </div>
@@ -437,26 +711,36 @@ export default function HistoryWorkspace() {
                 <div className="shrink-0 p-4 md:p-6 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-3 bg-slate-50/50 dark:bg-slate-800/20">
                   <Button
                     variant="outline"
-                    onClick={() => handleDownloadImage(previewItem)}
+                    onClick={() => handleDownloadMedia(previewItem)}
                     className="gap-2 bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold hover:bg-slate-50 dark:hover:bg-slate-750 shadow-sm"
                   >
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg
+                      className="w-4 h-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
                       <path
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         strokeWidth={2}
-                        d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
+                        d="M4 16v1a4 4 0 004 4h10a4 4 0 004-4v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
                       />
                     </svg>
                     下载
                   </Button>
                   <Button className="gap-2 bg-blue-600 text-white font-bold hover:bg-blue-700 shadow-lg shadow-blue-500/25">
-                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg
+                      className="w-4 h-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
                       <path
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         strokeWidth={2}
-                        d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"
+                        d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3.003 3.003 0 103.316-2.684M11.684 13.342c.202.404.316.858.316 1.342m0-2.684a3.003 3.003 0 10-3.316 2.684"
                       />
                     </svg>
                     分享
@@ -466,25 +750,20 @@ export default function HistoryWorkspace() {
             </div>
           </div>
         )}
-        {/* 删除确认弹窗 */}
-        <Dialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-          <DialogContent className="sm:max-w-[425px]">
-            <DialogHeader>
-              <DialogTitle>确认删除</DialogTitle>
-              <DialogDescription>
-                此操作无法撤销。这将永久删除该历史记录，如果您之前没有备份，数据将无法找回。
-              </DialogDescription>
-            </DialogHeader>
-            <DialogFooter className="mt-4 gap-2 sm:gap-0">
-              <Button variant="outline" onClick={() => setIsDeleteDialogOpen(false)}>
-                取消
-              </Button>
-              <Button variant="destructive" onClick={confirmDelete}>
-                删除
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+
+        {/* 删除二次确认弹窗（单删与批量删共用） */}
+        <HistoryDeleteDialog
+          items={deleteTargets}
+          deleting={isDeleting}
+          onOpenChange={(open) => {
+            if (!open && !isDeleting) {
+              setDeleteTargets([]);
+            }
+          }}
+          onConfirm={() => {
+            void confirmDelete();
+          }}
+        />
       </div>
     </AppLayout>
     </AuthGuard>

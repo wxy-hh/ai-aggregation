@@ -291,7 +291,7 @@ export function HomeContent() {
                   disabled={!promptText.trim()}
                   aria-label="发起创作"
                   className={cn(
-                    'relative inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-full text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(94,132,251,0.48)] transition-[transform,opacity,box-shadow] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 after:absolute after:-inset-1 after:content-[\"\"] sm:h-auto sm:min-h-[40px] sm:w-auto sm:px-5 sm:after:inset-0',
+                    'relative inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-full text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(94,132,251,0.48)] transition-[transform,opacity,box-shadow] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 after:absolute after:-inset-1 after:content-[""] sm:h-auto sm:min-h-[40px] sm:w-auto sm:px-5 sm:after:inset-0',
                     'bg-gradient-to-r from-[#5e84fb] to-[#7d91ff] active:scale-[0.97]',
                     '[@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_12px_28px_-6px_rgba(94,132,251,0.58)]',
                     'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0 disabled:active:scale-100'
