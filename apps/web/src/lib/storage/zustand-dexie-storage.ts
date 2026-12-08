@@ -75,26 +75,39 @@ export function createDexieStorage(
       const database = getDb();
       if (!database) return null;
 
-      // 一次性迁移：从 localStorage 读取旧数据并写入 IndexedDB
-      if (migrateFromLocalStorage && typeof localStorage !== 'undefined') {
-        try {
-          const localValue = localStorage.getItem(name);
-          if (localValue) {
-            await database.kv.put({ id: name, value: localValue });
-            localStorage.removeItem(name);
-            return localValue;
-          }
-        } catch {
-          // localStorage 不可用（SSR、隐私模式等），忽略
-        }
-      }
-
+      // IndexedDB 优先：库中已有值就直接返回，绝不因 localStorage 残留旧键而覆盖。
+      // 读库失败时保持降级为 null，也不得回退去读 localStorage 再写回，否则重新引入盲写。
+      let item: { id: string; value: string } | undefined;
       try {
-        const item = await database.kv.get(name);
-        return item?.value ?? null;
-      } catch {
+        item = await database.kv.get(name);
+      } catch (error) {
+        console.warn('[DexieStorage] 读取 IndexedDB 失败，本次降级为 null:', error);
         return null;
       }
+      if (item?.value != null) return item.value;
+
+      // 仅当库为空时才做一次性迁移：localStorage → IndexedDB
+      if (!migrateFromLocalStorage || typeof localStorage === 'undefined') {
+        return null;
+      }
+
+      let localValue: string | null = null;
+      try {
+        localValue = localStorage.getItem(name);
+      } catch {
+        // localStorage 不可用（隐私模式等），忽略
+        return null;
+      }
+      if (!localValue) return null;
+
+      try {
+        await database.kv.put({ id: name, value: localValue });
+        localStorage.removeItem(name);
+      } catch (error) {
+        // 迁移写入失败：保留旧键以便下次重试，本次仍返回旧值
+        console.warn('[DexieStorage] 旧数据迁移写入失败:', error);
+      }
+      return localValue;
     },
 
     setItem: async (name: string, value: string): Promise<void> => {

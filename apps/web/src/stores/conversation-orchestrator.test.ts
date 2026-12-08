@@ -231,6 +231,7 @@ describe('会话编排模块', () => {
     expect(state.currentConversationId).not.toBeNull();
 
     const currentConv = state.getCurrentConversation();
+    expect(currentConv?.title).toBe('历史提问');
     expect(currentConv?.provider).toBe('doubao');
     expect(currentConv?.model).toBe('doubao-seed-evolving');
     expect(useChatStore.getState().messages).toHaveLength(2);
@@ -284,6 +285,60 @@ describe('会话编排模块', () => {
       id: 'tool-call_1',
       imageUrl: 'https://cdn.agnes.ai/a.png',
     });
+  });
+
+  it('openHistorySession 复用历史 id：二次点击切换而不是复制新会话', () => {
+    const historyItem: ChatHistoryItem = {
+      id: 'hist-reuse',
+      title: '可重复打开的历史',
+      type: 'chat',
+      preview: '你好',
+      date: '今天',
+      messages: [
+        { role: 'user', content: '你好' },
+        { role: 'assistant', content: '你好，我是 AI' },
+      ],
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    conversationOrchestrator.openHistorySession(historyItem);
+    const firstId = useConversationsStore.getState().currentConversationId;
+    expect(firstId).toBe('hist-reuse');
+
+    conversationOrchestrator.openHistorySession(historyItem);
+
+    const state = useConversationsStore.getState();
+    expect(state.conversations).toHaveLength(1);
+    expect(state.currentConversationId).toBe('hist-reuse');
+    // 归档消息按会话 id 生成稳定消息 id，重复打开不产生新副本
+    expect(useChatStore.getState().messages[0].id).toBe('hist-reuse-msg-0');
+  });
+
+  it('openHistorySession 只复用目标 id：列表中已有其他会话时不误切', () => {
+    const store = useConversationsStore.getState();
+    store.createConversation('xunfei', 'lite');
+
+    const historyItem: ChatHistoryItem = {
+      id: 'hist-target',
+      title: '目标历史',
+      type: 'chat',
+      preview: '你好',
+      date: '今天',
+      messages: [{ role: 'user', content: '你好' }],
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    conversationOrchestrator.openHistorySession(historyItem);
+
+    const state = useConversationsStore.getState();
+    expect(state.conversations).toHaveLength(2);
+    expect(state.currentConversationId).toBe('hist-target');
   });
 
   it('openHistorySession 恢复计划与审批，不补造引用与产物关联（双快照）', () => {

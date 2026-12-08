@@ -64,7 +64,7 @@ export function HistoryDeleteDialog({
         </DialogHeader>
 
         {count > 0 && (
-          <div className="space-y-3 py-1">
+          <div className="min-w-0 space-y-3 py-1">
             {isBatch && typeSummary && (
               <p className="text-xs text-muted-foreground" data-testid="history-delete-type-summary">
                 含 {typeSummary}

@@ -12,7 +12,8 @@
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { deleteConversations as deleteServerConversations } from '@/lib/api/conversations';
-import { useConversationsStore } from './conversations-store';
+import { useConversationsStore, type Conversation } from './conversations-store';
+import { conversationStorage } from '@/lib/storage/conversation-storage';
 import { useChatStore } from './chat-store';
 import { useComparisonStore } from './comparison-store';
 import { useHistoryStore } from './history-store';
@@ -494,26 +495,28 @@ export const conversationOrchestrator = {
 
   /** 外部从历史记录唤起单聊会话（E-1 契约） */
   openHistorySession(historyItem: ChatHistoryItem): void {
-    const provider = (historyItem.provider || 'xunfei') as never;
-    const model = historyItem.model || 'lite';
-    const newId = useConversationsStore.getState().createConversation(provider, model);
-    // 历史归档 → 运行时：恢复正文、工具记录、计划、审批与工具产出附件；
-    // 引用与产物关联不恢复（归档不保存这两类字段，属已知语义）
-    const historyMessages = fromArchivedMessages(historyItem.messages, newId);
+    const targetId = historyConversationId(historyItem);
 
+    // 会话已在列表（回填或此前唤起过）：直接切换，避免每次点历史都复制一份。
+    // 复用 id 后，后续 appendHistory 按 id 覆写同一条历史记录。
+    const existing = useConversationsStore
+      .getState()
+      .conversations.find((conversation) => conversation.id === targetId);
+    if (existing) {
+      conversationOrchestrator.switchConversation(existing.id);
+      return;
+    }
+
+    // 历史归档 → 会话记录：恢复正文、工具记录、计划、审批与工具产出附件；
+    // 引用与产物关联不恢复（归档不保存这两类字段，属已知语义）
+    const conversation = archivedHistoryToConversation(historyItem);
+    useConversationsStore.getState().importConversations([conversation]);
     useConversationsStore.getState().setSessionState({
       mode: 'single',
-      currentConversationId: newId,
-      lastActiveSingleId: newId,
+      currentConversationId: conversation.id,
+      lastActiveSingleId: conversation.id,
     });
-    useConversationsStore.getState().updateMessages(newId, historyMessages);
-    try {
-      useChatStore
-        .getState()
-        .loadConversation(newId, historyMessages, provider, model);
-    } catch {
-      // 聊天 store 未初始化时忽略
-    }
+    loadSingleRuntime(conversation);
   },
 
   /**
@@ -882,8 +885,126 @@ export const conversationOrchestrator = {
   },
 };
 
+// ==================== 历史回填（一次性迁移） ====================
+
+/** 回填标记键：写入会话库元数据区，避免每次启动重复扫描历史 */
+const HISTORY_RECOVERY_META_KEY = 'history-recovery-v1';
+
+/** 等待历史库水合的上限；超时放弃本轮（不写标记，下次启动重试） */
+const HISTORY_HYDRATION_TIMEOUT_MS = 5000;
+
+/** 同一会话的记录 id：比较归档自带 conversationId，单聊归档直接复用条目 id */
+const historyConversationId = (historyItem: ChatHistoryItem): string =>
+  historyItem.conversationId ?? historyItem.id;
+
 /**
- * 应用初始化入口：水合完成后执行一次刷新恢复。
+ * 历史归档 → 会话记录。回填与 openHistorySession 共用本映射，避免两处规则漂移；
+ * 映射出的会话 id 与历史条目 id 对齐，后续写入历史时按 id 覆写而不是新增副本。
+ */
+const archivedHistoryToConversation = (historyItem: ChatHistoryItem): Conversation => {
+  const id = historyConversationId(historyItem);
+  const createdAt = Date.parse(historyItem.createdAt);
+  const updatedAt = Date.parse(historyItem.updatedAt);
+  const fallbackTime = Date.now();
+
+  return {
+    id,
+    title: historyItem.title || '历史对话',
+    messages: fromArchivedMessages(historyItem.messages ?? [], id),
+    provider: historyItem.provider || 'xunfei',
+    model: historyItem.model || 'lite',
+    createdAt: Number.isFinite(createdAt) ? createdAt : fallbackTime,
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : fallbackTime,
+    mode: 'single',
+  };
+};
+
+/** 进行中的回填：并发调用共享同一次执行，避免重复扫描 */
+let historyRecoveryPromise: Promise<number> | null = null;
+
+/**
+ * 一次性历史回填：把旧版只存在于 history-store 的单聊归档补进会话库，
+ * 使用户升级后仍能在侧边栏看到过去的对话。
+ *
+ * - 只恢复列表，不切换当前会话；已存在的 id 不覆盖（importConversations 语义）；
+ * - 成功后才写标记；会话库读取失败时不写标记，下次启动重试；
+ * - 组件卸载不取消本回填（页面已加载 storage 模块，回填照常完成）。
+ */
+export function recoverConversationsFromHistory(): Promise<number> {
+  if (historyRecoveryPromise) return historyRecoveryPromise;
+
+  const run = async (): Promise<number> => {
+    const done = await conversationStorage.getMeta<{ doneAt: number }>(
+      HISTORY_RECOVERY_META_KEY
+    );
+    if (done) return 0;
+
+    // 历史库可能尚未水合完成：等一次水合再扫描，避免把空列表当成「无历史」。
+    // 先订阅再复查，消除「检查与订阅之间刚好水合完成」导致的永久等待。
+    // 超时未完成时放弃本轮且不写标记，宁可下次启动重试也不漏掉历史。
+    if (!useHistoryStore.persist.hasHydrated()) {
+      const hydrated = await new Promise<boolean>((resolve) => {
+        let unsubscribe: (() => void) | null = null;
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          unsubscribe?.();
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), HISTORY_HYDRATION_TIMEOUT_MS);
+        unsubscribe = useHistoryStore.persist.onFinishHydration(() => finish(true));
+        if (useHistoryStore.persist.hasHydrated()) finish(true);
+      });
+      if (!hydrated) {
+        console.warn('[conversation-orchestrator] 历史库水合超时，本轮跳过回填');
+        return 0;
+      }
+    }
+
+    const existing = new Set(
+      useConversationsStore.getState().conversations.map((conversation) => conversation.id)
+    );
+    const restored = useHistoryStore
+      .getState()
+      .items.filter(
+        (item): item is ChatHistoryItem =>
+          item?.type === 'chat' && !existing.has(historyConversationId(item))
+      )
+      .map(archivedHistoryToConversation);
+
+    if (restored.length > 0) {
+      useConversationsStore.getState().importConversations(restored);
+    }
+
+    // 先把导入结果冲刷进库，再写完成标记；否则标记可能先落盘、会话数据后落盘，
+    // 页面若在这两步之间被关闭，下次启动会因标记存在而永久跳过回填。
+    await conversationStorage.flushPending();
+
+    // 会话库读取失败时适配器会拒绝写入：内存导入保留供本次使用，但不写标记
+    if (!conversationStorage.didReadFail()) {
+      await conversationStorage.setMeta(HISTORY_RECOVERY_META_KEY, {
+        doneAt: Date.now(),
+        recovered: restored.length,
+      });
+    }
+
+    return restored.length;
+  };
+
+  historyRecoveryPromise = run().catch((error) => {
+    // 失败不写标记：允许下次启动重试
+    historyRecoveryPromise = null;
+    console.warn('[conversation-orchestrator] 历史回填失败，下次启动重试:', error);
+    return 0;
+  });
+
+  return historyRecoveryPromise;
+}
+
+/** 跨标签页再水合防抖：广播可能连发（流式结束、批量删除），合并成一次读库 */
+const REMOTE_REHYDRATE_DEBOUNCE_MS = 200;
+
+/**
+ * 应用初始化入口：水合完成后执行一次刷新恢复与历史回填。
  * 由 components/providers/conversation-orchestrator-mount.tsx 懒加载挂载。
  */
 export function OrchestratorEffect(): null {
@@ -891,11 +1012,82 @@ export function OrchestratorEffect(): null {
     // 水合完成后恢复上次会话运行时（应用生命周期内只执行一次）
     const unsubscribeHydration = useConversationsStore.persist.onFinishHydration(() => {
       conversationOrchestrator.initializeOnce();
+      void recoverConversationsFromHistory();
     });
     if (useConversationsStore.persist.hasHydrated()) {
       conversationOrchestrator.initializeOnce();
+      void recoverConversationsFromHistory();
     }
     return () => unsubscribeHydration();
+  }, []);
+
+  // 其他标签页写入会话库后，本页防抖再水合，避免长期持有过期快照。
+  // 后台页不读库（省电、避免与用户正在操作的页抢焦点状态）；
+  // 本页有流式生成时推迟到结束后再水合，防止覆盖正在流出的消息。
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    /** 有尚未处理的远端写入（后台/流式期间挂起） */
+    let pendingRemote = false;
+
+    const canRehydrateNow = (): boolean => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return false;
+      }
+      try {
+        return !useChatStore.getState().isLoading;
+      } catch {
+        return true;
+      }
+    };
+
+    /** 串行化再水合，避免连续广播并发读库互相覆盖 */
+    let rehydrateChain: Promise<void> = Promise.resolve();
+
+    const runRehydrate = () => {
+      timer = null;
+      if (!pendingRemote || !canRehydrateNow()) return;
+      pendingRemote = false;
+      rehydrateChain = rehydrateChain.then(async () => {
+        // 先落库本页待写数据：再水合会用库中快照合并内存态，
+        // 若本页还有未冲刷的改动，读到的旧库会把它们从内存里挤掉。
+        await conversationStorage.flushPending();
+        if (conversationStorage.didReadFail()) return;
+        await useConversationsStore.persist.rehydrate();
+      });
+    };
+
+    const scheduleRemoteRehydrate = () => {
+      pendingRemote = true;
+      if (!canRehydrateNow()) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(runRehydrate, REMOTE_REHYDRATE_DEBOUNCE_MS);
+    };
+
+    const unsubscribeStorage = conversationStorage.subscribe(scheduleRemoteRehydrate);
+
+    const unsubscribeChat = useChatStore.subscribe((state, previous) => {
+      if (pendingRemote && previous.isLoading && !state.isLoading) {
+        scheduleRemoteRehydrate();
+      }
+    });
+
+    const handleVisibility = () => {
+      if (pendingRemote && document.visibilityState === 'visible') {
+        scheduleRemoteRehydrate();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsubscribeStorage();
+      unsubscribeChat();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, []);
   return null;
 }

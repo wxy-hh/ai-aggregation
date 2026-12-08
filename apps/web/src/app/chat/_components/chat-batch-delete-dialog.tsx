@@ -51,7 +51,7 @@ export function ChatBatchDeleteDialog({
         </DialogHeader>
 
         {previewTitles.length > 0 && (
-          <div className="space-y-3 py-1">
+          <div className="min-w-0 space-y-3 py-1">
             {previewTitles.length === 1 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-medium text-slate-900 break-all dark:border-white/10 dark:bg-[#121826] dark:text-slate-100">
                 {previewTitles[0]}
