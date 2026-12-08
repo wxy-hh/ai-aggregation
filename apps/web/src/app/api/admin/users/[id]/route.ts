@@ -98,14 +98,25 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
 
     const targetUser = await prisma.user.findUnique({
       where: { id: targetId },
-      select: { id: true },
+      select: { id: true, role: true },
     });
 
     if (!targetUser) {
       return ApiError.notFound('用户不存在');
     }
 
-    await prisma.user.delete({ where: { id: targetId } });
+    // 服务端硬保护（ADR-0079 决策 2）：管理员在任何删除路径下都不可被删除。
+    // 此前本端点只拦「删自己」，不拦「删其他管理员」，管理员保护完全依赖界面
+    // 隐藏按钮——绕开界面直接调用接口即可删除任意管理员。批量端点与单删端点
+    // 必须共用同一套保护，否则防护形同虚设。
+    if (targetUser.role === 'admin') {
+      return ApiError.badRequest('不能删除管理员账号', 'INVALID_REQUEST');
+    }
+
+    // 删除走带保护的 deleteMany：保护条件落在 where，而非依赖调用方自觉
+    await prisma.user.deleteMany({
+      where: { id: targetId, role: 'user' },
+    });
 
     return createSuccessResponse(null, '用户已删除');
   } catch (error) {

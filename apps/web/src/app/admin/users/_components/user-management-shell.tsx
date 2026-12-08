@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Search, Trash2, UserPlus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -11,6 +11,7 @@ import { useAuthStore } from '@/stores/auth-store';
 import { DeleteUserDialog } from './delete-user-dialog';
 import { EditUserDialog, type AdminUserRecord } from './edit-user-dialog';
 import { CreateUserDialog } from './create-user-dialog';
+import { BatchDeleteUsersDialog } from './batch-delete-users-dialog';
 
 /** 与 admin-api.ts 中的 AdminUser 保持一致 */
 interface AdminUser {
@@ -146,6 +147,7 @@ export function UserManagementShell() {
   const currentUserId = useAuthStore((s) => s.user?.id);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
+  const [deletableCount, setDeletableCount] = useState(0);
   const [adminCount, setAdminCount] = useState(0);
   const [disabledCount, setDisabledCount] = useState(0);
   const [page, setPage] = useState(1);
@@ -158,9 +160,29 @@ export function UserManagementShell() {
   const [deleteDialogUser, setDeleteDialogUser] = useState<{ id: string; username: string } | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
+  // ============ 批量删除管理态（ADR-0079 决策 3）============
+  /** 是否处于显式管理态：只有显式入口可进入 */
+  const [selectionMode, setSelectionMode] = useState(false);
+  /** 已勾选的用户 id 集合：跨页保留，但批量操作只作用于可见项 */
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  /** 「全选匹配」模式开关：开启后删除集合由搜索条件动态决定 */
+  const [selectAllMatching, setSelectAllMatching] = useState(false);
+  const [batchDialogOpen, setBatchDialogOpen] = useState(false);
+  const [isBatchDeleting, setIsBatchDeleting] = useState(false);
+  /** 因单次上限而尚未删除的数量：>0 时提供「继续删除剩余」 */
+  const [pendingRemaining, setPendingRemaining] = useState(0);
+
   const PAGE_SIZE = 10;
 
+  /** 在途请求的取消句柄：用于丢弃过时响应，避免慢响应覆盖新响应（决策 5） */
+  const abortRef = useRef<AbortController | null>(null);
+
   const fetchUsers = useCallback(async () => {
+    // 取消上一次在途请求：先发慢响应不得覆盖后发快响应
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setIsLoading(true);
     try {
       const res = await adminApi.listUsers({
@@ -168,24 +190,33 @@ export function UserManagementShell() {
         page,
         limit: PAGE_SIZE,
       });
+      // 请求已被取消时丢弃结果，避免过时数据回写
+      if (controller.signal.aborted) return;
       if (res.success && res.data) {
         setUsers(res.data.users);
         setTotal(res.data.meta.total);
+        setDeletableCount(res.data.meta.deletableCount);
         setAdminCount(res.data.meta.adminCount);
         setDisabledCount(res.data.meta.disabledCount);
       }
     } catch {
+      // 取消导致的 abort 不算错误，不弹提示
+      if (controller.signal.aborted) return;
       toast.error('加载用户列表失败');
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+      }
     }
   }, [debouncedSearch, page]);
 
-  // 用 setTimeout 延迟取数：避开 React Strict Mode（开发环境）的双次调用
-  // 以及 auth 初始化期间组件 mount/unmount 的 race condition
+  // 取数：不再用 setTimeout 延迟（决策 5）——点击翻页立即进入待加载态；
+  // Strict Mode 双调用与组件卸载由 AbortController 的取消语义兜住。
   useEffect(() => {
-    const timer = setTimeout(() => fetchUsers());
-    return () => clearTimeout(timer);
+    fetchUsers();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [fetchUsers]);
 
   // 切换搜索关键词时回到第一页
@@ -193,6 +224,20 @@ export function UserManagementShell() {
     setSearchQuery(value);
     setPage(1);
   };
+
+  /**
+   * 页码钳制：删除可能让搜索结果集缩水到不足当前页
+   * （如全选匹配删光后 total=0，可用页数只剩 1 页），
+   * 此时应回到最后一页，而不是停在不存在的页码上。
+   *
+   * 依赖最新的 total（而非删除前的快照），故放在 effect 里做。
+   */
+  useEffect(() => {
+    const maxPage = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    if (page > maxPage) {
+      setPage(maxPage);
+    }
+  }, [total, page]);
 
   const headlineDescription = useMemo(
     () => '超级管理员专属控制台：全局用户权限审核、算力额度分配与账户状态监控。',
@@ -224,6 +269,163 @@ export function UserManagementShell() {
     setSelectedUser(record);
     setEditDialogOpen(true);
   };
+
+  // ============ 批量删除管理态（ADR-0079 决策 3）============
+
+  /** 切换某条目的勾选态 */
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  /** 进入管理态（页头「批量管理」按钮的唯一入口） */
+  const enterSelectionMode = useCallback(() => {
+    setSelectionMode(true);
+  }, []);
+
+  /** 退出管理态并复位一次性上下文（Esc 与「取消」共用） */
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setSelectAllMatching(false);
+    // 未删完的剩余数属于上一次删除的上下文，退出管理态即失效
+    setPendingRemaining(0);
+  }, []);
+
+  /**
+   * 「全选匹配」开关：开启后删除集合由搜索条件动态决定，与逐条勾选互斥。
+   * 搜索词为空时不可用——空搜索意味着全库普通用户，误操作后果不可逆。
+   */
+  const canSelectAllMatching = debouncedSearch.trim().length > 0;
+
+  /** 当前可见（已加载）且可删除的用户：管理员不可删除 */
+  const deletableUsers = useMemo(
+    () => users.filter((user) => user.role !== 'admin'),
+    [users]
+  );
+
+  /** 全选匹配模式下的删除规模：与列表同搜索条件的可删除用户数 */
+  const selectAllMatchingCount = deletableCount;
+
+  /** 当前删除集合的规模：两种模式互斥，不做并集 */
+  const batchTargetCount = selectAllMatching ? selectAllMatchingCount : selectedIds.size;
+
+  /** 确认弹窗中展示的用户名：逐条勾选取已勾选可见项，全选匹配取当前可见的前几条 */
+  const batchPreviewNames = useMemo(() => {
+    if (selectAllMatching) {
+      return deletableUsers.slice(0, 3).map((user) => getDisplayName(user));
+    }
+    return deletableUsers
+      .filter((user) => selectedIds.has(user.id))
+      .map((user) => getDisplayName(user));
+  }, [selectAllMatching, deletableUsers, selectedIds]);
+
+  /** 打开批量删除确认弹窗 */
+  const openBatchDeleteDialog = () => {
+    if (batchTargetCount === 0) return;
+    setBatchDialogOpen(true);
+  };
+
+  /**
+   * 执行一次批量删除并收尾。
+   *
+   * 两种模式互斥（决策 3）：全选匹配按搜索条件删，逐条勾选按 id 列表删。
+   * 服务端在超过单次上限时截断并回报 remaining——此时保留删除模式并提供
+   * 「继续删除剩余」，用户点一下即可接着删完，不必重新搜索或重新勾选（US-5）。
+   *
+   * @param options.closeDialog 是否关闭确认弹窗（首次删除要关，续删时弹窗已关）
+   */
+  const runBatchDelete = async (options: { closeDialog: boolean }) => {
+    setIsBatchDeleting(true);
+    try {
+      const params = selectAllMatching
+        ? { search: debouncedSearch.trim() }
+        : { ids: [...selectedIds] };
+
+      const res = await adminApi.batchDeleteUsers(params);
+      const deleted = res.data?.deleted ?? 0;
+      const remaining = res.data?.remaining ?? 0;
+
+      if (remaining > 0) {
+        toast.info(`已删除 ${deleted} 个用户，剩余 ${remaining} 个未删除，可继续删除`);
+        // 保留当前删除模式与勾选集合，让操作条上的「继续删除剩余」能沿用同一目标
+        setPendingRemaining(remaining);
+      } else {
+        toast.success(`已删除 ${deleted} 个用户`);
+        setPendingRemaining(0);
+        setSelectedIds(new Set());
+        setSelectAllMatching(false);
+        setSelectionMode(false);
+      }
+
+      if (options.closeDialog) {
+        // 无论是否删完都关闭确认弹窗：续删入口在底部操作条上，
+        // 弹窗若留着会挡住 Esc，也会让模态覆层挡住续删按钮
+        setBatchDialogOpen(false);
+      }
+
+      // 删除后当前页可能已空：在非第一页时回退一页，避免停留在翻不回去的空页。
+      //
+      // 判据是「本次删除是否覆盖了当前页的全部可见行」，**不能用删除总数**：
+      // 全选匹配模式一次删掉的是整个搜索结果集（可达上百），而当前页只有十行，
+      // 用总数相减会恒为负 → 在第 2 页上删除也会无端跳回第 1 页（F2）。
+      //
+      // 逐条勾选模式：删掉的正是被勾选的那些，而勾选集合可能来自其他页，
+      // 故只有当「被删数 ≥ 当前页可见行数」时才判定本页已空。
+      // 全选匹配模式：删除范围是整个搜索结果集，与当前页无关，
+      // 因此**不因删除而改变页码**，只重新取数让列表反映最新结果。
+      const currentPageEmptied = selectAllMatching
+        ? false
+        : deletableUsers.length > 0 && deleted >= deletableUsers.length;
+
+      if (currentPageEmptied && page > 1) {
+        setPage((p) => Math.max(1, p - 1));
+      } else {
+        await fetchUsers();
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批量删除失败');
+    } finally {
+      setIsBatchDeleting(false);
+    }
+  };
+
+  /** 确认弹窗的删除动作 */
+  const handleBatchDelete = () => runBatchDelete({ closeDialog: true });
+
+  /**
+   * 继续删除剩余：沿用上一次的删除模式再执行一次，不重新搜索、不重新勾选。
+   */
+  const handleContinueDelete = () => runBatchDelete({ closeDialog: false });
+
+  /**
+   * Esc 立即退出管理态（键盘触发不加延迟动画）。
+   *
+   * 确认弹窗打开时 Esc 归弹窗处理，不连带退出管理态并清空已选——
+   * 这也是全局 Esc 监听必须带的弹窗守卫。
+   */
+  useEffect(() => {
+    if (!selectionMode) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        // 确认弹窗**打开**时 Esc 归弹窗处理，不连带退出管理态。
+        // 只看 data-state="open"：Radix 关闭后的弹窗仍留在 DOM 里，
+        // 若只按 [role="dialog"] 判断，弹窗一旦开过 Esc 就永久失效。
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return;
+        event.preventDefault();
+        exitSelectionMode();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectionMode, exitSelectionMode]);
 
   // 分页按钮生成
   const pageButtons = useMemo(() => {
@@ -260,11 +462,36 @@ export function UserManagementShell() {
     return user.tokens.toLocaleString();
   };
 
+  /**
+   * 加载态分两态（ADR-0079 决策 5）：
+   * - 首屏无数据：显示占位；
+   * - 翻页/搜索时已有数据：**保留当前行不替换**，只用轻量指示表达进行中。
+   *
+   * 关键修复：旧实现把加载面板**追加**在常驻的旧行之下，面板的出现与消失
+   * 就是「列表底部闪烁」的根因。
+   */
+  const hasNoDataYet = users.length === 0;
+
   const renderLoading = (
     <div className={cn(GLASS_SURFACE, 'rounded-[20px] px-5 py-7 text-center')}>
       <p className="text-[14px] text-[var(--home-color-text-tertiary)]">加载中...</p>
     </div>
   );
+
+  /** 刷新中的轻量指示：顶部进度条 + 容器 aria-busy */
+  const renderRefreshIndicator = (
+    <div
+      data-testid="admin-users-loading-indicator"
+      className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden rounded-full bg-transparent"
+      aria-hidden
+    >
+      <div className="h-full w-full origin-left animate-pulse bg-[linear-gradient(90deg,transparent,var(--home-color-primary-500),transparent)]" />
+    </div>
+  );
+
+  /** 列表容器的刷新态：轻微降透明度 + aria-busy，保留既有内容不塌陷 */
+  const listContainerClass = (base: string) =>
+    cn(base, isLoading && hasNoDataYet === false && 'opacity-70 transition-opacity duration-200');
 
   const renderEmpty = (
     <div className={cn(GLASS_SURFACE, 'rounded-[20px] px-5 py-7 text-center')}>
@@ -383,17 +610,63 @@ export function UserManagementShell() {
                 </div>
               </div>
 
-              <Button
-                type="button"
-                className="h-[44px] rounded-[12px] px-5 text-[14px]"
-                onClick={() => setCreateDialogOpen(true)}
-              >
-                <UserPlus className="mr-2 h-5 w-5" />
-                新增用户
-              </Button>
+              <div className="flex flex-wrap items-center gap-3">
+                {selectionMode && (
+                  <>
+                    {/* 「全选匹配」开关：与逐条勾选互斥，搜索词为空时不可用 */}
+                    <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-[12px] border border-[rgba(255,255,255,0.65)] bg-white/70 px-3 text-[13px] font-semibold text-slate-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.84)] dark:border-white/10 dark:bg-white/[0.07] dark:text-slate-200">
+                      {/* 勾选框本体只有 16px，外层 label 撑出 44px 高的点击区（移动端红线） */}
+                      <span className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center">
+                        <input
+                          type="checkbox"
+                          data-testid="admin-select-all-matching-toggle"
+                          checked={selectAllMatching}
+                          disabled={!canSelectAllMatching}
+                          onChange={(event) => setSelectAllMatching(event.target.checked)}
+                          className="h-4 w-4 cursor-pointer accent-[#4a72f5] disabled:cursor-not-allowed disabled:opacity-40"
+                        />
+                      </span>
+                      全选匹配
+                    </label>
+                    {!canSelectAllMatching && (
+                      <span className="text-[12px] text-[var(--home-color-text-tertiary)] dark:text-slate-400">
+                        请先输入搜索词
+                      </span>
+                    )}
+                    <span
+                      data-testid="admin-batch-selected-count"
+                      className="text-[13px] font-semibold text-[var(--home-color-text-secondary)] dark:text-slate-200"
+                    >
+                      {selectAllMatching
+                        ? `全部匹配用户 ${selectAllMatchingCount} 个`
+                        : `已选 ${selectedIds.size} 个`}
+                    </span>
+                  </>
+                )}
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="admin-batch-manage-button"
+                  className="h-[44px] rounded-[12px] px-4 text-[14px]"
+                  onClick={enterSelectionMode}
+                >
+                  {selectionMode ? '完成' : '批量管理'}
+                </Button>
+
+                <Button
+                  type="button"
+                  className="h-[44px] rounded-[12px] px-5 text-[14px]"
+                  onClick={() => setCreateDialogOpen(true)}
+                >
+                  <UserPlus className="mr-2 h-5 w-5" />
+                  新增用户
+                </Button>
+              </div>
             </div>
 
-            <div className="relative mt-5 hidden lg:block">
+            <div className={cn('relative mt-5 hidden lg:block', listContainerClass(''))}>
+              {isLoading && !hasNoDataYet && renderRefreshIndicator}
               <div className="grid grid-cols-[minmax(0,2.1fr)_0.8fr_0.95fr_1.05fr_120px_132px] gap-5 px-6 pb-3 text-[12px] font-semibold text-[var(--home-color-text-tertiary)] dark:text-slate-400">
                 <span>用户（头像 / 用户名 / ID）</span>
                 <span>加入时间</span>
@@ -407,13 +680,28 @@ export function UserManagementShell() {
                 {users.map((user) => (
                   <div
                     key={user.id}
+                    data-testid="admin-user-row"
                     className={cn(
                       ROW_SURFACE,
                       'grid grid-cols-[minmax(0,2.1fr)_0.8fr_0.95fr_1.05fr_120px_132px] items-center gap-5 px-6 py-5'
                     )}
                   >
                     <div className="min-w-0 flex items-center gap-3.5">
-                      <UserAvatar user={user} />
+                      {selectionMode && user.role !== 'admin' ? (
+                        /* 勾选框本体只有 16px，用 44×44 的 label 承载点击区（移动端红线） */
+                        <label className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px]">
+                          <input
+                            type="checkbox"
+                            data-testid="admin-user-select-checkbox"
+                            aria-label={`选择用户 ${getDisplayName(user)}`}
+                            checked={selectedIds.has(user.id)}
+                            onChange={() => toggleSelect(user.id)}
+                            className="h-4 w-4 cursor-pointer accent-[#4a72f5]"
+                          />
+                        </label>
+                      ) : (
+                        <UserAvatar user={user} />
+                      )}
                       <div className="min-w-0">
                         <p className="text-[15px] font-semibold tracking-tight text-slate-950 dark:text-white">
                           {getDisplayName(user)}
@@ -444,46 +732,65 @@ export function UserManagementShell() {
                       <StatusBadge status={getDisplayStatus(user)} />
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 text-[13px] font-semibold">
-                      <button
-                        type="button"
-                        className={cn(
-                          TABLE_ACTION_BUTTON_CLASSES,
-                          'border-[#D9E5FF] bg-[#F7FAFF] text-[#255DFF] shadow-[inset_0_1px_0_rgba(255,255,255,0.86)] hover:bg-[#EFF6FF] hover:shadow-[0_8px_18px_-16px_rgba(59,130,246,0.28)]'
-                        )}
-                        onClick={() => handleEdit(toRecord(user))}
-                      >
-                        更新
-                      </button>
-                      {user.role !== 'admin' && (
+                    {/* 管理态下常规的更新与单删入口收起（DESIGN.md §8.7） */}
+                    {!selectionMode && (
+                      <div className="flex items-center justify-end gap-2 text-[13px] font-semibold">
                         <button
                           type="button"
                           className={cn(
                             TABLE_ACTION_BUTTON_CLASSES,
-                            'gap-1 border-rose-200/90 bg-rose-50/90 text-rose-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.86)] hover:bg-rose-100/90 hover:shadow-[0_8px_18px_-16px_rgba(229,67,80,0.3)]'
+                            'border-[#D9E5FF] bg-[#F7FAFF] text-[#255DFF] shadow-[inset_0_1px_0_rgba(255,255,255,0.86)] hover:bg-[#EFF6FF] hover:shadow-[0_8px_18px_-16px_rgba(59,130,246,0.28)]'
                           )}
-                          onClick={() => handleDelete(user)}
+                          onClick={() => handleEdit(toRecord(user))}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>删除</span>
+                          更新
                         </button>
-                      )}
-                    </div>
+                        {user.role !== 'admin' && (
+                          <button
+                            type="button"
+                            className={cn(
+                              TABLE_ACTION_BUTTON_CLASSES,
+                              'gap-1 border-rose-200/90 bg-rose-50/90 text-rose-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.86)] hover:bg-rose-100/90 hover:shadow-[0_8px_18px_-16px_rgba(229,67,80,0.3)]'
+                            )}
+                            onClick={() => handleDelete(user)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>删除</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
 
-              {isLoading ? renderLoading : users.length === 0 ? renderEmpty : null}
+              {/* 首屏无数据才显示占位；刷新时保留既有内容，不追加面板（决策 5） */}
+              {isLoading && hasNoDataYet ? renderLoading : users.length === 0 ? renderEmpty : null}
             </div>
 
             {/* 移动端列表 */}
-            <div className="relative mt-5 grid gap-4 lg:hidden">
+            <div className={cn('relative mt-5 grid gap-4 lg:hidden', listContainerClass(''))}>
+              {isLoading && !hasNoDataYet && renderRefreshIndicator}
               {users.map((user) => (
-                <article key={user.id} className={cn(ROW_SURFACE, 'p-4')}>
+                <article key={user.id} data-testid="admin-user-row" className={cn(ROW_SURFACE, 'p-4')}>
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/20 to-transparent dark:from-white/5" />
                   <div className="relative">
                     <div className="flex items-start gap-4">
-                      <UserAvatar user={user} size="lg" />
+                      {selectionMode && user.role !== 'admin' ? (
+                        /* 勾选框本体只有 16px，用 44×44 的 label 承载点击区（移动端红线） */
+                        <label className="inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[10px]">
+                          <input
+                            type="checkbox"
+                            data-testid="admin-user-select-checkbox"
+                            aria-label={`选择用户 ${getDisplayName(user)}`}
+                            checked={selectedIds.has(user.id)}
+                            onChange={() => toggleSelect(user.id)}
+                            className="mt-3 h-4 w-4 shrink-0 cursor-pointer accent-[#4a72f5]"
+                          />
+                        </label>
+                      ) : (
+                        <UserAvatar user={user} size="lg" />
+                      )}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="text-[15px] font-semibold text-slate-950 dark:text-white">
@@ -515,31 +822,34 @@ export function UserManagementShell() {
                       </div>
                     </div>
 
-                    <div className="mt-4 flex items-center gap-3 pb-[calc(env(safe-area-inset-bottom)+0.125rem)]">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="h-11 flex-1 rounded-2xl text-sm"
-                        onClick={() => handleEdit(toRecord(user))}
-                      >
-                        更新
-                      </Button>
-                      {user.role !== 'admin' && (
+                    {!selectionMode && (
+                      <div className="mt-4 flex items-center gap-3 pb-[calc(env(safe-area-inset-bottom)+0.125rem)]">
                         <Button
                           type="button"
-                          variant="ghost"
-                          className="h-11 flex-1 rounded-2xl text-rose-500"
-                          onClick={() => handleDelete(user)}
+                          variant="outline"
+                          className="h-11 flex-1 rounded-2xl text-sm"
+                          onClick={() => handleEdit(toRecord(user))}
                         >
-                          删除
+                          更新
                         </Button>
-                      )}
-                    </div>
+                        {user.role !== 'admin' && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            className="h-11 flex-1 rounded-2xl text-rose-500"
+                            onClick={() => handleDelete(user)}
+                          >
+                            删除
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </article>
               ))}
 
-              {isLoading ? renderLoading : users.length === 0 ? renderEmpty : null}
+              {/* 首屏无数据才显示占位；刷新时保留既有内容，不追加面板（决策 5） */}
+              {isLoading && hasNoDataYet ? renderLoading : users.length === 0 ? renderEmpty : null}
             </div>
 
             {/* 分页 */}
@@ -550,10 +860,10 @@ export function UserManagementShell() {
                 <button
                   type="button"
                   aria-label="上一页"
-                  disabled={page <= 1}
+                  disabled={page <= 1 || isLoading}
                   className={cn(
                     GLASS_SURFACE,
-                    'flex h-10 w-10 items-center justify-center rounded-[12px] text-[var(--home-color-text-tertiary)] hover:bg-white/90 disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800/55'
+                    'flex h-11 w-11 items-center justify-center rounded-[12px] text-[var(--home-color-text-tertiary)] hover:bg-white/90 disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800/55'
                   )}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
@@ -571,9 +881,10 @@ export function UserManagementShell() {
                     <button
                       key={btn}
                       type="button"
+                      disabled={isLoading}
                       onClick={() => setPage(btn)}
                       className={cn(
-                        'flex h-10 min-w-[40px] items-center justify-center rounded-[12px] px-3 text-[14px] font-semibold transition-all',
+                        'flex h-11 min-w-[40px] items-center justify-center rounded-[12px] px-3 text-[14px] font-semibold transition-all disabled:opacity-40',
                         btn === page
                           ? 'bg-[rgba(59,130,246,0.12)] text-[var(--home-color-primary-600)] shadow-[0_8px_20px_rgba(76,95,154,0.08)]'
                           : 'border border-[rgba(255,255,255,0.60)] bg-[linear-gradient(180deg,rgba(255,255,255,0.84),rgba(255,255,255,0.62))] text-[var(--home-color-text-secondary)] shadow-[0_8px_20px_rgba(76,95,154,0.10)] hover:bg-white/90 dark:border-white/10 dark:bg-[linear-gradient(180deg,rgba(15,23,42,0.72),rgba(15,23,42,0.56))] dark:text-slate-200 dark:hover:bg-slate-800/55'
@@ -586,10 +897,10 @@ export function UserManagementShell() {
                 <button
                   type="button"
                   aria-label="下一页"
-                  disabled={page >= totalPages}
+                  disabled={page >= totalPages || isLoading}
                   className={cn(
                     GLASS_SURFACE,
-                    'flex h-10 w-10 items-center justify-center rounded-[12px] text-[var(--home-color-text-secondary)] hover:bg-white/90 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-slate-800/55'
+                    'flex h-11 w-11 items-center justify-center rounded-[12px] text-[var(--home-color-text-secondary)] hover:bg-white/90 disabled:opacity-40 dark:text-slate-200 dark:hover:bg-slate-800/55'
                   )}
                   onClick={() => setPage((p) => p + 1)}
                 >
@@ -598,6 +909,58 @@ export function UserManagementShell() {
               </div>
             </div>
           </section>
+
+          {/* 批量操作条：仅在管理态出现，承载规模提示与删除入口（DESIGN.md §8.7） */}
+          {selectionMode && (
+            <div
+              data-testid="admin-batch-action-bar"
+              className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-[calc(var(--app-mobile-chrome-bottom,1rem)+0.75rem)] lg:pb-6"
+            >
+              <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-full border border-[rgba(255,255,255,0.70)] bg-white/90 px-4 py-2.5 shadow-[0_18px_40px_-16px_rgba(59,130,246,0.28)] backdrop-blur-xl dark:border-white/12 dark:bg-[#111218]/[0.94]">
+                <span
+                  data-testid="admin-batch-selected-count"
+                  className="text-[13px] font-semibold text-slate-700 dark:text-slate-100"
+                >
+                  {selectAllMatching
+                    ? `全部匹配用户 ${selectAllMatchingCount} 个`
+                    : `已选 ${selectedIds.size} 个`}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="admin-batch-delete-button"
+                  disabled={batchTargetCount === 0 || isBatchDeleting}
+                  className="min-h-[44px] rounded-full px-4 text-[13px]"
+                  onClick={openBatchDeleteDialog}
+                >
+                  <Trash2 className="mr-1.5 h-4 w-4" />
+                  批量删除
+                </Button>
+                {/* 因单次上限而未删完时提供续删入口（US-5）：沿用同一删除模式 */}
+                {pendingRemaining > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    data-testid="admin-batch-continue-delete"
+                    disabled={isBatchDeleting}
+                    className="min-h-[44px] rounded-full border-amber-300/80 bg-amber-50/90 px-4 text-[13px] font-semibold text-amber-700 shadow-[inset_0_1px_0_rgba(255,255,255,0.84)] hover:bg-amber-100/90 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+                    onClick={handleContinueDelete}
+                  >
+                    继续删除剩余 {pendingRemaining} 个
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  data-testid="admin-batch-exit-button"
+                  className="min-h-[44px] rounded-full px-4 text-[13px]"
+                  onClick={exitSelectionMode}
+                >
+                  取消
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -623,6 +986,16 @@ export function UserManagementShell() {
         }}
         user={deleteDialogUser}
         onSuccess={fetchUsers}
+      />
+
+      <BatchDeleteUsersDialog
+        open={batchDialogOpen}
+        onOpenChange={setBatchDialogOpen}
+        usernames={batchPreviewNames}
+        count={batchTargetCount}
+        searchKeyword={selectAllMatching ? debouncedSearch.trim() : undefined}
+        deleting={isBatchDeleting}
+        onConfirm={handleBatchDelete}
       />
     </>
   );
