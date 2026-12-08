@@ -39,17 +39,6 @@ pnpm dev
 
 推荐只使用根目录 `pnpm dev` 启动本地联调，不要并行手工执行 `pnpm dev:web` 与 `pnpm dev:worker`。
 
-## qimen-check.mjs
-
-奇门链路本地自检脚本：
-- 先请求 `/api/destiny/qimen/analyze/start`
-- 再轮询 `/api/destiny/qimen/analyze/sections/baseResult`
-- 若失败，直接输出状态与错误信息
-
-```bash
-pnpm qimen:check
-```
-
 ## seed-docs-corpus.mts (RAG 首发语料导入种子脚本)
 
 将本仓库 `docs/` 目录下的核心技术 Markdown 文档（roadmap、19 份 ADR、project-guide、qa-workflow 系列等）通过正常上传管道（同用户界面上传同一入口）批量入库为一个「工程文档」知识库并索引至全部就绪：

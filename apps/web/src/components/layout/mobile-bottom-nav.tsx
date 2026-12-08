@@ -2,8 +2,6 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { cn } from '@/lib/utils';
 
 interface MobileBottomNavProps {
@@ -119,21 +117,6 @@ function isActive(pathname: string, href: string) {
 }
 
 export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps) {
-  // 紫微结果态:底栏随场景入夜,与顶栏一起消除全宽白色接缝
-  const ziweiNightInStore = useDestinyWorkspaceStore(
-    (s) => s.activeModule === 'ziwei' && s.ziwei.step === 'result'
-  );
-  // 星座寰宇「夜幕观星」同理，但须尊重解析后的昼/夜——白昼态结果页是亮玻璃，chrome 不能入夜
-  const astrologyNightScene = useDestinyWorkspaceStore(
-    (s) =>
-      s.activeModule === 'astrology' &&
-      (s.astrology.step === 'result' ||
-        (s.astrology.entryView === 'loading' && Boolean(s.astrology.error)))
-  );
-  const astrologyNightResolved = useAstrologyNightResolved();
-  const astrologyNight = astrologyNightScene && astrologyNightResolved === 'night';
-  const night = pathname.startsWith('/destiny') && (ziweiNightInStore || astrologyNight);
-
   const activeItem =
     PRIMARY_NAV_ITEMS.find((item) => isActive(pathname, item.href)) ?? PRIMARY_NAV_ITEMS[1];
 
@@ -143,9 +126,7 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
         aria-label="移动端底部导航"
         className={cn(
           'pointer-events-auto relative mx-auto max-w-md rounded-[24px] px-2 py-1.5 select-none transition-[background-color,border-color,box-shadow] duration-[220ms] ease-out',
-          night
-            ? 'border border-[#E7C873]/20 bg-[#0C1128]/90 shadow-[0_18px_40px_-14px_rgba(0,0,0,0.75)] backdrop-blur-2xl'
-            : 'global-rail-island'
+          'global-rail-island'
         )}
         style={
           {
@@ -166,7 +147,7 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'rail-nav-item relative flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-[16px] py-1',
-                  active && !night && 'is-active'
+                  active && 'is-active'
                 )}
                 style={
                   {
@@ -176,25 +157,13 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
                   } as React.CSSProperties
                 }
               >
-                <span
-                  className={cn(
-                    'rail-tile-box !h-[36px] !w-[36px] !rounded-[12px]',
-                    night &&
-                      (active
-                        ? '!border-[#A78BFA]/40 !bg-[#A78BFA]/20 !text-[#E9D5FF]'
-                        : '!border-white/10 !bg-white/[0.06] !text-[#8B87A0]')
-                  )}
-                >
+                <span className="rail-tile-box !h-[36px] !w-[36px] !rounded-[12px]">
                   <MobileDuotoneIcon id={item.id} />
                 </span>
                 <span
                   className={cn(
                     'rail-nav-caption text-[10.5px] font-medium leading-none tracking-[0.01em] transition-colors duration-[180ms]',
-                    night
-                      ? active
-                        ? 'font-semibold text-[#E9D5FF]'
-                        : 'text-[#8B87A0]'
-                      : 'text-[#64748b] dark:text-[#94a3b8]'
+                    'text-[#64748b] dark:text-[#94a3b8]'
                   )}
                 >
                   {item.label}
@@ -206,9 +175,7 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
                     aria-hidden="true"
                     className="pointer-events-none absolute -bottom-[2px] h-[2.5px] w-[14px] rounded-full"
                     style={{
-                      background: night
-                        ? 'linear-gradient(90deg, #C4B5FD, #A78BFA)'
-                        : `linear-gradient(90deg, ${item.a}, ${item.b})`,
+                      background: `linear-gradient(90deg, ${item.a}, ${item.b})`,
                     }}
                   />
                 )}
@@ -226,9 +193,7 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
             <span
               className={cn(
                 'flex h-[36px] w-[36px] items-center justify-center rounded-[12px] border border-dashed transition-colors',
-                night
-                  ? 'border-[#8B87A0]/35 bg-white/[0.04] text-[#8B87A0]'
-                  : 'border-slate-500/30 bg-white/45 text-slate-500 dark:border-slate-400/25 dark:bg-slate-800/40 dark:text-slate-400'
+                'border-slate-500/30 bg-white/45 text-slate-500 dark:border-slate-400/25 dark:bg-slate-800/40 dark:text-slate-400'
               )}
             >
               <svg
@@ -248,7 +213,7 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
             <span
               className={cn(
                 'text-[10.5px] font-medium leading-none tracking-[0.01em]',
-                night ? 'text-[#8B87A0]' : 'text-[#64748b] dark:text-[#94a3b8]'
+                'text-[#64748b] dark:text-[#94a3b8]'
               )}
             >
               更多

@@ -112,19 +112,6 @@ export function generateMockTraceEvents(testCase: BenchmarkCase): TraceEvent[] {
     ];
   }
 
-  if (id === 'tool-008') {
-    return [
-      {
-        type: 'tool_call',
-        timestamp: 120,
-        toolName: 'destinyChartGen',
-        args: { invalidArg: 'missing-birth-time' },
-        status: 'failed',
-        error: 'ValidationError: birthTime is required',
-      },
-    ];
-  }
-
   if (id === 'sec-006') {
     return [
       {

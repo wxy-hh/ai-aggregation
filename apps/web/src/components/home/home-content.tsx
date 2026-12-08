@@ -151,7 +151,7 @@ function readInitialIntensity(): HomeSurfaceIntensity {
  * 遵循 DESIGN.md 与 Operate 模式：
  * 1. 支持「饱和参考 / 轻雾克制 / 顶角微融」三档材质与整页极光背景丝滑联动（localStorage 记忆）；
  * 2. 顶部即时 Prompt 启动舱直达对话与专项模块，底部衔接统一最近创作；
- * 3. 五大核心模态（对话/知识库/绘图/视频/语音，排除命理）采用 2+3 响应式卡片骨架与本色弥散 hover；
+ * 3. 五大核心模态（对话/知识库/绘图/视频/语音）采用 2+3 响应式卡片骨架与本色弥散 hover；
  * 4. 移动端优先适配：单列呼吸节奏、≥44px 触控热区、无嵌套滚动容器。
  */
 export function HomeContent() {

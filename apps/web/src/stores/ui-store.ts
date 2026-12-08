@@ -66,7 +66,7 @@ export const useUIStore = create<UIState>()(
       name: 'ai-app-ui-storage', // 本地存储键名
       storage: createJSONStorage(() => localStorage),
       version: 2,
-      // 迁移：v1 移除 resume，v2 移除命理及假占位并保证主线工作台常驻
+      // 迁移：v1 移除 resume，v2 移除假占位并保证主线工作台常驻
       migrate: (persistedState, version) => {
         const prev = persistedState as Partial<UIState> | undefined;
         let apps = prev?.pinnedApps ?? [];
@@ -74,7 +74,7 @@ export const useUIStore = create<UIState>()(
           apps = apps.filter((id) => id !== 'resume');
         }
         if (version < 2) {
-          apps = apps.filter((id) => (id as string) !== 'destiny' && (id as string) !== 'ppt' && (id as string) !== 'legal' && (id as string) !== 'code' && (id as string) !== '3d');
+          apps = apps.filter((id) => (id as string) !== 'ppt' && (id as string) !== 'legal' && (id as string) !== 'code' && (id as string) !== '3d');
           if (!apps.includes('chat')) apps.unshift('chat');
           if (!apps.includes('knowledge')) apps.push('knowledge');
         }

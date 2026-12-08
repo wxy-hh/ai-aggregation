@@ -39,8 +39,6 @@ pnpm infra:up      # 启动 Redis / Postgres / MinIO（Docker）
 pnpm infra:down    # 停止基础设施
 pnpm infra:logs    # 查看基础设施日志
 
-pnpm qimen:check   # 奇门链路本地自检
-
 pnpm build         # 构建所有包
 pnpm lint          # 代码检查（turbo lint）
 pnpm format        # 代码格式化（turbo format）

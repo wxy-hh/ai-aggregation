@@ -9,21 +9,12 @@ import {
   Image as ImageIcon,
   MessageSquare,
   Mic,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { HistoryItem, HistorySelectionProps } from '@/types/history';
 
 type HistoryRowTone = 'mist-blue' | 'quiet-amber' | 'soft-peach' | 'dusk-violet' | 'quiet-green';
-
-const DESTINY_LABELS: Record<string, string> = {
-  bazi: '八字',
-  ziwei: '紫微',
-  qimen: '奇门',
-  astrology: '星座',
-  'bazi-compatibility': '合盘',
-};
 
 /** 各类型记录的视觉色域、副标签与图标口径（对齐 /home 五大域） */
 const TYPE_META: Record<
@@ -55,12 +46,6 @@ const TYPE_META: Record<
     tone: 'dusk-violet',
     monoSubtitle: true,
     subtitle: (item) => (item.type === 'video' ? `${item.durationSec ?? 0}s` : ''),
-  },
-  destiny: {
-    label: '命理',
-    tone: 'quiet-green',
-    subtitle: (item) =>
-      item.type === 'destiny' ? (DESTINY_LABELS[item.subType] ?? item.subType) : '',
   },
   agent: {
     label: '智能体',
@@ -105,9 +90,6 @@ function renderTypeIcon(item: HistoryItem): React.ReactNode {
   }
   if (item.type === 'video') {
     return <Film className="h-4 w-4" strokeWidth={1.9} />;
-  }
-  if (item.type === 'destiny') {
-    return <Sparkles className="h-4 w-4" strokeWidth={1.9} />;
   }
   return <Bot className="h-4 w-4" strokeWidth={1.9} />;
 }

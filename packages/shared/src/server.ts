@@ -5,7 +5,7 @@
  * - RateLimiter / QuotaManager（构造注入 Redis 的纯算法类）
  * - redis-config（连接选项解析）
  *
- * 有状态 Redis 运行时（单例连接 / 限流工厂 / 心跳 / 奇门存储）已迁至 @repo/redis。
+ * 有状态 Redis 运行时（单例连接 / 限流工厂 / 心跳）已迁至 @repo/redis。
  * 请在服务端从 '@repo/redis' 获取带状态的运行时对象。
  */
 export * from './rate-limit';

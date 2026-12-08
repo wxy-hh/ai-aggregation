@@ -69,7 +69,7 @@ pnpm --filter @repo/db exec prisma migrate deploy --schema prisma/schema.prisma
 ```bash
 cd ~/ai-aggregation/infra/docker
 docker compose -f docker-compose.prod.yml build web
-# 若 apps/worker 或其依赖包有变更，同时 build worker（奇门异步依赖 worker 心跳）
+# 若 apps/worker 或其依赖包有变更，同时 build worker（PPT/RAG/STT/图片异步任务依赖 worker 心跳）
 docker compose -f docker-compose.prod.yml up -d --force-recreate nginx web
 ```
 

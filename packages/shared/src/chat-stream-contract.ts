@@ -10,7 +10,6 @@ import {
 // --------------------------------------------
 // 适用链路（BFF → 前端 SSE）：
 //   - /api/chat（generic / xunfei / doubao 三适配器）
-//   - /api/destiny/copilot（追问对话）
 //
 // 事件类型（联合类型即完整枚举）：
 //   - text-delta       增量文本（可重复出现；text 一定为非空字符串）

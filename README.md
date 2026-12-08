@@ -130,7 +130,6 @@ pnpm dev:docker   # 使用 Docker 基础设施启动 Web + Worker
 pnpm dev:web      # 仅启动 Web
 pnpm dev:worker   # 仅启动 BullMQ Worker
 pnpm dev:rtasr    # 仅启动实时语音网关
-pnpm qimen:check  # 奇门链路本地自检
 pnpm infra:up     # 启动 Redis / Postgres / MinIO
 pnpm infra:down   # 停止基础设施
 pnpm infra:logs   # 查看基础设施日志

@@ -4,6 +4,8 @@
 > **文档版本**：v1.1（基于 Swarm 多维审问与 ADR-0060 决断完成技术纠偏） | **更新日期**：2026-11-20 | **规划状态**：待实现 (Ready for Dev)  
 > **关联架构决策**：`docs/adr/0060-product-decluttering-and-progressive-workbench.md`、ADR-0015、ADR-0016  
 > **关联模块**：`apps/web/src/components/layout/`、`apps/web/src/app/`、`apps/web/src/stores/settings-store.ts`、`apps/worker/src/index.ts`、`README.md`、`CLAUDE.md`
+>
+> **⚠️ 部分内容已被取代（2026-12-08）**：本文档第 3.2 节「命理模块双轨制冷冻」已被「命理模块物理删除」取代——命理页面/API/Worker/共享契约/依赖已全量删除，`/destiny/*` 307 重定向亦已移除。本文档其余部分（导航减法、渐进式工作台、定调纠偏）仍然有效。
 
 ---
 

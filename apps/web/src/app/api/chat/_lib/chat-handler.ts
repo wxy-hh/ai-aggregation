@@ -1,7 +1,6 @@
 /**
  * 聊天路由处理器工厂
  *
- * 参照 destiny 报告工厂的 createReportHandler 模式，
  * 将鉴权、限流、配额、错误处理统一在此，provider 差异委派给适配器。
  */
 

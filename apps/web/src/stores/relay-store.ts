@@ -78,7 +78,6 @@ const EMPTY_ACTIVE: Record<RelayModule, string | null> = {
   image: null,
   voice: null,
   video: null,
-  destiny: null,
 };
 
 const EMPTY_DRAFT: Record<RelayModule, string> = {
@@ -86,7 +85,6 @@ const EMPTY_DRAFT: Record<RelayModule, string> = {
   image: '',
   voice: '',
   video: '',
-  destiny: '',
 };
 
 function generateRelayId(): string {

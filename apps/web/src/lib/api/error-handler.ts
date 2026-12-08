@@ -26,7 +26,7 @@ export interface ApiErrorDetails {
  */
 export function parseApiError(error: unknown): ApiErrorDetails {
   // 额度不足 / 配额耗尽：显式标记不可重试（而非依赖默认兜底行为）。
-  // code 与后端 voice、qimen、resume 等路由的统一计费错误码保持一致。
+  // code 与后端 voice、resume 等路由的统一计费错误码保持一致。
   const quotaCode = (error as { code?: string } | null | undefined)?.code;
   if (
     quotaCode === 'INSUFFICIENT_TOKENS' ||

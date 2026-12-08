@@ -1,4 +1,4 @@
-import type { DestinyHistoryItem, HistoryItem, HistoryType } from '@/types/history';
+import type { HistoryItem, HistoryType } from '@/types/history';
 
 /** 各类型在首页最近创作中的展示配置 */
 export const RECENT_CREATION_TYPE_META: Record<
@@ -29,12 +29,6 @@ export const RECENT_CREATION_TYPE_META: Record<
     chip: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/40 dark:text-cyan-300',
     iconBg: 'bg-cyan-100/80 dark:bg-cyan-900/30',
   },
-  destiny: {
-    label: '命理',
-    accent: 'text-amber-600 dark:text-amber-400',
-    chip: 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300',
-    iconBg: 'bg-amber-100/80 dark:bg-amber-900/30',
-  },
   agent: {
     label: '智能体',
     accent: 'text-emerald-600 dark:text-emerald-400',
@@ -57,8 +51,6 @@ export function getHistoryItemHref(item: HistoryItem): string | null {
       return `/voice?historyId=${item.id}`;
     case 'image':
       return null;
-    case 'destiny':
-      return `/destiny?tab=${(item as DestinyHistoryItem).subType}&historyId=${item.id}`;
     default:
       return null;
   }

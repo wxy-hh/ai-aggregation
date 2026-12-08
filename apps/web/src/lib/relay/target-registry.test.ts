@@ -22,20 +22,17 @@ function makeItem(overrides: Partial<RelayReferenceItem>): RelayReferenceItem {
 }
 
 describe('getAvailableTargets', () => {
-  it('文本来源支持 对话/图像/视频/命理，不含语音目标', () => {
+  it('文本来源支持 对话/图像/视频，不含语音目标', () => {
     const targets = getAvailableTargets('text');
     const modules = targets.map((t) => t.targetModule);
     expect(modules).toContain('chat');
     expect(modules).toContain('image');
     expect(modules).toContain('video');
-    expect(modules).toContain('destiny');
     expect(modules).not.toContain('voice');
   });
 
-  it('图片来源不含命理目标与「作为参考图」（文生图不支持图生图），含再次绘图', () => {
+  it('图片来源不含「作为参考图」（文生图不支持图生图），含再次绘图', () => {
     const targets = getAvailableTargets('image');
-    const modules = targets.map((t) => t.targetModule);
-    expect(modules).not.toContain('destiny');
     const fields = targets.map((t) => t.field);
     expect(fields).not.toContain('image_reference');
     expect(fields).toContain('image_prompt');
@@ -90,13 +87,5 @@ describe('adaptForTarget（确定性，不调模型）', () => {
     const result = adaptForTarget(item, target);
     expect(result.field).toBe('image_prompt');
     expect(result.draftText).toBe('原 prompt');
-  });
-
-  it('文本→命理：进入待解读引用（destiny_pending）', () => {
-    const item = makeItem({ snapshotText: '我今年事业如何' });
-    const target = getAvailableTargets('text').find((t) => t.targetModule === 'destiny')!;
-    const result = adaptForTarget(item, target);
-    expect(result.field).toBe('destiny_pending');
-    expect(result.draftText).toBe('我今年事业如何');
   });
 });

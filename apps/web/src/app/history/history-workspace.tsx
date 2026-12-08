@@ -9,7 +9,6 @@ import { ChatHistoryCard } from '@/components/history/chat-history-card';
 import { VoiceHistoryCard } from '@/components/history/voice-history-card';
 import { ImageHistoryCard } from '@/components/history/image-history-card';
 import { VideoHistoryCard } from '@/components/history/video-history-card';
-import { DestinyHistoryCard } from '@/components/history/destiny-history-card';
 import { AgentRunHistoryView } from '@/components/history/agent-run-history-view';
 import { HistoryMasonryGrid, HistoryMasonryItem } from '@/components/history/history-masonry-grid';
 import { HistoryListRow } from '@/components/history/history-list-row';
@@ -40,7 +39,6 @@ const tabs: Array<{ id: string; label: string; dot?: string }> = [
   { id: 'voice', label: '语音', dot: '#d1642c' },
   { id: 'image', label: '图片', dot: '#da548b' },
   { id: 'video', label: '视频', dot: '#7360ee' },
-  { id: 'destiny', label: '命理', dot: '#36805d' },
   { id: 'agent', label: '智能体', dot: '#64d6ea' },
 ];
 
@@ -218,7 +216,6 @@ export default function HistoryWorkspace() {
         voice: 0,
         image: 0,
         video: 0,
-        destiny: 0,
       };
 
   const isMediaTab = MEDIA_TABS.has(activeTab as HistoryType);
@@ -394,11 +391,6 @@ export default function HistoryWorkspace() {
         setPreviewItem(item);
         return;
       }
-      if (item.type === 'destiny') {
-        // 合盘档案挂在八字工作区恢复，tab 映射到 bazi 并保留 historyId
-        const tab = item.subType === 'bazi-compatibility' ? 'bazi' : item.subType;
-        router.push(`/destiny?tab=${tab}&historyId=${item.id}`);
-      }
     },
     [router]
   );
@@ -439,9 +431,6 @@ export default function HistoryWorkspace() {
           {...selectionProps}
         />
       );
-    }
-    if (item.type === 'destiny') {
-      return <DestinyHistoryCard key={item.id} item={item} onDelete={handleDeleteItem} {...selectionProps} />;
     }
     return null;
   };

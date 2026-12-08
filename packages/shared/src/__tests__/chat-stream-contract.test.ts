@@ -155,20 +155,11 @@ describe('stream_end 唯一终止事件契约 (ADR-0074)', () => {
 });
 
 /**
- * ADR-0074 静态形状核对（TC07-4 / TC07-5）：
- * 公共协议删除旧终止帧，但内部模型事件与产物错误状态必须保留。
+ * ADR-0074 静态形状核对（TC07-5）：
+ * 公共协议删除旧终止帧，但产物错误状态必须保留。
  * 读源文本断言形状存在，删改后立即翻红，避免 vitest 全量运行冒充静态核对。
  */
 describe('内部事件形状静态核对 (ADR-0074)', () => {
-  it('内部 ModelStreamEvent 仍保留 done 与 error 形状', () => {
-    const source = readFileSync(
-      path.resolve(__dirname, '../destiny-model-client.ts'),
-      'utf8'
-    );
-    expect(source).toContain("type: 'done'; usage: ModelUsage | null");
-    expect(source).toContain("type: 'error'; error: string");
-  });
-
   it('产物 artifact_end 仍保留 status:error 形状', () => {
     const source = readFileSync(
       path.resolve(__dirname, '../chat-stream-contract.ts'),

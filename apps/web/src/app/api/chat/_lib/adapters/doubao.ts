@@ -124,7 +124,7 @@ export class DoubaoAdapter implements ChatProviderAdapter {
 
     const input = convertToDoubaoInput(ctx.messages);
     // 不传 max_output_tokens：doubao-seed-evolving 等推理模型的该上限同时约束
-    // reasoning + 正文（与 destiny copilot 同一结论）。多轮对话中思考变长，
+    // reasoning + 正文。多轮对话中思考变长，
     // 2048 预算会被 reasoning 独占（实测 reasoning_tokens=2048、正文=0），
     // 上游返回 incomplete/length，适配器零文本分支向前端发 error，
     // 表现为「第一轮正常、第二轮无返回」。超预留部分由结算侧 billing_pending 对账兜底。

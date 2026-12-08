@@ -12,7 +12,7 @@
 | Web（Next.js）     | **Vercel**                        | **是**                                  |
 | PostgreSQL         | Prisma Postgres / Supabase / Neon | **是**                                  |
 | Redis              | Upstash                           | 否（登录不依赖；队列/部分异步能力需要） |
-| BullMQ Worker      | Railway / Render                  | 否（奇门异步等需要）                    |
+| BullMQ Worker      | Railway / Render                  | 否（异步任务等需要）                    |
 | RTASR 实时语音网关 | Cloudflare Workers                | 否（仅实时语音）                        |
 
 **登录注册最小闭环 = Vercel Web + 可用 `DATABASE_URL` + `AUTH_SECRET` + 已执行 Prisma migrate。**
@@ -82,7 +82,7 @@ pnpm -v   # 10.x
 3. monorepo 下 Prisma 原生引擎容易丢，本仓库已修：
    - `packages/db/prisma/schema.prisma`：`binaryTargets = ["native", "rhel-openssl-3.0.x"]`
    - `apps/web/next.config.ts`：`serverExternalPackages` + `PrismaPlugin` + `outputFileTracingIncludes`
-4. Hobby 计划函数默认超时约 **60s**；命理接口代码里设了 `maxDuration=300`，完整分析可能仍超时，必要时升 Pro。
+4. Hobby 计划函数默认超时约 **60s**；长任务接口需要更长时间时可升 Pro 或改异步 + Worker。
 5. 本机 CLI 访问 `*.vercel.app` 可能因 DNS 污染失败；**以浏览器访问为准**。
 
 ---
@@ -110,12 +110,7 @@ pnpm -v   # 10.x
   "regions": ["hkg1"],
   "buildCommand": "cd ../.. && pnpm turbo build --filter=@repo/web",
   "installCommand": "cd ../.. && pnpm install --frozen-lockfile",
-  "outputDirectory": ".next",
-  "functions": {
-    "app/api/destiny/**/*.ts": {
-      "maxDuration": 300
-    }
-  }
+  "outputDirectory": ".next"
 }
 ```
 
@@ -265,11 +260,10 @@ openssl rand -hex 24   # BILLING_RECONCILE_SECRET / RTASR_GATEWAY_SECRET
 | ------------------------------- | ---------------------------------------------- |
 | `ZHIPU_API_KEY`                 | 智谱 CogVideoX 视频                            |
 | `DEEPSEEK_API_KEY`              | DeepSeek 对话与 Agent                          |
-| `DEEPSEEK_MODEL`                | 命理等指定 DeepSeek 模型名（**不是** API Key） |
-| `ARK_API_KEY`                   | 豆包/火山方舟（对话/简历/命理）                |
+| `DEEPSEEK_MODEL`                | DeepSeek API Key（**变量名存的是 Key**）       |
+| `ARK_API_KEY`                   | 豆包/火山方舟（对话/简历）                     |
 | `ARK_BASE_URL`                  | 如 `https://ark.cn-beijing.volces.com/api/v3`  |
 | `ARK_MODEL`                     | 默认对话模型                                   |
-| `ARK_DESTINY_MODEL`             | 命理专用模型                                   |
 | `SILICONFLOW_API_KEY`           | 硅基流动 / Kolors / SenseVoice                 |
 | `SILICONFLOW_API_URL`           | 如 `https://api.siliconflow.cn/v1`             |
 | `SILICONFLOW_DEFAULT_MODEL`     | 如 `FunAudioLLM/SenseVoiceSmall`               |
@@ -430,7 +424,7 @@ NEXT_PUBLIC_RTASR_GATEWAY_URL=wss://rtasr-gateway.<subdomain>.workers.dev
 - 平台：Railway / Render / 任意常驻 Node
 - Start：`pnpm --filter @repo/worker start`
 - 与 Web **同一** `DATABASE_URL` + Redis
-- 需要奇门异步时，Worker 心跳必须在线，否则 Web 可能 503
+- 需要异步任务时，Worker 心跳必须在线，否则 Web 可能 503
 
 ```bash
 # 构建
@@ -505,7 +499,7 @@ pnpm --filter @repo/db exec prisma migrate status --schema prisma/schema.prisma
 | 本地 curl 连不上 vercel.app                      | DNS/网络污染                                  | 用浏览器验证                                                                                                   |
 | 导入 env 报 ENV_CONFLICT                         | 变量已存在                                    | 搜索后编辑，勿重复 Add                                                                                         |
 | `/api/chat` 一直转圈/无响应（登录正常）          | Redis 不可达 + ioredis offline queue 无限排队 | 已修：短超时、关闭 offline queue、限流 2.5s 放行；确认 `REDIS_URL`/`REDIS_HOST` 为 Upstash 且 `REDIS_TLS=true` |
-| 命理超时                                         | Hobby 60s / 长任务                            | 升 Pro 或拆异步 + Worker                                                                                       |
+| 长任务超时                                       | Hobby 60s / 长任务                            | 升 Pro 或拆异步 + Worker                                                                                       |
 | 实时语音连不上                                   | 未部署 Worker 或 URL 非 wss                   | 第 7 节                                                                                                        |
 | `vercel deploy` 报 daemon.sock / error -102      | 本地 `.codegraph` 被打包                      | 确保 `.vercelignore` 含 `.codegraph*`                                                                          |
 
@@ -742,12 +736,11 @@ SEED_ADMIN_PASSWORD="你的管理员密码"
 # SEED_TEST_PASSWORD="你的测试账号密码"
 
 # ---------- AI 服务商 Key（按需填写）----------
-# 豆包（命理分析主力）
+# 豆包
 ARK_API_KEY="你的火山方舟 Key"
 ARK_MODEL="doubao-seed-evolving"
-ARK_DESTINY_MODEL="doubao-seed-2-1-pro-260628"
 
-# DeepSeek（命理备选，Key 存在 DEEPSEEK_MODEL 变量中）
+# DeepSeek（Key 存在 DEEPSEEK_MODEL 变量中）
 DEEPSEEK_MODEL="sk-xxxxxxxx"
 
 # 讯飞（语音转写）
@@ -1195,12 +1188,12 @@ cat backup_20260822.sql | docker exec -i ai-aggregation-postgres psql -U postgre
 | `MEDIA_PROXY_ALLOWED_DOMAINS` | 媒体代理额外域名白名单（逗号分隔，仅 https）                   | 否             |
 | `ALIYUN_DM_*`                 | 阿里云邮件推送凭证（验证码/重置邮件）；不配则相关接口 503      | 否             |
 | `APPROVAL_TOKEN_SECRET`       | 智能体写操作审批凭证签名密钥（HMAC，至少 32 字符，如 `openssl rand -hex 32`）；缺失时需审批的写操作失败关闭，存量 POST 工具全部不可用；一次性标记依赖 Redis | ✅             |
-| `ARK_API_KEY`                 | 火山方舟 API Key（豆包）                                       | 命理分析需要   |
-| `DEEPSEEK_MODEL`              | DeepSeek API Key（存错变量名）                                 | 命理分析备选   |
+| `ARK_API_KEY`                 | 火山方舟 API Key（豆包）                                       | 对话/简历需要  |
+| `DEEPSEEK_MODEL`              | DeepSeek API Key（存错变量名）                                 | 对话备选       |
 | `ZHIPU_API_KEY`               | 智谱 API Key                                                   | 视频生成需要   |
 | `XUNFEI_API_KEY` / `SECRET`   | 讯飞 API                                                       | 语音转写需要   |
 | `SILICONFLOW_API_KEY`         | 硅基流动 API Key                                               | 语音模型需要   |
 | `AGNES_API_KEY`               | Agnes 图像 API                                                 | 图像生成需要   |
 
-> **注意**：`DEEPSEEK_API_KEY` 在代码中未使用。DeepSeek 的 Key 实际存储在 `DEEPSEEK_MODEL` 变量中（`packages/shared/src/destiny-model-client.ts`）。
+> **注意**：`DEEPSEEK_API_KEY` 在代码中未使用。DeepSeek 的 Key 实际存储在 `DEEPSEEK_MODEL` 变量中（`packages/providers/src/factory.ts`）。
 > 认证为自研方案（JWT + bcrypt + 数据库 refresh token + httpOnly cookie），无 `NEXTAUTH_URL` 等 NextAuth 变量。

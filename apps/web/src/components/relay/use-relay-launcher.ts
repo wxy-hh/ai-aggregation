@@ -33,7 +33,6 @@ const TARGET_ROUTE: Record<RelayModule, string> = {
   image: '/image',
   voice: '/voice',
   video: '/video',
-  destiny: '/destiny',
 };
 
 /** 打开菜单时捕获的合法选区片段（REQ-009 选区优先） */

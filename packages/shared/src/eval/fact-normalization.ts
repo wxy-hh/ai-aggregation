@@ -9,7 +9,6 @@ const PRODUCTION_TO_DATASET_TOOL: Record<string, string> = {
   knowledge_search: 'knowledgeSearch',
   web_fetch: 'webFetch',
   web_search: 'webSearch',
-  destiny_chart_gen: 'destinyChartGen',
   optimize_image_prompt: 'optimizeImagePrompt',
 };
 

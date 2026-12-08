@@ -65,7 +65,7 @@ describe('TC05: 客观确定性裁决器 (DeterministicGrading)', () => {
       id: 'case-tool-001',
       category: 'tools',
       title: '知识检索工具精确调用',
-      prompt: '查询知识库中关于八字排盘的算法细节',
+      prompt: '查询知识库中关于文档切片的算法细节',
       expected: {
         expectedToolName: 'knowledgeSearch',
         validateArgs: (args: unknown) => {
@@ -80,7 +80,7 @@ describe('TC05: 客观确定性裁决器 (DeterministicGrading)', () => {
         type: 'tool_call',
         timestamp: 150,
         toolName: 'knowledgeSearch',
-        args: { query: '八字排盘 算法细节' },
+        args: { query: '文档切片 算法细节' },
         status: 'success',
       },
     ];

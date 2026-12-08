@@ -5,8 +5,7 @@
  * 路由继续负责鉴权、幂等、计费；本模块只负责按 Agnes 协议请求上游并解析出图片 URL，
  * 供路由与 agent 的 image_generate 工具共用，避免两处各写一份协议与重试。
  *
- * 上游过载（429/5xx）与网络级错误（status=0，连接中断等）退避重试：最多重试 2 次
- * （对齐 destiny-model-client 的 callModel 模式）。
+ * 上游过载（429/5xx）与网络级错误（status=0，连接中断等）退避重试：最多重试 2 次。
  */
 
 const RETRY_DELAYS_MS = [800, 2000];

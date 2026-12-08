@@ -7,7 +7,6 @@ import {
   BarChart3,
   Brain,
   Camera,
-  Crown,
   Image as ImageIcon,
   LogIn,
   LogOut,
@@ -75,7 +74,6 @@ const ACCENTS = {
   violet: 'bg-violet-500/10 text-violet-600 dark:bg-violet-400/10 dark:text-violet-300',
   pink: 'bg-pink-500/10 text-pink-600 dark:bg-pink-400/10 dark:text-pink-300',
   indigo: 'bg-indigo-500/10 text-indigo-600 dark:bg-indigo-400/10 dark:text-indigo-300',
-  amber: 'bg-amber-500/10 text-amber-600 dark:bg-amber-400/10 dark:text-amber-300',
   red: 'bg-red-500/10 text-red-500 dark:bg-red-400/10 dark:text-red-300',
   slate: 'bg-slate-500/10 text-slate-500 dark:bg-slate-400/10 dark:text-slate-300',
 } as const;
@@ -88,8 +86,6 @@ function getFeatureAccent(feature: ProfileUsageItem['feature']): AccentKey {
       return 'blue';
     case 'voice':
       return 'violet';
-    case 'destiny':
-      return 'amber';
     case 'video':
     case 'video_prompt':
       return 'indigo';
@@ -226,8 +222,6 @@ function UsageIcon({ feature }: { feature: ProfileUsageItem['feature'] }) {
     icon = <MessageSquare className={iconClassName} />;
   } else if (feature === 'voice') {
     icon = <Mic className={iconClassName} />;
-  } else if (feature === 'destiny') {
-    icon = <Crown className={iconClassName} />;
   } else if (feature === 'image') {
     icon = <ImageIcon className={iconClassName} />;
   } else if (feature === 'video' || feature === 'video_prompt') {
@@ -1399,9 +1393,7 @@ export function ProfileShell() {
                                     说明
                                   </div>
                                   <div className="mt-1 font-medium text-slate-800 dark:text-slate-100">
-                                    {item.feature === 'destiny'
-                                      ? 'AI 命理大师按八字、八字合盘、紫微斗数、奇门遁甲分项统计；命理助手等归入其他。'
-                                      : 'Token、音频时长与图片/视频任务分别统计；图片和视频任务不会占用文本/语音额度。'}
+                                    Token、音频时长与图片/视频任务分别统计；图片和视频任务不会占用文本/语音额度。
                                   </div>
                                 </div>
                               </div>

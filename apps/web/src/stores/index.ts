@@ -66,16 +66,6 @@ export {
   useHistoryActions,
 } from './history-store';
 
-// 命理工作区会话缓存
-export {
-  useDestinyWorkspaceStore,
-  createDefaultDestinyWorkspaceState,
-  type DestinyWorkspaceCacheState,
-  type BaziWorkspaceCache,
-  type ZiweiWorkspaceCache,
-  type QimenWorkspaceCache,
-} from './destiny-workspace-store';
-
 // 跨模态单引用接力存储 (Relay Store)
 export {
   useRelayStore,

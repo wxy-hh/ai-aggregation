@@ -23,17 +23,11 @@ describe('Worker 注册中心与瘦身验收 (TC06)', () => {
     expect(queueNames).not.toContain('image');
   });
 
-  it('TC06-2: Workers 列表中包含且仅包含 5 个真实消费 Worker', () => {
+  it('TC06-2: Workers 列表中包含且仅包含 3 个真实消费 Worker', () => {
     const queueNames = activeWorkers.map((w) => w.name);
-    expect(activeWorkers).toHaveLength(5);
+    expect(activeWorkers).toHaveLength(3);
     expect(queueNames).toEqual(
-      expect.arrayContaining([
-        'qimen-base',
-        'qimen-section',
-        'rag-index',
-        'memory-index',
-        'maintenance',
-      ])
+      expect.arrayContaining(['rag-index', 'memory-index', 'maintenance'])
     );
   });
 

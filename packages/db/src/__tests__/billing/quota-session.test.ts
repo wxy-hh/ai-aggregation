@@ -38,7 +38,7 @@ function makeReservedSession(inputUnits = 100, outputLimit = 2048): Promise<Quot
   return QuotaSession.reserve({
     userId: 'user_1',
     requestId: 'req_1',
-    feature: 'destiny',
+    feature: 'chat',
     provider: 'doubao',
     model: 'doubao-pro',
     messages: [{ content: 'hello' }],
@@ -50,7 +50,7 @@ function makeAdminSession(): Promise<QuotaSession> {
     {
       userId: 'user_1',
       requestId: 'req_1',
-      feature: 'destiny',
+      feature: 'chat',
       messages: [{ content: 'hello' }],
     },
     'admin'
@@ -72,14 +72,14 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
-        endpoint: '/api/destiny/report',
+        action: 'chat-stream',
+        endpoint: '/api/chat',
         usage: { total_tokens: 500, output_tokens: 300 },
         outputText: '报告内容',
         provider: 'doubao',
         model: 'doubao-pro',
         userId: 'user_1',
-        feature: 'destiny',
+        feature: 'chat',
       });
 
       expect(mocks.settleAiQuota).toHaveBeenCalledTimes(1);
@@ -97,7 +97,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       await session.finalize('partial', {
         requestId: 'req_1',
-        action: 'destiny-copilot',
+        action: 'chat-stream',
         usage: { total_tokens: 400 },
         outputText: '部分输出',
         provider: 'doubao',
@@ -117,7 +117,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession(100, 2048);
       await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         // 足够长的输出文本使估算 > 0
         outputText: '输出'.repeat(200),
@@ -134,7 +134,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       await session.finalize('failed', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         reason: '流式失败',
@@ -157,7 +157,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
 
       await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: { total_tokens: 300 },
         outputText: '内容',
         userId: 'user_1',
@@ -180,7 +180,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeAdminSession();
       await session.finalize('partial', {
         requestId: 'req_1',
-        action: 'destiny-copilot',
+        action: 'chat-stream',
         usage: null,
         outputText: '部分输出',
         userId: 'user_1',
@@ -199,7 +199,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeAdminSession();
       await session.finalize('failed', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         reason: '失败',
@@ -217,14 +217,14 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: { total_tokens: 100 },
         outputText: 'x',
         userId: 'user_1',
       });
       await session.finalize('failed', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         userId: 'user_1',
@@ -240,7 +240,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
 
       await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: { total_tokens: 100 },
         outputText: 'x',
         userId: 'user_1',
@@ -255,7 +255,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeAdminSession();
       const result = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: 'x',
         // 未传 userId
@@ -270,7 +270,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       const result: SettlementResult = await session.finalize('failed', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         reason: '用户取消',
@@ -286,7 +286,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       mocks.releaseAiQuota.mockRejectedValueOnce(new Error('release failed'));
       const result: SettlementResult = await session.finalize('failed', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         reason: '流式失败',
@@ -300,8 +300,8 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       const result: SettlementResult = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
-        endpoint: '/api/destiny/report',
+        action: 'chat-stream',
+        endpoint: '/api/chat',
         usage: { total_tokens: 500, output_tokens: 300 },
         outputText: '报告内容',
         userId: 'user_1',
@@ -319,7 +319,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
 
       const result: SettlementResult = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText,
         userId: 'user_1',
@@ -334,7 +334,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session1 = await makeReservedSession();
       const result1: SettlementResult = await session1.finalize('partial', {
         requestId: 'req_1',
-        action: 'destiny-copilot',
+        action: 'chat-stream',
         usage: { total_tokens: 420 },
         outputText: '部分内容',
         userId: 'user_1',
@@ -348,7 +348,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const expectedFallback = inputUnits + estimateOutputTokens(outputText);
       const result2: SettlementResult = await session2.finalize('partial', {
         requestId: 'req_2',
-        action: 'destiny-copilot',
+        action: 'chat-stream',
         usage: null,
         outputText,
         userId: 'user_1',
@@ -360,7 +360,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeAdminSession();
       const result: SettlementResult = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: { total_tokens: 300 },
         outputText: '内容',
         userId: 'user_1',
@@ -373,7 +373,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const sessionPartial = await makeAdminSession();
       const resultPartial = await sessionPartial.finalize('partial', {
         requestId: 'req_2',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '部分',
         userId: 'user_1',
@@ -384,7 +384,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const sessionFailed = await makeAdminSession();
       const resultFailed = await sessionFailed.finalize('failed', {
         requestId: 'req_3',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         userId: 'user_1',
@@ -398,7 +398,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
 
       const result: SettlementResult = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: { total_tokens: 100 },
         outputText: 'x',
         userId: 'user_1',
@@ -411,7 +411,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       const result: SettlementResult = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: undefined,
         outputText: '',
         userId: 'user_1',
@@ -425,7 +425,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       const session = await makeReservedSession();
       const firstResult = await session.finalize('success', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: { total_tokens: 250 },
         outputText: 'abc',
         userId: 'user_1',
@@ -435,7 +435,7 @@ describe('QuotaSession.finalize 三态决策矩阵', () => {
       // 第二次调用 finalize 保持幂等，返回已终态结果，不触发 release
       const secondResult = await session.finalize('failed', {
         requestId: 'req_1',
-        action: 'destiny-report',
+        action: 'chat-stream',
         usage: null,
         outputText: '',
         userId: 'user_1',

@@ -40,7 +40,6 @@ import { useChatStore } from './chat-store';
 import { useComparisonStore } from './comparison-store';
 import type {
   ChatHistoryItem,
-  DestinyHistoryItem,
   ImageHistoryItem,
   VideoHistoryItem,
   VoiceHistoryItem,
@@ -99,21 +98,6 @@ const videoHistoryItem = (id: string): VideoHistoryItem => ({
   model: 'agnes',
   videoUrl: 'data:video/mp4;base64,',
   prompt: '一只猫',
-  createdAt: NOW,
-  updatedAt: NOW,
-});
-
-const destinyHistoryItem = (id: string): DestinyHistoryItem => ({
-  id,
-  type: 'destiny',
-  subType: 'bazi',
-  title: `命理-${id}`,
-  preview: '命盘描述',
-  date: '刚刚',
-  model: 'qimen',
-  formData: {},
-  reportData: null,
-  coreTone: '格局稳健',
   createdAt: NOW,
   updatedAt: NOW,
 });
@@ -572,7 +556,6 @@ describe('统一删除传播矩阵', () => {
         voiceHistoryItem('voice-1'),
         imageHistoryItem('image-1'),
         videoHistoryItem('video-1'),
-        destinyHistoryItem('destiny-1'),
       ],
     });
     useAudioHistoryStore.setState({ items: [audioItem('voice-1')] });
@@ -592,7 +575,6 @@ describe('统一删除传播矩阵', () => {
       'voice-1',
       'image-1',
       'video-1',
-      'destiny-1',
       'conv-unknown',
     ]);
 
@@ -606,7 +588,7 @@ describe('统一删除传播矩阵', () => {
           conversation.id === 'conv-archived' || conversation.id === 'conv-projected'
       )
     ).toBe(false);
-    // 语音/图片/视频/命理/未知 id 不会让任何会话被误删；残留只能是自动新建的空白草稿
+    // 语音/图片/视频/未知 id 不会让任何会话被误删；残留只能是自动新建的空白草稿
     expect(
       useConversationsStore.getState().conversations.filter((c) => c.messages.length > 0)
     ).toHaveLength(0);
@@ -615,7 +597,6 @@ describe('统一删除传播矩阵', () => {
     expect(purgedIdBatches().flat()).not.toContain('voice-1');
     expect(purgedIdBatches().flat()).not.toContain('image-1');
     expect(purgedIdBatches().flat()).not.toContain('video-1');
-    expect(purgedIdBatches().flat()).not.toContain('destiny-1');
     // 未知 id 不产生任何请求
     expect(purgedIdBatches().flat()).not.toContain('conv-unknown');
     expect(useHistoryStore.getState().items).toHaveLength(0);
@@ -626,7 +607,7 @@ describe('统一删除传播矩阵', () => {
   it('只删媒体类记录：会话数与音频侧不变、零服务端请求，媒体来源的接力包按语义失效', async () => {
     seedConversations(['conv-1']);
     useHistoryStore.setState({
-      items: [imageHistoryItem('image-1'), videoHistoryItem('video-1'), destinyHistoryItem('destiny-1')],
+      items: [imageHistoryItem('image-1'), videoHistoryItem('video-1')],
     });
     useAudioHistoryStore.setState({ items: [audioItem('voice-1')] });
     useRelayStore.setState({
@@ -636,7 +617,7 @@ describe('统一删除传播矩阵', () => {
       },
     });
 
-    await conversationOrchestrator.deleteHistoryItems(['image-1', 'video-1', 'destiny-1']);
+    await conversationOrchestrator.deleteHistoryItems(['image-1', 'video-1']);
 
     // 会话与音频侧不受影响
     expect(useConversationsStore.getState().conversations.map((c) => c.id)).toEqual(['conv-1']);

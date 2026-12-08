@@ -7,19 +7,11 @@ import {
 } from '@repo/db';
 import { getRedisConnectionSummary } from '@repo/shared/server';
 import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo/redis';
-import { qimenBaseWorker } from './workers/qimen-base';
-import { qimenSectionWorker } from './workers/qimen-section';
 import { ragIndexWorker } from './workers/rag-index';
 import { memoryIndexWorker } from './workers/memory-index';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
 
-export const activeWorkers = [
-  qimenBaseWorker,
-  qimenSectionWorker,
-  ragIndexWorker,
-  memoryIndexWorker,
-  maintenanceWorker,
-];
+export const activeWorkers = [ragIndexWorker, memoryIndexWorker, maintenanceWorker];
 
 let isRunning = false;
 let heartbeatTimer: NodeJS.Timeout | null = null;

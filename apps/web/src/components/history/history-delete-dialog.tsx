@@ -17,7 +17,6 @@ const TYPE_LABELS: Record<HistoryItem['type'], string> = {
   voice: '语音',
   image: '图片',
   video: '视频',
-  destiny: '命理',
   agent: '智能体',
 };
 

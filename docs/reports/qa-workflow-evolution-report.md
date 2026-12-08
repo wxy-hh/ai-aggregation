@@ -381,8 +381,8 @@
 ### 45. `36b886c` 一元路由测试的配额会话 mock 接缝路径漂移修复（生产代码零改动）
 
 - **解决什么**：v4 纠偏撤除「已知既有失败（基线锁定）」豁免机制后，`apps/web` 存量 5 项红灯（`voice/translate` 2 项、`video/optimize-prompt` 3 项）不再有任何豁免路径可用，必须真正修绿，否则所有跑全量测试的特性都会被卡死。
-- **根因**：`withQuotaUnary` 下沉 `@repo/db`（ADR-0049 修订 ADR-0002 位置条款）后，管道内部以**包内相对路径**取 `QuotaSession`，而 Web 侧 `apps/web/src/lib/billing/{with-quota-unary,quota-session}.ts` 已退化为 re-export shim；两个路由测试 mock 的旧路径 `@/lib/billing/quota-session` **与真实实现不是同一个模块 → mock 完全不生效** → 真实 `reserveChatQuota` 连库 → 抛 `BillingError('QUOTA_INSUFFICIENT')` → 路由返回 402 而非预期的 200/500。
-- **修复**：两个路由测试改从 `@repo/db` 导入真实类并 `spyOn(QuotaSession, 'reserve')`，删除失效的 `vi.mock('@/lib/billing/quota-session')`，按 ADR-0049 第 4 条把普通用户 `userRole` 断言由 `'user'` 更正为 `undefined`，复用 `createFakeQuotaSession` 并补 `afterEach` 还原与 402 错误码断言。**生产代码零改动**。
+- **根因**：`withQuotaUnary` 下沉 `@repo/db`（ADR-0002 修订附录）后，管道内部以**包内相对路径**取 `QuotaSession`，而 Web 侧 `apps/web/src/lib/billing/{with-quota-unary,quota-session}.ts` 已退化为 re-export shim；两个路由测试 mock 的旧路径 `@/lib/billing/quota-session` **与真实实现不是同一个模块 → mock 完全不生效** → 真实 `reserveChatQuota` 连库 → 抛 `BillingError('QUOTA_INSUFFICIENT')` → 路由返回 402 而非预期的 200/500。
+- **修复**：两个路由测试改从 `@repo/db` 导入真实类并 `spyOn(QuotaSession, 'reserve')`，删除失效的 `vi.mock('@/lib/billing/quota-session')`，按 ADR-0002 修订附录把普通用户 `userRole` 断言由 `'user'` 更正为 `undefined`，复用 `createFakeQuotaSession` 并补 `afterEach` 还原与 402 错误码断言。**生产代码零改动**。
 - **共性风险（已报告未改）**：`rg -l "vi.mock\('@/lib/billing/quota-session'"` 命中 17 个测试文件，其中仅这 2 个为红——其余 15 个之所以绿，是因为额外 mock 了 `@/lib/billing/quota-service` 从 `reserveChatQuota` 层截断，属**侥幸生效**；其注释声称「mock 该接缝」但实际 mock 的是不生效的 Web shim，存在误导性。该项超出本次修复范围，另案跟踪。
 
 ## 规律小结

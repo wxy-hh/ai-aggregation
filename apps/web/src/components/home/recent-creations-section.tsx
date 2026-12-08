@@ -7,7 +7,6 @@ import {
   ArrowRight,
   Bot,
   Clock,
-  Compass,
   Image as ImageIcon,
   MessageSquare,
   Mic,
@@ -47,7 +46,6 @@ const TYPE_ICONS: Record<HistoryType, React.ComponentType<{ className?: string }
   voice: Mic,
   image: ImageIcon,
   video: VideoIcon,
-  destiny: Compass,
   agent: Bot,
 };
 
@@ -237,12 +235,7 @@ function RecentCreationCard({
 }) {
   const meta = RECENT_CREATION_TYPE_META[item.type];
   const Icon = TYPE_ICONS[item.type];
-  const preview =
-    'preview' in item && item.preview
-      ? item.preview
-      : item.type === 'destiny'
-        ? (item as { profileSummary?: { name?: string } }).profileSummary?.name || '命理报告'
-        : '暂无预览';
+  const preview = 'preview' in item && item.preview ? item.preview : '暂无预览';
 
   return (
     <button

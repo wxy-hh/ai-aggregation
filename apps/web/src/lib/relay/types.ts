@@ -25,7 +25,6 @@ export type RelayTargetField =
   | 'image_reference' // 图像参考图
   | 'video_description' // 视频描述
   | 'video_reference_image' // 视频参考图
-  | 'destiny_pending' // 命理「待解读引用」（等待选术数）
   | 'none'; // 不支持
 
 /** 适配器确定性转换结果（不调模型、不加任何修饰词） */

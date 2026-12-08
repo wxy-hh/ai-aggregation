@@ -11,7 +11,7 @@
  *    admin 免预留场景由 QuotaSession.finalize 内置处理 safeRecordAiUsage 用量归档，路由无需关心。
  * 4. 失败终态：若 run 抛出任何错误，调用 session.finalize('failed', ...)，透传错误原因并释放预留额度，最后重新抛出原错误。
  *
- * 实现位置：自 apps/web 下沉至 @repo/db（ADR-0049 修订 ADR-0002 位置条款），Web 旧路径保留 re-export shim，
+ * 实现位置：自 apps/web 下沉至 @repo/db（ADR-0002 修订附录），Web 旧路径保留 re-export shim，
  * 供 Web 一元路由与 Worker 任务共享同一生命周期规则。
  */
 

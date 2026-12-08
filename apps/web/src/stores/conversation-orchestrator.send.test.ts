@@ -16,7 +16,6 @@ const EMPTY_ACTIVE = {
   image: null,
   voice: null,
   video: null,
-  destiny: null,
 } as const;
 
 const EMPTY_DRAFT = {
@@ -24,7 +23,6 @@ const EMPTY_DRAFT = {
   image: '',
   voice: '',
   video: '',
-  destiny: '',
 };
 
 /** 构造一个对话目标的文本接力包 */

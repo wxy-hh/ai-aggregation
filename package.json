@@ -15,7 +15,6 @@
     "dev:web": "pnpm --filter @repo/web dev",
     "dev:worker": "pnpm --filter @repo/worker dev",
     "dev:rtasr": "pnpm --filter @repo/worker-rtasr dev",
-    "qimen:check": "node tooling/scripts/qimen-check.mjs",
     "qa": "node tooling/scripts/qa/cli.mjs",
     "qa:check": "node tooling/scripts/qa/cli.mjs check",
     "infra:up": "sh -c 'command -v docker >/dev/null 2>&1 || { echo \"未检测到 docker，请先安装 Docker Desktop\"; exit 1; }; docker compose -f infra/docker/docker-compose.yml up -d redis postgres minio'",

@@ -19,7 +19,6 @@ import { conversationOrchestrator } from '@/stores/conversation-orchestrator';
 import { toast } from 'sonner';
 import type {
   ChatHistoryItem,
-  DestinyHistoryItem,
   ImageHistoryItem,
   VideoHistoryItem,
   VoiceHistoryItem,
@@ -118,21 +117,6 @@ const videoItem = (id: string, title: string): VideoHistoryItem => ({
   updatedAt: NOW,
 });
 
-const destinyItem = (id: string, title: string): DestinyHistoryItem => ({
-  id,
-  type: 'destiny',
-  subType: 'bazi',
-  title,
-  preview: '命盘描述',
-  date: '刚刚',
-  model: 'qimen',
-  formData: {},
-  reportData: null,
-  coreTone: '格局稳健',
-  createdAt: NOW,
-  updatedAt: NOW,
-});
-
 const seedHistory = () => {
   useHistoryStore.setState({
     items: [chatItem('chat-1', '对话甲'), chatItem('chat-2', '对话乙'), voiceItem('voice-1', '语音丙')],
@@ -205,32 +189,27 @@ describe('历史大厅布局升级与批量删除 (ADR-0076)', () => {
     expect(screen.queryByTestId('history-card-grid')).not.toBeInTheDocument();
   });
 
-  it('全部视图下五类记录都渲染在等高网格容器内，语音与命理视图同样走等高网格', () => {
+  it('全部视图下四类记录都渲染在等高网格容器内，语音视图同样走等高网格', () => {
     useHistoryStore.setState({
       items: [
         chatItem('chat-1', '对话甲'),
         voiceItem('voice-1', '语音乙'),
         imageItem('image-1', '图片丙'),
         videoItem('video-1', '视频丁'),
-        destinyItem('destiny-1', '命理戊'),
       ],
     });
     render(<HistoryWorkspace />);
 
     const grid = screen.getByTestId('history-card-grid');
-    expect(grid.children).toHaveLength(5);
+    expect(grid.children).toHaveLength(4);
     expect(screen.getByText('对话甲')).toBeInTheDocument();
     expect(screen.getByText('语音乙')).toBeInTheDocument();
-    // 媒体与命理卡不展示标题文本，按其可访问名（删除按钮的 aria-label）确认在场
+    // 媒体卡不展示标题文本，按其可访问名（删除按钮的 aria-label）确认在场
     expect(screen.getByLabelText('删除记录 图片丙')).toBeInTheDocument();
     expect(screen.getByLabelText('删除记录 视频丁')).toBeInTheDocument();
-    expect(screen.getByLabelText('删除记录 命理戊')).toBeInTheDocument();
 
-    // 语音与命理是文本类视图，同样走等高网格
+    // 语音是文本类视图，同样走等高网格
     fireEvent.click(screen.getByText('语音'));
-    expect(screen.getByTestId('history-card-grid')).toBeInTheDocument();
-    expect(screen.queryByTestId('history-grid')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText('命理'));
     expect(screen.getByTestId('history-card-grid')).toBeInTheDocument();
     expect(screen.queryByTestId('history-grid')).not.toBeInTheDocument();
   });
