@@ -60,15 +60,17 @@ function makeUser(overrides: Record<string, unknown> = {}) {
 
 /** 默认列表响应：3 个普通用户 + 1 个管理员，共 4 人 */
 function makeListResponse(overrides: Record<string, unknown> = {}) {
+  const { users: usersOverride, ...metaOverrides } = overrides;
   return {
     success: true,
     data: {
-      users: [
-        makeUser({ id: 'u1', username: 'alice' }),
-        makeUser({ id: 'u2', username: 'bob' }),
-        makeUser({ id: 'u3', username: 'carol' }),
-        makeUser({ id: 'admin-9', username: 'root9', role: 'admin' }),
-      ],
+      users:
+        usersOverride ?? [
+          makeUser({ id: 'u1', username: 'alice' }),
+          makeUser({ id: 'u2', username: 'bob' }),
+          makeUser({ id: 'u3', username: 'carol' }),
+          makeUser({ id: 'admin-9', username: 'root9', role: 'admin' }),
+        ],
       meta: {
         // total 25 → 共 3 页，翻页路径可真实触发
         total: 25,
@@ -77,10 +79,31 @@ function makeListResponse(overrides: Record<string, unknown> = {}) {
         deletableCount: 25,
         adminCount: 1,
         disabledCount: 0,
-        ...overrides,
+        ...metaOverrides,
       },
     },
   };
+}
+
+/**
+ * 按页返回不同用户的列表 mock：第 2 页与第 1 页用户完全不同。
+ *
+ * 跨页作用域的断言必须建立在「可见集合真的会变」的前提上——
+ * 若两页渲染同一批用户，跨页勾选与可见项口径的差异在测试里根本看不出来。
+ */
+function mockPagedUsers() {
+  vi.mocked(adminApi.listUsers).mockImplementation(async (params: any) => {
+    if ((params?.page ?? 1) >= 2) {
+      return makeListResponse({
+        page: 2,
+        users: [
+          makeUser({ id: 'p2-1', username: 'dave' }),
+          makeUser({ id: 'p2-2', username: 'erin' }),
+        ],
+      }) as any;
+    }
+    return makeListResponse() as any;
+  });
 }
 
 beforeEach(() => {
@@ -96,11 +119,16 @@ afterEach(() => {
   cleanup();
 });
 
-/** 进入管理态 */
+/**
+ * 进入管理态
+ *
+ * 等的是**勾选控件**而不是批量操作条：操作条按 DESIGN.md §8.7 只在「存在可见的
+ * 已选项」时出现，进入管理态本身不会让它挂载。
+ */
 async function enterManagementMode() {
   const button = (await screen.findAllByTestId('admin-batch-manage-button'))[0];
   fireEvent.click(button);
-  await screen.findByTestId('admin-batch-action-bar');
+  await screen.findAllByTestId('admin-user-select-checkbox');
 }
 
 /** 勾选第 n 行（桌面表格分支） */
@@ -108,6 +136,16 @@ function selectNthRow(index: number) {
   // 桌面表格分支的勾选控件排在前面（移动端分支在后）
   const boxes = screen.getAllByTestId('admin-user-select-checkbox');
   fireEvent.click(boxes[index]);
+}
+
+/** 开启「全选匹配」：先输入搜索词（开关在搜索词为空时不可用）再勾选开关 */
+async function enableSelectAllMatching(keyword = 'ali') {
+  const search = screen.getAllByLabelText('搜索用户')[0];
+  fireEvent.change(search, { target: { value: keyword } });
+  await waitFor(() => {
+    expect(screen.getAllByTestId('admin-select-all-matching-toggle')[0]).not.toBeDisabled();
+  });
+  fireEvent.click(screen.getAllByTestId('admin-select-all-matching-toggle')[0]);
 }
 
 describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)', () => {
@@ -199,22 +237,113 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
       expect(screen.getAllByTestId('admin-select-all-matching-toggle')[0]).not.toBeChecked();
     });
 
-    it('US-1: 勾选集合跨翻页保留', async () => {
+    it('US-1: 勾选集合跨翻页保留，但不参与本次删除', async () => {
+      mockPagedUsers();
       render(<UserManagementShell />);
       await screen.findAllByText('alice');
       await enterManagementMode();
 
       selectNthRow(0);
-      expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('1');
+      expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('已选 1 个');
 
-      // 翻到第 2 页
-      vi.mocked(adminApi.listUsers).mockResolvedValue(makeListResponse({ page: 2 }) as any);
-      const page2 = screen.getAllByRole('button', { name: '2' })[0];
-      fireEvent.click(page2);
+      // 翻到第 2 页：可见集合变了，计数只报当前页
+      fireEvent.click(screen.getAllByRole('button', { name: '2' })[0]);
+      await screen.findAllByText('dave');
+      expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('已选 0 个');
+
+      // 翻回第 1 页：勾选仍留在集合里（checkbox 仍处于勾选态）
+      fireEvent.click(screen.getAllByRole('button', { name: '1' })[0]);
+      await screen.findAllByText('alice');
+      await waitFor(() => {
+        expect(screen.getAllByTestId('admin-user-select-checkbox')[0]).toBeChecked();
+      });
+    });
+
+    it('US-3: 跨页勾选后，删除请求只含当前页可见已选的用户', async () => {
+      mockPagedUsers();
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+      await enterManagementMode();
+
+      // 第 1 页勾选 alice
+      selectNthRow(0);
+
+      // 翻到第 2 页（用户与第 1 页完全不同）并勾选 dave
+      fireEvent.click(screen.getAllByRole('button', { name: '2' })[0]);
+      await screen.findAllByText('dave');
+      selectNthRow(0);
+
+      expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('已选 1 个');
+
+      fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
+      fireEvent.click(await screen.findByTestId('admin-batch-delete-confirm'));
 
       await waitFor(() => {
-        expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('1');
+        expect(adminApi.batchDeleteUsers).toHaveBeenCalledWith({ ids: ['p2-1'] });
       });
+      // 第 1 页勾选的 alice 不在本次删除集合内（可见项作用域）
+      const params = vi.mocked(adminApi.batchDeleteUsers).mock.calls[0][0] as any;
+      expect(params.ids).not.toContain('u1');
+    });
+
+    it('US-4: 弹窗数量等于当前页可见已选数，并写明不在当前页的勾选不参与删除', async () => {
+      mockPagedUsers();
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+      await enterManagementMode();
+
+      selectNthRow(0);
+      fireEvent.click(screen.getAllByRole('button', { name: '2' })[0]);
+      await screen.findAllByText('dave');
+      selectNthRow(0);
+
+      fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
+      const dialog = await screen.findByTestId('admin-batch-delete-dialog');
+
+      // 弹窗承诺的条数 = 实际将删除的条数（当前页可见已选数）
+      expect(dialog).toHaveTextContent('确认批量删除 1 个用户');
+      // 不在当前页的勾选必须显式说明，避免口径静默分叉
+      expect(screen.getByTestId('admin-batch-delete-hidden-scope')).toHaveTextContent(
+        '另有 1 个勾选不在当前页，本次不删除'
+      );
+    });
+
+    it('US-4: 计数只报当前页已选数；没有可见勾选时不出现批量操作条', async () => {
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+      await enterManagementMode();
+
+      // 没有可见勾选 → 无可操作目标 → 操作条不出现（DESIGN.md §8.7）
+      expect(screen.queryAllByTestId('admin-batch-action-bar')).toHaveLength(0);
+
+      selectNthRow(0);
+      await screen.findAllByTestId('admin-batch-action-bar');
+      expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('已选 1 个');
+    });
+
+    it('US-1: 页头「完成」按钮退出管理态（无可见勾选时唯一的退出路径）', async () => {
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+      await enterManagementMode();
+
+      // 未勾选 → 操作条不出现（DESIGN.md §8.7）→ 页头「完成」是唯一可达的退出入口
+      // （移动端没有 Esc 键，退出路径不能只依赖 Esc）
+      expect(screen.queryAllByTestId('admin-batch-action-bar')).toHaveLength(0);
+
+      const manageButton = (await screen.findAllByTestId('admin-batch-manage-button'))[0];
+      expect(manageButton).toHaveTextContent('完成');
+      fireEvent.click(manageButton);
+
+      // 真的退出了：勾选控件消失、单条入口恢复、按钮文案回到「批量管理」
+      await waitFor(() => {
+        expect(screen.queryAllByTestId('admin-user-select-checkbox')).toHaveLength(0);
+      });
+      expect(screen.getAllByText('更新').length).toBeGreaterThan(0);
+      expect(screen.getAllByTestId('admin-batch-manage-button')[0]).toHaveTextContent('批量管理');
+
+      // 退出即复位一次性上下文：重新进入管理态时勾选集合为空
+      await enterManagementMode();
+      expect(screen.getAllByTestId('admin-batch-selected-count')[0]).toHaveTextContent('已选 0 个');
     });
 
     it('US-1: 移动端分支同样渲染批量入口与勾选控件', async () => {
@@ -324,6 +453,11 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
       await waitFor(() => {
         expect(adminApi.batchDeleteUsers).toHaveBeenCalledWith({ ids: ['u1'] });
       });
+      // 删除完成后确认弹窗必须关闭：续删入口在底部操作条上，
+      // 弹窗留着会被模态覆层挡住（F1 的回归防线）
+      await waitFor(() => {
+        expect(screen.queryByTestId('admin-batch-delete-dialog')).not.toBeInTheDocument();
+      });
     });
 
     it('US-4: 删除完成后重置勾选集合与全选匹配开关，并退出管理态', async () => {
@@ -384,17 +518,21 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
   });
 
   describe('超限续删', () => {
+    /**
+     * 只有「全选匹配」模式可能触发单次上限截断：逐条勾选的作用域是当前页，
+     * 最多 PAGE_SIZE（10）个，永远达不到 100 的上限。
+     */
     it('US-5: remaining 大于 0 时提示剩余数量并提供「继续删除剩余」', async () => {
       vi.mocked(adminApi.batchDeleteUsers).mockResolvedValue({
         success: true,
-        data: { deleted: 100, remaining: 40, mode: 'ids' },
+        data: { deleted: 100, remaining: 40, mode: 'search' },
       } as any);
 
       render(<UserManagementShell />);
       await screen.findAllByText('alice');
       await enterManagementMode();
+      await enableSelectAllMatching();
 
-      selectNthRow(0);
       fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
       fireEvent.click(await screen.findByTestId('admin-batch-delete-confirm'));
 
@@ -405,17 +543,17 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
       expect(screen.getAllByTestId('admin-batch-continue-delete').length).toBeGreaterThan(0);
     });
 
-    it('US-5: 点击「继续删除剩余」再次执行删除，且沿用同一删除模式', async () => {
+    it('US-5: 点击「继续删除剩余」再次执行删除，且沿用同一搜索词', async () => {
       vi.mocked(adminApi.batchDeleteUsers).mockResolvedValueOnce({
         success: true,
-        data: { deleted: 100, remaining: 40, mode: 'ids' },
+        data: { deleted: 100, remaining: 40, mode: 'search' },
       } as any);
 
       render(<UserManagementShell />);
       await screen.findAllByText('alice');
       await enterManagementMode();
+      await enableSelectAllMatching();
 
-      selectNthRow(0);
       fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
       fireEvent.click(await screen.findByTestId('admin-batch-delete-confirm'));
 
@@ -427,22 +565,45 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
       await waitFor(() => {
         expect(adminApi.batchDeleteUsers).toHaveBeenCalledTimes(2);
       });
-      // 沿用同一模式（仍是 ids 模式）
+      // 续删沿用截断时的搜索词：承诺的剩余数与实际删除集必须是同一个集合
       const secondCall = vi.mocked(adminApi.batchDeleteUsers).mock.calls[1][0] as any;
-      expect(secondCall.ids).toEqual(expect.arrayContaining(['u1']));
+      expect(secondCall).toEqual({ search: 'ali' });
     });
 
-    it('US-5: 退出管理态后「继续删除剩余」不再残留（剩余数随管理态失效）', async () => {
+    it('US-5: 搜索词变更后「继续删除剩余」入口隐藏（剩余数属于上一次的目标集合）', async () => {
       vi.mocked(adminApi.batchDeleteUsers).mockResolvedValue({
         success: true,
-        data: { deleted: 100, remaining: 40, mode: 'ids' },
+        data: { deleted: 100, remaining: 40, mode: 'search' },
       } as any);
 
       render(<UserManagementShell />);
       await screen.findAllByText('alice');
       await enterManagementMode();
+      await enableSelectAllMatching();
 
-      selectNthRow(0);
+      fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
+      fireEvent.click(await screen.findByTestId('admin-batch-delete-confirm'));
+      await screen.findAllByTestId('admin-batch-continue-delete');
+
+      // 改了搜索词 → 剩余数指向另一个集合 → 续删入口必须消失
+      const search = screen.getAllByLabelText('搜索用户')[0];
+      fireEvent.change(search, { target: { value: 'bob' } });
+      await waitFor(() => {
+        expect(screen.queryAllByTestId('admin-batch-continue-delete')).toHaveLength(0);
+      });
+    });
+
+    it('US-5: 退出管理态后「继续删除剩余」不再残留（剩余数随管理态失效）', async () => {
+      vi.mocked(adminApi.batchDeleteUsers).mockResolvedValue({
+        success: true,
+        data: { deleted: 100, remaining: 40, mode: 'search' },
+      } as any);
+
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+      await enterManagementMode();
+      await enableSelectAllMatching();
+
       fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
       fireEvent.click(await screen.findByTestId('admin-batch-delete-confirm'));
 
@@ -479,6 +640,23 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
         expect(adminApi.batchDeleteUsers).toHaveBeenCalled();
       });
       expect(screen.queryAllByTestId('admin-batch-continue-delete')).toHaveLength(0);
+    });
+
+    it('US-5: 目标超过单次上限时，确认弹窗预告本次先删多少、其余多少', async () => {
+      // deletableCount=120 → 超出单次上限 100，弹窗必须提前说清分批口径
+      vi.mocked(adminApi.listUsers).mockResolvedValue(
+        makeListResponse({ deletableCount: 120 }) as any
+      );
+
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+      await enterManagementMode();
+      await enableSelectAllMatching();
+
+      fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
+      const dialog = await screen.findByTestId('admin-batch-delete-dialog');
+
+      expect(dialog).toHaveTextContent('本次将先删除 100 个，其余 20 个可继续删除');
     });
   });
 
@@ -521,6 +699,47 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
       await waitFor(() => {
         expect(screen.getAllByText('加载中...').length).toBeGreaterThan(0);
       });
+    });
+
+    it('US-7: 刷新中的列表容器标记 aria-busy，加载完成后撤销', async () => {
+      render(<UserManagementShell />);
+      await screen.findAllByText('alice');
+
+      // 取数完成后：容器不处于忙碌态
+      expect(screen.getAllByTestId('admin-users-list')[0]).toHaveAttribute('aria-busy', 'false');
+      // 移动端分支是独立容器，必须同样挂上 aria-busy
+      expect(screen.getAllByTestId('admin-users-list')[1]).toHaveAttribute('aria-busy', 'false');
+
+      // 让下一次取数悬挂，便于观察刷新中的中间态
+      let resolveList: (v: any) => void = () => {};
+      vi.mocked(adminApi.listUsers).mockReturnValue(
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }) as any
+      );
+
+      fireEvent.click(screen.getAllByRole('button', { name: '2' })[0]);
+
+      await waitFor(() => {
+        expect(screen.getAllByTestId('admin-users-list')[0]).toHaveAttribute('aria-busy', 'true');
+      });
+
+      resolveList(makeListResponse({ page: 2 }) as any);
+      await waitFor(() => {
+        expect(screen.getAllByTestId('admin-users-list')[0]).toHaveAttribute('aria-busy', 'false');
+      });
+    });
+
+    it('US-7: 首屏无数据时的占位不算忙碌态', async () => {
+      vi.mocked(adminApi.listUsers).mockReturnValue(new Promise(() => {}) as any);
+
+      render(<UserManagementShell />);
+
+      await waitFor(() => {
+        expect(screen.getAllByText('加载中...').length).toBeGreaterThan(0);
+      });
+      // 首屏是「加载中...」占位而非内容刷新，不标记 aria-busy
+      expect(screen.getAllByTestId('admin-users-list')[0]).toHaveAttribute('aria-busy', 'false');
     });
   });
 
@@ -708,12 +927,19 @@ describe('管理端用户批量删除与列表加载态 (AdminUserBatchDeleteUi)
       } as any);
 
       selectNthRow(0);
+      const callsBeforeDelete = vi.mocked(adminApi.listUsers).mock.calls.length;
       fireEvent.click(screen.getAllByTestId('admin-batch-delete-button')[0]);
       fireEvent.click(await screen.findByTestId('admin-batch-delete-confirm'));
 
+      // 页码回退的判据是「被删数 ≥ 当前页可删行数」：本页 3 个可删行被删光（3 == 3），
+      // 必须判定本页已空并回退一页。断言只看**删除之后**的取数页码——
+      // 把删除前的历史调用也算进来会让断言恒真（首屏本来就是第 1 页）。
       await waitFor(() => {
-        const pages = vi.mocked(adminApi.listUsers).mock.calls.map((c) => (c[0] as any).page);
-        expect(pages).toContain(1);
+        const pages = vi.mocked(adminApi.listUsers).mock.calls
+          .slice(callsBeforeDelete)
+          .map((c) => (c[0] as any).page);
+        expect(pages.length).toBeGreaterThan(0);
+        expect(pages.every((p) => p === 1)).toBe(true);
       });
     });
   });

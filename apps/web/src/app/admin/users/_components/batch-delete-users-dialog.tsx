@@ -24,7 +24,18 @@ interface BatchDeleteUsersDialogProps {
   count: number;
   /** 当前处于「全选匹配」模式：展示搜索词，让用户看清删除范围 */
   searchKeyword?: string;
-  /** 是否因单次上限而仍有剩余未删 */
+  /**
+   * 不在当前页的已选项数量：它们保留在选择集合中，但**不参与本次删除**。
+   *
+   * >0 时必须显式说明——否则「预览 2 人、实际删 5 人」式的口径不一致无从察觉。
+   */
+  hiddenSelectedCount?: number;
+  /**
+   * 本次请求的预测剩余量：目标规模超出单次上限的部分。
+   *
+   * 由调用方按已知上限算出（而不是上一次响应的回报值），
+   * >0 时提示「本次先删多少、其余多少可继续删除」。
+   */
   remaining?: number;
   /** 删除进行中：确认按钮防重入 */
   deleting: boolean;
@@ -39,6 +50,9 @@ interface BatchDeleteUsersDialogProps {
  *
  * 全选匹配模式额外展示搜索词——该模式下删除范围由搜索条件决定，
  * 用户必须能看清「删的是哪一批」。
+ *
+ * 逐条勾选模式下额外展示作用域说明：不在当前页的已选项保留在集合中但本次不删，
+ * 必须写明，否则「弹窗承诺的条数」与「实际删除的条数」会静默分叉。
  */
 export function BatchDeleteUsersDialog({
   open,
@@ -46,6 +60,7 @@ export function BatchDeleteUsersDialog({
   usernames,
   count,
   searchKeyword,
+  hiddenSelectedCount = 0,
   remaining = 0,
   deleting,
   onConfirm,
@@ -109,9 +124,20 @@ export function BatchDeleteUsersDialog({
             </div>
           )}
 
+          {/* 作用域说明：不在当前页的已选项保留在集合中，但本次不删除 */}
+          {hiddenSelectedCount > 0 && (
+            <p
+              data-testid="admin-batch-delete-hidden-scope"
+              className="text-[13px] leading-[1.5] text-slate-500 dark:text-slate-400"
+            >
+              另有 {hiddenSelectedCount} 个勾选不在当前页，本次不删除。
+            </p>
+          )}
+
           {remaining > 0 && (
             <div className="rounded-[18px] border border-amber-200/80 bg-amber-50/80 px-4 py-3 text-[14px] leading-[1.5] text-amber-700 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-300">
-              单次删除有数量上限，本次将先删除 {count} 个，其余 {remaining} 个可继续删除。
+              单次删除有数量上限，本次将先删除 {count - remaining} 个，其余 {remaining}{' '}
+              个可继续删除。
             </div>
           )}
 

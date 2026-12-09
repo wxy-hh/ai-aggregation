@@ -1,16 +1,15 @@
 import { z } from 'zod';
+import { ADMIN_BATCH_DELETE_MAX_IDS } from '@/lib/constants/admin-batch';
 
 export const USERNAME_REGEX = /^[a-z0-9_]+$/;
 
 /**
  * 管理端单次批量删除的用户数上限（ADR-0079 决策 1）
  *
- * 取值沿用 ADR-0076 的量级先例（单次删除数量上限 100），但**非等量等价**：
- * ADR-0076 删的是会话（轻量行、无深度级联），此处删的是用户——`User` 有 28 个
- * 模型以 `onDelete: Cascade` 级联到它，100 个用户意味着单个事务内约 2800 次级联操作。
- * 该上限是**初始取值**，其事务时长与持锁时长未实测，须以实测耗时复核。
+ * 定义处已搬到 `@/lib/constants/admin-batch`（无 zod 依赖，客户端也需要它来预测
+ * 本次请求的剩余量）；此处再导出以保持既有导入路径可用。
  */
-export const ADMIN_BATCH_DELETE_MAX_IDS = 100;
+export { ADMIN_BATCH_DELETE_MAX_IDS };
 
 /** 选填字段的空值归一化：空字符串（含纯空白）视为未填写 */
 function optionalField<T extends z.ZodTypeAny>(schema: T) {

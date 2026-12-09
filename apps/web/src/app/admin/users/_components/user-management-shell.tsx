@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { adminApi } from '@/lib/api/admin-api';
 import { toast } from 'sonner';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
+import { ADMIN_BATCH_DELETE_MAX_IDS } from '@/lib/constants/admin-batch';
 import { useAuthStore } from '@/stores/auth-store';
 import { DeleteUserDialog } from './delete-user-dialog';
 import { EditUserDialog, type AdminUserRecord } from './edit-user-dialog';
@@ -25,6 +26,16 @@ interface AdminUser {
   tokens: number;
   createdAt: string;
 }
+
+/**
+ * 批量删除的目标集合：两种模式互斥（ADR-0079 决策 3），不做并集。
+ *
+ * 由调用方显式指定，而不是在执行时读取当前模式状态——「继续删除剩余」
+ * 必须沿用上一次截断时的目标，而不是当下的模式。
+ */
+type BatchDeleteTarget =
+  | { mode: 'search'; search: string }
+  | { mode: 'ids'; ids: string[] };
 
 const GLASS_PANEL =
   'relative overflow-hidden border border-[rgba(255,255,255,0.60)] bg-[linear-gradient(180deg,rgba(255,255,255,0.76),rgba(255,255,255,0.30),transparent)] shadow-[0_20px_60px_-10px_rgba(59,130,246,0.10)] backdrop-blur-[24px] dark:border-white/10 dark:bg-[linear-gradient(180deg,rgba(15,23,42,0.78),rgba(15,23,42,0.62))]';
@@ -171,6 +182,11 @@ export function UserManagementShell() {
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
   /** 因单次上限而尚未删除的数量：>0 时提供「继续删除剩余」 */
   const [pendingRemaining, setPendingRemaining] = useState(0);
+  /**
+   * 截断时的搜索词快照：续删必须沿用同一搜索条件，
+   * 否则「继续删除剩余 N 个」承诺的数与实际删除的集会对不上。
+   */
+  const [pendingSearch, setPendingSearch] = useState<string | null>(null);
 
   const PAGE_SIZE = 10;
 
@@ -285,7 +301,13 @@ export function UserManagementShell() {
     });
   }, []);
 
-  /** 进入管理态（页头「批量管理」按钮的唯一入口） */
+  /**
+   * 进入管理态（页头「批量管理」按钮的唯一入口）
+   *
+   * 页头按钮在管理态下切换为「完成」，此时它必须**退出**管理态：
+   * 底部操作条按 DESIGN.md §8.7 只在「存在可见的已选项」时出现，
+   * 没有可见勾选时页头「完成」是唯一的退出入口（移动端没有 Esc 键）。
+   */
   const enterSelectionMode = useCallback(() => {
     setSelectionMode(true);
   }, []);
@@ -297,6 +319,7 @@ export function UserManagementShell() {
     setSelectAllMatching(false);
     // 未删完的剩余数属于上一次删除的上下文，退出管理态即失效
     setPendingRemaining(0);
+    setPendingSearch(null);
   }, []);
 
   /**
@@ -311,21 +334,50 @@ export function UserManagementShell() {
     [users]
   );
 
+  /**
+   * 当前页可见且已勾选的用户：批量删除的作用域（可见项作用域，ADR-0079 决策 3）。
+   *
+   * 跨页 / 被搜索隐藏的勾选仍留在选择集合中，但不参与本次操作——
+   * 删除确认弹窗展示的条数必须等于实际将删除的条数（DESIGN.md §8.7）。
+   */
+  const visibleSelectedUsers = useMemo(
+    () => deletableUsers.filter((user) => selectedIds.has(user.id)),
+    [deletableUsers, selectedIds]
+  );
+
+  /** 隐藏的勾选数：不在当前页的已选项——保留在集合中，本次不删除 */
+  const hiddenSelectedCount = selectedIds.size - visibleSelectedUsers.length;
+
   /** 全选匹配模式下的删除规模：与列表同搜索条件的可删除用户数 */
   const selectAllMatchingCount = deletableCount;
 
   /** 当前删除集合的规模：两种模式互斥，不做并集 */
-  const batchTargetCount = selectAllMatching ? selectAllMatchingCount : selectedIds.size;
+  const batchTargetCount = selectAllMatching ? selectAllMatchingCount : visibleSelectedUsers.length;
 
-  /** 确认弹窗中展示的用户名：逐条勾选取已勾选可见项，全选匹配取当前可见的前几条 */
+  /** 确认弹窗中展示的用户名：逐条勾选取已勾选的可见项，全选匹配取当前可见的前几条 */
   const batchPreviewNames = useMemo(() => {
     if (selectAllMatching) {
       return deletableUsers.slice(0, 3).map((user) => getDisplayName(user));
     }
-    return deletableUsers
-      .filter((user) => selectedIds.has(user.id))
-      .map((user) => getDisplayName(user));
-  }, [selectAllMatching, deletableUsers, selectedIds]);
+    return visibleSelectedUsers.map((user) => getDisplayName(user));
+  }, [selectAllMatching, deletableUsers, visibleSelectedUsers]);
+
+  /**
+   * 续删入口是否可用：上次截断确有剩余，且当前搜索词与截断时一致。
+   *
+   * 搜索词变了就说明「剩余」属于另一个集合，续删会删错人——此时按钮不再出现，
+   * 新集合改走「批量删除」→ 确认弹窗。
+   */
+  const canContinueDelete =
+    pendingRemaining > 0 && pendingSearch !== null && pendingSearch === debouncedSearch.trim();
+
+  /**
+   * 本次请求的预测剩余量：目标规模超过单次上限的部分（ADR-0079 决策 1）。
+   *
+   * 用客户端已知的上限预测，而不是上一次响应的回报值——上一次回报的剩余数
+   * 属于上一次的目标集合，直接拿来用会渲染出「先删 20 个、其余 20 个」这种自相矛盾。
+   */
+  const predictedRemaining = Math.max(0, batchTargetCount - ADMIN_BATCH_DELETE_MAX_IDS);
 
   /** 打开批量删除确认弹窗 */
   const openBatchDeleteDialog = () => {
@@ -337,17 +389,20 @@ export function UserManagementShell() {
    * 执行一次批量删除并收尾。
    *
    * 两种模式互斥（决策 3）：全选匹配按搜索条件删，逐条勾选按 id 列表删。
+   * 目标集合由调用方显式给出——「继续删除剩余」必须沿用上一次截断时的目标，
+   * 不能按当下的模式重算。
+   *
    * 服务端在超过单次上限时截断并回报 remaining——此时保留删除模式并提供
    * 「继续删除剩余」，用户点一下即可接着删完，不必重新搜索或重新勾选（US-5）。
    *
-   * @param options.closeDialog 是否关闭确认弹窗（首次删除要关，续删时弹窗已关）
+   * @param options.target 本次删除的目标集合
    */
-  const runBatchDelete = async (options: { closeDialog: boolean }) => {
+  const runBatchDelete = async (options: { target: BatchDeleteTarget }) => {
     setIsBatchDeleting(true);
     try {
-      const params = selectAllMatching
-        ? { search: debouncedSearch.trim() }
-        : { ids: [...selectedIds] };
+      const { target } = options;
+      const params =
+        target.mode === 'search' ? { search: target.search } : { ids: target.ids };
 
       const res = await adminApi.batchDeleteUsers(params);
       const deleted = res.data?.deleted ?? 0;
@@ -355,21 +410,22 @@ export function UserManagementShell() {
 
       if (remaining > 0) {
         toast.info(`已删除 ${deleted} 个用户，剩余 ${remaining} 个未删除，可继续删除`);
-        // 保留当前删除模式与勾选集合，让操作条上的「继续删除剩余」能沿用同一目标
+        // 保留当前删除模式与勾选集合，让操作条上的「继续删除剩余」能沿用同一目标；
+        // 同时记下本次使用的搜索词——续删必须沿用它，否则剩余数指向另一个集合
         setPendingRemaining(remaining);
+        setPendingSearch(target.mode === 'search' ? target.search : null);
       } else {
         toast.success(`已删除 ${deleted} 个用户`);
         setPendingRemaining(0);
+        setPendingSearch(null);
         setSelectedIds(new Set());
         setSelectAllMatching(false);
         setSelectionMode(false);
       }
 
-      if (options.closeDialog) {
-        // 无论是否删完都关闭确认弹窗：续删入口在底部操作条上，
-        // 弹窗若留着会挡住 Esc，也会让模态覆层挡住续删按钮
-        setBatchDialogOpen(false);
-      }
+      // 无论从哪条路径进来，删除完成后都关闭确认弹窗：
+      // 续删入口在底部操作条上，弹窗若留着会挡住 Esc，也会让模态覆层挡住续删按钮
+      setBatchDialogOpen(false);
 
       // 删除后当前页可能已空：在非第一页时回退一页，避免停留在翻不回去的空页。
       //
@@ -377,13 +433,14 @@ export function UserManagementShell() {
       // 全选匹配模式一次删掉的是整个搜索结果集（可达上百），而当前页只有十行，
       // 用总数相减会恒为负 → 在第 2 页上删除也会无端跳回第 1 页（F2）。
       //
-      // 逐条勾选模式：删掉的正是被勾选的那些，而勾选集合可能来自其他页，
-      // 故只有当「被删数 ≥ 当前页可见行数」时才判定本页已空。
+      // 逐条勾选模式：删除的正是当前页可见且已勾选的那些（作用域即可见项），
+      // 故只有当「被删数 ≥ 当前页可删行数」时才判定本页已空。
       // 全选匹配模式：删除范围是整个搜索结果集，与当前页无关，
       // 因此**不因删除而改变页码**，只重新取数让列表反映最新结果。
-      const currentPageEmptied = selectAllMatching
-        ? false
-        : deletableUsers.length > 0 && deleted >= deletableUsers.length;
+      const currentPageEmptied =
+        target.mode === 'search'
+          ? false
+          : deletableUsers.length > 0 && deleted >= deletableUsers.length;
 
       if (currentPageEmptied && page > 1) {
         setPage((p) => Math.max(1, p - 1));
@@ -397,13 +454,21 @@ export function UserManagementShell() {
     }
   };
 
-  /** 确认弹窗的删除动作 */
-  const handleBatchDelete = () => runBatchDelete({ closeDialog: true });
+  /** 确认弹窗的删除动作：按当前模式构造目标集合 */
+  const handleBatchDelete = () =>
+    runBatchDelete({
+      target: selectAllMatching
+        ? { mode: 'search', search: debouncedSearch.trim() }
+        : { mode: 'ids', ids: visibleSelectedUsers.map((user) => user.id) },
+    });
 
   /**
-   * 继续删除剩余：沿用上一次的删除模式再执行一次，不重新搜索、不重新勾选。
+   * 继续删除剩余：沿用上次截断时的搜索词再执行一次，不重新搜索、不重新勾选。
    */
-  const handleContinueDelete = () => runBatchDelete({ closeDialog: false });
+  const handleContinueDelete = () =>
+    runBatchDelete({
+      target: { mode: 'search', search: pendingSearch ?? debouncedSearch.trim() },
+    });
 
   /**
    * Esc 立即退出管理态（键盘触发不加延迟动画）。
@@ -639,7 +704,7 @@ export function UserManagementShell() {
                     >
                       {selectAllMatching
                         ? `全部匹配用户 ${selectAllMatchingCount} 个`
-                        : `已选 ${selectedIds.size} 个`}
+                        : `已选 ${visibleSelectedUsers.length} 个`}
                     </span>
                   </>
                 )}
@@ -649,7 +714,7 @@ export function UserManagementShell() {
                   variant="outline"
                   data-testid="admin-batch-manage-button"
                   className="h-[44px] rounded-[12px] px-4 text-[14px]"
-                  onClick={enterSelectionMode}
+                  onClick={selectionMode ? exitSelectionMode : enterSelectionMode}
                 >
                   {selectionMode ? '完成' : '批量管理'}
                 </Button>
@@ -665,7 +730,11 @@ export function UserManagementShell() {
               </div>
             </div>
 
-            <div className={cn('relative mt-5 hidden lg:block', listContainerClass(''))}>
+            <div
+              className={cn('relative mt-5 hidden lg:block', listContainerClass(''))}
+              data-testid="admin-users-list"
+              aria-busy={isLoading && !hasNoDataYet}
+            >
               {isLoading && !hasNoDataYet && renderRefreshIndicator}
               <div className="grid grid-cols-[minmax(0,2.1fr)_0.8fr_0.95fr_1.05fr_120px_132px] gap-5 px-6 pb-3 text-[12px] font-semibold text-[var(--home-color-text-tertiary)] dark:text-slate-400">
                 <span>用户（头像 / 用户名 / ID）</span>
@@ -769,7 +838,11 @@ export function UserManagementShell() {
             </div>
 
             {/* 移动端列表 */}
-            <div className={cn('relative mt-5 grid gap-4 lg:hidden', listContainerClass(''))}>
+            <div
+              className={cn('relative mt-5 grid gap-4 lg:hidden', listContainerClass(''))}
+              data-testid="admin-users-list"
+              aria-busy={isLoading && !hasNoDataYet}
+            >
               {isLoading && !hasNoDataYet && renderRefreshIndicator}
               {users.map((user) => (
                 <article key={user.id} data-testid="admin-user-row" className={cn(ROW_SURFACE, 'p-4')}>
@@ -910,8 +983,8 @@ export function UserManagementShell() {
             </div>
           </section>
 
-          {/* 批量操作条：仅在管理态出现，承载规模提示与删除入口（DESIGN.md §8.7） */}
-          {selectionMode && (
+          {/* 批量操作条：仅在管理态且当前有可操作目标时出现（DESIGN.md §8.7） */}
+          {selectionMode && batchTargetCount > 0 && (
             <div
               data-testid="admin-batch-action-bar"
               className="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-4 pb-[calc(var(--app-mobile-chrome-bottom,1rem)+0.75rem)] lg:pb-6"
@@ -923,7 +996,7 @@ export function UserManagementShell() {
                 >
                   {selectAllMatching
                     ? `全部匹配用户 ${selectAllMatchingCount} 个`
-                    : `已选 ${selectedIds.size} 个`}
+                    : `已选 ${visibleSelectedUsers.length} 个`}
                 </span>
                 <Button
                   type="button"
@@ -936,8 +1009,8 @@ export function UserManagementShell() {
                   <Trash2 className="mr-1.5 h-4 w-4" />
                   批量删除
                 </Button>
-                {/* 因单次上限而未删完时提供续删入口（US-5）：沿用同一删除模式 */}
-                {pendingRemaining > 0 && (
+                {/* 因单次上限而未删完时提供续删入口（US-5）：沿用截断时的搜索词 */}
+                {canContinueDelete && (
                   <Button
                     type="button"
                     variant="outline"
@@ -994,6 +1067,8 @@ export function UserManagementShell() {
         usernames={batchPreviewNames}
         count={batchTargetCount}
         searchKeyword={selectAllMatching ? debouncedSearch.trim() : undefined}
+        hiddenSelectedCount={selectAllMatching ? 0 : hiddenSelectedCount}
+        remaining={predictedRemaining}
         deleting={isBatchDeleting}
         onConfirm={handleBatchDelete}
       />

@@ -4,8 +4,9 @@
  * 锁定的外部行为：
  * 1. 展示删除数量与前 3 条预览，超出显示「等共 N 条」；
  * 2. 全选匹配模式额外展示搜索词，让用户看清删除范围；
- * 3. 超限提示剩余数量；
- * 4. 删除进行中确认按钮禁用、不可重复提交；取消不触发删除。
+ * 3. 超限提示按「本次先删多少、其余多少」预告分批口径；
+ * 4. 作用域说明：不在当前页的勾选不参与本次删除；
+ * 5. 删除进行中确认按钮禁用、不可重复提交；取消不触发删除。
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -73,14 +74,28 @@ describe('批量删除确认弹窗 (AdminBatchDeleteUsersDialog)', () => {
     expect(screen.getByTestId('admin-batch-delete-dialog')).not.toHaveTextContent('全部匹配');
   });
 
-  it('remaining 大于 0 时提示剩余数量', () => {
-    renderDialog({ remaining: 40, count: 100 });
-    expect(screen.getByTestId('admin-batch-delete-dialog')).toHaveTextContent('40');
+  it('remaining 大于 0 时提示本次先删多少、其余多少', () => {
+    renderDialog({ remaining: 20, count: 120 });
+    const dialog = screen.getByTestId('admin-batch-delete-dialog');
+    // 本次实际删除数 = 总量 − 预测剩余量 = 100
+    expect(dialog).toHaveTextContent('本次将先删除 100 个，其余 20 个可继续删除');
   });
 
   it('remaining 为 0 时不展示超限提示', () => {
     renderDialog({ remaining: 0, count: 10 });
     expect(screen.getByTestId('admin-batch-delete-dialog')).not.toHaveTextContent('剩余');
+  });
+
+  it('hiddenSelectedCount 大于 0 时说明不在当前页的勾选不参与删除', () => {
+    renderDialog({ hiddenSelectedCount: 3, count: 2 });
+    expect(screen.getByTestId('admin-batch-delete-hidden-scope')).toHaveTextContent(
+      '另有 3 个勾选不在当前页，本次不删除'
+    );
+  });
+
+  it('hiddenSelectedCount 为 0 时不展示作用域说明', () => {
+    renderDialog({ hiddenSelectedCount: 0, count: 2 });
+    expect(screen.queryByTestId('admin-batch-delete-hidden-scope')).not.toBeInTheDocument();
   });
 
   it('点击确认触发 onConfirm', () => {
