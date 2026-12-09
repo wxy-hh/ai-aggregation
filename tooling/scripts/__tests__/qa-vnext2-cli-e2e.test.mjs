@@ -4,8 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-const CLI_PATH = path.resolve('tooling/scripts/qa/cli.mjs');
+// 相对测试文件解析被测 CLI（而非 process.cwd()），使该套件在隔离/变异验证下真正钉住 cli.mjs 本身
+const CLI_PATH = fileURLToPath(new URL('../qa/cli.mjs', import.meta.url));
 
 function runGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -133,7 +135,7 @@ test('vNext2-CLI-E2E-2(P0-11, P0-4, P0-6): 布尔标志前置解析、--run brow
 
   // 通过纯删除 removeMe 修复 F-DEL，并按文档命令重跑 browser-main
   await fs.writeFile(path.join(root, 'src/app.ts'), 'export function keep(n: number) { return n * 3; }\n');
-  assert.equal(runCli(root, ['check', fRel, '--run', 'browser-main', '--', process.execPath, '-e', 'console.log("ok")']).status, 0);
+  assert.equal(runCli(root, ['check', fRel, '--run', 'browser-main', '--', process.execPath, '-e', 'console.log("PASS F-DEL: ok")']).status, 0);
 
   const ship1 = runCli(root, ['ship', '--skip-env-probe', fRel]);
   assert.equal(ship1.status, 2);
@@ -151,4 +153,51 @@ test('vNext2-CLI-E2E-2(P0-11, P0-4, P0-6): 布尔标志前置解析、--run brow
   const rej = runCli(root, ['ship', fRel, '--accept-human', 'HR-1', '--decision', 'reject', '--reason', '存在风险拒绝合入']);
   assert.equal(rej.status, 1, 'reject 裁决必须返回非零退出码 1');
   assert.equal(JSON.parse(rej.stdout).verdict, 'BLOCKED');
+});
+
+test('vNext2-CLI-E2E-3(B1): --and-run 缺省按 browser 严格校验，显式 --kind check 才放行', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qa-v2-e2e3-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  runGit(root, ['init', '-b', 'main']);
+  runGit(root, ['config', 'user.email', 'qa@example.com']);
+  runGit(root, ['config', 'user.name', 'QA']);
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.writeFile(path.join(root, 'src/app.ts'), 'export function price(n: number) { return n * 2; }\n');
+  runGit(root, ['add', '.']);
+  runGit(root, ['commit', '-m', 'init']);
+
+  const mkFeature = async (name) => {
+    const fRel = `.scratch/${name}`;
+    await fs.mkdir(path.join(root, fRel), { recursive: true });
+    await fs.writeFile(path.join(root, fRel, 'spec.md'), `# ${name}\n## 交付命令\n构建豁免：CLI E2E\n\`\`\`bash\nnode -e "console.log(1)"\n\`\`\`\n`);
+    return fRel;
+  };
+  const silentFail = 'console.log("[TC-2] FAIL 触控热区 16x16")';
+
+  // 1) --and-run 缺省 kind：必须按 browser 严格校验并让 check 转红
+  const f1 = await mkFeature('and-run-default');
+  assert.equal(runCli(root, ['init', f1, '--', 'src']).status, 0);
+  await fs.writeFile(path.join(root, 'src/app.ts'), 'export function price(n: number) { return n * 3; }\n');
+  const chk1 = runCli(root, ['check', f1, '--run', 'unit', '--', process.execPath, '-e', 'console.log("ok")', '--and-run', 'e2e-probe', '--', process.execPath, '-e', silentFail]);
+  assert.equal(chk1.status, 1, 'and-run 静默 FAIL 必须让 check 转红');
+  const st1 = JSON.parse(await fs.readFile(path.join(root, f1, '_qa/state.json'), 'utf8'));
+  assert.equal(st1.commands['e2e-probe'].latest.kind, 'browser');
+  assert.equal(st1.commands['e2e-probe'].latest.exitCode, 1);
+
+  runGit(root, ['add', '.']);
+  runGit(root, ['commit', '-m', 'after part1']);
+
+  // 2) 显式 --kind check：按普通命令登记，不套浏览器守卫
+  const f2 = await mkFeature('and-run-check');
+  assert.equal(runCli(root, ['init', f2, '--', 'src']).status, 0);
+  const chk2 = runCli(root, ['check', f2, '--run', 'unit', '--', process.execPath, '-e', 'console.log("ok")', '--and-run', 'lintish', '--kind', 'check', '--', process.execPath, '-e', silentFail]);
+  assert.equal(chk2.status, 0, chk2.stderr);
+  const st2 = JSON.parse(await fs.readFile(path.join(root, f2, '_qa/state.json'), 'utf8'));
+  assert.equal(st2.commands.lintish.latest.kind, 'check');
+  assert.equal(st2.commands.lintish.latest.exitCode, 0);
+
+  // 3) --and-run 缺少命令体：必须报清晰参数错误而非底层 TypeError
+  const emptyAndRun = runCli(root, ['check', f2, '--run', 'unit', '--', process.execPath, '-e', 'console.log("ok")', '--and-run', 'empty-probe', '--']);
+  assert.notEqual(emptyAndRun.status, 0);
+  assert.match(emptyAndRun.stderr, /--and-run <label> 必须在 -- 之后提供要执行的命令/);
 });

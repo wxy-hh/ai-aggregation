@@ -17,7 +17,7 @@ disable-model-invocation: true
 
 1. 阅读 `spec.md` 与 `issues/*.md`，确认依赖边、任务路径范围、测试接缝与 `## 交付命令`；没有 tickets 时停止，请用户运行 `/to-tickets`，再运行 `/qa-test-planner` 后重新调用本技能。
 2. 按既有 Git 规则创建或确认 integration branch。开工/`init` 前发现非本需求前置问题时停止并建议新开独立会话解决。已有 `_qa/state.json` 时不再 init；没有时执行 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <路径白名单>` 生成 40 字节 `baseTreeOid`。
-3. 计算无阻塞的就绪工单，仅向彼此独立且资源不冲突的工单最多派发 2 个实现子代理；其余串行处理。每个子代理在独立 Worktree 中基于 integration 基线用 `tdd` 完成工单及 `@spec(US-x)` 测试，不自行宣称整份 spec 完成。
+3. 计算无阻塞的就绪工单，仅向彼此独立且资源不冲突的工单最多派发 2 个实现子代理；其余串行处理。每个子代理在独立 Worktree 中基于 integration 基线用 `tdd` 完成工单与对应测试，不自行宣称整份 spec 完成。
 4. 主 Agent 串行合并完成的分支，每次合并后运行特性集成测试；失败先修复，不解锁后续工单。
 5. 重复步骤 3–4 直至全部工单完成。
 6. 主编排 Agent 在 integration 结果上运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发静态/单测/单包变异证伪；触及核心链路时执行阶段 5 inline 真实浏览器验收并经 `cli.mjs check --run browser-<标签> -- <命令>` 登记日志。

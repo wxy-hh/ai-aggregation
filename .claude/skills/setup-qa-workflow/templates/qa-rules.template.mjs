@@ -34,6 +34,18 @@ async function collectTests(root) {
 
 export const extraDbPackages = [];
 
+/**
+ * 非过程脚本路径前缀：QA 引擎自身与本插件的正常卫语句不适用「过程脚本禁止静默跳过」规则。
+ * 规则本意是拦截验证与探针脚本用条件跳过验证步骤；引擎模块的控制流不属于验证步骤。
+ * 仅豁免 CONDITIONAL_SKIP_IN_SCRIPT，AUTH_BYPASS_IN_SCRIPT 与 DEAD_EXPORT、变异门禁口径保持不变。
+ */
+export const nonProcessScriptPaths = [
+  'tooling/scripts/qa',
+  'tooling/scripts/qa-rules.mjs',
+  'tooling/scripts/qa-browser-helper.mjs',
+  'tooling/scripts/qa-worktree.mjs',
+];
+
 export const mutationConfig = {
   inScope: SCOPE_DIRS,
   workspacePackages: WORKSPACE_PKGS,

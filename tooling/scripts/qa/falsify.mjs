@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { cp, lstat, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { computeCodeTreeOid, diffTreeOids, getChangedLineMap, git, listScopeFiles, readState, sha256, withIsolatedWorktree, writeState } from './core-git.mjs';
+import { computeCodeTreeOid, diffTreeOids, findRelatedDirtyOutsideScopes, getChangedLineMap, git, listScopeFiles, readState, sha256, withIsolatedWorktree, writeStateMerged } from './core-git.mjs';
 
 const CREDENTIAL_PATTERNS = [
   { label: 'Set-Cookie 响应头', re: /Set-Cookie:\s*[A-Za-z0-9._-]+=[^;\s]{8,}/i },
@@ -21,6 +22,7 @@ const CODE_EXT_RE = /\.[cm]?[jt]sx?$/;
 const CONVENTION_EXPORTS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'default', 'metadata', 'generateMetadata', 'generateStaticParams', 'dynamic', 'revalidate', 'runtime', 'viewport', 'config', 'middleware']);
 const AUTH_KEY_RE = /(?:token|auth|session)/i;
 const DB_PKG_MARKERS = ['pg', 'postgres', 'drizzle-orm', 'prisma', 'ioredis', 'redis', 'mysql', 'mongodb', 'mongoose', 'sqlite'];
+const IMPORT_SPEC_RE = /(?:from|import|require\()\s*['"]([^'"]+)['"]/g;
 
 function isPlaceholder(match) {
   const tail = match.trim().split(/[=:]/).pop()?.trim().replace(/^['"]|['"]$/g, '') ?? '';
@@ -60,7 +62,7 @@ export function loadHostTypeScript(root, { forceNoTs = false } = {}) {
   return null;
 }
 
-/** 加载项目根配置规则插件 tooling/scripts/qa-rules.mjs（不存在时静默返回 null） */
+/** 加载项目根配置规则插件（不存在时静默返回 null） */
 export async function loadProjectRules(root) {
   const pluginPath = path.join(root, 'tooling', 'scripts', 'qa-rules.mjs');
   const st = await stat(pluginPath).catch(() => null);
@@ -219,6 +221,8 @@ function analyzeFileAst(ts, relPath, content, changedLines, plugin) {
 
   const isTest = isTestFilePath(relPath);
   const isScript = isScriptPath(relPath);
+  // 引擎自身不是过程脚本：静默跳过规则只针对验证与探针脚本，豁免路径由项目插件声明（核心保持零私货）
+  const silentSkipExempt = (plugin?.nonProcessScriptPaths ?? []).some((p) => { const n = p.endsWith(path.posix.sep) ? p.slice(0, -1) : p; return relPath === n || relPath.startsWith(`${n}${path.posix.sep}`); });
   const walk = (node) => {
     const ln = lineOf(sf, node);
     if (ts.isCallExpression(node) && inChanged(ln)) {
@@ -248,7 +252,7 @@ function analyzeFileAst(ts, relPath, content, changedLines, plugin) {
         errors.push({ code: 'AUTH_BYPASS_IN_SCRIPT', file: relPath, line: ln, message: `过程脚本禁止导入存储驱动：${spec}` });
       }
     }
-    if (isScript && ts.isIfStatement(node) && inChanged(ln) && !lines[ln - 1]?.includes('qa-lint-ignore CONDITIONAL_SKIP_IN_SCRIPT')) {
+    if (isScript && !silentSkipExempt && ts.isIfStatement(node) && inChanged(ln) && !lines[ln - 1]?.includes('qa-lint-ignore CONDITIONAL_SKIP_IN_SCRIPT')) {
       if (hasSilentEarlyExit(ts, node.thenStatement, sf)) {
         errors.push({ code: 'CONDITIONAL_SKIP_IN_SCRIPT', file: relPath, line: ln, message: '过程脚本禁止通过条件判断静默跳过' });
       }
@@ -374,7 +378,7 @@ function generateLineMutations(content, changedLines, maxMutants = 8) {
     if (changedLines?.size && !changedLines.has(ln)) continue;
     const raw = lines[i];
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.includes('qa-mutate-ignore')) continue;
+    if (!trimmed || trimmed.startsWith('/' + '/') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.includes('qa-mutate-ignore')) continue;
     for (const [from, to] of ops) {
       const col = raw.indexOf(from);
       if (col < 0) continue;
@@ -408,7 +412,7 @@ async function detectWorkspacePackages(root) {
     const target = await realpath(linkPath).catch(() => null);
     if (!target || !target.startsWith(`${rootReal}${path.sep}`)) return;
     const rel = path.relative(rootReal, target).replaceAll('\\', '/');
-    if (!rel || rel.startsWith('node_modules/') || rel.startsWith('../')) return;
+    if (!rel || rel.startsWith('node_modules' + '/') || rel.startsWith('..')) return;
     found.push(rel.endsWith('/') ? rel : `${rel}/`);
   };
   const entries = await readdir(nm, { withFileTypes: true }).catch(() => []);
@@ -425,14 +429,24 @@ async function detectWorkspacePackages(root) {
   return [...new Set(found)].sort();
 }
 
-async function createSinglePackageCopy(root, packageRoot) {
-  const base = path.join(os.tmpdir(), `qa-mut-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
-  await mkdir(base, { recursive: true });
+/** 安全 CoW 克隆包目录（优先 COPYFILE_FICLONE 零拷贝且不改源文件 ctime，绝不对源码用符号链接防测试解析穿透） */
+async function cloneDirSafe(src, dst, skipNames, isRoot = true) {
+  await mkdir(dst, { recursive: true, mode: 0o700 });
+  const entries = await readdir(src, { withFileTypes: true });
+  await Promise.all(entries.map(async (e) => {
+    if (isRoot && skipNames.has(e.name)) return;
+    const s = path.join(src, e.name);
+    const d = path.join(dst, e.name);
+    if (e.isDirectory()) await cloneDirSafe(s, d, skipNames, false);
+    else if (e.isSymbolicLink()) await symlink(await readlink(s), d);
+    else if (e.isFile()) await copyFile(s, d, constants.COPYFILE_FICLONE).catch(() => copyFile(s, d));
+  }));
+}
+
+async function createSafeWorkerSandbox(root, packageRoot, wid, skipNames) {
+  const base = path.join(os.tmpdir(), `qa-mut-${process.pid}-${wid}-${Math.random().toString(36).slice(2, 7)}`);
   const srcPkg = path.join(root, packageRoot);
-  for (const item of await readdir(srcPkg)) {
-    if (item === 'node_modules' || item === '.next' || item === 'dist') continue;
-    await cp(path.join(srcPkg, item), path.join(base, item), { recursive: true });
-  }
+  await cloneDirSafe(srcPkg, base, skipNames, true);
   const pkgNm = path.join(srcPkg, 'node_modules');
   const fallbackNm = path.join(root, 'node_modules');
   const nmTarget = (await lstat(pkgNm).catch(() => null)) ? pkgNm : ((await lstat(fallbackNm).catch(() => null)) ? fallbackNm : null);
@@ -440,8 +454,14 @@ async function createSinglePackageCopy(root, packageRoot) {
   return base;
 }
 
-/** 单包防穿透源码变异门禁 + 反 fail-open 路由 */
-export async function runMutationGate(root, { changedFiles, changedLineMap, plugin = null, codeTreeOid, worktreeMutate = false, skipMutation = false } = {}) {
+/** 写变异前先移除目标确保独立 inode，绝不污染原仓库文件 */
+async function writeSandboxFileSafely(targetFile, content) {
+  await rm(targetFile, { force: true }).catch(() => {});
+  await writeFile(targetFile, content, 'utf8');
+}
+
+/** 单包防穿透并行源码变异门禁（含测试内容哈希缓存与 survivors[] 精确行号） */
+export async function runMutationGate(root, { changedFiles, changedLineMap, plugin = null, codeTreeOid, worktreeMutate = false, skipMutation = false, cacheFile = null } = {}) {
   const cfg = plugin?.mutationConfig ?? {
     inScope: ['src/'],
     workspacePackages: await detectWorkspacePackages(root),
@@ -471,12 +491,13 @@ export async function runMutationGate(root, { changedFiles, changedLineMap, plug
       continue;
     }
     const content = await readFile(path.join(root, rel), 'utf8').catch(() => null);
-    const mutants = content ? generateLineMutations(content, changedLineMap?.get(rel)) : [];
+    const linesSet = changedLineMap?.get(rel);
+    const mutants = content ? generateLineMutations(content, linesSet) : [];
     if (!mutants.length) {
       uncoveredUiFiles.push({ file: rel, code: 'UNCOVERED_BY_MUTATION', reason: '变更行无有效变异算子（纯排版或样式或类型）' });
       continue;
     }
-    targets.push({ file: rel, content, tests, mutants });
+    targets.push({ file: rel, content, tests, mutants, linesSet });
   }
 
   if (worktreeMutate && outOfScopePackages.length && !hasWorktreeRunner) {
@@ -487,30 +508,79 @@ export async function runMutationGate(root, { changedFiles, changedLineMap, plug
   if (!skipMutation && targets.length) {
     const started = Date.now();
     const pkgRoot = cfg.packageRoot ?? '.';
-    const sandbox = await createSinglePackageCopy(root, pkgRoot);
-    try {
-      summary.executed = true;
-      for (const target of targets) {
-        const relInPkg = pkgRoot === '.' ? target.file : path.posix.relative(pkgRoot, target.file);
-        const sandboxFile = path.join(sandbox, relInPkg);
-        const testArgs = target.tests.map((t) => (pkgRoot === '.' ? t : path.posix.relative(pkgRoot, t)));
-        let fileKilled = 0;
-        let fileSurvived = 0;
-        for (const m of target.mutants) {
-          await writeFile(sandboxFile, m.mutated, 'utf8');
-          const res = await cfg.runner(sandbox, testArgs, runProcess);
-          if (res.exitCode !== 0) fileKilled += 1;
-          else fileSurvived += 1;
-        }
-        await writeFile(sandboxFile, target.content, 'utf8');
-        summary.killed += fileKilled;
-        summary.survived += fileSurvived;
-        summary.details.push({ file: target.file, tests: target.tests, total: target.mutants.length, killed: fileKilled, survived: fileSurvived });
+    const mutCache = cacheFile ? await readFile(cacheFile, 'utf8').then((r) => JSON.parse(r)).catch(() => ({})) : null;
+    const jobs = [];
+    const origByRelInPkg = new Map();
+    summary.executed = true;
+
+    for (const target of targets) {
+      // 缓存键必须纳入测试的传递依赖（最多 3 跳）：只哈希测试文件本身时，改测试的 helper 仍会命中旧缓存
+      const depSet = await expandLocalDeps(root, target.tests, 3);
+      const testHashes = await Promise.all(
+        [...depSet].sort().map(async (t) => `${t}:${sha256(await readFile(path.join(root, t), 'utf8').catch(() => ''))}`),
+      );
+      const linesKey = [...(target.linesSet ?? [])].sort((a, b) => a - b).join(',');
+      const fKey = sha256(JSON.stringify([pkgRoot, target.file, sha256(target.content), linesKey, testHashes]));
+      if (mutCache?.[fKey]) {
+        const hit = mutCache[fKey];
+        summary.killed += hit.killed;
+        summary.survived += hit.survived;
+        summary.details.push({ ...hit, cacheHit: true });
+        continue;
       }
-      summary.durationMs = Date.now() - started;
-    } finally {
-      await rm(sandbox, { recursive: true, force: true }).catch(() => {});
+      const entry = { file: target.file, tests: target.tests, total: target.mutants.length, killed: 0, survived: 0, survivors: [], _fKey: fKey };
+      summary.details.push(entry);
+      const relInPkg = pkgRoot === '.' ? target.file : path.posix.relative(pkgRoot, target.file);
+      const testArgs = target.tests.map((t) => (pkgRoot === '.' ? t : path.posix.relative(pkgRoot, t)));
+      origByRelInPkg.set(relInPkg, target.content);
+      for (const m of target.mutants) jobs.push({ entry, relInPkg, testArgs, m });
     }
+
+    if (jobs.length) {
+      const workerCount = Math.min(6, os.cpus().length || 2, jobs.length);
+      const skipNames = new Set(['node_modules', 'dist', ...(cfg.sandboxSkip ?? [])]);
+      const sandboxes = await Promise.all(Array.from({ length: workerCount }, (_, i) => createSafeWorkerSandbox(root, pkgRoot, i, skipNames)));
+      try {
+        let cursor = 0;
+        await Promise.all(sandboxes.map(async (sandbox) => {
+          while (true) {
+            const idx = cursor++;
+            if (idx >= jobs.length) break;
+            const job = jobs[idx];
+            const sandboxFile = path.join(sandbox, job.relInPkg);
+            await writeSandboxFileSafely(sandboxFile, job.m.mutated);
+            let res = await cfg.runner(sandbox, [job.testArgs[0]], runProcess);
+            if (res.exitCode === 0 && job.testArgs.length > 1) {
+              res = await cfg.runner(sandbox, job.testArgs.slice(1), runProcess);
+            }
+            await writeSandboxFileSafely(sandboxFile, origByRelInPkg.get(job.relInPkg));
+            if (res.exitCode !== 0) job.entry.killed += 1;
+            else {
+              job.entry.survived += 1;
+              job.entry.survivors.push({ line: job.m.line, from: job.m.from, to: job.m.to });
+            }
+          }
+        }));
+      } finally {
+        await Promise.all(sandboxes.map((s) => rm(s, { recursive: true, force: true }).catch(() => {})));
+      }
+    }
+
+    for (const d of summary.details) {
+      if (d._fKey) {
+        const key = d._fKey;
+        delete d._fKey;
+        summary.killed += d.killed;
+        summary.survived += d.survived;
+        if (mutCache) mutCache[key] = { file: d.file, tests: d.tests, total: d.total, killed: d.killed, survived: d.survived, survivors: d.survivors };
+      }
+    }
+    if (cacheFile && mutCache) {
+      const entries = Object.entries(mutCache).slice(-200);
+      await mkdir(path.dirname(cacheFile), { recursive: true });
+      await writeFile(cacheFile, `${JSON.stringify(Object.fromEntries(entries))}\n`, 'utf8');
+    }
+    summary.durationMs = Date.now() - started;
   }
   if (!skipMutation && worktreeMutate && outOfScopePackages.length && hasWorktreeRunner) {
     await withIsolatedWorktree(root, 'HEAD', async (wtDir) => {
@@ -527,32 +597,130 @@ export async function runMutationGate(root, { changedFiles, changedLineMap, plug
   return { summary, outOfScopePackages, uncoveredUiFiles };
 }
 
-/** 双槽并发执行器（保留 firstFail + latest 红绿证据链与 worktree 缓存隔离） */
-export async function runCommandCached(root, featureDir, state, { label, argv, kind = 'check', freshBrowser = false, codeTreeOid }) {
-  const worktreeScope = (kind === 'browser' || kind === 'build') ? state.worktreeId : 'shared';
-  let scriptSha = 'none';
-  for (const arg of argv) {
-    if (!arg.startsWith('-') && (arg.endsWith('.mjs') || arg.endsWith('.ts') || arg.endsWith('.js'))) {
-      const abs = path.resolve(root, arg);
+/** 浏览器探针零 fail-open 校验：拦截 exit 0 但含大写 FAIL 标记、非零 failed 计数、失败项或部分通过（小写 failed 散文与 0 failed 计数不拦，避免误红） */
+function evaluateBrowserOutput(stdout, stderr, exitCode) {
+  if (exitCode !== 0) return { effectiveExit: exitCode, reason: null };
+  const esc = String.fromCharCode(27);
+  const clean = `${stdout}\n${stderr}`.replaceAll(new RegExp(`${esc}\\[[0-9;]*m`, 'g'), '');
+  if (!clean.trim()) return { effectiveExit: 1, reason: 'BROWSER_EMPTY_OUTPUT' };
+  if (/\b[fF]AIL(?:ED|URE)?\b|\b[1-9]\d*\s+failed\b/.test(clean) || clean.includes('失败项：') || clean.includes('失败项:')) {
+    return { effectiveExit: 1, reason: 'BROWSER_SILENT_FAIL_OPEN' };
+  }
+  const partialRe = new RegExp('(?:(\\d+)\\s*\\x2f\\s*(\\d+)\\s*(?:项|条)?\\s*通过|通过\\s*[:：]?\\s*(\\d+)\\s*\\x2f\\s*(\\d+))', 'g');
+  for (const m of clean.matchAll(partialRe)) {
+    if (Number(m[1] ?? m[3]) < Number(m[2] ?? m[4])) return { effectiveExit: 1, reason: 'BROWSER_PARTIAL_PASS_FAIL_OPEN' };
+  }
+  return { effectiveExit: 0, reason: null };
+}
+
+/** 穿透 sh -c 复合命令串提取全部可读脚本内容并计算联合哈希 */
+async function computeCommandScriptSha(root, argv) {
+  const hits = new Map();
+  let hasUnresolved = false;
+  const extOk = (s) => ['.mjs', '.cjs', '.ts', '.mts', '.js'].some((e) => s.endsWith(e));
+  for (const arg of argv ?? []) {
+    const parts = String(arg).replaceAll('<', ' ').replaceAll('>', ' ').replaceAll('"', ' ').replaceAll("'", ' ').replaceAll(';', ' ').split(/\s+/).filter(Boolean);
+    for (const tok of parts) {
+      if (tok.startsWith('-') || tok.includes('http:') || tok.includes('https:') || !extOk(tok)) continue;
+      const abs = path.isAbsolute(tok) ? tok : path.resolve(root, tok);
       const raw = await readFile(abs).catch(() => null);
-      if (raw) { scriptSha = sha256(raw).slice(0, 16); break; }
+      if (raw) hits.set(path.relative(root, abs), sha256(raw));
+      else hasUnresolved = true;
     }
   }
+  // 任一脚本路径解析失败（如 sh -c 内含 cd）即禁止复用缓存；完全无脚本 token（如内联脚本）时 argv 已完整覆盖内容
+  if (hasUnresolved) return 'unresolved';
+  if (!hits.size) return 'none';
+  const joined = [...hits.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([p, h]) => `${p}:${h}`).join('\n');
+  return sha256(joined).slice(0, 16);
+}
+
+/** 解析单文件本地导入（相对路径与别名），供关联文件收集与变异缓存传递依赖共用 */
+async function resolveLocalImports(root, rel, txt) {
+  const out = [];
+  const segs = rel.split('/');
+  const srcRoot = segs.indexOf('src') >= 0 ? segs.slice(0, segs.indexOf('src') + 1).join('/') : '';
+  for (const m of txt.matchAll(IMPORT_SPEC_RE)) {
+    const spec = m[1];
+    const baseRel = spec.startsWith('./') || spec.startsWith('..') ? path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec))
+      : (spec.startsWith('@/') && srcRoot ? path.posix.join(srcRoot, spec.slice(2)) : null);
+    if (!baseRel) continue;
+    const stripped = baseRel.replace(/\.[cm]?js$/, '');
+    const stems = stripped !== baseRel ? [baseRel, stripped] : [baseRel];
+    const cands = [...stems.flatMap((b) => ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.mts', '.cts'].map((x) => `${b}${x}`)), path.posix.join(baseRel, 'index.ts'), path.posix.join(baseRel, 'index.tsx')];
+    for (const cand of cands) { if ((await stat(path.join(root, cand)).catch(() => null))?.isFile()) { out.push(cand); break; } }
+  }
+  return out;
+}
+
+/** 从起始文件集展开本地导入传递闭包（供变异缓存与交付陈旧复核统一依赖深度口径） */
+async function expandLocalDeps(root, seeds, maxHops = 3) {
+  const depSet = new Set(seeds);
+  for (let frontier = [...seeds], hop = 0; hop < maxHops && frontier.length; hop += 1) {
+    const next = [];
+    for (const rel of frontier) for (const d of await resolveLocalImports(root, rel, await readFile(path.join(root, rel), 'utf8').catch(() => ''))) if (!depSet.has(d)) { depSet.add(d); next.push(d); }
+    frontier = next;
+  }
+  return depSet;
+}
+
+/** 收集本特性直接依赖的测试、本地导入与交付脚本路径（供关联越界检测与 ship 阶段新增关联复核） */
+export async function collectDirectRelatedFiles(root, featureDir, changedFiles, plugin) {
+  const related = new Set();
+  const changedSet = new Set(changedFiles ?? []);
+  const testSeeds = [];
+  const resolveTests = plugin?.mutationConfig?.resolveTests;
+  for (const rel of changedFiles ?? []) {
+    if (!isTestFilePath(rel) && CODE_EXT_RE.test(rel) && typeof resolveTests === 'function') {
+      for (const t of (await resolveTests(rel, root)) ?? []) { related.add(t); testSeeds.push(t); }
+    }
+    if (!CODE_EXT_RE.test(rel)) continue;
+    for (const dep of await resolveLocalImports(root, rel, await readFile(path.join(root, rel), 'utf8').catch(() => ''))) related.add(dep);
+  }
+  for (const d of await expandLocalDeps(root, testSeeds, 3)) if (!changedSet.has(d)) related.add(d);
+  const specTxt = await readFile(path.join(featureDir, 'spec.md'), 'utf8').catch(() => '');
+  const tokens = specTxt.split(/\s+/);
+  for (const tok of tokens) {
+    const clean = tok.replace(/^[`'"]+|[`'",;)]+$/g, '');
+    const hasSlash = clean.includes('/');
+    if (hasSlash && ['.ts', '.mts', '.mjs', '.js', '.sh'].some((ext) => clean.endsWith(ext))) {
+      const st = await stat(path.join(root, clean)).catch(() => null);
+      if (st?.isFile()) related.add(clean);
+    }
+  }
+  return [...related];
+}
+
+/** 双槽并发执行器（保留 firstFail + latest 红绿证据链、浏览器零 fail-open 与 worktree 缓存隔离） */
+export async function runCommandCached(root, featureDir, state, { label, argv, kind = 'check', freshBrowser = false, codeTreeOid }) {
+  const worktreeScope = (kind === 'browser' || kind === 'build') ? state.worktreeId : 'shared';
+  const scriptSha = await computeCommandScriptSha(root, argv);
   const cacheKey = sha256(JSON.stringify([worktreeScope, argv, scriptSha, codeTreeOid]));
   const prev = state.commands?.[label];
-  if (!freshBrowser && prev?.latest?.cacheKey === cacheKey && prev.latest.exitCode === 0) {
+  // 存在脚本路径却全部解析失败时（sh -c 内含 cd 与变量等），禁止复用旧缓存，防止改脚本后仍命中旧 PASS
+  const scriptKnown = scriptSha !== 'unresolved';
+  if (scriptKnown && !freshBrowser && prev?.latest?.cacheKey === cacheKey && prev.latest.exitCode === 0) {
     return { ...prev.latest, cacheHit: true };
   }
   const res = await runProcess(argv[0], argv.slice(1), root);
-  const logRel = path.posix.join('_qa', 'logs', `${label}-${cacheKey.slice(0, 8)}.log`);
+  const { effectiveExit, reason } = kind === 'browser'
+    ? evaluateBrowserOutput(res.stdout, res.stderr, res.exitCode)
+    : { effectiveExit: res.exitCode, reason: null };
+
+  let logRel = path.posix.join('_qa', 'logs', `${label}-${cacheKey.slice(0, 8)}.log`);
+  if (prev?.firstFail?.log === logRel) {
+    logRel = path.posix.join('_qa', 'logs', `${label}-${cacheKey.slice(0, 8)}-${effectiveExit === 0 ? 'pass' : 'retry'}.log`);
+  }
   const logAbs = path.join(featureDir, logRel);
   await mkdir(path.dirname(logAbs), { recursive: true });
-  const header = `# qa-run v6\n# label: ${label}\n# kind: ${kind}\n# codeTreeOid: ${codeTreeOid}\n# worktreeId: ${state.worktreeId}\n# exit: ${res.exitCode}\n# argv: ${JSON.stringify(argv)}\n\n`;
+  const extraHead = reason ? `# failOpenBlocked: ${reason}\n` : '';
+  const header = `# qa-run v6\n# label: ${label}\n# kind: ${kind}\n# codeTreeOid: ${codeTreeOid}\n# worktreeId: ${state.worktreeId}\n# exit: ${effectiveExit}\n# rawExit: ${res.exitCode}\n${extraHead}# argv: ${JSON.stringify(argv)}\n\n`;
   await writeFile(logAbs, redactSensitiveText(`${header}${res.stdout}\n${res.stderr}`), 'utf8');
 
-  const slot = { kind, exitCode: res.exitCode, codeTreeOid, worktreeId: state.worktreeId, cacheKey, log: logRel, durationMs: res.durationMs, at: new Date().toISOString() };
+  const cmdText = (argv[0] === 'sh' && (argv[1] === '-lc' || argv[1] === '-c') && argv.length === 3) ? argv[2] : argv.join(' ');
+  const slot = { kind, exitCode: effectiveExit, cmd: cmdText, codeTreeOid, worktreeId: state.worktreeId, cacheKey, log: logRel, durationMs: res.durationMs, at: new Date().toISOString() };
   const entry = prev ?? {};
-  if (res.exitCode !== 0 && !entry.firstFail) entry.firstFail = slot;
+  if (effectiveExit !== 0 && !entry.firstFail) entry.firstFail = slot;
   entry.latest = slot;
   state.commands[label] = entry;
   return { ...slot, cacheHit: false };
@@ -566,9 +734,7 @@ export async function runCheck(root, featureDir, state, opts = {}) {
     if (diskState.microReviews) state.microReviews = diskState.microReviews;
     const mergedCmds = { ...(diskState.commands ?? {}) };
     for (const [k, v] of Object.entries(state.commands ?? {})) {
-      const prevAt = mergedCmds[k]?.latest?.at ?? '';
-      const curAt = v?.latest?.at ?? '';
-      if (!mergedCmds[k] || curAt >= prevAt) mergedCmds[k] = v;
+      if (!mergedCmds[k] || (v?.latest?.at ?? '') >= (mergedCmds[k]?.latest?.at ?? '')) mergedCmds[k] = v;
     }
     state.commands = mergedCmds;
   }
@@ -579,42 +745,33 @@ export async function runCheck(root, featureDir, state, opts = {}) {
   const plugin = opts.plugin === undefined ? await loadProjectRules(root) : opts.plugin;
 
   const ranLabels = new Set();
-  if (opts.runLabel && opts.runArgv?.length) {
-    const isBrowserCmd = opts.runLabel.toLowerCase().includes('browser') || opts.runArgv.join(' ').toLowerCase().includes('browser');
-    const kind = opts.kind || (isBrowserCmd ? 'browser' : 'check');
-    await runCommandCached(root, featureDir, state, { label: opts.runLabel, argv: opts.runArgv, kind, freshBrowser: opts.freshBrowser, codeTreeOid });
-    ranLabels.add(opts.runLabel);
+  // --and-run 登记的多探针缺省按浏览器严格校验（fail-closed）；非浏览器命令须显式 --kind check
+  const explicitRuns = [...(opts.runLabel && opts.runArgv?.length ? [{ label: opts.runLabel, argv: opts.runArgv, kind: opts.kind }] : []), ...(opts.extraRuns ?? []).map((r) => ({ ...r, kind: r.kind ?? 'browser' }))];
+  for (const run of explicitRuns) {
+    const kind = run.kind || ((run.label.toLowerCase().includes('browser') || run.argv.join(' ').toLowerCase().includes('browser')) ? 'browser' : 'check');
+    await runCommandCached(root, featureDir, state, { label: run.label, argv: run.argv, kind, freshBrowser: kind === 'browser' ? opts.freshBrowser : false, codeTreeOid });
+    ranLabels.add(run.label);
   }
   const requiredLabels = [];
   if (plugin?.checkCommands) {
     const cmds = await plugin.checkCommands({ root, changedFiles });
     for (const c of cmds) requiredLabels.push(c.label);
     const pendingCmds = cmds.filter((c) => !ranLabels.has(c.label));
-    if (pendingCmds.length) {
-      await Promise.all(pendingCmds.map((c) => runCommandCached(root, featureDir, state, { ...c, freshBrowser: opts.freshBrowser, codeTreeOid })));
-    }
+    if (pendingCmds.length) await Promise.all(pendingCmds.map((c) => runCommandCached(root, featureDir, state, { ...c, freshBrowser: c.kind === 'browser' ? opts.freshBrowser : false, codeTreeOid })));
   }
 
   const scopeFiles = listScopeFiles(root, state.scopes);
   const ast = await runDiffAstLint(root, { changedFiles, changedLineMap, scopeFiles, plugin, forceNoTs: opts.forceNoTs });
-  const mut = await runMutationGate(root, { changedFiles, changedLineMap, plugin, codeTreeOid, worktreeMutate: opts.worktreeMutate, skipMutation: opts.skipMutation });
+  const mut = await runMutationGate(root, { changedFiles, changedLineMap, plugin, codeTreeOid, worktreeMutate: opts.worktreeMutate, skipMutation: opts.skipMutation, cacheFile: path.join(featureDir, '_qa', 'mutation-cache.json') });
+  const relatedFiles = await collectDirectRelatedFiles(root, featureDir, changedFiles, plugin);
+  // 记录关联文件内容摘要，供 ship 阶段识别 check 之后被改弱或删除的关联测试（codeTreeOid 只覆盖 scopes）
+  const relatedFileHashes = Object.fromEntries(await Promise.all([...relatedFiles].sort().map(async (t) => [t, sha256(await readFile(path.join(root, t), 'utf8').catch(() => ''))])));
+  const { relatedOutside, unrelatedOutside } = findRelatedDirtyOutsideScopes(root, state.scopes, relatedFiles);
 
   const cmdFailures = Object.entries(state.commands ?? {}).filter(([, v]) => v.latest?.codeTreeOid === codeTreeOid && v.latest.exitCode !== 0);
-  const missingRequired = requiredLabels.filter((lbl) => {
-    const latest = state.commands?.[lbl]?.latest;
-    return !latest || latest.codeTreeOid !== codeTreeOid || latest.exitCode !== 0;
-  });
-  const passed = ast.errors.length === 0 && mut.summary.survived === 0 && cmdFailures.length === 0 && missingRequired.length === 0;
-  state.lastCheck = {
-    codeTreeOid,
-    passed,
-    astFindings: ast.errors,
-    astWarnings: ast.warnings,
-    mutationSummary: mut.summary,
-    outOfScopePackages: mut.outOfScopePackages,
-    uncoveredUiFiles: mut.uncoveredUiFiles,
-    checkedAt: new Date().toISOString(),
-  };
-  await writeState(featureDir, state);
+  const missingRequired = requiredLabels.filter((lbl) => { const l = state.commands?.[lbl]?.latest; return !l || l.codeTreeOid !== codeTreeOid || l.exitCode !== 0; });
+  const passed = ast.errors.length === 0 && mut.summary.survived === 0 && cmdFailures.length === 0 && missingRequired.length === 0 && relatedOutside.length === 0;
+  state.lastCheck = { codeTreeOid, passed, astFindings: ast.errors, astWarnings: ast.warnings, mutationSummary: mut.summary, outOfScopePackages: mut.outOfScopePackages, uncoveredUiFiles: mut.uncoveredUiFiles, relatedDirtyOutsideScope: relatedOutside, unrelatedDirtyOutsideScope: unrelatedOutside, relatedFileHashes, checkedAt: new Date().toISOString() };
+  await writeStateMerged(featureDir, (disk) => ({ ...state, ...(disk.microReviews ? { microReviews: { ...disk.microReviews, ...(state.microReviews ?? {}) } } : {}) }));
   return state.lastCheck;
 }

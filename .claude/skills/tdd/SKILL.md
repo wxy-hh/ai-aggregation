@@ -39,5 +39,5 @@ When the shape of that interface is itself in question (how deep the module is, 
 
 ## 项目定制（QA 工作流调用时，上游升级时保留本节）
 
-- `.scratch/<feature>/spec.md` 的 Testing Decisions 与 `/qa-test-planner` 确认的 Seam 视为已确认的 Seam，直接在其上写测试（标注 `// @spec(US-x)`），不再逐个找用户确认。
+- `.scratch/<feature>/spec.md` 的 Testing Decisions 与 `/qa-test-planner` 确认的 Seam 视为已确认的 Seam，直接在其上写测试（以实际测试覆盖、变异门禁与独立审查对齐 `spec.md`，不再要求注释锚点），不再逐个找用户确认。
 - 只有找不到已确认的 Seam、实现中发现与规格冲突或需要新增 Seam 时才停下确认；确认后按 `docs/agents/qa-workflow.md` 在 `spec.md` 的 `## 规格变更` 记录。

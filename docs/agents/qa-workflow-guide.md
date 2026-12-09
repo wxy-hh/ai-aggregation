@@ -35,7 +35,7 @@ Schema 6 用「**零台账 + 执行期变异证伪 + 单轮不截断审查 + 三
 
 | 可协同触发的工具与技能 | 说明 |
 | :--- | :--- |
-| `qa-test-planner` | 在写码前确定接缝、`@spec(US-x)` 锚点与浏览器 `VisualTarget`，并执行 `qa init` |
+| `qa-test-planner` | 在写码前确定接缝、精准基线检查范围与浏览器 `VisualTarget`，并执行 `qa init` |
 | `tdd` | 实现期垂直切片红绿循环 |
 | `diagnosing-bugs` | 复现与排查红灯缺陷（保留同参数红→绿日志链） |
 | `ego-browser` / Playwright | 阶段 5 真实浏览器验收（复用桌面登录态用 `ego-browser`，精确视口/无登录优先 Playwright） |

@@ -4,7 +4,8 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "outputs": [".next/**", "!.next/cache/**", "dist/**"]
+      "env": ["NEXT_DIST_DIR"],
+      "outputs": [".next/**", ".next-qa-build/**", "!.next/cache/**", "!.next-qa-build/cache/**", "dist/**"]
     },
     "dev": {
       "cache": false,

@@ -632,7 +632,7 @@ export async function withFailureDiagnostics(page, fn, options = {}) {
  * @param {{ selectors?: string[], minPx?: number, ignoreHidden?: boolean }} [options]
  */
 export async function assertTouchTargets44(page, {
-  selectors = ['button', 'a[href]', '[role="button"]'],
+  selectors = ['button', 'a[href]', '[role="button"]', 'input[type="checkbox"]', 'input[type="radio"]', '[role="checkbox"]', '[role="switch"]'],
   minPx = 44,
   ignoreHidden = true,
 } = {}) {
@@ -649,6 +649,9 @@ export async function assertTouchTargets44(page, {
         && afterStyle.position === 'absolute'
         && (parseFloat(afterStyle.width) >= minSize && parseFloat(afterStyle.height) >= minSize);
       if (hasAfterExpansion) continue;
+      const labelEl = typeof el.closest === 'function' ? el.closest('label') : null;
+      const tapRect = labelEl ? labelEl.getBoundingClientRect() : null;
+      if (tapRect && tapRect.width >= minSize && tapRect.height >= minSize) continue;
       if (rect.width < minSize || rect.height < minSize) {
         bad.push({
           tag: el.tagName.toLowerCase(),
@@ -734,4 +737,17 @@ export async function assertMediaUrlsValid(page, { selector = 'img, video, a[hre
     throw new Error(`BROKEN_MEDIA_OR_LINK：发现 ${broken.length} 处媒体或链接异常：${JSON.stringify(broken)}`);
   }
   return { ok: true };
+}
+
+/** 统一运行浏览器探针并确保失败必定传播非零退出码 */
+export async function runBrowserProbe(tcId, fn) {
+  const marker = createMarker(tcId);
+  try {
+    await fn(marker);
+  } catch (err) {
+    marker.error(err);
+  } finally {
+    process.exitCode = marker.failed ? 1 : 0;
+    marker.finish();
+  }
 }

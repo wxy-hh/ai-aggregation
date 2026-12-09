@@ -2,10 +2,9 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { computeCodeTreeOid, diffTreeOids, getChangedLineMap, readState, sha256, writeState } from './core-git.mjs';
-import { isTestFilePath, loadProjectRules, redactSensitiveText } from './falsify.mjs';
+import { computeCodeTreeOid, diffTreeOids, findRelatedDirtyOutsideScopes, getChangedLineMap, git, readState, sha256, writeStateMerged } from './core-git.mjs';
+import { collectDirectRelatedFiles, isTestFilePath, loadHostTypeScript, loadProjectRules, redactSensitiveText } from './falsify.mjs';
 
-const INLINE_SOFT_BUDGET_BYTES = 90 * 1024;
 const BLOCKED_SCHEMA5_KEYS = ['coverage', 'rereviews', 'round'];
 const BUILD_CMD_RE = /\b(?:build|compile|tsc|webpack|vite|esbuild|rollup|typecheck)\b/i;
 const DIFF_SPLIT_RE = /(?=^diff --git )/m;
@@ -36,18 +35,73 @@ function stripTestDiff(patch) {
   }).join('');
 }
 
-function buildOutline(content, changedLines) {
-  const lines = content.split('\n');
-  const out = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const ln = i + 1;
-    const raw = lines[i];
-    const trimmed = raw.trim();
-    const isSig = trimmed.startsWith('export ') || trimmed.startsWith('import ') || trimmed.startsWith('function ') || trimmed.startsWith('class ');
-    const nearChanged = changedLines && [...changedLines].some((c) => Math.abs(c - ln) <= 2);
-    if (isSig || nearChanged) out.push(`${ln}: ${raw}`);
+function getDiffCoveredLineMap(patch) {
+  const map = new Map();
+  let cur = null;
+  let newLn = 0;
+  for (const line of String(patch ?? '').split('\n')) {
+    if (line.startsWith('+++ b/')) { cur = line.slice(6).trim(); if (!map.has(cur)) map.set(cur, new Set()); }
+    else if (line.startsWith('+++ ')) cur = null;
+    else if (cur && line.startsWith('@@ ')) {
+      const m = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+      if (m) newLn = Number(m[1]);
+    } else if (cur && (line.startsWith('+') || line.startsWith(' '))) {
+      map.get(cur).add(newLn);
+      newLn += 1;
+    }
   }
-  return out.join('\n');
+  return map;
+}
+
+function hasWord(txt, word) { return Boolean(word) && new RegExp(`\\b${word}\\b`).test(txt); }
+
+/** 提取 -U8 Diff 未覆盖但与变更共享 useState 状态对或类型契约的同文件兄弟符号切片 */
+function buildCoMutatorSlices(ts, relPath, content, diffCovered) {
+  const lower = relPath.toLowerCase();
+  if (!ts || !['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].some((e) => lower.endsWith(e))) return '';
+  const kind = lower.endsWith('.tsx') ? ts.ScriptKind.TSX : lower.endsWith('.jsx') ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
+  const sf = ts.createSourceFile(relPath, content, ts.ScriptTarget.Latest, true, kind);
+  const lines = content.split('\n');
+  const diffText = [...(diffCovered ?? [])].map((ln) => lines[ln - 1] ?? '').join('\n');
+  const hotStates = new Set();
+  const scanState = (n) => {
+    if (ts.isVariableDeclaration(n) && n.initializer && ts.isCallExpression(n.initializer) && n.initializer.expression.getText(sf).endsWith('useState') && ts.isArrayBindingPattern(n.name)) {
+      const names = n.name.elements.map((e) => (ts.isBindingElement(e) && ts.isIdentifier(e.name) ? e.name.text : '')).filter(Boolean);
+      if (names.some((nm) => hasWord(diffText, nm))) names.forEach((nm) => hotStates.add(nm));
+    }
+    ts.forEachChild(n, scanState);
+  };
+  scanState(sf);
+  const units = [];
+  const collect = (n, depth) => {
+    const startLn = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+    const endLn = sf.getLineAndCharacterOfPosition(n.getEnd()).line + 1;
+    const isFunc = ts.isFunctionDeclaration(n), isType = ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n);
+    let name = (isFunc || isType) && n.name ? n.name.text : '', isVarFn = false;
+    if (ts.isVariableStatement(n) && depth <= 1) {
+      const d0 = n.declarationList.declarations[0];
+      if (d0 && ts.isIdentifier(d0.name) && d0.initializer) {
+        name = d0.name.text;
+        const init = d0.initializer;
+        isVarFn = ts.isArrowFunction(init) || ts.isFunctionExpression(init) || (ts.isCallExpression(init) && ['useCallback', 'useMemo'].some((h) => init.expression.getText(sf).includes(h)));
+      }
+    }
+    if ((isFunc || isType || isVarFn) && endLn - startLn <= 120) units.push({ name, startLn, endLn, isType, text: lines.slice(startLn - 1, endLn).join('\n') });
+    if (depth <= 1) ts.forEachChild(n, (ch) => { if (ts.isBlock(ch) || ts.isFunctionDeclaration(ch) || ts.isArrowFunction(ch) || ts.isVariableStatement(ch) || ts.isVariableDeclarationList(ch) || ts.isVariableDeclaration(ch)) collect(ch, depth + (ts.isBlock(ch) ? 1 : 0)); });
+  };
+  for (const st of sf.statements) collect(st, 0);
+  const picked = [], slices = [];
+  for (const u of units) {
+    let hasUncov = false;
+    for (let ln = u.startLn; ln <= u.endLn; ln += 1) if (!diffCovered?.has(ln)) { hasUncov = true; break; }
+    if (!hasUncov) continue;
+    if (u.isType || hasWord(diffText, u.name) || [...hotStates].some((s) => hasWord(u.text, s))) {
+      if (picked.some(([s, e]) => u.startLn >= s && u.endLn <= e)) continue;
+      picked.push([u.startLn, u.endLn]);
+      slices.push(`// ${relPath}:${u.startLn}-${u.endLn} (${u.name})\n${u.text}`);
+    }
+  }
+  return slices.join('\n\n');
 }
 
 async function extractSpecAdrConstraints(root, specText) {
@@ -115,29 +169,30 @@ export async function prepareReview(root, featureDir) {
   const codeOnlyDiff = stripTestDiff(patch);
   await writeFile(path.join(featureDir, '_qa', 'code-only.diff'), codeOnlyDiff, 'utf8');
 
-  const lineMap = getChangedLineMap(root, state.baseTreeOid, codeTreeOid);
+  const diffCoveredMap = getDiffCoveredLineMap(codeOnlyDiff);
+  const ts = loadHostTypeScript(root);
   const specText = await readFile(path.join(featureDir, 'spec.md'), 'utf8').catch(() => '');
   const adrBlocks = await extractSpecAdrConstraints(root, specText);
 
-  let usedBytes = 0;
-  const sourceBlocks = [];
+  const sliceBlocks = [];
   for (const f of files.filter((x) => x.status !== 'D' && !isTestFilePath(x.path))) {
     const raw = await readFile(path.join(root, f.path), 'utf8').catch(() => null);
     if (raw === null) continue;
-    const bytes = Buffer.byteLength(raw, 'utf8');
-    if (usedBytes + bytes <= INLINE_SOFT_BUDGET_BYTES) {
-      usedBytes += bytes;
-      sourceBlocks.push({ path: f.path, mode: 'full', content: raw });
-    } else {
-      sourceBlocks.push({ path: f.path, mode: 'outline', content: buildOutline(raw, lineMap.get(f.path)) });
-    }
+    const sliced = buildCoMutatorSlices(ts, f.path, raw, diffCoveredMap.get(f.path));
+    if (sliced) sliceBlocks.push({ path: f.path, content: sliced });
   }
 
   const evidenceLogs = Object.values(state.commands ?? {}).flatMap((c) => [c.firstFail?.log, c.latest?.log].filter(Boolean));
-  const nonce = state.review?.codeTreeOid === codeTreeOid && state.review?.nonce ? state.review.nonce : randomUUID();
-  state.review = { nonce, codeTreeOid, dispatchedAt: new Date().toISOString(), completedAt: null, sealedAt: null };
-  await writeState(featureDir, state);
+  const sameTree = state.review?.codeTreeOid === codeTreeOid;
+  const nonce = sameTree && state.review?.nonce ? state.review.nonce : randomUUID();
+  const dispatchedAt = sameTree && state.review?.dispatchedAt ? state.review.dispatchedAt : new Date().toISOString();
+  await writeStateMerged(featureDir, (disk) => ({
+    ...disk,
+    review: { nonce, codeTreeOid, dispatchedAt, completedAt: null, sealedAt: null },
+  }));
 
+  const dirtyNote = state.dirtyBaselineFiles?.length ? `- dirtyBaselineFiles(相对基线已吸收): ${JSON.stringify(state.dirtyBaselineFiles)}` : null;
+  const unrelatedCount = state.lastCheck.unrelatedDirtyOutsideScope?.length ?? 0;
   const md = [
     '# Schema 6 单轮独立审查包',
     '',
@@ -147,12 +202,18 @@ export async function prepareReview(root, featureDir) {
     `- outOfScopePackages: ${state.lastCheck.outOfScopePackages?.length ? JSON.stringify(state.lastCheck.outOfScopePackages) : '（无）'}`,
     `- uncoveredUiFiles (UNCOVERED_BY_MUTATION 重点核查): ${state.lastCheck.uncoveredUiFiles?.length ? JSON.stringify(state.lastCheck.uncoveredUiFiles) : '（无）'}`,
     `- mutationSummary: ${JSON.stringify(state.lastCheck.mutationSummary)}`,
+    ...(dirtyNote ? [dirtyNote] : []),
+    ...(unrelatedCount ? [`- unrelatedDirtyOutsideScope: 工作区存在 ${unrelatedCount} 个作用域外无关未提交文件（只读提示）`] : []),
+    '',
+    '## 审查过程契约',
+    '- 工具调用上限：<= 12 次；禁止重读已读文件、禁止回扫无关日志目录。',
+    '- 优先结合下方 Co-Mutator 兄弟符号切片与未截断 Diff 定位跨处理器状态与规格契约缺陷。',
     '',
     '## 关联 ADR 约束自动注入（必查方向一致性）',
     ...(adrBlocks.length ? adrBlocks.flatMap((b) => [`### ${b.adr} (${b.file})`, '```markdown', b.excerpt, '```']) : ['（spec.md 未引用 ADR）']),
     '',
-    '## 生产源码上下文（90 KB 软预算，超限自动转结构大纲）',
-    ...sourceBlocks.flatMap((s) => [`### ${s.path} [${s.mode}]`, '```ts', s.content, '```']),
+    '## Diff-Aware 兄弟符号切片（补齐 -U8 未覆盖的共享状态处理器与类型契约）',
+    ...(sliceBlocks.length ? sliceBlocks.flatMap((s) => [`### ${s.path} [siblings]`, '```ts', s.content, '```']) : ['（全部关联符号已在下方 Diff 中完整可见）']),
     '',
     '## Code-only Diff（完整未截断）',
     '```diff',
@@ -193,15 +254,16 @@ export async function sealReview(root, featureDir, { nonce, host, fileRel = 'rev
   const sealedAt = new Date().toISOString();
   const sourceDoc = { schemaVersion: 6, nonce, host, codeTreeOid: state.review.codeTreeOid, reviewSha256, sealedAt };
   await writeFile(path.join(featureDir, 'review.source.json'), `${JSON.stringify(sourceDoc, null, 2)}\n`, 'utf8');
-  state.review.completedAt = sealedAt;
-  state.review.sealedAt = sealedAt;
-  await writeState(featureDir, state);
+  await writeStateMerged(featureDir, (disk) => ({
+    ...disk,
+    review: { ...(disk.review ?? state.review), completedAt: sealedAt, sealedAt },
+  }));
   return { receiptLine: `QA_REVIEW_RECEIPT:${state.review.codeTreeOid}:${reviewSha256.slice(0, 12)}`, sourceDoc };
 }
 
 function isEffectiveCodeLine(lineText) {
   const t = lineText.trim();
-  return Boolean(t) && !t.startsWith('//') && !t.startsWith('/*') && !t.startsWith('*') && t !== '*/';
+  return Boolean(t) && !t.startsWith('/' + '/') && !t.startsWith('/*') && !t.startsWith('*') && t !== '*/';
 }
 
 async function computeEffectiveChangedFiles(root, baseOid, headOid) {
@@ -252,25 +314,44 @@ export async function sealMicroReview(root, featureDir, { id, nonce, host, verdi
   if (!host || !reason) throw new Error('微复核封存必须提供 --host 与 --reason');
 
   const currentOid = await computeCodeTreeOid(root, state.scopes);
+  if (currentOid !== slot.codeTreeOid) {
+    throw new Error(`MICRO_TREE_DRIFTED：微复核封存时代码树已变更（派发 ${slot.codeTreeOid}，当前 ${currentOid}），请重新运行 ship 签发任务单`);
+  }
   const source = { schemaVersion: 6, id, nonce, host, verdict, reason, codeTreeOid: currentOid, sealedAt: new Date().toISOString() };
   await writeFile(path.join(featureDir, '_qa', 'micro-reviews', `${id}.source.json`), `${JSON.stringify(source, null, 2)}\n`, 'utf8');
-  slot.sealedAt = source.sealedAt;
-  slot.verdict = verdict;
-  slot.codeTreeOid = currentOid;
-  await writeState(featureDir, state);
+  await writeStateMerged(featureDir, (disk) => ({
+    ...disk,
+    microReviews: {
+      ...(disk.microReviews ?? {}),
+      [id]: { ...(disk.microReviews?.[id] ?? slot), sealedAt: source.sealedAt, verdict, codeTreeOid: currentOid },
+    },
+  }));
   return source;
 }
 
-function runShell(cmd, cwd) {
+function runShell(cmd, cwd, extraEnv = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
-    const child = spawn('sh', ['-lc', cmd], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+    const child = spawn('sh', ['-lc', cmd], { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...extraEnv } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d.toString(); });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
     child.on('close', (code) => resolve({ exitCode: code ?? 1, stdout, stderr, durationMs: Date.now() - started }));
   });
+}
+
+/** 跨阶段复用同一 finalCodeTreeOid 下已在 qa check 通过的命令结果（标签等价命令由项目插件提供，核心保持零私货） */
+async function findReusableCheckSlot(featureDir, state, finalCodeTreeOid, command, aliases = {}) {
+  for (const [lbl, entry] of Object.entries(state.commands ?? {})) {
+    const s = entry?.latest;
+    if (!s || s.codeTreeOid !== finalCodeTreeOid || s.exitCode !== 0 || !s.log) continue;
+    const sameCmd = s.cmd === command || aliases[lbl] === command;
+    if (!sameCmd) continue;
+    const logOk = await readFile(path.join(featureDir, s.log), 'utf8').catch(() => null);
+    if (logOk) return { command, exitCode: 0, durationMs: 0, log: s.log, reusedFromCheck: true };
+  }
+  return null;
 }
 
 function renderShipReportMd(receipt) {
@@ -299,34 +380,82 @@ function renderShipReportMd(receipt) {
   ].join('\n');
 }
 
+/** 1C：判定全部改动是否仅限于测试、文档或纯样式文件（不含生产逻辑代码） */
+function isNonProductionLogicOnly(files) {
+  return files.length > 0 && files.every(
+    (f) => isTestFilePath(f) || f.endsWith('.md') || ['.css', '.scss', '.less'].some((ext) => f.endsWith(ext)),
+  );
+}
+
+/** 4B：判定微复核封存后的增量改动是否未触及目标文件及其一跳直接依赖与共享状态 */
+export async function isMicroImpactUntouched(root, microOid, finalOid, targetPath) {
+  const changed = await computeEffectiveChangedFiles(root, microOid, finalOid);
+  if (changed.has(targetPath)) return false;
+  const stemOf = (p) => path.posix.basename(p, path.posix.extname(p));
+  const hasStemImport = (src, stem) => Boolean(stem) && ["'", '"', '.'].some((q) => src.includes(`/${stem}${q}`));
+  // 删除或不可读时无法证明未触及，一律 fail-closed 拒绝复用（原先读成空串会让 hasStemImport 恒 false）
+  const targetTxt = await readFile(path.join(root, targetPath), 'utf8').catch(() => null);
+  if (targetTxt === null) return false;
+  const tStem = stemOf(targetPath);
+  for (const f of changed) {
+    if (['store', 'schema', 'types'].some((k) => f.toLowerCase().includes(k))) return false;
+    const fTxt = await readFile(path.join(root, f), 'utf8').catch(() => null);
+    if (fTxt === null) return false;
+    if (hasStemImport(fTxt, tStem) || hasStemImport(targetTxt, stemOf(f))) return false;
+  }
+  return true;
+}
+
 /** 阶段 7：三态修复核验 + high-risk 定点微复核 + 环境探活 + 交付命令并发执行 */
 export async function shipFeature(root, featureDir, { skipEnvProbe = false, plugin = undefined } = {}) {
   const state = await readState(featureDir);
   if (!state) throw new Error('尚未初始化 _qa/state.json');
-  if (!state.review?.nonce || !state.review?.sealedAt) {
-    throw new Error('REVIEW_NOT_SEALED：尚未经 qa review --seal 完成独立审查封存');
-  }
-  const reviewRaw = await readFile(path.join(featureDir, 'review.json'), 'utf8').catch(() => null);
-  const sourceRaw = await readFile(path.join(featureDir, 'review.source.json'), 'utf8').catch(() => null);
-  if (!reviewRaw || !sourceRaw) throw new Error('尚未完成单轮独立审查封存（缺少 review.json 或 review.source.json）');
-  const review = JSON.parse(reviewRaw);
-  const source = JSON.parse(sourceRaw);
-  if (review.schemaVersion !== 6 || source.schemaVersion !== 6) {
-    throw new Error('SCHEMA_VERSION_INVALID：review.json 与 review.source.json 必须声明 schemaVersion: 6');
-  }
-  if (sha256(reviewRaw) !== source.reviewSha256) throw new Error('REVIEW_TAMPERED：review.json 与 review.source.json 摘要不一致');
-  if (source.nonce !== state.review.nonce) throw new Error('REVIEW_NONCE_MISMATCH：review.source.json nonce 与审查状态不一致');
-  if (source.codeTreeOid !== review.codeTreeOid || source.codeTreeOid !== state.review.codeTreeOid) {
-    throw new Error('REVIEW_OID_MISMATCH：review.source.json 的 codeTreeOid 与审查状态不一致');
-  }
 
   const finalCodeTreeOid = await computeCodeTreeOid(root, state.scopes);
   if (!state.lastCheck || state.lastCheck.codeTreeOid !== finalCodeTreeOid || !state.lastCheck.passed) {
     throw new Error('SHIP_BLOCKED_UNCHECKED：代码在最终交付前未通过当前 tree 的 qa check');
   }
 
-  const effectiveMap = await computeEffectiveChangedFiles(root, review.codeTreeOid, finalCodeTreeOid);
-  const { patch: deltaPatch } = diffTreeOids(root, review.codeTreeOid, finalCodeTreeOid, { unified: 8 });
+  const loadedPlugin = plugin === undefined ? await loadProjectRules(root) : plugin;
+
+  // codeTreeOid 只覆盖 scopes：交付前必须复核关联文件未被改弱、越界或新增，否则 lastCheck 的变异与探针结论已陈旧
+  const baseDiff = diffTreeOids(root, state.baseTreeOid, finalCodeTreeOid).files;
+  const changedFromBase = baseDiff.map((x) => x.path);
+  const freshRelated = await collectDirectRelatedFiles(root, featureDir, baseDiff.filter((f) => f.status !== 'D').map((f) => f.path), loadedPlugin);
+  const relatedHashes = state.lastCheck.relatedFileHashes ?? {};
+  const added = freshRelated.filter((p) => !(p in relatedHashes));
+  const drifted = (await Promise.all(Object.entries(relatedHashes).map(async ([p, h]) => [p, sha256(await readFile(path.join(root, p), 'utf8').catch(() => '')) !== h]))).filter(([, bad]) => bad).map(([p]) => p);
+  const { relatedOutside, unrelatedOutside } = findRelatedDirtyOutsideScopes(root, state.scopes, [...new Set([...Object.keys(relatedHashes), ...freshRelated])]);
+  if (drifted.length || relatedOutside.length || added.length) {
+    throw new Error(`SHIP_BLOCKED_STALE_CHECK：关联文件在 qa check 之后被改动、越界或新增（${[...new Set([...drifted, ...relatedOutside, ...added])].join('、')}），请重跑 qa check`);
+  }
+  // 1C 免审必须同时确认作用域外没有任何生产逻辑改动，否则零独立审查即可交付
+  const prodOutside = unrelatedOutside.filter((f) => !isNonProductionLogicOnly([f]));
+  let review = { codeTreeOid: null, findings: [] };
+  let reviewMode = 'sync-full';
+  if (!state.review?.nonce || !state.review?.sealedAt) {
+    if (!isNonProductionLogicOnly(changedFromBase) || prodOutside.length) {
+      throw new Error('REVIEW_NOT_SEALED：尚未经 qa review --seal 完成独立审查封存');
+    }
+    reviewMode = 'skipped-non-production-logic';
+  } else {
+    const reviewRaw = await readFile(path.join(featureDir, 'review.json'), 'utf8').catch(() => null);
+    const sourceRaw = await readFile(path.join(featureDir, 'review.source.json'), 'utf8').catch(() => null);
+    if (!reviewRaw || !sourceRaw) throw new Error('尚未完成单轮独立审查封存（缺少 review.json 或 review.source.json）');
+    review = JSON.parse(reviewRaw);
+    const source = JSON.parse(sourceRaw);
+    if (review.schemaVersion !== 6 || source.schemaVersion !== 6) {
+      throw new Error('SCHEMA_VERSION_INVALID：review.json 与 review.source.json 必须声明 schemaVersion: 6');
+    }
+    if (sha256(reviewRaw) !== source.reviewSha256) throw new Error('REVIEW_TAMPERED：review.json 与 review.source.json 摘要不一致');
+    if (source.nonce !== state.review.nonce) throw new Error('REVIEW_NONCE_MISMATCH：review.source.json nonce 与审查状态不一致');
+    if (source.codeTreeOid !== review.codeTreeOid || source.codeTreeOid !== state.review.codeTreeOid) {
+      throw new Error('REVIEW_OID_MISMATCH：review.source.json 的 codeTreeOid 与审查状态不一致');
+    }
+  }
+
+  const effectiveMap = review.codeTreeOid ? await computeEffectiveChangedFiles(root, review.codeTreeOid, finalCodeTreeOid) : new Set();
+  const { patch: deltaPatch } = review.codeTreeOid ? diffTreeOids(root, review.codeTreeOid, finalCodeTreeOid, { unified: 8 }) : { patch: '' };
   const fixVerifications = [];
   const unresolvedForHuman = [];
   const microPending = [];
@@ -351,30 +480,44 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
         detail: ok ? `hunk 命中且 ${f.path} 变异击杀 ${fileMut.killed}/${fileMut.total}` : 'MUTATION_FILE_UNVERIFIED：目标文件未通过变异击杀或存在逃逸变异',
       });
     } else if (f.verificationMode === 'browser-probe') {
-      const ok = Object.values(state.commands ?? {}).some((c) => c.latest?.kind === 'browser' && c.latest?.codeTreeOid === finalCodeTreeOid && c.latest?.exitCode === 0);
-      fixVerifications.push({ id: f.id, mode: 'browser-probe', status: ok ? 'VERIFIED' : 'FAILED', detail: ok ? 'hunk 命中且当前树浏览器探针实测通过' : '缺少当前 codeTreeOid 下通过的浏览器探针日志' });
+      const candidates = Object.values(state.commands ?? {}).filter(
+        (c) => c.latest?.kind === 'browser' && c.latest?.codeTreeOid === finalCodeTreeOid && c.latest?.exitCode === 0 && c.latest?.log,
+      );
+      let boundOk = false;
+      const sepRe = new RegExp(`(^|[^A-Za-z0-9_-])${f.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_-]|$)`);
+      for (const c of candidates) {
+        const logBody = await readFile(path.join(featureDir, c.latest.log), 'utf8').catch(() => '');
+        if (logBody && !logBody.includes('# failOpenBlocked:') && logBody.split('\n').some((ln) => ln.includes('PASS') && sepRe.test(ln))) {
+          boundOk = true;
+          break;
+        }
+      }
+      const detail = !candidates.length
+        ? '缺少当前 codeTreeOid 下通过的浏览器探针日志'
+        : (boundOk ? `hunk 命中且浏览器探针日志通过并绑定 ${f.id}` : `BROWSER_PROBE_FINDING_UNBOUND：通过的浏览器探针日志未显式绑定条目 ${f.id} 的 PASS 断言`);
+      fixVerifications.push({ id: f.id, mode: 'browser-probe', status: boundOk ? 'VERIFIED' : 'FAILED', detail });
     } else {
       const microPath = path.join(featureDir, '_qa', 'micro-reviews', `${f.id}.source.json`);
       const microRaw = await readFile(microPath, 'utf8').catch(() => null);
       const micro = microRaw ? JSON.parse(microRaw) : null;
       const microSlot = state.microReviews?.[f.id];
-      if (micro && micro.codeTreeOid === finalCodeTreeOid) {
-        if (
-          micro.schemaVersion !== 6
-          || micro.id !== f.id
-          || !microSlot?.nonce
-          || !microSlot?.sealedAt
-          || micro.nonce !== microSlot.nonce
-          || microSlot.codeTreeOid !== finalCodeTreeOid
-        ) {
-          throw new Error(`MICRO_REVIEW_TAMPERED：微复核凭据 ${f.id} 未通过 nonce 或封存校验`);
-        }
+      const validSealed = Boolean(
+        micro && micro.schemaVersion === 6 && micro.id === f.id
+        && microSlot?.nonce && microSlot?.sealedAt && micro.nonce === microSlot.nonce
+        && micro.codeTreeOid === microSlot.codeTreeOid,
+      );
+      const canReuse = validSealed && micro.verdict === 'fixed'
+        && (micro.codeTreeOid === finalCodeTreeOid || await isMicroImpactUntouched(root, micro.codeTreeOid, finalCodeTreeOid, f.path));
+      if (validSealed && (micro.codeTreeOid === finalCodeTreeOid || canReuse)) {
         if (micro.verdict === 'fixed') {
-          fixVerifications.push({ id: f.id, mode: 'targeted-micro-review', status: 'VERIFIED', detail: `定点微复核通过（${micro.host}: ${micro.reason}）` });
+          const suffix = micro.codeTreeOid === finalCodeTreeOid ? '' : '；影响域未受后续改动触及，复用已封存结论';
+          fixVerifications.push({ id: f.id, mode: 'targeted-micro-review', status: 'VERIFIED', detail: `定点微复核通过（${micro.host}: ${micro.reason}${suffix}）` });
         } else {
           fixVerifications.push({ id: f.id, mode: 'targeted-micro-review', status: 'UNRESOLVED', detail: micro.reason });
           unresolvedForHuman.push({ id: f.id, path: f.path, reason: micro.reason });
         }
+      } else if (micro && micro.codeTreeOid === finalCodeTreeOid && !validSealed) {
+        throw new Error(`MICRO_REVIEW_TAMPERED：微复核凭据 ${f.id} 未通过 nonce 或封存校验`);
       } else {
         const microNonce = state.microReviews?.[f.id]?.codeTreeOid === finalCodeTreeOid && state.microReviews?.[f.id]?.nonce
           ? state.microReviews[f.id].nonce : randomUUID();
@@ -403,11 +546,11 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
   }
 
   if (microPending.length) {
-    await writeState(featureDir, state);
+    // 字段级合并写回，绝不覆盖并发封存的 review 与其它 microReviews 槽位
+    await writeStateMerged(featureDir, (disk) => ({ ...disk, microReviews: { ...(disk.microReviews ?? {}), ...(state.microReviews ?? {}) } }));
     return { status: 'NEEDS_MICRO_REVIEW', microPending, fixVerifications };
   }
 
-  const loadedPlugin = plugin === undefined ? await loadProjectRules(root) : plugin;
   if (!skipEnvProbe && typeof loadedPlugin?.probeEnvironment === 'function') {
     const envRes = await loadedPlugin.probeEnvironment(root);
     if (!envRes.ok) throw new Error(`ENVIRONMENT_PROBE_FAILED：${JSON.stringify(envRes.checks)}`);
@@ -419,11 +562,24 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
   if (!commands.length) throw new Error('DELIVERY_COMMANDS_EMPTY：spec.md 缺少可执行的 ## 交付命令');
   const hasBuildCmd = commands.some((cmd) => BUILD_CMD_RE.test(cmd));
   const exemptionReason = buildExemption ? buildExemption.replace(/^构建豁免[:：]\s*/, '').trim() : '';
+  let autoBuildExemption = null;
   if (!hasBuildCmd && !exemptionReason) {
-    throw new Error('DELIVERY_BUILD_REQUIRED：## 交付命令 必须包含构建步骤，或在代码块外正文行写明「构建豁免：<理由>」');
+    const changedFromBase = diffTreeOids(root, state.baseTreeOid, finalCodeTreeOid).files.map((x) => x.path);
+    const nonRuntimeOnly = changedFromBase.length > 0 && changedFromBase.every(
+      (f) => isTestFilePath(f) || f.endsWith('.md') || Boolean(loadedPlugin?.isNonRuntimeFile?.(f)),
+    );
+    if (!nonRuntimeOnly) {
+      throw new Error('DELIVERY_BUILD_REQUIRED：## 交付命令 必须包含构建步骤，或在代码块外正文行写明「构建豁免：<理由>」');
+    }
+    autoBuildExemption = 'AUTO_NON_RUNTIME_ONLY';
   }
   const deliveries = await Promise.all(commands.map(async (command, i) => {
-    const res = await runShell(command, root);
+    const reused = await findReusableCheckSlot(featureDir, state, finalCodeTreeOid, command, loadedPlugin?.reuseCommandAliases);
+    if (reused) return reused;
+    const extraEnv = (await loadedPlugin?.deliveryEnv?.({ command, root })) ?? {};
+    const afterDelivery = await loadedPlugin?.beforeDelivery?.({ command, root, extraEnv });
+    let res;
+    try { res = await runShell(command, root, extraEnv); } finally { await afterDelivery?.(); }
     const logRel = path.posix.join('_qa', 'logs', `delivery-${i + 1}-${finalCodeTreeOid.slice(0, 8)}.log`);
     await mkdir(path.join(featureDir, '_qa', 'logs'), { recursive: true });
     await writeFile(path.join(featureDir, logRel), redactSensitiveText(`# cmd: ${command}\n# exit: ${res.exitCode}\n\n${res.stdout}\n${res.stderr}`), 'utf8');
@@ -436,15 +592,26 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
     schemaVersion: 6,
     finalCodeTreeOid,
     reviewCodeTreeOid: review.codeTreeOid,
+    reviewMode,
     fixVerifications,
     deliveries,
+    ...(autoBuildExemption ? { buildExemption: autoBuildExemption } : {}),
     unresolvedForHuman,
     humanDecisions: [],
     verdict,
     shippedAt: new Date().toISOString(),
   };
   receipt.receiptSha256 = computeReceiptDigest(receipt);
-  await writeFile(path.join(featureDir, 'ship-receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
+  const receiptPath = path.join(featureDir, 'ship-receipt.json');
+  const prevRaw = await readFile(receiptPath, 'utf8').catch(() => null);
+  if (prevRaw) {
+    const prevObj = (() => { try { return JSON.parse(prevRaw); } catch { return null; } })();
+    if (prevObj?.finalCodeTreeOid && prevObj.finalCodeTreeOid !== finalCodeTreeOid) {
+      await mkdir(path.join(featureDir, '_qa'), { recursive: true });
+      await writeFile(path.join(featureDir, '_qa', `ship-receipt-${prevObj.finalCodeTreeOid.slice(0, 8)}.json`), prevRaw, 'utf8');
+    }
+  }
+  await writeFile(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, 'utf8');
   await writeFile(path.join(featureDir, 'report.md'), `${renderShipReportMd(receipt)}\n`, 'utf8');
   return { status: verdict, receipt };
 }

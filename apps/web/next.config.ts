@@ -19,6 +19,8 @@ const nextConfig: NextConfig = {
   env: {
     BUILD_TIME,
   },
+  // 支持 QA 隔离构建目录（未设置时默认 .next，零部署影响）
+  distDir: process.env.NEXT_DIST_DIR || '.next',
   // Docker 部署时使用 standalone 输出，大幅减小产物体积
   output: 'standalone',
   transpilePackages: ['@repo/shared', '@repo/providers', '@repo/storage', '@repo/logger', '@repo/redis', '@repo/text'],

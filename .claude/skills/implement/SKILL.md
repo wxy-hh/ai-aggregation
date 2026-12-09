@@ -15,16 +15,16 @@ disable-model-invocation: true
 
 ## 2. 串行实现与自助证伪（阶段 4）
 
-- 在预先确认的公共接缝调用 `tdd`，遵循一次一个失败测试、一个最小实现的红绿循环，在测试中用 `// @spec(US-x)` 锚定需求；优先使用结构化编辑工具，严禁无断言批量文本替换脚本。对「不出现 / 禁止 / 假绿修复」类单元测试，在测试内补齐**正/反双态反例用例**永久自证。
+- 在预先确认的公共接缝调用 `tdd`，遵循一次一个失败测试、一个最小实现的红绿循环；优先使用结构化编辑工具，严禁无断言批量文本替换脚本。对「不出现 / 禁止 / 假绿修复」类单元测试，在测试内补齐**正/反双态反例用例**永久自证。
 - 实现中发现改动已不符合当前车道判定标准时停下，报告依据与建议车道，用户确认后只升不降。
-- 阶段 5 浏览器验收期间严禁并发执行 `build` 破坏 `.next`；最终交付 `build` 留待 `qa ship` 阶段 7 执行。
+- 阶段 5 浏览器验收期间严禁并发执行未隔离的 `build` 破坏 `.next`；最终交付 `build` 留待 `qa ship` 阶段 7 自动隔离至 `.next-qa-build` 执行（纯测试/文档/脚本改动自动豁免）。
 - 修复已交付特性时使用独立修复目录；先经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run repro -- <命令>` 记录 `firstFail` 红灯快照，再实现并重跑记录 `latest` 绿灯快照。
 - 运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发 `typecheck / lint / affected_tests`、Diff-Scoped AST、`qa-rules.mjs` 与单包变异门禁，并清除全部 AST 违规及逃逸变异（等价变异可标注 `// qa-mutate-ignore: <reason>`）。
 
 ## 3. 浏览器验收（阶段 5）
 
 - 先用 `node tooling/scripts/dev-port.mjs --probe --wait 90` 探活；未就绪时后台运行 `pnpm dev:web`，不得关闭标题不匹配的其他进程。
-- 触及核心链路生产代码或运行时配置（或 `qa check` 报告 `UNCOVERED_BY_MUTATION` 的交互 UI/路由）时，按 `docs/agents/qa-workflow.md` 完成真实浏览器验收，遵守真实入口、真实输入事件与 `qa-browser-helper.mjs` 几何/动效/媒体探针规则；脚本放在 `scripts/` 并经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-<标签> -- <命令>` 执行以登记 `kind: 'browser'` 证据日志（同 `codeTreeOid` + 同 `worktreeId` + 同脚本哈希自动复用缓存，需强制重跑加 `--fresh-browser`）。
+- 触及核心链路生产代码或运行时配置（或 `qa check` 报告 `UNCOVERED_BY_MUTATION` 的交互 UI/路由）时，按 `docs/agents/qa-workflow.md` 完成真实浏览器验收，遵守真实入口、真实输入事件与 `qa-browser-helper.mjs` 几何/动效/媒体探针规则（建议用 `runBrowserProbe` 确保失败传播非零退出码；若用于核验 `review.json` 中的 `browser-probe` 发现，在对应的 `PASS` 日志行显式带上 `finding.id`）；脚本放在 `scripts/` 并经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-<标签> -- <命令>`（多探针可接 `--and-run <标签> -- <命令>`，缺省按 `kind: 'browser'` 严格校验；非浏览器命令必须显式 `--kind check|build`）执行以登记证据日志（同 `codeTreeOid` + 同 `worktreeId` + 同脚本联合哈希自动复用缓存，需强制重跑加 `--fresh-browser`）。
 - 登录在脚本外完成，脚本内禁止任何登录行为、写库造会话或注入 Cookie。
 
 ## 4. 单轮独立审查与交付收口（阶段 6–7）

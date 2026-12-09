@@ -10,6 +10,8 @@ const FORBIDDEN_REPO_TOKENS = [
   'ego-browser', 'Q14',
   'ADR-0077', '0077-qa-workflow', 'Q1-B', 'P0-2', 'P0-6', 'P0-7', 'B1-C3',
 ];
+// 仅约束核心 4 模块：宿主包管理器与构建产物目录名必须经项目插件注入（项目插件模板本身允许宿主化）
+const FORBIDDEN_HOST_TOKENS = [...FORBIDDEN_REPO_TOKENS, 'pnpm', '.turbo', '.next'];
 
 test('vNext2-Contract-1: 核心 4 模块 LOC ≤2,000、正则 <50、严格无环且本仓私货 0 处', async () => {
   const files = (await fs.readdir(QA_DIR)).filter((f) => f.endsWith('.mjs')).sort();
@@ -24,7 +26,7 @@ test('vNext2-Contract-1: 核心 4 模块 LOC ≤2,000、正则 <50、严格无�
     totalLoc += src.split('\n').length - 1;
     totalRegex += (src.match(/\/[^/\n*][^/\n]+\/[gimsuy]*/g) || []).length;
     graph.set(file, [...src.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)].map((m) => m[1]));
-    for (const token of FORBIDDEN_REPO_TOKENS) {
+    for (const token of FORBIDDEN_HOST_TOKENS) {
       assert.equal(src.includes(token), false, `${file} 禁止出现本仓私货标识：${token}`);
     }
   }

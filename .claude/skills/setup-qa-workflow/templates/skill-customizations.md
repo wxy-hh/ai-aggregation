@@ -15,7 +15,7 @@ US 按外部可区分的行为完整覆盖，直接删除实现步骤型或内�
 在实现步骤中注入或更新项目段：
 
 ```text
-已有 `_qa/state.json` 时不再 init；没有时在改代码前执行 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <路径白名单>` 固化 `baseTreeOid`；阶段产物需要纳入时加 `--add` 扩大范围，禁止手改 `_qa/`。默认单会话串行实现，使用 `tdd` 驱动红绿循环并在测试中标注 `// @spec(US-x)`；不自动提交。阶段 4/5 统一执行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发测试/静态检查、Diff-Scoped AST 与单包源码变异证伪（等价变异可用 `// qa-mutate-ignore: <reason>` 豁免）。触及 {CORE_LINKS} 时按 `qa-workflow.md` 完成阶段 5 浏览器验收并经 `cli.mjs check --run browser-<标签> -- <命令>` 登记 `kind: 'browser'` 证据日志（同树同工作树同脚本自动缓存，强制重跑加 `--fresh-browser`）。`qa check` 全绿后运行 `cli.mjs review .scratch/<feature>` 并用 Skill 工具调用 `code-review` 完成单轮独立审查（写出 `review.json` 并 `--seal`）。修复发现并重跑 `qa check` 后运行 `cli.mjs ship .scratch/<feature>` 执行三态核验（`high-risk` 无自动探针项自动触发 1 次 ≤5 分钟定点微复核并 `--seal-micro`）、环境探活与交付命令，产出 `ship-receipt.json` 与只读 `report.md`（存在 `unresolvedForHuman` 时交人类 `--accept-human`）。`READY` 只称机器校验与交付命令通过，不替代人工终审。
+已有 `_qa/state.json` 时不再 init；没有时在改代码前执行 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <路径白名单>` 固化 `baseTreeOid`；阶段产物需要纳入时加 `--add` 扩大范围，禁止手改 `_qa/`。默认单会话串行实现，使用 `tdd` 驱动红绿循环；不自动提交。阶段 4/5 统一执行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发测试/静态检查、Diff-Scoped AST、安全并行单包源码变异证伪（等价变异可用 `// qa-mutate-ignore: <reason>` 豁免）、关联脏文件越界阻断与浏览器零 fail-open 守卫。触及 {CORE_LINKS} 时按 `qa-workflow.md` 完成阶段 5 浏览器验收并经 `cli.mjs check --run browser-<标签> -- <命令>` 登记 `kind: 'browser'` 证据日志（同树同工作树同脚本联合哈希自动缓存，强制重跑加 `--fresh-browser`；核验 `browser-probe` 发现时须在对应 `PASS` 行带 `finding.id`）。`qa check` 全绿后运行 `cli.mjs review .scratch/<feature>` 并用 Skill 工具调用 `code-review` 完成单轮独立审查（写出 `review.json` 并 `--seal`；纯测试/文档/样式改动 `ship` 时自动免除独立审查）。修复发现并重跑 `qa check` 后运行 `cli.mjs ship .scratch/<feature>` 执行三态核验（`high-risk` 无自动探针项自动触发 1 次 ≤5 分钟定点微复核并 `--seal-micro`，支持影响域增量复用）、环境探活与交付命令，产出 `ship-receipt.json` 与只读 `report.md`（存在 `unresolvedForHuman` 时交人类 `--accept-human`）。`READY` 只称机器校验与交付命令通过，不替代人工终审。
 ```
 
 ## 3. `implement-spec` —— 显式并行与集成交付
@@ -46,7 +46,7 @@ US 按外部可区分的行为完整覆盖，直接删除实现步骤型或内�
 
 ## 7. `tdd`、`pr`、`diagnosing-bugs`、`resolving-merge-conflicts` 与 `issue-tracker`
 
-- `tdd`：`spec.md` 的 Testing Decisions 与 `/qa-test-planner` 确认的 Seam 视为已确认 Seam，测试标注 `// @spec(US-x)`；需调整时在 `spec.md` 的 `## 规格变更` 记录。
+- `tdd`：`spec.md` 的 Testing Decisions 与 `/qa-test-planner` 确认的 Seam 视为已确认 Seam；需调整时在 `spec.md` 的 `## 规格变更` 记录。
 - `pr`：在 Merge Danger 之后追加 `## 遗留事项`，引用 `node tooling/scripts/qa/cli.mjs ship` 产出的 `ship-receipt.json` `verdict` 与 `unresolvedForHuman[]`（没有写“无”）。
 - `diagnosing-bugs`：在 QA 工作流内修复已交付特性（`kind: "fix"`）时，经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>-fix-<n> --run repro -- <命令>` 记录 `firstFail` 红灯快照，修复后同命令跑绿更新 `latest` 槽位。
 - `resolving-merge-conflicts`：完成冲突解决与检查后向用户确认，不得未经确认自动 commit 或 push。

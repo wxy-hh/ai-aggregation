@@ -684,4 +684,30 @@ test('vNext2-Probes(P0-9 & P1-5): 在真实执行回调的 DOM 替身下验证�
   const foreignRoot = await mkdtemp(path.join(osMod.default.tmpdir(), 'qa-bh-nodp-'));
   t.after(() => rm(foreignRoot, { recursive: true, force: true }));
   await assert.rejects(() => resolveBaseUrl({ root: foreignRoot, env: {} }), /未设置 QA_WEB_URL/);
+
+  // 5) 扩展选择器覆盖 16x16 checkbox 与 switch，且识别外层 >=44px label 扩区
+  const mkInput = ({ w, h, labelW = null, labelH = null, testId = 'chk' }) => ({
+    tagName: 'INPUT',
+    textContent: '',
+    getAttribute: (k) => (k === 'data-testid' ? testId : k === 'type' ? 'checkbox' : null),
+    getBoundingClientRect: () => ({ width: w, height: h }),
+    closest: (sel) => (sel === 'label' && labelW ? { getBoundingClientRect: () => ({ width: labelW, height: labelH }) } : null),
+    _style: { visibility: 'visible', display: 'inline-block' },
+    _after: { content: 'none', position: 'static', width: '0px', height: '0px' },
+  });
+  let usedSelector = '';
+  await withFakeDom({
+    document: { querySelectorAll: (s) => { usedSelector = s; return [mkInput({ w: 16, h: 16, testId: 'tiny-chk' })]; } },
+    getComputedStyle: (el, pseudo) => (pseudo === '::after' ? el._after : el._style),
+  }, async (page) => {
+    await assert.rejects(() => assertTouchTargets44(page), /TOUCH_TARGET_LT_44.*tiny-chk/);
+    assert.match(usedSelector, /input\[type="checkbox"\]/);
+    assert.match(usedSelector, /\[role="switch"\]/);
+  });
+  await withFakeDom({
+    document: { querySelectorAll: () => [mkInput({ w: 16, h: 16, labelW: 44, labelH: 44 })] },
+    getComputedStyle: (el, pseudo) => (pseudo === '::after' ? el._after : el._style),
+  }, async (page) => {
+    assert.deepEqual(await assertTouchTargets44(page), { ok: true, minPx: 44 });
+  });
 });

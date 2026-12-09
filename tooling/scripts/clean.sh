@@ -10,6 +10,7 @@ find . -name "node_modules" -type d -prune -exec rm -rf '{}' +
 echo "删除构建产物..."
 find . -name "dist" -type d -prune -exec rm -rf '{}' +
 find . -name ".next" -type d -prune -exec rm -rf '{}' +
+find . -name ".next-qa-build" -type d -prune -exec rm -rf '{}' +
 find . -name ".turbo" -type d -prune -exec rm -rf '{}' +
 
 # 清理 Prisma 生成文件

@@ -12,6 +12,7 @@ function printHelp() {
     '  init <featureDir> [--from-base <ref>|--accept-dirty|--add] -- <scope...>',
     '      初始化或扩展特性作用域基线，生成 _qa/state.json',
     '  check <featureDir> [--run <label> -- <cmd...>] [--kind <check|browser|build>] [--fresh-browser] [--worktree-mutate] [--skip-mutation] [--json]',
+    '      多探针：--run <label> -- <cmd...> --and-run <label> [--kind <check|browser|build>] -- <cmd...>（--and-run 缺省按 browser 严格校验）',
     '      执行 Diff-Scoped AST、项目插件、单包变异门禁与双槽并发检查',
     '  review <featureDir> [--seal --nonce <uuid> --host <host> [--file <rel>]] [--json]',
     '      生成不截断 Code-only Diff 审查包，或校验并封存单轮 review.json',
@@ -89,15 +90,35 @@ async function main() {
     const state = await readState(featureDir);
     if (!state) throw new Error('尚未初始化 _qa/state.json，请先运行 init');
     const runLabel = typeof flags.run === 'string' ? flags.run : undefined;
-    const runArgv = runLabel ? (tail.length ? tail : positionals.slice(1)) : undefined;
-    if (runLabel && !runArgv?.length) throw new Error('--run <label> 必须在 -- 之后提供要执行的命令');
+    const rawTail = runLabel ? (tail.length ? tail : positionals.slice(1)) : [];
+    const runArgv = [];
+    const extraRuns = [];
+    let curTarget = runArgv;
+    for (let i = 0; i < rawTail.length; i += 1) {
+      if (rawTail[i] === '--and-run' && rawTail[i + 1]) {
+        let j = i + 2;
+        let kind = 'browser';
+        if (rawTail[j] === '--kind' && rawTail[j + 1]) { kind = rawTail[j + 1]; j += 2; }
+        if (rawTail[j] !== '--') throw new Error('--and-run <label> [--kind <check|browser|build>] 之后必须用 -- 分隔命令');
+        if (!['check', 'browser', 'build'].includes(kind)) throw new Error(`无效的 --kind 值「${kind}」（仅支持 check、browser 或 build）`);
+        const nextArr = [];
+        extraRuns.push({ label: rawTail[i + 1], argv: nextArr, kind });
+        curTarget = nextArr;
+        i = j;
+        continue;
+      }
+      curTarget.push(rawTail[i]);
+    }
+    if (runLabel && !runArgv.length) throw new Error('--run <label> 必须在 -- 之后提供要执行的命令');
+    if (extraRuns.some((r) => !r.argv.length)) throw new Error('--and-run <label> 必须在 -- 之后提供要执行的命令');
     const rawKind = typeof flags.kind === 'string' ? flags.kind : undefined;
     if (rawKind && !['check', 'browser', 'build'].includes(rawKind)) {
-      throw new Error(`无效的 --kind 值「${rawKind}」（仅支持 check / browser / build）`);
+      throw new Error(`无效的 --kind 值「${rawKind}」（仅支持 check、browser 或 build）`);
     }
     const result = await runCheck(root, featureDir, state, {
       runLabel,
       runArgv,
+      extraRuns,
       kind: rawKind,
       freshBrowser: Boolean(flags['fresh-browser']),
       worktreeMutate: Boolean(flags['worktree-mutate']),

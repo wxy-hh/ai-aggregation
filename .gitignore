@@ -9,6 +9,7 @@ coverage
 
 # Next.js
 .next/
+.next-qa-build/
 out/
 build
 dist/

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 
@@ -8,7 +8,9 @@ import path from 'node:path';
  * 收纳所有本仓特定规则、单包变异作用域与环境探活，不计入通用引擎预算。
  */
 
-const INTERACTIVE_TAGS = new Set(['button', 'a', 'Button']);
+const INTERACTIVE_TAGS = new Set(['button', 'a', 'Button', 'Checkbox', 'Switch', 'input']);
+const INTERACTIVE_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit']);
+const INTERACTIVE_ROLES = new Set(['button', 'checkbox', 'switch']);
 const GENERIC_STEMS = new Set(['index', 'page', 'route', 'layout', 'loading', 'error', 'types', 'utils', 'constants']);
 const SMALL_SIZE_RE = /\b(?:min-h-\[(?:[1-3]\d|[1-9])px\]|h-(?:[1-9]|10)\b|w-(?:[1-9]|10)\b|p-1(?:\.5)?\b|py-1(?:\.5)?\b)/;
 const SAFE_TOUCH_RE = /\b(?:min-h-\[(?:4[4-9]|[5-9]\d)px\]|min-h-1[1-9]|h-1[1-9]|after:-inset-|min-w-\[(?:4[4-9]|[5-9]\d)px\])/;
@@ -33,10 +35,30 @@ async function collectWebTests(root) {
 
 export const extraDbPackages = ['@repo/db', '@repo/redis'];
 
+/**
+ * 非过程脚本路径前缀：QA 引擎自身与项目插件的正常卫语句不适用「过程脚本禁止静默跳过」规则。
+ * 规则本意是拦截验证与探针脚本用条件跳过验证步骤；引擎模块的控制流不属于验证步骤。
+ * 仅豁免 CONDITIONAL_SKIP_IN_SCRIPT，AUTH_BYPASS_IN_SCRIPT 与 DEAD_EXPORT、变异门禁口径保持不变。
+ */
+export const nonProcessScriptPaths = [
+  'tooling/scripts/qa',
+  'tooling/scripts/qa-rules.mjs',
+  'tooling/scripts/qa-browser-helper.mjs',
+  'tooling/scripts/qa-worktree.mjs',
+  '.claude/skills/setup-qa-workflow/templates/scripts/qa',
+  '.claude/skills/setup-qa-workflow/templates/scripts/qa-browser-helper.mjs',
+  '.claude/skills/setup-qa-workflow/templates/scripts/qa-worktree.mjs',
+];
+
+/** 标签 → 交付命令等价映射（供 `qa ship` 跨阶段复用 check 结论，核心引擎保持零私货） */
+export const reuseCommandAliases = { typecheck: 'pnpm typecheck', lint: 'pnpm lint' };
+
 export const mutationConfig = {
   inScope: ['apps/web/src/'],
   workspacePackages: ['packages/'],
   packageRoot: 'apps/web',
+  // 变异沙箱克隆时跳过的本仓构建产物目录（核心引擎不再硬编码任何宿主特定目录名）
+  sandboxSkip: ['.next', '.next-qa-build', '.turbo'],
   async resolveTests(relPath, root) {
     const allTests = await collectWebTests(root);
     const stem = path.posix.basename(relPath).replace(/\.[cm]?[jt]sx?$/, '');
@@ -95,9 +117,15 @@ export async function checkCommands({ root, changedFiles }) {
   return cmds;
 }
 
-function openingHasRoleButton(opening, sf) {
+function openingHasInteractiveRole(opening, sf) {
   const attrs = opening?.attributes?.properties ?? [];
-  return attrs.some((a) => a.name?.text === 'role' && a.getText(sf).includes('button'));
+  return attrs.some((a) => a.name?.text === 'role' && [...INTERACTIVE_ROLES].some((r) => a.getText(sf).includes(r)));
+}
+
+function isInteractiveTag(tag, opening, sf) {
+  if (tag !== 'input') return INTERACTIVE_TAGS.has(tag);
+  const attrs = opening?.attributes?.properties ?? [];
+  return attrs.some((a) => a.name?.text === 'type' && [...INTERACTIVE_INPUT_TYPES].some((t) => a.getText(sf).includes(t)));
 }
 
 /** 本仓 Diff-Scoped 特定 AST 规则（仅扫描变更行，零存量误报） */
@@ -125,7 +153,7 @@ export function astRules({ ts, sf, filePath, changedLines, isTest, lineOf }) {
         const opening = node.parent?.parent;
         const tag = ts.isJsxOpeningLikeElement(opening) ? opening.tagName.getText(sf) : '';
         const txt = node.getText(sf);
-        const hasInteractive = INTERACTIVE_TAGS.has(tag) || openingHasRoleButton(opening, sf);
+        const hasInteractive = isInteractiveTag(tag, opening, sf) || openingHasInteractiveRole(opening, sf);
         if (hasInteractive && SMALL_SIZE_RE.test(txt) && !SAFE_TOUCH_RE.test(txt)) {
           pushFinding({
             code: 'TOUCH_TARGET_LT_44',
@@ -192,4 +220,39 @@ export async function probeEnvironment(root) {
       { name: 'dev-port', ok: devOk, detail: (devRes.stdout || devRes.stderr || '').trim().split('\n')[0] || '' },
     ],
   };
+}
+
+/** 交付构建环境变量注入：隔离到 .next-qa-build，避免覆写开发服务器的 .next */
+export function deliveryEnv({ command } = {}) {
+  const cmd = String(command ?? '');
+  if (/\b(?:vitest|jest)\b/.test(cmd)) return {};
+  // 覆盖 npm、pnpm、yarn、bun 与 turbo 各类 build 写法以及 next build 直呼；漏注入会让隔离构建失效并写坏开发服务器的 .next
+  if (/\b(?:npm|pnpm|yarn|bun|turbo)\b[^\n|;&]*\bbuild\b|\bnext\s+build\b/.test(cmd)) {
+    return { NEXT_DIST_DIR: '.next-qa-build' };
+  }
+  return {};
+}
+
+/** 隔离构建前快照 Next.js 自动改写的类型配置文件，构建后原地恢复以防止污染工作树 */
+export async function beforeDelivery({ root, extraEnv } = {}) {
+  if (!extraEnv?.NEXT_DIST_DIR || !root) return null;
+  const targets = ['apps/web/tsconfig.json', 'apps/web/next-env.d.ts'].map((r) => path.join(root, r));
+  const snapshots = await Promise.all(targets.map(async (p) => [p, await readFile(p).catch(() => null)]));
+  return async () => {
+    for (const [p, prev] of snapshots) {
+      if (!prev) continue;
+      const cur = await readFile(p).catch(() => null);
+      if (!cur || !cur.equals(prev)) await writeFile(p, prev);
+    }
+  };
+}
+
+/** 判定路径是否属于非运行时文件（仅测试、文档、技能或 tooling 脚本） */
+export function isNonRuntimeFile(relPath) {
+  const rel = String(relPath ?? '').replaceAll('\\', '/');
+  return rel.startsWith('tooling/')
+    || rel.startsWith('docs/')
+    || rel.startsWith('.claude/')
+    || rel.endsWith('.md')
+    || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(rel);
 }

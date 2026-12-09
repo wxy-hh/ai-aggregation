@@ -24,6 +24,7 @@ cd "$PROJECT_ROOT"
 tar -czf "$TARBALL" \
   --exclude='node_modules' \
   --exclude='.next' \
+  --exclude='.next-qa-build' \
   --exclude='.turbo' \
   --exclude='.git' \
   --exclude='.codegraph' \

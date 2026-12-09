@@ -5,9 +5,9 @@
 ## 1. 单轮审查输入与隔离红线
 
 - **前置门禁**：主代理运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 前，当前 `codeTreeOid` 下的 `qa check`（含必要的浏览器探针）必须全部通过。
-- **权威输入**：`_qa/state.json`（40 字节 `baseTreeOid` / `codeTreeOid`、双槽命令缓存、`lastCheck`、`nonce`）、`_qa/review-package.md`（90 KB 源码软预算 + 关联 ADR 约束 + 机器事实 + 活跃 `evidenceLogs` 白名单）、`_qa/code-only.diff`（物理剔除测试，**绝不截断生产 hunk**）、`spec.md`。
-- **只读与隔离红线**：不得重跑测试、`typecheck`、`lint` 或启动服务；不得修改源码或执行任何 `git` 写操作；仅可按活跃 `evidenceLogs` 白名单定点读取日志；严禁跨特性读取其他 `.scratch/` 目录。
-- **单轮封顶红线**：全量独立审查严格封顶 **1 轮**；`review.json` 封存后严禁重新派发第 2 轮全量审查，也无中途人类授权弹窗。
+- **权威输入**：`_qa/state.json`（40 字节 `baseTreeOid` / `codeTreeOid`、双槽命令缓存、`lastCheck`、`nonce`）、`_qa/review-package.md`（Co-Mutator Diff-Aware 兄弟符号切片 + 过程契约 + 关联 ADR 约束 + 机器事实 + 活跃 `evidenceLogs` 白名单）、`_qa/code-only.diff`（物理剔除测试，**绝不截断生产 hunk**）、`spec.md`。
+- **只读与过程契约红线**：不得重跑测试、`typecheck`、`lint` 或启动服务；不得修改源码或执行任何 `git` 写操作；单轮工具调用上限 **≤ 12 次**、禁止重读已读文件；仅可按活跃 `evidenceLogs` 白名单定点读取日志；严禁跨特性读取其他 `.scratch/` 目录。
+- **单轮封顶与非生产跳过**：纯测试/文档/样式改动在 `ship` 时可自动跳过独立审查；涉及任何生产逻辑代码则全量独立审查严格封顶 **1 轮**，`review.json` 封存后严禁重新派发第 2 轮全量审查，也无中途人类授权弹窗。
 
 ## 2. 结构化 JSON 产出与 `--seal` 封存
 
@@ -28,8 +28,8 @@
 1. **反假修复硬拦截**：对每条 finding 计算 `reviewCodeTreeOid → finalCodeTreeOid` 的有效代码 delta hunk（剥离纯注释与空行）；若有效变更为空，直接报 `FAKE_FIX_COMMENT_ONLY` 阻断。
 2. **三态核验路由**：
    - `mutation` 类：有效代码 delta hunk 命中 **且** 变异门禁实测击杀 `killed > 0 && survived === 0`；
-   - `browser-probe` 类：有效代码 delta hunk 命中 **且** 当前 `codeTreeOid` 下 `kind === 'browser'` 探针实测通过；
-   - `targeted-micro-review` 类：自动生成仅含「该单条 finding + 目标文件修复 delta hunk」的极简任务单 `_qa/micro-reviews/<id>.md`，返回退出码 `2`（`NEEDS_MICRO_REVIEW`）。独立子代理仅读该单条任务单后执行：
+   - `browser-probe` 类：有效代码 delta hunk 命中 **且** 当前 `codeTreeOid` 下 `kind === 'browser'` 探针实测通过（须经零 fail-open 校验且日志 `PASS` 行显式绑定该 `finding.id`，否则报 `BROWSER_PROBE_FINDING_UNBOUND`）；
+   - `targeted-micro-review` 类：自动生成仅含「该单条 finding + 目标文件修复 delta hunk」的极简任务单 `_qa/micro-reviews/<id>.md`，返回退出码 `2`（`NEEDS_MICRO_REVIEW`）。独立子代理仅读该单条任务单后执行（封存时代码树不可漂移，已封存 `fixed` 在后续改动未触及目标文件/一跳直接依赖/共享状态时自动增量复用）：
      ```bash
      node tooling/scripts/qa/cli.mjs ship .scratch/<feature> \
        --seal-micro <id> --nonce <nonce> --host "<宿主名>" \

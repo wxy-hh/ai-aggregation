@@ -266,6 +266,43 @@ export async function withIsolatedWorktree(root, refOrTreeOid, fn) {
   }
 }
 
+/** 列出工作区未提交变更或未跟踪文件路径（自动排除 .scratch 产物） */
+export function listDirtyFiles(root, pathspecs = []) {
+  const args = ['status', '--porcelain', '-z', '--untracked-files=all', ...(pathspecs.length ? ['--', ...pathspecs] : [])];
+  const out = git(root, args, { allowFail: true });
+  if (out.status !== 0 || !out.stdout) return [];
+  const tokens = out.stdout.split('\0').filter(Boolean);
+  const files = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const rec = tokens[i];
+    const code = rec.slice(0, 2);
+    const p = trimEdges(rec.slice(3));
+    if (p && p !== '.scratch' && !p.startsWith('.scratch/')) files.push(p);
+    if (code.includes('R') || code.includes('C')) i += 1;
+  }
+  return [...new Set(files)].sort();
+}
+
+/** 判别路径是否落在白名单作用域内 */
+export function isPathInScopes(relPath, scopes) {
+  const clean = trimEdges(relPath);
+  return normalizeScopes(scopes).some((s) => clean === s || clean.startsWith(`${s}/`));
+}
+
+/** 分离作用域外脏文件为「本特性直接关联越界」与「无关并发改动」 */
+export function findRelatedDirtyOutsideScopes(root, scopes, relatedFiles) {
+  const dirty = listDirtyFiles(root);
+  const relatedSet = new Set((relatedFiles ?? []).map(trimEdges).filter(Boolean));
+  const relatedOutside = [];
+  const unrelatedOutside = [];
+  for (const f of dirty) {
+    if (isPathInScopes(f, scopes)) continue;
+    if (relatedSet.has(f)) relatedOutside.push(f);
+    else unrelatedOutside.push(f);
+  }
+  return { relatedOutside, unrelatedOutside };
+}
+
 export async function readState(featureDir) {
   const raw = await readFile(path.join(featureDir, STATE_FILE), 'utf8').catch(() => null);
   return raw ? JSON.parse(raw) : null;
@@ -275,6 +312,32 @@ export async function writeState(featureDir, state) {
   const target = path.join(featureDir, STATE_FILE);
   await mkdir(path.dirname(target), { recursive: true });
   await writeFile(target, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+}
+
+/** 基于磁盘最新状态字段级合并写回 _qa/state.json，防止并发或跨阶段覆盖已封存槽位 */
+export async function writeStateMerged(featureDir, mutator) {
+  const disk = await readState(featureDir);
+  const base = disk ? structuredClone(disk) : {};
+  const draft = typeof mutator === 'function' ? await mutator(structuredClone(base)) : { ...base, ...mutator };
+  if (disk?.review?.sealedAt && !draft.review?.sealedAt) draft.review = disk.review;
+  if (disk?.microReviews) {
+    draft.microReviews = { ...(draft.microReviews ?? {}) };
+    for (const [id, slot] of Object.entries(disk.microReviews)) {
+      // 仅在草稿完全丢失该槽位时回补（防并发意外覆盖）；草稿已带未封存新槽位属故意重签，必须保留草稿
+      if (slot?.sealedAt && !draft.microReviews[id]) draft.microReviews[id] = slot;
+    }
+  }
+  if (disk?.commands) {
+    draft.commands = { ...(draft.commands ?? {}) };
+    for (const [lbl, entry] of Object.entries(disk.commands)) {
+      const cur = draft.commands[lbl];
+      if (!cur) { draft.commands[lbl] = entry; continue; }
+      if (entry?.firstFail && !cur.firstFail) cur.firstFail = entry.firstFail;
+      if (entry?.latest?.at && (!cur.latest?.at || entry.latest.at > cur.latest.at)) cur.latest = entry.latest;
+    }
+  }
+  await writeState(featureDir, draft);
+  return draft;
 }
 
 /** 初始化或追加特性作用域基线（写入 _qa/state.json，Schema 6） */
@@ -295,7 +358,10 @@ export async function initFeatureState(root, featureDir, scopes, { fromBase, acc
         baseTreeOid = await computeBaseTreeOid(root, existing.baseCommit, merged);
       }
     }
-    const updated = { ...existing, scopes: merged, baseTreeOid };
+    const dirtyBaselineFiles = existing.acceptDirty
+      ? [...new Set([...(existing.dirtyBaselineFiles ?? []), ...listDirtyFiles(root, addedScopes)])].sort()
+      : existing.dirtyBaselineFiles;
+    const updated = { ...existing, scopes: merged, baseTreeOid, ...(dirtyBaselineFiles ? { dirtyBaselineFiles } : {}) };
     await writeState(featureDir, updated);
     return updated;
   }
@@ -315,6 +381,7 @@ export async function initFeatureState(root, featureDir, scopes, { fromBase, acc
     baseCommit,
     baseTreeOid,
     acceptDirty: Boolean(acceptDirty),
+    ...(acceptDirty ? { dirtyBaselineFiles: listDirtyFiles(root, cleanScopes) } : {}),
     worktreeId: getWorktreeId(root),
     scopes: cleanScopes,
     commands: {},

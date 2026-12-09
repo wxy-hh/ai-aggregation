@@ -14,6 +14,8 @@ import {
   readState,
   sha256,
   withIsolatedWorktree,
+  writeState,
+  writeStateMerged,
 } from '../qa/core-git.mjs';
 
 function runGit(cwd, args) {
@@ -121,4 +123,43 @@ test('CoreGit-5(P1-7): computeBaseTreeOid 过滤 .wasm 与大文件零假删除�
   const afterAdd = await initFeatureState(root, dirtyFeature, ['lib'], { add: true });
   const combinedNow = await computeCodeTreeOid(root, ['src', 'lib']);
   assert.equal(afterAdd.baseTreeOid, combinedNow, '--accept-dirty 后 --add 不得把 src 基线回退到 HEAD');
+});
+
+test('CoreGit-6(H3): writeStateMerged 必须保全磁盘已封存 review/microReviews 与更新的 commands latest（并发 RMW）', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qa-v2-merge-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const featureDir = path.join(root, '.scratch', 'merge');
+  await fs.mkdir(path.join(featureDir, '_qa'), { recursive: true });
+
+  // 磁盘上已有：已封存 review、已封存 microReviews 槽位、更新的 commands latest
+  await writeState(featureDir, {
+    schemaVersion: 6,
+    review: { nonce: 'n0', codeTreeOid: 'o0', dispatchedAt: 't0', completedAt: 't1', sealedAt: 't1' },
+    microReviews: { F1: { nonce: 'm1', codeTreeOid: 'o0', sealedAt: 't1', verdict: 'fixed' } },
+    commands: { typecheck: { firstFail: { log: 'a.log' }, latest: { at: '2026-01-02T00:00:00.000Z', exitCode: 0 } } },
+  });
+
+  // 传入一份「陈旧内存草稿」：review 未封存、microReviews 为空、commands latest 更旧
+  await writeStateMerged(featureDir, () => ({
+    schemaVersion: 6,
+    review: { nonce: 'n1', codeTreeOid: 'o1', dispatchedAt: 't2', completedAt: null, sealedAt: null },
+    microReviews: {},
+    commands: { typecheck: { latest: { at: '2026-01-01T00:00:00.000Z', exitCode: 1 } } },
+  }));
+
+  const merged = await readState(featureDir);
+  assert.equal(merged.review.sealedAt, 't1', '磁盘已封存 review 不得被未封存草稿覆盖');
+  assert.equal(merged.microReviews.F1.sealedAt, 't1', '磁盘已封存 microReviews 槽位不得丢失');
+  assert.equal(merged.microReviews.F1.verdict, 'fixed');
+  assert.equal(merged.commands.typecheck.latest.at, '2026-01-02T00:00:00.000Z', '磁盘更新的 latest 不得被更旧草稿回退');
+  assert.equal(merged.commands.typecheck.firstFail.log, 'a.log', '磁盘 firstFail 证据链不得丢失');
+
+  // 反向：草稿已带同一 id 的未封存新槽位（ship 故意重签）时，不得被磁盘旧封存槽位回滚
+  await writeStateMerged(featureDir, () => ({
+    schemaVersion: 6,
+    microReviews: { F1: { nonce: 'm2', codeTreeOid: 'o9', issuedAt: 't9' } },
+  }));
+  const reissued = await readState(featureDir);
+  assert.equal(reissued.microReviews.F1.nonce, 'm2', '故意重签的未封存槽位必须保留，不得被旧封存槽位回滚');
+  assert.equal(reissued.microReviews.F1.sealedAt, undefined);
 });
