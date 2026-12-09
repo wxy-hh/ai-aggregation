@@ -10,9 +10,9 @@
  */
 
 import { authFetch } from './client';
-import type { SanitizedAgentTool, WebhookParamItem } from '@/schemas/agent-tool.schema';
+import type { SanitizedAgentTool, WebhookParamItem, AgentToolStats } from '@/schemas/agent-tool.schema';
 
-export type { SanitizedAgentTool, WebhookParamItem };
+export type { SanitizedAgentTool, WebhookParamItem, AgentToolStats };
 export type AgentToolParamItem = WebhookParamItem;
 
 export interface CreateAgentToolDto {
@@ -91,6 +91,47 @@ export async function fetchAgentTools(): Promise<SanitizedAgentTool[]> {
 
   const result = await response.json();
   return result.data?.tools || [];
+}
+
+/** 工具列表 + 调用指标的联合取数结果（ADR-0080） */
+export interface AgentToolsWithStats {
+  tools: SanitizedAgentTool[];
+  /**
+   * 各工具调用指标；**每个工具必有一项**（无调用记录的工具为零值形态）。
+   *
+   * `null` 表示**指标整体不可得**（服务端聚合失败），与「某工具零调用」是两种不同事实，
+   * 不得互相冒充 —— 调用方须把 null 呈现为「指标暂不可用」而非零值。
+   */
+  stats: Record<string, AgentToolStats> | null;
+}
+
+/**
+ * 一次请求取回工具列表与各工具调用指标（ADR-0080）。
+ *
+ * 卡片不再各自发起 stats 请求：单次加载的请求数由 `1 + N` 降为 1，
+ * 读路径扇出不再挤占写操作配额。
+ */
+export async function fetchAgentToolsWithStats(): Promise<AgentToolsWithStats> {
+  const response = await authFetch('/api/agent-tools?includeStats=1');
+
+  if (!response.ok) {
+    if (response.status === 429) {
+      throw new AgentToolApiError('请求过于频繁，请稍后再试', 429, 'TOO_MANY_REQUESTS');
+    }
+    const payload = await response.json().catch(() => ({ error: '获取工具列表失败' }));
+    throw new AgentToolApiError(
+      payload.error || '获取工具列表失败',
+      response.status,
+      payload.errorCode
+    );
+  }
+
+  const result = await response.json();
+  return {
+    tools: result.data?.tools || [],
+    // null 原样透传：它表示「指标整体不可得」，不能被压成空 map（那与「零调用」无法区分）
+    stats: result.data?.stats ?? null,
+  };
 }
 
 /**
@@ -195,14 +236,6 @@ export async function testAgentToolConnection(id: string): Promise<ProbeConnecti
 
   const result = await response.json();
   return result.data;
-}
-
-export interface AgentToolStats {
-  totalCalls: number;
-  successRate: number | null;
-  avgDurationMs: number | null;
-  lastCalledAt: string | null;
-  lastErrorSummary: string | null;
 }
 
 export interface AgentToolLogItem {

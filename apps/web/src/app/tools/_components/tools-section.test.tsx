@@ -113,6 +113,199 @@ describe('ToolsSection 我的工具板块', () => {
     cleanup();
   });
 
+  it('单次加载只发一次列表请求，且不逐工具发起 stats 请求（ADR-0080）', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            tools: [mockTool1, mockTool2],
+            stats: {
+              tool_1: {
+                totalCalls: 7,
+                successRate: 80,
+                avgDurationMs: 120,
+                lastCalledAt: '2026-10-01T12:00:00.000Z',
+                lastErrorSummary: null,
+              },
+              tool_2: {
+                totalCalls: 0,
+                successRate: null,
+                avgDurationMs: null,
+                lastCalledAt: null,
+                lastErrorSummary: null,
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByText('天气查询助手')).toBeInTheDocument();
+    });
+
+    const requestedUrls = fetchSpy.mock.calls.map((call: unknown[]) => String(call[0]));
+    expect(requestedUrls.filter((url: string) => url.includes('/api/agent-tools'))).toHaveLength(1);
+    expect(requestedUrls.some((url: string) => url.includes('/stats'))).toBe(false);
+    expect(requestedUrls.some((url: string) => url.includes('/logs'))).toBe(false);
+  });
+
+  it('列表下发的指标渲染到卡片上（总调次与成功率）', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            tools: [mockTool1],
+            stats: {
+              tool_1: {
+                totalCalls: 7,
+                successRate: 80,
+                avgDurationMs: 120,
+                lastCalledAt: '2026-10-01T12:00:00.000Z',
+                lastErrorSummary: '连接超时',
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/7/)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/80%/)).toBeInTheDocument();
+    expect(screen.getByText(/连接超时/)).toBeInTheDocument();
+  });
+
+  it('指标不可得时卡片显示「指标暂不可用」而非「暂无调用数据」', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ success: true, data: { tools: [mockTool1], stats: null } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tool-metrics-unavailable')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/指标暂不可用/)).toBeInTheDocument();
+    expect(screen.queryByText(/暂无调用数据/)).not.toBeInTheDocument();
+  });
+
+  it('map 中缺该 toolId 时按「指标不可得」处理，不得静默当作零调用', async () => {
+    // 服务端保证每个工具必有一项；此夹具模拟契约被破坏时的表现
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { tools: [mockTool1], stats: { tool_other: { totalCalls: 5, successRate: 80, avgDurationMs: 120, lastCalledAt: null, lastErrorSummary: null } } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tool-metrics-unavailable')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/暂无调用数据/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('tool-metrics-badge')).not.toBeInTheDocument();
+  });
+
+  it('编辑已有工具后其调用指标不被重置为零值', async () => {
+    // 列表响应：该工具已有 12 次调用
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            tools: [mockTool1],
+            stats: {
+              tool_1: {
+                totalCalls: 12,
+                successRate: 75,
+                avgDurationMs: 130,
+                lastCalledAt: '2026-10-01T12:00:00.000Z',
+                lastErrorSummary: null,
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tool-metrics-badge')).toHaveTextContent('12');
+    });
+
+    // 打开编辑抽屉并保存（编辑不改调用记录，指标必须沿用原快照）
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: { tool: { ...mockTool1, name: '天气查询助手（改名）' } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /编辑 天气查询助手/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '保存工具' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('天气查询助手（改名）')).toBeInTheDocument();
+    });
+
+    // 指标仍是 12 次，不得被重置为「零调用」
+    expect(screen.getByTestId('tool-metrics-badge')).toHaveTextContent('12');
+    expect(screen.queryByText(/暂无调用数据/)).not.toBeInTheDocument();
+  });
+
+  it('零调用工具显示「暂无调用数据」，与「指标不可得」严格区分', async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            tools: [mockTool1],
+            stats: {
+              tool_1: {
+                totalCalls: 0,
+                successRate: null,
+                avgDurationMs: null,
+                lastCalledAt: null,
+                lastErrorSummary: null,
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/暂无调用数据/)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('tool-metrics-unavailable')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('tool-metrics-badge')).not.toBeInTheDocument();
+  });
+
   it('列表渲染：正常展示工具列表信息（显示名、调用名、URL 域名、方法徽章、凭证标识）', async () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ success: true, data: { tools: [mockTool1, mockTool2] } }), {
@@ -553,6 +746,13 @@ describe('ToolsSection 我的工具板块', () => {
       expect(screen.getByText('飞书群机器人')).toBeInTheDocument();
       expect(screen.getByText('wh_feishu_bot')).toBeInTheDocument();
     });
+
+    // 9. 新建工具必然零调用：卡片显示「暂无调用数据」而非「指标暂不可用」
+    //    （创建接口不返回指标，若不补零值形态，列表快照缺该 toolId → 卡片拿到 undefined）
+    await waitFor(() => {
+      expect(screen.getByText(/暂无调用数据/)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('tool-metrics-unavailable')).not.toBeInTheDocument();
   });
 
   it('工单05 / P1-9：从模板创建钉钉群机器人 → 预填表单 → 仅填 URL 即可保存成功', async () => {
@@ -773,5 +973,55 @@ describe('ToolsSection 我的工具板块', () => {
     const drawer = await screen.findByTestId('tool-logs-drawer');
     expect(drawer).toBeInTheDocument();
     expect(screen.getByText('天气查询助手 · 调用记录')).toBeInTheDocument();
+  });
+
+  it('抽屉铺底用列表下发的指标，卡片与抽屉健康概览数值一致（US-5）', async () => {
+    // /stats 与 /logs 一律悬而不决：只观察「自取返回前」的抽屉首屏，
+    // 该首屏必须来自列表响应下发的同一份指标，与卡片徽章同源同值
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/stats') || urlStr.includes('/logs')) {
+        return new Promise(() => {});
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            tools: [mockTool1],
+            stats: {
+              tool_1: {
+                totalCalls: 5,
+                successRate: 80,
+                avgDurationMs: 120,
+                lastCalledAt: '2026-10-10T12:00:00.000Z',
+                lastErrorSummary: '连接超时',
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    render(<ToolsSection />);
+
+    await waitFor(() => {
+      expect(screen.getByText('天气查询助手')).toBeInTheDocument();
+    });
+
+    // 卡片徽章展示列表下发的总调次
+    expect(screen.getByTestId('tool-metrics-badge')).toHaveTextContent('5');
+
+    fireEvent.click(screen.getByRole('button', { name: /调用记录/ }));
+
+    const drawer = await screen.findByTestId('tool-logs-drawer');
+    expect(drawer).toBeInTheDocument();
+
+    // 抽屉健康概览与卡片徽章同值同源
+    await waitFor(() => {
+      expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('5');
+    });
+    // 抽屉内也展示同一成功率（卡片与抽屉各一处 80%，用 getAllByText 限定两处）
+    expect(screen.getAllByText('80%')).toHaveLength(2);
   });
 });

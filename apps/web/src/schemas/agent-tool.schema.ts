@@ -198,3 +198,18 @@ export interface SanitizedAgentTool {
   createdAt: string | Date;
   updatedAt: string | Date;
 }
+
+/**
+ * Webhook 工具调用指标（API 响应契约，服务端聚合与前端消费共用）
+ *
+ * 口径（ADR-0080）：totalCalls 含待审批记录；successRate 与 avgDurationMs 的分母只取
+ * 已结算记录（排除待审批，计入跳过与安全拦截）；lastErrorSummary 取最近一条已结算且
+ * 非成功的记录。指标不可得与「该工具从未被调用」是两种不同事实，须分别呈现。
+ */
+export interface AgentToolStats {
+  totalCalls: number;
+  successRate: number | null;
+  avgDurationMs: number | null;
+  lastCalledAt: string | null;
+  lastErrorSummary: string | null;
+}

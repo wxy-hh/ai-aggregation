@@ -6,6 +6,8 @@
  *   - 越权或工具不存在：返回 404
  *   - 无调用数据：除零保护，返回 totalCalls: 0 与 null 指标
  *   - 有调用数据：返回 totalCalls、successRate、avgDurationMs、lastCalledAt、lastErrorSummary
+ *
+ * 指标来源与列表端点**共用**共享聚合模块（ADR-0080），口径由代码结构保证唯一。
  */
 
 import { NextRequest } from 'next/server';
@@ -14,7 +16,7 @@ import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
 import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
-import { formatToolCallErrorSummary } from '../../_lib/observability';
+import { aggregateToolMetrics } from '../../_lib/tool-metrics';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -40,66 +42,18 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return ApiError.notFound('工具不存在');
     }
 
-    // 查询该工具在当前用户下的调用审计记录（按时间倒序）
-    const calls = await prisma.webhookToolCall.findMany({
-      where: {
-        toolId: id,
-        userId: user.id,
-      },
-      orderBy: {
-        createdAt: 'desc',
-      },
-    });
+    // 指标聚合与列表端点共用同一实现（ADR-0080）：口径由代码结构保证唯一，
+    // 而非靠两处各自实现后比对断言对齐
+    const aggregated = await aggregateToolMetrics(user.id, [id]);
+    const stats = aggregated.get(id) ?? {
+      totalCalls: 0,
+      successRate: null,
+      avgDurationMs: null,
+      lastCalledAt: null,
+      lastErrorSummary: null,
+    };
 
-    const totalCalls = calls.length;
-
-    // 0 次调用时除零保护，避免 NaN
-    if (totalCalls === 0) {
-      return createSuccessResponse({
-        totalCalls: 0,
-        successRate: null,
-        avgDurationMs: null,
-        lastCalledAt: null,
-        lastErrorSummary: null,
-      });
-    }
-
-    // pending_approval 是「等待用户确认」的中间态，不是调用结果（ADR-0041）：
-    // 不计入成功率/平均耗时的分母，也不作为最近失败原因；totalCalls 仍含它，
-    // 使「有 pending 无后续执行」可被推断为被拒绝或已过期
-    const settledCalls = calls.filter((call) => call.outcome !== 'pending_approval');
-    const settledCount = settledCalls.length;
-
-    const successCalls = settledCalls.filter((call) => call.outcome === 'success').length;
-    const successRate =
-      settledCount === 0
-        ? null
-        : // 保留至多一位小数，若整除则为整数
-          Math.round((successCalls / settledCount) * 100 * 10) / 10;
-
-    const avgDurationMs =
-      settledCount === 0
-        ? null
-        : Math.round(
-            settledCalls.reduce((acc, call) => acc + (call.durationMs || 0), 0) / settledCount
-          );
-
-    const lastCalledAt = calls[0].createdAt instanceof Date
-      ? calls[0].createdAt.toISOString()
-      : new Date(calls[0].createdAt).toISOString();
-
-    const latestFailed = settledCalls.find((call) => call.outcome !== 'success');
-    const lastErrorSummary = latestFailed
-      ? formatToolCallErrorSummary(latestFailed)
-      : null;
-
-    return createSuccessResponse({
-      totalCalls,
-      successRate,
-      avgDurationMs,
-      lastCalledAt,
-      lastErrorSummary,
-    });
+    return createSuccessResponse(stats);
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);

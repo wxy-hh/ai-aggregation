@@ -15,6 +15,8 @@ vi.mock('./client', () => ({
 import {
   fetchAgentToolStats,
   fetchAgentToolLogs,
+  fetchAgentTools,
+  fetchAgentToolsWithStats,
   AgentToolApiError,
 } from './agent-tools';
 
@@ -104,6 +106,110 @@ describe('agent-tools client stats & logs API', () => {
 
       await fetchAgentToolLogs('tool_123');
       expect(mocks.authFetch).toHaveBeenCalledWith('/api/agent-tools/tool_123/logs');
+    });
+  });
+
+  describe('fetchAgentToolsWithStats（ADR-0080 单次取数）', () => {
+    /** 列表响应中的单个工具夹具 */
+    const mockTool = {
+      id: 'tool_1',
+      userId: 'user_1',
+      name: '查询订单',
+      callName: 'query_order',
+      description: '描述',
+      url: 'https://api.example.com/orders',
+      method: 'POST',
+      authHeaderName: null,
+      hasAuthHeaderValue: false,
+      params: [],
+      enabled: true,
+      requiresApproval: false,
+      createdAt: '2026-10-01T12:00:00.000Z',
+      updatedAt: '2026-10-01T12:00:00.000Z',
+    };
+
+    it('请求带 includeStats=1 的列表端点并返回工具与指标', async () => {
+      const mockStats = {
+        tool_1: {
+          totalCalls: 3,
+          successRate: 66.7,
+          avgDurationMs: 120,
+          lastCalledAt: '2026-10-10T12:00:00.000Z',
+          lastErrorSummary: '连接超时',
+        },
+      };
+
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { tools: [mockTool], stats: mockStats } }),
+      });
+
+      const res = await fetchAgentToolsWithStats();
+
+      expect(mocks.authFetch).toHaveBeenCalledWith('/api/agent-tools?includeStats=1');
+      expect(res.tools).toHaveLength(1);
+      expect(res.stats?.tool_1.totalCalls).toBe(3);
+      expect(res.stats?.tool_1.lastErrorSummary).toBe('连接超时');
+    });
+
+    it('服务端返回 stats=null 时原样透传 null（指标整体不可得 ≠ 零调用）', async () => {
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { tools: [mockTool], stats: null } }),
+      });
+
+      const res = await fetchAgentToolsWithStats();
+
+      // 不得被压成空 map：那会让调用方把「不可得」误当作「零调用」
+      expect(res.stats).toBeNull();
+      expect(res.tools).toHaveLength(1);
+    });
+
+    it('遭遇 429 限流时抛出对应 AgentToolApiError', async () => {
+      mocks.authFetch.mockResolvedValue({ ok: false, status: 429 });
+
+      await expect(fetchAgentToolsWithStats()).rejects.toThrow(AgentToolApiError);
+      await expect(fetchAgentToolsWithStats()).rejects.toThrow('请求过于频繁，请稍后再试');
+    });
+
+    it('非 429 失败时透传服务端的中文错误文案与状态码', async () => {
+      mocks.authFetch.mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: async () => ({ error: '工具列表服务暂不可用', errorCode: 'SERVICE_UNAVAILABLE' }),
+      });
+
+      await expect(fetchAgentToolsWithStats()).rejects.toThrow('工具列表服务暂不可用');
+
+      const error = await fetchAgentToolsWithStats().catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(AgentToolApiError);
+      expect((error as AgentToolApiError).statusCode).toBe(503);
+      expect((error as AgentToolApiError).errorCode).toBe('SERVICE_UNAVAILABLE');
+    });
+
+    it('响应体不可解析时退回到默认中文错误文案', async () => {
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => {
+          throw new Error('响应体不是 JSON');
+        },
+      });
+
+      await expect(fetchAgentToolsWithStats()).rejects.toThrow('获取工具列表失败');
+    });
+
+    it('fetchAgentTools 仍请求不带参数的列表端点（对话页零影响）', async () => {
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { tools: [] } }),
+      });
+
+      await fetchAgentTools();
+      expect(mocks.authFetch).toHaveBeenCalledWith('/api/agent-tools');
     });
   });
 });

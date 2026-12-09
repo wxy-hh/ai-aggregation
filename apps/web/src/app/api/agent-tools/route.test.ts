@@ -63,6 +63,8 @@ const mocks = vi.hoisted(() => {
     toolFindUnique: vi.fn(),
     toolCount: vi.fn(),
     toolCreate: vi.fn(),
+    toolCallGroupBy: vi.fn(),
+    queryRaw: vi.fn(),
     check: vi.fn(),
   };
 });
@@ -78,6 +80,10 @@ vi.mock('@repo/db', () => ({
       count: mocks.toolCount,
       create: mocks.toolCreate,
     },
+    webhookToolCall: {
+      groupBy: mocks.toolCallGroupBy,
+    },
+    $queryRaw: mocks.queryRaw,
   },
 }));
 
@@ -97,9 +103,10 @@ import { signAccessToken } from '@/lib/auth/jwt';
 function createAuthedRequest(
   method: 'GET' | 'POST',
   body?: Record<string, unknown>,
-  token: string | null = signAccessToken('user_1', 'user')
+  token: string | null = signAccessToken('user_1', 'user'),
+  query = ''
 ) {
-  return new NextRequest('http://localhost/api/agent-tools', {
+  return new NextRequest(`http://localhost/api/agent-tools${query}`, {
     method,
     headers: {
       'content-type': 'application/json',
@@ -138,6 +145,8 @@ describe('/api/agent-tools 路由测试', () => {
       mocks.toolFindUnique,
       mocks.toolCount,
       mocks.toolCreate,
+      mocks.toolCallGroupBy,
+      mocks.queryRaw,
       mocks.check,
     ]) {
       mock.mockReset();
@@ -241,6 +250,110 @@ describe('/api/agent-tools 路由测试', () => {
         true,
         false,
       ]);
+    });
+
+    describe('includeStats=1（单次取数契约）', () => {
+      const toolBase = {
+        userId: 'user_1',
+        description: '描述',
+        url: 'https://api.example.com/orders',
+        authHeaderName: null,
+        authHeaderValueEnc: null,
+        params: [],
+        enabled: true,
+        requiresApproval: false,
+        createdAt: new Date('2026-10-02T10:00:00Z'),
+        updatedAt: new Date('2026-10-02T10:00:00Z'),
+      };
+
+      /** 模拟 groupBy 按 (toolId, outcome) 分组返回的聚合行 */
+      function groupRow(
+        toolId: string,
+        outcome: string,
+        count: number,
+        durationSum: number,
+        lastAt: string
+      ) {
+        return {
+          toolId,
+          outcome,
+          _count: { _all: count },
+          _sum: { durationMs: durationSum },
+          _max: { createdAt: new Date(lastAt) },
+        };
+      }
+
+      beforeEach(() => {
+        mocks.toolFindMany.mockResolvedValue([
+          { ...toolBase, id: 'tool_a', name: '甲', callName: 'tool_a', method: 'GET' },
+        ]);
+        mocks.toolCallGroupBy.mockResolvedValue([
+          groupRow('tool_a', 'success', 2, 300, '2026-10-10T10:00:00.000Z'),
+          groupRow('tool_a', 'failed', 1, 200, '2026-10-10T10:05:00.000Z'),
+        ]);
+        mocks.queryRaw.mockResolvedValue([
+          { toolId: 'tool_a', outcome: 'failed', errorKind: 'timeout', statusCode: 504 },
+        ]);
+      });
+
+      it('不带 includeStats 时响应不含 stats 键，且不触发聚合查询', async () => {
+        const res = await GET(createAuthedRequest('GET'));
+
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.data.tools).toHaveLength(1);
+        expect('stats' in json.data).toBe(false);
+        expect(mocks.toolCallGroupBy).not.toHaveBeenCalled();
+        expect(mocks.queryRaw).not.toHaveBeenCalled();
+      });
+
+      it('带 includeStats=1 时一次返回工具列表与各工具指标，且每工具都有一项', async () => {
+        const res = await GET(createAuthedRequest('GET', undefined, undefined, '?includeStats=1'));
+
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.data.tools).toHaveLength(1);
+        expect(Object.keys(json.data.stats)).toEqual(['tool_a']);
+        expect(json.data.stats.tool_a.totalCalls).toBe(3);
+        expect(json.data.stats.tool_a.successRate).toBeCloseTo(66.7, 1);
+        expect(json.data.stats.tool_a.avgDurationMs).toBe(167);
+        expect(json.data.stats.tool_a.lastCalledAt).toBe('2026-10-10T10:05:00.000Z');
+        expect(json.data.stats.tool_a.lastErrorSummary).toBe('连接超时');
+      });
+
+      it('带 includeStats=1 时聚合只发起一次分组查询与一次原始查询', async () => {
+        await GET(createAuthedRequest('GET', undefined, undefined, '?includeStats=1'));
+
+        expect(mocks.toolCallGroupBy).toHaveBeenCalledTimes(1);
+        expect(mocks.queryRaw).toHaveBeenCalledTimes(1);
+      });
+
+      it('聚合查询失败时工具列表照常返回且 stats 为 null（HTTP 200）', async () => {
+        mocks.toolCallGroupBy.mockRejectedValueOnce(new Error('聚合查询超时'));
+
+        const res = await GET(createAuthedRequest('GET', undefined, undefined, '?includeStats=1'));
+
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.data.tools).toHaveLength(1);
+        expect(json.data.stats).toBeNull();
+      });
+
+      it('工具无任何调用记录时给出零值指标项', async () => {
+        mocks.toolCallGroupBy.mockResolvedValueOnce([]);
+        mocks.queryRaw.mockResolvedValueOnce([]);
+
+        const res = await GET(createAuthedRequest('GET', undefined, undefined, '?includeStats=1'));
+        const json = await res.json();
+
+        expect(json.data.stats.tool_a).toEqual({
+          totalCalls: 0,
+          successRate: null,
+          avgDurationMs: null,
+          lastCalledAt: null,
+          lastErrorSummary: null,
+        });
+      });
     });
   });
 

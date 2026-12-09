@@ -14,7 +14,7 @@
  * - 编辑与删除入口（移动端热区 ≥44px，无 hover 依赖）。
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   Globe,
   KeyRound,
@@ -36,7 +36,6 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import {
   testAgentToolConnection,
-  fetchAgentToolStats,
   type SanitizedAgentTool,
   type ProbeConnectionResult,
   type AgentToolStats,
@@ -49,7 +48,15 @@ interface ToolCardProps {
   onDelete: (tool: SanitizedAgentTool) => void;
   onToggleEnabled: (tool: SanitizedAgentTool, nextEnabled: boolean) => Promise<void>;
   onViewLogs?: (tool: SanitizedAgentTool) => void;
-  initialStats?: AgentToolStats | null;
+  /**
+   * 该工具的调用指标（ADR-0080：由列表接口随列表一次下发）。
+   *
+   * - `undefined`：**指标不可得**（聚合失败）——显示「指标暂不可用」；
+   * - 对象：指标快照，其中 `totalCalls === 0` 表示该工具从未被调用 —— 显示「暂无调用数据」。
+   *
+   * 二者是不同事实，不得互相冒充（GLOSSARY `ToolCallMetrics`）。
+   */
+  initialStats?: AgentToolStats;
 }
 
 export function ToolCard({
@@ -64,30 +71,8 @@ export function ToolCard({
   const [testResult, setTestResult] = useState<ProbeConnectionResult | null>(null);
   const [isToggling, setIsToggling] = useState(false);
 
-  // 工具调用统计观测指标（工单 03）
-  const [stats, setStats] = useState<AgentToolStats | null>(initialStats ?? null);
-  const [statsLoading, setStatsLoading] = useState(false);
-
-  useEffect(() => {
-    if (initialStats !== undefined) return;
-    let cancelled = false;
-    setStatsLoading(true);
-
-    fetchAgentToolStats(tool.id)
-      .then((data) => {
-        if (!cancelled) setStats(data);
-      })
-      .catch(() => {
-        // 静默降级：观测统计拉取失败不影响卡片主要配置与操作
-      })
-      .finally(() => {
-        if (!cancelled) setStatsLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [tool.id, initialStats]);
+  // 工具调用统计观测指标（工单 03 · ADR-0080）：随列表一次下发，卡片不再自行取数
+  const stats = initialStats;
 
   const hostname = extractHostname(tool.url);
   const paramCount = Array.isArray(tool.params) ? tool.params.length : 0;
@@ -121,6 +106,7 @@ export function ToolCard({
 
   return (
     <div
+      data-testid="tool-card"
       className={cn(
         'group relative flex flex-col justify-between overflow-hidden rounded-[20px] border border-slate-900/[0.08] bg-white p-5 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.04)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_20px_-8px_rgba(15,23,42,0.08)] dark:border-white/10 dark:bg-white/[0.04] dark:shadow-none dark:hover:border-white/15'
       )}
@@ -194,16 +180,23 @@ export function ToolCard({
           {tool.description}
         </p>
 
-        {/* 观测回流指标展示（工单 03） */}
+        {/* 观测回流指标展示（工单 03 · ADR-0080） */}
         <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px]">
-          {statsLoading && !stats ? (
-            <span className="inline-flex items-center gap-1 text-slate-400">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              加载指标中…
+          {stats === undefined ? (
+            /* 指标不可得（聚合失败）：与「暂无调用数据」是两种不同事实，不得互相冒充 */
+            <span
+              data-testid="tool-metrics-unavailable"
+              className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 font-medium text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              指标暂不可用
             </span>
-          ) : stats && stats.totalCalls > 0 ? (
+          ) : stats.totalCalls > 0 ? (
             <>
-              <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700 dark:bg-white/[0.08] dark:text-slate-300">
+              <span
+                data-testid="tool-metrics-badge"
+                className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700 dark:bg-white/[0.08] dark:text-slate-300"
+              >
                 调用 <span className="font-mono font-semibold ml-0.5">{stats.totalCalls}</span> 次
               </span>
 

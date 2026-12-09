@@ -36,10 +36,11 @@ import {
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth-store';
 import {
-  fetchAgentTools,
+  fetchAgentToolsWithStats,
   updateAgentTool,
   deleteAgentTool,
   type SanitizedAgentTool,
+  type AgentToolStats,
 } from '@/lib/api/agent-tools';
 import { ToolCard } from './tool-card';
 import { ToolDrawer } from './tool-drawer';
@@ -60,6 +61,13 @@ export function ToolsSection() {
   const authStatus = useAuthStore((s) => s.status);
 
   const [tools, setTools] = useState<SanitizedAgentTool[]>([]);
+  /**
+   * 各工具调用指标（ADR-0080：随列表一次下发）。
+   *
+   * - `undefined`：**指标不可得**（服务端聚合失败，响应 `stats === null`）——卡片显示「指标暂不可用」；
+   * - map：指标快照；某工具不在 map 中（不应发生，服务端保证每工具必有一项）同样按不可得处理。
+   */
+  const [statsByTool, setStatsByTool] = useState<Record<string, AgentToolStats> | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,7 +87,7 @@ export function ToolsSection() {
   const [deletingTool, setDeletingTool] = useState<SanitizedAgentTool | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // 加载工具列表
+  // 加载工具列表（连同各工具调用指标，一次请求取回）
   const loadTools = useCallback(async () => {
     if (!accessToken || authStatus !== 'ready') {
       setLoading(false);
@@ -89,8 +97,11 @@ export function ToolsSection() {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchAgentTools();
+      const { tools: data, stats } = await fetchAgentToolsWithStats();
       setTools(data);
+      // stats 为 null 表示「指标整体不可得」，与「某工具零调用」是两种不同事实：
+      // 前者按不可得呈现，后者才是零值形态
+      setStatsByTool(stats ?? undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : '获取工具列表失败');
     } finally {
@@ -168,8 +179,13 @@ export function ToolsSection() {
     setIsDrawerOpen(true);
   };
 
-  // 保存完成回调
+  // 保存完成回调（新建与编辑共用）
   const handleToolSaved = (savedTool: SanitizedAgentTool) => {
+    // 判定「编辑已有工具」还是「新建」：编辑不影响调用记录，指标沿用原快照；
+    // 新建工具必然从未被调用，指标是确定的零值形态（ADR-0080 决策 4/5）。
+    // handleToolSaved 每次渲染重建，故此处读到的 tools 即当前列表。
+    const existed = tools.some((item) => item.id === savedTool.id);
+
     setTools((prev) => {
       const index = prev.findIndex((item) => item.id === savedTool.id);
       if (index >= 0) {
@@ -179,6 +195,22 @@ export function ToolsSection() {
       }
       return [savedTool, ...prev];
     });
+
+    if (existed) return;
+
+    // 新建工具的指标须以零值形态补入列表快照的 map：若不在此补入，
+    // map 里缺该 toolId，卡片会拿到 undefined 而被呈现为「指标暂不可用」——
+    // 把「零调用」冒充成「不可得」。创建接口不返回指标，故按「新建即零调用」补齐。
+    setStatsByTool((prev) => ({
+      ...(prev ?? {}),
+      [savedTool.id]: {
+        totalCalls: 0,
+        successRate: null,
+        avgDurationMs: null,
+        lastCalledAt: null,
+        lastErrorSummary: null,
+      },
+    }));
   };
 
   // 确认删除
@@ -356,6 +388,7 @@ export function ToolsSection() {
                 <ToolCard
                   key={tool.id}
                   tool={tool}
+                  initialStats={statsByTool?.[tool.id]}
                   onEdit={handleOpenEdit}
                   onDelete={(t) => setDeletingTool(t)}
                   onToggleEnabled={handleToggleEnabled}
@@ -394,6 +427,7 @@ export function ToolsSection() {
           if (!open) setLogsTool(null);
         }}
         tool={logsTool}
+        initialStats={logsTool ? statsByTool?.[logsTool.id] : undefined}
       />
 
       {/* 删除二次确认弹层 */}

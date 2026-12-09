@@ -12,7 +12,7 @@
  * - 遵循移动端红线规范，触控热区 ≥44px。
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   X,
   RefreshCw,
@@ -82,13 +82,22 @@ export function ToolLogsDrawer({
   tool,
   initialStats,
 }: ToolLogsDrawerProps) {
-  const [stats, setStats] = useState<AgentToolStats | null>(initialStats ?? null);
+  const [stats, setStats] = useState<AgentToolStats | null>(null);
   const [logs, setLogs] = useState<AgentToolLogItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // 抽屉自取最新指标；自取返回前先用列表快照铺底（ADR-0080），
+  // 使抽屉首屏与卡片同源，不出现「-」空档
+  const shownStats = stats ?? initialStats ?? null;
+
+  // 自取请求序号：只有最后一次请求的结果才允许落地，
+  // 否则快速切换工具时，上一轮 in-flight 响应会串显到新工具上
+  const requestSeqRef = useRef(0);
+
   const loadData = useCallback(async () => {
     if (!tool) return;
+    const seq = (requestSeqRef.current += 1);
     setLoading(true);
     setError(null);
     try {
@@ -96,19 +105,26 @@ export function ToolLogsDrawer({
         fetchAgentToolStats(tool.id),
         fetchAgentToolLogs(tool.id, { limit: 50 }),
       ]);
+      // 已被更新的请求取代：丢弃本次结果
+      if (seq !== requestSeqRef.current) return;
       setStats(statsRes);
       setLogs(logsRes.logs);
     } catch (err) {
+      if (seq !== requestSeqRef.current) return;
       setError(err instanceof Error ? err.message : '获取调用记录失败');
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) setLoading(false);
     }
   }, [tool]);
 
   useEffect(() => {
     if (open && tool) {
+      // 切换工具时清空上一工具的自取结果，避免短暂串显别的工具的数值
+      setStats(null);
       void loadData();
     } else if (!open) {
+      // 关闭抽屉：作废在途请求，避免其在 reopen 后落地
+      requestSeqRef.current += 1;
       setLogs([]);
       setError(null);
     }
@@ -173,32 +189,39 @@ export function ToolLogsDrawer({
             </div>
 
             <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              <div className="rounded-xl bg-white p-3 shadow-xs dark:bg-white/[0.04]">
+              <div
+                data-testid="tool-logs-health"
+                className="rounded-xl bg-white p-3 shadow-xs dark:bg-white/[0.04]"
+              >
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">调用总数</div>
                 <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-white">
-                  {stats ? stats.totalCalls : '-'}
+                  {shownStats ? shownStats.totalCalls : '-'}
                 </div>
               </div>
 
               <div className="rounded-xl bg-white p-3 shadow-xs dark:bg-white/[0.04]">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">成功率</div>
                 <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-white">
-                  {stats && stats.successRate !== null ? `${stats.successRate}%` : '暂无'}
+                  {shownStats && shownStats.successRate !== null
+                    ? `${shownStats.successRate}%`
+                    : '暂无'}
                 </div>
               </div>
 
               <div className="rounded-xl bg-white p-3 shadow-xs dark:bg-white/[0.04]">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">平均耗时</div>
                 <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-white">
-                  {stats && stats.avgDurationMs !== null ? `${stats.avgDurationMs}ms` : '暂无'}
+                  {shownStats && shownStats.avgDurationMs !== null
+                    ? `${shownStats.avgDurationMs}ms`
+                    : '暂无'}
                 </div>
               </div>
             </div>
 
-            {stats?.lastErrorSummary && (
+            {shownStats?.lastErrorSummary && (
               <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                <span>最近失败原因：{stats.lastErrorSummary}</span>
+                <span>最近失败原因：{shownStats.lastErrorSummary}</span>
               </div>
             )}
           </div>

@@ -157,4 +157,235 @@ describe('ToolLogsDrawer 调用记录抽屉', () => {
     fireEvent.click(closeBtn);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  describe('initialStats 铺底（ADR-0080）', () => {
+    /** 自取请求悬而不决，用于观察自取返回前的首屏 */
+    function pendingSelfFetch() {
+      mockFetchStats.mockReturnValue(new Promise(() => {}));
+      mockFetchLogs.mockReturnValue(new Promise(() => {}));
+    }
+
+    it('自取返回前先用列表快照铺底，不出现「-」空档', () => {
+      pendingSelfFetch();
+
+      render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+          initialStats={{
+            totalCalls: 12,
+            successRate: 75,
+            avgDurationMs: 180,
+            lastCalledAt: '2026-10-10T15:30:00.000Z',
+            lastErrorSummary: '连接超时',
+          }}
+        />
+      );
+
+      const health = screen.getByTestId('tool-logs-health');
+      expect(health).toHaveTextContent('12');
+      expect(screen.getByText('75%')).toBeInTheDocument();
+      expect(screen.getByText('180ms')).toBeInTheDocument();
+      expect(screen.getByText(/最近失败原因：连接超时/)).toBeInTheDocument();
+    });
+
+    it('自取返回后以自取的最新值为准，覆盖列表快照', async () => {
+      mockFetchStats.mockResolvedValueOnce({
+        totalCalls: 20,
+        successRate: 90,
+        avgDurationMs: 240,
+        lastCalledAt: '2026-10-11T15:30:00.000Z',
+        lastErrorSummary: null,
+      });
+      mockFetchLogs.mockResolvedValueOnce({
+        logs: [],
+        total: 0,
+        hasMore: false,
+      });
+
+      render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+          initialStats={{
+            totalCalls: 12,
+            successRate: 75,
+            avgDurationMs: 180,
+            lastCalledAt: '2026-10-10T15:30:00.000Z',
+            lastErrorSummary: null,
+          }}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('20');
+      });
+      expect(screen.getByText('90%')).toBeInTheDocument();
+    });
+
+    it('无列表快照时首屏显示占位符「-」', () => {
+      pendingSelfFetch();
+
+      render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+        />
+      );
+
+      expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('-');
+    });
+
+    it('无最近失败原因时不渲染该提示条（不得出现空的红条）', async () => {
+      mockFetchStats.mockResolvedValueOnce({
+        totalCalls: 12,
+        successRate: 100,
+        avgDurationMs: 130,
+        lastCalledAt: '2026-10-10T15:30:00.000Z',
+        lastErrorSummary: null,
+      });
+      mockFetchLogs.mockResolvedValueOnce({ logs: [], total: 0, hasMore: false });
+
+      render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('12');
+      });
+      expect(screen.queryByText(/最近失败原因/)).not.toBeInTheDocument();
+    });
+  });
+
+  describe('切换工具时的在途请求守卫', () => {
+    it('上一轮自取在途时切换工具，旧响应不得落到新工具上', async () => {
+      const otherTool: SanitizedAgentTool = { ...mockTool, id: 'tool_drawer_test_2', name: '另一个工具' };
+
+      // 首轮自取延迟返回；第二轮立即返回，值为 99
+      let resolveFirst: ((value: unknown) => void) | undefined;
+      mockFetchStats
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+        )
+        .mockResolvedValueOnce({
+          totalCalls: 99,
+          successRate: null,
+          avgDurationMs: null,
+          lastCalledAt: null,
+          lastErrorSummary: null,
+        });
+      mockFetchLogs.mockResolvedValue({ logs: [], total: 0, hasMore: false });
+
+      const { rerender } = render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+        />
+      );
+
+      // 切换到另一个工具：触发第二轮自取
+      rerender(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={otherTool}
+        />
+      );
+
+      // 第二轮（当前工具）的结果先落地
+      await waitFor(() => {
+        expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('99');
+      });
+
+      // 首轮（旧工具）的响应此刻才回来 —— 必须被丢弃，不得覆盖当前工具的数值
+      resolveFirst?.({
+        totalCalls: 11,
+        successRate: null,
+        avgDurationMs: null,
+        lastCalledAt: null,
+        lastErrorSummary: null,
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('99');
+      });
+      expect(screen.getByTestId('tool-logs-health')).not.toHaveTextContent('11');
+    });
+
+    it('自取失败时展示错误文案，不静默吞错', async () => {
+      mockFetchStats.mockRejectedValueOnce(new Error('获取统计失败'));
+      mockFetchLogs.mockRejectedValueOnce(new Error('获取记录失败'));
+
+      render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('获取统计失败')).toBeInTheDocument();
+      });
+    });
+
+    it('被取代的旧请求失败时，不得把错误写到当前工具上', async () => {
+      const otherTool: SanitizedAgentTool = { ...mockTool, id: 'tool_drawer_test_2', name: '另一个工具' };
+
+      // 首轮自取以失败告终（延迟）；第二轮正常返回
+      let rejectFirst: ((reason: unknown) => void) | undefined;
+      mockFetchStats
+        .mockReturnValueOnce(
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+        )
+        .mockResolvedValueOnce({
+          totalCalls: 99,
+          successRate: null,
+          avgDurationMs: null,
+          lastCalledAt: null,
+          lastErrorSummary: null,
+        });
+      mockFetchLogs.mockResolvedValue({ logs: [], total: 0, hasMore: false });
+
+      const { rerender } = render(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={mockTool}
+        />
+      );
+
+      rerender(
+        <ToolLogsDrawer
+          open={true}
+          onOpenChange={onOpenChange}
+          tool={otherTool}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('99');
+      });
+
+      // 首轮（旧工具）此刻失败 —— 错误不得落到当前工具上
+      rejectFirst?.(new Error('旧工具的统计请求失败'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('99');
+      });
+      expect(screen.queryByText('旧工具的统计请求失败')).not.toBeInTheDocument();
+    });
+  });
 });
