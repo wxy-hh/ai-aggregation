@@ -78,6 +78,41 @@ describe('对话页面入口命令', () => {
     expect(state.currentConversationId).toBe(id);
   });
 
+  it('?historyId=&artifactId= 聚焦会话内真实存在的产物并展开工作台（跨端深链，工单 05）', () => {
+    const id = useConversationsStore.getState().createConversation('deepseek', 'deepseek-chat');
+    useConversationsStore.setState({ currentConversationId: null });
+    // 把产物写入会话（switchConversation 会从 conversation.artifacts 恢复到 chat-store）
+    useConversationsStore.getState().updateMessages(id, [{ id: 'm1', role: 'user', content: 'hi' }], [
+      {
+        id: 'art-42',
+        type: 'markdown',
+        title: '报告',
+        content: '正文',
+        status: 'complete',
+        createdAt: Date.now(),
+      },
+    ] as never);
+
+    conversationOrchestrator.enterChatFromUrl(`?historyId=${id}&artifactId=art-42`);
+
+    const chat = useChatStore.getState();
+    expect(chat.activeArtifactId).toBe('art-42');
+    expect(chat.isWorkspaceOpen).toBe(true);
+    expect(window.location.search).not.toContain('artifactId');
+  });
+
+  it('?historyId=&artifactId= 指向不存在的产物时不展开空白工作台（可证伪反态）', () => {
+    const id = useConversationsStore.getState().createConversation('deepseek', 'deepseek-chat');
+    useConversationsStore.setState({ currentConversationId: null });
+    useChatStore.getState().reset();
+
+    conversationOrchestrator.enterChatFromUrl(`?historyId=${id}&artifactId=__not_exist__`);
+
+    const chat = useChatStore.getState();
+    expect(chat.activeArtifactId).toBeNull();
+    expect(chat.isWorkspaceOpen).toBe(false);
+  });
+
   it('?historyId= 恢复历史会话正文', () => {
     useHistoryStore.getState().addItem(createChatHistoryItem('h-1'));
 

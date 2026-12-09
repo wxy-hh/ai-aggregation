@@ -60,6 +60,7 @@ import {
   projectRejectApproval,
   sanitizeToolCalls,
   hasRetainableContent,
+  syncPlanStepOnToolSuccess,
 } from './chat-projectors';
 
 // ==================== 类型定义 ====================
@@ -503,7 +504,12 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
       projectAndPersist((msgs) => projectToolCall(msgs, assistantId, call));
     },
     onToolResult: (result) => {
-      projectAndPersist((msgs) => projectToolResult(msgs, assistantId, result));
+      projectAndPersist((msgs) => {
+        const withResult = projectToolResult(msgs, assistantId, result);
+        // 写操作恢复请求 enablePlanning:false，服务端不会下发 plan_step_update；
+        // 由前端依 tool_result 把 running 步骤同步为 completed，供终态锁定判定（ADR-0083）。
+        return syncPlanStepOnToolSuccess(withResult.messages, assistantId, result);
+      });
     },
     onAgentNote: (accumulated) => {
       const delta = accumulated.slice(noteConsumed);

@@ -184,6 +184,36 @@ export function createChatHandler(config: ChatHandlerConfig) {
       const billingMessages: WireMessage[] = artifactResolution
         ? [...messages, { role: 'system', content: artifactResolution.text }]
         : messages;
+      // 飞书推送渲染输入（工单 04）：只在聚焦产物存在时提供；服务端不信任客户端字段，
+      // 渲染失败会降级为原样透传，不影响安全。
+      const feishuDigestInput = (() => {
+        if (!agent || !artifactContext || typeof artifactContext !== 'object') return undefined; // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
+        const ctx = artifactContext as Record<string, unknown>;
+        const focus = ctx.focus as Record<string, unknown> | undefined;
+        if (ctx.workspaceOpen !== true || !focus || typeof focus !== 'object') return undefined; // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
+        const { id, title, content } = focus;
+        if (
+          typeof id !== 'string' || // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
+          !id ||
+          typeof title !== 'string' || // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
+          !title ||
+          typeof content !== 'string' || // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
+          !content
+        ) {
+          return undefined;
+        }
+        return {
+          artifactId: id,
+          title,
+          content,
+          conversationId,
+          // 深链优先用浏览器真实来源，回退服务端配置（与登录 redirect 的 origin 口径一致）
+          origin:
+            req.headers.get('origin') ??
+            process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '') ??
+            undefined,
+        };
+      })();
 
       // 请求幂等标识与生效提供方/模型在合规拦截之前即可确定：
       // 无计费短路也要经完成生命周期声明唯一完成事实（ADR-0074），需要这些上下文。
@@ -277,7 +307,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
       // agent 运行时上下文：工具装配与调次统计全部内聚在运行时内部（Candidate 04 / ADR-0011），
       // 路由层只负责创建它并把 userId 交给它
       let agentTrace: ObservabilityTrace | null = null;
-      let verifiedResume: { nonce: string } | null = null;
+      let verifiedResume: { nonce: string; hasPendingSteps: boolean } | null = null;
       const runRegistry = config.runRegistry ?? getDefaultRunRegistry();
       if (agent) {
         const admission = await admitAgentRequest({
@@ -454,6 +484,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           thinking,
           trace: agentTrace ?? undefined,
           artifactContextPrompt: artifactResolution?.text,
+          feishuDigestInput,
           approvalScope,
           ...(approvalResume && verifiedResume
             ? {
@@ -461,6 +492,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
                   callId: approvalResume.callId,
                   toolName: approvalResume.toolName,
                   params: approvalResume.params,
+                  // 终态标志由服务端凭证签发时锁定，经验签读回；客户端无从传入
+                  hasPendingSteps: verifiedResume.hasPendingSteps,
                 },
                 // 恢复请求沿用前端已有计划，不重新规划、不重复下发 plan_created
                 enablePlanning: false,

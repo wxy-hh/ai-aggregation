@@ -19,7 +19,7 @@ import type { WireMessage } from '@repo/shared';
 import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
 import { createToolRegistry } from '@/lib/agent/registry';
 import { AGENT_MAX_TOOL_CALLS_PER_ROUND } from './agent-config';
-import { runAgent } from './agent-runner';
+import { computeHasPendingSteps, runAgent } from './agent-runner';
 import { generateAgentPlan } from './planner';
 import { createAgentRuntimeContext } from './runtime-context';
 import { createAgentRuntimeScope, type AgentRuntimeScope } from './runtime-scope';
@@ -38,11 +38,15 @@ vi.mock('./evaluator', async (importOriginal) => {
   };
 });
 
+const { generateAgentPlanMock } = vi.hoisted(() => ({
+  generateAgentPlanMock: vi.fn(),
+}));
+
 vi.mock('./planner', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./planner')>();
   return {
     ...actual,
-    generateAgentPlan: vi.fn(async () => null),
+    generateAgentPlan: generateAgentPlanMock,
   };
 });
 
@@ -132,6 +136,7 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
     vi.clearAllMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockResolvedValue(null);
 
     fakeToolSpec = {
       name: 'test_tool',
@@ -616,6 +621,270 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
   });
 });
 
+describe('审批恢复 Fast Finish（ADR-0082）', () => {
+  let fakeToolSpec: AgentToolSpec;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockResolvedValue(null);
+    fakeToolSpec = {
+      name: 'wh_feishu_bot',
+      description: '飞书推送',
+      parameters: z.object({ msg_type: z.string(), content: z.string() }),
+      execute: vi.fn(async () => ({
+        ok: true,
+        contentForModel: '推送成功',
+        summaryForDisplay: '已送达飞书群',
+      })),
+    };
+  });
+
+  it('终态写操作恢复：工具执行一次、模型零调用、仍发出 tool_result 与 stream_end 完成态', async () => {
+    const registry = createToolRegistry([fakeToolSpec]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '确认推送' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-fast-finish',
+      runtime: await testRuntime(registry),
+      onFinish: onFinishMock,
+      enablePlanning: false,
+      resume: {
+        callId: 'call-1',
+        toolName: 'wh_feishu_bot',
+        params: { msg_type: 'text', content: '{"text":"报告摘要"}' },
+        hasPendingSteps: false,
+      },
+    });
+
+    const events = await readSseEvents(stream);
+    const types = events.map((e) => e.type);
+
+    // 工具真实执行一次
+    expect(fakeToolSpec.execute).toHaveBeenCalledTimes(1);
+    // 决策 / 质检 / 收尾三个模型节点均不触发
+    expect(streamTextMock).toHaveBeenCalledTimes(0);
+    expect(generateTextMock).toHaveBeenCalledTimes(0);
+    expect(evaluateAgentProgressMock).toHaveBeenCalledTimes(0);
+    // 完成态照常收口
+    expect(onFinishMock).toHaveBeenCalledTimes(1);
+    expect(types).toContain('tool_result');
+    expect(types.at(-1)).toBe('stream_end');
+  });
+
+  it('多步链式任务恢复：hasPendingSteps=true 时仍进入模型循环继续后续步骤', async () => {
+    const registry = createToolRegistry([fakeToolSpec]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    // 决策步产出文本，后续若进入收尾步也返回正常结果（避免 mock 耗尽走异常路径）
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({ textParts: ['后续周报总结'], response: { id: 'resp_next' } })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '确认推送' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-chained-resume',
+      runtime: await testRuntime(registry),
+      onFinish: onFinishMock,
+      enablePlanning: false,
+      resume: {
+        callId: 'call-2',
+        toolName: 'wh_feishu_bot',
+        params: { msg_type: 'text', content: '{"text":"报告摘要"}' },
+        hasPendingSteps: true,
+      },
+    });
+
+    await readSseEvents(stream);
+    // 工具只执行一次（恢复的那一笔），不因进入模型循环而重放
+    expect(fakeToolSpec.execute).toHaveBeenCalledTimes(1);
+    // 仍有后续步骤：进入模型循环（至少一次决策调用；次数取决于是否还需收尾步）
+    expect(streamTextMock).toHaveBeenCalled();
+    expect(streamTextMock.mock.calls[0][0].messages.length).toBeGreaterThan(0);
+  });
+
+  it('签发时按当前计划判定终态标志：只有 pending 后续步骤才算多步，running 的当前步骤不算', () => {
+    expect(computeHasPendingSteps(null)).toBe(false);
+    expect(computeHasPendingSteps(undefined)).toBe(false);
+    expect(computeHasPendingSteps({ steps: [{ status: 'completed' }] })).toBe(false);
+    // 被审批的当前步骤处于 running，不算「后续」（否则单步推送永远走不到 Fast Finish）
+    expect(computeHasPendingSteps({ steps: [{ status: 'running' }] })).toBe(false);
+    expect(computeHasPendingSteps({ steps: [{ status: 'running' }, { status: 'completed' }] })).toBe(false);
+    // 有 pending 即为多步（若 === 被变异为 !==，本断言失败）
+    expect(computeHasPendingSteps({ steps: [{ status: 'running' }, { status: 'pending' }] })).toBe(true);
+    expect(computeHasPendingSteps({ steps: [{ status: 'failed' }, { status: 'skipped' }] })).toBe(false);
+  });
+
+
+  it('Fast Path：首个决策即待审批写调用时丢弃假计划，无 plan_created 帧且签发终态标志', async () => {
+    // planner 返回 5 步假计划（含 pending），但首个决策是单个待审批写调用
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'plan-fake-5',
+      title: '推送飞书',
+      steps: [
+        { id: 's1', title: '确认 webhook', status: 'pending' },
+        { id: 's2', title: '校验地址', status: 'pending' },
+        { id: 's3', title: '转换格式', status: 'pending' },
+        { id: 's4', title: '调用发送', status: 'pending' },
+        { id: 's5', title: '确认结果', status: 'pending' },
+      ],
+    });
+    const approvingTool: AgentToolSpec = {
+      name: 'wh_feishu_bot',
+      description: '飞书推送',
+      parameters: z.object({}),
+      approval: { toolId: 'wh_1', host: 'open.feishu.cn', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const registry = createToolRegistry([approvingTool]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c-fastpath', toolName: 'wh_feishu_bot', input: {} }],
+        response: { id: 'resp_fastpath' },
+      })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '把报告推送到飞书' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-fastpath',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+    });
+
+    const events = await readSseEvents(stream);
+    // 假 5 步计划被丢弃：无 plan_created 帧
+    expect(events.some((e) => e.type === 'plan_created')).toBe(false);
+    // 审批卡正常出现
+    expect(events.some((e) => e.type === 'tool_approval_request')).toBe(true);
+    // 签发的凭证 p 缺省（终态单步）→ 恢复后走 Fast Finish
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { token?: string } }
+      | undefined;
+    const payload = JSON.parse(
+      Buffer.from(approval!.approval!.token!.split('.')[0], 'base64url').toString('utf8')
+    );
+    expect(payload.p).toBeUndefined();
+  });
+  it('飞书写操作签发前渲染正文：审批卡 params 是三段式最终内容，摘要模型失败时降级仍可推送', async () => {
+    const approvingTool: AgentToolSpec = {
+      name: 'wh_feishu_bot',
+      description: '飞书推送',
+      parameters: z.object({ msg_type: z.string(), content: z.string() }),
+      approval: { toolId: 'wh_1', host: 'open.feishu.cn', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    // 显式配置轻量摘要模型输出，验证「模型摘要被采用」路径（而非降级提取）
+    generateTextMock.mockResolvedValueOnce({ text: '1. 来自模型的结论\n2. 第二条模型结论' } as never);
+    const registry = createToolRegistry([approvingTool]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [
+          {
+            toolCallId: 'c-render',
+            toolName: 'wh_feishu_bot',
+            input: { msg_type: 'text', content: '{"text":"原始正文"}' },
+          },
+        ],
+        response: { id: 'resp_render' },
+      })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '把报告推送到飞书' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-render',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      feishuDigestInput: {
+        artifactId: 'art-1',
+        title: '深度调研报告',
+        content: '# 第一章 背景\n正文内容足够长\n## 第二章 结论\n另一段足够长的正文',
+        conversationId: 'conv-1',
+        origin: 'https://app.example.com',
+      },
+    });
+
+    const events = await readSseEvents(stream);
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown>; token?: string } }
+      | undefined;
+    const content = approval?.approval?.params?.content as string | undefined;
+    // 审批卡展示的是渲染后的最终正文（含标题 + 深链）
+    expect(content).toContain('【深度调研报告】');
+    expect(content).toContain('1. 来自模型的结论'); // 模型摘要被采用，而不是降级提取的标题
+    expect(content).toContain('https://app.example.com/chat?historyId=conv-1&artifactId=art-1');
+    expect(approval?.approval?.params?.msg_type).toBe('text');
+    expect(generateTextMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('终态写操作执行失败：模型仍零调用，tool_result 为 failed 且完成事实不带「模型未返回任何内容」', async () => {
+    const failingTool: AgentToolSpec = {
+      ...fakeToolSpec,
+      execute: vi.fn(async () => ({
+        ok: false,
+        contentForModel: '飞书返回错误：无效 token',
+        summaryForDisplay: '推送失败：无效 token',
+      })),
+    };
+    const registry = createToolRegistry([failingTool]);
+    const onFinishMock = vi.fn(
+      async (_fact?: { errorMessage?: string }) =>
+        ({ type: 'stream_end', outcome: 'success' } as const)
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '确认推送' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-fast-finish-fail',
+      runtime: await testRuntime(registry),
+      onFinish: onFinishMock,
+      enablePlanning: false,
+      resume: {
+        callId: 'call-3',
+        toolName: 'wh_feishu_bot',
+        params: { msg_type: 'text', content: '{}' },
+        hasPendingSteps: false,
+      },
+    });
+
+    const events = await readSseEvents(stream);
+    const toolResult = events.find((e) => e.type === 'tool_result') as { status?: string } | undefined;
+
+    expect(failingTool.execute).toHaveBeenCalledTimes(1);
+    expect(streamTextMock).toHaveBeenCalledTimes(0);
+    expect(toolResult?.status).toBe('failed');
+    // 完成事实的 outcome 不因工具失败而误报「模型未返回任何内容」（该文案不应出现在完成事实里）
+    const fact = onFinishMock.mock.calls[0]?.[0] as { errorMessage?: string } | undefined;
+    expect(fact?.errorMessage ?? '').not.toContain('模型未返回任何内容');
+  });
+});
+
 describe('web_search providerExecuted 映射', () => {
   let fakeToolSpec: AgentToolSpec;
 
@@ -623,6 +892,7 @@ describe('web_search providerExecuted 映射', () => {
     vi.clearAllMocks();
     vi.stubEnv('ARK_API_KEY', 'test-ark-key');
     evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockResolvedValue(null);
 
     fakeToolSpec = {
       name: 'test_tool',
@@ -1574,6 +1844,58 @@ describe('TC02: 编排器自愈反思回路与步数熔断状态机', () => {
     );
   });
 
+
+  it('质检自愈步触发待审批写操作时也下发审批凭证，不静默丢弃（审查 F1）', async () => {
+    // 首轮调用只读工具；质检打回；自愈步调用需审批的写工具 → 必须签发凭证
+    const approvingTool: AgentToolSpec = {
+      name: 'wh_remedy_write',
+      description: '自愈写工具',
+      parameters: z.object({}),
+      approval: { toolId: 'remedy_1', host: 'hooks.example.com', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    const registry = createToolRegistry([fakeToolSpec, approvingTool]);
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+        response: { id: 'resp_r1' },
+      })
+    );
+    evaluateAgentProgressMock.mockResolvedValueOnce({
+      passed: false,
+      missingAspects: ['实体C'],
+      suggestion: '请补充搜索实体C',
+    });
+    // 自愈步触发审批后 paused 直接收尾，不会再复检：不设置第二次 once，避免残留污染后续用例
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c-remedy', toolName: 'wh_remedy_write', input: {} }],
+        response: { id: 'resp_remedy' },
+      })
+    );
+    streamTextMock.mockReturnValueOnce(makeFakeResult({ textParts: ['最终正文'], response: { id: 'resp_final' } }));
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '对比A、B和C' }],
+      stepOutputLimit: 2048,
+      maxSteps: 3,
+      signal: new AbortController().signal,
+      errorId: 'test-remedy-approval',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+    });
+    const events = await readSseEvents(stream);
+    const approvalEvent = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { callId?: string; token?: string } }
+      | undefined;
+    // 自愈步的写操作必须下发凭证（修复前此处为空，写入静默丢失）
+    expect(approvalEvent?.approval?.callId).toBe('c-remedy');
+    expect((approvalEvent?.approval?.token ?? '').split('.')).toHaveLength(2);
+  });
   it('2. 步数耗尽平滑注入局限性收尾 (TC02-2)', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
     const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));

@@ -91,6 +91,8 @@ export interface ApprovalBinding {
   /** 目标域名：与卡片向用户展示的域名一致，工具 URL 被改到别的域名后旧凭证不再适用 */
   host: string;
   params: unknown;
+  /** 签发时服务端判定的「仍有后续步骤」标志（Fast Finish 分流依据，缺省视为 false） */
+  hasPendingSteps?: boolean;
   /** 可选 MCP 配置指纹绑定（仅个人远程 MCP 工具携带；Webhook 为空） */
   mcp?: McpApprovalBinding | null;
 }
@@ -122,6 +124,8 @@ interface ApprovalPayload {
   e: number;
   /** 一次性随机串，Redis 已用标记以它为 key */
   n: string;
+  /** 仍有后续步骤标志（1=多步链式需续跑，0/缺省=终态单步走 Fast Finish）；纳入签名体防篡改 */
+  p?: 0 | 1;
   /** MCP 扩展安全绑定（缺省与 Webhook 兼容） */
   m?: ApprovalMcpPayload;
 }
@@ -187,6 +191,7 @@ export function issueApprovalToken(
     h: hashParamsCanonical(canonicalParams),
     e: expiresAt,
     n: randomUUID(),
+    ...(binding.hasPendingSteps ? { p: 1 as const } : {}),
     ...(normalizedMcp
       ? {
           m: {
@@ -209,7 +214,7 @@ export function verifyApprovalToken(
   token: string,
   expected: ApprovalBinding,
   now: number = Date.now()
-): { nonce: string } {
+): { nonce: string; hasPendingSteps: boolean } {
   const secret = resolveSecret();
 
   const parts = token.split('.');
@@ -238,6 +243,10 @@ export function verifyApprovalToken(
   ) {
     throw new ApprovalRejectedError('invalid');
   }
+
+  // 终态标志从已签名的载荷读回：客户端无法篡改 p（改载荷即签名失效），无需额外 expected 比对。
+  // 老凭证无 p 字段，按缺省 false（终态单步）兼容。
+  const payloadPending = payload.p === 1;
 
   const expectedParamsHash = hashParamsCanonical(canonicalizeApprovalParams(expected.params));
   if (
@@ -293,7 +302,7 @@ export function verifyApprovalToken(
     throw new ApprovalRejectedError('expired');
   }
 
-  return { nonce: payload.n };
+  return { nonce: payload.n, hasPendingSteps: payloadPending };
 }
 
 /**

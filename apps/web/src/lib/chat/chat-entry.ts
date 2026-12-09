@@ -8,7 +8,7 @@
 /** 对话入口意图：五类互斥结果 */
 export type ChatEntryIntent =
   | { kind: 'comparison'; comparisonId: string }
-  | { kind: 'history'; historyId: string }
+  | { kind: 'history'; historyId: string; artifactId?: string }
   | {
       kind: 'new';
       enableAgent: boolean;
@@ -43,7 +43,11 @@ export function resolveChatEntryIntent(
   if (comparisonId) return { kind: 'comparison', comparisonId };
 
   const historyId = params.get('historyId');
-  if (historyId) return { kind: 'history', historyId };
+  if (historyId) {
+    // artifactId 只是 history 分支的附加定位信息，不作为独立互斥意图（五类意图不变）
+    const artifactId = params.get('artifactId') ?? undefined;
+    return { kind: 'history', historyId, ...(artifactId ? { artifactId } : {}) };
+  }
 
   if (params.get('new') === 'true') {
     return {

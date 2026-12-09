@@ -11,6 +11,7 @@ import {
   projectFinalizeStreamingMessage,
   projectToolCall,
   projectToolResult,
+  syncPlanStepOnToolSuccess,
   projectAgentNote,
   projectArtifactStart,
   projectAssociateArtifact,
@@ -324,6 +325,61 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
 
       const rejected = projectRejectApproval(messagesWithPendingApproval, 'asst-1');
       expect(rejected[0]?.approval?.status).toBe('rejected');
+    });
+  });
+
+  describe('终态锁定：syncPlanStepOnToolSuccess（ADR-0083）', () => {
+    const planWithRunning = (id: string): AgentPlan => ({
+      id: `plan-${id}`,
+      title: '推送计划',
+      steps: [
+        { id: 's1', title: '确认范围', status: 'completed' },
+        { id: 's2', title: '推送飞书', status: 'running' },
+      ],
+    });
+    const success = { callId: 'c1', name: 'wh_feishu_bot', status: 'success' as const, summary: '已送达' };
+    const failed = { callId: 'c1', name: 'wh_feishu_bot', status: 'failed' as const, summary: '推送失败' };
+
+    it(' assistantId 消息无 plan 时回溯最近含 running 步骤的消息并更新它', () => {
+      const current = { id: 'asst-resume', role: 'assistant' as const, content: '' };
+      const original = { id: 'asst-original', role: 'assistant' as const, content: '', plan: planWithRunning('orig') };
+      const r = syncPlanStepOnToolSuccess([original, current], 'asst-resume', success);
+      expect(r.changed).toBe(true);
+      expect(r.messages.find((m) => m.id === 'asst-original')?.plan?.steps[1].status).toBe('completed');
+      expect(r.messages.find((m) => m.id === 'asst-original')?.plan?.steps[1].summary).toBe('已完成：已送达');
+    });
+
+    it('当前消息自带 running plan 时优先更新当前消息（即使另一条也有 running plan）', () => {
+      const current = { id: 'asst-a', role: 'assistant' as const, content: '', plan: planWithRunning('a') };
+      const other = { id: 'asst-b', role: 'assistant' as const, content: '', plan: planWithRunning('b') };
+      const r = syncPlanStepOnToolSuccess([current, other], 'asst-a', success);
+      expect(r.messages.find((m) => m.id === 'asst-a')?.plan?.id).toBe('plan-a');
+      expect(r.messages.find((m) => m.id === 'asst-a')?.plan?.steps[1].status).toBe('completed');
+      expect(r.messages.find((m) => m.id === 'asst-b')?.plan?.steps[1].status).toBe('running');
+    });
+
+    it('工具失败时不更新任何 plan 步骤（changed=false）', () => {
+      const current = { id: 'asst-a', role: 'assistant' as const, content: '', plan: planWithRunning('a') };
+      const r = syncPlanStepOnToolSuccess([current], 'asst-a', failed);
+      expect(r.changed).toBe(false);
+      expect(r.messages[0].plan?.steps[1].status).toBe('running');
+    });
+
+    it('无任何 running 步骤时不更新（changed=false）', () => {
+      const noRunning: Message = {
+        id: 'asst-a', role: 'assistant', content: '',
+        plan: { id: 'p', title: 't', steps: [{ id: 's1', title: 'x', status: 'completed' }] },
+      };
+      const r = syncPlanStepOnToolSuccess([noRunning], 'asst-a', success);
+      expect(r.changed).toBe(false);
+      expect(r.messages[0].plan?.steps[0].status).toBe('completed');
+    });
+
+    it('assistantId 不存在且无其他 plan 消息时不崩溃、changed=false', () => {
+      const plain: Message = { id: 'asst-a', role: 'assistant', content: '' };
+      const r = syncPlanStepOnToolSuccess([plain], 'missing-id', success);
+      expect(r.changed).toBe(false);
+      expect(r.messages).toHaveLength(1);
     });
   });
 });

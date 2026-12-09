@@ -313,6 +313,44 @@ export function projectToolResult(
 }
 
 /**
+ * 写操作成功时把 running 步骤同步为 completed（ADR-0083 终态锁定）。
+ *
+ * 审批恢复请求的 assistantId 是新建消息、没有 plan，plan 挂在原审批消息上：
+ * 优先当前消息上的 running 步骤，没有则回溯最近一条含 running 步骤的 plan 消息。
+ * 返回 changed=false 表示无任何更新（失败工具、无 plan、无 running 步骤）。
+ */
+export function syncPlanStepOnToolSuccess(
+  messages: readonly Message[],
+  assistantId: string,
+  result: ToolResultInput
+): { messages: Message[]; changed: boolean } {
+  if (result.status !== 'success') return { messages: [...messages], changed: false };
+  const target = (() => {
+    const current = messages.find((m) => m.id === assistantId);
+    if (current?.plan?.steps.some((s) => s.status === 'running')) return current;
+    return [...messages].reverse().find((m) => m.plan?.steps.some((s) => s.status === 'running'));
+  })();
+  const runningStep = target?.plan?.steps.find((s) => s.status === 'running');
+  if (!target || !runningStep) return { messages: [...messages], changed: false };
+  return {
+    messages: messages.map((m) =>
+      m.id === target.id && m.plan
+        ? {
+            ...m,
+            plan: updatePlanStepStatus(
+              m.plan,
+              runningStep.id,
+              'completed' as const,
+              `已完成：${result.summary}`
+            ),
+          }
+        : m
+    ),
+    changed: true,
+  };
+}
+
+/**
  * 过程旁白增量投影
  */
 export function projectAgentNote(

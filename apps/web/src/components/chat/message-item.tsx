@@ -681,6 +681,12 @@ export const MessageItem = memo(function MessageItem({
                     approval={message.approval}
                     onConfirm={() => useChatStore.getState().confirmApproval(message.id)}
                     onReject={() => useChatStore.getState().rejectApproval(message.id)}
+                    onEditResend={() => {
+                      const store = useChatStore.getState();
+                      store.setInput(
+                        '请修改刚才推送到飞书群的内容后重新发送一条新消息（会再发一条，不会覆盖已送达的那条）：'
+                      );
+                    }}
                   />
                 )}
                 {/* 思考块位于气泡内、正文上方；无推理内容时整棵子树不渲染（讯飞模型/无推理轮次自然退化） */}

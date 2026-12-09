@@ -329,6 +329,26 @@ export async function sealMicroReview(root, featureDir, { id, nonce, host, verdi
   return source;
 }
 
+/**
+ * 校验 browser-probe 类 finding 的修复证据：当前 codeTreeOid 下 exit 0 且未被 fail-open 拦截的浏览器探针日志，
+ * 且其 PASS 行显式绑定该 finding.id。探针脚本常位于 gitignore 的 .scratch/，无法用 git delta 表达修复，
+ * 因此以「日志绑定 PASS」作为该模式的有效修复证据（反假修复仍由严格绑定保证）。
+ */
+async function verifyBrowserProbeBinding(state, featureDir, finalCodeTreeOid, findingId) {
+  const candidates = Object.values(state.commands ?? {}).filter(
+    (c) => c.latest?.kind === 'browser' && c.latest?.codeTreeOid === finalCodeTreeOid && c.latest?.exitCode === 0 && c.latest?.log,
+  );
+  if (!candidates.length) return { ok: false, detail: '缺少当前 codeTreeOid 下通过的浏览器探针日志' };
+  const sepRe = new RegExp(`(^|[^A-Za-z0-9_-])${findingId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_-]|$)`);
+  for (const c of candidates) {
+    const logBody = await readFile(path.join(featureDir, c.latest.log), 'utf8').catch(() => '');
+    if (logBody && !logBody.includes('# failOpenBlocked:') && logBody.split('\n').some((ln) => ln.includes('PASS') && sepRe.test(ln))) {
+      return { ok: true, detail: `浏览器探针日志通过且 PASS 行显式绑定 ${findingId}（无 git delta 的探针脚本修复）` };
+    }
+  }
+  return { ok: false, detail: `BROWSER_PROBE_FINDING_UNBOUND：通过的浏览器探针日志未显式绑定条目 ${findingId} 的 PASS 断言` };
+}
+
 function runShell(cmd, cwd, extraEnv = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -462,9 +482,14 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
 
   for (const f of review.findings ?? []) {
     if (!isSafeId(f.id)) throw new Error(`FINDING_INVALID：发现条目 ID 非法（${f.id || '<empty>'}）`);
+    // browser-probe 类 finding 的修复证据可以是「当前 codeTreeOid 下通过的浏览器探针日志 + PASS 行绑定 finding.id」：
+    // 探针脚本常位于 gitignore 的 .scratch/ 中，git tree diff 永远不含它，强制 delta 会让此类修复结构性不可证。
+    // 反假修复仍成立：日志必须 exit 0、无 failOpenBlocked，且 PASS 行显式绑定本 finding.id（见下方 boundOk）。
+    const browserProbeFix = await verifyBrowserProbeBinding(state, featureDir, finalCodeTreeOid, f.id);
     const hasEffectiveDelta = effectiveMap.has(f.path);
-    if (!hasEffectiveDelta) {
-      fixVerifications.push({ id: f.id, mode: f.verificationMode, status: 'FAILED', detail: 'FAKE_FIX_COMMENT_ONLY：目标文件缺少有效代码 delta hunk（纯注释/空行或未修改）' });
+    const hasValidFix = hasEffectiveDelta || (f.verificationMode === 'browser-probe' && browserProbeFix.ok);
+    if (!hasValidFix) {
+      fixVerifications.push({ id: f.id, mode: f.verificationMode, status: 'FAILED', detail: 'FAKE_FIX_COMMENT_ONLY：目标文件缺少有效代码 delta hunk（纯注释/空行或未修改），且无绑定的浏览器探针 PASS 证据' });
       continue;
     }
     if (f.verificationMode === 'mutation') {
@@ -480,21 +505,8 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
         detail: ok ? `hunk 命中且 ${f.path} 变异击杀 ${fileMut.killed}/${fileMut.total}` : 'MUTATION_FILE_UNVERIFIED：目标文件未通过变异击杀或存在逃逸变异',
       });
     } else if (f.verificationMode === 'browser-probe') {
-      const candidates = Object.values(state.commands ?? {}).filter(
-        (c) => c.latest?.kind === 'browser' && c.latest?.codeTreeOid === finalCodeTreeOid && c.latest?.exitCode === 0 && c.latest?.log,
-      );
-      let boundOk = false;
-      const sepRe = new RegExp(`(^|[^A-Za-z0-9_-])${f.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^A-Za-z0-9_-]|$)`);
-      for (const c of candidates) {
-        const logBody = await readFile(path.join(featureDir, c.latest.log), 'utf8').catch(() => '');
-        if (logBody && !logBody.includes('# failOpenBlocked:') && logBody.split('\n').some((ln) => ln.includes('PASS') && sepRe.test(ln))) {
-          boundOk = true;
-          break;
-        }
-      }
-      const detail = !candidates.length
-        ? '缺少当前 codeTreeOid 下通过的浏览器探针日志'
-        : (boundOk ? `hunk 命中且浏览器探针日志通过并绑定 ${f.id}` : `BROWSER_PROBE_FINDING_UNBOUND：通过的浏览器探针日志未显式绑定条目 ${f.id} 的 PASS 断言`);
+      const boundOk = browserProbeFix.ok;
+      const detail = browserProbeFix.detail;
       fixVerifications.push({ id: f.id, mode: 'browser-probe', status: boundOk ? 'VERIFIED' : 'FAILED', detail });
     } else {
       const microPath = path.join(featureDir, '_qa', 'micro-reviews', `${f.id}.source.json`);

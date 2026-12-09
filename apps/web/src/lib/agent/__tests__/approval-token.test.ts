@@ -152,6 +152,36 @@ describe('审批凭证与 MCP 配置指纹绑定（工单 05）', () => {
     expect(() => issueApprovalToken({ ...baseBinding, params: overPayload })).toThrow(/8,000|8000/);
   });
 
+  it('终态标志随凭证签发并验签读回：false/true 各自保持，缺省向后兼容为 false', () => {
+    const baseNow = 1_700_000_000_000;
+    const baseBinding = {
+      userId: 'u_1',
+      scope: 'conv_1',
+      toolName: 'wh_feishu_bot',
+      toolId: 'wh_id_1',
+      host: 'open.feishu.cn',
+      params: { msg_type: 'text', content: '{"text":"hi"}' },
+    };
+
+    // 缺省（未传 hasPendingSteps）：向后兼容为 false（终态单步）
+    const legacy = issueApprovalToken(baseBinding, baseNow);
+    expect(verifyApprovalToken(legacy.token, baseBinding, baseNow + 1000).hasPendingSteps).toBe(false);
+
+    // 显式 false / true 都能读回
+    const terminal = issueApprovalToken({ ...baseBinding, hasPendingSteps: false }, baseNow);
+    expect(verifyApprovalToken(terminal.token, baseBinding, baseNow + 1000).hasPendingSteps).toBe(false);
+
+    const chained = issueApprovalToken({ ...baseBinding, hasPendingSteps: true }, baseNow);
+    expect(verifyApprovalToken(chained.token, baseBinding, baseNow + 1000).hasPendingSteps).toBe(true);
+
+    // 客户端无法伪造：篡改 token 载荷里的标志位会使签名失效
+    const [body, sig] = chained.token.split('.');
+    const tamperedPayload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    tamperedPayload.p = 0;
+    const tamperedToken = `${Buffer.from(JSON.stringify(tamperedPayload)).toString('base64url')}.${sig}`;
+    expect(() => verifyApprovalToken(tamperedToken, baseBinding, baseNow + 1000)).toThrow(ApprovalRejectedError);
+  });
+
   it('一次性消费与失败关闭：重放报 409、Redis 故障报 503、缺密钥报 503', async () => {
     await consumeApprovalToken('nonce-1');
     await expect(consumeApprovalToken('nonce-1')).rejects.toMatchObject({

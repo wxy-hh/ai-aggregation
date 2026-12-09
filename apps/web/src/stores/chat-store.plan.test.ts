@@ -254,4 +254,103 @@ describe('TC04: 客户端 Chat Store 计划消费、持久化与干预动作', (
     expect(message.content).not.toContain('秘密步骤A');
     expect(message.content).toBe('这是最终为用户呈现的 Markdown 报告正文。\n- 成果 1\n- 成果 2');
   });
+
+  it('6. 写操作 tool_result 成功时，前端把 running 步骤同步为 completed（恢复请求无服务端 plan_step_update，终态锁定依赖此投影）', async () => {
+    let messages: Message[] = [
+      { id: 'user-1', role: 'user', content: '把报告推送到飞书' },
+      { id: 'asst-1', role: 'assistant', content: '', isStreaming: true },
+    ];
+    const deps: ChatStreamSessionDeps = {
+      getMessages: () => messages,
+      updateMessages: (updater) => {
+        messages = updater(messages);
+        return messages;
+      },
+      setError: vi.fn(),
+      activeConversationId: () => 'conv-test-terminal-lock',
+    };
+    const plan: AgentPlan = {
+      id: 'plan-lock-1',
+      title: '推送飞书',
+      steps: [{ id: 's1', title: '推送飞书群', status: 'running' }],
+    };
+
+    const fakeBody = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const send = (data: unknown) =>
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        send({ type: 'plan_created', plan });
+        send({ type: 'tool_result', callId: 'c1', name: 'wh_feishu_bot', status: 'success', summary: '已送达飞书群' });
+        send({ type: 'stream_end', outcome: 'success' });
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(fakeBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await runChatStreamSession(deps, 'asst-1', {
+      body: { messages: [], provider: 'xunfei', thinking: false },
+      signal: new AbortController().signal,
+    });
+
+    const asstMsg = messages.find((m) => m.id === 'asst-1');
+    expect(asstMsg?.plan?.steps[0].status).toBe('completed');
+    expect(asstMsg?.plan?.steps[0].summary).toContain('已送达飞书群');
+  });
+
+  it('7. 审批恢复流的 assistantId 是新消息、plan 挂在原消息：tool_result 仍把原消息的运行步骤置为 completed（真实恢复形状，ADR-0083）', async () => {
+    let messages: Message[] = [
+      { id: 'user-1', role: 'user', content: '把报告推送到飞书' },
+      {
+        id: 'asst-original',
+        role: 'assistant',
+        content: '',
+        plan: {
+          id: 'plan-resume-1',
+          title: '推送飞书',
+          steps: [
+            { id: 's1', title: '确认范围', status: 'completed' },
+            { id: 's2', title: '推送飞书群', status: 'running' },
+          ],
+        },
+      },
+      // 恢复请求新建的 assistant 消息（confirmApproval 的真实形状）：无 plan
+      { id: 'asst-resume', role: 'assistant', content: '', isStreaming: true },
+    ];
+    const deps: ChatStreamSessionDeps = {
+      getMessages: () => messages,
+      updateMessages: (updater) => {
+        messages = updater(messages);
+        return messages;
+      },
+      setError: vi.fn(),
+      activeConversationId: () => 'conv-resume-shape',
+    };
+
+    const fakeBody = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const send = (data: unknown) =>
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        // 恢复流不重发 plan_created，只有 tool_result + stream_end
+        send({ type: 'tool_result', callId: 'c-resume', name: 'wh_feishu_bot', status: 'success', summary: '已送达飞书群' });
+        send({ type: 'stream_end', outcome: 'success' });
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(fakeBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await runChatStreamSession(deps, 'asst-resume', {
+      body: { messages: [], provider: 'xunfei', thinking: false },
+      signal: new AbortController().signal,
+    });
+
+    // 原消息上的运行步骤应被前端投影置为 completed（终态锁定据此隐藏续跑入口）
+    const original = messages.find((m) => m.id === 'asst-original');
+    expect(original?.plan?.steps.find((s) => s.id === 's2')?.status).toBe('completed');
+  });
 });

@@ -93,8 +93,8 @@ export interface AgentAdmissionGranted {
   readonly budget: AgentStepBudget;
   /** 运行时所有权 scope：交接前由调用方释放，交接后由执行期唯一释放 */
   readonly scope: AgentRuntimeScope;
-  /** 审批恢复验签结果；非审批恢复请求为 null */
-  readonly verifiedResume: { nonce: string } | null;
+  /** 审批恢复验签结果（含服务端签发的终态标志）；非审批恢复请求为 null */
+  readonly verifiedResume: { nonce: string; hasPendingSteps: boolean } | null;
 }
 
 /**
@@ -183,7 +183,7 @@ export async function admitAgentRequest(input: AgentAdmissionInput): Promise<Age
     }
 
     // 5. 审批恢复验签（ADR-0041 §4）：先验签名/绑定/有效期，再确认工具仍可用
-    let verifiedResume: { nonce: string } | null = null;
+    let verifiedResume: { nonce: string; hasPendingSteps: boolean } | null = null;
     if (input.approvalResume) {
       // 工具已停用、删除或不再需要审批：没有可绑定的工具身份，直接视为不可用
       const resumeApproval = runtime.registry.get(input.approvalResume.toolName)?.approval;

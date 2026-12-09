@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { ApprovalCard } from './approval-card';
+import { ApprovalCard, redactWebhookToken } from './approval-card';
 import type { MessageApproval } from '@/lib/agent/approval-display';
 
 const baseApproval: MessageApproval = {
@@ -139,6 +139,23 @@ describe('ApprovalCard 展示与交互 (TC07)', () => {
   });
 });
 
+  it('10. 已确认态提供「编辑并重发一条」显式入口，点击触发回调（终态锁定，ADR-0083）', () => {
+    const onEditResend = vi.fn();
+    render(
+      <ApprovalCard
+        approval={{ ...baseApproval, status: 'confirmed' }}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+        onEditResend={onEditResend}
+      />
+    );
+    const btn = screen.getByTestId('approval-edit-resend');
+    fireEvent.click(btn);
+    expect(onEditResend).toHaveBeenCalledTimes(1);
+    // 显式提示会再发一条新消息，不留给用户猜
+    expect(btn.textContent).toContain('再发一条新消息');
+  });
+
 describe('ApprovalCard MCP 标识、倒计时与窄屏热区（工单 05 / TC03）', () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -200,5 +217,29 @@ describe('ApprovalCard MCP 标识、倒计时与窄屏热区（工单 05 / TC03�
     const hint = screen.getByTestId('approval-param-limit-error');
     expect(hint.textContent).toContain('8,000');
     expect(screen.queryByRole('button', { name: '确认执行' })).not.toBeInTheDocument();
+  });
+
+  it('飞书 text 消息展示所见即所得正文预览，而非原始 JSON 参数（只读）', () => {
+    const feishuApproval = {
+      ...baseApproval,
+      toolName: 'wh_feishu_bot',
+      host: 'open.feishu.cn',
+      params: { msg_type: 'text', content: JSON.stringify({ text: '【报告】\n结论一\nhttps://app.example.com/chat?historyId=c&artifactId=a' }) },
+    };
+    render(<ApprovalCard approval={feishuApproval} onConfirm={vi.fn()} onReject={vi.fn()} />);
+    const preview = screen.getByTestId('approval-preview-text');
+    expect(preview.textContent).toContain('【报告】');
+    expect(preview.textContent).toContain('结论一');
+    // 不再展示原始 msg_type/content JSON
+    expect(screen.queryByText('msg_type')).not.toBeInTheDocument();
+    // 无可编辑输入框
+    expect(preview.querySelector('input, textarea')).toBeNull();
+  });
+
+  it('Webhook URL token 脱敏：保留前 4 位，其余打码', () => {
+    expect(redactWebhookToken('https://open.feishu.cn/open-apis/bot/v2/hook/1a47edf9-1234-5678'))
+      .toBe('https://open.feishu.cn/open-apis/bot/v2/hook/1a47****');
+    expect(redactWebhookToken('https://example.com/hook/abcdef12'))
+      .toBe('https://example.com/hook/abcd****');
   });
 });

@@ -39,6 +39,15 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
 
   const isMobile = useIsMobile();
   const interruptAndResumeWithPlan = useChatStore((s) => s.interruptAndResumeWithPlan);
+  // 终态锁定（ADR-0083）：本消息已有成功送达的写操作时，隐藏「微调步骤计划」入口。
+  // 不依赖全部步骤 completed —— 5 步假计划推送成功后仍有 pending 步骤，靠它拦不住重复推送。
+  const hasSuccessfulWrite = useChatStore((s) =>
+    (s.messages.find((m) => m.id === messageId)?.toolCalls ?? []).some(
+      (c) =>
+        (c.name.startsWith('wh_') || c.name.startsWith('mcp_')) &&
+        c.status === 'success'
+    )
+  );
 
   // 计算当前步骤索引与当前正在进行的步骤
   const {
@@ -197,7 +206,7 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
 
         <div className="flex items-center gap-1 shrink-0">
           {/* 调整计划按钮（仅在任务未结束且仍有未执行的 pending 步骤时可交互） */}
-          {!isFinished && plan.steps.some((s) => s.status === 'pending') && (
+          {!isFinished && plan.steps.some((s) => s.status === 'pending') && !hasSuccessfulWrite && (
             <Button
               type="button"
               variant="ghost"
@@ -376,7 +385,7 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
                 );
               })}
 
-              {!isAllCompleted && (
+              {!isAllCompleted && !hasSuccessfulWrite && (
                 <div className="pt-2">
                   <Button
                     type="button"

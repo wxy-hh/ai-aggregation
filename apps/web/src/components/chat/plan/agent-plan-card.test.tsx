@@ -177,4 +177,28 @@ describe('AgentPlanCard 组件与交互测试', () => {
     expect(screen.getByText('精读核心网页，交叉验证销量')).toBeInTheDocument();
     expect(screen.queryByTestId('plan-intervene-button')).not.toBeInTheDocument();
   });
+
+  it('写操作成功送达后隐藏「调整」入口，即使计划仍有 pending 步骤（终态锁定 ADR-0083）', () => {
+    useChatStore.setState({
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c1',
+              name: 'wh_feishu_bot',
+              argsSummary: '',
+              status: 'success',
+              resultSummary: '已送达飞书群',
+            },
+          ],
+        },
+      ],
+    } as never);
+    render(<AgentPlanCard messageId="msg-1" plan={samplePlan} isStreaming={false} />);
+    // samplePlan 仍有 pending 步骤 s3，但写操作已成功 → 调整入口隐藏
+    expect(screen.queryByTestId('plan-intervene-button')).not.toBeInTheDocument();
+  });
 });

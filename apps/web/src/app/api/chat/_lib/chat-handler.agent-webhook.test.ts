@@ -1221,27 +1221,16 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       expect(networkState.lastReq?.writtenData.join('')).toBe(JSON.stringify({ message: '你好' }));
     });
 
-    it('3. 模型收到合成的「调用 + 结果」工具消息对并继续作答，以 done 结束 (TC04-3)', async () => {
+    it('3. 终态单步写操作恢复后零模型调用，以 tool_result + stream_end 直出回执（Fast Finish，ADR-0082）', async () => {
       const approval = await obtainApproval();
-      mockResumeModel('通知已发送。');
+      mockResumeModel('不应被模型复述');
       const response = await makeHandler()(resumeRequest(approval));
       const events = await readSseEvents(response);
 
-      const sent = streamTextMock.mock.calls[0][0].messages as Array<{
-        role: string;
-        content: unknown;
-      }>;
-      const assistantCall = sent.find(
-        (m) =>
-          m.role === 'assistant' &&
-          Array.isArray(m.content) &&
-          (m.content as Array<{ type: string }>).some((c) => c.type === 'tool-call')
-      );
-      const toolResult = sent.find((m) => m.role === 'tool');
-      expect(assistantCall).toBeDefined();
-      expect(toolResult).toBeDefined();
-      expect(JSON.stringify(toolResult?.content)).toContain('call_n1');
-      expect(events.map((e) => e.type)).toContain('text-delta');
+      // Fast Finish：恢复请求不调用模型，工具结果直接作为回执
+      expect(streamTextMock).not.toHaveBeenCalled();
+      expect(events.some((e) => e.type === 'tool_result')).toBe(true);
+      expect(events.some((e) => e.type === 'text-delta')).toBe(false);
       expect(events[events.length - 1].type).toBe('stream_end');
     });
 
@@ -1269,58 +1258,42 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       expect(outcomes).toEqual(['success']);
     });
 
-    it('6. 下游返回 500 时，工具结果含失败原因，并写入 failed 审计记录 (TC04-6)', async () => {
+    it('6. 下游返回 500 时，tool_result 携带失败原因、写入 failed 审计，且不经模型复述 (TC04-6)', async () => {
       const approval = await obtainApproval();
       networkState.responseConfig = {
         statusCode: 500,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ error: '下游故障' }),
       };
-      mockResumeModel('通知发送失败。');
-      await readSseEvents(await makeHandler()(resumeRequest(approval)));
+      mockResumeModel('不应被模型复述');
+      const events = await readSseEvents(await makeHandler()(resumeRequest(approval)));
 
-      const sent = streamTextMock.mock.calls[0][0].messages as Array<{ role: string; content: unknown }>;
-      const toolMsg = sent.find((m) => m.role === 'tool');
-      expect(JSON.stringify(toolMsg?.content)).toContain('HTTP 500');
+      // Fast Finish：失败原因由 tool_result 事件承载，不注入模型上下文
+      expect(streamTextMock).not.toHaveBeenCalled();
+      const toolResult = events.find((e) => e.type === 'tool_result') as
+        | { status?: string; summary?: string }
+        | undefined;
+      expect(toolResult?.status).toBe('failed');
+      expect(toolResult?.summary ?? '').toContain('HTTP 500');
       const outcomes = prismaAuditCreateMock.mock.calls.map(
         (c) => (c[0] as { data: { outcome: string } }).data.outcome
       );
       expect(outcomes).toEqual(['failed']);
     });
 
-    it('7. 恢复执行计入新请求的 Webhook 派发次数：随后第 3 次调用被 skipped (TC04-7)', async () => {
+    it('7. 终态恢复不产生模型驱动的额外出站：仅被批准的那一次调用出网 (TC04-7)', async () => {
       const approval = await obtainApproval();
-      // 恢复后模型连发 3 次 wh_notify：恢复占 1 次，第 2、3 次出站，第 4 次（本请求第 3 次决策调用）被拦
-      let n = 0;
-      streamTextMock.mockImplementation(() => {
-        n++;
-        if (n === 1) {
-          return makeFakeResult({
-            toolCalls: [
-              { toolCallId: 'c2', toolName: 'wh_lookup', input: { q: '1' } },
-              { toolCallId: 'c3', toolName: 'wh_lookup', input: { q: '2' } },
-              { toolCallId: 'c4', toolName: 'wh_lookup', input: { q: '3' } },
-            ],
-          });
-        }
-        return makeFakeResult({ textParts: ['完毕'] });
-      });
-      const lookup = makeNotifyTool({
-        id: 'tool-lookup',
-        callName: 'lookup',
-        method: 'GET',
-        url: 'https://api.merchant.com/lookup',
-        params: [{ name: 'q', type: 'string', required: true }],
-        requiresApproval: false,
-      });
-      await readSseEvents(await makeHandler([makeNotifyTool(), lookup])(resumeRequest(approval)));
+      // Fast Finish 下模型零调用，因此不会有「恢复后再连发 lookup」的行为；
+      // 每请求 webhook 调用上限由 user-webhook 单测独立覆盖，此处只验证终态恢复的出站单一性。
+      mockResumeModel('不应被调用');
+      await readSseEvents(await makeHandler()(resumeRequest(approval)));
 
-      // 恢复 1 次 + lookup 2 次出站；第 3 次 lookup 被 skipped
-      expect(networkState.requestCount).toBe(3);
+      expect(networkState.requestCount).toBe(1);
+      expect(streamTextMock).not.toHaveBeenCalled();
       const outcomes = prismaAuditCreateMock.mock.calls.map(
         (c) => (c[0] as { data: { outcome: string } }).data.outcome
       );
-      expect(outcomes).toContain('skipped');
+      expect(outcomes).toEqual(['success']);
     });
 
     // ---------- TC05 ----------

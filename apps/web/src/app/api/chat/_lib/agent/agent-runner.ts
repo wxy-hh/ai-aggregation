@@ -49,7 +49,12 @@ import {
   type StreamTextResult,
   type ToolSet,
 } from 'ai';
-import { jsonSchema } from 'ai';
+import { jsonSchema, generateText } from 'ai';
+import {
+  generateFeishuDigest,
+  isFeishuWebhookHost,
+  renderFeishuDigest,
+} from '@/lib/webhook/feishu-digest';
 import { createProvider, type ProviderName } from '@repo/providers';
 import {
   getCapabilityPack,
@@ -130,6 +135,17 @@ export interface AgentRunOptions {
   trace?: ObservabilityTrace;
   /** 产物上下文注入文本（ADR-0037 §4，服务端复核后生成）：仅追加到当次系统提示词 */
   artifactContextPrompt?: string;
+  /**
+   * 飞书推送渲染输入（FeishuWebhookDigest）：服务端复核后的聚焦产物元信息 + 站点根地址。
+   * 仅在飞书 Webhook 写操作签发凭证前用于生成三段式正文，不写回产物。
+   */
+  feishuDigestInput?: {
+    artifactId: string;
+    title: string;
+    content: string;
+    origin?: string;
+    conversationId?: string;
+  };
   /** 是否开启前置规划阶段（ADR-0038 / AGENT-PLAN-DAG，默认 true） */
   enablePlanning?: boolean;
   /** 是否禁用质检反思节点（消融实验变量切缝，默认 false，即默认开启反思质检） */
@@ -141,7 +157,13 @@ export interface AgentRunOptions {
    * 并把「调用 + 结果」合成一对工具消息注入上下文，模型据此继续，不重新决策。
    * 调用方（handler）必须已完成验签与一次性标记。
    */
-  resume?: { callId: string; toolName: string; params: unknown };
+  resume?: {
+    callId: string;
+    toolName: string;
+    params: unknown;
+    /** 服务端签发时判定的「仍有后续步骤」；false 表示终态单步，走 Fast Finish（ADR-0082） */
+    hasPendingSteps?: boolean;
+  };
 }
 
 /**
@@ -185,6 +207,17 @@ function guardToolContent(content: string, toolName: string): string {
   if (!topic) return content;
   console.warn('[agent] 工具结果命中合规拦截', { tool: toolName, topic });
   return `${buildChatBlockedText(topic)}\n（以上内容来自工具抓取，已被安全策略拦截）`;
+}
+
+/**
+ * 签发审批凭证时判定「是否仍有后续步骤」（ADR-0082）。
+ * 只统计 pending 步骤：被审批的写操作本身正处于 running（或即将 completed），
+ * 把它算作「后续步骤」会让任何单步推送都被误判为多步，Fast Finish 永不触发。
+ */
+export function computeHasPendingSteps(
+  plan: { steps: Array<{ status: string }> } | null | undefined
+): boolean {
+  return Boolean(plan?.steps.some((s) => s.status === 'pending'));
 }
 
 /**
@@ -281,6 +314,34 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       let roundIndex = 0;
       // 是否因写操作等待用户审批而暂停（ADR-0041）：暂停时计划保持原状，不收敛为完成
       let pausedForApproval = false;
+      // Fast Path 计划事件缓冲（ADR-0082）：规划照常在决策前完成以保住步骤推进，
+      // 但 plan_created / 首步 running / 首轮 step_update 先缓存；首轮决策后若因审批暂停则丢弃，
+      // 否则按序 flush。这样单步写操作不展示假计划，多步任务的步骤推进与事件顺序不受影响。
+      let planEventBuffer: Uint8Array[] | null = null;
+      const enqueuePlanEvent = (event: Parameters<typeof encodeSseEvent>[0]) => {
+        const encoded = encodeSseEvent(event);
+        if (planEventBuffer) planEventBuffer.push(encoded);
+        else controller.enqueue(encoded);
+      };
+      // 审批恢复终态单步写操作（Fast Finish，ADR-0082）：执行被批准调用后跳过决策/质检/收尾三节点，
+      // 但仍走下方完成态收口（onFinish + 唯一 stream_end），避免前端因缺终止帧报错。
+      let fastFinish = false;
+      // 审批信息暂存（ADR-0082）：凭证签发延迟到 Fast Path 判定之后，
+      // 以便用判定后的 currentPlan 状态计算 hasPendingSteps。
+      // 用对象容器承载：TS 控制流不追踪闭包对裸 let 变量的赋值，容器属性可正常窄化。
+      const pendingApprovalBox: {
+        info: {
+          callId: string;
+          toolName: string;
+          approvalServerName?: string;
+          host: string;
+          params: Record<string, unknown>;
+          toolId: string;
+          mcp?: { serverId: string; snapshotVersion: number; configFingerprint: string };
+          summary: string;
+          durationMs?: number;
+        } | null;
+      } = { info: null };
 
       const accumulate = (rawUsage: unknown, step: string) => {
         const n = normalizeUsage(rawUsage);
@@ -381,14 +442,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         ) => {
           if (!currentPlan) return;
           currentPlan = updatePlanStepStatus(currentPlan, stepId, status, summary);
-          controller.enqueue(
-            encodeSseEvent({
-              type: 'plan_step_update',
-              stepId,
-              status,
-              ...(summary ? { summary } : {}),
-            })
-          );
+          enqueuePlanEvent({
+            type: 'plan_step_update',
+            stepId,
+            status,
+            ...(summary ? { summary } : {}),
+          });
         };
 
         if (options.enablePlanning !== false && !signal.aborted) {
@@ -400,9 +459,11 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               signal,
             });
             if (currentPlan && currentPlan.steps.length > 0) {
-              // 1. 推送完整初始计划
-              controller.enqueue(encodeSseEvent({ type: 'plan_created', plan: currentPlan }));
-              // 2. 乐观执行：立即自动将第 1 个 Checkpoint 置为 running 并下发
+              // Fast Path：先开启缓冲，计划事件暂不下发（首轮决策后按结果决定丢弃或 flush）
+              planEventBuffer = [];
+              // 1. 推送完整初始计划（缓存）
+              enqueuePlanEvent({ type: 'plan_created', plan: currentPlan });
+              // 2. 乐观执行：立即自动将第 1 个 Checkpoint 置为 running（缓存）
               const firstStepId = currentPlan.steps[0].id;
               emitStepUpdate(firstStepId, 'running');
             }
@@ -411,6 +472,79 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             currentPlan = null;
           }
         }
+
+        /**
+         * 签发待审批写操作的凭证并下发审批卡（渲染先于签发；Fast Finish 标志取签发时刻的 currentPlan）。
+         * 由主循环与质检自愈步共用：两处调用 executeDecisionStep 都可能产生 pendingApproval，
+         * 必须统一消费 pendingApprovalBox，否则自愈步的写操作会被静默丢弃（审查 F1）。
+         */
+        const flushPendingApproval = async () => {
+          if (!pendingApprovalBox.info) return;
+          const info = pendingApprovalBox.info;
+          pendingApprovalBox.info = null;
+
+          // 飞书交付渲染（工单 04）：渲染先于凭证签发——改写后的 params 进入参数哈希，
+          // 审批卡预览与实发同源。非飞书 Webhook 或没有 content 字段时原样透传。
+          let finalParams = info.params;
+          if (
+            isFeishuWebhookHost(info.host) &&
+            options.feishuDigestInput &&
+            typeof info.params.content === 'string'
+          ) {
+            try {
+              const digest = await generateFeishuDigest({
+                title: options.feishuDigestInput.title,
+                content: options.feishuDigestInput.content,
+                generateText: async ({ system, prompt, maxOutputTokens }) => {
+                  const result = await generateText({
+                    model: agentModel,
+                    system,
+                    prompt,
+                    maxOutputTokens,
+                  });
+                  return { text: result.text };
+                },
+                signal,
+              });
+              const rendered = renderFeishuDigest({
+                title: options.feishuDigestInput.title,
+                digest,
+                conversationId: options.feishuDigestInput.conversationId,
+                artifactId: options.feishuDigestInput.artifactId,
+                origin: options.feishuDigestInput.origin,
+              });
+              finalParams = { ...info.params, msg_type: rendered.msg_type, content: rendered.content };
+            } catch (error) {
+              // 渲染异常不得阻断推送：保持原始 params 透传
+              console.warn('[agent] 飞书推送正文渲染失败，按原参数透传:', errorId, error);
+            }
+          }
+
+          const issued = issueApprovalToken({
+            userId: options.userId,
+            scope: options.approvalScope ?? '',
+            toolName: info.toolName,
+            toolId: info.toolId,
+            host: info.host,
+            params: finalParams,
+            hasPendingSteps: computeHasPendingSteps(currentPlan),
+            ...(info.mcp ? { mcp: info.mcp } : {}),
+          });
+          controller.enqueue(
+            encodeSseEvent({
+              type: 'tool_approval_request',
+              approval: {
+                callId: info.callId,
+                toolName: info.toolName,
+                ...(info.approvalServerName ? { serverName: info.approvalServerName } : {}),
+                host: info.host,
+                params: finalParams,
+                token: issued.token,
+                expiresAt: issued.expiresAt,
+              },
+            })
+          );
+        };
 
         /**
          * 执行单轮决策步（由常规主循环与自愈决策步共用，消除行为分叉与代码重复，S-J1）
@@ -600,13 +734,16 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               // 凭证签发失败（密钥缺失）直接抛出，由外层按失败关闭收尾。
               if (outcome.pendingApproval) {
                 const mcpApproval = outcome.pendingApproval.mcp;
-                const issued = issueApprovalToken({
-                  userId: options.userId,
-                  scope: options.approvalScope ?? '',
+                const approvalServerName = mcpApproval?.serverName ?? serverName;
+                // 暂存审批信息；凭证签发与审批卡下发延迟到首轮决策后的 Fast Path 判定处，
+                // 以便用判定后的计划状态计算终态标志（ADR-0082）。
+                pendingApprovalBox.info = {
+                  callId,
                   toolName: name,
-                  toolId: outcome.pendingApproval.toolId,
+                  ...(approvalServerName ? { approvalServerName } : {}),
                   host: outcome.pendingApproval.host,
-                  params: outcome.pendingApproval.params,
+                  params: outcome.pendingApproval.params as Record<string, unknown>,
+                  toolId: outcome.pendingApproval.toolId,
                   ...(mcpApproval
                     ? {
                         mcp: {
@@ -616,8 +753,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                         },
                       }
                     : {}),
-                });
-                const approvalServerName = mcpApproval?.serverName ?? serverName;
+                  summary: outcome.summaryForDisplay,
+                  ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}), // qa-mutate-ignore: 可选展示元数据，非核心行为
+                };
                 controller.enqueue(
                   encodeSseEvent({
                     type: 'tool_result',
@@ -637,20 +775,6 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   status: 'success',
                   summary: outcome.summaryForDisplay,
                 });
-                controller.enqueue(
-                  encodeSseEvent({
-                    type: 'tool_approval_request',
-                    approval: {
-                      callId,
-                      toolName: name,
-                      ...(approvalServerName ? { serverName: approvalServerName } : {}),
-                      host: outcome.pendingApproval.host,
-                      params: outcome.pendingApproval.params as Record<string, unknown>,
-                      token: issued.token,
-                      expiresAt: issued.expiresAt,
-                    },
-                  })
-                );
                 // 等待审批本身是有效终态：按「有产出」正常结算与收尾
                 toolProducedOutput = true;
                 finalAnswerDelivered = true;
@@ -807,10 +931,20 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               },
             ],
           });
+
+          // Fast Finish：终态单步写操作执行完即跳过后续全部模型节点（ADR-0082）。
+          // 标志来自服务端签发凭证时锁定、验签读回，客户端无从传入。
+          if (options.resume?.hasPendingSteps !== true) {
+            fastFinish = true;
+            // Fast Finish 的确定产出是「工具已执行」这件事本身（无论成败）：
+            // 供下方 hasOutput() 判定 success，避免失败时误报「模型未返回任何内容」。
+            // 真实成败由 tool_result.status 与回执卡承载（ADR-0082）。
+            toolProducedOutput = true;
+          }
         }
 
         // ==================== 主循环：决策步 + 工具执行 ====================
-        while (roundIndex < regularDecisionStepsLimit) {
+        while (!fastFinish && roundIndex < regularDecisionStepsLimit) {
           // 每轮决策开始前检查：用户中断或治理停止条件（时间预算 / 连败熔断 / 全局上限）
           if (signal.aborted || pipeline.shouldHalt()) {
             break;
@@ -822,6 +956,25 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             roundIndex,
             false
           );
+
+          // Fast Path 判定（ADR-0082）：首轮决策后决定缓存的计划事件去向。
+          // 首个决策即待审批写调用（paused）→ 单步写操作，丢弃假计划，currentPlan 清空，
+          // 使签发凭证时 computeHasPendingSteps 得到 false → 恢复后走 Fast Finish。
+          if (roundIndex === 1 && planEventBuffer) {
+            if (outcome.paused) {
+              planEventBuffer = null;
+              currentPlan = null; // Fast Path：丢弃假计划
+            } else {
+              const buffered = planEventBuffer;
+              planEventBuffer = null;
+              for (const frame of buffered) controller.enqueue(frame);
+            }
+          }
+
+          // 审批凭证签发与审批卡下发（延迟到 Fast Path 判定之后，ADR-0082）：
+          // 此刻 currentPlan 已按判定结果清空（Fast Path）或保留（多步），标志计算准确。
+          await flushPendingApproval();
+
           if (
             outcome.answerDelivered ||
             outcome.halted ||
@@ -832,9 +985,17 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           }
         }
 
+        // 兜底：决策循环未执行（如步数上限为 0）时仍有缓存计划事件，按序下发避免丢失
+        if (planEventBuffer) {
+          const buffered = planEventBuffer;
+          planEventBuffer = null;
+          for (const frame of buffered) controller.enqueue(frame);
+        }
+
         // ==================== 收尾前独立质检节点与自愈 (AGENT-EVAL-CHECK / ADR-0039) ====================
         let evaluatorRetriesCount = 0;
         while (
+          !fastFinish &&
           !options.disableEvaluator &&
           !finalAnswerDelivered &&
           (recordedToolCalls.length > 0 || Boolean(currentPlan)) &&
@@ -897,6 +1058,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               roundIndex,
               true
             );
+            // 自愈决策步也可能触发待审批写操作（审查 F1）：与主循环统一签发，不能静默丢弃
+            await flushPendingApproval();
 
             if (remedyOutcome.answerDelivered || remedyOutcome.shouldSummarize) {
               break;
@@ -915,7 +1078,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         }
 
         // ==================== 收尾步（若仍需收尾） ====================
-        if (!finalAnswerDelivered) {
+        if (!fastFinish && !finalAnswerDelivered) {
           const summaryStart = Date.now();
           const summaryPayload = session.getStepPayload();
 

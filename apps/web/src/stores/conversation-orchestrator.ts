@@ -103,6 +103,7 @@ const CHAT_ENTRY_PARAMS = [
   'pack',
   'agent',
   'historyId',
+  'artifactId',
   'comparisonId',
 ] as const;
 
@@ -547,11 +548,22 @@ export const conversationOrchestrator = {
         if (existing) {
           // 会话还在列表里时直接打开，避免按历史归档再复制一份
           conversationOrchestrator.switchConversation(existing.id);
-          break;
+        } else {
+          const historyItem = useHistoryStore.getState().getItemById(intent.historyId);
+          if (historyItem?.type === 'chat') {
+            conversationOrchestrator.openHistorySession(historyItem);
+          }
         }
-        const historyItem = useHistoryStore.getState().getItemById(intent.historyId);
-        if (historyItem?.type === 'chat') {
-          conversationOrchestrator.openHistorySession(historyItem);
+        // 跨端深链（工单 05）：artifactId 只作为 history 分支的附加定位信息，
+        // 打开会话后聚焦对应产物并展开工作台；无该参数时行为不变。
+        if (intent.artifactId) {
+          const chat = useChatStore.getState();
+          // 只在 artifactId 确实属于当前会话产物池时聚焦并展开：
+          // 避免伪造/失效的深链把用户带进空白工作台（也让深链行为可证伪）。
+          if (chat.artifacts.some((a) => a.id === intent.artifactId)) {
+            chat.setActiveArtifactId(intent.artifactId);
+            chat.setWorkspaceOpen(true);
+          }
         }
         break;
       }
