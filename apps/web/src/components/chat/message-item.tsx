@@ -123,7 +123,7 @@ const ActionButtons = memo(function ActionButtons({
   return (
     <div
       className={cn(
-        'mt-1.5 flex items-center gap-1 px-1 transition-opacity duration-fast ease-out-expo',
+        'chat-msg-actions mt-1.5 flex items-center gap-1 px-1',
         isUser ? 'flex-row-reverse' : ''
       )}
     >
@@ -370,13 +370,13 @@ const UserAvatar = memo(function UserAvatar() {
   );
 });
 
-// AI 头像：38×38 rounded-[13px] 瓷白微拟态圆角框 + Lobe Icons + 1.5px 轻度思考流光环
+// AI 头像：38×38 rounded-[13px] 瓷白微拟态圆角框 + Lobe Icons + 两阶段思考/流式动效
 const AIAvatar = memo(function AIAvatar({
-  isBusy,
+  phase,
   provider,
   modelName,
 }: {
-  isBusy: boolean;
+  phase: 'idle' | 'thinking' | 'streaming';
   provider?: string | null;
   modelName?: string | null;
 }) {
@@ -384,7 +384,12 @@ const AIAvatar = memo(function AIAvatar({
     <div
       data-testid="ai-avatar"
       aria-label={modelName || 'AI 助手'}
-      className={cn('ai-avatar-shell', isBusy && 'is-busy')}
+      className={cn(
+        'ai-avatar-shell',
+        phase !== 'idle' && 'is-busy',
+        phase === 'thinking' && 'is-thinking',
+        phase === 'streaming' && 'is-streaming'
+      )}
     >
       <span className="ai-core-halo" aria-hidden="true" />
       <span className="ai-think-ring" aria-hidden="true" />
@@ -621,7 +626,13 @@ export const MessageItem = memo(function MessageItem({
           <UserAvatar />
         ) : (
           <AIAvatar
-            isBusy={isStreaming || isAwaitingFirstByte}
+            phase={
+              isAwaitingFirstByte || (isStreaming && !message.content)
+                ? 'thinking'
+                : isStreaming
+                  ? 'streaming'
+                  : 'idle'
+            }
             provider={currentProvider}
             modelName={currentModel}
           />

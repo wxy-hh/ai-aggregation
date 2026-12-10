@@ -8,7 +8,7 @@ import { AppLayout } from '@/components/layout/app-layout';
 import { AuthGuard } from '@/components/auth/auth-guard'; // 应用的整体布局组件（包含侧边栏、头部等）
 import { MessageItem } from '@/components/chat/message-item'; // 单条聊天消息的展示组件
 import { ChatInput } from '@/components/chat/chat-input'; // 聊天输入框组件（底部的输入区域）
-import { ModelBrandIcon, resolveModelBrandProvider } from '@/components/chat/model-brand-icon';
+import { ModelBrandIcon } from '@/components/chat/model-brand-icon';
 import { ArtifactWorkspace } from '@/components/chat/artifacts/artifact-workspace'; // P1 交付物独立工作台（ADR-0015）
 import { ArtifactWorkspaceDock } from '@/components/chat/artifacts/artifact-workspace-dock'; // 桌面端工作台容器（可拖拽调宽）
 import { ComparisonView } from '@/components/chat/comparison/comparison-view'; // 并行对比视图（多模型）
@@ -42,8 +42,7 @@ import {
   type ProviderName, // AI 服务提供商类型（如 'xunfei'、'doubao'）
 } from '@/stores/chat-store';
 
-// 对比模式类型（'single' | 'compare'）
-import type { ComparisonMode } from '@/types/comparison';
+
 
 // ============ 导入 React Hooks ============
 import { useRef, useEffect, useCallback, useState, useMemo } from 'react';
@@ -199,18 +198,34 @@ function GroupSelectCheckbox({
   );
 }
 
-// ============ 对话模式分段控制器 ============
-// 纯 transform: translateX 合成层位移 + 去黑化浅瓷白浮起滑块（严格对齐 MIGRATION.md）
+// ============ 三态对话模式类型（UI 投影层） ============
+export type ChatUnifiedMode = 'single' | 'compare' | 'agent';
+
+// ============ 对话模式三态分段控制器 ============
+// 纯 transform: translateX 合成层位移 + 去黑化浅瓷白浮起滑块（严格对齐 DESIGN.md §8.5）
 export function ModeSegmentedControl({
   mode,
   onChange,
   id,
+  fullWidth = false,
 }: {
-  mode: ComparisonMode;
-  onChange: (mode: ComparisonMode) => void;
+  mode: ChatUnifiedMode;
+  onChange: (mode: ChatUnifiedMode) => void;
   id?: string;
+  fullWidth?: boolean;
 }) {
-  const isCompare = mode === 'compare';
+  const translateClass =
+    mode === 'single'
+      ? 'translate-x-0'
+      : mode === 'compare'
+        ? 'translate-x-full'
+        : 'translate-x-[200%]';
+
+  const items: { key: ChatUnifiedMode; label: string }[] = [
+    { key: 'single', label: '单聊' },
+    { key: 'compare', label: '并行对比' },
+    { key: 'agent', label: 'Agent' },
+  ];
 
   return (
     <div
@@ -218,48 +233,41 @@ export function ModeSegmentedControl({
       aria-label="对话模式切换"
       id={id}
       data-active={mode}
-      className="relative grid min-w-[164px] flex-shrink-0 grid-cols-2 rounded-full border border-slate-900/[0.08] bg-slate-100/85 p-[3px] backdrop-blur-xl dark:border-white/[0.09] dark:bg-slate-900/80"
+      className={cn(
+        'chat-segmented-track relative grid flex-shrink-0 grid-cols-3 rounded-full p-[3px]',
+        fullWidth ? 'w-full' : 'min-w-[246px]'
+      )}
     >
-      {/* 硬件加速滑动胶囊：纯 transform: translateX 合成层位移，去黑化改为浅瓷白浮起 */}
+      {/* 硬件加速滑动胶囊：纯 transform: translateX 合成层位移，浅瓷白浮起 */}
       <div
         aria-hidden="true"
         className={cn(
-          'pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc(50%-3px)] rounded-full border border-slate-900/[0.06] bg-white shadow-[0_3px_10px_-3px_rgba(15,23,42,0.14),0_1px_2px_rgba(15,23,42,0.05)] transition-transform duration-[220ms] ease-in-out-expo dark:border-white/[0.12] dark:bg-white/[0.14] dark:shadow-[0_4px_12px_-4px_rgba(0,0,0,0.55)]',
-          isCompare ? 'translate-x-full' : 'translate-x-0'
+          'chat-segmented-thumb pointer-events-none absolute top-[3px] bottom-[3px] left-[3px] w-[calc((100%-6px)/3)] rounded-full bg-white transition-transform duration-[220ms] ease-in-out-expo',
+          translateClass
         )}
       />
 
-      {/* 单聊选项 */}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={!isCompare}
-        onClick={() => onChange('single')}
-        className={cn(
-          'relative z-10 inline-flex min-h-[30px] items-center justify-center rounded-full px-3 text-xs font-semibold select-none outline-none transition-[color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
-          !isCompare
-            ? 'text-slate-900 dark:text-slate-100'
-            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-        )}
-      >
-        单聊
-      </button>
-
-      {/* 并行对比选项 */}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={isCompare}
-        onClick={() => onChange('compare')}
-        className={cn(
-          'relative z-10 inline-flex min-h-[30px] items-center justify-center rounded-full px-3 text-xs font-semibold select-none outline-none transition-[color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
-          isCompare
-            ? 'text-slate-900 dark:text-slate-100'
-            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-        )}
-      >
-        并行对比
-      </button>
+      {items.map((item) => {
+        const isActive = mode === item.key;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            data-testid={`mode-tab-${item.key}`}
+            onClick={() => onChange(item.key)}
+            className={cn(
+              'relative z-10 inline-flex min-h-[44px] lg:min-h-[30px] items-center justify-center rounded-full px-3 text-xs font-semibold select-none outline-none transition-[color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
+              isActive
+                ? 'text-slate-900 dark:text-slate-100'
+                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+            )}
+          >
+            {item.label}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -269,13 +277,15 @@ export function ModeSegmentedControl({
 // 1. 管理对话列表（左侧边栏）
 // 2. 显示当前对话的消息（中间区域）
 // 3. 处理用户输入和发送消息（底部输入框）
-// 4. 切换 AI 模型和对话
+// 4. 切换 AI 模型、三态模式与对话
 export default function ChatWorkspace() {
   // ============ 组件内部状态 ============
 
   // 控制模型选择器的显示/隐藏状态
   // showModelSelector 为 true 时，显示模型下拉列表
   const [showModelSelector, setShowModelSelector] = useState(false);
+  const [showAgentInfoPopover, setShowAgentInfoPopover] = useState(false);
+  const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [showConversationDrawer, setShowConversationDrawer] = useState(false);
   const [showMobileModelDrawer, setShowMobileModelDrawer] = useState(false);
 
@@ -434,15 +444,24 @@ export default function ChatWorkspace() {
   const comparisonMode = useConversationsStore((state) => state.mode);
   const isCompareMode = comparisonMode === 'compare';
 
-  // agent 模式开关（与输入坞的开关同源）：开启期间头部模型选择器置灰 ——
-  // 此时它不再决定实际生效的模型（服务端强制豆包 seed），置灰是说真话而不是撒谎。
+  // agent 模式开关（与输入坞提示条同源）：统一收口至顶栏三态分段器
   const agentModeEnabled = useSettingsStore((state) => state.agentModeEnabled);
 
-  // agent 开启时立即收起已展开的模型选择 UI：否则置灰的只是触发器，列表里的选项仍可点。
+  // 三态 UI 投影：零后端 Schema 改动，将双 Store 映射为单一三态主轴
+  const unifiedMode: ChatUnifiedMode = isCompareMode
+    ? 'compare'
+    : agentModeEnabled
+      ? 'agent'
+      : 'single';
+
+  // agent 开启时立即收起单聊模型选择 UI；离开 agent 时收起托管说明弹层
   useEffect(() => {
-    if (!agentModeEnabled) return;
-    setShowModelSelector(false);
-    setShowMobileModelDrawer(false);
+    if (agentModeEnabled) {
+      setShowModelSelector(false);
+      setShowMobileModelDrawer(false);
+    } else {
+      setShowAgentInfoPopover(false);
+    }
   }, [agentModeEnabled]);
 
   // 批量获取会话 store 的原子操作方法（浅比较优化）
@@ -460,8 +479,25 @@ export default function ChatWorkspace() {
     startNewSession,
   } = conversationOrchestrator;
 
-  // 模式切换别名，兼容分段控制器命名
-  const setComparisonMode = switchMode;
+  // 三态模式统一投影切换：单聊 / 并行对比 / Agent
+  const handleUnifiedModeChange = useCallback(
+    (nextMode: ChatUnifiedMode) => {
+      setShowModelSelector(false);
+      setShowAgentInfoPopover(false);
+      setModelSearchQuery('');
+      if (nextMode === 'single') {
+        switchMode('single');
+        useSettingsStore.getState().setAgentMode(false);
+      } else if (nextMode === 'compare') {
+        switchMode('compare');
+      } else {
+        switchMode('single');
+        useSettingsStore.getState().setAgentMode(true);
+        useChatStore.getState().switchProvider('deepseek', 'deepseek-flash');
+      }
+    },
+    [switchMode]
+  );
 
   // ============ 从 Chat Store 获取单聊状态和方法 ============
   // Chat Store 负责管理单聊会话的消息、流式输出、附件与发送状态
@@ -577,21 +613,31 @@ export default function ChatWorkspace() {
     }
   }, [isLoaded]);
 
-  // 点击外部关闭模型选择器
+  // 点击外部或按 Esc 关闭模型选择器与 Agent 托管说明弹层
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
       if (modelSelectorRef.current && !modelSelectorRef.current.contains(event.target as Node)) {
         setShowModelSelector(false);
+        setShowAgentInfoPopover(false);
+        setModelSearchQuery('');
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      setShowModelSelector(false);
+      setShowAgentInfoPopover(false);
+      setModelSearchQuery('');
+    }
 
-    if (showModelSelector) {
+    if (showModelSelector || showAgentInfoPopover) {
       document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleKeyDown);
     }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showModelSelector]);
+  }, [showModelSelector, showAgentInfoPopover]);
 
   // 切换会话时重置吸底状态：加载历史会话应定位到最新消息
   // 声明顺序必须先于下方的自动滚动 effect，保证同一渲染周期内先重置再滚动
@@ -737,9 +783,7 @@ export default function ChatWorkspace() {
     currentModelConfig?.models[0]?.label || // 如果还找不到，使用第一个模型的标签
     '未知模型'; // 最后的兜底值
 
-  // 3. 获取当前对话的标题
-  //    如果没有对话或对话没有标题，显示"新对话"
-  const currentTitle = currentConversation?.title || '新对话';
+
 
   // ============ 空状态快捷入口（四象限 Gradient Series 材质 + 业务分类标签） ============
   const quickActions = [
@@ -783,7 +827,7 @@ export default function ChatWorkspace() {
 
   const renderConversationList = (onSelect?: () => void) => (
     <>
-      {/* 去黑化浅雾蓝瓷玻璃新建对话按钮 */}
+      {/* 液态磨玻璃新建对话 CTA 胶囊（复用 /home 2px 跟光向高光环） */}
       <button
         type="button"
         onClick={() => {
@@ -791,7 +835,7 @@ export default function ChatWorkspace() {
           onSelect?.();
         }}
         data-testid="new-conversation-button"
-        className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[16px] border border-[#4a72f5]/[0.22] bg-[linear-gradient(135deg,rgba(235,245,255,0.92)_0%,rgba(238,242,255,0.92)_100%)] px-4 text-[13.5px] font-semibold text-[#2f55d4] shadow-[0_6px_16px_-10px_rgba(74,114,245,0.28),inset_0_1px_0_rgba(255,255,255,0.92)] select-none transition-[transform,border-color,box-shadow,color] duration-[160ms] ease-out-expo active:scale-[0.97] dark:border-[#7d98ff]/[0.34] dark:bg-[#5d7cfa]/[0.16] dark:text-[#dbeafe] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#4a72f5]/[0.42] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_10px_22px_-10px_rgba(74,114,245,0.34),inset_0_1px_0_rgba(255,255,255,0.96)]"
+        className="chat-new-btn flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[16px] px-4 text-[13.5px] font-semibold select-none"
       >
         <Plus className="h-4 w-4" strokeWidth={2.4} />
         新建对话
@@ -992,33 +1036,75 @@ export default function ChatWorkspace() {
     </>
   );
 
-  const renderModelOptions = (onSelect?: () => void) =>
-    (Object.entries(MODELS) as [ProviderName, (typeof MODELS)[ProviderName]][]).map(
-      ([providerKey, config]) => (
-        <div key={providerKey} className="px-2 py-1">
-          <div className="text-xs text-slate-400 font-medium px-2 py-1">{config.name}</div>
-          {config.models.map((m) => (
-            <button
-              key={m.id}
-              onClick={() => {
-                handleSwitchProvider(providerKey, m.id);
-                setShowModelSelector(false);
-                onSelect?.();
-              }}
-              className={cn(
-                'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors',
-                provider === providerKey && model === m.id
-                  ? 'bg-[#5e84fb]/[0.11] font-semibold text-[#4a72f5] dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
-                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-              )}
-            >
-              <ModelBrandIcon provider={providerKey} modelName={m.label} size={15} />
-              <span className="truncate">{m.label}</span>
-            </button>
-          ))}
+  const renderModelOptions = (onSelect?: () => void) => {
+    const keyword = modelSearchQuery.trim().toLowerCase();
+    const filteredEntries = (
+      Object.entries(MODELS) as [ProviderName, (typeof MODELS)[ProviderName]][]
+    )
+      .map(([providerKey, config]) => {
+        const providerMatched =
+          !keyword ||
+          config.name.toLowerCase().includes(keyword) ||
+          providerKey.toLowerCase().includes(keyword);
+        const matchedModels = providerMatched
+          ? config.models
+          : config.models.filter(
+              (m) =>
+                m.label.toLowerCase().includes(keyword) ||
+                m.id.toLowerCase().includes(keyword)
+            );
+        return [providerKey, { ...config, models: matchedModels }] as const;
+      })
+      .filter(([, config]) => config.models.length > 0);
+
+    if (filteredEntries.length === 0) {
+      return (
+        <div className="py-6 text-center text-xs text-slate-400 dark:text-slate-500">
+          未找到匹配的模型
         </div>
-      )
-    );
+      );
+    }
+
+    return filteredEntries.map(([providerKey, config]) => (
+      <div key={providerKey} className="mb-1.5 last:mb-0">
+        <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+          {config.name}
+        </div>
+        <div className="space-y-0.5">
+          {config.models.map((m) => {
+            const isSelected = provider === providerKey && model === m.id;
+            return (
+              <button
+                key={m.id}
+                type="button"
+                data-testid={`single-model-option-${providerKey}-${m.id}`}
+                onClick={() => {
+                  handleSwitchProvider(providerKey, m.id);
+                  setShowModelSelector(false);
+                  setModelSearchQuery('');
+                  onSelect?.();
+                }}
+                className={cn(
+                  'flex min-h-[44px] lg:min-h-[36px] w-full items-center justify-between gap-2 rounded-[11px] px-2.5 py-1.5 text-left text-[13px] transition-[background-color,color,transform] duration-[150ms] ease-out-expo active:scale-[0.98]',
+                  isSelected
+                    ? 'bg-[#5e84fb]/[0.11] font-semibold text-[#4a72f5] dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
+                    : 'font-medium text-slate-600 dark:text-slate-300 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-100/80 [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/[0.06] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white'
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <ModelBrandIcon provider={providerKey} modelName={m.label} size={15} />
+                  <span className="truncate">{m.label}</span>
+                </span>
+                {isSelected && (
+                  <span className="shrink-0 text-[11px] opacity-75">当前</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    ));
+  };
 
   // ============ 加载状态显示 ============
   // 如果数据还没从本地存储加载完成，显示加载动画
@@ -1035,9 +1121,48 @@ export default function ChatWorkspace() {
     );
   }
 
-  const activeBrandProvider = resolveModelBrandProvider(
-    agentModeEnabled ? 'deepseek' : `${provider} ${model}`
-  );
+  // 接力引用条（空态居中输入坞与对话态底栏共用）
+  const relayBarNode =
+    relay.bundle || relay.replaceCandidate || relay.isInvalid ? (
+      <div className="mx-auto w-full max-w-[740px]">
+        {relay.replaceCandidate ? (
+          <ReferenceBar
+            bundle={relay.replaceCandidate.incoming}
+            isReplaceCandidate
+            onConfirmReplace={relay.confirmReplace}
+            onCancelReplace={relay.cancelReplace}
+            onRemove={relay.remove}
+          />
+        ) : relay.bundle ? (
+          <ReferenceBar
+            bundle={relay.bundle}
+            onViewSource={() => setRelayPreviewOpen(true)}
+            onRemove={() => {
+              const bundleId = relay.bundle?.id;
+              relay.remove();
+              // 同步清理对话输入框中的接力图片附件
+              setRelayAttachmentUrl(null);
+              setRelayAttachmentSourceId(null);
+              if (bundleId && useChatStore.getState().attachment?.sourceId === bundleId) {
+                useChatStore.getState().setAttachment(null);
+              }
+            }}
+            showFill={Boolean(relayBundleText) && !relayDraft}
+            fillLabel={RELAY_COPY.referenceBar.fillInput}
+            onFill={() => {
+              if (relay.bundle) {
+                setRelayDraft({ id: relay.bundle.id, text: relayBundleText });
+                relay.setDraft(relayBundleText);
+              }
+            }}
+          />
+        ) : (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500 dark:border-white/10 dark:bg-slate-900">
+            {RELAY_COPY.referenceBar.invalid}
+          </div>
+        )}
+      </div>
+    ) : null;
 
   return (
     <AuthGuard>
@@ -1046,195 +1171,237 @@ export default function ChatWorkspace() {
             改为 100dvh 减去固定顶栏/底栏让位（变量来源 AppLayout），桌面端维持 h-full 原链路 */}
         <div className="chat-surface-shell relative flex min-h-0 w-full h-[calc(100dvh_-_var(--app-mobile-chrome-top)_-_var(--app-mobile-chrome-bottom))] lg:h-full lg:gap-[14px] lg:py-[14px] lg:pr-[18px] lg:pl-[6px]">
           {/* 左侧悬浮会话栏 */}
-          <aside className="relative z-10 hidden lg:flex w-[264px] flex-shrink-0 flex-col gap-[11px] rounded-[26px] border border-white/80 bg-white/80 p-[14px] shadow-[0_18px_42px_-18px_rgba(30,58,138,0.11),0_2px_8px_rgba(15,23,42,0.03),inset_0_1px_0_rgba(255,255,255,0.65)] backdrop-blur-[22px] backdrop-saturate-150 dark:border-white/[0.13] dark:bg-[#0f1420]/80 dark:shadow-[0_22px_48px_-18px_rgba(0,0,0,0.62),inset_0_1px_0_rgba(255,255,255,0.08)]">
+          <aside className="chat-history-panel relative z-10 hidden lg:flex w-[264px] flex-shrink-0 flex-col gap-[11px] rounded-[26px] p-[14px]">
             {renderConversationList()}
           </aside>
 
           {/* 右侧主对话玻璃舞台 */}
           <div className="relative z-10 flex h-full min-h-0 flex-1 flex-col p-2.5 lg:p-0 min-w-0">
-            <div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-[28px] border border-white/80 bg-white/80 shadow-[0_18px_42px_-18px_rgba(30,58,138,0.11),0_2px_8px_rgba(15,23,42,0.03),inset_0_1px_0_rgba(255,255,255,0.65)] backdrop-blur-[22px] backdrop-saturate-150 dark:border-white/[0.13] dark:bg-[#0f1420]/80 dark:shadow-[0_22px_48px_-18px_rgba(0,0,0,0.62),inset_0_1px_0_rgba(255,255,255,0.08)]">
-              {/* 头部：单行三段式精简毛玻璃顶栏 */}
+            <div
+              className={cn(
+                'chat-main-stage relative flex h-full min-h-0 flex-col overflow-hidden rounded-[24px] lg:rounded-[28px]',
+                !isEmptyChat && !isCompareMode && 'is-chatting'
+              )}
+            >
+              {/* 舞台中央柔光天光层（空态随输入坞聚焦轻度聚拢，对话态退隐顶角） */}
+              <div className="chat-stage-ambient-glow" aria-hidden="true" />
+
+              {/* 头部：去标题化三态统一顶栏（空态全透明透出天光，对话态顶部柔化渐隐） */}
               <header
                 ref={measureHeader}
                 className={cn(
                   'absolute inset-x-0 top-0 z-20 flex-none px-4 py-2.5 sm:px-5 sm:py-3',
-                  'border-b border-slate-900/[0.08] bg-white/75 backdrop-blur-xl backdrop-saturate-150',
-                  'dark:border-white/[0.09] dark:bg-[#0f1420]/80',
-                  'transition-[border-color,background-color] duration-fast ease-out-expo'
+                  isEmptyChat && !isCompareMode
+                    ? 'bg-transparent'
+                    : 'bg-gradient-to-b from-white/92 via-white/75 to-transparent dark:from-[#0f1420]/94 dark:via-[#0f1420]/76'
                 )}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 min-w-0">
-                  {/* 左段：移动端会话抽屉按钮 + 对话标题 + Origin-aware 模型胶囊
-                      窄屏换行断点分两种情况（改动分段控件宽度或模型胶囊宽度时必须重算）：
-                      ① 无产物页签：<600px 换行。单行可用宽度 = 视口 - 54px（顶栏 inset 22 + px-4 32），
-                         固定控件 379px（分段控件 164 + 模型胶囊 143 + 间距 30）+ 标题设计上限 160px
-                         = 539px → 视口 ≥593px，取 600px 留余量。
-                      ② 有产物页签：<1024px 一律换行。产物页签只在 <lg 显示，此时右段最宽
-                         = 产物页签 155 + 分段控件 164 + 模型胶囊 141 + 间距 16 = 476px，
-                         与左段标题抢空间会把标题压成 0px（实测 600px 标题宽 0、640px 宽 1）。
-                      换行后标题独占一行（360px 可用 306-44-10=252px），右段控件落到第二行右对齐。 */}
-                  <div
-                    className={cn(
-                      'flex min-w-0 flex-1 items-center gap-2.5',
-                      // 独占整行时必须同时归零 grow / 收掉 shrink，
-                      // 否则 flex-1 简写的 basis:0% 会与 basis-full 打架，两段挤在同一行
-                      'max-[599px]:basis-full max-[599px]:grow-0 max-[599px]:shrink-0',
-                      hasArtifacts && 'max-[1023px]:basis-full max-[1023px]:grow-0 max-[1023px]:shrink-0'
-                    )}
-                  >
-                    <button
-                      type="button"
-                      aria-label="打开会话列表"
-                      onClick={() => setShowConversationDrawer(true)}
-                      className="lg:hidden inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-900/[0.08] bg-white text-slate-700 transition-transform duration-[140ms] ease-out-expo active:scale-95 dark:border-white/10 dark:bg-[#121826] dark:text-slate-200"
-                    >
-                      <PanelLeft className="h-4 w-4" />
-                    </button>
-
-                    <h1
-                      title={currentTitle}
-                      className={cn(
-                        'truncate text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-100',
-                        // 宽度上限必须与换行断点成对给出，二者不能同时用 sm:：
-                        // ① 无产物页签：<600px 独占整行不设上限；≥600px 用 160/200px 设计上限。
-                        // ② 有产物页签：<1024px 独占整行不设上限；≥1024px 仍用 200px 设计上限。
-                        // 关键：产物态上限不能用 sm:（min-width:640px）——它与 max-[1023px] 在 640–1023px
-                        // 区间同时命中，而 Tailwind 把命名 sm: 排在任意 max- 变体之后，会反压 max-w-none，
-                        // 标题在两行布局里仍被截回 200px（实测 768px 产物态标题宽 200）。
-                        hasArtifacts
-                          ? 'max-[1023px]:max-w-none max-[1023px]:min-w-0 max-[1023px]:flex-1 min-[1024px]:max-w-[200px]'
-                          : 'max-w-[160px] sm:max-w-[200px] max-[599px]:max-w-none max-[599px]:min-w-0 max-[599px]:flex-1'
-                      )}
-                    >
-                      {currentTitle}
-                    </h1>
-
-                    <div className="hidden items-center gap-2 lg:flex">
-                      {isCompareMode ? (
-                        <ModelSelector variant="header" />
-                      ) : (
-                        <div className="relative" ref={modelSelectorRef}>
-                          <button
-                            type="button"
-                            disabled={agentModeEnabled}
-                            aria-expanded={showModelSelector}
-                            title={
-                              agentModeEnabled
-                                ? 'Agent 模式由系统托管 DeepSeek Flash，关闭 Agent 后可自由切换'
-                                : undefined
-                            }
-                            onClick={() => setShowModelSelector(!showModelSelector)}
+                {/* 桌面端三列对称布局：左（可扩展引擎槽） / 中（三态模式主轴） / 右（交付物工作台入口） */}
+                <div className="hidden lg:grid lg:grid-cols-[1fr_auto_1fr] lg:items-center lg:gap-3">
+                  {/* 左列：单一可扩展引擎槽 */}
+                  <div className="flex min-w-0 items-center justify-start">
+                    {unifiedMode === 'compare' ? (
+                      <ModelSelector variant="header" />
+                    ) : unifiedMode === 'agent' ? (
+                      <div className="relative" ref={modelSelectorRef}>
+                        <button
+                          type="button"
+                          data-testid="agent-engine-pill"
+                          aria-expanded={showAgentInfoPopover}
+                          onClick={() => setShowAgentInfoPopover((prev) => !prev)}
+                          className="inline-flex min-h-[44px] lg:min-h-[36px] items-center gap-1.5 rounded-full border border-[#5e84fb]/[0.28] bg-[#5e84fb]/[0.10] px-3 text-xs font-semibold text-[#4a72f5] transition-[transform,background-color,border-color] duration-[160ms] ease-out-expo active:scale-[0.97] dark:border-[#7d98ff]/[0.34] dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#5e84fb]/[0.16]"
+                        >
+                          <ModelBrandIcon provider="deepseek" modelName="DeepSeek Flash" size={15} />
+                          <span>DeepSeek Flash · Agent 托管</span>
+                          <svg
                             className={cn(
-                              'inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-[transform,border-color,color,background-color] duration-[160ms] ease-out-expo',
-                              agentModeEnabled
-                                ? 'cursor-default border-[#5e84fb]/[0.28] bg-[#5e84fb]/[0.11] text-[#4a72f5] dark:border-[#7d98ff]/[0.34] dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
-                                : 'border-slate-900/[0.08] bg-white text-slate-600 active:scale-[0.97] dark:border-white/[0.09] dark:bg-[#121826] dark:text-slate-300 [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/[0.32] [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white'
+                              'h-3 w-3 opacity-75 transition-transform duration-[160ms] ease-out-expo',
+                              showAgentInfoPopover && 'rotate-180'
                             )}
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={2.4}
                           >
-                            <ModelBrandIcon
-                              provider={agentModeEnabled ? 'deepseek' : provider}
-                              modelName={agentModeEnabled ? 'DeepSeek Flash' : currentModelLabel}
-                              size={15}
-                            />
-                            <span>
-                              {agentModeEnabled ? 'DeepSeek Flash · Agent 托管' : currentModelLabel}
-                            </span>
-                            {!agentModeEnabled && (
-                              <svg
-                                className={cn(
-                                  'h-3 w-3 text-slate-400 transition-transform duration-[160ms] ease-out-expo',
-                                  showModelSelector && 'rotate-180'
-                                )}
-                                fill="none"
-                                viewBox="0 0 24 24"
-                                stroke="currentColor"
-                                strokeWidth={2.4}
-                              >
-                                <polyline points="6 9 12 15 18 9" />
-                              </svg>
-                            )}
-                          </button>
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </button>
 
-                          {/* Origin-aware 模型下拉（transform-origin: top left） */}
-                          {showModelSelector && (
-                            <div
-                              role="menu"
-                              className="origin-top-left absolute left-0 top-[calc(100%+8px)] z-50 w-[252px] rounded-[20px] border border-slate-900/[0.08] bg-white/95 p-2 shadow-[0_18px_40px_-12px_rgba(15,23,42,0.16),0_2px_6px_rgba(15,23,42,0.06)] backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 dark:border-white/10 dark:bg-[#121826]/95 dark:shadow-[0_24px_48px_-12px_rgba(0,0,0,0.7)]"
-                            >
-                              {(
-                                Object.entries(MODELS) as [
-                                  ProviderName,
-                                  (typeof MODELS)[ProviderName],
-                                ][]
-                              ).map(([providerKey, config]) => (
-                                <div key={providerKey} className="mb-1 last:mb-0">
-                                  <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                                    {config.name}
-                                  </div>
-                                  {config.models.map((m) => {
-                                    const isSelected = provider === providerKey && model === m.id;
-                                    return (
-                                      <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => {
-                                          handleSwitchProvider(providerKey, m.id);
-                                          setShowModelSelector(false);
-                                        }}
-                                        className={cn(
-                                          'flex min-h-[36px] w-full items-center justify-between rounded-[11px] px-2.5 py-1.5 text-left text-[13px] transition-[background-color,color,transform] duration-[150ms] ease-out-expo active:scale-[0.98]',
-                                          isSelected
-                                            ? 'bg-[#5e84fb]/[0.11] font-semibold text-[#4a72f5] dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
-                                            : 'font-medium text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.06] dark:hover:text-white'
-                                        )}
-                                      >
-                                        <span className="flex items-center gap-2 truncate">
-                                          <ModelBrandIcon provider={providerKey} modelName={m.label} size={15} />
-                                          <span className="truncate">{m.label}</span>
-                                        </span>
-                                        {isSelected && (
-                                          <span className="shrink-0 text-[11px] opacity-75">当前</span>
-                                        )}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              ))}
+                        {showAgentInfoPopover && (
+                          <div
+                            role="dialog"
+                            aria-label="Agent 引擎托管说明"
+                            className="origin-top-left absolute left-0 top-[calc(100%+8px)] z-50 w-[280px] rounded-[20px] border border-slate-900/[0.08] bg-white/95 p-3.5 shadow-[0_18px_40px_-12px_rgba(15,23,42,0.16),0_2px_6px_rgba(15,23,42,0.06)] backdrop-blur-xl animate-in fade-in zoom-in-95 duration-150 dark:border-white/10 dark:bg-[#121826]/95 dark:shadow-[0_24px_48px_-12px_rgba(0,0,0,0.7)]"
+                          >
+                            <div className="flex items-center gap-2 text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+                              <Wrench className="h-3.5 w-3.5 text-[#4a72f5] dark:text-[#7d98ff]" />
+                              <span>Agent 模式自动托管</span>
                             </div>
-                          )}
+                            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                              当前由系统统一托管 DeepSeek Flash 执行多步工具调用与编排；如需手动切换其他模型，可切回「单聊」模式。
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => handleUnifiedModeChange('single')}
+                              className="mt-3 inline-flex min-h-[44px] lg:min-h-[34px] w-full items-center justify-center rounded-xl border border-slate-900/[0.08] bg-slate-50/90 px-3 text-xs font-semibold text-slate-700 transition-colors duration-[150ms] ease-out-expo active:scale-[0.97] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-100 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/[0.1]"
+                            >
+                              切回单聊自由选模型
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="relative" ref={modelSelectorRef}>
+                        <button
+                          type="button"
+                          data-testid="single-model-trigger"
+                          aria-expanded={showModelSelector}
+                          onClick={() => {
+                            setShowModelSelector((prev) => {
+                              if (prev) setModelSearchQuery('');
+                              return !prev;
+                            });
+                          }}
+                          className="chat-engine-pill inline-flex min-h-[44px] lg:min-h-[36px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-slate-700 active:scale-[0.97] dark:text-slate-200"
+                        >
+                          <ModelBrandIcon
+                            provider={provider}
+                            modelName={currentModelLabel}
+                            size={15}
+                          />
+                          <span className="max-w-[160px] truncate">{currentModelLabel}</span>
+                          <svg
+                            className={cn(
+                              'h-3 w-3 text-slate-400 transition-transform duration-[160ms] ease-out-expo',
+                              showModelSelector && 'rotate-180'
+                            )}
+                            fill="none"
+                            viewBox="0 0 24 24"
+                            stroke="currentColor"
+                            strokeWidth={2.4}
+                          >
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </button>
+
+                        {/* Origin-aware 可搜索分组模型 Popover（transform-origin: top left） */}
+                        {showModelSelector && (
+                          <div
+                            role="menu"
+                            data-testid="single-model-popover"
+                            className="chat-model-popover absolute left-0 top-[calc(100%+8px)] z-50 w-[272px] rounded-[20px] p-2"
+                          >
+                            <div className="relative mb-1.5 px-0.5 pt-0.5">
+                              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                              <input
+                                type="search"
+                                autoFocus
+                                value={modelSearchQuery}
+                                onChange={(e) => setModelSearchQuery(e.target.value)}
+                                placeholder="搜索模型或厂商…"
+                                aria-label="搜索模型或厂商"
+                                data-testid="single-model-search-input"
+                                className="h-8 w-full rounded-[10px] border border-slate-900/[0.08] bg-slate-50/90 pl-8 pr-2.5 text-xs text-slate-900 outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:border-[#4a72f5]/40 focus:bg-white dark:border-white/10 dark:bg-[#0c101c]/90 dark:text-slate-100 dark:focus:border-[#7d98ff]/40 dark:focus:bg-[#121826]"
+                              />
+                            </div>
+                            <div className="custom-scrollbar max-h-[300px] overflow-y-auto">
+                              {renderModelOptions()}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 中列：三态滑动分段器 [ 单聊 | 并行对比 | Agent ] */}
+                  <div className="flex justify-center">
+                    <ModeSegmentedControl
+                      mode={unifiedMode}
+                      onChange={handleUnifiedModeChange}
+                      id="desktop"
+                    />
+                  </div>
+
+                  {/* 右列：交付物工作台入口（无产物时留空保持中轴平衡） */}
+                  <div className="flex items-center justify-end gap-2">
+                    {!isCompareMode && hasArtifacts && (
+                      <button
+                        type="button"
+                        aria-label={isWorkspaceOpen ? '收起产物工作台' : '打开产物工作台'}
+                        title={isWorkspaceOpen ? '收起产物工作台' : '打开产物工作台'}
+                        onClick={() => setWorkspaceOpen(!isWorkspaceOpen)}
+                        className={cn(
+                          'inline-flex h-[36px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all select-none active:scale-[0.97]',
+                          isWorkspaceOpen
+                            ? 'border-[#5e84fb]/40 bg-[#5e84fb]/[0.11] text-[#4a72f5] dark:border-[#7d98ff]/40 dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
+                            : 'border-slate-900/[0.08] bg-white text-slate-700 dark:border-white/10 dark:bg-[#121826] dark:text-slate-200 [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/30'
+                        )}
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#4a72f5]" />
+                        <span>工作台</span>
+                        <span className="rounded-full bg-[#5e84fb]/15 px-1.5 text-[10px] text-[#4a72f5] dark:text-[#7d98ff]">
+                          {validArtifacts.length}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 移动端两行自适应顶栏：行1（会话抽屉 44x44 + 引擎槽 44px + 产物双Tab），行2（全宽三态分段器） */}
+                <div className="flex flex-col gap-2 lg:hidden">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="打开会话列表"
+                        onClick={() => setShowConversationDrawer(true)}
+                        className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-900/[0.08] bg-white text-slate-700 transition-transform duration-[140ms] ease-out-expo active:scale-95 dark:border-white/10 dark:bg-[#121826] dark:text-slate-200"
+                      >
+                        <PanelLeft className="h-4 w-4" />
+                      </button>
+
+                      {unifiedMode === 'compare' ? (
+                        <div className="min-w-0">
+                          <ModelSelector variant="header" />
                         </div>
+                      ) : unifiedMode === 'agent' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toast.info('Agent 模式由系统自动托管 DeepSeek Flash，切回「单聊」可自由切换模型')
+                          }
+                          className="inline-flex min-h-[44px] max-w-full items-center gap-1.5 rounded-full border border-[#5e84fb]/30 bg-[#5e84fb]/[0.10] px-3 text-xs font-semibold text-[#4a72f5] transition-transform duration-[140ms] ease-out-expo active:scale-[0.97] dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]"
+                        >
+                          <ModelBrandIcon provider="deepseek" modelName="DeepSeek Flash" size={15} />
+                          <span className="truncate">DeepSeek Flash · 托管</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label="打开模型选择"
+                          onClick={() => setShowMobileModelDrawer(true)}
+                          className="inline-flex min-h-[44px] min-w-[44px] max-w-full items-center gap-1.5 rounded-full border border-slate-900/[0.08] bg-white px-3 text-xs font-semibold text-slate-700 transition-transform duration-[140ms] ease-out-expo active:scale-[0.97] dark:border-white/10 dark:bg-[#121826] dark:text-slate-200"
+                        >
+                          <ModelBrandIcon
+                            provider={provider}
+                            modelName={currentModelLabel}
+                            size={15}
+                          />
+                          <span className="truncate max-w-[150px]">{currentModelLabel}</span>
+                          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        </button>
                       )}
                     </div>
-                  </div>
 
-                  {/* 中段：硬件加速 translateX 滑动分段器（单聊 / 并行对比） */}
-                  <div className="hidden lg:flex">
-                    <ModeSegmentedControl mode={comparisonMode} onChange={setComparisonMode} id="desktop" />
-                  </div>
-
-                  {/* 右段：工作台入口 + 移动端操作
-                      窄屏下 basis-full 让右段独占一行并右对齐，flex-wrap 允许内部换行——
-                      产物页签出现时本段内容最宽（实测 360px 下页签 155 + 分段控件 164 + 模型胶囊 44 = 379px，
-                      超出可用 306px 达 73px）。
-                      有产物页签时断点放宽到 <1024px：产物页签只在 <lg 显示，右段最宽达 476px，
-                      与左段标题抢空间会把标题压成 0px（实测 600px 宽 0、640px 宽 1）。
-                      换行后头部变高由 headerHeight 实测驱动，消息区 paddingTop 自动跟随。 */}
-                  <div
-                    className={cn(
-                      'flex items-center gap-2',
-                      'max-[599px]:basis-full max-[599px]:flex-wrap max-[599px]:justify-end',
-                      hasArtifacts && 'max-[1023px]:basis-full max-[1023px]:flex-wrap max-[1023px]:justify-end'
-                    )}
-                  >
                     {/* 移动端专属双 Tab 切换器（ADR-0060）：点击热区严格 >= 44x44px */}
                     {!isCompareMode && hasArtifacts && (
-                      <div className="flex lg:hidden items-center p-0.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80">
+                      <div className="flex shrink-0 items-center p-0.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80">
                         <button
                           type="button"
                           data-testid="mobile-tab-chat"
                           onClick={() => setMobileActiveTab('chat')}
                           className={cn(
-                            'min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all select-none',
+                            'min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-all select-none',
                             mobileActiveTab === 'chat'
                               ? 'bg-white dark:bg-slate-700 text-[#4a72f5] dark:text-[#7d98ff] shadow-sm'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1248,7 +1415,7 @@ export default function ChatWorkspace() {
                           data-testid="mobile-tab-artifacts"
                           onClick={() => setMobileActiveTab('artifacts')}
                           className={cn(
-                            'min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all select-none',
+                            'min-h-[44px] min-w-[44px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 transition-all select-none',
                             mobileActiveTab === 'artifacts'
                               ? 'bg-white dark:bg-slate-700 text-[#4a72f5] dark:text-[#7d98ff] shadow-sm'
                               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
@@ -1262,67 +1429,15 @@ export default function ChatWorkspace() {
                         </button>
                       </div>
                     )}
-
-                    {/* 桌面端产物工作台切换按钮（ADR-0015） */}
-                    {!isCompareMode && hasArtifacts && (
-                      <button
-                        type="button"
-                        aria-label={isWorkspaceOpen ? '收起产物工作台' : '打开产物工作台'}
-                        title={isWorkspaceOpen ? '收起产物工作台' : '打开产物工作台'}
-                        onClick={() => setWorkspaceOpen(!isWorkspaceOpen)}
-                        className={cn(
-                          'hidden lg:inline-flex h-[34px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all select-none',
-                          isWorkspaceOpen
-                            ? 'border-[#5e84fb]/40 bg-[#5e84fb]/[0.11] text-[#4a72f5] dark:border-[#7d98ff]/40 dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
-                            : 'border-slate-900/[0.08] bg-white text-slate-700 hover:border-[#5e84fb]/30 dark:border-white/10 dark:bg-[#121826] dark:text-slate-200'
-                        )}
-                      >
-                        <FileText className="w-3.5 h-3.5 text-[#4a72f5]" />
-                        <span className="hidden sm:inline">工作台</span>
-                        <span className="rounded-full bg-[#5e84fb]/15 px-1.5 text-[10px] text-[#4a72f5] dark:text-[#7d98ff]">
-                          {validArtifacts.length}
-                        </span>
-                      </button>
-                    )}
-
-                    {/* 窄屏模式切换 */}
-                    <div className="lg:hidden">
-                      <ModeSegmentedControl mode={comparisonMode} onChange={setComparisonMode} id="mobile" />
-                    </div>
-
-                    {isCompareMode ? (
-                      <div className="lg:hidden">
-                        <ModelSelector variant="header" />
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label="打开模型选择"
-                        disabled={agentModeEnabled}
-                        title={
-                          agentModeEnabled
-                            ? 'Agent 模式由系统托管 DeepSeek Flash，此处暂不可切换'
-                            : undefined
-                        }
-                        onClick={() => setShowMobileModelDrawer(true)}
-                        className={cn(
-                          'lg:hidden inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors',
-                          agentModeEnabled
-                            ? 'cursor-not-allowed border-[#5e84fb]/25 bg-[#5e84fb]/[0.08] text-[#4a72f5]/70 dark:text-[#7d98ff]/70'
-                            : 'border-slate-900/[0.08] bg-white text-slate-600 dark:border-white/10 dark:bg-[#121826] dark:text-slate-300'
-                        )}
-                      >
-                        <SlidersHorizontal className="w-4 h-4" />
-                        {/* 窄屏顶栏装不下「会话按钮 44 + 分段控件 164 + 完整模型名胶囊 141 + 间距 18 = 367px」，
-                            实测可用宽度只有 306–336px（360/375/390px 视口），左段被 flex-1 min-w-0 压到 13px
-                            后会话按钮会溢出压住分段控件。<420px 只留图标保证 44×44 热区与零重叠，
-                            420px 起（可用 366px，模型名按 max-w-[100px] 封顶仍余 2px）恢复完整模型名 */}
-                        <span className="hidden max-w-[100px] truncate min-[420px]:inline">
-                          {currentModelLabel}
-                        </span>
-                      </button>
-                    )}
                   </div>
+
+                  {/* 行 2：全宽三态分段器 */}
+                  <ModeSegmentedControl
+                    mode={unifiedMode}
+                    onChange={handleUnifiedModeChange}
+                    id="mobile"
+                    fullWidth
+                  />
                 </div>
               </header>
 
@@ -1342,57 +1457,64 @@ export default function ChatWorkspace() {
                       className={cn(
                         'h-full w-full overflow-y-auto overscroll-y-contain custom-scrollbar',
                         // 顶栏内边距兜底：headerHeight 由回调 ref + ResizeObserver 实时测量，
-                        // 静态类名只在首帧测量完成前兜底。空态窄屏顶栏实测 65px，取 65 + 16 = 81px；
-                        // 非空态保留 116px，覆盖产物页签出现后更高的顶栏，避免消息被顶栏遮挡
+                        // 静态类名只在首帧测量完成前兜底，避免首屏内容被悬浮顶栏遮挡
                         isEmptyChat
-                          ? 'bg-transparent px-4 pb-4 pt-[81px] sm:px-6 sm:pb-5 sm:pt-[124px]'
+                          ? 'bg-transparent px-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] pt-[116px] sm:px-6 sm:pt-[124px]'
                           : 'bg-transparent px-4 pt-[116px] pb-[4.5rem] sm:px-6 sm:pt-[124px] sm:pb-20'
                       )}
                     >
-                    {isEmptyChat ? (
-                      <div className="mx-auto flex min-h-full w-full max-w-[974px] flex-col justify-center gap-3 py-2 sm:gap-[18px]">
-                        {agentModeEnabled ? (
-                          <>
-                            {/* Agent 模式雾蓝极光 Hero + 托管模型 Lobe Icon + 工具角标
-                                窄屏（<640px）整体隐藏：输入坞在流内占 193px（安全区 + 输入框 + 工具行 + 提示语），
-                                360px 视口留给内容区仅 348px，要让首卡 CTA 完整露出必须省掉 Hero 的 90px。
-                                Hero 属说明性内容，窄屏隐藏后首屏直接是能力包卡（移动端细则「控制首屏信息密度」）。 */}
-                            <section className="chat-hero-surface hidden flex-col items-start justify-between gap-5 px-5 py-4 sm:flex sm:flex-row sm:items-center sm:px-7 sm:py-6">
-                              <div className="relative z-10">
-                                <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/75 px-3 py-1 text-[11px] font-bold tracking-[0.02em] text-[#2f55d4] backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-[#dbeafe]">
-                                  <Wrench className="h-3 w-3" />
-                                  <span>Agent 场景能力包</span>
-                                </span>
-                                <h2 className="text-[22px] font-extrabold tracking-[-0.02em] text-slate-900 dark:text-slate-50">
-                                  自主检索、编排与产物交付
-                                </h2>
-                                <p className="mt-1.5 max-w-[48ch] text-[13px] leading-[1.55] text-slate-900/75 dark:text-[#a6aed2]">
-                                  已开启 Agent 模式（头部模型胶囊已切换为只读托管态），点选下方能力包即可载入结构化模板。
-                                </p>
-                              </div>
+                      {isEmptyChat ? (
+                        /* 三态共享 740px 居中输入坞骨架（无 eyebrow 标签，零巨型导览卡片） */
+                        <div
+                          data-testid="empty-centered-dock"
+                          className="mx-auto flex min-h-full w-full max-w-[740px] flex-col items-center justify-center gap-5 py-4"
+                        >
+                          <div className="space-y-1.5 text-center">
+                            <h2 className="text-[22px] sm:text-[26px] font-extrabold tracking-[-0.02em] text-slate-900 dark:text-slate-50">
+                              {agentModeEnabled ? '交给我来检索、编排与交付' : '今天想一起解决什么？'}
+                            </h2>
+                            <p className="text-[13px] text-slate-500 dark:text-slate-400">
+                              {agentModeEnabled
+                                ? '自动调用工具与多步执行，点选下方能力包即可载入模板'
+                                : '直接开始提问，或点选下方常用模板快速起稿'}
+                            </p>
+                          </div>
 
-                              <div
-                                aria-hidden="true"
-                                className="relative z-10 hidden shrink-0 items-center rounded-[20px] border border-white/90 bg-white/65 p-1.5 shadow-[0_10px_26px_-14px_rgba(74,114,245,0.28),inset_0_1px_0_rgba(255,255,255,0.92)] backdrop-blur-md dark:border-slate-400/20 dark:bg-slate-900/55 sm:inline-flex"
-                              >
-                                <div className="relative flex h-12 w-12 items-center justify-center rounded-[15px] border border-[#4a72f5]/35 bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] shadow-[0_0_0_2.5px_rgba(94,132,251,0.14),0_8px_18px_-8px_rgba(74,114,245,0.36)] dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]">
-                                  <ModelBrandIcon provider="deepseek" modelName="DeepSeek Flash" size={25} />
-                                  <span className="absolute -right-[3px] -bottom-[3px] flex h-4 w-4 items-center justify-center rounded-[6px] border-[1.5px] border-white bg-[linear-gradient(135deg,#4a72f5,#64d6ea)] text-white shadow-[0_2px_6px_rgba(74,114,245,0.38)] dark:border-[#131c31]">
-                                    <Wrench className="h-2.5 w-2.5" strokeWidth={2.6} />
-                                  </span>
-                                </div>
-                              </div>
-                            </section>
+                          {/* 接力引用条（存在时紧贴居中输入坞上方） */}
+                          {relayBarNode}
 
-                            {/* 场景能力包网格（Gradient Series 卡片材质） */}
+                          {/* 居中输入坞 */}
+                          <div className="w-full">
+                            <ChatInput
+                              onSend={handleSend}
+                              isLoading={isLoading}
+                              isEmptyCentered
+                              draftKey={activeConversationId}
+                              externalDraft={relayDraft}
+                              onExternalDraftConsumed={() => setRelayDraft(null)}
+                              externalAttachmentUrl={relayAttachmentUrl}
+                              externalAttachmentSourceId={relayAttachmentSourceId}
+                              onExternalAttachmentConsumed={() => {
+                                setRelayAttachmentUrl(null);
+                                setRelayAttachmentSourceId(null);
+                              }}
+                            />
+                          </div>
+
+                          {/* 模式专属四色液态磨玻璃胶囊（移动端单行横向滑动+右缘渐隐，桌面微错峰居中） */}
+                          {agentModeEnabled ? (
                             <div
-                              className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-3"
                               data-testid="capability-packs-grid"
+                              className="chat-quick-chips-rail no-scrollbar flex w-full flex-nowrap items-center gap-2.5 overflow-x-auto pb-1 sm:flex-wrap sm:justify-center sm:overflow-visible"
                             >
                               {CAPABILITY_PACKS.map((pack) => {
                                 const isResearch = pack.key === 'deep-research';
                                 const isKnowledgeQa = pack.key === 'knowledge-qa';
-                                const PackIcon = isResearch ? Search : isKnowledgeQa ? BookOpen : FileText;
+                                const PackIcon = isResearch
+                                  ? Search
+                                  : isKnowledgeQa
+                                    ? BookOpen
+                                    : FileText;
                                 const themeClass = isResearch
                                   ? 'chat-gs-blue'
                                   : isKnowledgeQa
@@ -1411,131 +1533,24 @@ export default function ChatWorkspace() {
                                       });
                                     }}
                                     className={cn(
-                                      'chat-gs-card group flex cursor-pointer flex-col justify-between gap-3.5 p-[18px] sm:p-5 text-left select-none',
+                                      'chat-quick-chip inline-flex min-h-[44px] sm:min-h-[38px] shrink-0 items-center gap-2 rounded-full px-3.5 text-[12.5px] font-medium text-slate-700 hover:text-slate-900 dark:text-slate-200 dark:hover:text-white',
                                       themeClass
                                     )}
                                   >
-                                    <div>
-                                      <div className="mb-2.5 flex items-center justify-between gap-2.5">
-                                        <span
-                                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[rgba(var(--glow,94,132,251),0.14)] dark:border-white/10"
-                                          style={{
-                                            background: 'var(--accent-bg)',
-                                            color: 'var(--accent-fg)',
-                                          }}
-                                        >
-                                          <PackIcon className="h-[18px] w-[18px]" />
-                                        </span>
-                                        <span className="rounded-full border border-slate-900/[0.08] bg-slate-50/85 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-400">
-                                          {pack.maxSteps} 步探索上限
-                                        </span>
-                                      </div>
-
-                                      <div className="text-[15px] font-bold text-slate-900 dark:text-slate-100">
-                                        {pack.name}
-                                      </div>
-                                      <div className="mt-1 text-[12.5px] leading-[1.55] text-slate-600 dark:text-[#a6aed2]">
-                                        {pack.description}
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center justify-between gap-3">
-                                      <span className="chat-gs-cta flex min-w-0 items-center justify-center text-center text-[12.5px] leading-tight font-semibold whitespace-nowrap">
-                                        <span className="truncate">载入模板</span>
-                                      </span>
-                                      <span
-                                        className="chat-gs-arrow flex shrink-0 items-center justify-center [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
-                                        aria-hidden="true"
-                                      >
-                                        <svg
-                                          width="15"
-                                          height="15"
-                                          viewBox="0 0 24 24"
-                                          fill="none"
-                                          stroke="currentColor"
-                                          strokeWidth="2.4"
-                                          aria-hidden="true"
-                                        >
-                                          <line x1="5" y1="12" x2="19" y2="12" />
-                                          <polyline points="12 5 19 12 12 19" />
-                                        </svg>
-                                      </span>
-                                    </div>
+                                    <PackIcon className="chat-chip-icon h-3.5 w-3.5 shrink-0" />
+                                    <span>{pack.name}</span>
+                                    <span className="rounded-full bg-[rgba(var(--glow),0.12)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-fg)]">
+                                      {pack.maxSteps} 步上限
+                                    </span>
                                   </button>
                                 );
                               })}
                             </div>
-                          </>
-                        ) : (
-                          <>
-                            {/* 单聊常规空态 Hero + 右侧 3 模型 Lobe Icons 轻雾玻璃卡组
-                                窄屏（<640px）整体隐藏，规则与 Agent 模式 Hero 一致。 */}
-                            <section className="chat-hero-surface hidden flex-col items-start justify-between gap-5 px-5 py-4 sm:flex sm:flex-row sm:items-center sm:px-7 sm:py-6">
-                              <div className="relative z-10">
-                                <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/75 px-3 py-1 text-[11px] font-bold tracking-[0.02em] text-[#2f55d4] backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-[#dbeafe]">
-                                  Mist Blue · 智能对话
-                                </span>
-                                <h2 className="text-[22px] font-extrabold tracking-[-0.02em] text-slate-900 dark:text-slate-50">
-                                  今天想一起解决什么？
-                                </h2>
-                                <p className="mt-1.5 max-w-[48ch] text-[13px] leading-[1.55] text-slate-900/75 dark:text-[#a6aed2]">
-                                  复用首页雾蓝轻雾与星芒微纹材质，支持多模型切换、图文附件理解与产物工作台联动。
-                                </p>
-                              </div>
-
-                              {/* 3 模型 Lobe Icons 轻雾玻璃卡组（点击切换并与顶部模型下拉双向同步） */}
-                              <div
-                                role="group"
-                                aria-label="快速切换对话模型"
-                                className="relative z-10 inline-flex shrink-0 items-center gap-2 rounded-[20px] border border-white/90 bg-white/65 p-1.5 shadow-[0_10px_26px_-14px_rgba(74,114,245,0.28),inset_0_1px_0_rgba(255,255,255,0.92)] backdrop-blur-md dark:border-slate-400/20 dark:bg-slate-900/55 dark:shadow-[0_12px_26px_-12px_rgba(0,0,0,0.55)]"
-                              >
-                                {(
-                                  [
-                                    {
-                                      brand: 'doubao' as const,
-                                      providerKey: 'doubao' as ProviderName,
-                                      modelId: 'doubao-seed-2-0-pro-260215',
-                                      label: '切换为 Doubao Pro',
-                                    },
-                                    {
-                                      brand: 'deepseek' as const,
-                                      providerKey: 'deepseek' as ProviderName,
-                                      modelId: 'deepseek-flash',
-                                      label: '切换为 DeepSeek Flash',
-                                    },
-                                    {
-                                      brand: 'spark' as const,
-                                      providerKey: 'xunfei' as ProviderName,
-                                      modelId: '4.0Ultra',
-                                      label: '切换为 Spark 4.0 Ultra',
-                                    },
-                                  ]
-                                ).map((item) => {
-                                  const isSelected = activeBrandProvider === item.brand;
-                                  return (
-                                    <button
-                                      key={item.brand}
-                                      type="button"
-                                      title={item.label}
-                                      aria-label={item.label}
-                                      aria-pressed={isSelected}
-                                      onClick={() => handleSwitchProvider(item.providerKey, item.modelId)}
-                                      className={cn(
-                                        'flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] transition-[transform,opacity] duration-200 ease-out-expo active:scale-[0.97] dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]',
-                                        isSelected
-                                          ? 'opacity-100 border-[#4a72f5]/35 shadow-[0_0_0_2.5px_rgba(94,132,251,0.14),0_8px_18px_-8px_rgba(74,114,245,0.36)]'
-                                          : 'opacity-70 border-slate-900/[0.06] dark:border-slate-400/15 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-100'
-                                      )}
-                                    >
-                                      <ModelBrandIcon provider={item.brand} size={22} />
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </section>
-
-                            {/* 四象限 Gradient Series 快捷卡 */}
-                            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                          ) : (
+                            <div
+                              data-testid="quick-actions-chips"
+                              className="chat-quick-chips-rail no-scrollbar flex w-full flex-nowrap items-center gap-2.5 overflow-x-auto pb-1 sm:flex-wrap sm:justify-center sm:overflow-visible"
+                            >
                               {quickActions.map((action) => {
                                 const ActionIcon = action.icon;
                                 return (
@@ -1549,179 +1564,103 @@ export default function ChatWorkspace() {
                                       });
                                     }}
                                     className={cn(
-                                      'chat-gs-card group flex cursor-pointer flex-col justify-between gap-3.5 p-[18px] sm:p-5 text-left select-none',
+                                      'chat-quick-chip inline-flex min-h-[44px] sm:min-h-[38px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white',
                                       action.themeClass
                                     )}
                                   >
-                                    <div>
-                                      <div className="mb-2.5 flex items-center justify-between gap-2.5">
-                                        <span
-                                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[rgba(var(--glow,94,132,251),0.14)] dark:border-white/10"
-                                          style={{
-                                            background: 'var(--accent-bg)',
-                                            color: 'var(--accent-fg)',
-                                          }}
-                                        >
-                                          <ActionIcon className="h-[18px] w-[18px]" />
-                                        </span>
-                                        <span className="rounded-full border border-slate-900/[0.08] bg-slate-50/85 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-400">
-                                          {action.category}
-                                        </span>
-                                      </div>
-
-                                      <div className="text-[15px] font-bold text-slate-900 dark:text-slate-100">
-                                        {action.title}
-                                      </div>
-                                      <div className="mt-1 text-[12.5px] leading-[1.55] text-slate-600 dark:text-[#a6aed2]">
-                                        {action.description}
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center justify-between gap-3">
-                                      <span className="chat-gs-cta flex min-w-0 items-center justify-center text-center text-[12.5px] leading-tight font-semibold whitespace-nowrap">
-                                        <span className="truncate">填入模板</span>
-                                      </span>
-                                      <span
-                                        className="chat-gs-arrow flex shrink-0 items-center justify-center [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
-                                        aria-hidden="true"
-                                      >
-                                        <svg
-                                          width="15"
-                                          height="15"
-                                          viewBox="0 0 24 24"
-                                          fill="none"
-                                          stroke="currentColor"
-                                          strokeWidth="2.4"
-                                          aria-hidden="true"
-                                        >
-                                          <line x1="5" y1="12" x2="19" y2="12" />
-                                          <polyline points="12 5 19 12 12 19" />
-                                        </svg>
-                                      </span>
-                                    </div>
+                                    <ActionIcon className="chat-chip-icon h-3.5 w-3.5 shrink-0" />
+                                    <span>{action.title}</span>
                                   </button>
                                 );
                               })}
                             </div>
-                          </>
-                        )}
-                      </div>
-                    ) : (
-                      // 消息列：桌面端限制阅读列宽
-                      <div className="mx-auto flex w-full max-w-[780px] flex-col pb-4">
-                        {messages.map((msg, i) => {
-                          // 「重新生成」仅挂在最后一条 AI 消息上：线性会话只允许重生成最后一轮（防中间轮截断丢消息）
-                          const isLastAssistant =
-                            msg.role === 'assistant' && i === messages.length - 1;
-                          const prevUser = isLastAssistant
-                            ? [...messages.slice(0, i)].reverse().find((m) => m.role === 'user')
-                            : undefined;
-                          return (
-                            <MessageItem
-                              key={msg.id}
-                              message={msg}
-                              onRegenerate={
-                                isLastAssistant && prevUser
-                                  ? () => void reload(prevUser.id)
-                                  : undefined
-                              }
-                              onOpenCitation={handleOpenCitation}
-                            />
-                          );
-                        })}
-                        <div ref={messagesEndRef} />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 底部过渡，仅柔化输入坞背景与消息列表的衔接，不遮挡消息内容 */}
-                  {!isEmptyChat && (
-                    <div
-                      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-[rgba(248,250,252,0.9)] via-[rgba(248,250,252,0.45)] to-transparent dark:from-[rgba(15,23,42,0.88)] dark:via-[rgba(15,23,42,0.35)]"
-                      aria-hidden
-                    />
-                  )}
-                </div>
-
-                  {/* 接力引用条：模型标签与输入框之间（REQ-007） */}
-                  {(relay.bundle || relay.replaceCandidate || relay.isInvalid) && (
-                    <div className="relative z-10 flex-none px-4 pt-2 sm:px-5">
-                      {relay.replaceCandidate ? (
-                        <ReferenceBar
-                          bundle={relay.replaceCandidate.incoming}
-                          isReplaceCandidate
-                          onConfirmReplace={relay.confirmReplace}
-                          onCancelReplace={relay.cancelReplace}
-                          onRemove={relay.remove}
-                        />
-                      ) : relay.bundle ? (
-                        <ReferenceBar
-                          bundle={relay.bundle}
-                          onViewSource={() => setRelayPreviewOpen(true)}
-                          onRemove={() => {
-                            const bundleId = relay.bundle?.id;
-                            relay.remove();
-                            // 同步清理对话输入框中的接力图片附件
-                            setRelayAttachmentUrl(null);
-                            setRelayAttachmentSourceId(null);
-                            if (bundleId && useChatStore.getState().attachment?.sourceId === bundleId) {
-                              useChatStore.getState().setAttachment(null);
-                            }
-                          }}
-                          showFill={Boolean(relayBundleText) && !relayDraft}
-                          fillLabel={RELAY_COPY.referenceBar.fillInput}
-                          onFill={() => {
-                            if (relay.bundle) {
-                              setRelayDraft({ id: relay.bundle.id, text: relayBundleText });
-                              relay.setDraft(relayBundleText);
-                            }
-                          }}
-                        />
+                          )}
+                        </div>
                       ) : (
-                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500 dark:border-white/10 dark:bg-slate-900">
-                          {RELAY_COPY.referenceBar.invalid}
+                        // 消息列：桌面端限制阅读列宽
+                        <div className="mx-auto flex w-full max-w-[780px] flex-col pb-4">
+                          {messages.map((msg, i) => {
+                            // 「重新生成」仅挂在最后一条 AI 消息上：线性会话只允许重生成最后一轮（防中间轮截断丢消息）
+                            const isLastAssistant =
+                              msg.role === 'assistant' && i === messages.length - 1;
+                            const prevUser = isLastAssistant
+                              ? [...messages.slice(0, i)].reverse().find((m) => m.role === 'user')
+                              : undefined;
+                            return (
+                              <MessageItem
+                                key={msg.id}
+                                message={msg}
+                                onRegenerate={
+                                  isLastAssistant && prevUser
+                                    ? () => void reload(prevUser.id)
+                                    : undefined
+                                }
+                                onOpenCitation={handleOpenCitation}
+                              />
+                            );
+                          })}
+                          <div ref={messagesEndRef} />
                         </div>
                       )}
                     </div>
-                  )}
 
-                  {/* 移动端底部轻量浮动横幅（ADR-0060）：点击切换到交付物视图 */}
-                  {!isCompareMode && hasArtifacts && mobileActiveTab === 'chat' && (
-                    <div className="relative z-10 flex-none px-4 pt-1 sm:px-5 lg:hidden">
-                      <button
-                        type="button"
-                        data-testid="mobile-artifact-floating-banner"
-                        onClick={() => setMobileActiveTab('artifacts')}
-                        className="w-full min-h-[44px] flex items-center justify-between px-4 py-2.5 rounded-2xl border border-blue-200/80 bg-blue-50/90 text-blue-700 dark:border-blue-800/40 dark:bg-blue-950/60 dark:text-blue-300 shadow-sm transition-transform active:scale-[0.98]"
-                      >
-                        <div className="flex items-center gap-2 text-xs font-medium">
-                          <FileText className="w-4 h-4 text-blue-500" />
-                          <span>已生成交付物，点击切换查看</span>
-                        </div>
-                        <span className="rounded-full bg-blue-200/80 dark:bg-blue-800/60 px-2 py-0.5 text-xs font-semibold">
-                          {validArtifacts.length}
-                        </span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* 输入坞：与主卡片同层背景；底部留白兼顾安全区与桌面拇指区 */}
-                  <div className="relative z-10 flex-none px-4 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] sm:px-5 sm:pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
-                    <ChatInput
-                      onSend={handleSend}
-                      isLoading={isLoading}
-                      // 草稿按会话隔离（2026-10-15 评审 H5）：切换会话时各自暂存/还原
-                      draftKey={activeConversationId}
-                      externalDraft={relayDraft}
-                      onExternalDraftConsumed={() => setRelayDraft(null)}
-                      externalAttachmentUrl={relayAttachmentUrl}
-                      externalAttachmentSourceId={relayAttachmentSourceId}
-                      onExternalAttachmentConsumed={() => {
-                        setRelayAttachmentUrl(null);
-                        setRelayAttachmentSourceId(null);
-                      }}
-                    />
+                    {/* 底部过渡，仅柔化输入坞背景与消息列表的衔接，不遮挡消息内容 */}
+                    {!isEmptyChat && (
+                      <div
+                        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-[rgba(248,250,252,0.9)] via-[rgba(248,250,252,0.45)] to-transparent dark:from-[rgba(15,23,42,0.88)] dark:via-[rgba(15,23,42,0.35)]"
+                        aria-hidden
+                      />
+                    )}
                   </div>
+
+                  {/* 对话态底部区域：接力引用条 + 移动端交付物横幅 + 底部固定输入坞 */}
+                  {!isEmptyChat && (
+                    <>
+                      {relayBarNode && (
+                        <div className="relative z-10 flex-none px-4 pt-2 sm:px-5">
+                          {relayBarNode}
+                        </div>
+                      )}
+
+                      {/* 移动端底部轻量浮动横幅（ADR-0060）：点击切换到交付物视图 */}
+                      {hasArtifacts && mobileActiveTab === 'chat' && (
+                        <div className="relative z-10 flex-none px-4 pt-1 sm:px-5 lg:hidden">
+                          <button
+                            type="button"
+                            data-testid="mobile-artifact-floating-banner"
+                            onClick={() => setMobileActiveTab('artifacts')}
+                            className="w-full min-h-[44px] flex items-center justify-between px-4 py-2.5 rounded-2xl border border-blue-200/80 bg-blue-50/90 text-blue-700 dark:border-blue-800/40 dark:bg-blue-950/60 dark:text-blue-300 shadow-sm transition-transform active:scale-[0.98]"
+                          >
+                            <div className="flex items-center gap-2 text-xs font-medium">
+                              <FileText className="w-4 h-4 text-blue-500" />
+                              <span>已生成交付物，点击切换查看</span>
+                            </div>
+                            <span className="rounded-full bg-blue-200/80 dark:bg-blue-800/60 px-2 py-0.5 text-xs font-semibold">
+                              {validArtifacts.length}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {/* 输入坞：与主卡片同层背景；底部留白兼顾安全区与桌面拇指区 */}
+                      <div className="relative z-10 flex-none px-4 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+1.25rem)] sm:px-5 sm:pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]">
+                        <ChatInput
+                          onSend={handleSend}
+                          isLoading={isLoading}
+                          // 草稿按会话隔离（2026-10-15 评审 H5）：切换会话时各自暂存/还原
+                          draftKey={activeConversationId}
+                          externalDraft={relayDraft}
+                          onExternalDraftConsumed={() => setRelayDraft(null)}
+                          externalAttachmentUrl={relayAttachmentUrl}
+                          externalAttachmentSourceId={relayAttachmentSourceId}
+                          onExternalAttachmentConsumed={() => {
+                            setRelayAttachmentUrl(null);
+                            setRelayAttachmentSourceId(null);
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
 
                   {/* 接力来源快照预览（只读） */}
                   <ReferenceSourcePreview
@@ -1805,17 +1744,34 @@ export default function ChatWorkspace() {
           </DialogContent>
         </Dialog>
 
-        <Dialog open={showMobileModelDrawer} onOpenChange={setShowMobileModelDrawer}>
+        <Dialog
+          open={showMobileModelDrawer}
+          onOpenChange={(open) => {
+            setShowMobileModelDrawer(open);
+            if (!open) setModelSearchQuery('');
+          }}
+        >
           <DialogContent className="inset-x-0 bottom-0 top-auto w-full max-w-none translate-x-0 translate-y-0 rounded-t-[28px] rounded-b-none border-0 bg-white p-0 data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom dark:bg-slate-950 lg:hidden">
             <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
               <DialogTitle className="text-left text-base font-semibold text-slate-900 dark:text-white">
                 模型选择
               </DialogTitle>
               <DialogDescription className="mt-1 text-left text-sm text-slate-500 dark:text-slate-400">
-                选择当前对话使用的模型与提供商
+                按模型或厂商搜索并切换当前单聊模型
               </DialogDescription>
+              <div className="relative mt-3">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={modelSearchQuery}
+                  onChange={(e) => setModelSearchQuery(e.target.value)}
+                  placeholder="搜索模型或厂商…"
+                  aria-label="搜索模型或厂商"
+                  className="h-11 w-full rounded-xl border border-slate-900/[0.08] bg-slate-50 pl-9 pr-3 text-sm text-slate-900 outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:border-[#4a72f5]/40 focus:bg-white dark:border-white/10 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </div>
             </div>
-            <div className="max-h-[78vh] overflow-y-auto custom-scrollbar px-4 py-4">
+            <div className="max-h-[68vh] overflow-y-auto custom-scrollbar px-4 py-3 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)]">
               {renderModelOptions(() => setShowMobileModelDrawer(false))}
             </div>
           </DialogContent>

@@ -17,6 +17,7 @@ import { Copy, Check, RotateCw, Square, Loader2, AlertCircle } from 'lucide-reac
 import { cn } from '@/lib/utils';
 import { CodeBlock } from '../code-block';
 import { SafeParagraph } from '../markdown-utils';
+import { ModelBrandIcon } from '../model-brand-icon';
 import type { ModelRun } from '@/types/comparison';
 import { RelayAction } from '@/components/relay/relay-action';
 import { RelayMenu } from '@/components/relay/relay-menu';
@@ -226,26 +227,21 @@ export const FocusAnswerPane = memo(function FocusAnswerPane({
       )}
       aria-label={`${run.label} 的回答`}
     >
-      {/* 模型头部 */}
+      {/* 模型头部：左品牌身份，右运行状态 */}
       <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 dark:border-slate-800">
         <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={cn(
-              'h-2 w-2 shrink-0 rounded-full',
-              run.status === 'completed'
-                ? 'bg-emerald-500'
-                : run.status === 'failed'
-                  ? 'bg-rose-500'
-                  : run.status === 'streaming'
-                    ? 'animate-pulse bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.6)]'
-                    : 'bg-slate-300 dark:bg-slate-600'
-            )}
-          />
+          <ModelBrandIcon provider={run.provider} modelName={run.label} size={16} />
           <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
             {run.label}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {run.status === 'streaming' && (
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.6)]"
+            />
+          )}
           <span className={cn('text-xs font-medium', status.cls)}>{status.text}</span>
           {duration && <span className="text-[11px] text-slate-400">{duration}</span>}
         </div>

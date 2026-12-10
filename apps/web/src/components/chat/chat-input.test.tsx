@@ -118,27 +118,23 @@ describe('ChatInput agent 模式开关', () => {
     useSettingsStore.setState({ agentModeEnabled: false });
   });
 
-  it('默认关闭：开关可点开且无提示条', () => {
+  it('默认关闭：输入框不再渲染重复的 Agent 开关且无提示条（统一收口至顶栏三态切换）', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
-    const toggle = screen.getByRole('button', { name: '开启 Agent 工具调用' });
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: '开启 Agent 工具调用' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '关闭 Agent 工具调用' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-mode-notice')).not.toBeInTheDocument();
   });
 
-  it('点击开启后：aria-pressed 为 true 并出现生效模型与额度提示', async () => {
+  it('顶栏切换开启 Agent 后：出现生效模型与额度提示', async () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(useSettingsStore.getState().agentModeEnabled).toBe(true);
-    const toggle = screen.getByRole('button', { name: '关闭 Agent 工具调用' });
-    expect(toggle).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('agent-mode-notice')).toHaveTextContent('已切换至 DeepSeek Flash');
-    expect(useChatStore.getState().provider).toBe('deepseek');
-    expect(useChatStore.getState().model).toBe('deepseek-flash');
 
     // 冲刷异步微任务，避免跨用例 act 警告
     await act(async () => {
@@ -237,7 +233,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     // 顶栏不再渲染旧的重复状态条
@@ -257,7 +253,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(screen.queryByTestId('agent-tools-status')).not.toBeInTheDocument();
@@ -271,7 +267,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     // 确认 Agent 模式基础提示正常展示
@@ -293,7 +289,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
 
     // 开启
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(await screen.findByTestId('session-tools-count')).toHaveTextContent('4');
@@ -301,7 +297,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
 
     // 关闭开关
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '关闭 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: false });
     });
 
     // 底部工具入口随之隐藏
@@ -316,7 +312,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
 
     // 再次开启
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(await screen.findByTestId('session-tools-count')).toHaveTextContent('6');
@@ -675,6 +671,18 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
       const longText = '这是一段超过三百个字符的长提示词测试文本，用来验证当用户输入较长内容时，右下角能够正常展示字数统计指示器，给用户清晰的输入长度反馈。'.repeat(6);
       fireEvent.change(textarea, { target: { value: longText } });
       expect(screen.getByText(String(longText.length))).toBeInTheDocument();
+    });
+
+    it('isEmptyCentered 默认关闭使用 820px/40px 常规底部骨架，开启后切为 740px/50px 空态居中骨架', () => {
+      const { container, rerender } = render(<ChatInput onSend={vi.fn()} isLoading={false} />);
+
+      expect(container.firstElementChild).toHaveClass('max-w-[820px]');
+      expect(screen.getByPlaceholderText('输入消息…')).toHaveClass('min-h-[40px]');
+
+      rerender(<ChatInput onSend={vi.fn()} isLoading={false} isEmptyCentered />);
+
+      expect(container.firstElementChild).toHaveClass('max-w-[740px]');
+      expect(screen.getByPlaceholderText('输入消息…')).toHaveClass('min-h-[50px]');
     });
   });
 });

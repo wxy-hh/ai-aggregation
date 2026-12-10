@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { ModelRun, ModelRunStatus } from '@/types/comparison';
+import { ModelBrandIcon } from '../model-brand-icon';
 
 // 状态点 + 中文文案配置（颜色 + 文字双通道，避免只靠颜色区分）
 const STATUS_CONFIG: Record<
@@ -100,15 +101,9 @@ export const ModelStatusCard = memo(function ModelStatusCard({
         </span>
       )}
 
-      {/* 头部：状态点 + 模型名 */}
+      {/* 头部：模型品牌 Logo + 模型名 */}
       <div className="flex items-center gap-2">
-        <span
-          className={cn(
-            'h-2 w-2 shrink-0 rounded-full',
-            cfg.dot,
-            cfg.pulse && 'animate-pulse shadow-[0_0_8px_rgba(59,130,246,0.6)]'
-          )}
-        />
+        <ModelBrandIcon provider={run.provider} modelName={run.label} size={16} />
         <span className="truncate text-sm font-medium text-slate-700 dark:text-slate-200">
           {run.label}
         </span>

@@ -694,31 +694,60 @@
   background: conic-gradient(
     from 0deg,
     transparent 0deg,
-    transparent 215deg,
-    rgba(100, 214, 234, 0.78) 295deg,
-    rgba(74, 114, 245, 0.9) 342deg,
+    transparent 205deg,
+    rgba(100, 214, 234, 0.84) 295deg,
+    rgba(74, 114, 245, 0.94) 342deg,
     transparent 360deg
   );
+  animation: aiThinkRingSpin 1.75s linear infinite;
+  animation-play-state: paused;
   will-change: transform;
 }
-.ai-avatar-shell.is-busy {
-  border-color: rgba(74, 114, 245, 0.22);
+/* Phase 1：首字节思考态（旋转环 + 核心光晕 + 图标微呼吸） */
+.ai-avatar-shell.is-busy,
+.ai-avatar-shell.is-thinking {
+  border-color: rgba(74, 114, 245, 0.26);
   box-shadow:
-    0 10px 22px -10px rgba(74, 114, 245, 0.34),
+    0 10px 22px -10px rgba(74, 114, 245, 0.36),
     inset 0 1.5px 2px rgba(255, 255, 255, 0.96);
 }
-.ai-avatar-shell.is-busy .ai-think-ring {
+.ai-avatar-shell.is-busy .ai-think-ring,
+.ai-avatar-shell.is-thinking .ai-think-ring {
   opacity: 1;
 }
-.ai-avatar-shell.is-busy .ai-think-ring::before {
-  animation: aiThinkRingSpin 1.8s linear infinite;
+.ai-avatar-shell.is-busy .ai-think-ring::before,
+.ai-avatar-shell.is-thinking .ai-think-ring::before {
+  animation-play-state: running;
 }
-.ai-avatar-shell.is-busy .ai-core-halo {
+.ai-avatar-shell.is-busy .ai-core-halo,
+.ai-avatar-shell.is-thinking .ai-core-halo {
   opacity: 1;
-  animation: aiHaloPulse 2.4s var(--ease-in-out) infinite;
+  animation: aiHaloPulse 2.1s var(--ease-in-out) infinite;
 }
-.ai-avatar-shell.is-busy .ai-lobe-icon {
-  animation: aiLobeBreathe 2.2s var(--ease-in-out) infinite;
+.ai-avatar-shell.is-busy .ai-lobe-icon,
+.ai-avatar-shell.is-thinking .ai-lobe-icon {
+  animation: aiLobeBreathe 2s var(--ease-in-out) infinite;
+}
+/* Phase 2：正文流式态（旋转环零回弹平滑淡出，切低频柔和呼吸，不抢正文阅读视线） */
+.ai-avatar-shell.is-streaming {
+  border-color: rgba(74, 114, 245, 0.18);
+  box-shadow:
+    0 8px 18px -10px rgba(74, 114, 245, 0.26),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.96);
+}
+.ai-avatar-shell.is-streaming .ai-think-ring {
+  opacity: 0;
+  transition: opacity 240ms var(--ease-out);
+}
+.ai-avatar-shell.is-streaming .ai-think-ring::before {
+  animation-play-state: running;
+}
+.ai-avatar-shell.is-streaming .ai-core-halo {
+  opacity: 0.72;
+  animation: aiHaloPulse 2.8s var(--ease-in-out) infinite;
+}
+.ai-avatar-shell.is-streaming .ai-lobe-icon {
+  animation: none;
 }
 
 /* 雾蓝光学扫光文字 & 骨架屏 & 呼吸光标 */
@@ -1052,21 +1081,21 @@
   --chat-canvas: #f8fafe;
   background-color: var(--chat-canvas);
   background-image:
-    radial-gradient(60% 40% at 50% 0%, rgba(255, 255, 255, 0.95) 0%, transparent 70%),
+    radial-gradient(62% 44% at 50% 0%, rgba(255, 255, 255, 0.96) 0%, transparent 72%),
     radial-gradient(
-      52% 44% at 18% 4%,
-      rgba(94, 132, 251, 0.115) 0%,
-      rgba(125, 211, 252, 0.032) 48%,
+      52% 46% at 16% 6%,
+      rgba(94, 132, 251, 0.155) 0%,
+      rgba(125, 211, 252, 0.045) 48%,
       transparent 76%
     ),
-    radial-gradient(46% 38% at 86% 6%, rgba(167, 139, 250, 0.082) 0%, transparent 72%);
+    radial-gradient(48% 42% at 86% 8%, rgba(167, 139, 250, 0.115) 0%, transparent 74%);
 }
 .dark .chat-surface-shell {
   --chat-canvas: #0b0c10;
   background-color: var(--chat-canvas);
   background-image:
-    radial-gradient(50% 40% at 18% 2%, rgba(94, 132, 251, 0.14) 0%, transparent 72%),
-    radial-gradient(44% 36% at 86% 6%, rgba(167, 139, 250, 0.1) 0%, transparent 72%);
+    radial-gradient(52% 42% at 16% 2%, rgba(94, 132, 251, 0.2) 0%, transparent 72%),
+    radial-gradient(46% 40% at 86% 8%, rgba(167, 139, 250, 0.145) 0%, transparent 72%);
 }
 .chat-surface-shell::before {
   content: '';
@@ -1074,18 +1103,327 @@
   inset: 0;
   z-index: 0;
   pointer-events: none;
-  opacity: 0.03;
+  opacity: 0.035;
   background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   background-size: 180px 180px;
   mix-blend-mode: overlay;
 }
 .dark .chat-surface-shell::before {
-  opacity: 0.04;
+  opacity: 0.05;
 }
 /* 移动端/触屏设备关闭全屏 mix-blend-mode 微噪点，保留纯 CSS 顶部天光弥散以保障 60fps 滚动 */
 @media (max-width: 639px), (pointer: coarse) {
   .chat-surface-shell::before {
     display: none;
+  }
+}
+
+/* 左侧悬浮历史会话栏：135deg 跟光向 2px 液态磨玻璃描边 */
+.chat-history-panel {
+  border: 2px solid transparent;
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.86) 0%, rgba(246, 248, 253, 0.78) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.28) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.045),
+    0 18px 42px -16px rgba(74, 114, 245, 0.09),
+    0 2px 8px rgba(15, 23, 42, 0.025);
+  backdrop-filter: blur(20px) saturate(150%);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+}
+.dark .chat-history-panel {
+  background:
+    linear-gradient(150deg, rgba(22, 27, 39, 0.84) 0%, rgba(14, 18, 28, 0.78) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.07) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 22px 48px -18px rgba(0, 0, 0, 0.6);
+}
+
+/* 新建对话液态玻璃 CTA 胶囊（复用 /home 同源 ::before mask-composite 2px 高光环） */
+.chat-new-btn {
+  position: relative;
+  border: 2px solid transparent;
+  background: rgba(94, 132, 251, 0.12);
+  background-clip: padding-box;
+  color: #2f55d4;
+  box-shadow: 0 10px 22px -12px rgba(74, 114, 245, 0.36);
+  transition: transform 160ms var(--ease-out);
+}
+.chat-new-btn::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.22) 100%);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+.dark .chat-new-btn {
+  background-color: rgba(125, 152, 255, 0.18);
+  color: #dbeafe;
+  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.5);
+}
+.dark .chat-new-btn::before {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%);
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-new-btn:hover {
+    transform: translateY(-1px);
+    background-color: rgba(94, 132, 251, 0.17);
+    box-shadow: 0 14px 26px -12px rgba(74, 114, 245, 0.44);
+  }
+  .dark .chat-new-btn:hover {
+    background-color: rgba(125, 152, 255, 0.24);
+  }
+}
+.chat-new-btn:active {
+  transform: scale(0.97);
+}
+
+/* 主对话玻璃舞台 + 空态聚焦天光呼应 */
+.chat-main-stage {
+  isolation: isolate;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.88) 0%, rgba(248, 250, 254, 0.84) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.28) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.045),
+    0 20px 46px -16px rgba(74, 114, 245, 0.09),
+    0 4px 12px rgba(15, 23, 42, 0.025);
+}
+.dark .chat-main-stage {
+  background:
+    linear-gradient(160deg, rgba(19, 24, 36, 0.9) 0%, rgba(12, 15, 23, 0.88) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.07) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 24px 52px -18px rgba(0, 0, 0, 0.65);
+}
+.chat-stage-ambient-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(54% 42% at 50% 42%, rgba(94, 132, 251, 0.125) 0%, transparent 72%),
+    radial-gradient(38% 34% at 32% 34%, rgba(100, 214, 234, 0.085) 0%, transparent 70%),
+    radial-gradient(40% 36% at 68% 36%, rgba(167, 139, 250, 0.1) 0%, transparent 72%),
+    radial-gradient(60% 30% at 50% 0%, rgba(255, 255, 255, 0.85) 0%, transparent 75%);
+  opacity: 0.92;
+  transform: translateY(0) scale(1);
+  transition:
+    opacity 340ms var(--ease-out),
+    transform 340ms var(--ease-out);
+}
+.dark .chat-stage-ambient-glow {
+  background-image:
+    radial-gradient(52% 40% at 50% 42%, rgba(94, 132, 251, 0.17) 0%, transparent 72%),
+    radial-gradient(38% 34% at 32% 34%, rgba(100, 214, 234, 0.09) 0%, transparent 70%),
+    radial-gradient(40% 36% at 68% 36%, rgba(167, 139, 250, 0.13) 0%, transparent 72%);
+}
+.chat-main-stage:not(.is-chatting):has(.chat-composer-box:focus-within) .chat-stage-ambient-glow {
+  opacity: 1;
+  transform: scale(1.045);
+}
+.chat-main-stage.is-chatting .chat-stage-ambient-glow {
+  opacity: 0.28;
+  transform: translateY(-48px) scale(0.95);
+}
+
+/* 顶栏引擎槽玻璃胶囊 + 三态分段器滑槽 */
+.chat-engine-pill {
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.76);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.055),
+    0 6px 16px -8px rgba(74, 114, 245, 0.14);
+  transition: transform 160ms var(--ease-out);
+}
+.dark .chat-engine-pill {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(24, 30, 44, 0.8);
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.5);
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-engine-pill:hover {
+    transform: translateY(-1px);
+    background: rgba(255, 255, 255, 0.94);
+    box-shadow:
+      0 0 0 1px rgba(94, 132, 251, 0.28),
+      0 10px 22px -10px rgba(74, 114, 245, 0.22);
+  }
+  .dark .chat-engine-pill:hover {
+    background: rgba(30, 38, 56, 0.92);
+  }
+}
+.chat-segmented-track {
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  background: rgba(235, 240, 249, 0.76);
+  box-shadow:
+    inset 0 1.5px 3px rgba(15, 23, 42, 0.055),
+    0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.dark .chat-segmented-track {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(12, 16, 26, 0.78);
+  box-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.5);
+}
+.chat-segmented-thumb {
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  background: linear-gradient(145deg, #ffffff 0%, #f6f8fd 100%);
+  box-shadow:
+    0 4px 12px -4px rgba(74, 114, 245, 0.2),
+    0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.dark .chat-segmented-thumb {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: linear-gradient(145deg, rgba(44, 54, 78, 0.92), rgba(28, 35, 52, 0.92));
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.65);
+}
+
+/* 模型切换 Popover：origin-top-left 玻璃弹层 */
+.chat-model-popover {
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 20px 44px -12px rgba(15, 23, 42, 0.16);
+  transform-origin: top left;
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+@starting-style {
+  .chat-model-popover {
+    opacity: 0;
+    transform: scale(0.95) translateY(-4px);
+  }
+}
+.dark .chat-model-popover {
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(18, 24, 38, 0.95);
+  box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.7);
+}
+
+/* 四色快捷词条胶囊：微错峰入场 + 局部色场 Hover 点亮 + 移动端右缘渐隐 */
+@keyframes chatChipEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.chat-quick-chip {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.74) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.32) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.05),
+    0 6px 16px -10px rgba(var(--glow, 94, 132, 251), 0.16);
+  transition: transform 180ms var(--ease-out);
+  animation: chatChipEnter 220ms var(--ease-out) backwards;
+}
+.chat-quick-chip:nth-child(1) { animation-delay: 0ms; }
+.chat-quick-chip:nth-child(2) { animation-delay: 40ms; }
+.chat-quick-chip:nth-child(3) { animation-delay: 75ms; }
+.chat-quick-chip:nth-child(4) { animation-delay: 105ms; }
+.dark .chat-quick-chip {
+  background:
+    linear-gradient(135deg, rgba(28, 34, 48, 0.86) 0%, rgba(18, 22, 32, 0.78) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0.06) 100%) border-box;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+.chat-quick-chip::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(
+    115% 120% at 85% 110%,
+    rgba(var(--glow, 94, 132, 251), 0.22) 0%,
+    rgba(var(--glow, 94, 132, 251), 0.07) 52%,
+    transparent 80%
+  );
+  opacity: 0.28;
+  transform: scale(0.96);
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+}
+.dark .chat-quick-chip::before {
+  background: radial-gradient(
+    115% 120% at 85% 110%,
+    rgba(var(--glow, 94, 132, 251), 0.34) 0%,
+    rgba(var(--glow, 94, 132, 251), 0.1) 52%,
+    transparent 80%
+  );
+  opacity: 0.22;
+}
+.chat-quick-chip .chat-chip-icon {
+  color: var(--accent-fg, #4a72f5);
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-quick-chip:hover {
+    transform: translateY(-1.5px);
+    box-shadow:
+      0 0 0 1px rgba(var(--glow, 94, 132, 251), 0.26),
+      0 12px 24px -10px rgba(var(--glow, 94, 132, 251), 0.28);
+  }
+  .chat-quick-chip:hover::before {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  .dark .chat-quick-chip:hover {
+    box-shadow:
+      0 0 0 1px rgba(var(--glow, 94, 132, 251), 0.36),
+      0 12px 24px -10px rgba(0, 0, 0, 0.55);
+  }
+}
+.chat-quick-chip:active {
+  transform: scale(0.97);
+}
+@media (max-width: 639px) {
+  .chat-quick-chips-rail {
+    padding-right: 24px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+}
+
+/* 流式完成后操作栏柔和浮现 */
+.chat-msg-actions {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+@starting-style {
+  .chat-msg-actions {
+    opacity: 0;
+    transform: translateY(5px);
   }
 }
 
@@ -1346,55 +1684,213 @@
   }
 }
 
-/* 7. 统一聊天输入坞聚焦光环（去掉 textarea 内蓝框，收敛至外层 :focus-within） */
+/* 7. 液态磨玻璃聊天输入坞：135deg 2px 跟光向高光描边 + 聚焦微抬 + 边框呼吸弥散光晕（纯 GPU 合成层） */
+@keyframes composerAuraBreathe {
+  0%,
+  100% {
+    opacity: 0.44;
+    transform: scale(0.994);
+  }
+  50% {
+    opacity: 0.94;
+    transform: scale(1.006);
+  }
+}
+@keyframes composerRimBreathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.92;
+  }
+}
+@keyframes sendReadyPop {
+  0% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
 .chat-composer-box {
+  position: relative;
+  isolation: isolate;
   border-radius: 24px;
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  border: 2px solid transparent;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.84) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0.34) 100%) border-box;
   box-shadow:
-    0 12px 28px -16px rgba(15, 23, 42, 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    0 0 0 1px rgba(15, 23, 42, 0.055),
+    0 18px 42px -12px rgba(74, 114, 245, 0.1),
+    0 4px 12px rgba(15, 23, 42, 0.03);
   transition:
-    border-color 160ms var(--ease-out),
-    box-shadow 180ms var(--ease-out),
-    background-color 160ms ease;
+    transform 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+/* 外层弥散呼吸光晕（静态烘焙三色柔光投影，流式期间仅在 GPU 合成层动画 opacity + scale） */
+.chat-composer-box::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.992);
+  box-shadow:
+    0 0 0 1px rgba(74, 114, 245, 0.22),
+    0 0 22px -2px rgba(94, 132, 251, 0.32),
+    -10px 4px 26px -6px rgba(100, 214, 234, 0.28),
+    10px 4px 26px -6px rgba(167, 139, 250, 0.26);
+  transition:
+    opacity 320ms var(--ease-out),
+    transform 320ms var(--ease-out);
+}
+/* 内嵌 2px 液态玻璃呼吸边环（仅覆于 border-box，流式期间柔和呼吸） */
+.chat-composer-box::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(
+    135deg,
+    rgba(100, 214, 234, 0.62) 0%,
+    rgba(74, 114, 245, 0.72) 50%,
+    rgba(167, 139, 250, 0.56) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms var(--ease-out);
+}
+.chat-composer-box.is-streaming::before {
+  opacity: 0.78;
+  animation: composerAuraBreathe 2.8s var(--ease-in-out) infinite;
+}
+.chat-composer-box.is-streaming::after {
+  opacity: 0.75;
+  animation: composerRimBreathe 2.8s var(--ease-in-out) infinite;
 }
 .chat-composer-box:focus-within {
-  border-color: rgba(74, 114, 245, 0.42);
+  transform: translateY(-1px);
   box-shadow:
-    0 0 0 3px rgba(94, 132, 251, 0.11),
-    0 16px 34px -16px rgba(74, 114, 245, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    0 0 0 1px rgba(74, 114, 245, 0.36),
+    0 0 0 4px rgba(94, 132, 251, 0.11),
+    0 24px 48px -14px rgba(74, 114, 245, 0.22);
 }
 .dark .chat-composer-box {
-  border-color: rgba(255, 255, 255, 0.09);
+  background:
+    linear-gradient(135deg, rgba(28, 34, 48, 0.9) 0%, rgba(18, 22, 32, 0.84) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.08) 100%) border-box;
   box-shadow:
-    0 18px 36px -16px rgba(0, 0, 0, 0.56),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 20px 44px -12px rgba(0, 0, 0, 0.62);
+}
+.dark .chat-composer-box::before {
+  box-shadow:
+    0 0 0 1px rgba(125, 152, 255, 0.28),
+    0 0 26px -2px rgba(125, 152, 255, 0.38),
+    -10px 4px 28px -6px rgba(100, 214, 234, 0.26),
+    10px 4px 28px -6px rgba(167, 139, 250, 0.3);
+}
+.dark .chat-composer-box::after {
+  background: linear-gradient(
+    135deg,
+    rgba(100, 214, 234, 0.65) 0%,
+    rgba(125, 152, 255, 0.78) 50%,
+    rgba(184, 165, 255, 0.62) 100%
+  );
 }
 .dark .chat-composer-box:focus-within {
-  border-color: rgba(125, 152, 255, 0.45);
   box-shadow:
-    0 0 0 3px rgba(125, 152, 255, 0.14),
-    0 18px 36px -16px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    0 0 0 1px rgba(125, 152, 255, 0.45),
+    0 0 0 4px rgba(125, 152, 255, 0.15),
+    0 24px 48px -14px rgba(0, 0, 0, 0.75);
 }
 .chat-composer-box.is-draft-pulse {
-  border-color: rgba(74, 114, 245, 0.62);
   box-shadow:
-    0 0 0 4px rgba(94, 132, 251, 0.2),
-    0 16px 34px -14px rgba(74, 114, 245, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+    0 0 0 1.5px rgba(74, 114, 245, 0.58),
+    0 0 0 5px rgba(94, 132, 251, 0.18),
+    0 22px 48px -12px rgba(74, 114, 245, 0.28);
 }
 .dark .chat-composer-box.is-draft-pulse {
-  border-color: rgba(125, 152, 255, 0.68);
   box-shadow:
-    0 0 0 4px rgba(125, 152, 255, 0.24),
-    0 18px 36px -14px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 0 0 1.5px rgba(125, 152, 255, 0.64),
+    0 0 0 5px rgba(125, 152, 255, 0.22),
+    0 22px 48px -12px rgba(0, 0, 0, 0.78);
+}
+.composer-top-highlight {
+  position: absolute;
+  inset-inline: 24px;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.98), transparent);
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease-out);
+}
+.dark .composer-top-highlight {
+  background: linear-gradient(90deg, transparent, rgba(165, 180, 252, 0.55), transparent);
+  opacity: 0.25;
+}
+.chat-composer-box:focus-within .composer-top-highlight {
+  opacity: 1;
 }
 
-/* 8. 无障碍减动效：定向关闭流光环/呼吸晕/扫光，思考态改为静态 2px 雾蓝描边；
-   快捷卡的过渡与按压反馈一并静止（全局兜底只归零时长，按压位移需域内特判） */
+/* 雾蓝液态发送 ↔ 玫瑰红停止主钮 */
+.chat-send-btn {
+  background: linear-gradient(135deg, #4a72f5 0%, #7b8fff 100%);
+  color: #ffffff;
+  box-shadow:
+    0 8px 20px -6px rgba(74, 114, 245, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+}
+.chat-send-btn.is-just-ready {
+  animation: sendReadyPop 180ms var(--ease-out);
+}
+.chat-send-btn.is-stopping {
+  background: linear-gradient(135deg, #e11d48 0%, #f43f5e 100%);
+  box-shadow:
+    0 0 0 4px rgba(225, 29, 72, 0.14),
+    0 8px 20px -6px rgba(225, 29, 72, 0.48);
+}
+.chat-send-btn:disabled {
+  cursor: not-allowed;
+  background: rgba(94, 132, 251, 0.11);
+  color: rgba(74, 114, 245, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: none;
+  opacity: 1;
+}
+.dark .chat-send-btn:disabled {
+  background: rgba(125, 152, 255, 0.14);
+  color: rgba(125, 152, 255, 0.45);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+@media (hover: hover) and (pointer: fine) {
+  .chat-send-btn:hover:not(:disabled) {
+    transform: translateY(-1px) scale(1.03);
+  }
+}
+.chat-send-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* 8. 无障碍减动效：定向关闭流光环/呼吸晕/扫光/流光进度丝，思考态改为静态 2px 雾蓝描边；
+   快捷卡/胶囊/输入坞的过渡与按压反馈一并静止（全局兜底只归零时长，按压位移需域内特判） */
 @media (prefers-reduced-motion: reduce) {
   .ai-think-ring::before,
   .ai-core-halo,
@@ -1402,18 +1898,35 @@
   .chat-skeleton-line::after,
   .ai-live-status-text,
   .ai-live-dot,
-  .chat-stream-cursor {
+  .chat-stream-cursor,
+  .chat-composer-box.is-streaming::before,
+  .chat-composer-box.is-streaming::after,
+  .chat-quick-chip,
+  .chat-send-btn.is-just-ready {
     animation: none !important;
+  }
+  .chat-composer-box.is-streaming::before,
+  .chat-composer-box.is-streaming::after {
+    opacity: 0.72;
+    transform: none;
   }
   .chat-gs-card,
   .chat-gs-card::before,
-  .chat-gs-arrow {
+  .chat-gs-arrow,
+  .chat-quick-chip,
+  .chat-quick-chip::before,
+  .chat-stage-ambient-glow {
     transition: none !important;
   }
-  .chat-gs-card:active {
-    transform: none;
+  .chat-gs-card:active,
+  .chat-quick-chip:active,
+  .chat-new-btn:active,
+  .chat-send-btn:active,
+  .chat-composer-box:focus-within {
+    transform: none !important;
   }
-  .ai-avatar-shell.is-busy {
+  .ai-avatar-shell.is-busy,
+  .ai-avatar-shell.is-thinking {
     box-shadow: 0 0 0 2px rgba(74, 114, 245, 0.35) !important;
   }
   .ai-live-status-text {

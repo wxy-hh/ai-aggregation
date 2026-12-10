@@ -35,7 +35,6 @@ import {
   AlertCircle,
   FileWarning,
   Paperclip,
-  Send,
   Square,
   Wrench,
   Globe,
@@ -74,10 +73,7 @@ function getTextareaMaxHeight() {
 // 组件级 useRef 在单聊↔对比模式切换（ChatInput 卸载）时会丢失草稿，故上提至此；
 // 仅存内存（刷新即清，与旧行为一致），页面内同时只有一个输入坞，无并发问题
 const DRAFT_STORE = new Map<string, string>();
-// 主操作按钮（发送/停止）共享样式：蓝色渐变 CTA；
-// 移动端 44px（h-11 w-11）命中 DESIGN.md §8.1「中」档主操作尺寸；md+ 桌面保持 36px，并通过伪元素补热区到 44px
-const CTA_BUTTON_CLASS =
-  "relative mb-0.5 mr-0.5 h-11 w-11 md:h-9 md:w-9 shrink-0 rounded-xl border border-blue-400/20 bg-gradient-to-br from-blue-600 via-blue-500 to-indigo-500 p-0 text-white shadow-[0_4px_12px_-2px_rgba(59,130,246,0.35)] transition duration-200 hover:brightness-105 active:scale-[0.98] md:after:absolute md:after:-inset-1 md:after:content-['']";
+
 
 // ============ 组件属性类型定义 ============
 interface ChatInputProps {
@@ -97,10 +93,12 @@ interface ChatInputProps {
   externalAttachmentSourceId?: string | null;
   // 图片附件消费回调（父组件清除接力图片）
   onExternalAttachmentConsumed?: (sourceId: string) => void;
+  // 是否处于空态居中输入坞（与并行对比空态共享 740px 骨架与更宽裕的首行输入区）
+  isEmptyCentered?: boolean;
 }
 
 // ============ 聊天输入组件 ============
-// 这是聊天页面底部的输入区域，负责：
+// 这是聊天页面的输入区域，负责：
 // 1. 接收用户输入的文本消息
 // 2. 上传图片和文件附件（仅豆包模型支持）
 // 3. 处理键盘事件（如 Enter 发送）
@@ -114,6 +112,7 @@ export function ChatInput({
   externalAttachmentUrl,
   externalAttachmentSourceId,
   onExternalAttachmentConsumed,
+  isEmptyCentered = false,
 }: ChatInputProps) {
   // ============ 组件内部状态 ============
 
@@ -135,6 +134,10 @@ export function ChatInput({
   // 外部模板注入时的输入坞短脉冲反馈（280ms）
   const [isDraftPulsing, setIsDraftPulsing] = useState(false);
   const draftPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 发送按钮禁用 → 可用瞬间的一次性微弹唤醒
+  const [isSendJustReady, setIsSendJustReady] = useState(false);
+  const wasSendDisabledRef = useRef(true);
 
   // ============ 智能意图升级芯片状态（ADR-0012 / 工单 04）============
   // 当前检测命中的意图：{ signal: 'url' | 'keyword', keyword?: string } | null
@@ -1093,42 +1096,8 @@ export function ChatInput({
     </Button>
   );
 
-  // Agent 模式开关：输入坞内常驻。
-  // 视觉 36px 与附件钮同级；用伪元素补出 44px 命中区（DESIGN.md §8.1 二级控件热区配方），
-  // 移动端拇指可达且不与发送钮争抢视觉重量。
-  const handleToggleAgentMode = () => {
-    const next = !agentModeEnabled;
-    setAgentMode(next);
-    if (next) {
-      switchProvider('deepseek', 'deepseek-flash');
-    }
-  };
-
-  const agentButton = (
-    <Button
-      type="button"
-      variant="ghost"
-      size="sm"
-      onClick={handleToggleAgentMode}
-      aria-pressed={agentModeEnabled}
-      aria-label={agentModeEnabled ? '关闭 Agent 工具调用' : '开启 Agent 工具调用'}
-      title={
-        agentModeEnabled
-          ? 'Agent 模式已开启：可调用图像生成、网页抓取'
-          : '开启 Agent 模式：让 AI 在回答中调用工具'
-      }
-      className={cn(
-        "relative h-[34px] shrink-0 gap-1.5 rounded-full border px-3 text-xs font-semibold select-none after:absolute after:-inset-1 after:content-['']",
-        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
-        agentModeEnabled
-          ? 'border-[#5e84fb]/30 bg-[#5e84fb]/[0.11] text-[#4a72f5] hover:bg-[#5e84fb]/[0.16] dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
-          : 'border-slate-900/[0.08] bg-slate-50/85 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/[0.09] dark:bg-slate-800/75 dark:text-slate-300 dark:hover:bg-slate-800'
-      )}
-    >
-      <Wrench className="h-3.5 w-3.5" />
-      <span className="hidden sm:inline">Agent 模式</span>
-    </Button>
-  );
+  // 注：Agent 模式开关已统一收口至顶栏三态分段器 [ 单聊 | 并行对比 | Agent ]，
+  // 输入坞底栏仅保留辅助能力（深度思考、附件、会话工具面板），消除双入口心智冲突。
 
   // 深度思考模式开关（ADR-0016 / 工单 03）
   const thinkingButton = (
@@ -1166,8 +1135,23 @@ export function ChatInput({
     ? false
     : (!input.trim() && !attachment) || attachment?.status === 'uploading';
 
+  useEffect(() => {
+    if (isLoading) {
+      wasSendDisabledRef.current = true;
+      setIsSendJustReady(false);
+      return;
+    }
+    if (wasSendDisabledRef.current && !isSendDisabled) {
+      setIsSendJustReady(true);
+      const timer = setTimeout(() => setIsSendJustReady(false), 200);
+      wasSendDisabledRef.current = false;
+      return () => clearTimeout(timer);
+    }
+    wasSendDisabledRef.current = isSendDisabled;
+  }, [isSendDisabled, isLoading]);
+
   return (
-    <div className="mx-auto w-full max-w-[820px]">
+    <div className={cn('mx-auto w-full', isEmptyCentered ? 'max-w-[740px]' : 'max-w-[820px]')}>
       {/* 附件预览：仅在有附件时占用额外高度 */}
       {attachment && (
         <div className="mb-2 flex items-center gap-2 px-1">
@@ -1295,13 +1279,15 @@ export function ChatInput({
         </div>
       )}
 
-      {/* 统一输入坞：彻底移除内层 textarea:focus-visible 蓝框，收敛至外层 .chat-composer-box:focus-within 3px 雾蓝光环 */}
+      {/* 统一液态磨玻璃输入坞：聚焦微抬 + 顶光点亮 + 流式边框呼吸弥散光晕 */}
       <div
         className={cn(
-          'chat-composer-box flex flex-col bg-white px-3.5 pt-3 pb-2.5 dark:bg-[#121826]',
-          isDraftPulsing && 'is-draft-pulse'
+          'chat-composer-box flex flex-col px-3.5 pt-3 pb-2.5',
+          isDraftPulsing && 'is-draft-pulse',
+          isLoading && 'is-streaming'
         )}
       >
+        <span className="composer-top-highlight" aria-hidden="true" />
         {/* 上层：多行文本输入区（独占 100% 宽度，无动画瞬时自增高：移动 144px / 桌面 240px，溢出时自动显示顶底 14px 渐隐） */}
         <Textarea
           ref={textareaRef}
@@ -1339,16 +1325,17 @@ export function ChatInput({
                     }
                   : undefined
           }
-          className="custom-scrollbar min-h-[40px] max-h-[144px] sm:max-h-[240px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-[14.5px] leading-[1.58] text-slate-900 shadow-none outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100 dark:caret-[#7d98ff]"
+          className={cn(
+            'custom-scrollbar max-h-[144px] sm:max-h-[240px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-[14.5px] leading-[1.58] text-slate-900 shadow-none outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100 dark:caret-[#7d98ff]',
+            isEmptyCentered ? 'min-h-[50px]' : 'min-h-[40px]'
+          )}
           disabled={isLoading}
         />
 
         {/* 下层：工具栏与唯一暗色圆形发送/停止主钮 */}
         <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-900/[0.06] pt-2 dark:border-white/[0.08]">
-          {/* 左侧：场景模式与功能开关 */}
+          {/* 左侧：辅助功能开关 */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {agentButton}
-
             {thinkingButton}
 
             {attachButton}
@@ -1372,10 +1359,9 @@ export function ChatInput({
               onClick={isLoading ? stop : handleSend}
               disabled={isSendDisabled}
               className={cn(
-                "relative h-10 w-10 shrink-0 rounded-full border-0 p-0 text-white select-none transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-out-expo active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none after:absolute after:-inset-1 after:content-['']",
-                isLoading
-                  ? 'is-swapped bg-[#e11d48] shadow-[0_8px_20px_-8px_rgba(225,29,72,0.45)] hover:bg-[#be123c]'
-                  : 'bg-[#14181f] shadow-[0_8px_20px_-8px_rgba(20,24,31,0.48)] dark:bg-[#5d7cfa] dark:shadow-[0_8px_20px_-8px_rgba(93,124,250,0.45)] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#222936] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#6e8bff]'
+                "chat-send-btn relative h-10 w-10 shrink-0 rounded-full border-0 p-0 select-none after:absolute after:-inset-1 after:content-['']",
+                isLoading && 'is-swapped is-stopping',
+                isSendJustReady && !isLoading && 'is-just-ready'
               )}
               size="icon"
               aria-label={isLoading ? '停止生成' : '发送'}

@@ -3,16 +3,15 @@
 /**
  * 比较视图容器 — 并行对比模式的主体
  *
- * 自上而下：各轮「共享问题区 + 模型概览轨道 + 双列聚焦答案区」纵向堆叠；底部固定比较输入区。
- * 桌面双列；<768px 改模型 Tab。挂载时若存在持久化的当前比较会话且 turns 为空，自动恢复。
+ * 空态与单聊/Agent 统一采用「居中轻标题 + 居中输入坞 + 对比题轻胶囊」骨架；
+ * 首轮发送后输入坞落底，上方按轮次纵向堆叠「共享问题区 + 模型概览轨道 + 双列聚焦答案区」。
  */
 
 import { memo, useEffect } from 'react';
-import { Sparkles, GitCompareArrows } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { Sparkles } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { useIsMobile } from '@/hooks/use-is-mobile';
-import type { ComparisonTurn, SelectedModel } from '@/types/comparison';
+import type { ComparisonTurn } from '@/types/comparison';
 import { ModelOverviewRail } from './model-overview-rail';
 import { FocusAnswerPane } from './focus-answer-pane';
 import { ComparisonInput } from './comparison-input';
@@ -20,8 +19,29 @@ import {
   useComparisonStore,
   useComparisonTurns,
   useActiveComparisonId,
-  useSelectedModels,
 } from '@/stores/comparison-store';
+
+/** 并行对比模式专属空态轻胶囊 */
+const COMPARE_SUGGESTIONS = [
+  {
+    label: '代码重构质量横评',
+    dotClass: 'bg-[#4a72f5]',
+    prompt:
+      '请用 TypeScript 实现一个带并发上限（max=3）和失败重试的异步任务队列，并简要说明边界条件处理。',
+  },
+  {
+    label: 'PRD 拆解能力对比',
+    dotClass: 'bg-[#7360ee]',
+    prompt:
+      '我要给 AI 对话页设计“多模型并行对比”功能，请从交互状态、异常兜底和移动端适配三个维度给出精简方案。',
+  },
+  {
+    label: '复杂逻辑推理测试',
+    dotClass: 'bg-[#0284c7]',
+    prompt:
+      '一个产品同时提供单聊、并行对比、Agent 三种模式，请分析它们的状态互斥关系并给出最简数据结构设计。',
+  },
+] as const;
 
 // 共享问题区：本轮唯一的用户 Prompt（浅蓝信息底）
 const SharedPrompt = memo(function SharedPrompt({ prompt }: { prompt: string }) {
@@ -109,86 +129,6 @@ const TurnSection = memo(function TurnSection({
   );
 });
 
-import { ModelBrandIcon } from '@/components/chat/model-brand-icon';
-
-// 空状态：同源三档材质 Hero + Spark VS DeepSeek Lobe Icons 轻雾玻璃对比块 + 选中模型槽位卡
-const EmptyState = memo(function EmptyState({ models }: { models: SelectedModel[] }) {
-  const firstModel = models[0];
-  const secondModel = models[1];
-
-  return (
-    <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col justify-center gap-4 px-4 py-6 sm:px-6">
-      <section className="chat-hero-surface flex flex-col items-start justify-between gap-5 px-6 py-6 sm:flex-row sm:items-center sm:px-7">
-        <div className="relative z-10 text-left">
-          <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/75 px-3 py-1 text-[11px] font-bold tracking-[0.02em] text-[#2f55d4] backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-[#dbeafe]">
-            Parallel Compare · 并行对比
-          </span>
-          <h2 className="text-[22px] font-extrabold tracking-[-0.02em] text-slate-900 dark:text-slate-50">
-            一题多问，横向比对
-          </h2>
-          <p className="mt-1.5 max-w-[48ch] text-[13px] leading-[1.55] text-slate-900/75 dark:text-[#a6aed2]">
-            已选 {models.length} 个模型。同题并发调用多个大模型，直观比对推理深度、响应耗时与 Token 成本。
-          </p>
-        </div>
-
-        <div
-          aria-hidden="true"
-          className="relative z-10 inline-flex shrink-0 items-center gap-2 rounded-[20px] border border-white/90 bg-white/65 p-1.5 shadow-[0_10px_26px_-14px_rgba(74,114,245,0.28),inset_0_1px_0_rgba(255,255,255,0.92)] backdrop-blur-md dark:border-slate-400/20 dark:bg-slate-900/55 dark:shadow-[0_12px_26px_-12px_rgba(0,0,0,0.55)]"
-        >
-          <div className="flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-slate-900/[0.06] bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] dark:border-slate-400/15 dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]">
-            <ModelBrandIcon
-              provider={firstModel?.provider ?? 'xunfei'}
-              modelName={firstModel?.label ?? 'Spark'}
-              size={22}
-            />
-          </div>
-          <span className="select-none px-1 text-[10.5px] font-bold tracking-[0.06em] text-[#4a72f5] dark:text-[#7d98ff]">
-            VS
-          </span>
-          <div className="flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border border-slate-900/[0.06] bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] dark:border-slate-400/15 dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]">
-            <ModelBrandIcon
-              provider={secondModel?.provider ?? 'deepseek'}
-              modelName={secondModel?.label ?? 'DeepSeek'}
-              size={22}
-            />
-          </div>
-        </div>
-      </section>
-
-      {models.length > 0 && (
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-          {models.slice(0, 2).map((m, idx) => (
-            <div
-              key={`${m.provider}:${m.model}`}
-              className={cn(
-                'chat-gs-card flex items-center justify-between gap-3 p-[18px] text-left',
-                idx === 0 ? 'chat-gs-blue' : 'chat-gs-violet'
-              )}
-            >
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-900/[0.06] bg-white/90 dark:border-white/10 dark:bg-slate-800/80">
-                  <ModelBrandIcon provider={m.provider} modelName={m.label} size={20} />
-                </div>
-                <div className="min-w-0">
-                  <div className="truncate text-[14.5px] font-bold text-slate-900 dark:text-slate-100">
-                    {m.label}
-                  </div>
-                  <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    {idx === 0 ? '主对比模型 · 独立上下文' : '对照模型 · 并发响应'}
-                  </div>
-                </div>
-              </div>
-              <span className="shrink-0 rounded-full border border-slate-900/[0.08] bg-slate-50/85 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-400">
-                {idx === 0 ? '左列' : '右列'}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-});
-
 export interface ComparisonViewProps {
   headerHeight?: number;
 }
@@ -198,44 +138,71 @@ export const ComparisonView = memo(function ComparisonView({
 }: ComparisonViewProps = {}) {
   const isMobile = useIsMobile();
   const turns = useComparisonTurns();
-  const selectedModels = useSelectedModels();
   const activeComparisonId = useActiveComparisonId();
   const loadComparison = useComparisonStore((s) => s.loadComparison);
+  const setInput = useComparisonStore((s) => s.setInput);
 
-  // 挂载时恢复持久化的当前比较会话（刷新后 turns 为空但会话 id 仍在），仅执行一次
+  // 挂载时恢复持久化的当前比较会话（刷新后 turns 为空但会话 id 仍在）
   useEffect(() => {
     if (activeComparisonId && turns.length === 0) {
       loadComparison(activeComparisonId);
     }
-    // 故意只在挂载时执行一次：恢复逻辑不随 turns/activeComparisonId 变化重跑
   }, [activeComparisonId, turns.length, loadComparison]);
 
   const topPadding = headerHeight ? `${headerHeight + 16}px` : undefined;
 
-  return (
-    <div className="flex h-full min-h-0 flex-1 flex-col">
-      {turns.length === 0 ? (
-        <div
-          style={{ paddingTop: topPadding }}
-          className="flex flex-1 flex-col justify-center pt-[116px] sm:pt-[124px]"
-        >
-          <EmptyState models={selectedModels} />
-        </div>
-      ) : (
-        <div
-          style={{ paddingTop: topPadding }}
-          className="min-h-0 flex-1 overflow-y-auto px-1 py-2 pt-[116px] sm:pt-[124px] custom-scrollbar"
-        >
-          <div className="mx-auto flex max-w-6xl flex-col gap-6">
-            {turns.map((turn) => (
-              <TurnSection key={turn.id} turn={turn} isMobile={isMobile} />
+  if (turns.length === 0) {
+    return (
+      <div
+        style={{ paddingTop: topPadding }}
+        className="custom-scrollbar h-full min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] pt-[116px] sm:px-6 sm:pt-[124px]"
+      >
+        <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col items-center justify-center gap-5 py-4 sm:gap-6">
+          <div className="text-center">
+            <h2 className="text-[22px] sm:text-[30px] font-extrabold tracking-[-0.03em] text-slate-900 dark:text-slate-50">
+              同题横评，一次看清模型差异
+            </h2>
+            <p className="mt-2 text-[13px] sm:text-[13.5px] text-day-muted dark:text-night-muted">
+              左上角勾选 2–4 个模型，发送后同屏多列流式对比输出
+            </p>
+          </div>
+
+          <ComparisonInput isEmptyCentered />
+
+          {/* 对比题轻胶囊：移动端单行横滑，桌面端居中折行 */}
+          <div className="hide-scrollbar flex w-full flex-nowrap items-center justify-start gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:justify-center sm:overflow-visible">
+            {COMPARE_SUGGESTIONS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => setInput(item.prompt)}
+                className="inline-flex min-h-[44px] sm:min-h-[36px] shrink-0 items-center gap-2 rounded-full border border-slate-900/[0.08] bg-white/90 px-3.5 py-2 text-[12.5px] font-medium text-slate-700 shadow-[0_2px_8px_rgba(15,23,42,0.03)] select-none transition-[transform,border-color,color,box-shadow] duration-[150ms] ease-out-expo active:scale-[0.97] dark:border-white/10 dark:bg-slate-800/75 dark:text-slate-200 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/35 [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white"
+              >
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${item.dotClass}`} aria-hidden="true" />
+                <span>{item.label}</span>
+              </button>
             ))}
           </div>
         </div>
-      )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col">
+      <div
+        style={{ paddingTop: topPadding }}
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-2 pt-[116px] sm:px-5 sm:pt-[124px] custom-scrollbar"
+      >
+        <div className="mx-auto flex max-w-6xl flex-col gap-6">
+          {turns.map((turn) => (
+            <TurnSection key={turn.id} turn={turn} isMobile={isMobile} />
+          ))}
+        </div>
+      </div>
 
       {/* 底部固定比较输入区（安全区适配） */}
-      <div className="shrink-0 px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-1">
+      <div className="shrink-0 px-3 pb-[calc(env(safe-area-inset-bottom,0px)+1rem)] pt-1 sm:px-5">
         <ComparisonInput />
       </div>
     </div>
