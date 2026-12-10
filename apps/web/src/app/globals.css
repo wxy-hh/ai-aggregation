@@ -1044,17 +1044,52 @@
     transform 180ms var(--ease-out);
 }
 
-/* 6. /chat 画布、Hero 面与 Gradient Series 快捷卡（单一视觉系统，无材质档位分支）
-   浅色背景一律写裸选择器：ComparisonView 渲染在 shell 内外都必须拿到同一套表面（US-12 回归守卫）。 */
+/* 6. /chat 画布、Hero 面与 Gradient Series 快捷卡（单一视觉系统，与 /home 同源降浓阅读版）
+   浅色背景一律写裸选择器：ComparisonView 渲染在 shell 内外都必须拿到同一套表面（US-12 回归守卫）。
+   画布保留顶部极轻雾蓝 + 珍珠紫天光（去掉右下粉斑以保证长文阅读区纯净）+ 轻量 SVG 光学微噪点。 */
 .chat-surface-shell {
-  --chat-canvas: #f7f8fa;
+  isolation: isolate;
+  --chat-canvas: #f8fafe;
   background-color: var(--chat-canvas);
+  background-image:
+    radial-gradient(60% 40% at 50% 0%, rgba(255, 255, 255, 0.95) 0%, transparent 70%),
+    radial-gradient(
+      52% 44% at 18% 4%,
+      rgba(94, 132, 251, 0.115) 0%,
+      rgba(125, 211, 252, 0.032) 48%,
+      transparent 76%
+    ),
+    radial-gradient(46% 38% at 86% 6%, rgba(167, 139, 250, 0.082) 0%, transparent 72%);
 }
 .dark .chat-surface-shell {
   --chat-canvas: #0b0c10;
+  background-color: var(--chat-canvas);
+  background-image:
+    radial-gradient(50% 40% at 18% 2%, rgba(94, 132, 251, 0.14) 0%, transparent 72%),
+    radial-gradient(44% 36% at 86% 6%, rgba(167, 139, 250, 0.1) 0%, transparent 72%);
+}
+.chat-surface-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.03;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  mix-blend-mode: overlay;
+}
+.dark .chat-surface-shell::before {
+  opacity: 0.04;
+}
+/* 移动端/触屏设备关闭全屏 mix-blend-mode 微噪点，保留纯 CSS 顶部天光弥散以保障 60fps 滚动 */
+@media (max-width: 639px), (pointer: coarse) {
+  .chat-surface-shell::before {
+    display: none;
+  }
 }
 
-/* Hero 面：中性液态玻璃（28px 圆角 + 与下方卡片一致的 135deg 跟光向高光描边） */
+/* Hero 面：提亮中性液态玻璃（28px 圆角 + 与下方卡片一致的 135deg 跟光向高光描边） */
 .chat-hero-surface {
   position: relative;
   overflow: hidden;
@@ -1062,11 +1097,12 @@
   border-radius: 28px;
   border: 2px solid transparent;
   background:
-    linear-gradient(55deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.78) 100%) padding-box,
-    linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.22) 100%) border-box;
+    linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.84) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.28) 100%) border-box;
   box-shadow:
-    0 0 0 1px rgba(15, 23, 42, 0.06),
-    0 16px 34px rgba(15, 23, 42, 0.05);
+    0 0 0 1px rgba(15, 23, 42, 0.045),
+    0 16px 36px -8px rgba(74, 114, 245, 0.065),
+    0 4px 12px rgba(15, 23, 42, 0.025);
 }
 .dark .chat-hero-surface {
   border-color: transparent;
@@ -1094,11 +1130,11 @@
   border-radius: 24px;
   border: 2px solid transparent;
   background:
-    linear-gradient(#e6e6e6, #e6e6e6) padding-box,
-    linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%) border-box;
+    linear-gradient(#f3f5f9, #f3f5f9) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.28) 100%) border-box;
   box-shadow:
-    0 0 0 1px rgba(15, 23, 42, 0.07),
-    0 20px 40px rgba(var(--glow, 94, 132, 251), 0.05);
+    0 0 0 1px rgba(15, 23, 42, 0.05),
+    0 18px 38px rgba(var(--glow, 94, 132, 251), 0.06);
   transition: transform 200ms var(--ease-out);
 }
 .dark .chat-gs-card {
@@ -1155,7 +1191,7 @@
     );
   opacity: 0.72;
 }
-/* 玻璃层：左上 80% 白 → 右下渐隐到 35%（CSS 135°，对应配方「55° / 80%」的左上白、右下透） */
+/* 玻璃层：左上 88% 白 → 右下渐隐到 42%（CSS 135°），与 /home 提亮基色 #F3F5F9 同步 */
 .chat-gs-card::after {
   content: '';
   position: absolute;
@@ -1164,8 +1200,8 @@
   pointer-events: none;
   background: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.8) 0%,
-    rgba(255, 255, 255, 0.35) 100%
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(255, 255, 255, 0.42) 100%
   );
 }
 .dark .chat-gs-card::after {

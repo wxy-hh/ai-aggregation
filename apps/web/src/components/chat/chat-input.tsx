@@ -1,5 +1,5 @@
 // ============ 导入 React Hooks ============
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 // useState: 管理组件内部状态（如输入内容、弹窗显示状态）
 // useRef: 引用 DOM 元素（如文本框、文件输入框）
 // useCallback: 缓存函数，避免不必要的重新创建
@@ -57,8 +57,18 @@ import { cn } from '@/lib/utils';
 const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 图片最大大小：10MB（10 * 1024KB * 1024B）
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 文件最大大小：5MB
 const UPLOAD_TIMEOUT = 20000; // 上传超时时间：20秒（20000毫秒）
-/** 输入框自动增高上限（px） */
-const TEXTAREA_MAX_HEIGHT = 200;
+/** 输入框自动增高上限（px）：桌面给足 10 行视野，移动端收紧保住消息区 */
+const TEXTAREA_MAX_HEIGHT_DESKTOP = 240;
+const TEXTAREA_MAX_HEIGHT_MOBILE = 144;
+/** 字数统计阈值：短句不制造视觉噪音，超过 300 字再轻提示 */
+const CHAR_COUNT_THRESHOLD = 300;
+
+function getTextareaMaxHeight() {
+  if (typeof window !== 'undefined' && window.innerWidth < 640) {
+    return TEXTAREA_MAX_HEIGHT_MOBILE;
+  }
+  return TEXTAREA_MAX_HEIGHT_DESKTOP;
+}
 
 // 草稿字典（2026-10-15 评审 H5）：模块级共享，键为 draftKey（会话 id）。
 // 组件级 useRef 在单聊↔对比模式切换（ChatInput 卸载）时会丢失草稿，故上提至此；
@@ -140,8 +150,45 @@ export function ChatInput({
   // 引用多行文本输入框元素
   // 用于：1. 自动调整高度  2. 发送后重置高度
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // 溢出滚动时的顶/底 14px 边缘渐隐状态
+  const [scrollFade, setScrollFade] = useState<'none' | 'top' | 'bottom' | 'both'>('none');
 
-  // 统一写输入框：同步 state、当前会话草稿字典与输入框高度（草稿隔离 H5）
+  const syncScrollFade = useCallback((el: HTMLTextAreaElement) => {
+    const canScroll = el.scrollHeight > el.clientHeight + 2;
+    if (!canScroll) {
+      setScrollFade((prev) => (prev === 'none' ? prev : 'none'));
+      return;
+    }
+    const hasTop = el.scrollTop > 4;
+    const hasBottom = el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+    const next = hasTop && hasBottom ? 'both' : hasTop ? 'top' : hasBottom ? 'bottom' : 'none';
+    setScrollFade((prev) => (prev === next ? prev : next));
+  }, []);
+
+  // 在 DOM 提交新 value 后同步测量 scrollHeight，避免外部模板注入/草稿切换读到旧高度锁死在 1 行；
+  // 高频键盘动作不加 height transition，保持瞬时跟手。
+  const syncTextareaHeight = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const maxHeight = getTextareaMaxHeight();
+    el.style.height = 'auto';
+    const scrollHeight = el.scrollHeight;
+    const nextHeight = Math.min(scrollHeight, maxHeight);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
+    syncScrollFade(el);
+  }, [syncScrollFade]);
+
+  useLayoutEffect(() => {
+    syncTextareaHeight();
+  }, [input, syncTextareaHeight]);
+
+  useEffect(() => {
+    window.addEventListener('resize', syncTextareaHeight);
+    return () => window.removeEventListener('resize', syncTextareaHeight);
+  }, [syncTextareaHeight]);
+
+  // 统一写输入框：同步 state 与当前会话草稿字典（草稿隔离 H5）；高度由 useLayoutEffect 统一测量
   const applyInput = useCallback((text: string) => {
     setInput(text);
     const key = draftKeyRef.current ?? '__none__';
@@ -149,10 +196,6 @@ export function ChatInput({
       draftsRef.current.set(key, text);
     } else {
       draftsRef.current.delete(key);
-    }
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, TEXTAREA_MAX_HEIGHT)}px`;
     }
   }, []);
 
@@ -412,13 +455,18 @@ export function ChatInput({
   useEffect(() => {
     if (!externalDraft) return;
     const el = textareaRef.current;
-    // applyInput 同步草稿字典与高度，避免预填后高度不变
     applyInput(externalDraft.text);
     updateIntentDetection(externalDraft.text);
     if (el) {
       el.focus();
       const len = externalDraft.text.length;
       el.setSelectionRange(len, len);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.scrollTop = textareaRef.current.scrollHeight;
+          syncScrollFade(textareaRef.current);
+        }
+      });
     }
     setIsDraftPulsing(true);
     if (draftPulseTimerRef.current) {
@@ -1254,19 +1302,44 @@ export function ChatInput({
           isDraftPulsing && 'is-draft-pulse'
         )}
       >
-        {/* 上层：多行文本输入区（独占 100% 宽度，无内聚焦框，自增高上限至 200px） */}
+        {/* 上层：多行文本输入区（独占 100% 宽度，无动画瞬时自增高：移动 144px / 桌面 240px，溢出时自动显示顶底 14px 渐隐） */}
         <Textarea
           ref={textareaRef}
           rows={1}
           value={input}
           onChange={handleInput}
+          onScroll={(e) => syncScrollFade(e.currentTarget)}
           onPaste={handlePaste}
           onKeyDown={handleKeyDown}
           onCompositionStart={handleCompositionStart}
           onCompositionEnd={handleCompositionEnd}
           placeholder={attachment ? '补充说明…' : '输入消息…'}
           title="按 ↵ 发送，Shift + ↵ 换行"
-          className="min-h-[40px] max-h-[200px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-[14.5px] leading-[1.58] text-slate-900 shadow-none outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100 dark:caret-[#7d98ff]"
+          style={
+            scrollFade === 'both'
+              ? {
+                  WebkitMaskImage:
+                    'linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%)',
+                  maskImage:
+                    'linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%)',
+                }
+              : scrollFade === 'top'
+                ? {
+                    WebkitMaskImage:
+                      'linear-gradient(to bottom, transparent 0, #000 14px, #000 100%)',
+                    maskImage:
+                      'linear-gradient(to bottom, transparent 0, #000 14px, #000 100%)',
+                  }
+                : scrollFade === 'bottom'
+                  ? {
+                      WebkitMaskImage:
+                        'linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%)',
+                      maskImage:
+                        'linear-gradient(to bottom, #000 0, #000 calc(100% - 14px), transparent 100%)',
+                    }
+                  : undefined
+          }
+          className="custom-scrollbar min-h-[40px] max-h-[144px] sm:max-h-[240px] w-full resize-none border-0 bg-transparent px-0.5 py-0.5 text-[14.5px] leading-[1.58] text-slate-900 shadow-none outline-none caret-[#4a72f5] placeholder:text-slate-400 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 dark:text-slate-100 dark:caret-[#7d98ff]"
           disabled={isLoading}
         />
 
@@ -1286,9 +1359,9 @@ export function ChatInput({
             )}
           </div>
 
-          {/* 右侧：字数辅助与发送↔停止轻模糊形态桥接主按钮 */}
+          {/* 右侧：字数辅助（超过 300 字出现）与发送↔停止轻模糊形态桥接主按钮 */}
           <div className="flex items-center gap-2">
-            {input.length > 50 && (
+            {input.length > CHAR_COUNT_THRESHOLD && (
               <span className="text-[11px] tabular-nums text-slate-400/80 dark:text-slate-500/80 select-none">
                 {input.length}
               </span>

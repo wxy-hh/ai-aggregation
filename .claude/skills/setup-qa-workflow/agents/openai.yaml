@@ -1,0 +1,5 @@
+interface:
+  display_name: "Setup QA Workflow"
+  short_description: "Initialize engineering conventions and Schema 7 QA workflow for a repo"
+policy:
+  allow_implicit_invocation: false

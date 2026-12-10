@@ -655,19 +655,24 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
   });
 
   describe('ChatInput 上下分层复合架构 (方案 A)', () => {
-    it('文本框具有 200px 上限且独占全宽，长文本时显示字数辅助指示', () => {
+    it('文本框具备响应式自增高上限且独占全宽，超过 300 字符时显示字数辅助指示', () => {
       render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
       const textarea = screen.getByPlaceholderText('输入消息…');
-      expect(textarea).toHaveClass('max-h-[200px]');
+      expect(textarea).toHaveClass('max-h-[144px]');
+      expect(textarea).toHaveClass('sm:max-h-[240px]');
       expect(textarea).toHaveClass('w-full');
 
-      // 输入短文本时，不显示字数指示
+      // 输入短文本与 100 字以内常规消息时，不显示字数指示
       fireEvent.change(textarea, { target: { value: '短文本' } });
       expect(screen.queryByText('3')).not.toBeInTheDocument();
 
-      // 输入超过 80 字符时，显示字数统计
-      const longText = '这是一段超过80个字符的测试文本，用来验证当用户输入较长内容时，右下角能够正常展示字数统计指示器，给用户清晰的输入长度反馈，体验非常友好且优雅。';
+      const mediumText = '这是一段约九十个字符的常规周报模板文本，用来确认日常对话长度不会过早亮出字数统计造成视觉噪音。'.repeat(2);
+      fireEvent.change(textarea, { target: { value: mediumText } });
+      expect(screen.queryByText(String(mediumText.length))).not.toBeInTheDocument();
+
+      // 输入超过 300 字符时，显示字数统计
+      const longText = '这是一段超过三百个字符的长提示词测试文本，用来验证当用户输入较长内容时，右下角能够正常展示字数统计指示器，给用户清晰的输入长度反馈。'.repeat(6);
       fireEvent.change(textarea, { target: { value: longText } });
       expect(screen.getByText(String(longText.length))).toBeInTheDocument();
     });

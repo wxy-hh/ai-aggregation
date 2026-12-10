@@ -91,5 +91,4 @@ Off the main flow entirely.
 
 ## Precondition
 
-- **`/setup-matt-pocock-skills`**: run before your first engineering flow to configure the issue tracker, optional triage labels, and doc layout the other skills assume. Custom issue trackers also work.
-- **`/setup-qa-workflow`**: run after `/setup-matt-pocock-skills` to idempotently install the seven-stage QA closed-loop docs, checker scripts, and skill customizations.
+- **`/setup-qa-workflow`**: run before your first engineering flow to idempotently configure the issue tracker, optional triage labels, domain doc layout, seven-stage Schema 7 QA closed-loop docs, checker scripts, and skill customizations. Custom issue trackers also work.

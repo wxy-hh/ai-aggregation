@@ -1,32 +1,71 @@
 /* ═══════════════════════════════════════════════════════════════
    /home 首页单一视觉系统（ADR-0084 + ADR-0087 液态玻璃卡配方）
    - 四层表面 Token：画布 Canvas / 内容表面 Card / 交互强调 Interactive Accent
-   - 容器层（画布、命令坞）恒中性；业务色相只出现在内容层（卡片色场、图标徽标、CTA）
-   - 功能卡为液态玻璃：基色 #E6E6E6 + 色场（模糊 55，收在卡内）+ 玻璃层（左上 80% 白 → 右下渐隐 35%）+ 2px 白描边
+   - 画布采用「天光微融 + 光学微噪点」（方案 C · 明显档）：顶部空气白高光 + 低饱和多极弥散，洗掉灰蒙感且不抢 5 张业务卡
+   - 功能卡为提亮液态玻璃：基色 #F3F5F9 + 色场（收在卡内）+ 玻璃层（左上 88% 白 → 右下渐隐 42%）+ 135° 高光描边
    - 过渡属性白名单仅 transform + opacity；描边 / 阴影 / 颜色变化瞬时生效
    - 深浅模式全覆盖（.dark 类级联）
    ═══════════════════════════════════════════════════════════════ */
 
-/* ============ 画布（Canvas Token，容器层恒中性） ============ */
+/* ============ 画布（Canvas Token：天光微融 + 光学微噪点 · 明显档） ============ */
 .home-surface-shell {
-  --home-canvas: #f7f8fa;
+  isolation: isolate;
+  --home-canvas: #f8fafe;
   background-color: var(--home-canvas);
+  background-image:
+    radial-gradient(62% 44% at 50% 0%, rgba(255, 255, 255, 0.96) 0%, transparent 72%),
+    radial-gradient(
+      52% 46% at 16% 6%,
+      rgba(94, 132, 251, 0.181) 0%,
+      rgba(125, 211, 252, 0.051) 48%,
+      transparent 76%
+    ),
+    radial-gradient(48% 42% at 86% 8%, rgba(167, 139, 250, 0.138) 0%, transparent 74%),
+    radial-gradient(46% 40% at 82% 86%, rgba(244, 114, 182, 0.08) 0%, transparent 72%);
 }
 .dark .home-surface-shell {
   --home-canvas: #0b0c10;
+  background-color: var(--home-canvas);
+  background-image:
+    radial-gradient(52% 42% at 16% 2%, rgba(94, 132, 251, 0.232) 0%, transparent 72%),
+    radial-gradient(46% 40% at 86% 8%, rgba(167, 139, 250, 0.174) 0%, transparent 72%),
+    radial-gradient(44% 38% at 80% 88%, rgba(244, 114, 182, 0.102) 0%, transparent 72%);
 }
 
-/* ============ 命令坞：中性液态玻璃（容器层恒中性：无色相、无色场） ============ */
+/* 静态 SVG 光学微噪点层：消除浅色大面积渐变色带，赋予磨砂玻璃质感 */
+.home-surface-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.04;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  mix-blend-mode: overlay;
+}
+.dark .home-surface-shell::before {
+  opacity: 0.055;
+}
+/* 移动端/触屏设备关闭全屏 mix-blend-mode 微噪点，避免 iOS Safari 滚动与地址栏伸缩触发整屏混合重绘 */
+@media (max-width: 639px), (pointer: coarse) {
+  .home-surface-shell::before {
+    display: none;
+  }
+}
+
+/* ============ 命令坞：提亮中性液态玻璃（#F3F5F9 净底 + 冷蓝空气柔影） ============ */
 .home-command-dock {
   position: relative;
   overflow: hidden;
   border: 2px solid #ffffff;
   background:
-    linear-gradient(55deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.74) 100%),
-    #e6e6e6;
+    linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.82) 100%),
+    #f3f5f9;
   box-shadow:
     0 0 0 1px rgba(15, 23, 42, 0.04),
-    0 20px 40px rgba(15, 23, 42, 0.05);
+    0 18px 42px -8px rgba(74, 114, 245, 0.07),
+    0 4px 12px rgba(15, 23, 42, 0.03);
 }
 .dark .home-command-dock {
   border-color: rgba(255, 255, 255, 0.14);
@@ -114,11 +153,11 @@
   border-radius: 28px;
   border: 2px solid transparent;
   background:
-    linear-gradient(#e6e6e6, #e6e6e6) padding-box,
-    linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%) border-box;
+    linear-gradient(#f3f5f9, #f3f5f9) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.28) 100%) border-box;
   box-shadow:
-    0 0 0 1px rgba(15, 23, 42, 0.07),
-    0 20px 40px rgba(var(--glow-primary, 94, 132, 251), 0.05);
+    0 0 0 1px rgba(15, 23, 42, 0.05),
+    0 18px 38px rgba(var(--glow-primary, 94, 132, 251), 0.06);
   transition: transform 200ms var(--ease-out);
 }
 
@@ -173,8 +212,7 @@
   opacity: 0.72;
 }
 
-/* 玻璃层：左上 80% 白 → 右下渐隐到 35%（CSS 135°，对应配方「55° / 80%」的左上白、右下透）。
-   整卡均匀 80% 白会把色场洗到只剩 20%，颜色几乎不可见；渐隐后色场在卡片底部显色。 */
+/* 玻璃层：左上 88% 白 → 右下渐隐到 42%（CSS 135°），配合 #F3F5F9 提亮基色洗掉灰蒙感。 */
 .home-gradient-card::after {
   content: '';
   position: absolute;
@@ -183,8 +221,8 @@
   pointer-events: none;
   background: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.8) 0%,
-    rgba(255, 255, 255, 0.35) 100%
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(255, 255, 255, 0.42) 100%
   );
 }
 .dark .home-gradient-card::after {
