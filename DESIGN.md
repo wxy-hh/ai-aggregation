@@ -88,14 +88,15 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 | Card 内容表面 | `#FFFFFF` + 边框 `rgba(15,23,42,0.07)` | `#12151C` + 边框 `rgba(255,255,255,0.08)` | 功能卡、命令坞、对话页 hero 面与快捷卡、`/history` 列表容器 |
 | Interactive Accent 交互强调 | `#4A72F5` | `#7D98FF` | 侧栏激活、卡片箭头、可操作态响应 |
 
-- **色相分层与封顶**：业务色相只出现在内容层 —— 卡片表面微融、图标徽标、侧栏激活指示。**色相封顶 5 个**：蓝 `94,132,251` / 绿 `52,125,91` / 玫红 `216,82,137` / 紫 `115,96,238` / 琥珀 `204,94,40`；新模块复用既有色相、不得新增，同屏色相恒 ≤ 5。取值登记在 `home-surface.css` 的 `--glow-primary` 与 `global-sidebar.tsx` 的 `MODULE_THEMES[*].rgb`，**两处必须同步**。
+- **色相分层与封顶**：业务色相只出现在内容层 —— 卡片色雾与卡外光晕、图标徽标、侧栏激活指示。**色相封顶 5 个**：蓝 `94,132,251` / 绿 `52,125,91` / 玫红 `216,82,137` / 紫 `115,96,238` / 琥珀 `204,94,40`；新模块复用既有色相、不得新增，同屏色相恒 ≤ 5。取值登记在 `home-surface.css` 的 `--glow-primary` 与 `global-sidebar.tsx` 的 `MODULE_THEMES[*].rgb`，**两处必须同步**。
+- **Card 层的液态玻璃实现（ADR-0087）**：上表 Card 内容表面仍是基色，但首页功能卡与对话页快捷卡不再画实色卡面，而是「基色 `#E6E6E6` + 色场（`::before`，模糊 55px，收在卡内）+ 玻璃层（`::after`，左上 80% 白 → 右下渐隐 35%）+ 2px 白描边」；命令坞与对话页 Hero 面为无色相的中性液态玻璃（无色场）。容器层（画布、导航容器）不受影响，仍恒中性。
 - **深色四值为推导值**（未纳入原型实验），改动须以深色实况复核。
 
 ### 2.4 渐变使用规则
 
 - 渐变只允许三种职能：**品牌识别**（Logo）、**主行动**（CTA 按钮）、**仪式焦点**（hero 标题/金句/播放钮）。装饰性渐变文本禁止扩散。
 - 渐变文字（`bg-clip-text text-transparent`）全项目白名单仅 **2 处**：`global-sidebar.tsx` 的 Logo、`video/_components/preview-player.tsx` 的播放键。新增需评审。home 原 hero 渐变大标题已随首页改版为纯色问候语标题，**从白名单移除**——改回渐变实现需重新评审并过对比度。
-- **卡片静止态微融不属于渐变文本**：首页功能卡与对话页快捷卡的静止态微融以 `radial-gradient` + 低透明度写在卡片 `background` 上（右下角单角 `48% 48% at 96% 100%`，浅色 alpha `0.12` / 深色 `0.14`），**仅首页功能卡**的 Hover 微融另写在 `::after` 上以 `opacity` 淡入（`52% 52%`、alpha `0.18`），与静止态不叠加；**对话页快捷卡**（`.chat-gs-card`）的 Hover 只有位移 + 描边 + 投影（瞬时生效，无微融层）。两者均无文字承载，不占 §2.4 渐变文字白名单。**已无整页氛围层，也无材质档位切换器**（ADR-0084）：`data-home-intensity` / `data-chat-intensity` / `data-history-intensity` 三个属性与全部 `[data-*-intensity]` 分支已删除，`localStorage` 键 `ai-home-surface-intensity` / `chat-surface-intensity` 不读取、不写入、不清理。
+- **卡片色场不属于渐变文本**：首页功能卡与对话页快捷卡的色场写在 `::before` 上（`linear-gradient(165deg, #E6E6E6, var(--tint))` + `blur(55px)`，静止态 `opacity 0.75`），Hover 时以 `opacity` + `transform` 变浓（`1` / `scale(1.06)`）；色场越界部分由卡片 `overflow: hidden` 裁掉，**不外溢到卡外**。色场无文字承载，不占 §2.4 渐变文字白名单。**已无整页氛围层，也无材质档位切换器**（ADR-0084）：`data-home-intensity` / `data-chat-intensity` / `data-history-intensity` 三个属性与全部 `[data-*-intensity]` 分支已删除，`localStorage` 键 `ai-home-surface-intensity` / `chat-surface-intensity` 不读取、不写入、不清理。
 - **页面级专属画布色不并入全局语义令牌**：`--home-canvas` / `--kb-canvas` 等只在各自 CSS 作用域内生效，通用组件仍走 §2.1 语义令牌，不得引用页面级变量。
 
 ### 2.5 对比度与文字调色
@@ -106,8 +107,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 - 浅色白昼表面的次要文字用 `text-day-muted`（`#64748B`，slate-500 档，白底对比度 ≈4.7:1，过 WCAG AA），定义于 tailwind.config.ts `colors.day`；与夜幕侧 `dark:text-night-faint` 配对使用，替代浅色模式下的 `text-slate-400` 次要文字（白底仅 ≈2.5:1，不达 AA）。
 - **knowledge 森雾色板的实测对比度**（登记值，供后续调整时复核）：浅色底 `#F4F7F6` 上正文 `#0F291E` 达 14.36:1、`#0F291E/70` 合成后 5.59:1、强调 `#164E35` 达 8.96:1；深色底 `#090C0E` 上次要 `#93ACA3` 达 8.10:1、强调 `#8EE0B5` 达 12.59:1。均过 AA（≥4.5:1）。
 - **home 深色画布上的夜幕令牌**：三档画布已收敛为单一 `#0B0C10`；其上 `dark:text-night-muted`（`#A6AED2`，用于 `.dark .home-card-desc` / `.dark .home-metric-key`）按 WCAG 相对亮度公式计算为 8.94:1、`dark:text-night-faint`（`#828BB0`）为 5.84:1，均过 AA。深色四层 Token 为推导值（未纳入原型实验），改动须以深色实况复核。
-- **四个表面的次要文字不下调**（ADR-0084 决策 8）：卡片内次要文字保持 `#64748B`，不采纳更暗的 `#5B677D`。依据：实测各卡 `.home-metric-key` 文字中心到微融中心的归一化距离 d ≈ 1.79–1.89，而微融在 0.72 处即完全透明 → 次要文字完全落在微融区外；`.home-card-action-bar` 为不透明 `#F8FAFC`，其文字亦不落在微融上。**失效条件**：仅当未来扩大微融半径或把文字移入角落时，才需下调到 `#5B677D`（12% 下其理论最坏值为 4.87–4.93，仍过 AA）。
-- **四个表面的对比度登记值**（样式表计算 + 灰阶条目视比色，非像素采样）：次要文字 / 白底 4.76 ✓ AA；卡片描述 7.13 ✓；动作条文字 17.06 ✓；侧栏激活文字 17.71 ✓；侧栏未激活图标 4.72 ✓；侧栏激活图标 4.19 ✓（非文本 ≥3:1，WCAG 1.4.11）；卡片箭头 3.81 ✓（非文本）。
+- **卡片内次要文字的档位**（ADR-0084 决策 8 → ADR-0087 修订）：原结论为卡片内次要文字保持 `#64748B`，依据是实测 `.home-metric-key` 文字中心到微融中心的归一化距离 d ≈ 1.79–1.89、完全落在微融区外。**该失效条件已成立**：色场覆盖卡片下半部，指标文字落入染色区，故 `.home-metric-key` 下调到 `#5B677D`。按图层 alpha 合成估算（非像素采样）：指标行底色上为 4.80–5.14:1，过 AA；色场最深处只承载 CTA 胶囊与圆形按钮，其文字 `#0F172A` 为 10.0–13.1:1。其余卡片内次要文字仍为 `#64748B`。
+- **四个表面的对比度登记值**（样式表计算 + 灰阶条目视比色，非像素采样）：次要文字 / 白底 4.76 ✓ AA（`.home-metric-key` 已按 ADR-0087 下调为 `#5B677D`，白底 5.70、叠 80% 白玻璃后 4.95–5.43）；卡片描述 7.13 ✓；动作条文字 17.06 ✓；侧栏激活文字 17.71 ✓；侧栏未激活图标 4.72 ✓；侧栏激活图标 4.19 ✓（非文本 ≥3:1，WCAG 1.4.11）；卡片箭头 3.81 ✓（非文本，浅色；深色按 ADR-0087 改用提亮前景色，像素采样 5.03–7.96:1 ✓）。
 - **已知缺口：直接压在画布上的次要文字未过 AA**。画布 `#F7F8FA` 上 `#64748B`（`text-slate-500` / `text-day-muted`）按公式计算为 **4.48:1**，低于 AA 的 4.5:1（差 0.02）。涉及位置：首页「选择专项工具开启深层次处理」副标题、`/history` 列表分组头的「N 条」与列头。改动前三档画布下为 `mist` 4.43:1（默认档，同样不过）/ `corner` 4.52:1（过）—— **既有不足，非本次引入**；新画布对默认档改善 +0.05、对 `corner` 档回落 0.04。候选修法：画布上的次要文字下调到 `#5B677D`（画布 5.37:1 / 白底 5.70:1），卡片内保持 `#64748B`；**本次未改**，留作后续决策。
 
 ---
@@ -157,8 +158,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 - **玻璃不套玻璃**：G-3 壳内的子卡用实色/半透色，不再开 blur。
 - **玻璃公式 = blur + saturate(150%)**：只 blur 不 saturate 时，底色被白罩+模糊压成白板（「改了没变化」的物理原因）；saturate 让玻璃后的色彩透出来，是材质对比度的主来源，比继续拔底色透明度有效且不脏。压暗遮罩（`bg-slate-900/x + blur-[2px]` 一类，为白色浮字压对比度）**不是玻璃面**，不加 saturate；折叠/禁用态要清玻璃时用 `!backdrop-saturate-100` 归零（Tailwind 按字母序输出，裸 `backdrop-saturate-100` 排在 150 前会被覆盖，必须带 important）。
 - **明度阶梯**：同一页面的玻璃面按职能取档拉开层次——导航/侧栏 G-2 最实 → 内容区实卡（§8.3）居中 → hero/主容器 G-3 最透；不在档外自造中间值（`white/45`、`white/[0.58]` 这类野值禁止）。
-- **边缘高光**：G-2/G-3 壳层带 1px 顶部高光线（绝对定位渐变线或 inset box-shadow；参照 `.global-rail-island::before`），让玻璃边缘「利」起来；实卡深色面同样补 1px 捕光线（`via-white/15` 渐变线）。**首页功能卡与命令坞已改为实色 Card 表面（无 `backdrop-filter`、无顶部高光线），不再作为玻璃参照**。
-- **折射内容统一**：每个玻璃面后方都要有一团色可磨，玻璃才透得出内容。**本次收敛后首页 / 全局侧栏 / `/history` 的命令坞与列表容器已不再使用玻璃**（无 `backdrop-filter`、无氛围底），该条对它们不再适用；旧的全页静态极光底 `.home-aurora-base` 与 `home-aurora-drift` 漂移动画的**定义已从 `globals.css` 删除、全仓零引用**，回归时勿再引用。**对话页主壳与左侧会话面板仍为 G-2 玻璃**（`backdrop-blur-[22px] backdrop-saturate-150`，规格决策 6 未点名、本次未改），其后方已无氛围底 —— 玻璃仍在但无可磨内容，属后续收敛项。其余域若用玻璃面，同样按「左缘一团纵贯侧栏、右上一团垫主容器、中下一团垫内容区」布色（参考值 `26% 58% at 5% 46%` / `88% 16%` / `58% 72%`，透明度 10%~14%）。
+- **边缘高光**：G-2/G-3 壳层带 1px 顶部高光线（绝对定位渐变线或 inset box-shadow；参照 `.global-rail-island::before`），让玻璃边缘「利」起来；实卡深色面同样补 1px 捕光线（`via-white/15` 渐变线）。**首页功能卡、命令坞与对话页 Hero 面 / 快捷卡为液态玻璃（ADR-0087）：边缘靠 2px 白描边（深色 `rgba(255,255,255,0.14)`）+ 1px 中性外环把色场「框住」，不使用 `backdrop-filter`**。
+- **折射内容统一**：每个玻璃面后方都要有一团色可磨，玻璃才透得出内容。**首页功能卡与对话页快捷卡的「可磨内容」由卡内色场承担**（`::before` 绘制在玻璃层之下、模糊 55px 并被卡片裁切，ADR-0087）；首页命令坞与对话页 Hero 面为中性液态玻璃，其后方无色相。首页 / 全局侧栏 / `/history` 的命令坞与列表容器仍无 `backdrop-filter`、无氛围底；旧的全页静态极光底 `.home-aurora-base` 与 `home-aurora-drift` 漂移动画的**定义已从 `globals.css` 删除、全仓零引用**，回归时勿再引用。**对话页主壳与左侧会话面板仍为 G-2 玻璃**（`backdrop-blur-[22px] backdrop-saturate-150`，规格决策 6 未点名、本次未改），其后方已无氛围底 —— 玻璃仍在但无可磨内容，属后续收敛项。其余域若用玻璃面，同样按「左缘一团纵贯侧栏、右上一团垫主容器、中下一团垫内容区」布色（参考值 `26% 58% at 5% 46%` / `88% 16%` / `58% 72%`，透明度 10%~14%）。
 - 大面积滚动区、长文阅读区**不开** `backdrop-blur`（性能 + 可读性）。
 - 玻璃边框是材质高光边缘（`border-white/60` 方向），不与厚重阴影叠加宣告海拔——阴影/边框二选一为主。
 
@@ -210,7 +211,7 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 | 弹簧（framer） | — | 面板：stiffness 400 / damping 40；视差倾斜：110/18；宝珠点亮：260/16 |
 | **页面氛围层过渡（knowledge）** | 200–600ms | `cubic-bezier(0.16, 1, 0.3, 1)`（长尾指数缓出，用于弥散光晕淡入淡出与画布换色；工具域内以 `--kb-ease` 局部变量声明，不外溢到通用组件。首页 / 对话页 / `/history` 已无氛围层，`--home-ease` 已删除） |
 
-- **高频工作台表面白名单**（ADR-0084 决策 9；范围 = 首页功能卡与命令坞、全局侧栏、对话页画布 / Hero 面 / 快捷卡、`/history` 画布 / 命令坞 / 列表容器与列表行）：过渡属性**仅 `transform` + `opacity`**；时长 150–200ms；曲线一律 `var(--ease-out)`（`cubic-bezier(0.23, 1, 0.32, 1)`）。`background-color` / `border-color` / `box-shadow` / `color` / `fill-opacity` 的变化**瞬时生效、不写 transition**（触发重绘而非合成层）；Hover 的「响应感」由 `transform`（位移）与 `opacity`（微融层淡入）承担。禁 `transition: all`；按压反馈统一 `:active { transform: scale(0.97) }`；Hover 规则一律包进 `@media (hover: hover) and (pointer: fine)`；`prefers-reduced-motion` 下过渡与按压位移全部静止（三个 CSS 文件各有域内特判块）。**范围外继续适用 §6.1 通用许可** —— 含 `/chat` 输入坞聚焦环（`.chat-composer-box`）、顶栏与弹层控件、`/history` 筛选控件与全屏预览层的 `transition-all` / `transition-colors` / `transition-[…]`，待后续收敛。
+- **高频工作台表面白名单**（ADR-0084 决策 9；范围 = 首页功能卡与命令坞、全局侧栏、对话页画布 / Hero 面 / 快捷卡、`/history` 画布 / 命令坞 / 列表容器与列表行）：过渡属性**仅 `transform` + `opacity`**；时长 150–200ms；曲线一律 `var(--ease-out)`（`cubic-bezier(0.23, 1, 0.32, 1)`；Tailwind 类写法为 `ease-out-expo`，二者同值。**禁用 `ease-[var(--ease-out)]` 这类任意值写法**——Tailwind v3 不生成该规则，会静默退化为 `cubic-bezier(0.4, 0, 0.2, 1)`）。`background-color` / `border-color` / `box-shadow` / `color` / `fill-opacity` 的变化**瞬时生效、不写 transition**（触发重绘而非合成层）；Hover 的「响应感」由 `transform`（位移）与 `opacity`（微融层淡入）承担。禁 `transition: all`；按压反馈统一 `:active { transform: scale(0.97) }`；Hover 规则一律包进 `@media (hover: hover) and (pointer: fine)`；`prefers-reduced-motion` 下过渡与按压位移全部静止（三个 CSS 文件各有域内特判块）。**范围外继续适用 §6.1 通用许可** —— 含 `/chat` 输入坞聚焦环（`.chat-composer-box`）、顶栏与弹层控件、`/history` 筛选控件与全屏预览层的 `transition-all` / `transition-colors` / `transition-[…]`，待后续收敛。
 
 ### 6.3 keyframes 注册表（新增动画先入册，命名带域前缀）
 
@@ -262,8 +263,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 
 - 工具域：`bg-white dark:bg-slate-800 rounded-2xl border` 实卡为主（滚动性能）。
 - hover：上浮 2px + 阴影升一档；卡片内不写「大数字+小标签」的 hero-metric 模板。
-- **可点击卡片必须整卡是链接**（不允许只有内部按钮可点、卡面 hover 却点不动）；**功能卡 hover 只做「静默抬升」**：位移 ≤2px + 投影升一档 + 中性描边微亮，160ms（`duration-fast`），装饰性光晕只微调不透明度（±10% 量级）、不做整块点亮。**不做斜切扫光掠过**（2026-09 判定其在白色卡面上过于刻意，原 `via-white/35`、700ms 扫光已从 home `FeatureCard` 移除；LiquidGlass 折射暗示交由静止态的 1px 顶部捕光线与弥散光晕承担）。卡内 CTA 芯片深色态用玻璃芯片（`dark:bg-white/10 dark:border-white/15 dark:backdrop-blur-sm`），不用 `slate-800` 实色趴在 `slate-900` 卡面上（只隔半档发闷）。
-- **登记例外（home `FeatureCard`，2026-09-30 用户明确要求；2026-12 首页改版后机制更新；2026-12-09 收敛为 Card 表面 · ADR-0084）**：功能卡不再是玻璃拟态，改为 **Card 表面** —— 实色 `#FFFFFF`（深 `#12151C`）+ 1px 中性边框 `rgba(15,23,42,0.07)`（深 `rgba(255,255,255,0.08)`）+ 中性阴影，无 `backdrop-filter`、无玻璃缘高光。**静止态**右下单角 12% 微融写在卡片 `background` 上（`radial-gradient(48% 48% at 96% 100%, rgba(var(--glow-primary), 0.12), transparent 72%), #FFFFFF`；深色 alpha `0.14`）；**Hover** 微融写在 `::after` 上以 `opacity` + `transform` 180ms 淡入（`52% 52%`、alpha `0.18`），与静止态不叠加。hover 抬升 2px（`translateY(-2px)`），描边与投影升一档（取 `--glow-primary`），二者**瞬时生效**不参与过渡；箭头 hover 变 Interactive Accent。**辉光颜色由 CSS 变量 `--glow-primary` 承载（RGB 三元组），按 variant 绑定**：mist-blue `94,132,251`、quiet-green `52,125,91`、soft-peach `216,82,137`、dusk-violet `115,96,238`、quiet-amber `204,94,40`。首页的 `--glow-secondary`（第二色相）与旧 `--card-glow` 机制已删除，勿再引用；`/history` 列表行 hover 微光仍保留 `--glow-secondary` 作左侧次色相（既有值，本次未改）。星芒纹理 `::before` 已删除；斜切扫光禁令不变。
+- **可点击卡片必须整卡是链接**（不允许只有内部按钮可点、卡面 hover 却点不动）；**功能卡 hover 默认只做「静默抬升」**：位移 ≤2px + 投影升一档 + 中性描边微亮，160ms（`duration-fast`），装饰性光晕只微调不透明度（±10% 量级）、不做整块点亮。**不做斜切扫光掠过**（2026-09 判定其在白色卡面上过于刻意，原 `via-white/35`、700ms 扫光已从 home `FeatureCard` 移除；LiquidGlass 折射暗示交由静止态的 1px 顶部捕光线与弥散光晕承担）。首页功能卡与对话页快捷卡的 hover 走下方登记例外（ADR-0087）。卡内 CTA 芯片深色态用玻璃芯片（`dark:bg-white/10 dark:border-white/15 dark:backdrop-blur-sm`），不用 `slate-800` 实色趴在 `slate-900` 卡面上（只隔半档发闷）。
+- **登记例外（首页功能卡 `.home-gradient-card` 与对话页快捷卡 / 能力包卡 `.chat-gs-card`，2026-12-10 用户明确要求 · ADR-0087）**：卡片为**液态玻璃** —— 圆角 40px、基色 `#E6E6E6`、2px 白描边、阴影 `0 20px 40px` 同色相 5%；`::before`（`z-index:-1`）为色场（`linear-gradient(165deg, #E6E6E6, var(--tint))` + `blur(55px)`，静止态 `opacity 0.75`），越界部分由卡片 `overflow: hidden` 裁掉、**不外溢**；`::after`（`z-index:0`）为玻璃层（左上 80% 白 → 右下渐隐到 35%，CSS `135deg`；整卡均匀 80% 白会把色场洗到只剩 20%）。Hover：抬升 3px + 色场变浓（`opacity 1` / `scale(1.06)`，260–320ms）+ 圆形箭头按钮填充卡片色相；阴影升一档**瞬时生效**。**无 `backdrop-filter`**。**色相仍由 CSS 变量承载**：首页 `--glow-primary` / 对话页 `--glow`（蓝 `94,132,251`、绿 `52,125,91`、玫红 `216,82,137`、紫 `115,96,238`、琥珀 `204,94,40`，两处必须与 `MODULE_THEMES[*].rgb` 同步）；浅色调 `--tint` 为同档 HSL（饱和度 72% / 亮度 80%）：`#A7B8F1` / `#A7F1CE` / `#F1A7C6` / `#B2A7F1` / `#F1C1A7`。首页的 `--glow-secondary` 与旧 `--card-glow` 机制已删除，勿再引用；`/history` 列表行 hover 微光仍保留 `--glow-secondary` 作左侧次色相（既有值，本次未改）。星芒纹理已删除；斜切扫光禁令不变。**CTA 为 200 × 64 胶囊 + 64 × 64 圆形箭头按钮，二者为兄弟节点**，箭头贴卡片右缘（行容器 `justify-between`）（箭头不再使用全站 Interactive Accent 蓝色，改取卡片色相）。**CTA 描边是跟光向的半透明高光而非均匀白环（2026-12-10）**：原 `2px solid #ffffff` 在近白卡面上形成亮度尖峰——1811px 桌面实测描边 `#FFFFFF`(亮度 1.000) 比卡表面 `#F0F0F6`(0.875) 与填充 `#DCDEF6`(0.741) 都亮，且「描边→填充」落差 ΔRGB 35 是「卡表面→描边」ΔRGB 15 的 2.3 倍，描边视觉上归到卡片一侧、读成「卡片上套了个白环」。改为 `135deg` 白色渐变 `rgba(255,255,255,.9) → rgba(255,255,255,.18)`（深色档 `0.34 → 0.08`，均值与原 0.16 均匀描边同档），左上亮、右下淡出，读成光打在玻璃边上。**实现必须用 `::before` + `mask-composite: exclude` 只画环**：双层 `background` + `background-clip: border-box` 对 0.14 半透明填充不成立——border-box 那层白色渐变会从填充下面透出来把填充整体提亮（实测 ΔRGB 8–10，按钮与卡表面的区分度从 18 掉到 8）。`border` 保留 2px 透明占位，内容盒尺寸与改前一致。
 - 非链接型可点卡（点击触发页内定位等动作、不跳转）用「兄弟节点 `absolute inset-0` 按钮 + `aria-label`」模式，不用 `role="button"` 包裹正文（保住读屏正文流）；无动作的卡片不得加 hover 位移（假交互）。
 
 ### 8.4 浮层（Modal / Drawer / 底部抽屉）
@@ -281,6 +282,8 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 - 移动底部导航（mobile-bottom-nav）：`bg-white/[0.94] dark:bg-[#111218]/[0.94] backdrop-blur-xl`，激活色带渐变，安全区内边距。
 - 斜杠透明度只能写刻度值（5 的倍数，如 `/90`、`/95`）或方括号任意值（如 `/[0.94]`）：裸写 `/94`、`/92` 这类非刻度值 Tailwind v3 不生成 CSS，样式静默丢失（本条由底栏 `bg-white/94` 的实际失效证实）。
 - 移动顶栏：fixed + blur-xl。
+- **对话页顶栏窄屏让位（2026-12-10）**：顶栏单行要装「会话列表按钮 44 + 模式分段控件 164 + 模型胶囊 + 间距 18」，模型名按 `max-w-[100px]` 封顶时胶囊最宽 148px，合计最宽 374px；而 360/375/390px 视口的实测可用宽度只有 306/321/336px。左段是 `flex-1 min-w-0`，被压到 13px 后会话按钮会溢出压住分段控件（实测重叠 12–44px）。**因此 `<420px` 模型胶囊只留图标**（`min-h-11 min-w-11` 保住 44×44 热区，`aria-label="打开模型选择"` 不变），`≥420px` 恢复完整模型名。420px 的推导：可用宽度 = 视口 − 54px（顶栏 inset 22 + `px-4` 32），在最宽胶囊 148px 下仍余 2px 不重叠；改动分段控件宽度或胶囊 `max-w` 时必须重算该断点。
+- **对话页顶栏内边距自适应（2026-12-10）**：消息滚动容器的顶部内边距由顶栏实测高度驱动（`headerHeight + 16px`），用**回调 ref + state** 测量、ResizeObserver 跟踪后续变化。**不得退回 `useRef` + 依赖 `[]` 的 effect**——组件首帧因 `isLoaded` 未就绪走加载态分支、顶栏不渲染，effect 会在 ref 为 null 时早退，ResizeObserver 永不挂载，`headerHeight` 恒为 0、内联内边距从未生效（回归测试见 `chat-workspace.header-padding.test.tsx`）。静态 `pt-[81px]` / `pt-[116px]` / `sm:pt-[124px]` 只作首帧兜底。
 
 ### 8.6 网格视图与列表视图
 
@@ -324,9 +327,9 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 
 | 域 | 模式 | 一句话基调 | 标志装置 |
 | --- | --- | --- | --- |
-| 首页 home | Operate | 命令坞门户 | 问候语标题（`text-xl~lg:text-[28px]`，非渐变文字）+ `.home-command-dock` **Card 表面**输入坞（`rounded-[24px]→lg:p-7`，实色 `#FFFFFF` / 深 `#12151C` + 1px 中性边框 + 中性阴影，无 `backdrop-filter`）+ 五张 variant 功能卡（mist-blue / quiet-green / soft-peach / dusk-violet / quiet-amber，`rounded-[24px]→lg:rounded-[32px]`，`min-h-[224px]→lg:min-h-[276px]`）；画布底色走 §2.3「工作台画布（Canvas）」单一 Token（`#F7F8FA` / 深 `#0B0C10`），卡片静止态 12% 单角微融（§2.4）——**三档画布、`data-home-intensity` 切换器、`.home-ambient-bg` / `.home-ambient-layer--*` 整页氛围层、`.home-aurora-base` 极光底与 `home-aurora-drift` 漂移动画均已移除**，回归时勿再引用 |
+| 首页 home | Operate | 命令坞门户 | 问候语标题（`text-xl~lg:text-[28px]`，非渐变文字）+ `.home-command-dock` **中性液态玻璃**输入坞（`rounded-[24px]→lg:p-7`，基色 `#E6E6E6` + 55° 白 80% 玻璃 + 2px 白描边，无色场、无 `backdrop-filter`）+ 五张 variant 功能卡（mist-blue / quiet-green / soft-peach / dusk-violet / quiet-amber，`min-h-[224px]→lg:min-h-[276px]`，**液态玻璃 + 卡内色场**，圆角 40px，ADR-0087）；画布底色走 §2.3「工作台画布（Canvas）」单一 Token（`#F7F8FA` / 深 `#0B0C10`），卡片色场见 §2.4——**三档画布、`data-home-intensity` 切换器、`.home-ambient-bg` / `.home-ambient-layer--*` 整页氛围层、`.home-aurora-base` 极光底与 `home-aurora-drift` 漂移动画均已移除**，回归时勿再引用 |
 | 知识库 knowledge | Operate | 森雾工作台 | 森雾双栏（浅色 `#F4F7F6` 底 / 深色 `#090C0E` 底，左右栏各自 G-2 玻璃面板）、`#2F7A59`→`#5CC495` 主行动色、就绪=柔绿点 / 失败=柔红胶囊 / 索引中=柔琥珀脉冲（去蓝降噪）、`flex-col` 单栏 → `lg` 断点转 `grid-cols-[268px_minmax(0,1fr)]` 双栏、无玻璃套玻璃（左右栏为兄弟面板） |
-| 对话 chat | Operate | 通透工作台 | 28px 玻璃主壳、流式光标（蓝条 pulse）、快捷动作四色图标卡 |
+| 对话 chat | Operate | 通透工作台 | 28px 玻璃主壳、流式光标（蓝条 pulse）、快捷动作四色图标卡；空态 Hero 面为**中性液态玻璃**（`.chat-hero-surface`，无色场），快捷卡与能力包卡为**液态玻璃 + 卡内色场**（`.chat-gs-card`，圆角 40px，ADR-0087，对比视图复用同一材质） |
 | 绘图 image | Operate | 画廊工具台 | indigo/blue ambient 底 + 双光斑 0.14（紫斑纵贯配置栏、蓝斑垫画布）、玻璃面统一 saturate(150%)、风格九宫格渐变卡、底部 sticky 生成栏 |
 | 视频 video | Operate | 演播预览间 | 三色渐变播放钮、时间轴+缩略图序列、spring 侧栏 |
 | 语音 voice | Operate | 录音棚 | 录音 ping 圆点+红色计时横幅、波形条、上传进度流光 |

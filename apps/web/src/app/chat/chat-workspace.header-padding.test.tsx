@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, act } from '@testing-library/react';
 import ChatWorkspace from './chat-workspace';
 import { useChatStore } from '@/stores/chat-store';
 import { useConversationsStore } from '@/stores/conversations-store';
@@ -109,5 +109,30 @@ describe('ChatWorkspace Header 防遮挡自适应顶部间距', () => {
 
     // 遗留 localStorage 偏好值不再影响外观：不再有节点携带驱动三档的属性
     expect(container.querySelector('[data-chat-intensity]')).toBeNull();
+  });
+
+  it('顶栏挂载后内联 paddingTop 生效（回归：isLoaded 加载态曾导致 ResizeObserver 永不挂载）', async () => {
+    // happy-dom 无布局，offsetHeight 恒为 0；桩成窄屏顶栏实测高度 65px
+    const offsetSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockReturnValue(65);
+
+    try {
+      // 首帧处于加载态：顶栏不渲染。旧实现里依赖 [] 的 effect 会在此处因 headerRef.current 为 null 早退
+      useConversationsStore.setState({ isLoaded: false });
+      const { container } = render(<ChatWorkspace />);
+      expect(container.querySelector('header')).toBeNull();
+
+      await act(async () => {
+        useConversationsStore.setState({ isLoaded: true });
+      });
+
+      expect(container.querySelector('header')).not.toBeNull();
+      const scrollContainer = screen.getByTestId('messages-scroll-container');
+      // 65px 顶栏 + 16px 安全间距；旧实现会停在 undefined、只剩静态 pt-[116px]
+      expect(scrollContainer.style.paddingTop).toBe('81px');
+    } finally {
+      offsetSpy.mockRestore();
+    }
   });
 });

@@ -55,7 +55,7 @@ export function SidebarAppLogo({ className, accentColor }: SidebarAppLogoProps) 
         'shadow-[0_10px_20px_-10px_rgba(30,58,138,0.22),inset_0_1px_1.5px_rgba(255,255,255,0.96)]',
         'dark:bg-[linear-gradient(150deg,#1d2740_0%,#111827_100%)] dark:border-white/[0.14] dark:text-[#f8fafc]',
         'dark:shadow-[0_10px_22px_-8px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14)]',
-        'transition-transform duration-200 ease-[var(--ease-out)]',
+        'transition-transform duration-200 ease-out-expo',
         '[@media(hover:hover)_and_(pointer:fine)]:group-hover:-translate-y-[1px]',
         '[@media(hover:hover)_and_(pointer:fine)]:group-hover:shadow-[0_12px_24px_-8px_rgba(15,23,42,0.16),inset_0_1px_1.5px_rgba(255,255,255,0.98)]',
         className

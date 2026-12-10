@@ -459,7 +459,7 @@ export default function HistoryWorkspace() {
                           aria-pressed={viewMode === 'grid'}
                           data-testid="history-view-grid"
                           className={cn(
-                            'inline-flex min-h-[40px] lg:min-h-[34px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,color,box-shadow,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+                            'inline-flex min-h-[40px] lg:min-h-[34px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,color,box-shadow,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
                             viewMode === 'grid'
                               ? 'bg-white text-[#2f55d4] shadow-[0_4px_14px_-6px_rgba(74,114,245,0.32)] dark:bg-white/[0.12] dark:text-[#8ea4ff]'
                               : 'text-slate-600 dark:text-night-muted'
@@ -474,7 +474,7 @@ export default function HistoryWorkspace() {
                           aria-pressed={viewMode === 'list'}
                           data-testid="history-view-list"
                           className={cn(
-                            'inline-flex min-h-[40px] lg:min-h-[34px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,color,box-shadow,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+                            'inline-flex min-h-[40px] lg:min-h-[34px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,color,box-shadow,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
                             viewMode === 'list'
                               ? 'bg-white text-[#2f55d4] shadow-[0_4px_14px_-6px_rgba(74,114,245,0.32)] dark:bg-white/[0.12] dark:text-[#8ea4ff]'
                               : 'text-slate-600 dark:text-night-muted'
@@ -499,7 +499,7 @@ export default function HistoryWorkspace() {
                         }}
                         data-testid="history-batch-manage-button"
                         className={cn(
-                          'min-h-[44px] lg:min-h-[40px] rounded-full px-3.5 text-xs font-semibold transition-[background-color,border-color,color,box-shadow,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+                          'min-h-[44px] lg:min-h-[40px] rounded-full px-3.5 text-xs font-semibold transition-[background-color,border-color,color,box-shadow,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
                           selectionMode
                             ? 'border-transparent bg-gradient-to-br from-[#5d7cfa] to-[#7d91ff] text-white shadow-[0_10px_22px_-8px_rgba(93,124,250,0.55)] hover:text-white'
                             : 'border-slate-900/[0.08] bg-white/70 text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.85)] hover:bg-white dark:border-white/12 dark:bg-white/[0.07] dark:text-slate-100 dark:hover:bg-white/[0.12]'
@@ -528,7 +528,7 @@ export default function HistoryWorkspace() {
                         onClick={() => setActiveTab(tab.id)}
                         className={cn(
                           // 移动端按内容宽度排布并横向滑动，热区 ≥44px
-                          'relative flex h-11 sm:h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 md:px-4 text-xs sm:text-[13px] font-semibold outline-none select-none transition-[background-color,color,box-shadow,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+                          'relative flex h-11 sm:h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-3.5 md:px-4 text-xs sm:text-[13px] font-semibold outline-none select-none transition-[background-color,color,box-shadow,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
                           isActive
                             ? 'bg-white text-[#2f55d4] shadow-[0_4px_14px_-6px_rgba(74,114,245,0.32)] dark:bg-white/[0.12] dark:text-[#8ea4ff]'
                             : 'text-slate-600 hover:text-slate-900 dark:text-night-muted dark:hover:text-slate-100'
@@ -580,7 +580,7 @@ export default function HistoryWorkspace() {
                       placeholder={activeTab === 'image' ? '搜索提示词...' : '搜索历史记录...'}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="h-11 md:h-10 w-full rounded-full border-slate-900/[0.08] bg-white/70 pl-10 pr-11 text-sm text-slate-900 placeholder:text-day-muted focus-visible:border-[#5e84fb]/50 focus-visible:bg-white focus-visible:ring-[#5e84fb]/15 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-100 dark:placeholder:text-night-faint dark:focus-visible:bg-white/[0.1] transition-[border-color,box-shadow,background-color] duration-200 ease-[var(--ease-out)]"
+                      className="h-11 md:h-10 w-full rounded-full border-slate-900/[0.08] bg-white/70 pl-10 pr-11 text-sm text-slate-900 placeholder:text-day-muted focus-visible:border-[#5e84fb]/50 focus-visible:bg-white focus-visible:ring-[#5e84fb]/15 dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-100 dark:placeholder:text-night-faint dark:focus-visible:bg-white/[0.1] transition-[border-color,box-shadow,background-color] duration-200 ease-out-expo"
                     />
                     {searchQuery && (
                       <button
@@ -588,7 +588,7 @@ export default function HistoryWorkspace() {
                         onClick={() => setSearchQuery('')}
                         aria-label="清空搜索"
                         data-testid="history-search-clear"
-                        className="absolute right-0.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-day-muted transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-800 active:scale-[0.95] dark:text-night-faint dark:hover:text-slate-100"
+                        className="absolute right-0.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-day-muted transition-colors duration-[160ms] ease-out-expo hover:text-slate-800 active:scale-[0.95] dark:text-night-faint dark:hover:text-slate-100"
                       >
                         <X className="h-4 w-4" />
                       </button>
@@ -602,7 +602,7 @@ export default function HistoryWorkspace() {
           {/* 内容展示区：居中留白舞台；批量操作条挂载时留出底部空间，末行不被压住 */}
           <div
             className={cn(
-              'relative z-10 flex-1 overflow-y-auto px-3 pt-4 md:px-6 md:pt-5 custom-scrollbar transition-[padding-bottom] duration-[200ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+              'relative z-10 flex-1 overflow-y-auto px-3 pt-4 md:px-6 md:pt-5 custom-scrollbar transition-[padding-bottom] duration-[200ms] ease-out-expo motion-reduce:transition-none',
               dockMounted
                 ? 'pb-[calc(var(--app-mobile-chrome-bottom)+7rem)] lg:pb-28'
                 : 'pb-6 md:pb-10'
@@ -718,7 +718,7 @@ export default function HistoryWorkspace() {
           {dockMounted && (
             <div
               className={cn(
-                'pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-3 pb-[calc(var(--app-mobile-chrome-bottom)+0.5rem)] lg:pb-6 transition-[transform,opacity] duration-[150ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+                'pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center px-3 pb-[calc(var(--app-mobile-chrome-bottom)+0.5rem)] lg:pb-6 transition-[transform,opacity] duration-[150ms] ease-out-expo motion-reduce:transition-none',
                 dockVisible
                   ? 'translate-y-0 opacity-100 duration-[200ms]'
                   : 'translate-y-full opacity-0'
@@ -738,7 +738,7 @@ export default function HistoryWorkspace() {
                   type="button"
                   onClick={selectAllVisible}
                   data-testid="history-batch-select-all"
-                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-slate-900/[0.04] hover:text-slate-900 active:scale-[0.97] dark:text-night-muted dark:hover:bg-white/[0.06] dark:hover:text-white"
+                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-out-expo hover:bg-slate-900/[0.04] hover:text-slate-900 active:scale-[0.97] dark:text-night-muted dark:hover:bg-white/[0.06] dark:hover:text-white"
                 >
                   全选当前 ({filteredHistory.length})
                 </button>
@@ -746,7 +746,7 @@ export default function HistoryWorkspace() {
                   type="button"
                   onClick={clearSelection}
                   data-testid="history-batch-clear-selection"
-                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-slate-900/[0.04] hover:text-slate-900 active:scale-[0.97] dark:text-night-muted dark:hover:bg-white/[0.06] dark:hover:text-white"
+                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-out-expo hover:bg-slate-900/[0.04] hover:text-slate-900 active:scale-[0.97] dark:text-night-muted dark:hover:bg-white/[0.06] dark:hover:text-white"
                 >
                   取消全选
                 </button>
@@ -754,7 +754,7 @@ export default function HistoryWorkspace() {
                   type="button"
                   onClick={exitSelectionMode}
                   data-testid="history-batch-cancel"
-                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-[var(--ease-out)] hover:bg-slate-900/[0.04] hover:text-slate-900 active:scale-[0.97] dark:text-night-muted dark:hover:bg-white/[0.06] dark:hover:text-white"
+                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full px-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] ease-out-expo hover:bg-slate-900/[0.04] hover:text-slate-900 active:scale-[0.97] dark:text-night-muted dark:hover:bg-white/[0.06] dark:hover:text-white"
                 >
                   取消
                 </button>
@@ -762,7 +762,7 @@ export default function HistoryWorkspace() {
                   type="button"
                   onClick={handleBatchDelete}
                   data-testid="history-batch-delete"
-                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full bg-gradient-to-br from-rose-500 to-rose-600 px-3.5 text-xs font-semibold text-white shadow-[0_8px_18px_-6px_rgba(225,29,72,0.5)] transition-[opacity,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]"
+                  className="min-h-[44px] lg:min-h-[36px] shrink-0 rounded-full bg-gradient-to-br from-rose-500 to-rose-600 px-3.5 text-xs font-semibold text-white shadow-[0_8px_18px_-6px_rgba(225,29,72,0.5)] transition-[opacity,transform] duration-[160ms] ease-out-expo active:scale-[0.97]"
                 >
                   批量删除 ({visibleSelectedItems.length})
                 </button>

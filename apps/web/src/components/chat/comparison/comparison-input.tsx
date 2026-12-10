@@ -195,7 +195,7 @@ export const ComparisonInput = memo(function ComparisonInput() {
           disabled={!canSend}
           aria-label="同时发送"
           className={cn(
-            'mb-0.5 flex h-10 shrink-0 items-center gap-1.5 rounded-full border-0 px-4 text-sm font-semibold text-white transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-[var(--ease-out)] active:scale-[0.96]',
+            'mb-0.5 flex h-10 shrink-0 items-center gap-1.5 rounded-full border-0 px-4 text-sm font-semibold text-white transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-out-expo active:scale-[0.96]',
             'bg-[#14181f] shadow-[0_8px_20px_-8px_rgba(20,24,31,0.48)] dark:bg-[#5d7cfa] dark:shadow-[0_8px_20px_-8px_rgba(93,124,250,0.45)]',
             '[@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#222936] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#6e8bff]',
             'disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none'

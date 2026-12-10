@@ -142,7 +142,7 @@ function RailDuotoneIcon({ id }: { id: string }) {
 
 // 过渡属性白名单仅 transform + opacity：颜色 / 边框 / 阴影变化瞬时生效（ADR-0084 决策 9）
 const utilBtnCls =
-  'w-[38px] h-[38px] rounded-[12px] border border-white/75 bg-white/65 shadow-[0_4px_10px_-6px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.92)] text-slate-600 inline-flex items-center justify-center transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] dark:bg-slate-800/60 dark:border-white/10 dark:text-slate-300 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/30 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_16px_-8px_rgba(74,114,245,0.30)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/95 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]';
+  'w-[38px] h-[38px] rounded-[12px] border border-white/75 bg-white/65 shadow-[0_4px_10px_-6px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.92)] text-slate-600 inline-flex items-center justify-center transition-transform duration-150 ease-out-expo active:scale-[0.97] dark:bg-slate-800/60 dark:border-white/10 dark:text-slate-300 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/30 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_16px_-8px_rgba(74,114,245,0.30)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/95 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]';
 
 export function GlobalSidebar() {
   const pathname = usePathname();
@@ -237,7 +237,7 @@ export function GlobalSidebar() {
           href="/home"
           aria-label="返回首页"
           title="返回首页 /home"
-          className="group relative z-10 mb-[18px] flex flex-col items-center gap-[7px] active:scale-[0.97] transition-transform duration-[160ms] ease-[var(--ease-out)]"
+          className="group relative z-10 mb-[18px] flex flex-col items-center gap-[7px] active:scale-[0.97] transition-transform duration-[160ms] ease-out-expo"
         >
           <SidebarAppLogo />
           <span className="text-[9.5px] font-semibold uppercase leading-none tracking-[0.12em] text-[#64748b] dark:text-[#94a3b8]">
@@ -258,7 +258,7 @@ export function GlobalSidebar() {
           {indicatorY !== null && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute left-0 top-[14px] h-[14px] w-[3px] rounded-full transition-transform duration-[200ms] ease-[var(--ease-out)]"
+              className="pointer-events-none absolute left-0 top-[14px] h-[14px] w-[3px] rounded-full transition-transform duration-[200ms] ease-out-expo"
               style={{
                 background: `linear-gradient(180deg, ${activeTheme.a}, ${activeTheme.b})`,
                 transform: `translateY(${indicatorY}px)`,
@@ -354,7 +354,7 @@ export function GlobalSidebar() {
             onClick={() => setAppsModal(true)}
             aria-label="打开应用中心"
             title="更多应用"
-            className="group mt-[2px] flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[14px] border border-dashed border-slate-500/30 bg-white/40 text-slate-500 transition-transform duration-200 ease-[var(--ease-out)] active:scale-[0.97] dark:border-slate-400/25 dark:bg-slate-800/35 dark:text-slate-400 [@media(hover:hover)_and_(pointer:fine)]:hover:border-solid [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#4a72f5]/35 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/90 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_18px_-10px_rgba(74,114,245,0.34)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-[#7d98ff]/35 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/85 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]"
+            className="group mt-[2px] flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[14px] border border-dashed border-slate-500/30 bg-white/40 text-slate-500 transition-transform duration-200 ease-out-expo active:scale-[0.97] dark:border-slate-400/25 dark:bg-slate-800/35 dark:text-slate-400 [@media(hover:hover)_and_(pointer:fine)]:hover:border-solid [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#4a72f5]/35 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/90 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_18px_-10px_rgba(74,114,245,0.34)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-[#7d98ff]/35 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/85 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]"
           >
             <svg
               width="18"
@@ -364,7 +364,7 @@ export function GlobalSidebar() {
               stroke="currentColor"
               strokeWidth="2"
               strokeLinecap="round"
-              className="transition-transform duration-[200ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:rotate-90"
+              className="transition-transform duration-[200ms] ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:rotate-90"
               aria-hidden="true"
             >
               <line x1="12" y1="5" x2="12" y2="19" />
@@ -446,7 +446,7 @@ export function GlobalSidebar() {
             title={`${displayName} · 悬停展开快捷工具`}
             onClick={() => setIsQuickStackOpen(false)}
             className={cn(
-              'relative flex h-[42px] w-[42px] items-center justify-center overflow-hidden rounded-[14px] border transition-transform duration-200 ease-[var(--ease-out)] active:scale-[0.97]',
+              'relative flex h-[42px] w-[42px] items-center justify-center overflow-hidden rounded-[14px] border transition-transform duration-200 ease-out-expo active:scale-[0.97]',
               hasValidAvatar
                 ? 'border-transparent bg-white shadow-[0_8px_18px_-10px_rgba(15,23,42,0.24)] dark:bg-slate-900'
                 : 'border-[#4a72f5]/[0.18] bg-[linear-gradient(145deg,#eef4ff_0%,#dce8ff_100%)] text-[#4a72f5] shadow-[0_8px_18px_-10px_rgba(74,114,245,0.28),inset_0_1px_1px_rgba(255,255,255,0.92)] dark:border-[#7d98ff]/[0.24] dark:bg-[linear-gradient(145deg,#1d2842_0%,#141c30_100%)] dark:text-[#8aa4ff] dark:shadow-[0_8px_18px_-10px_rgba(0,0,0,0.55),inset_0_1px_1px_rgba(255,255,255,0.10)]',

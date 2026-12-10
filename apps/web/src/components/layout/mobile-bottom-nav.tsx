@@ -188,7 +188,7 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
             type="button"
             aria-label="更多"
             onClick={onMoreClick}
-            className="flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-[16px] py-1 transition-transform duration-[120ms] ease-[var(--ease-out)] active:scale-[0.95]"
+            className="flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-[16px] py-1 transition-transform duration-[120ms] ease-out-expo active:scale-[0.95]"
           >
             <span
               className={cn(

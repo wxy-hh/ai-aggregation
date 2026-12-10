@@ -1050,7 +1050,7 @@ export function ChatInput({
       }
       className={cn(
         "relative h-[34px] shrink-0 gap-1.5 rounded-full border px-3 text-xs font-semibold select-none after:absolute after:-inset-1 after:content-['']",
-        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
         agentModeEnabled
           ? 'border-[#5e84fb]/30 bg-[#5e84fb]/[0.11] text-[#4a72f5] hover:bg-[#5e84fb]/[0.16] dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.15] dark:text-[#7d98ff]'
           : 'border-slate-900/[0.08] bg-slate-50/85 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/[0.09] dark:bg-slate-800/75 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -1078,7 +1078,7 @@ export function ChatInput({
       }
       className={cn(
         "relative h-[34px] shrink-0 gap-1.5 rounded-full border px-3 text-xs font-semibold select-none after:absolute after:-inset-1 after:content-['']",
-        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.97]',
+        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
         thinkingModeEnabled
           ? 'border-[#7360ee]/30 bg-[#7360ee]/[0.11] text-[#6d5ce7] hover:bg-[#7360ee]/[0.16] dark:border-[#a78bfa]/35 dark:bg-[#8b5cf6]/[0.17] dark:text-[#b8a5ff]'
           : 'border-slate-900/[0.08] bg-slate-50/85 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/[0.09] dark:bg-slate-800/75 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -1273,7 +1273,7 @@ export function ChatInput({
               onClick={isLoading ? stop : handleSend}
               disabled={isSendDisabled}
               className={cn(
-                "relative h-10 w-10 shrink-0 rounded-full border-0 p-0 text-white select-none transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-[var(--ease-out)] active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none after:absolute after:-inset-1 after:content-['']",
+                "relative h-10 w-10 shrink-0 rounded-full border-0 p-0 text-white select-none transition-[transform,background-color,opacity,box-shadow] duration-[150ms] ease-out-expo active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:shadow-none after:absolute after:-inset-1 after:content-['']",
                 isLoading
                   ? 'is-swapped bg-[#e11d48] shadow-[0_8px_20px_-8px_rgba(225,29,72,0.45)] hover:bg-[#be123c]'
                   : 'bg-[#14181f] shadow-[0_8px_20px_-8px_rgba(20,24,31,0.48)] dark:bg-[#5d7cfa] dark:shadow-[0_8px_20px_-8px_rgba(93,124,250,0.45)] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#222936] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-[#6e8bff]'

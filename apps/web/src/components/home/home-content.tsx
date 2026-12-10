@@ -215,7 +215,9 @@ export function HomeContent() {
               />
 
               <div className="mt-2 flex items-center justify-between gap-2 border-t border-slate-200/60 pt-2.5 dark:border-slate-800/70 sm:flex-wrap">
-                <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto hide-scrollbar sm:flex-wrap sm:gap-2 sm:overflow-visible">
+                {/* pr-8 与 .home-quick-tips-fade 的 28px 渐隐区配套：滚到末尾时最后一个胶囊右缘落在渐隐区之外，
+                    避免「已经没有更多内容」时仍被淡出；sm 起换行展示、渐隐关闭，内边距一并归零 */}
+                <div className="home-quick-tips-fade flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto pr-8 hide-scrollbar sm:flex-wrap sm:gap-2 sm:overflow-visible sm:pr-0">
                   {QUICK_TIPS.map((tip) => (
                     <button
                       key={tip.text}
@@ -319,7 +321,7 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
     <Link
       href={item.href}
       className={cn(
-        'home-gradient-card group flex min-h-[156px] flex-col justify-between rounded-[22px] p-4 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:min-h-[258px] sm:rounded-[28px] sm:p-5 lg:min-h-[276px] lg:rounded-[32px] lg:p-6',
+        'home-gradient-card group flex min-h-[156px] flex-col justify-between p-4 select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:min-h-[258px] sm:p-5 lg:min-h-[276px] lg:p-6',
         `home-card-${item.variant}`,
         className
       )}
@@ -332,7 +334,7 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
           </span>
           <span
             className={cn(
-              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.18)] transition-transform duration-200 ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-105',
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.18)] transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-105',
               `home-card-orb-${item.variant}`
             )}
             aria-hidden="true"
@@ -354,7 +356,7 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
         </p>
       </div>
 
-      {/* 底部参数与玻璃动作条 */}
+      {/* 底部参数与玻璃 CTA（200×64 胶囊 + 64 圆形箭头，兄弟节点） */}
       <div className="relative z-10 mt-4 sm:mt-5">
         <div className="home-card-metrics hidden flex-wrap items-center gap-x-5 gap-y-2 border-t pt-3 sm:flex">
           {item.metrics.map((metric) => (
@@ -367,13 +369,15 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
           ))}
         </div>
 
-        <div className="home-card-action-bar mt-3 flex min-h-[44px] items-center justify-between gap-3 rounded-2xl border py-1.5 pr-1.5 pl-4 text-xs font-semibold sm:mt-4 sm:min-h-[48px] sm:text-[13px]">
-          <span className="truncate">{item.actionText}</span>
+        <div className="mt-3 flex items-center justify-between gap-3 sm:mt-4">
+          <span className="home-card-cta flex min-w-0 items-center justify-center px-5 text-center text-[13px] leading-tight font-semibold">
+            <span className="line-clamp-2">{item.actionText}</span>
+          </span>
           <span
-            className="home-card-arrow flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-transform duration-200 ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 sm:h-9 sm:w-9"
+            className="home-card-arrow flex shrink-0 items-center justify-center transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
             aria-hidden="true"
           >
-            <ArrowRight className="h-4 w-4" />
+            <ArrowRight className="h-5 w-5" />
           </span>
         </div>
       </div>

@@ -90,7 +90,7 @@ const StreamingContent = memo(function StreamingContent({
 
 // 操作按钮共享样式（全断点常显 + 触屏 44px 热区 + 桌面精细指针 32px）
 const ACTION_BTN_CLASS =
-  'flex h-11 w-11 items-center justify-center rounded-full border border-transparent text-day-muted select-none transition-[color,background-color,border-color,transform] duration-[150ms] ease-[var(--ease-out)] md:pointer-fine:h-8 md:pointer-fine:w-8 dark:text-slate-400 active:scale-[0.94] [@media(hover:hover)_and_(pointer:fine)]:hover:border-slate-900/[0.08] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-white/10 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-100';
+  'flex h-11 w-11 items-center justify-center rounded-full border border-transparent text-day-muted select-none transition-[color,background-color,border-color,transform] duration-[150ms] ease-out-expo md:pointer-fine:h-8 md:pointer-fine:w-8 dark:text-slate-400 active:scale-[0.94] [@media(hover:hover)_and_(pointer:fine)]:hover:border-slate-900/[0.08] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-white/10 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-100';
 
 // 操作按钮组件（复制带 blur 切勾动效 + 真实点赞选中态）
 const ActionButtons = memo(function ActionButtons({
@@ -330,7 +330,7 @@ const UserAvatar = memo(function UserAvatar() {
       data-testid="user-avatar"
       data-user-mode={showPhoto ? 'photo' : 'fallback'}
       className={cn(
-        'relative flex h-[38px] w-[38px] shrink-0 items-center justify-center overflow-hidden rounded-[13px] border transition-[transform,box-shadow] duration-200 ease-[var(--ease-out)]',
+        'relative flex h-[38px] w-[38px] shrink-0 items-center justify-center overflow-hidden rounded-[13px] border transition-[transform,box-shadow] duration-200 ease-out-expo',
         showPhoto
           ? 'border-transparent bg-white shadow-[0_8px_18px_-10px_rgba(15,23,42,0.24)] dark:bg-[#121826]'
           : 'border-[#4a72f5]/[0.16] bg-[linear-gradient(145deg,#eef4ff_0%,#dce8ff_100%)] text-[#4a72f5] shadow-[0_6px_14px_-8px_rgba(74,114,245,0.18),inset_0_1px_1px_rgba(255,255,255,0.9)] dark:border-[#7d98ff]/[0.22] dark:bg-[linear-gradient(145deg,#1d2842_0%,#141c30_100%)] dark:text-[#8aa4ff] dark:shadow-[inset_0_1px_1px_rgba(255,255,255,0.1)]'
@@ -471,11 +471,11 @@ const ThinkingBlock = memo(function ThinkingBlock({
         onClick={() => setUserOverride(!expanded)}
         aria-expanded={expanded}
         aria-label={expanded ? '收起思考过程' : '展开思考过程'}
-        className="flex min-h-[44px] w-full items-center gap-1.5 text-xs font-semibold text-day-muted transition-colors duration-[160ms] ease-[var(--ease-out)] hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 md:min-h-[30px]"
+        className="flex min-h-[44px] w-full items-center gap-1.5 text-xs font-semibold text-day-muted transition-colors duration-[160ms] ease-out-expo hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 md:min-h-[30px]"
       >
         <ChevronRight
           className={cn(
-            'h-3.5 w-3.5 transition-transform duration-[160ms] ease-[var(--ease-out)]',
+            'h-3.5 w-3.5 transition-transform duration-[160ms] ease-out-expo',
             expanded && 'rotate-90'
           )}
         />

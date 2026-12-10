@@ -157,7 +157,7 @@ export function HistoryListRow({
           data-testid={`history-list-row-icon-${item.id}`}
           aria-hidden={selectionMode ? 'true' : undefined}
           className={cn(
-            'history-orb flex h-[38px] w-[38px] items-center justify-center overflow-hidden text-white transition-[opacity,transform,filter] duration-[160ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+            'history-orb flex h-[38px] w-[38px] items-center justify-center overflow-hidden text-white transition-[opacity,transform,filter] duration-[160ms] ease-out-expo motion-reduce:transition-none',
             hasImageThumb ? 'rounded-xl' : 'rounded-full',
             `history-orb--${meta.tone}`,
             selectionMode && 'pointer-events-none scale-95 opacity-0 blur-[2px]'
@@ -187,7 +187,7 @@ export function HistoryListRow({
       {/* 主内容列：标题 + 语义微标签 + 清洗后的单行摘要 */}
       <div className="relative z-10 min-w-0 flex-1 pr-1 sm:pr-2">
         <div className="flex items-center gap-2">
-          <span className="truncate text-[14px] sm:text-[14.5px] font-semibold tracking-[-0.012em] text-slate-900 transition-colors duration-150 ease-[var(--ease-out)] dark:text-slate-50 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-[#2f55d4] dark:[@media(hover:hover)_and_(pointer:fine)]:group-hover:text-[#8ea4ff]">
+          <span className="truncate text-[14px] sm:text-[14.5px] font-semibold tracking-[-0.012em] text-slate-900 transition-colors duration-150 ease-out-expo dark:text-slate-50 [@media(hover:hover)_and_(pointer:fine)]:group-hover:text-[#2f55d4] dark:[@media(hover:hover)_and_(pointer:fine)]:group-hover:text-[#8ea4ff]">
             {item.title}
           </span>
           {subtitle ? (
@@ -235,7 +235,7 @@ export function HistoryListRow({
           aria-label={`删除记录 ${item.title}`}
           data-testid={`delete-record-${item.id}`}
           className={cn(
-            'flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-day-muted transition-[opacity,color,background-color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.95] dark:text-night-faint',
+            'flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-full text-day-muted transition-[opacity,color,background-color,transform] duration-[160ms] ease-out-expo active:scale-[0.95] dark:text-night-faint',
             '[@media(hover:hover)_and_(pointer:fine)]:hover:bg-rose-500/10 [@media(hover:hover)_and_(pointer:fine)]:hover:text-rose-600 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-rose-500/15 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-rose-400',
             selectionMode
               ? 'opacity-100'
