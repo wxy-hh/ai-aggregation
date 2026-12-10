@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * QA 工作流（Schema 6）· Worktree-First 治理工具。
+ * QA 工作流（Schema 7）· Worktree-First 治理工具。
  *
  * 两个子命令：
  *   create <feature> [--link-env <relPath>]  建独立 worktree + 可选环境文件软链，不装依赖、不销毁遗留 worktree
@@ -130,7 +130,7 @@ function worktreeClean(wtPath, feature = null) {
 }
 
 /**
- * ff-only 零源码改动「沿用既有绿灯」判定（纯函数，对齐 Schema 6 单 OID 口径）。
+ * ff-only 零源码改动「沿用既有绿灯」判定（纯函数，对齐 Schema 7 与 _qa/state.json 口径）。
  *
  * 仅当历史日志的 codeTreeOid 与当前 _qa/state.json 的 codeTreeOid 一致、且存在同 tree 的 exit 0 日志时才放行；
  * 任一缺失或变更即不放行。「不放行」只影响声明文案，不阻断确定性 ff-only 链。
@@ -153,7 +153,7 @@ export function ffOnlyReuseDecision({
 }
 
 /**
- * 只读采集 Schema 6 放行判定所需的历史日志与当前 codeTreeOid（兼容读取 _qa/state.json 与 _qa/logs/*.log）。
+ * 只读采集 Schema 7 放行判定所需的历史日志与当前 codeTreeOid（兼容读取 _qa/state.json 与 _qa/logs/*.log）。
  */
 function readReuseFingerprints(repo, feature) {
   const result = {

@@ -84,7 +84,8 @@ test('Falsify-2: packages/** 触发 MUTATION_OUT_OF_SCOPE，纯 CSS 触发 UNCOV
   });
   assert.equal(mut.outOfScopePackages[0].code, 'MUTATION_OUT_OF_SCOPE(workspace-pkg)');
   assert.equal(mut.uncoveredUiFiles.some((u) => u.file === 'src/styles/panel.css' && u.code === 'UNCOVERED_BY_MUTATION'), true);
-  assert.equal(mut.uncoveredUiFiles.some((u) => u.file === 'src/ignored.ts' && u.code === 'UNCOVERED_BY_MUTATION'), true);
+  assert.equal(mut.uncoveredUiFiles.some((u) => u.file === 'src/ignored.ts' && u.code === 'MUTATION_SUPPRESSED(1)'), true);
+  assert.equal(mut.suppressions.some((s) => s.file === 'src/ignored.ts' && s.directive === 'qa-mutate-ignore'), true);
 });
 
 test('Falsify-3: 双槽 firstFail + latest 红绿链与多 worktree 缓存隔离及 --fresh-browser', async (t) => {
@@ -113,14 +114,14 @@ test('Falsify-3: 双槽 firstFail + latest 红绿链与多 worktree 缓存隔离
   const browser1 = await runCommandCached(root, featureDir, state, {
     label: 'ui-probe',
     kind: 'browser',
-    argv: [process.execPath, '-e', 'console.log("probe")'],
+    argv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { probe: 1 } }))'],
     codeTreeOid: oid1,
   });
   assert.equal(browser1.cacheHit, false);
   const browserHit = await runCommandCached(root, featureDir, state, {
     label: 'ui-probe',
     kind: 'browser',
-    argv: [process.execPath, '-e', 'console.log("probe")'],
+    argv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { probe: 1 } }))'],
     codeTreeOid: oid1,
   });
   assert.equal(browserHit.cacheHit, true);
@@ -128,7 +129,7 @@ test('Falsify-3: 双槽 firstFail + latest 红绿链与多 worktree 缓存隔离
     label: 'ui-probe',
     kind: 'browser',
     freshBrowser: true,
-    argv: [process.execPath, '-e', 'console.log("probe")'],
+    argv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { probe: 1 } }))'],
     codeTreeOid: oid1,
   });
   assert.equal(browserFresh.cacheHit, false, '--fresh-browser 必须穿透缓存重跑');
@@ -274,7 +275,7 @@ test('Falsify-6(P0-4 & P0-7): --run browser-main 登记 kind=browser 且不得�
     plugin,
     skipMutation: true,
     runLabel: 'browser-main',
-    runArgv: [process.execPath, '-e', 'console.log("ok")'],
+    runArgv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { step: 1 } }))'],
   });
   assert.equal(state.commands['browser-main'].latest.kind, 'browser', '--run browser-main 必须识别为 kind=browser');
   assert.equal(first.passed, false, '存在失败的插件 typecheck 时不得通过');
@@ -294,7 +295,7 @@ test('Falsify-6(P0-4 & P0-7): --run browser-main 登记 kind=browser 且不得�
     plugin,
     skipMutation: true,
     runLabel: 'browser-main',
-    runArgv: [process.execPath, '-e', 'console.log("ok")'],
+    runArgv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { step: 3 } }))'],
   });
   assert.equal(third.passed, true);
 });
@@ -364,54 +365,17 @@ test('Falsify-8(P0-10): 拦截子路径绕过、同标识符伪断言、it.skip�
   assert.ok(res.warnings.some((w) => w.code === 'WEAK_ASSERTION_MIXED' && w.line === 4));
 });
 
-test('Falsify-9(P1-2 & P1-3): --worktree-mutate 诚实报错与完整树隔离执行，qa-rules 精确选测与生产反查', async (t) => {
-  const root = await setupMiniRepo(t);
-  await fs.writeFile(path.join(root, 'packages/shared/index.ts'), 'export const VERSION = 2;\n');
-
-  // 1) 无 worktreeRunner 时 --worktree-mutate 必须显式报错
-  await assert.rejects(
-    () => runMutationGate(root, {
-      changedFiles: ['packages/shared/index.ts'],
-      changedLineMap: new Map([['packages/shared/index.ts', new Set([1])]]),
-      plugin: { mutationConfig: { inScope: ['src/'], workspacePackages: ['packages/'] } },
-      worktreeMutate: true,
-    }),
-    /WORKTREE_MUTATE_UNSUPPORTED/,
-  );
-
-  // 2) 有 worktreeRunner 且同时修改单包与 packages/ 时，两者都必须执行且 worktree 内含完整仓库基线与新文件内容
-  let seenWtFiles = null;
-  const mutBoth = await runMutationGate(root, {
-    changedFiles: ['src/math.ts', 'packages/shared/index.ts'],
-    changedLineMap: new Map([['src/math.ts', new Set([2])], ['packages/shared/index.ts', new Set([1])]]),
-    plugin: {
-      mutationConfig: {
-        inScope: ['src/'],
-        workspacePackages: ['packages/'],
-        packageRoot: '.',
-        resolveTests: async () => ['src/math.test.ts'],
-        runner: async () => ({ exitCode: 1 }),
-        worktreeRunner: async (wtDir) => {
-          const pkgTxt = await fs.readFile(path.join(wtDir, 'packages/shared/index.ts'), 'utf8');
-          const mathTxt = await fs.readFile(path.join(wtDir, 'src/math.ts'), 'utf8');
-          seenWtFiles = { pkgTxt, mathTxt };
-        },
-      },
-    },
-    worktreeMutate: true,
-  });
-  assert.equal(mutBoth.summary.killed, 1);
-  assert.equal(mutBoth.outOfScopePackages[0].routedTo, 'worktree');
-  assert.match(seenWtFiles.pkgTxt, /VERSION = 2/);
-  assert.match(seenWtFiles.mathTxt, /export function add/);
-
-  // 3) qa-rules: page.tsx 不因泛化词误匹配无关测试；仅改生产源码也能反查 affected_tests
+test('Falsify-9: qa-rules 精确选测、缓存命中与引擎自检自动路由', async () => {
   const plugin = await loadProjectRules(REPO_ROOT);
   const pageTests = await plugin.mutationConfig.resolveTests('apps/web/src/app/page.tsx', REPO_ROOT);
   assert.equal(pageTests.some((p) => p.includes('delete-matrix')), false, '泛化文件名 page.tsx 不应误匹配无关测试');
   const cmds = await plugin.checkCommands({ root: REPO_ROOT, changedFiles: ['apps/web/src/stores/conversation-orchestrator.ts'] });
   const aff = cmds.find((c) => c.label === 'affected_tests');
   assert.ok(aff && aff.argv.some((a) => a.includes('conversation-orchestrator.test.ts')), '修改生产文件应反查关联单测');
+
+  const engineCmds = await plugin.checkCommands({ root: REPO_ROOT, changedFiles: ['tooling/scripts/qa/cli.mjs'] });
+  const qaEng = engineCmds.find((c) => c.label === 'qa_engine_tests');
+  assert.ok(qaEng && qaEng.argv.some((a) => a.includes('qa-vnext2-contract.test.mjs')), '修改 QA 引擎文件必须自动挂载 qa_engine_tests 自检');
 });
 
 test('Falsify-10(P2-3): 无插件 pnpm monorepo 仅识别真实本地包软链，不误判 .pnpm 第三方依赖', async (t) => {
@@ -432,7 +396,7 @@ test('Falsify-10(P2-3): 无插件 pnpm monorepo 仅识别真实本地包软链�
   assert.equal(mut.uncoveredUiFiles.some((u) => u.file === 'src/math.ts'), true);
 });
 
-test('Falsify-11: 浏览器探针 exit 0 但含 FAIL 或部分通过必须强拦截转红', async (t) => {
+test('Falsify-11: 浏览器探针 exit 0 但无合法 QA_PROBE 或含 ok:false 必须强拦截转红', async (t) => {
   const root = await setupMiniRepo(t);
   const featureDir = path.join(root, '.scratch', 'browser-silent-fail');
   const state = await initFeatureState(root, featureDir, ['src']);
@@ -441,12 +405,20 @@ test('Falsify-11: 浏览器探针 exit 0 但含 FAIL 或部分通过必须强拦
   const silentFail = await runCommandCached(root, featureDir, state, {
     label: 'browser-e2e',
     kind: 'browser',
-    argv: [process.execPath, '-e', 'console.log("PASS TC1\\nFAIL TC2: 16x16\\n=== 浏览器验收结果：1/2 通过 ===")' ],
+    argv: [process.execPath, '-e', 'console.log("PASS TC1")'],
     codeTreeOid: oid,
   });
-  assert.equal(silentFail.exitCode, 1, 'exit 0 含 FAIL 必须被强拦截为 exitCode=1');
+  assert.equal(silentFail.exitCode, 1, '无结构化 QA_PROBE 必须被强拦截为 exitCode=1');
   const chk = await runCheck(root, featureDir, state, { plugin: null, skipMutation: true });
-  assert.equal(chk.passed, false, '存在静默 FAIL 的浏览器探针时 runCheck 不得放行');
+  assert.equal(chk.passed, false, '存在无效浏览器探针时 runCheck 不得放行');
+
+  const okFalse = await runCommandCached(root, featureDir, state, {
+    label: 'browser-e2e',
+    kind: 'browser',
+    argv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ finding: "F1", ok: false, reason: "hit mismatch" }))'],
+    codeTreeOid: oid,
+  });
+  assert.equal(okFalse.exitCode, 1, 'QA_PROBE 含 ok:false 必须被强拦截为 exitCode=1');
 });
 
 test('Falsify-12: sh -c 穿透计算 scriptSha 且同 cacheKey 转绿不覆写 firstFail 日志', async (t) => {
@@ -457,7 +429,7 @@ test('Falsify-12: sh -c 穿透计算 scriptSha 且同 cacheKey 转绿不覆写 f
   const scriptPath = path.join(featureDir, 'probe.mjs');
   await fs.mkdir(featureDir, { recursive: true });
 
-  await fs.writeFile(scriptPath, 'console.log("FAIL TC1"); process.exit(1);\n');
+  await fs.writeFile(scriptPath, 'console.log("QA_PROBE " + JSON.stringify({ ok: false })); process.exit(1);\n');
   const run1 = await runCommandCached(root, featureDir, state, {
     label: 'browser-sh',
     kind: 'browser',
@@ -468,7 +440,7 @@ test('Falsify-12: sh -c 穿透计算 scriptSha 且同 cacheKey 转绿不覆写 f
   const firstFailLogPath = path.join(featureDir, state.commands['browser-sh'].firstFail.log);
 
   // 修改脚本内容但不改 argv，必须命中新 cacheKey（穿透旧缓存），且不覆写 firstFail 磁盘日志
-  await fs.writeFile(scriptPath, 'console.log("PASS TC1");\n');
+  await fs.writeFile(scriptPath, 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { tc: 1 } }));\n');
   const run2 = await runCommandCached(root, featureDir, state, {
     label: 'browser-sh',
     kind: 'browser',
@@ -495,7 +467,7 @@ test('Falsify-13: --fresh-browser 仅穿透浏览器缓存、并发合并防覆�
   const plugin = {
     checkCommands: async () => [
       { label: 'unit-check', kind: 'check', argv: [process.execPath, '-e', 'console.log("unit-ok")'] },
-      { label: 'browser-ui', kind: 'browser', argv: [process.execPath, '-e', 'console.log("PASS ui")'] },
+      { label: 'browser-ui', kind: 'browser', argv: [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { ui: true } }))'] },
     ],
     mutationConfig: {
       inScope: ['src/'],
@@ -519,9 +491,9 @@ test('Falsify-13: --fresh-browser 仅穿透浏览器缓存、并发合并防覆�
   const okRes = await runCheck(root, featureDir, updatedState, { plugin, skipMutation: true });
   assert.equal(okRes.passed, true);
 
-  // 3) --fresh-browser 仅穿透 browser-ui，unit-check 必须命中缓存；且磁盘已有已封存 microReviews 不得被内存旧 state 覆写
+  // 3) --fresh-browser 仅穿透 browser-ui，unit-check 必须命中缓存；且磁盘已有已封存 review 不得被内存旧 state 覆写
   const diskBeforeFresh = JSON.parse(await fs.readFile(path.join(featureDir, '_qa/state.json'), 'utf8'));
-  diskBeforeFresh.microReviews = { F9: { nonce: 'n', codeTreeOid: okRes.codeTreeOid, sealedAt: '2026-12-09T00:00:00.000Z', verdict: 'fixed' } };
+  diskBeforeFresh.review = { nonce: 'n', codeTreeOid: okRes.codeTreeOid, sealedAt: '2026-12-09T00:00:00.000Z' };
   await fs.writeFile(path.join(featureDir, '_qa/state.json'), JSON.stringify(diskBeforeFresh, null, 2));
   // 必须在调用 runCheck 之前快照时间戳：runCheck 会原地改写传入的 state 对象，直接与它比较是恒真断言
   const unitAtBefore = diskBeforeFresh.commands['unit-check'].latest.at;
@@ -532,7 +504,7 @@ test('Falsify-13: --fresh-browser 仅穿透浏览器缓存、并发合并防覆�
   const reloaded = JSON.parse(await fs.readFile(path.join(featureDir, '_qa/state.json'), 'utf8'));
   assert.equal(reloaded.commands['unit-check'].latest.at, unitAtBefore, '--fresh-browser 不得击穿非浏览器缓存');
   assert.notEqual(reloaded.commands['browser-ui'].latest.at, browserAtBefore, '--fresh-browser 必须穿透浏览器缓存');
-  assert.equal(reloaded.microReviews?.F9?.sealedAt, '2026-12-09T00:00:00.000Z', 'runCheck 不得覆写磁盘已封存 microReviews');
+  assert.equal(reloaded.review?.sealedAt, '2026-12-09T00:00:00.000Z', 'runCheck 不得覆写磁盘已封存 review');
 });
 
 test('Falsify-14: qa-rules 拦截 Checkbox/Switch/checkbox-input 小于 44px 触控热区且放行普通文本输入', async (t) => {
@@ -675,31 +647,31 @@ test('Falsify-17(B4): sh -c 含不可读 cd 路径时禁止复用旧 PASS 缓存
   const prep = path.join(root, 'scripts/prep.mjs');
   const probe = path.join(root, '.scratch/sh-cd/scripts/probe.mjs');
   await fs.writeFile(prep, 'console.log("prep ok");\n');
-  await fs.writeFile(probe, 'console.log("[TC-1] PASS 实测：ok");\n');
+  await fs.writeFile(probe, 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { p: 1 } }));\n');
   const argv = ['sh', '-c', 'cd .scratch/sh-cd && node scripts/probe.mjs'];
 
   const r1 = await runCommandCached(root, featureDir, state, { label: 'browser-sh', kind: 'browser', argv, codeTreeOid: oid });
   assert.equal(r1.exitCode, 0);
 
   // 仅改脚本内容（argv 与 codeTreeOid 均不变），必须真实重跑并转红
-  await fs.writeFile(probe, 'console.log("[TC-1] FAIL 严重回归");\nprocess.exit(1);\n');
+  await fs.writeFile(probe, 'console.log("QA_PROBE " + JSON.stringify({ ok: false }));\nprocess.exit(1);\n');
   const r2 = await runCommandCached(root, featureDir, state, { label: 'browser-sh', kind: 'browser', argv, codeTreeOid: oid });
   assert.equal(r2.cacheHit, false, '解析不到任何脚本内容时禁止复用旧缓存');
   assert.equal(r2.exitCode, 1, '脚本改坏后必须真实重跑并转红');
 
   // R5 复合命令部分可解析（prep.mjs 可读 + cd 后 probe2.mjs 不可读）：存在未解析脚本时同样禁止复用缓存
   const probe2 = path.join(root, '.scratch/sh-cd/scripts/probe2.mjs');
-  await fs.writeFile(probe2, 'console.log("[TC-1] PASS ok");\n');
+  await fs.writeFile(probe2, 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { p: 2 } }));\n');
   const mixedArgv = ['sh', '-c', 'node scripts/prep.mjs && cd .scratch/sh-cd && node scripts/probe2.mjs'];
   const m1 = await runCommandCached(root, featureDir, state, { label: 'browser-mixed', kind: 'browser', argv: mixedArgv, codeTreeOid: oid });
   assert.equal(m1.exitCode, 0);
-  await fs.writeFile(probe2, 'console.log("[TC-1] FAIL 混合脚本回归");\nprocess.exit(1);\n');
+  await fs.writeFile(probe2, 'console.log("QA_PROBE " + JSON.stringify({ ok: false }));\nprocess.exit(1);\n');
   const m2 = await runCommandCached(root, featureDir, state, { label: 'browser-mixed', kind: 'browser', argv: mixedArgv, codeTreeOid: oid });
   assert.equal(m2.cacheHit, false, '存在未解析脚本 token 时禁止复用旧 PASS 缓存');
   assert.equal(m2.exitCode, 1);
 
   // 反向：含 http URL 的内联脚本不得被误判为 unresolved，第二次必须命中缓存
-  const urlArgv = [process.execPath, '-e', 'console.log("PASS http://localhost:3000/app.js")'];
+  const urlArgv = [process.execPath, '-e', 'console.log("QA_PROBE " + JSON.stringify({ ok: true, observed: { url: "http://localhost:3000/app.js" } }))'];
   const u1 = await runCommandCached(root, featureDir, state, { label: 'browser-url', kind: 'browser', argv: urlArgv, codeTreeOid: oid });
   assert.equal(u1.exitCode, 0);
   const u2 = await runCommandCached(root, featureDir, state, { label: 'browser-url', kind: 'browser', argv: urlArgv, codeTreeOid: oid });
@@ -783,50 +755,35 @@ test('Falsify-19(M17): 同 cacheKey 强制重跑仍失败时不得覆写 firstFa
   assert.notEqual(state.commands['browser-ff'].latest.log, state.commands['browser-ff'].firstFail.log, '重跑日志必须落到独立文件');
 });
 
-test('Falsify-20(H6): 浏览器零 fail-open 必须拦截大写 FAIL 标记各形态与非零 failed 计数，且不误判真实通过态输出', async (t) => {
+test('Falsify-20(Q3-A): 结构化浏览器探针守卫拦截空输出/纯文本PASS/坏JSON/ok:false，且散文零误报', async (t) => {
   const root = await setupMiniRepo(t);
-  const featureDir = path.join(root, '.scratch', 'h6');
+  const featureDir = path.join(root, '.scratch', 'struct-probe');
   const state = await initFeatureState(root, featureDir, ['src']);
   const oid = await computeCodeTreeOid(root, state.scopes);
   await fs.mkdir(featureDir, { recursive: true });
-  const variants = [
-    ['h6-line', '[TC-1] FAIL 断言失败'],
-    ['h6-failed', 'FAILED: 断言失败'],
-    ['h6-timestamp', '2026-12-09 12:00 FAIL 断言失败'],
-    ['h6-symbol', '✗ FAIL 断言失败'],
-    ['h6-case', 'fAIL 断言失败'],
-    ['h6-count', 'Tests  68 passed | 12 failed'],
-    ['h6-prefixed-partial', '[TC-1] PASS 首页校验通过\n[TC-2] 状态异常\n=== 浏览器验收结果：1/2 通过 ==='],
-    ['h6-tongguo-before', '=== 验收：通过 1/2 ==='],
-    ['h6-xiang-tongguo', '1/2 项通过'],
+  const badVariants = [
+    ['sp-empty', ''],
+    ['sp-plain-pass', '[TC-1] PASS 首页校验通过'],
+    ['sp-malformed', 'QA_PROBE {not-json'],
+    ['sp-ok-false', 'QA_PROBE {"finding":"F1","ok":false,"reason":"mismatch"}'],
+    ['sp-mixed-false', 'QA_PROBE {"ok":true,"observed":{"a":1}}\nQA_PROBE {"ok":false}'],
   ];
-  for (const [label, text] of variants) {
+  for (const [label, text] of badVariants) {
     const r = await runCommandCached(root, featureDir, state, {
       label, kind: 'browser', argv: [process.execPath, '-e', `console.log(${JSON.stringify(text)})`], codeTreeOid: oid,
     });
-    assert.equal(r.exitCode, 1, `${label} 形态的静默 FAIL 必须转红`);
+    assert.equal(r.exitCode, 1, `${label} 必须被结构化探针守卫转红`);
   }
-  // 反向：真实探针的通过态输出常含小写 failed 散文、0 failed 计数、非汇总分数或全通过汇总，一律不得误红
   const benign = [
-    ['h6-benign-prose', 'Clicking on failed case item to expand trace...'],
-    ['h6-benign-zero', 'Tests  70 passed | 0 failed'],
-    ['h6-benign-cn', '上游限流 → failed、无附件，给出可读提示'],
-    ['h6-benign-failopen', '[evaluator] 质检执行异常或超时，Fail-open 放行'],
-    ['h6-benign-pass', '[TC-1] PASS 实测：页面无生成失败或错误重试提示'],
-    ['h6-benign-progress', '[TC-1] PASS 实测：进度条 1/2 显示通过'],
-    ['h6-benign-full-cn', '=== 验收：通过 2/2 ==='],
-    ['h6-benign-full-tail', '[TC-1] PASS 全部 2/2 通过'],
+    ['sp-benign-prose', 'Clicking on failed case item...\nFail-open prose\nQA_PROBE {"ok":true,"observed":{"passed":2}}'],
+    ['sp-benign-cn', '上游限流 → failed\nQA_PROBE {"finding":"F1","ok":true,"observed":{"count":0}}'],
   ];
   for (const [label, text] of benign) {
     const r = await runCommandCached(root, featureDir, state, {
       label, kind: 'browser', argv: [process.execPath, '-e', `console.log(${JSON.stringify(text)})`], codeTreeOid: oid,
     });
-    assert.equal(r.exitCode, 0, `${label} 形态的通过态输出不得误判转红`);
+    assert.equal(r.exitCode, 0, `${label} 含合规 QA_PROBE 不得被散文误红`);
   }
-  const pass = await runCommandCached(root, featureDir, state, {
-    label: 'h6-pass', kind: 'browser', argv: [process.execPath, '-e', 'console.log("[TC-1] PASS 全部通过")'], codeTreeOid: oid,
-  });
-  assert.equal(pass.exitCode, 0, '正常 PASS 日志不得误判');
 });
 
 test('Falsify-21(H2): 变异缓存键必须纳入测试的传递依赖，只改 helper 后不得命中旧缓存', async (t) => {

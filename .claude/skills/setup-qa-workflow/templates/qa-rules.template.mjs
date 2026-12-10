@@ -1,16 +1,33 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
- * 项目级 QA 规则插件（由 /setup-qa-workflow 生成，Schema 6）。
+ * 项目级 QA 规则插件（由 /setup-qa-workflow 生成，Schema 7）。
  * 按项目结构定义并发预检命令、单包变异作用域与可选领域 AST / 环境探活规则。
  */
+
+/** QA 引擎源码路径前缀（用于混改拦截与自检路由） */
+export const enginePaths = ['tooling/scripts/qa', '.claude/skills/setup-qa-workflow/templates/scripts/qa'];
 
 const SCOPE_DIRS = __IN_SCOPE__;
 const PKG_ROOT = '__PACKAGE_ROOT__';
 const WORKSPACE_PKGS = __WORKSPACE_PACKAGES__;
 const BASE_CHECK_COMMANDS = __CHECK_COMMANDS__;
 const GENERIC_STEMS = new Set(['index', 'page', 'route', 'layout', 'loading', 'error', 'types', 'utils', 'constants']);
+
+const TEST_TEXT_CACHE = new Map();
+
+/** 带 mtimeMs 校验的进程内测试文本缓存，消除重复读盘开销 */
+async function readCachedTestText(root, relPath) {
+  const full = path.join(root, relPath);
+  const st = await stat(full).catch(() => null);
+  if (!st?.isFile()) return '';
+  const cached = TEST_TEXT_CACHE.get(full);
+  if (cached && cached.mtimeMs === st.mtimeMs) return cached.content;
+  const content = await readFile(full, 'utf8').catch(() => '');
+  TEST_TEXT_CACHE.set(full, { mtimeMs: st.mtimeMs, content });
+  return content;
+}
 
 async function collectTests(root) {
   const results = [];
@@ -46,6 +63,8 @@ export const nonProcessScriptPaths = [
   'tooling/scripts/qa-worktree.mjs',
 ];
 
+export const reuseCommandAliases = {};
+
 export const mutationConfig = {
   inScope: SCOPE_DIRS,
   workspacePackages: WORKSPACE_PKGS,
@@ -67,7 +86,7 @@ export const mutationConfig = {
         tier1.push(t);
         continue;
       }
-      const txt = await readFile(path.join(root, t), 'utf8').catch(() => '');
+      const txt = await readCachedTestText(root, t);
       if (!txt) continue;
       if (t.startsWith(`${dir}/`) && (txt.includes(`'./${stem}'`) || txt.includes(`"./${stem}"`) || txt.includes(`./${stem}.`))) {
         tier2.push(t);

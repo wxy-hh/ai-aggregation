@@ -711,3 +711,34 @@ test('vNext2-Probes(P0-9 & P1-5): 在真实执行回调的 DOM 替身下验证�
     assert.deepEqual(await assertTouchTargets44(page), { ok: true, minPx: 44 });
   });
 });
+
+test('vNext3-QA-PROBE: createMarker 与 emitQaProbe 同步输出结构化 QA_PROBE JSON', async () => {
+  const { createMarker, emitQaProbe } = await import(HELPER.href);
+  const logs = [];
+  const origLog = console.log;
+  const origExit = process.exitCode;
+  console.log = (...args) => logs.push(args.join(' '));
+  try {
+    const marker = createMarker('TC-STRUCT');
+    marker.pass('geom', { width: 120, height: 48 }, { finding: 'F1' });
+    const probeLine = logs.find((l) => l.startsWith('QA_PROBE '));
+    assert.ok(probeLine, 'createMarker.pass 必须输出 QA_PROBE JSON 行');
+    const parsed = JSON.parse(probeLine.slice(9));
+    assert.deepEqual(parsed, { tc: 'TC-STRUCT', assertion: 'geom', finding: 'F1', ok: true, observed: { width: 120, height: 48 } });
+    assert.ok(logs.some((l) => l.includes('[TC-STRUCT-geom] PASS 实测：')), '必须保留可读 PASS 日志');
+
+    logs.length = 0;
+    assert.throws(() => marker.fail('geom', '高度不足', { finding: 'F1' }), /断言失败/);
+    const failProbe = JSON.parse(logs.find((l) => l.startsWith('QA_PROBE ')).slice(9));
+    assert.equal(failProbe.ok, false);
+    assert.equal(failProbe.finding, 'F1');
+
+    logs.length = 0;
+    const direct = emitQaProbe({ finding: 'F2', ok: true, observed: { visible: true } });
+    assert.equal(direct.ok, true);
+    assert.ok(logs.some((l) => l.startsWith('QA_PROBE ') && l.includes('"finding":"F2"')));
+  } finally {
+    console.log = origLog;
+    process.exitCode = origExit;
+  }
+});

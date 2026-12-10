@@ -126,18 +126,54 @@ export async function acquireQaPage(api, { spaceName = 'qa-visible', spaceId } =
   return { task, page };
 }
 
-/** 断言标记：PASS 必须带非空实测值，失败设置非零退出码 */
+/**
+ * 输出结构化 QA_PROBE JSON 行，供 qa check 与 qa ship 声明式契约校验。
+ * @param {{ finding?: string, tc?: string, assertion?: string, ok: boolean, observed?: Record<string, unknown>, reason?: string }} entry
+ */
+export function emitQaProbe({ finding, tc, assertion, ok, observed, reason } = {}) {
+  const payload = {
+    ...(tc ? { tc } : {}),
+    ...(assertion ? { assertion } : {}),
+    ...(finding ? { finding } : {}),
+    ok: Boolean(ok),
+    ...(observed && typeof observed === 'object' ? { observed } : {}),
+    ...(reason ? { reason: String(reason) } : {}),
+  };
+  console.log(`QA_PROBE ${JSON.stringify(payload)}`);
+  if (!payload.ok) process.exitCode = 1;
+  return payload;
+}
+
+/** 断言标记：PASS 必须带非空实测值，并同步输出结构化 QA_PROBE 行；失败设置非零退出码 */
 export function createMarker(tcId) {
   let failed = false;
   return {
-    pass(assertion, observed) {
-      const value = String(observed ?? '').trim();
-      if (!value) throw new Error(`[${tcId}-${assertion}] PASS 实测值不能为空`);
+    pass(assertion, observed, meta = {}) {
+      const isObj = observed !== null && typeof observed === 'object' && !Array.isArray(observed);
+      const value = isObj ? JSON.stringify(observed) : String(observed ?? '').trim();
+      if (!value || (isObj && Object.keys(observed).length === 0)) {
+        throw new Error(`[${tcId}-${assertion}] PASS 实测值不能为空`);
+      }
       console.log(`[${tcId}-${assertion}] PASS 实测：${value}`);
+      emitQaProbe({
+        tc: tcId,
+        assertion,
+        finding: meta?.finding,
+        ok: true,
+        observed: isObj ? observed : { value },
+      });
     },
-    fail(assertion, reason) {
+    fail(assertion, reason, meta = {}) {
       failed = true;
-      console.log(`[${tcId}-${assertion}] FAIL ${String(reason ?? '未提供原因')}`);
+      const msg = String(reason ?? '未提供原因');
+      console.log(`[${tcId}-${assertion}] FAIL ${msg}`);
+      emitQaProbe({
+        tc: tcId,
+        assertion,
+        finding: meta?.finding,
+        ok: false,
+        reason: msg,
+      });
       throw new Error(`[${tcId}-${assertion}] 断言失败`);
     },
     error(error) {

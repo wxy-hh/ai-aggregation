@@ -184,35 +184,43 @@ export function createChatHandler(config: ChatHandlerConfig) {
       const billingMessages: WireMessage[] = artifactResolution
         ? [...messages, { role: 'system', content: artifactResolution.text }]
         : messages;
-      // 飞书推送渲染输入（工单 04）：只在聚焦产物存在时提供；服务端不信任客户端字段，
-      // 渲染失败会降级为原样透传，不影响安全。
-      const feishuDigestInput = (() => {
-        if (!agent || !artifactContext || typeof artifactContext !== 'object') return undefined; // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
-        const ctx = artifactContext as Record<string, unknown>;
-        const focus = ctx.focus as Record<string, unknown> | undefined;
-        if (ctx.workspaceOpen !== true || !focus || typeof focus !== 'object') return undefined; // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
-        const { id, title, content } = focus;
-        if (
-          typeof id !== 'string' || // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
-          !id ||
-          typeof title !== 'string' || // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
-          !title ||
-          typeof content !== 'string' || // qa-mutate-ignore: 防御性输入校验，上游 resolveArtifactContext 已复核
-          !content
-        ) {
-          return undefined;
-        }
-        return {
-          artifactId: id,
-          title,
-          content,
-          conversationId,
-          // 深链优先用浏览器真实来源，回退服务端配置（与登录 redirect 的 origin 口径一致）
-          origin:
-            req.headers.get('origin') ??
-            process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '') ??
-            undefined,
-        };
+      // 飞书收件人正文的渲染源（ADR-0088）：与工作台开关解耦——聚焦产物全文优先，
+      // 缺省时回退到产物目录标题 + 最近一条助手回复；两者都没有则不提供，
+      // 由编排器显式阻止推送（绝不把模型原文发进群）。
+      const feishuPushSource = (() => {
+        if (!agent) return undefined; // qa-mutate-ignore: 非 agent 模式无推送工具，防御性门控
+        const ctx = (
+          artifactContext && typeof artifactContext === 'object' ? artifactContext : {}
+        ) as Record<string, unknown>;
+        // 聚焦产物：沿用既有口径——仅工作台展开且字段为非空字符串时才认
+        const focus =
+          ctx.workspaceOpen === true && typeof ctx.focus === 'object' && ctx.focus !== null
+            ? (ctx.focus as Record<string, unknown>)
+            : undefined;
+        const focusTitle =
+          typeof focus?.title === 'string' && focus.title.trim() ? focus.title.trim() : undefined;
+        const focusContent =
+          typeof focus?.content === 'string' && focus.content.trim() ? focus.content : undefined;
+        const directory = Array.isArray(ctx.directory) ? ctx.directory : [];
+        const lastEntry =
+          directory.length > 0
+            ? (directory[directory.length - 1] as Record<string, unknown> | undefined)
+            : undefined;
+        const directoryTitle =
+          typeof lastEntry?.title === 'string' && lastEntry.title.trim()
+            ? lastEntry.title.trim()
+            : undefined;
+        const lastAssistant = [...messages]
+          .reverse()
+          .find((m) => m.role === 'assistant' && m.content.trim());
+        const firstUser = messages.find((m) => m.role === 'user' && m.content.trim());
+        const content = focusContent ?? lastAssistant?.content ?? '';
+        if (!content.trim()) return undefined;
+        const title =
+          focusTitle ??
+          directoryTitle ??
+          (firstUser ? firstUser.content.trim().slice(0, 40) : '消息推送');
+        return { title, content };
       })();
 
       // 请求幂等标识与生效提供方/模型在合规拦截之前即可确定：
@@ -484,7 +492,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           thinking,
           trace: agentTrace ?? undefined,
           artifactContextPrompt: artifactResolution?.text,
-          feishuDigestInput,
+          feishuPushSource,
           approvalScope,
           ...(approvalResume && verifiedResume
             ? {

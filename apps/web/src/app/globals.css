@@ -1081,15 +1081,21 @@
 /* Gradient Series 四色快捷卡与能力包卡：液态玻璃（ADR-0087 · 参考图配方）
    配方：圆角 40 / 基色 #E6E6E6 / 色场模糊 55（收在卡内）/ 白描边 2px /
         阴影 0·20·40 同色相 5% / 玻璃 55°·80%。
-   分层：自身 = 基色 + 白描边 + 阴影；::before = 色场（z-index:-1，blur 55，越界由 overflow 裁掉）；
-        ::after = 玻璃层（z-index:0）；子节点统一提升层级，保证内容绘制在玻璃之上。 */
+   分层：自身 = 基色 + 描边环 + 阴影；::before = 色场（z-index:-1，blur 55，越界由 overflow 裁掉）；
+        ::after = 玻璃层（z-index:0）；子节点统一提升层级，保证内容绘制在玻璃之上。
+   描边环（2026-12-10 改跟光向）：与首页 .home-gradient-card 同一决策 —— 均匀纯白描边与卡内
+   CTA 胶囊描边叠成「两道白环」，改为同光向半透明高光（135deg，左上亮右下淡）。
+   双层 background 实现：上层不透明基色限 padding-box，下层渐变限 border-box，
+   只有 2px 边框环露出渐变（卡片填充不透明，不会像半透明 CTA 那样被下层提亮）。 */
 .chat-gs-card {
   position: relative;
   isolation: isolate;
   overflow: hidden;
   border-radius: 40px;
-  border: 2px solid #ffffff;
-  background: #e6e6e6;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(#e6e6e6, #e6e6e6) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%) border-box;
   box-shadow:
     0 0 0 1px rgba(15, 23, 42, 0.04),
     0 20px 40px rgba(var(--glow, 94, 132, 251), 0.05);
@@ -1097,8 +1103,10 @@
   transition: transform 220ms var(--ease-out);
 }
 .dark .chat-gs-card {
-  border-color: rgba(255, 255, 255, 0.14);
-  background: #12151c;
+  border-color: transparent;
+  background:
+    linear-gradient(#12151c, #12151c) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%) border-box;
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.06),
     0 20px 40px rgba(0, 0, 0, 0.5);
@@ -1147,23 +1155,54 @@
     rgba(18, 21, 28, 0.45) 100%
   );
 }
-/* CTA 胶囊：200 × 64，白描边 2px，填充取色场色（卡片色相 14%） */
+/* CTA 胶囊：200 × 64，描边 2px 跟光向高光，填充取色场色（卡片色相 14%）
+   描边改为跟光向的半透明高光（135deg，左上亮、右下淡出），与首页 .home-card-cta 同一决策：
+   均匀纯白描边在近白卡面上形成亮度尖峰，读成「卡片上套了个白环」。
+   实现：::before 铺满 border box，padding 划出 2px 环宽，mask 排除 content-box 只留环。
+   不能用「双层 background + background-clip: border-box」——填充是 0.14 半透明，
+   border-box 那层白色渐变会从填充下面透出来把填充整体提亮（实测 ΔRGB 8–10，
+   按钮与卡表面的区分度从 18 掉到 8）。
+   border 保留 2px 透明占位，内容盒尺寸与改前完全一致，文字排版不受影响。 */
 .chat-gs-cta {
+  position: relative;
   width: 200px;
   height: 64px;
   /* 锁定 200 × 64：禁止在窄行内被 flex 压缩（对话页桌面 3 列卡内容行 276px，恰好容纳 200 + 12 + 64） */
   flex-shrink: 0;
   border-radius: 9999px;
-  border: 2px solid #ffffff;
+  border: 2px solid transparent;
   background: rgba(var(--glow, 94, 132, 251), 0.14);
+  background-clip: padding-box;
   color: #0f172a;
   box-shadow: 0 8px 18px -10px rgba(var(--glow, 94, 132, 251), 0.4);
 }
+.chat-gs-cta::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
 .dark .chat-gs-cta {
-  border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(var(--glow, 94, 132, 251), 0.2);
+  border-color: transparent;
+  /* 用 background-color 而非 background 简写——简写会把 base 的 background-clip: padding-box
+     重置回 border-box，深色下描边环就会叠在填充上、与浅色不一致 */
+  background-color: rgba(var(--glow, 94, 132, 251), 0.2);
   color: #f1f5f9;
   box-shadow: none;
+}
+.dark .chat-gs-cta::before {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%);
 }
 /* 圆形箭头按钮：64 × 64 白底，图标取卡片色相（不随全站蓝色强调） */
 .chat-gs-arrow {

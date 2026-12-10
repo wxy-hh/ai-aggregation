@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Setup QA Workflow
 
-在已有 Matt Pocock 基础技能的项目上安装七阶段 QA 闭环（Schema 6）：spec → tickets/接缝规划 → TDD 与执行期证伪 → 浏览器实测 → 单轮独立审查 → 三态核验交付。
+在已有 Matt Pocock 基础技能的项目上安装七阶段 QA 闭环（Schema 7）：spec → tickets/接缝规划 → TDD 与执行期证伪 → 浏览器实测 → 单轮独立审查 → 三态核验交付。
 
 本技能本身是提示词引导的安装流程，不添加 Hooks。`tooling/scripts/qa/cli.mjs` 是独立 CLI 引擎，只在用户或 Agent 显式调用时运行，不自动重试。
 

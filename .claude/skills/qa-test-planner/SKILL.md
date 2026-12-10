@@ -1,13 +1,13 @@
 ---
 name: qa-test-planner
-description: "QA 测试接缝规划器（Schema 6）：根据 spec.md 确定 P0/P1 测试接缝、浏览器 VisualTarget 与交付命令，并执行 qa init 固化基线；不再生成散文计划台账。"
+description: "QA 测试接缝规划器（Schema 7）：根据 spec.md 确定 P0/P1 测试接缝、浏览器 VisualTarget 与交付命令，并执行 qa init 固化基线；不再生成散文计划台账。"
 ---
 
-# QA Test Planner（QA Schema 6）
+# QA Test Planner（QA Schema 7）
 
 ## 项目约定
 
-输出落盘与全流程见 `docs/agents/qa-workflow.md`。Schema 6 彻底废除散文计划与对账台账；规划产物直接沉淀为**可执行测试接缝、精准受影响基线核对与 `spec.md` `## 交付命令` 校验**。
+输出落盘与全流程见 `docs/agents/qa-workflow.md`。Schema 7 彻底废除散文计划与对账台账；规划产物直接沉淀为**可执行测试接缝、精准受影响基线核对与 `spec.md` `## 交付命令` 校验**。
 
 ### 规划原则
 

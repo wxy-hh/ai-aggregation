@@ -136,15 +136,13 @@ export interface AgentRunOptions {
   /** 产物上下文注入文本（ADR-0037 §4，服务端复核后生成）：仅追加到当次系统提示词 */
   artifactContextPrompt?: string;
   /**
-   * 飞书推送渲染输入（FeishuWebhookDigest）：服务端复核后的聚焦产物元信息 + 站点根地址。
-   * 仅在飞书 Webhook 写操作签发凭证前用于生成三段式正文，不写回产物。
+   * 飞书收件人正文的渲染源（RecipientBody / ADR-0088）：标题 + 用于提炼要点的源文本。
+   * 与工作台开关解耦——聚焦产物全文优先，缺省时由路由层回退到最近一条助手回复。
+   * 仅在飞书 Webhook 写操作签发凭证前用于生成正文，不写回产物；缺省时飞书推送被显式阻止。
    */
-  feishuDigestInput?: {
-    artifactId: string;
+  feishuPushSource?: {
     title: string;
     content: string;
-    origin?: string;
-    conversationId?: string;
   };
   /** 是否开启前置规划阶段（ADR-0038 / AGENT-PLAN-DAG，默认 true） */
   enablePlanning?: boolean;
@@ -483,40 +481,75 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           const info = pendingApprovalBox.info;
           pendingApprovalBox.info = null;
 
-          // 飞书交付渲染（工单 04）：渲染先于凭证签发——改写后的 params 进入参数哈希，
-          // 审批卡预览与实发同源。非飞书 Webhook 或没有 content 字段时原样透传。
+          // 飞书收件人正文（ADR-0088）：目标是飞书域名且参数含 content 时一律由系统生成正文，
+          // 渲染先于凭证签发——改写后的 params 进入参数哈希，审批卡预览与实发同源。
+          // 渲染不出合格正文时不签发凭证、显式阻止推送，绝不静默透传模型原文。
           let finalParams = info.params;
-          if (
-            isFeishuWebhookHost(info.host) &&
-            options.feishuDigestInput &&
-            typeof info.params.content === 'string'
-          ) {
+          if (isFeishuWebhookHost(info.host) && typeof info.params.content === 'string') {
+            /** 阻止本次推送：纠正此前因暂停而下发的「等待用户确认」成功态，并告知用户原因 */
+            const blockPush = (reason: string) => {
+              const summary = `未执行：${reason}`;
+              controller.enqueue(
+                encodeSseEvent({
+                  type: 'tool_result',
+                  callId: info.callId,
+                  name: info.toolName,
+                  status: 'failed',
+                  summary,
+                  ...(info.approvalServerName ? { serverName: info.approvalServerName } : {}),
+                })
+              );
+              const recordedIndex = recordedToolCalls.findIndex((call) => call.id === info.callId);
+              if (recordedIndex >= 0) {
+                recordedToolCalls[recordedIndex] = {
+                  ...recordedToolCalls[recordedIndex],
+                  status: 'failed',
+                  summary,
+                };
+              }
+              emitText(
+                `这次推送已取消：${reason}。请重新发起推送，或先让智能体产出一份可对外发送的内容。`
+              );
+              // 任务已结束，不再等待审批：计划照常收敛
+              pausedForApproval = false;
+            };
+
+            const source = options.feishuPushSource;
+            if (!source) {
+              blockPush('当前会话没有可推送的内容');
+              return;
+            }
+
             try {
-              const digest = await generateFeishuDigest({
-                title: options.feishuDigestInput.title,
-                content: options.feishuDigestInput.content,
-                generateText: async ({ system, prompt, maxOutputTokens }) => {
+              const outcome = await generateFeishuDigest({
+                title: source.title,
+                content: source.content,
+                generateText: async ({ system, prompt, maxOutputTokens, signal: digestSignal }) => {
                   const result = await generateText({
                     model: agentModel,
                     system,
                     prompt,
                     maxOutputTokens,
+                    ...(digestSignal ? { abortSignal: digestSignal } : {}),
                   });
                   return { text: result.text };
                 },
                 signal,
               });
+              if (!outcome.ok) {
+                blockPush(outcome.reason);
+                return;
+              }
               const rendered = renderFeishuDigest({
-                title: options.feishuDigestInput.title,
-                digest,
-                conversationId: options.feishuDigestInput.conversationId,
-                artifactId: options.feishuDigestInput.artifactId,
-                origin: options.feishuDigestInput.origin,
+                title: source.title,
+                digest: outcome.digest,
               });
               finalParams = { ...info.params, msg_type: rendered.msg_type, content: rendered.content };
             } catch (error) {
-              // 渲染异常不得阻断推送：保持原始 params 透传
-              console.warn('[agent] 飞书推送正文渲染失败，按原参数透传:', errorId, error);
+              // 渲染异常同样不得退化为透传：宁可阻止，也不把模型原文发进群
+              console.warn('[agent] 飞书收件人正文渲染异常，已阻止推送:', errorId, error);
+              blockPush('生成收件人正文时出错');
+              return;
             }
           }
 

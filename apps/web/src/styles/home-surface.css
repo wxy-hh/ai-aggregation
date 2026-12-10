@@ -67,14 +67,25 @@
         阴影 0·20·40 同色相 5% / 玻璃 55°·80%。
    分层：自身 = 基色 + 白描边 + 阴影；::before = 色场（z-index:-1，blur 55，越界部分由 overflow 裁掉）；
         ::after = 玻璃层（z-index:0，55° 白 80%）；内容节点 z-10 位于玻璃之上。
-   色场静止态 opacity 0.75、Hover 1 + scale 1.06 —— 只动 transform / opacity。 */
+   色场静止态 opacity 0.75、Hover 1 + scale 1.06 —— 只动 transform / opacity。
+
+   描边环（2026-12-10 改跟光向）：原先是均匀 2px #ffffff，与卡内 CTA 胶囊的描边叠成「两道白环」，
+   在近白卡面上读成两个独立亮圈，而不是一整块玻璃的边缘。改为与 CTA 同光向的半透明高光：
+   左上亮、右下淡出，两道环方向一致、层级仍可区分（卡片外环更宽更淡）。
+   实现用「双层 background + 各自 clip」：上层不透明基色限 padding-box，
+   下层 135deg 渐变限 border-box —— 只有 2px 边框环露出渐变。
+   这里能用双层 background（而 CTA 不能），是因为卡片自身填充是**不透明** #E6E6E6：
+   CTA 的 0.14 半透明填充会被下层渐变透出提亮（实测 ΔRGB 8–10，区分度从 18 掉到 8）。
+   不能用 border-image：它与 border-radius 不兼容，40px 圆角会被裁成方角。 */
 .home-gradient-card {
   position: relative;
   isolation: isolate;
   overflow: hidden;
   border-radius: 40px;
-  border: 2px solid #ffffff;
-  background: #e6e6e6;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(#e6e6e6, #e6e6e6) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%) border-box;
   box-shadow:
     0 0 0 1px rgba(15, 23, 42, 0.04),
     0 20px 40px rgba(var(--glow-primary, 94, 132, 251), 0.05);
@@ -82,8 +93,10 @@
 }
 
 .dark .home-gradient-card {
-  border-color: rgba(255, 255, 255, 0.14);
-  background: #12151c;
+  border-color: transparent;
+  background:
+    linear-gradient(#12151c, #12151c) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%) border-box;
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.06),
     0 20px 40px rgba(0, 0, 0, 0.5);

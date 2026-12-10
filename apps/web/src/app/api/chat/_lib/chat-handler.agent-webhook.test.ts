@@ -1493,4 +1493,133 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       expect(networkState.requestCount).toBe(0);
     });
   });
+
+  describe('飞书收件人正文渲染源（ADR-0088）', () => {
+    /** 需审批的飞书群机器人工具（参数与线上模板一致：msg_type + content） */
+    function makeFeishuTool(): UserWebhookTool {
+      return {
+        id: 'tool-feishu-bot',
+        userId: 'user-001',
+        name: '飞书群机器人',
+        callName: 'feishu_bot',
+        description: '推送消息到飞书群',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/1a47edf9-0000-0000-0000-000000000000',
+        method: 'POST',
+        authHeaderName: null,
+        authHeaderValueEnc: null,
+        params: [
+          { name: 'msg_type', type: 'string', required: true, description: '消息类型' },
+          { name: 'content', type: 'string', required: true, description: '消息内容' },
+        ],
+        enabled: true,
+        requiresApproval: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+    }
+
+    const feishuCall = {
+      toolCallId: 'call_feishu_1',
+      toolName: 'wh_feishu_bot',
+      input: { msg_type: 'text', content: '{"text":"报告已在右侧工作台生成"}' },
+    };
+
+    /** 摘要模型默认 reject → 走确定性提取，正文要点直接来自渲染源，便于断言源选择 */
+    async function runFeishuPush(bodyOverrides: Record<string, unknown>) {
+      streamTextMock.mockImplementation(() => makeFakeResult({ toolCalls: [feishuCall] }));
+      const handler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [makeFeishuTool()],
+      });
+      const response = await handler(makeAgentRequest({ approvalScope: 'conv-1', ...bodyOverrides }));
+      return readSseEvents(response);
+    }
+
+    function approvalContent(events: Array<Record<string, unknown>>): string {
+      const approval = events.find((e) => e.type === 'tool_approval_request') as
+        | { approval?: { params?: Record<string, unknown> } }
+        | undefined;
+      return String(approval?.approval?.params?.content ?? '');
+    }
+
+    it('工作台关闭时仍生成收件人正文：标题取产物目录，要点源取最近一条助手回复', async () => {
+      const events = await runFeishuPush({
+        messages: [
+          { role: 'user', content: '请针对国内大模型编程领域展开深度调研' },
+          {
+            role: 'assistant',
+            content:
+              '## 单题编程能力已追平\n国产模型在 SWE-bench 类任务上与全球旗舰差距 ≤1pp。\n## 真正短板在长程任务\nTerminal-Bench 类任务落后 8–13pp。',
+          },
+          { role: 'user', content: '把这次回答推送到飞书' },
+        ],
+        artifactContext: {
+          directory: [
+            {
+              id: 'cn-llm-coding-research-2026',
+              type: 'markdown',
+              title: '国内大模型编程领域深度调研报告（2026）',
+            },
+          ],
+          workspaceOpen: false,
+        },
+      });
+
+      const content = approvalContent(events);
+      // 标题来自产物目录（工作台关闭也拿得到）
+      expect(content).toContain('【国内大模型编程领域深度调研报告（2026）】');
+      // 要点来自最近一条助手回复，而不是模型原文
+      expect(content).toContain('单题编程能力已追平');
+      expect(content).toContain('以上为要点摘要，完整内容未随本消息发送。');
+      // 反态：正文不含回跳链接，也不含模型原文里的内部说法
+      expect(content).not.toContain('/chat?historyId=');
+      expect(content).not.toContain('右侧工作台');
+      expect(content).not.toContain('identifier');
+    });
+
+    it('工作台展开时优先用聚焦产物全文作为要点源', async () => {
+      const events = await runFeishuPush({
+        messages: [
+          {
+            role: 'assistant',
+            content: '## 助手回复标题\n助手回复正文足够长的一段话。',
+          },
+          { role: 'user', content: '把这次回答推送到飞书' },
+        ],
+        artifactContext: {
+          directory: [{ id: 'art-1', type: 'markdown', title: '目录标题' }],
+          workspaceOpen: true,
+          focus: {
+            id: 'art-1',
+            type: 'markdown',
+            title: '聚焦产物标题',
+            // 正文刻意不写「产物」等发送方内部词：命中内部词的要点会被契约闸整行丢弃，
+            // 那样测的就成了「阻止推送」而不是「渲染源优先级」
+            content: '## 国产模型单题能力已追平\n与全球旗舰的差距收敛到 1pp 以内。',
+          },
+        },
+      });
+
+      const content = approvalContent(events);
+      expect(content).toContain('【聚焦产物标题】');
+      expect(content).toContain('国产模型单题能力已追平');
+      // 反态：不应回退到助手回复
+      expect(content).not.toContain('助手回复标题');
+    });
+
+    it('既无产物也无助手回复时阻止推送：不下发审批卡', async () => {
+      const events = await runFeishuPush({
+        messages: [{ role: 'user', content: '把这次回答推送到飞书' }],
+      });
+
+      expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const answer = events
+        .filter((e) => e.type === 'text-delta')
+        .map((e) => String(e.text))
+        .join('');
+      expect(answer).toContain('推送已取消');
+    });
+  });
 });

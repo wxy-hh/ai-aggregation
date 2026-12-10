@@ -1,6 +1,6 @@
 ---
 name: implement-spec
-description: "慢车道实现整份技术规格：沿工单依赖图调度，互不阻塞的工单最多两个实现子代理并行，其余串行（QA Schema 6）。"
+description: "慢车道实现整份技术规格：沿工单依赖图调度，互不阻塞的工单最多两个实现子代理并行，其余串行（QA Schema 7）。"
 disable-model-invocation: true
 ---
 
@@ -20,6 +20,6 @@ disable-model-invocation: true
 3. 计算无阻塞的就绪工单，仅向彼此独立且资源不冲突的工单最多派发 2 个实现子代理；其余串行处理。每个子代理在独立 Worktree 中基于 integration 基线用 `tdd` 完成工单与对应测试，不自行宣称整份 spec 完成。
 4. 主 Agent 串行合并完成的分支，每次合并后运行特性集成测试；失败先修复，不解锁后续工单。
 5. 重复步骤 3–4 直至全部工单完成。
-6. 主编排 Agent 在 integration 结果上运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发静态/单测/单包变异证伪；触及核心链路时执行阶段 5 inline 真实浏览器验收并经 `cli.mjs check --run browser-<标签> -- <命令>` 登记日志。
-7. 运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 后，用 Skill 工具调用 `code-review` 完成单轮独立审查（写 `review.json` 并 `--seal`）；封存前冻结全部输入。
-8. 修复审查发现后重跑 `qa check` 与必要探针，执行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>` 完成三态核验（若返回 `NEEDS_MICRO_REVIEW` 则经 `code-review` 完成 `--seal-micro`）、环境探活与交付命令，产出 `ship-receipt.json` 与只读 `report.md`（存在 `NEEDS_HUMAN_DECISION` 时交人工 `--accept-human`）。`READY` 只称机器校验与交付命令通过，不替代人工终审；未经授权不 push、不提交 PR、不删除分支或 Worktree。
+6. 主编排 Agent 在 integration 结果上运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发静态/单测/单包变异证伪；触及核心链路时执行阶段 5 inline 真实浏览器验收（输出结构化 `QA_PROBE` JSON）并经 `cli.mjs check --run browser-<标签> -- <命令>` 登记日志。
+7. 运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 生成单一审查包 `_qa/review-package.md` 后，用 Skill 工具调用 `code-review` 完成单轮独立审查（写 `review.json` 并 `--seal`）；封存前冻结全部输入。
+8. 修复审查发现后重跑 `qa check` 与必要探针，执行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>` 完成三态核验（含 `probeContract` 契约校验与 `human-verify` / 全文件豁免人工升级）、环境探活与交付命令，产出 `ship-receipt.json` 与只读 `report.md`（存在 `NEEDS_HUMAN_DECISION` 时交人工 `--accept-human`）。`READY` 只称机器校验与交付命令通过，不替代人工终审；未经授权不 push、不提交 PR、不删除分支或 Worktree。

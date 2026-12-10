@@ -17,6 +17,7 @@
     "dev:rtasr": "pnpm --filter @repo/worker-rtasr dev",
     "qa": "node tooling/scripts/qa/cli.mjs",
     "qa:check": "node tooling/scripts/qa/cli.mjs check",
+    "qa:test": "node --test tooling/scripts/__tests__/qa-*.test.mjs tooling/scripts/__tests__/eval-blind-vnext2.test.mjs",
     "infra:up": "sh -c 'command -v docker >/dev/null 2>&1 || { echo \"未检测到 docker，请先安装 Docker Desktop\"; exit 1; }; docker compose -f infra/docker/docker-compose.yml up -d redis postgres minio'",
     "infra:down": "sh -c 'command -v docker >/dev/null 2>&1 || { echo \"未检测到 docker，请先安装 Docker Desktop\"; exit 1; }; docker compose -f infra/docker/docker-compose.yml down'",
     "infra:logs": "sh -c 'command -v docker >/dev/null 2>&1 || { echo \"未检测到 docker，请先安装 Docker Desktop\"; exit 1; }; docker compose -f infra/docker/docker-compose.yml logs -f redis postgres minio'",

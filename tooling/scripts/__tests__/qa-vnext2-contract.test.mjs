@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+
+const require = createRequire(path.resolve('package.json'));
+const ts = require('typescript');
 
 const QA_DIR = path.resolve('tooling/scripts/qa');
 const FORBIDDEN_REPO_TOKENS = [
@@ -13,7 +17,19 @@ const FORBIDDEN_REPO_TOKENS = [
 // 仅约束核心 4 模块：宿主包管理器与构建产物目录名必须经项目插件注入（项目插件模板本身允许宿主化）
 const FORBIDDEN_HOST_TOKENS = [...FORBIDDEN_REPO_TOKENS, 'pnpm', '.turbo', '.next'];
 
-test('vNext2-Contract-1: 核心 4 模块 LOC ≤2,000、正则 <50、严格无环且本仓私货 0 处', async () => {
+function countAstRegexes(file, src) {
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let count = 0;
+  const walk = (node) => {
+    if (ts.isRegularExpressionLiteral(node)) count += 1;
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'RegExp') count += 1;
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  return count;
+}
+
+test('vNext2-Contract-1(Q4-A): 核心 4 模块 LOC ≤2,000、TS AST 正则 <50、严格无环、零反向依赖与零私货', async () => {
   const files = (await fs.readdir(QA_DIR)).filter((f) => f.endsWith('.mjs')).sort();
   assert.deepEqual(files, ['cli.mjs', 'core-git.mjs', 'falsify.mjs', 'review-once.mjs']);
 
@@ -24,15 +40,25 @@ test('vNext2-Contract-1: 核心 4 模块 LOC ≤2,000、正则 <50、严格无�
   for (const file of files) {
     const src = await fs.readFile(path.join(QA_DIR, file), 'utf8');
     totalLoc += src.split('\n').length - 1;
-    totalRegex += (src.match(/\/[^/\n*][^/\n]+\/[gimsuy]*/g) || []).length;
-    graph.set(file, [...src.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)].map((m) => m[1]));
+    totalRegex += countAstRegexes(file, src);
+
+    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const localDeps = [];
+    for (const st of sf.statements) {
+      if (ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)) {
+        const spec = st.moduleSpecifier.text;
+        assert.equal(spec.includes('qa-rules') || spec.includes('qa-browser-helper'), false, `禁止核心模块 ${file} 反向依赖插件或辅助器：${spec}`);
+        if (spec.startsWith('./')) localDeps.push(spec.slice(2));
+      }
+    }
+    graph.set(file, localDeps);
     for (const token of FORBIDDEN_HOST_TOKENS) {
       assert.equal(src.includes(token), false, `${file} 禁止出现本仓私货标识：${token}`);
     }
   }
 
   assert.ok(totalLoc <= 2000, `核心代码量超 2000 LOC 预算：${totalLoc}`);
-  assert.ok(totalRegex < 50, `核心正则数超 50 预算：${totalRegex}`);
+  assert.ok(totalRegex < 50, `核心 TS AST 正则数超 50 预算：${totalRegex}`);
 
   const visiting = new Set();
   const visited = new Set();
@@ -58,6 +84,8 @@ test('vNext2-Contract-3: 安装模板文档零本仓私货且零旧版 QA 符号
     'qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'coverage.units',
     'WAITING_HUMAN', 'review-report.md', 'qa-check', 'qa-run', 'verify-axis',
     'Schema 4', 'Schema 5',
+    '--seal-micro', 'targeted-micro-review', '--worktree-mutate', 'skipped-non-production-logic', 'code-only.diff',
+    'Schema 6', '定点微复核',
   ];
   const files = [];
   async function walk(dir) {
@@ -100,11 +128,12 @@ test('vNext2-Contract-5: setup-qa-workflow 内置 6 个通用脚本镜像与源�
   }
 });
 
-test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版 Schema 4/5 与 qa-vnext 残留，且技能包零本仓 ADR-0077', async () => {
+test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版符号残留，且技能包零本仓 ADR-0077', async () => {
   const docTargets = [
     path.resolve('docs/agents/qa-workflow.md'),
     path.resolve('docs/agents/qa-workflow-guide.md'),
     path.resolve('docs/agents/issue-tracker.md'),
+    path.resolve('tooling/scripts/README.md'),
   ];
   const skillTargets = [];
   async function collectDir(dir) {
@@ -116,7 +145,11 @@ test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版 Schema 4/
   }
   await collectDir(path.resolve('.claude/skills'));
 
-  const legacyTokens = ['qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'WAITING_HUMAN', 'coverage.units', 'Schema 4', 'Schema 5'];
+  const legacyTokens = [
+    'qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'WAITING_HUMAN', 'coverage.units', 'Schema 4', 'Schema 5',
+    '--seal-micro', 'targeted-micro-review', '--worktree-mutate', 'skipped-non-production-logic', 'code-only.diff',
+    'Schema 6', '定点微复核',
+  ];
   for (const full of [...docTargets, ...skillTargets]) {
     const src = await fs.readFile(full, 'utf8');
     const rel = path.relative(path.resolve('.'), full);

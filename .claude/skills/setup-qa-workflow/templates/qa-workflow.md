@@ -1,4 +1,4 @@
-# 研发与真实浏览器验收闭环工作流（QA Schema 6）
+# 研发与真实浏览器验收闭环工作流（QA Schema 7）
 
 > 模板说明：本文件由 `/setup-qa-workflow` 生成。`{DEV_COMMAND}`、`{WEB_PORT}`、`{E2E_COMMAND}`、`{E2E_DIR}`、`{CORE_LINKS}`、`{TEST_COMMAND}` 为安装时确认的项目参数；后续结构变化时直接编辑本文件，无需重跑技能。
 
@@ -11,24 +11,24 @@
 [2. 规格确立] /to-spec → .scratch/<feature>/spec.md（含 ## 交付命令）
        ├─[3A. 慢车道拆票] /to-tickets → issues/*.md
        └─[3B. 接缝规划与基线] /qa-test-planner → 确认测试接缝/VisualTarget/精准基线 → qa init（40B baseTreeOid）
-[4. 实现与自助证伪] /implement + TDD + qa check（并发测试与静态检查 + Diff AST + 单包变异 + 双槽缓存）
+[4. 实现与自助证伪] /implement + TDD + qa check（并发测试与静态检查 + Diff AST + 单包变异 + 双树 OID + 双槽缓存）
 [5. 浏览器实测] 触及核心链路时跑真实浏览器探针（qa check --run browser-<label> -- <cmd>）
-[6. 单轮独立审查] qa review → /code-review 写 review.json → qa review --seal（硬封顶 1 轮，0 中途弹窗）
-[7. 三态核验与交付] qa ship（三态核验 + high-risk 定点微复核 --seal-micro + 环境探活 + 并发交付命令）→ ship-receipt.json + report.md → 人工终审（--accept-human）
+[6. 单轮独立审查] qa review → /code-review 写 review.json（含 probeContract）→ qa review --seal（硬封顶 1 轮）
+[7. 三态核验与交付] qa ship（三态核验 + 跨包漂移校验 + 环境探活 + 并发交付命令）→ ship-receipt.json + report.md → 人工终审（--accept-human）
 ```
 
-## 二、Schema 6 特性目录（零台账，核心 JSON 仅 3 份）
+## 二、Schema 7 特性目录（零台账，核心 JSON 仅 3 份）
 
 ```text
 .scratch/<feature>/
 ├── spec.md                   # 人类手写 Markdown（需求、边界、关联 ADR、## 交付命令）
-├── review.json               # 单轮独立审查结果（Schema 6）
+├── review.json               # 单轮独立审查结果（Schema 7，含 probeContract）
 ├── review.source.json        # challenge/nonce + SHA-256 防伪凭据
-├── ship-receipt.json         # 绑定 finalCodeTreeOid 的三态核验与防篡改终审单（receiptSha256）
+├── ship-receipt.json         # 绑定 finalCodeTreeOid/finalRuntimeDepsOid 与 receiptSha256 的终审单
 ├── report.md                 # 1 页只读人类终审摘要
 ├── scripts/                  # 浏览器与 API 过程脚本（无外部 import）
 ├── screenshots/              # 浏览器验收截图
-└── _qa/                      # state.json（单 OID、双槽命令缓存、lastCheck、review）、logs/、code-only.diff、review-package.md、micro-reviews/
+└── _qa/                      # state.json（双树 OID、双槽缓存、lastCheck、review）、logs/、events.jsonl、review-package.md
 ```
 
 ## 三、适用范围与剪裁
@@ -41,15 +41,15 @@
 
 - **项目适配参数**：启动命令 `{DEV_COMMAND}`、首选端口 `{WEB_PORT}`、默认测试 `{TEST_COMMAND}`、存量 E2E `{E2E_COMMAND}`（目录 `{E2E_DIR}`）、核心链路 `{CORE_LINKS}`。
 - **核心零私货与可选插件**：`tooling/scripts/qa/` 保持跨项目通用；项目特定规则可按需在 `tooling/scripts/qa-rules.mjs` 插件中扩展。
-- **单包防穿透与反 fail-open**：单包源码在隔离副本运行 Diff-Scoped 源码变异（支持 `// qa-mutate-ignore: <reason>`）；工作区共享包严禁在软链副本静默变异报绿（须标记 `MUTATION_OUT_OF_SCOPE` 或 `--worktree-mutate`）；无单测覆盖的纯 UI/CSS/路由强制进入 `uncoveredUiFiles[]`（`UNCOVERED_BY_MUTATION`），路由至浏览器探针或单轮审查清单。
-- **单轮全量封顶 + 三态核验 + 0 中途弹窗**：全量独立审查严格封顶 1 轮；`qa ship` 拦截纯注释/空行假修复（`FAKE_FIX_COMMENT_ONLY`），仅对无自动探针的 `high-risk` 发现触发 1 次 ≤5 分钟定点微复核（`--seal-micro`），残余争议写入 `unresolvedForHuman[]` 经 `--accept-human` 落盘防篡改 `receiptSha256`。
-- **交付前陈旧复核与免审收紧**：`qa check` 在 `lastCheck.relatedFileHashes` 落关联测试、本地直接导入与交付脚本的内容摘要（`codeTreeOid` 只覆盖 `scopes`，感知不到作用域外关联文件）；`qa ship` 重算比对并复核关联越界，漂移即 `SHIP_BLOCKED_STALE_CHECK` 强制重跑 `qa check`。纯非生产逻辑免审必须同时满足「作用域外无任何生产逻辑改动」，否则仍报 `REVIEW_NOT_SEALED`。`--and-run` 多探针缺省按 `kind: 'browser'` 严格校验（fail-closed），非浏览器命令必须显式 `--kind check|build`；`scriptSha` 为 `unresolved`（存在脚本路径却全部解析失败）时禁止复用旧缓存。
-- **反 fail-open 关键字与缓存口径**：浏览器探针 `exit 0` 的失败判定按**大小写区分「标记」与「散文」**——大写 `FAIL` / `FAILED` / `FAILURE`（含 `fAIL` 变体）不限行首与前缀一律转红，非零 `N failed` 计数同样转红；`ail` 为小写的散文形式（`fail` / `failed` / `Failed` / `Fail-open` 等）与 `0 failed` 计数**有意不拦**，以免误红 `Clicking on failed case…`、`上游限流 → failed` 这类真实通过态输出，因此**探针必须沿用大写 `FAIL` 标记约定**（`createMarker().fail()` 即如此）；变异缓存键纳入测试文件**最多 3 跳**的本地导入闭包哈希（跨包导入仍不解析）；`qa ship` 复核 `qa check` 之后**新增**的作用域外关联文件；微复核影响域遇到已删除或不可读文件一律拒绝复用；变异沙箱目录固定 `mode 0700`，避免 `.env.local` 在 `/tmp` 暴露。
+- **单包防穿透与全文件豁免升级**：单包源码在隔离副本运行 Diff-Scoped AST 源码变异（支持 `// qa-mutate-ignore: <reason>`，全部豁免列表置顶注入审查包）；单文件 100% 变更行被豁免（`MUTATION_SUPPRESSED(N)`）时在 `qa ship` 自动升级 `unresolvedForHuman[]` 强制人工签章；工作区共享包标记 `MUTATION_OUT_OF_SCOPE` 并强制纳入 `runtimeDepsOid` 跨包依赖闭合校验；无单测覆盖的纯 UI/CSS/路由进入 `uncoveredUiFiles[]`（`UNCOVERED_BY_MUTATION`），路由至浏览器探针或单轮审查。
+- **单一自适应审查包 + 单轮封顶 + 强守卫**：`qa review` 产出单一 `_qa/review-package.md`（无损折叠上下文、AST 未覆盖调用点索引、置顶豁免台账与 ADR 引用清单）；全量独立审查严格封顶 1 轮，已废除中途独立微复核；`qa ship` 拦截纯注释假修复（`FAKE_FIX_COMMENT_ONLY`）、`0-finding` 后偷改生产代码（`POST_REVIEW_UNREVIEWED_CODE`）与 findings 外越界修改（`POST_REVIEW_UNREVIEWED_SCOPE`），`human-verify` 发现直入 `unresolvedForHuman[]` 交 `--accept-human` 防篡改签章。
+- **结构化探针契约与跨包闭合**：浏览器探针 `exit 0` 必须输出合法 `QA_PROBE` JSON（`ok: true`），`browser-probe` 修复核验必须满足 `finding.probeContract` 声明式字段约束；`qa check` / `qa ship` 同步计算双树 `codeTreeOid` + `runtimeDepsOid`（含测试 3 跳本地与跨包依赖闭包，排除无关文档与并发脏文件）；禁止全仓混改引擎源码与任意业务代码/样式/业务测试（`ENGINE_FEATURE_MIXED_COMMIT`，放行引擎伴随技能/单测/文档）；`init --add` 默认按 `baseCommit` 合并（显式 `--absorb-dirty-add` 才吸收工作区脏态）；`init --accept-dirty` 吸收未提交代码基线且后续无代码 delta 时，`qa ship` 自动升入 `ACCEPT_DIRTY_BASELINE` 强制人工签章。
 
 ## 四、关键命令速查
 
 ```bash
 node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <path...>
+node tooling/scripts/qa/cli.mjs init .scratch/<feature> --add -- <extra-path...>
 node tooling/scripts/qa/cli.mjs check .scratch/<feature>
 node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- <cmd...>
 # 多探针：--and-run 缺省按 browser 严格校验（fail-closed），非浏览器命令必须显式 --kind check|build
@@ -58,6 +58,5 @@ node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- <
 node tooling/scripts/qa/cli.mjs review .scratch/<feature>
 node tooling/scripts/qa/cli.mjs review .scratch/<feature> --seal --nonce <uuid> --host "<host>" --file review.json
 node tooling/scripts/qa/cli.mjs ship .scratch/<feature>
-node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --seal-micro <id> --nonce <uuid> --host "<host>" --verdict <fixed|unresolved> --reason "<理由>"
 node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<裁决依据>"
 ```

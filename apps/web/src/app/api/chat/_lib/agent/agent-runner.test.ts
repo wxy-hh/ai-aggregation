@@ -782,7 +782,7 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
     );
     expect(payload.p).toBeUndefined();
   });
-  it('飞书写操作签发前渲染正文：审批卡 params 是三段式最终内容，摘要模型失败时降级仍可推送', async () => {
+  it('飞书写操作签发前渲染收件人正文：审批卡 params 是最终正文，模型要点被采用且不含任何链接', async () => {
     const approvingTool: AgentToolSpec = {
       name: 'wh_feishu_bot',
       description: '飞书推送',
@@ -791,7 +791,7 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
       execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
     };
     vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
-    // 显式配置轻量摘要模型输出，验证「模型摘要被采用」路径（而非降级提取）
+    // 显式配置轻量摘要模型输出，验证「模型要点被采用」路径（而非降级提取）
     generateTextMock.mockResolvedValueOnce({ text: '1. 来自模型的结论\n2. 第二条模型结论' } as never);
     const registry = createToolRegistry([approvingTool]);
     streamTextMock.mockImplementation(() =>
@@ -817,12 +817,9 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
       errorId: 'test-render',
       runtime: await testRuntime(registry),
       onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
-      feishuDigestInput: {
-        artifactId: 'art-1',
+      feishuPushSource: {
         title: '深度调研报告',
         content: '# 第一章 背景\n正文内容足够长\n## 第二章 结论\n另一段足够长的正文',
-        conversationId: 'conv-1',
-        origin: 'https://app.example.com',
       },
     });
 
@@ -831,12 +828,213 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
       | { approval?: { params?: Record<string, unknown>; token?: string } }
       | undefined;
     const content = approval?.approval?.params?.content as string | undefined;
-    // 审批卡展示的是渲染后的最终正文（含标题 + 深链）
+    // 审批卡展示的是渲染后的最终正文：标题 + 模型要点 + 范围说明 + 落款
     expect(content).toContain('【深度调研报告】');
-    expect(content).toContain('1. 来自模型的结论'); // 模型摘要被采用，而不是降级提取的标题
-    expect(content).toContain('https://app.example.com/chat?historyId=conv-1&artifactId=art-1');
+    expect(content).toContain('1. 来自模型的结论'); // 模型要点被采用，而不是降级提取的标题
+    expect(content).toContain('以上为要点摘要，完整内容未随本消息发送。');
+    // 反态：正文不再携带任何回跳链接
+    expect(content).not.toContain('http');
+    expect(content).not.toContain('/chat?historyId=');
     expect(approval?.approval?.params?.msg_type).toBe('text');
     expect(generateTextMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('摘要模型失败时退回确定性提取，仍签发凭证且正文不含内部词', async () => {
+    const approvingTool: AgentToolSpec = {
+      name: 'wh_feishu_bot',
+      description: '飞书推送',
+      parameters: z.object({ msg_type: z.string(), content: z.string() }),
+      approval: { toolId: 'wh_1', host: 'open.feishu.cn', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    generateTextMock.mockRejectedValueOnce(new Error('model down') as never);
+    const registry = createToolRegistry([approvingTool]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [
+          {
+            toolCallId: 'c-fallback',
+            toolName: 'wh_feishu_bot',
+            input: { msg_type: 'text', content: '{"text":"原始正文"}' },
+          },
+        ],
+        response: { id: 'resp_fallback' },
+      })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '把报告推送到飞书' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-render-fallback',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      feishuPushSource: {
+        title: '深度调研报告',
+        content: '# 第一章 背景\n正文内容足够长\n## 第二章 结论\n另一段足够长的正文',
+      },
+    });
+
+    const events = await readSseEvents(stream);
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown> } }
+      | undefined;
+    const content = approval?.approval?.params?.content as string | undefined;
+    expect(content).toContain('第一章 背景');
+    expect(content).not.toContain('工作台');
+    expect(content).not.toContain('identifier');
+  });
+
+  it('飞书目标缺少内容来源时阻止推送：不签发凭证、不下发审批卡，下发失败回执与说明', async () => {
+    const approvingTool: AgentToolSpec = {
+      name: 'wh_feishu_bot',
+      description: '飞书推送',
+      parameters: z.object({ msg_type: z.string(), content: z.string() }),
+      approval: { toolId: 'wh_1', host: 'open.feishu.cn', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const registry = createToolRegistry([approvingTool]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [
+          {
+            toolCallId: 'c-block',
+            toolName: 'wh_feishu_bot',
+            input: { msg_type: 'text', content: '{"text":"报告已在右侧工作台生成"}' },
+          },
+        ],
+        response: { id: 'resp_block' },
+      })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '把报告推送到飞书' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-block',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      // 不传 feishuPushSource：模拟服务端拿不到任何可用内容来源
+    });
+
+    const events = await readSseEvents(stream);
+    expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+    const toolResults = events.filter((e) => e.type === 'tool_result') as Array<{
+      status?: string;
+      summary?: string;
+    }>;
+    expect(toolResults[toolResults.length - 1]?.status).toBe('failed');
+    expect(toolResults[toolResults.length - 1]?.summary).toContain('未执行');
+    const answer = events
+      .filter((e) => e.type === 'text-delta')
+      .map((e) => String(e.text))
+      .join('');
+    expect(answer).toContain('推送已取消');
+    expect(approvingTool.execute).not.toHaveBeenCalled();
+  });
+
+  it('源文本只剩发送方内部词时阻止推送：模型与确定性提取都产不出合规要点', async () => {
+    const approvingTool: AgentToolSpec = {
+      name: 'wh_feishu_bot',
+      description: '飞书推送',
+      parameters: z.object({ msg_type: z.string(), content: z.string() }),
+      approval: { toolId: 'wh_1', host: 'open.feishu.cn', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    generateTextMock.mockResolvedValueOnce({ text: '报告已在右侧工作台生成' } as never);
+    const registry = createToolRegistry([approvingTool]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [
+          {
+            toolCallId: 'c-block-terms',
+            toolName: 'wh_feishu_bot',
+            input: { msg_type: 'text', content: '{"text":"报告已在右侧工作台生成"}' },
+          },
+        ],
+        response: { id: 'resp_block_terms' },
+      })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '把报告推送到飞书' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-block-terms',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      feishuPushSource: {
+        title: '深度调研报告',
+        content: '报告已在右侧工作台生成（identifier: cn-llm-coding-research-2026）',
+      },
+    });
+
+    const events = await readSseEvents(stream);
+    expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+    const answer = events
+      .filter((e) => e.type === 'text-delta')
+      .map((e) => String(e.text))
+      .join('');
+    expect(answer).toContain('推送已取消');
+  });
+
+  it('非飞书域名的写操作保持原样透传：params 逐字不变且不调用摘要模型', async () => {
+    const otherTool: AgentToolSpec = {
+      name: 'wh_other_bot',
+      description: '第三方推送',
+      parameters: z.object({ msg_type: z.string(), content: z.string() }),
+      approval: { toolId: 'wh_2', host: 'hooks.example.com', onPending: vi.fn(async () => {}) },
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+    };
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const registry = createToolRegistry([otherTool]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [
+          {
+            toolCallId: 'c-passthrough',
+            toolName: 'wh_other_bot',
+            input: { msg_type: 'text', content: '{"text":"原始正文"}' },
+          },
+        ],
+        response: { id: 'resp_passthrough' },
+      })
+    );
+
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '推送到第三方' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test-passthrough',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      feishuPushSource: { title: '深度调研报告', content: '# 第一章 背景\n正文内容足够长' },
+    });
+
+    const events = await readSseEvents(stream);
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown> } }
+      | undefined;
+    expect(approval?.approval?.params).toEqual({
+      msg_type: 'text',
+      content: '{"text":"原始正文"}',
+    });
+    expect(generateTextMock).not.toHaveBeenCalled();
   });
 
   it('终态写操作执行失败：模型仍零调用，tool_result 为 failed 且完成事实不带「模型未返回任何内容」', async () => {

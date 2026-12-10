@@ -1,12 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 
 /**
- * 本仓（AI-Aggregation）项目级 QA 规则插件（ADR-0077 Q3-B）。
- * 收纳所有本仓特定规则、单包变异作用域与环境探活，不计入通用引擎预算。
+ * 本仓（AI-Aggregation）项目级 QA 规则插件（Schema 7）。
+ * 收纳所有本仓特定规则、单包变异作用域、引擎自检路由与环境探活，不计入通用引擎预算。
  */
+
+/** QA 引擎源码路径前缀（用于混改拦截与自检路由） */
+export const enginePaths = ['tooling/scripts/qa', '.claude/skills/setup-qa-workflow/templates/scripts/qa'];
 
 const INTERACTIVE_TAGS = new Set(['button', 'a', 'Button', 'Checkbox', 'Switch', 'input']);
 const INTERACTIVE_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit']);
@@ -15,6 +18,21 @@ const GENERIC_STEMS = new Set(['index', 'page', 'route', 'layout', 'loading', 'e
 const SMALL_SIZE_RE = /\b(?:min-h-\[(?:[1-3]\d|[1-9])px\]|h-(?:[1-9]|10)\b|w-(?:[1-9]|10)\b|p-1(?:\.5)?\b|py-1(?:\.5)?\b)/;
 const SAFE_TOUCH_RE = /\b(?:min-h-\[(?:4[4-9]|[5-9]\d)px\]|min-h-1[1-9]|h-1[1-9]|after:-inset-|min-w-\[(?:4[4-9]|[5-9]\d)px\])/;
 const ESC_GUARD_RE = /(?:role=["']dialog["']|dialog|modal|confirmOpen|isOpen|defaultPrevented|Dialog)/;
+
+const TEST_TEXT_CACHE = new Map();
+
+/** 带 mtimeMs 校验的进程内测试文本缓存，消除 O(F×T) 重复读盘开销 */
+async function readCachedTestText(root, relPath) {
+  const full = path.join(root, relPath);
+  const st = await stat(full).catch(() => null);
+  if (!st?.isFile()) return '';
+  const key = full;
+  const cached = TEST_TEXT_CACHE.get(key);
+  if (cached && cached.mtimeMs === st.mtimeMs) return cached.content;
+  const content = await readFile(full, 'utf8').catch(() => '');
+  TEST_TEXT_CACHE.set(key, { mtimeMs: st.mtimeMs, content });
+  return content;
+}
 
 async function collectWebTests(root) {
   const testsDir = path.join(root, 'apps/web/src');
@@ -77,7 +95,7 @@ export const mutationConfig = {
         tier1.push(t);
         continue;
       }
-      const txt = await readFile(path.join(root, t), 'utf8').catch(() => '');
+      const txt = await readCachedTestText(root, t);
       if (!txt) continue;
       if (t.startsWith(`${dir}/`) && (txt.includes(`'./${stem}'`) || txt.includes(`"./${stem}"`) || txt.includes(`./${stem}.`))) {
         tier2.push(t);
@@ -113,6 +131,16 @@ export async function checkCommands({ root, changedFiles }) {
       kind: 'check',
       argv: ['./apps/web/node_modules/.bin/vitest', 'run', '--root', 'apps/web', ...[...affected].map((f) => f.replace(/^apps\/web\//, ''))],
     });
+  }
+  const touchesQaTooling = changedFiles.some((f) => f.startsWith('tooling/scripts/') || f.startsWith('.claude/skills/setup-qa-workflow/templates/scripts/'));
+  if (root && touchesQaTooling) {
+    const qaTestFiles = (await readdir(path.join(root, 'tooling/scripts/__tests__')).catch(() => []))
+      .filter((n) => (n.startsWith('qa-') || n === 'eval-blind-vnext2.test.mjs') && n.endsWith('.test.mjs'))
+      .sort()
+      .map((n) => `tooling/scripts/__tests__/${n}`);
+    if (qaTestFiles.length) {
+      cmds.push({ label: 'qa_engine_tests', kind: 'check', argv: [process.execPath, '--test', ...qaTestFiles] });
+    }
   }
   return cmds;
 }

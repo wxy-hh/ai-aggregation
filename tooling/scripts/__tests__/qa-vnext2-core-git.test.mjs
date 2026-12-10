@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
+  appendEvent,
   computeCodeTreeOid,
   diffTreeOids,
   getChangedLineMap,
@@ -72,11 +73,11 @@ test('CoreGit-3: diffTreeOids 折叠重命名且 getChangedLineMap 精确提取�
   assert.equal(files.some((f) => f.status === 'R' && f.oldPath === 'src/long.ts' && f.path === 'src/long-renamed.ts'), true);
 });
 
-test('CoreGit-4: initFeatureState、--add 与 withIsolatedWorktree 隔离与清理', async (t) => {
+test('CoreGit-4: initFeatureState(Schema 7)、--add 与 withIsolatedWorktree 隔离与清理', async (t) => {
   const root = await setupTempRepo(t);
   const featureDir = path.join(root, '.scratch', 'demo');
   const state = await initFeatureState(root, featureDir, ['src']);
-  assert.equal(state.schemaVersion, 6);
+  assert.equal(state.schemaVersion, 7);
   assert.equal(state.worktreeId, getWorktreeId(root));
 
   await fs.mkdir(path.join(root, 'lib'), { recursive: true });
@@ -97,7 +98,7 @@ test('CoreGit-4: initFeatureState、--add 与 withIsolatedWorktree 隔离与清�
   await assert.rejects(() => fs.stat(capturedWt), /ENOENT/);
 });
 
-test('CoreGit-5(P1-7): computeBaseTreeOid 过滤 .wasm 与大文件零假删除，--accept-dirty 后 --add 保留工作区基线', async (t) => {
+test('CoreGit-5: computeBaseTreeOid 过滤与 --add 默认从 baseCommit 合并（显式 --absorb-dirty-add 才吸收脏态）', async (t) => {
   const root = await setupTempRepo(t);
   await fs.writeFile(path.join(root, 'src/bin.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
   await fs.writeFile(path.join(root, 'src/blob.dat'), Buffer.from([0x41, 0x00, 0x42]));
@@ -111,7 +112,7 @@ test('CoreGit-5(P1-7): computeBaseTreeOid 过滤 .wasm 与大文件零假删除�
   assert.equal(st1.baseTreeOid, baseOid, 'computeBaseTreeOid 与 computeCodeTreeOid 对二进制与超大文件过滤口径必须一致');
   assert.equal(diffTreeOids(root, st1.baseTreeOid, baseOid).files.length, 0);
 
-  // 制造脏改动后用 --accept-dirty 初始化，再 --add 新目录 lib，必须保留 src 的脏基线而不被 HEAD 覆盖
+  // 制造脏改动后用 --accept-dirty 初始化，再新建 lib/y.ts 并默认 --add（不带 --absorb-dirty-add）
   await fs.writeFile(path.join(root, 'src/a.ts'), 'export const a = 999;\n');
   const dirtyFeature = path.join(root, '.scratch', 'dirty-add');
   const dirtyInit = await initFeatureState(root, dirtyFeature, ['src'], { acceptDirty: true });
@@ -120,46 +121,46 @@ test('CoreGit-5(P1-7): computeBaseTreeOid 过滤 .wasm 与大文件零假删除�
 
   await fs.mkdir(path.join(root, 'lib'), { recursive: true });
   await fs.writeFile(path.join(root, 'lib/y.ts'), 'export const y = 2;\n');
-  const afterAdd = await initFeatureState(root, dirtyFeature, ['lib'], { add: true });
+  const afterDefaultAdd = await initFeatureState(root, dirtyFeature, ['lib'], { add: true });
   const combinedNow = await computeCodeTreeOid(root, ['src', 'lib']);
-  assert.equal(afterAdd.baseTreeOid, combinedNow, '--accept-dirty 后 --add 不得把 src 基线回退到 HEAD');
+  const diffFiles = diffTreeOids(root, afterDefaultAdd.baseTreeOid, combinedNow).files;
+  assert.deepEqual(diffFiles.map((f) => f.path), ['lib/y.ts'], '默认 --add 必须按 baseCommit 合并并完整暴露新增未提交文件 diff');
+
+  // 显式 --absorb-dirty-add 才允许吸收新增范围的工作区脏状态
+  await fs.mkdir(path.join(root, 'extra'), { recursive: true });
+  await fs.writeFile(path.join(root, 'extra/z.ts'), 'export const z = 3;\n');
+  const afterAbsorb = await initFeatureState(root, dirtyFeature, ['extra'], { add: true, absorbDirtyAdd: true });
+  const afterDiff = diffTreeOids(root, afterAbsorb.baseTreeOid, await computeCodeTreeOid(root, ['src', 'lib', 'extra'])).files;
+  assert.deepEqual(afterDiff.map((f) => f.path), ['lib/y.ts']);
 });
 
-test('CoreGit-6(H3): writeStateMerged 必须保全磁盘已封存 review/microReviews 与更新的 commands latest（并发 RMW）', async (t) => {
+test('CoreGit-6: writeStateMerged 保全已封存 review 与更新的 commands latest，appendEvent 写入事件流', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qa-v2-merge-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const featureDir = path.join(root, '.scratch', 'merge');
   await fs.mkdir(path.join(featureDir, '_qa'), { recursive: true });
 
-  // 磁盘上已有：已封存 review、已封存 microReviews 槽位、更新的 commands latest
   await writeState(featureDir, {
-    schemaVersion: 6,
+    schemaVersion: 7,
     review: { nonce: 'n0', codeTreeOid: 'o0', dispatchedAt: 't0', completedAt: 't1', sealedAt: 't1' },
-    microReviews: { F1: { nonce: 'm1', codeTreeOid: 'o0', sealedAt: 't1', verdict: 'fixed' } },
     commands: { typecheck: { firstFail: { log: 'a.log' }, latest: { at: '2026-01-02T00:00:00.000Z', exitCode: 0 } } },
   });
 
-  // 传入一份「陈旧内存草稿」：review 未封存、microReviews 为空、commands latest 更旧
+  // 传入「陈旧内存草稿」：review 未封存、commands latest 更旧
   await writeStateMerged(featureDir, () => ({
-    schemaVersion: 6,
+    schemaVersion: 7,
     review: { nonce: 'n1', codeTreeOid: 'o1', dispatchedAt: 't2', completedAt: null, sealedAt: null },
-    microReviews: {},
     commands: { typecheck: { latest: { at: '2026-01-01T00:00:00.000Z', exitCode: 1 } } },
   }));
 
   const merged = await readState(featureDir);
   assert.equal(merged.review.sealedAt, 't1', '磁盘已封存 review 不得被未封存草稿覆盖');
-  assert.equal(merged.microReviews.F1.sealedAt, 't1', '磁盘已封存 microReviews 槽位不得丢失');
-  assert.equal(merged.microReviews.F1.verdict, 'fixed');
   assert.equal(merged.commands.typecheck.latest.at, '2026-01-02T00:00:00.000Z', '磁盘更新的 latest 不得被更旧草稿回退');
   assert.equal(merged.commands.typecheck.firstFail.log, 'a.log', '磁盘 firstFail 证据链不得丢失');
 
-  // 反向：草稿已带同一 id 的未封存新槽位（ship 故意重签）时，不得被磁盘旧封存槽位回滚
-  await writeStateMerged(featureDir, () => ({
-    schemaVersion: 6,
-    microReviews: { F1: { nonce: 'm2', codeTreeOid: 'o9', issuedAt: 't9' } },
-  }));
-  const reissued = await readState(featureDir);
-  assert.equal(reissued.microReviews.F1.nonce, 'm2', '故意重签的未封存槽位必须保留，不得被旧封存槽位回滚');
-  assert.equal(reissued.microReviews.F1.sealedAt, undefined);
+  await appendEvent(featureDir, { type: 'test_evt', detail: 'ok' });
+  const eventsRaw = await fs.readFile(path.join(featureDir, '_qa/events.jsonl'), 'utf8');
+  const parsed = JSON.parse(eventsRaw.trim());
+  assert.equal(parsed.type, 'test_evt');
+  assert.ok(parsed.at);
 });

@@ -1064,8 +1064,24 @@ export default function ChatWorkspace() {
                 )}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 min-w-0">
-                  {/* 左段：移动端会话抽屉按钮 + 对话标题 + Origin-aware 模型胶囊 */}
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  {/* 左段：移动端会话抽屉按钮 + 对话标题 + Origin-aware 模型胶囊
+                      窄屏换行断点分两种情况（改动分段控件宽度或模型胶囊宽度时必须重算）：
+                      ① 无产物页签：<600px 换行。单行可用宽度 = 视口 - 54px（顶栏 inset 22 + px-4 32），
+                         固定控件 379px（分段控件 164 + 模型胶囊 143 + 间距 30）+ 标题设计上限 160px
+                         = 539px → 视口 ≥593px，取 600px 留余量。
+                      ② 有产物页签：<1024px 一律换行。产物页签只在 <lg 显示，此时右段最宽
+                         = 产物页签 155 + 分段控件 164 + 模型胶囊 141 + 间距 16 = 476px，
+                         与左段标题抢空间会把标题压成 0px（实测 600px 标题宽 0、640px 宽 1）。
+                      换行后标题独占一行（360px 可用 306-44-10=252px），右段控件落到第二行右对齐。 */}
+                  <div
+                    className={cn(
+                      'flex min-w-0 flex-1 items-center gap-2.5',
+                      // 独占整行时必须同时归零 grow / 收掉 shrink，
+                      // 否则 flex-1 简写的 basis:0% 会与 basis-full 打架，两段挤在同一行
+                      'max-[599px]:basis-full max-[599px]:grow-0 max-[599px]:shrink-0',
+                      hasArtifacts && 'max-[1023px]:basis-full max-[1023px]:grow-0 max-[1023px]:shrink-0'
+                    )}
+                  >
                     <button
                       type="button"
                       aria-label="打开会话列表"
@@ -1077,7 +1093,12 @@ export default function ChatWorkspace() {
 
                     <h1
                       title={currentTitle}
-                      className="max-w-[160px] sm:max-w-[200px] truncate text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-100"
+                      className={cn(
+                        'max-w-[160px] sm:max-w-[200px] truncate text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-100',
+                        // 窄屏两行布局下标题独占整行，取消 160/200px 设计上限，交由 truncate 兜底
+                        'max-[599px]:max-w-none max-[599px]:min-w-0 max-[599px]:flex-1',
+                        hasArtifacts && 'max-[1023px]:max-w-none max-[1023px]:min-w-0 max-[1023px]:flex-1'
+                      )}
                     >
                       {currentTitle}
                     </h1>
@@ -1185,8 +1206,20 @@ export default function ChatWorkspace() {
                     <ModeSegmentedControl mode={comparisonMode} onChange={setComparisonMode} id="desktop" />
                   </div>
 
-                  {/* 右段：工作台入口 + 移动端操作 */}
-                  <div className="flex items-center gap-2">
+                  {/* 右段：工作台入口 + 移动端操作
+                      窄屏下 basis-full 让右段独占一行并右对齐，flex-wrap 允许内部换行——
+                      产物页签出现时本段内容最宽（实测 360px 下页签 155 + 分段控件 164 + 模型胶囊 44 = 379px，
+                      超出可用 306px 达 73px）。
+                      有产物页签时断点放宽到 <1024px：产物页签只在 <lg 显示，右段最宽达 476px，
+                      与左段标题抢空间会把标题压成 0px（实测 600px 宽 0、640px 宽 1）。
+                      换行后头部变高由 headerHeight 实测驱动，消息区 paddingTop 自动跟随。 */}
+                  <div
+                    className={cn(
+                      'flex items-center gap-2',
+                      'max-[599px]:basis-full max-[599px]:flex-wrap max-[599px]:justify-end',
+                      hasArtifacts && 'max-[1023px]:basis-full max-[1023px]:flex-wrap max-[1023px]:justify-end'
+                    )}
+                  >
                     {/* 移动端专属双 Tab 切换器（ADR-0060）：点击热区严格 >= 44x44px */}
                     {!isCompareMode && hasArtifacts && (
                       <div className="flex lg:hidden items-center p-0.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80">
@@ -1314,8 +1347,11 @@ export default function ChatWorkspace() {
                       <div className="mx-auto flex min-h-full w-full max-w-[974px] flex-col justify-center gap-3 py-2 sm:gap-[18px]">
                         {agentModeEnabled ? (
                           <>
-                            {/* Agent 模式雾蓝极光 Hero + 托管模型 Lobe Icon + 工具角标 */}
-                            <section className="chat-hero-surface flex flex-col items-start justify-between gap-5 px-5 py-4 sm:flex-row sm:items-center sm:px-7 sm:py-6">
+                            {/* Agent 模式雾蓝极光 Hero + 托管模型 Lobe Icon + 工具角标
+                                窄屏（<640px）整体隐藏：输入坞在流内占 193px（安全区 + 输入框 + 工具行 + 提示语），
+                                360px 视口留给内容区仅 348px，要让首卡 CTA 完整露出必须省掉 Hero 的 90px。
+                                Hero 属说明性内容，窄屏隐藏后首屏直接是能力包卡（移动端细则「控制首屏信息密度」）。 */}
+                            <section className="chat-hero-surface hidden flex-col items-start justify-between gap-5 px-5 py-4 sm:flex sm:flex-row sm:items-center sm:px-7 sm:py-6">
                               <div className="relative z-10">
                                 <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/75 px-3 py-1 text-[11px] font-bold tracking-[0.02em] text-[#2f55d4] backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-[#dbeafe]">
                                   <Wrench className="h-3 w-3" />
@@ -1426,8 +1462,9 @@ export default function ChatWorkspace() {
                           </>
                         ) : (
                           <>
-                            {/* 单聊常规空态 Hero + 右侧 3 模型 Lobe Icons 轻雾玻璃卡组 */}
-                            <section className="chat-hero-surface flex flex-col items-start justify-between gap-5 px-5 py-4 sm:flex-row sm:items-center sm:px-7 sm:py-6">
+                            {/* 单聊常规空态 Hero + 右侧 3 模型 Lobe Icons 轻雾玻璃卡组
+                                窄屏（<640px）整体隐藏，规则与 Agent 模式 Hero 一致。 */}
+                            <section className="chat-hero-surface hidden flex-col items-start justify-between gap-5 px-5 py-4 sm:flex sm:flex-row sm:items-center sm:px-7 sm:py-6">
                               <div className="relative z-10">
                                 <span className="mb-2.5 inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/75 px-3 py-1 text-[11px] font-bold tracking-[0.02em] text-[#2f55d4] backdrop-blur-md dark:border-white/15 dark:bg-white/10 dark:text-[#dbeafe]">
                                   Mist Blue · 智能对话
