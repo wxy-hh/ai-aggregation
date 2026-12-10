@@ -1054,25 +1054,25 @@
   --chat-canvas: #0b0c10;
 }
 
-/* Hero 面：中性液态玻璃（容器层恒中性：无色相、无色场） */
+/* Hero 面：中性液态玻璃（28px 圆角 + 与下方卡片一致的 135deg 跟光向高光描边） */
 .chat-hero-surface {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  border-radius: 40px;
-  border: 2px solid #ffffff;
+  border-radius: 28px;
+  border: 2px solid transparent;
   background:
-    linear-gradient(55deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.74) 100%),
-    #e6e6e6;
+    linear-gradient(55deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.78) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0.22) 100%) border-box;
   box-shadow:
-    0 0 0 1px rgba(15, 23, 42, 0.04),
-    0 20px 40px rgba(15, 23, 42, 0.05);
+    0 0 0 1px rgba(15, 23, 42, 0.06),
+    0 16px 34px rgba(15, 23, 42, 0.05);
 }
 .dark .chat-hero-surface {
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: transparent;
   background:
-    linear-gradient(55deg, rgba(30, 34, 46, 0.84) 0%, rgba(18, 21, 28, 0.76) 100%),
-    #12151c;
+    linear-gradient(55deg, rgba(30, 34, 46, 0.88) 0%, rgba(18, 21, 28, 0.8) 100%) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%) border-box;
   box-shadow:
     0 0 0 1px rgba(255, 255, 255, 0.06),
     0 20px 40px rgba(0, 0, 0, 0.5);
@@ -1091,16 +1091,15 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  border-radius: 40px;
+  border-radius: 24px;
   border: 2px solid transparent;
   background:
     linear-gradient(#e6e6e6, #e6e6e6) padding-box,
     linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%) border-box;
   box-shadow:
-    0 0 0 1px rgba(15, 23, 42, 0.04),
+    0 0 0 1px rgba(15, 23, 42, 0.07),
     0 20px 40px rgba(var(--glow, 94, 132, 251), 0.05);
-  /* 过渡属性白名单仅 transform + opacity：描边 / 阴影 / 颜色变化瞬时生效 */
-  transition: transform 220ms var(--ease-out);
+  transition: transform 200ms var(--ease-out);
 }
 .dark .chat-gs-card {
   border-color: transparent;
@@ -1116,24 +1115,45 @@
   position: relative;
   z-index: 1;
 }
-/* 色场：#E6E6E6 → 浅色调，模糊 55px；上缘留在卡内形成向上淡出，左右下越界由 overflow 裁切 */
+/* 色场：双层径向渐变替代大半径 blur(55px)，零模糊重绘开销 */
 .chat-gs-card::before {
   content: '';
   position: absolute;
-  inset: 30% -80px -90px -80px;
+  inset: 0;
   z-index: -1;
   pointer-events: none;
-  background: linear-gradient(165deg, #e6e6e6 0%, var(--tint, #a7b8f1) 100%);
-  filter: blur(55px);
-  opacity: 0.75;
+  background:
+    radial-gradient(
+      120% 90% at 88% 108%,
+      var(--tint, #a7b8f1) 0%,
+      rgba(var(--glow, 94, 132, 251), 0.18) 46%,
+      transparent 78%
+    ),
+    radial-gradient(
+      90% 70% at 15% 110%,
+      rgba(var(--glow, 94, 132, 251), 0.22) 0%,
+      transparent 72%
+    );
+  opacity: 0.78;
   transform: scale(1);
   transition:
-    opacity 260ms var(--ease-out),
-    transform 320ms var(--ease-out);
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
 }
 .dark .chat-gs-card::before {
-  background: linear-gradient(165deg, #12151c 0%, rgba(var(--glow, 94, 132, 251), 0.62) 100%);
-  opacity: 0.7;
+  background:
+    radial-gradient(
+      120% 90% at 88% 108%,
+      rgba(var(--glow, 94, 132, 251), 0.42) 0%,
+      rgba(var(--glow, 94, 132, 251), 0.14) 48%,
+      transparent 78%
+    ),
+    radial-gradient(
+      90% 70% at 15% 110%,
+      rgba(var(--glow, 94, 132, 251), 0.24) 0%,
+      transparent 72%
+    );
+  opacity: 0.72;
 }
 /* 玻璃层：左上 80% 白 → 右下渐隐到 35%（CSS 135°，对应配方「55° / 80%」的左上白、右下透） */
 .chat-gs-card::after {
@@ -1165,10 +1185,9 @@
    border 保留 2px 透明占位，内容盒尺寸与改前完全一致，文字排版不受影响。 */
 .chat-gs-cta {
   position: relative;
-  width: 200px;
-  height: 64px;
-  /* 锁定 200 × 64：禁止在窄行内被 flex 压缩（对话页桌面 3 列卡内容行 276px，恰好容纳 200 + 12 + 64） */
-  flex-shrink: 0;
+  width: auto;
+  height: 40px;
+  padding-inline: 16px;
   border-radius: 9999px;
   border: 2px solid transparent;
   background: rgba(var(--glow, 94, 132, 251), 0.14);
@@ -1204,14 +1223,18 @@
 .dark .chat-gs-cta::before {
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%);
 }
-/* 圆形箭头按钮：64 × 64 白底，图标取卡片色相（不随全站蓝色强调） */
+/* 圆形箭头按钮：40 × 40 白底，图标取卡片色相（不随全站蓝色强调） */
 .chat-gs-arrow {
-  width: 64px;
-  height: 64px;
+  width: 40px;
+  height: 40px;
   border-radius: 9999px;
   background: #ffffff;
   color: rgb(var(--glow, 94, 132, 251));
   box-shadow: 0 8px 18px -10px rgba(var(--glow, 94, 132, 251), 0.5);
+  transition:
+    transform 200ms var(--ease-out),
+    background-color 160ms ease,
+    color 160ms ease;
 }
 .dark .chat-gs-arrow {
   background: rgba(255, 255, 255, 0.1);
@@ -1220,8 +1243,8 @@
   box-shadow: none;
 }
 .chat-gs-card:active {
-  transform: scale(0.97);
-  transition-duration: 160ms;
+  transform: translateY(-1px) scale(0.985);
+  transition-duration: 140ms;
 }
 .chat-gs-blue {
   --glow: 94, 132, 251;
@@ -1265,16 +1288,16 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  /* 抬升 3px + 色场变浓（平滑）；阴影升一档与圆形按钮填充（瞬时生效，不参与过渡） */
+  /* 抬升 2px + 色场变浓（200ms 同步）；阴影升一档与圆形按钮填充 */
   .chat-gs-card:hover {
-    transform: translateY(-3px);
+    transform: translateY(-2px);
     box-shadow:
-      0 0 0 1px rgba(15, 23, 42, 0.04),
+      0 0 0 1px rgba(15, 23, 42, 0.08),
       0 26px 52px rgba(var(--glow, 94, 132, 251), 0.1);
   }
   .dark .chat-gs-card:hover {
     box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.06),
+      0 0 0 1px rgba(255, 255, 255, 0.08),
       0 26px 52px rgba(0, 0, 0, 0.62);
   }
   .chat-gs-card:hover::before {
@@ -1318,6 +1341,20 @@
     0 0 0 3px rgba(125, 152, 255, 0.14),
     0 18px 36px -16px rgba(0, 0, 0, 0.68),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.chat-composer-box.is-draft-pulse {
+  border-color: rgba(74, 114, 245, 0.62);
+  box-shadow:
+    0 0 0 4px rgba(94, 132, 251, 0.2),
+    0 16px 34px -14px rgba(74, 114, 245, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+.dark .chat-composer-box.is-draft-pulse {
+  border-color: rgba(125, 152, 255, 0.68);
+  box-shadow:
+    0 0 0 4px rgba(125, 152, 255, 0.24),
+    0 18px 36px -14px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
 
 /* 8. 无障碍减动效：定向关闭流光环/呼吸晕/扫光，思考态改为静态 2px 雾蓝描边；

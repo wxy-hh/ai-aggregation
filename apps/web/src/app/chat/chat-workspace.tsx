@@ -1411,14 +1411,14 @@ export default function ChatWorkspace() {
                                       });
                                     }}
                                     className={cn(
-                                      'chat-gs-card group flex cursor-pointer flex-col justify-between gap-3.5 p-[18px] text-left select-none',
+                                      'chat-gs-card group flex cursor-pointer flex-col justify-between gap-3.5 p-[18px] sm:p-5 text-left select-none',
                                       themeClass
                                     )}
                                   >
                                     <div>
                                       <div className="mb-2.5 flex items-center justify-between gap-2.5">
                                         <span
-                                          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[12px]"
+                                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[rgba(var(--glow,94,132,251),0.14)] dark:border-white/10"
                                           style={{
                                             background: 'var(--accent-bg)',
                                             color: 'var(--accent-fg)',
@@ -1440,16 +1440,16 @@ export default function ChatWorkspace() {
                                     </div>
 
                                     <div className="flex items-center justify-between gap-3">
-                                      <span className="chat-gs-cta flex min-w-0 items-center justify-center px-5 text-center text-[13px] leading-tight font-semibold">
-                                        <span className="line-clamp-2">载入模板</span>
+                                      <span className="chat-gs-cta flex min-w-0 items-center justify-center text-center text-[12.5px] leading-tight font-semibold whitespace-nowrap">
+                                        <span className="truncate">载入模板</span>
                                       </span>
                                       <span
-                                        className="chat-gs-arrow flex shrink-0 items-center justify-center transition-transform duration-200 ease-out-expo"
+                                        className="chat-gs-arrow flex shrink-0 items-center justify-center [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
                                         aria-hidden="true"
                                       >
                                         <svg
-                                          width="16"
-                                          height="16"
+                                          width="15"
+                                          height="15"
                                           viewBox="0 0 24 24"
                                           fill="none"
                                           stroke="currentColor"
@@ -1549,14 +1549,14 @@ export default function ChatWorkspace() {
                                       });
                                     }}
                                     className={cn(
-                                      'chat-gs-card group flex cursor-pointer flex-col justify-between gap-3.5 p-[18px] text-left select-none',
+                                      'chat-gs-card group flex cursor-pointer flex-col justify-between gap-3.5 p-[18px] sm:p-5 text-left select-none',
                                       action.themeClass
                                     )}
                                   >
                                     <div>
                                       <div className="mb-2.5 flex items-center justify-between gap-2.5">
                                         <span
-                                          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[12px]"
+                                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] border border-[rgba(var(--glow,94,132,251),0.14)] dark:border-white/10"
                                           style={{
                                             background: 'var(--accent-bg)',
                                             color: 'var(--accent-fg)',
@@ -1578,16 +1578,16 @@ export default function ChatWorkspace() {
                                     </div>
 
                                     <div className="flex items-center justify-between gap-3">
-                                      <span className="chat-gs-cta flex min-w-0 items-center justify-center px-5 text-center text-[13px] leading-tight font-semibold">
-                                        <span className="line-clamp-2">填入模板</span>
+                                      <span className="chat-gs-cta flex min-w-0 items-center justify-center text-center text-[12.5px] leading-tight font-semibold whitespace-nowrap">
+                                        <span className="truncate">填入模板</span>
                                       </span>
                                       <span
-                                        className="chat-gs-arrow flex shrink-0 items-center justify-center transition-transform duration-200 ease-out-expo"
+                                        className="chat-gs-arrow flex shrink-0 items-center justify-center [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
                                         aria-hidden="true"
                                       >
                                         <svg
-                                          width="16"
-                                          height="16"
+                                          width="15"
+                                          height="15"
                                           viewBox="0 0 24 24"
                                           fill="none"
                                           stroke="currentColor"

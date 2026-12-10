@@ -122,6 +122,10 @@ export function ChatInput({
   // 附件选择弹窗的显示状态
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
 
+  // 外部模板注入时的输入坞短脉冲反馈（280ms）
+  const [isDraftPulsing, setIsDraftPulsing] = useState(false);
+  const draftPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // ============ 智能意图升级芯片状态（ADR-0012 / 工单 04）============
   // 当前检测命中的意图：{ signal: 'url' | 'keyword', keyword?: string } | null
   const [detectedIntent, setDetectedIntent] = useState<AgentIntentDetectionResult | null>(null);
@@ -413,11 +417,28 @@ export function ChatInput({
     updateIntentDetection(externalDraft.text);
     if (el) {
       el.focus();
+      const len = externalDraft.text.length;
+      el.setSelectionRange(len, len);
     }
+    setIsDraftPulsing(true);
+    if (draftPulseTimerRef.current) {
+      clearTimeout(draftPulseTimerRef.current);
+    }
+    draftPulseTimerRef.current = setTimeout(() => {
+      setIsDraftPulsing(false);
+    }, 280);
     onExternalDraftConsumed?.(externalDraft.id);
     // 仅在草稿 id 变化时消费一次
 
   }, [externalDraft?.id, updateIntentDetection, onExternalDraftConsumed, applyInput]);
+
+  useEffect(() => {
+    return () => {
+      if (draftPulseTimerRef.current) {
+        clearTimeout(draftPulseTimerRef.current);
+      }
+    };
+  }, []);
 
   // ============ 草稿隔离：会话切换时保存/还原未发送草稿（2026-10-15 评审 H5） ============
   // 草稿内容已随输入实时写入 draftsRef（见 applyInput），此 effect 只负责换键时的还原与复位
@@ -1227,7 +1248,12 @@ export function ChatInput({
       )}
 
       {/* 统一输入坞：彻底移除内层 textarea:focus-visible 蓝框，收敛至外层 .chat-composer-box:focus-within 3px 雾蓝光环 */}
-      <div className="chat-composer-box flex flex-col bg-white px-3.5 pt-3 pb-2.5 dark:bg-[#121826]">
+      <div
+        className={cn(
+          'chat-composer-box flex flex-col bg-white px-3.5 pt-3 pb-2.5 dark:bg-[#121826]',
+          isDraftPulsing && 'is-draft-pulse'
+        )}
+      >
         {/* 上层：多行文本输入区（独占 100% 宽度，无内聚焦框，自增高上限至 200px） */}
         <Textarea
           ref={textareaRef}

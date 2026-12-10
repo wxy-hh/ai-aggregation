@@ -326,20 +326,17 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
         className
       )}
     >
-      {/* 顶部标签与渐变徽章 */}
+      {/* 顶部统一语法：左 36×36 浅底色相方图标 + 右中性玻璃标签 */}
       <div className="relative z-10">
-        <div className="mb-3 flex items-center justify-between gap-3 sm:mb-4">
-          <span className="home-card-pill inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold">
-            {item.pill}
-          </span>
+        <div className="mb-3 flex items-center justify-between gap-3 sm:mb-3.5">
           <span
-            className={cn(
-              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.18)] transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-105',
-              `home-card-orb-${item.variant}`
-            )}
+            className="home-card-icon flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-105"
             aria-hidden="true"
           >
-            <Icon className="h-4 w-4" />
+            <Icon className="h-[18px] w-[18px]" />
+          </span>
+          <span className="home-card-pill inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold">
+            {item.pill}
           </span>
         </div>
 
@@ -370,14 +367,14 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
         </div>
 
         <div className="mt-3 flex items-center justify-between gap-3 sm:mt-4">
-          <span className="home-card-cta flex min-w-0 items-center justify-center px-5 text-center text-[13px] leading-tight font-semibold">
-            <span className="line-clamp-2">{item.actionText}</span>
+          <span className="home-card-cta flex min-w-0 items-center justify-center text-center text-[13px] leading-tight font-semibold whitespace-nowrap">
+            <span className="truncate">{item.actionText}</span>
           </span>
           <span
-            className="home-card-arrow flex shrink-0 items-center justify-center transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
+            className="home-card-arrow flex shrink-0 items-center justify-center [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5"
             aria-hidden="true"
           >
-            <ArrowRight className="h-5 w-5" />
+            <ArrowRight className="h-4 w-4" />
           </span>
         </div>
       </div>
