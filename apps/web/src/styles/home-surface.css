@@ -1,202 +1,88 @@
 /* ═══════════════════════════════════════════════════════════════
-   /home 首页三档渐变材质体系与整页背景联动
-   - 三档浓度：rich（饱和参考）/ mist（轻雾克制·默认）/ corner（顶角微融）
-   - 深浅模式全覆盖（.dark 类级联），避免深色模式下高亮白块刺眼
-   - 每张卡绑定专属弥散光晕变量，hover 采用无 blur 柔边径向渐显
+   /home 首页单一视觉系统（ADR-0084）
+   - 四层表面 Token：画布 Canvas / 内容表面 Card / 交互强调 Interactive Accent
+   - 容器层（画布、命令坞）恒中性；业务色相只出现在内容层（卡片表面微融、图标徽标）
+   - 卡片静止态微融 12%（右下单角，写在 background 上），Hover 层由 ::after 以 opacity 淡入，两者不叠加
+   - 过渡属性白名单仅 transform + opacity；颜色 / 边框 / 阴影变化瞬时生效
+   - 深浅模式全覆盖（.dark 类级联）
    ═══════════════════════════════════════════════════════════════ */
 
+/* ============ 画布（Canvas Token，容器层恒中性） ============ */
 .home-surface-shell {
-  --home-ease: cubic-bezier(0.23, 1, 0.32, 1);
-  --home-canvas: #f4f7fb;
+  --home-canvas: #f7f8fa;
   background-color: var(--home-canvas);
-  transition: background-color 240ms var(--home-ease);
+}
+.dark .home-surface-shell {
+  --home-canvas: #0b0c10;
 }
 
-.home-surface-shell[data-home-intensity='rich'] {
-  --home-canvas: #edf2fa;
-}
-.home-surface-shell[data-home-intensity='mist'] {
-  --home-canvas: #f4f7fb;
-}
-.home-surface-shell[data-home-intensity='corner'] {
-  --home-canvas: #f8f9fb;
-}
-
-.dark .home-surface-shell[data-home-intensity='rich'] {
-  --home-canvas: #070a14;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] {
-  --home-canvas: #0a0c12;
-}
-.dark .home-surface-shell[data-home-intensity='corner'] {
-  --home-canvas: #0c0d12;
-}
-
-/* ============ 三层叠加极光底：交叉淡入实现丝滑联动 ============ */
-.home-ambient-bg {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.home-ambient-layer {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 280ms var(--home-ease);
-}
-
-.home-ambient-layer--rich {
-  background:
-    radial-gradient(36% 58% at 6% 36%, rgba(116, 220, 240, 0.34), transparent 72%),
-    radial-gradient(42% 48% at 88% 14%, rgba(115, 138, 255, 0.28), transparent 70%),
-    radial-gradient(40% 44% at 28% 88%, rgba(249, 168, 178, 0.22), transparent 72%),
-    radial-gradient(38% 44% at 78% 76%, rgba(164, 148, 252, 0.22), transparent 72%),
-    radial-gradient(34% 38% at 54% 52%, rgba(134, 214, 168, 0.18), transparent 70%);
-}
-.dark .home-ambient-layer--rich {
-  background:
-    radial-gradient(36% 58% at 6% 36%, rgba(56, 189, 248, 0.20), transparent 72%),
-    radial-gradient(42% 48% at 88% 14%, rgba(99, 102, 241, 0.22), transparent 70%),
-    radial-gradient(40% 44% at 28% 88%, rgba(216, 82, 137, 0.14), transparent 72%),
-    radial-gradient(38% 44% at 78% 76%, rgba(139, 92, 246, 0.18), transparent 72%),
-    radial-gradient(34% 38% at 54% 52%, rgba(52, 125, 91, 0.14), transparent 70%);
-}
-
-.home-ambient-layer--mist {
-  background:
-    radial-gradient(30% 56% at 5% 44%, rgba(134, 236, 228, 0.20), transparent 72%),
-    radial-gradient(38% 42% at 88% 12%, rgba(125, 145, 255, 0.16), transparent 70%),
-    radial-gradient(34% 40% at 56% 84%, rgba(167, 232, 198, 0.14), transparent 72%),
-    radial-gradient(28% 36% at 84% 72%, rgba(216, 198, 255, 0.12), transparent 72%);
-}
-.dark .home-ambient-layer--mist {
-  background:
-    radial-gradient(30% 56% at 5% 44%, rgba(93, 124, 250, 0.14), transparent 72%),
-    radial-gradient(38% 42% at 88% 12%, rgba(129, 140, 248, 0.12), transparent 70%),
-    radial-gradient(34% 40% at 56% 84%, rgba(52, 211, 153, 0.08), transparent 72%);
-}
-
-.home-ambient-layer--corner {
-  background:
-    radial-gradient(24% 42% at 4% 48%, rgba(148, 163, 184, 0.08), transparent 72%),
-    radial-gradient(26% 32% at 94% 8%, rgba(94, 132, 251, 0.06), transparent 72%);
-}
-.dark .home-ambient-layer--corner {
-  background:
-    radial-gradient(24% 42% at 4% 48%, rgba(93, 124, 250, 0.06), transparent 72%),
-    radial-gradient(26% 32% at 94% 8%, rgba(148, 163, 184, 0.05), transparent 72%);
-}
-
-.home-surface-shell[data-home-intensity='rich'] .home-ambient-layer--rich,
-.home-surface-shell[data-home-intensity='mist'] .home-ambient-layer--mist,
-.home-surface-shell[data-home-intensity='corner'] .home-ambient-layer--corner {
-  opacity: 1;
-}
-
-/* 顶部启动舱右上角极光微光随浓度收放 */
+/* ============ 命令坞：Card 表面（容器层恒中性，无极光、无玻璃） ============ */
 .home-command-dock {
   position: relative;
   overflow: hidden;
-  transition: background-color 220ms var(--home-ease), border-color 220ms var(--home-ease);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 12px 32px -18px rgba(15, 23, 42, 0.1);
 }
-.home-command-dock::after {
-  content: '';
-  position: absolute;
-  top: -64px;
-  right: -40px;
-  width: 320px;
-  height: 210px;
-  border-radius: 999px;
-  background: radial-gradient(
-    closest-side,
-    rgba(127, 228, 232, 0.26),
-    rgba(98, 141, 252, 0.14),
-    transparent 72%
-  );
-  pointer-events: none;
-  opacity: 0.65;
-  transition: opacity 240ms var(--home-ease), transform 240ms var(--home-ease);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-command-dock::after {
-  opacity: 1;
-  transform: scale(1.1);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-command-dock::after {
-  opacity: 0.65;
-  transform: scale(1);
-}
-.home-surface-shell[data-home-intensity='corner'] .home-command-dock::after {
-  opacity: 0.2;
-  transform: scale(0.9);
+.dark .home-command-dock {
+  background: #12151c;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: none;
 }
 
-/* ============ 五大模块渐变材质卡 ============ */
+/* ============ 五大模块内容卡：业务色相来源（封顶 5 个，不新增） ============ */
 .home-card-mist-blue {
   --glow-primary: 94, 132, 251;
-  --glow-secondary: 127, 228, 232;
 }
 .home-card-quiet-green {
   --glow-primary: 52, 125, 91;
-  --glow-secondary: 154, 212, 173;
 }
 .home-card-soft-peach {
   --glow-primary: 216, 82, 137;
-  --glow-secondary: 249, 164, 155;
 }
 .home-card-dusk-violet {
   --glow-primary: 115, 96, 238;
-  --glow-secondary: 178, 155, 249;
 }
 .home-card-quiet-amber {
   --glow-primary: 204, 94, 40;
-  --glow-secondary: 247, 189, 101;
 }
 
+/* ============ 卡片表面：Card Token + 静止态 12% 单角微融 ============ */
 .home-gradient-card {
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  border: 1px solid rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  background:
+    radial-gradient(
+      48% 48% at 96% 100%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.12),
+      transparent 72%
+    ),
+    #ffffff;
   box-shadow:
-    0 12px 28px -14px rgba(15, 23, 42, 0.1),
-    0 4px 16px -8px rgba(var(--glow-primary), 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.84);
-  transition:
-    transform 220ms var(--home-ease),
-    box-shadow 240ms var(--home-ease),
-    border-color 220ms var(--home-ease);
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 10px 24px -16px rgba(15, 23, 42, 0.1);
+  transition: transform 180ms var(--ease-out);
 }
 
 .dark .home-gradient-card {
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.08);
+  background:
+    radial-gradient(
+      48% 48% at 96% 100%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.14),
+      transparent 72%
+    ),
+    #12151c;
   box-shadow:
-    0 18px 36px -16px rgba(0, 0, 0, 0.56),
-    0 6px 22px -10px rgba(var(--glow-primary), 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 18px 36px -16px rgba(0, 0, 0, 0.56);
 }
 
-/* 微星芒几何底纹：仅在中下部柔化显现 */
-.home-gradient-card::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.2;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M22 15.5 C22.5 19.6 24.4 21.5 28.5 22 C24.4 22.5 22.5 24.4 22 28.5 C21.5 24.4 19.6 22.5 15.5 22 C19.6 21.5 21.5 19.6 22 15.5 Z' fill='%23ffffff'/%3E%3C/svg%3E");
-  background-size: 42px 42px;
-  mask-image: linear-gradient(180deg, transparent 18%, rgba(0, 0, 0, 0.55) 54%, rgba(0, 0, 0, 0.95) 100%);
-  -webkit-mask-image: linear-gradient(
-    180deg,
-    transparent 18%,
-    rgba(0, 0, 0, 0.55) 54%,
-    rgba(0, 0, 0, 0.95) 100%
-  );
-}
-
-/* 卡片内部本色弥散光层：无 blur 滤镜，多段柔边径向渐显 */
+/* Hover 微融层：仅 Hover 可见，与静止态微融不叠加（只动 opacity / transform） */
 .home-gradient-card::after {
   content: '';
   position: absolute;
@@ -205,253 +91,48 @@
   z-index: 0;
   opacity: 0;
   transform: scale(0.96);
-  background:
-    radial-gradient(
-      64% 64% at 88% 12%,
-      rgba(255, 255, 255, 0.28) 0%,
-      rgba(255, 255, 255, 0.1) 40%,
-      transparent 74%
-    ),
-    radial-gradient(
-      76% 72% at 16% 96%,
-      rgba(var(--glow-secondary), 0.32) 0%,
-      rgba(var(--glow-secondary), 0.12) 44%,
-      transparent 76%
-    ),
-    radial-gradient(
-      72% 68% at 90% 92%,
-      rgba(var(--glow-primary), 0.24) 0%,
-      rgba(var(--glow-primary), 0.08) 46%,
-      transparent 78%
-    );
-  transition: opacity 220ms var(--home-ease), transform 240ms var(--home-ease);
+  background: radial-gradient(
+    52% 52% at 96% 100%,
+    rgba(var(--glow-primary, 94, 132, 251), 0.18),
+    transparent 72%
+  );
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
+  /* 静默抬升 ≤2px（DESIGN.md §8.3）；描边与投影变化瞬时生效，不参与过渡 */
   .home-gradient-card:hover {
-    transform: translateY(-4px);
-    border-color: rgba(var(--glow-primary), 0.36);
+    transform: translateY(-2px);
+    border-color: rgba(var(--glow-primary, 94, 132, 251), 0.22);
     box-shadow:
-      0 24px 48px -16px rgba(var(--glow-primary), 0.26),
-      0 0 42px -8px rgba(var(--glow-secondary), 0.32),
-      0 8px 20px -10px rgba(15, 23, 42, 0.08),
-      inset 0 1px 0 rgba(255, 255, 255, 0.92);
+      0 1px 2px rgba(15, 23, 42, 0.04),
+      0 18px 34px -18px rgba(var(--glow-primary, 94, 132, 251), 0.18);
   }
   .home-gradient-card:hover::after {
     opacity: 1;
-    transform: scale(1.04);
+    transform: scale(1);
   }
-
-  .home-surface-shell[data-home-intensity='rich'] .home-gradient-card:hover {
-    border-color: rgba(255, 255, 255, 0.9);
-    box-shadow:
-      0 28px 56px -14px rgba(var(--glow-primary), 0.4),
-      0 0 54px -6px rgba(var(--glow-secondary), 0.4),
-      inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  .home-gradient-card:hover .home-card-arrow {
+    background: #4a72f5;
+    border-color: transparent;
+    color: #ffffff;
   }
-
-  .home-surface-shell[data-home-intensity='corner'] .home-gradient-card:hover {
-    border-color: rgba(var(--glow-primary), 0.34);
-    box-shadow:
-      0 20px 42px -16px rgba(var(--glow-primary), 0.2),
-      0 0 36px -10px rgba(var(--glow-secondary), 0.22),
-      0 6px 16px -8px rgba(15, 23, 42, 0.08);
+  .dark .home-gradient-card:hover .home-card-arrow {
+    background: #7d98ff;
+    border-color: transparent;
+    color: #0b0c10;
   }
 }
 
 .home-gradient-card:active {
-  transform: scale(0.98);
-  transition-duration: 120ms;
+  transform: scale(0.97);
+  transition-duration: 160ms;
 }
 
-/* ═══ 档位 1：饱和参考 (rich) ═══ */
-.home-surface-shell[data-home-intensity='rich'] .home-card-mist-blue {
-  background:
-    linear-gradient(180deg, transparent 52%, rgba(36, 72, 184, 0.3) 100%),
-    radial-gradient(88% 72% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.94) 30%, rgba(255, 255, 255, 0) 66%),
-    linear-gradient(198deg, #f3fdff 0%, #7de8e0 34%, #57b9f2 62%, #4a72f5 100%);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-card-quiet-green {
-  background:
-    linear-gradient(180deg, transparent 52%, rgba(22, 82, 54, 0.3) 100%),
-    radial-gradient(88% 72% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.94) 30%, rgba(255, 255, 255, 0) 66%),
-    linear-gradient(196deg, #f5fbf6 0%, #bde3c3 34%, #76be90 62%, #296d4d 100%);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-card-soft-peach {
-  background:
-    linear-gradient(180deg, transparent 52%, rgba(164, 34, 86, 0.28) 100%),
-    radial-gradient(88% 72% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.94) 30%, rgba(255, 255, 255, 0) 66%),
-    linear-gradient(204deg, #fff8f4 0%, #ffccb8 34%, #ee888c 62%, #c94079 100%);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-card-dusk-violet {
-  background:
-    linear-gradient(180deg, transparent 52%, rgba(64, 45, 170, 0.28) 100%),
-    radial-gradient(88% 72% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.94) 30%, rgba(255, 255, 255, 0) 66%),
-    linear-gradient(202deg, #faf8ff 0%, #d5c7ff 34%, #a186f7 62%, #614ce2 100%);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-card-quiet-amber {
-  background:
-    linear-gradient(180deg, transparent 52%, rgba(148, 54, 14, 0.3) 100%),
-    radial-gradient(88% 72% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.94) 30%, rgba(255, 255, 255, 0) 66%),
-    linear-gradient(200deg, #fffcf2 0%, #ffdc96 34%, #ea9b42 62%, #bd501c 100%);
-}
-
-/* 深色模式：饱和参考 */
-.dark .home-surface-shell[data-home-intensity='rich'] .home-card-mist-blue {
-  background:
-    radial-gradient(86% 72% at 94% 4%, rgba(127, 228, 232, 0.22) 0%, transparent 66%),
-    linear-gradient(198deg, #131b2e 0%, #173452 46%, #24478f 100%);
-}
-.dark .home-surface-shell[data-home-intensity='rich'] .home-card-quiet-green {
-  background:
-    radial-gradient(86% 72% at 94% 4%, rgba(154, 212, 173, 0.2) 0%, transparent 66%),
-    linear-gradient(196deg, #111d1a 0%, #173b2f 46%, #1f5c43 100%);
-}
-.dark .home-surface-shell[data-home-intensity='rich'] .home-card-soft-peach {
-  background:
-    radial-gradient(86% 72% at 94% 4%, rgba(249, 164, 155, 0.2) 0%, transparent 66%),
-    linear-gradient(204deg, #21141d 0%, #4b2038 46%, #7d2c54 100%);
-}
-.dark .home-surface-shell[data-home-intensity='rich'] .home-card-dusk-violet {
-  background:
-    radial-gradient(86% 72% at 94% 4%, rgba(178, 155, 249, 0.22) 0%, transparent 66%),
-    linear-gradient(202deg, #17152b 0%, #2c2459 46%, #453599 100%);
-}
-.dark .home-surface-shell[data-home-intensity='rich'] .home-card-quiet-amber {
-  background:
-    radial-gradient(86% 72% at 94% 4%, rgba(247, 189, 101, 0.2) 0%, transparent 66%),
-    linear-gradient(200deg, #211711 0%, #4d2c19 46%, #7c3b19 100%);
-}
-
-/* ═══ 档位 2：轻雾克制 (mist · 默认推荐) ═══ */
-.home-surface-shell[data-home-intensity='mist'] .home-gradient-card::before {
-  opacity: 0.14;
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-mist-blue {
-  background:
-    radial-gradient(100% 82% at 92% 4%, #ffffff 0%, rgba(255, 255, 255, 0.96) 44%, rgba(255, 255, 255, 0) 76%),
-    linear-gradient(198deg, #ffffff 0%, #ddf8f6 44%, #c2e7fd 74%, #a8c2ff 100%);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-quiet-green {
-  background:
-    radial-gradient(100% 82% at 92% 4%, #ffffff 0%, rgba(255, 255, 255, 0.96) 44%, rgba(255, 255, 255, 0) 76%),
-    linear-gradient(196deg, #ffffff 0%, #e4f4e7 44%, #c4e4ce 74%, #95cca9 100%);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-soft-peach {
-  background:
-    radial-gradient(100% 82% at 92% 4%, #ffffff 0%, rgba(255, 255, 255, 0.96) 44%, rgba(255, 255, 255, 0) 76%),
-    linear-gradient(204deg, #ffffff 0%, #ffece4 44%, #fbd0cf 74%, #f0a8c4 100%);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-dusk-violet {
-  background:
-    radial-gradient(100% 82% at 92% 4%, #ffffff 0%, rgba(255, 255, 255, 0.96) 44%, rgba(255, 255, 255, 0) 76%),
-    linear-gradient(202deg, #ffffff 0%, #efeaff 44%, #d9ccff 74%, #bdb0fb 100%);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-quiet-amber {
-  background:
-    radial-gradient(100% 82% at 92% 4%, #ffffff 0%, rgba(255, 255, 255, 0.96) 44%, rgba(255, 255, 255, 0) 76%),
-    linear-gradient(200deg, #ffffff 0%, #fff4db 44%, #fbd8a2 74%, #f0b284 100%);
-}
-
-/* 深色模式：轻雾克制 */
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-mist-blue {
-  background:
-    radial-gradient(96% 80% at 14% 96%, rgba(94, 132, 251, 0.28) 0%, rgba(127, 228, 232, 0.12) 48%, transparent 78%),
-    #111624;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-quiet-green {
-  background:
-    radial-gradient(96% 80% at 14% 96%, rgba(52, 125, 91, 0.28) 0%, rgba(154, 212, 173, 0.12) 48%, transparent 78%),
-    #11181a;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-soft-peach {
-  background:
-    radial-gradient(96% 80% at 14% 96%, rgba(216, 82, 137, 0.26) 0%, rgba(249, 164, 155, 0.12) 48%, transparent 78%),
-    #19131d;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-dusk-violet {
-  background:
-    radial-gradient(96% 80% at 14% 96%, rgba(115, 96, 238, 0.28) 0%, rgba(178, 155, 249, 0.12) 48%, transparent 78%),
-    #151426;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-quiet-amber {
-  background:
-    radial-gradient(96% 80% at 14% 96%, rgba(204, 94, 40, 0.26) 0%, rgba(247, 189, 101, 0.12) 48%, transparent 78%),
-    #1a1513;
-}
-
-/* ═══ 档位 3：顶角微融 (corner) ═══ */
-.home-surface-shell[data-home-intensity='corner'] .home-gradient-card {
-  border-color: rgba(15, 23, 42, 0.08);
-}
-.dark .home-surface-shell[data-home-intensity='corner'] .home-gradient-card {
-  border-color: rgba(255, 255, 255, 0.09);
-}
-.home-surface-shell[data-home-intensity='corner'] .home-gradient-card::before {
-  opacity: 0.1;
-  mask-image: radial-gradient(70% 70% at 92% 96%, rgba(0, 0, 0, 0.85), transparent 72%);
-  -webkit-mask-image: radial-gradient(70% 70% at 92% 96%, rgba(0, 0, 0, 0.85), transparent 72%);
-}
-.home-surface-shell[data-home-intensity='corner'] .home-gradient-card::after {
-  background: radial-gradient(
-    58% 58% at 92% 96%,
-    rgba(var(--glow-primary), 0.24),
-    rgba(var(--glow-secondary), 0.14) 45%,
-    transparent 74%
-  );
-}
-.home-surface-shell[data-home-intensity='corner'] .home-card-mist-blue {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(94, 132, 251, 0.28) 0%, rgba(134, 236, 228, 0.16) 42%, transparent 74%),
-    #ffffff;
-}
-.home-surface-shell[data-home-intensity='corner'] .home-card-quiet-green {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(52, 125, 91, 0.26) 0%, rgba(154, 212, 173, 0.16) 42%, transparent 74%),
-    #ffffff;
-}
-.home-surface-shell[data-home-intensity='corner'] .home-card-soft-peach {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(216, 82, 137, 0.24) 0%, rgba(249, 164, 155, 0.16) 42%, transparent 74%),
-    #ffffff;
-}
-.home-surface-shell[data-home-intensity='corner'] .home-card-dusk-violet {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(115, 96, 238, 0.26) 0%, rgba(178, 155, 249, 0.16) 42%, transparent 74%),
-    #ffffff;
-}
-.home-surface-shell[data-home-intensity='corner'] .home-card-quiet-amber {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(204, 94, 40, 0.24) 0%, rgba(247, 189, 101, 0.16) 42%, transparent 74%),
-    #ffffff;
-}
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-mist-blue {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(94, 132, 251, 0.28) 0%, rgba(134, 236, 228, 0.12) 42%, transparent 74%),
-    #111622;
-}
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-quiet-green {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(52, 125, 91, 0.28) 0%, rgba(154, 212, 173, 0.12) 42%, transparent 74%),
-    #111622;
-}
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-soft-peach {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(216, 82, 137, 0.26) 0%, rgba(249, 164, 155, 0.12) 42%, transparent 74%),
-    #111622;
-}
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-dusk-violet {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(115, 96, 238, 0.28) 0%, rgba(178, 155, 249, 0.12) 42%, transparent 74%),
-    #111622;
-}
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-quiet-amber {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(204, 94, 40, 0.26) 0%, rgba(247, 189, 101, 0.12) 42%, transparent 74%),
-    #111622;
-}
-
-/* ============ 卡片内部元素色阶联动 ============ */
+/* ============ 卡片内部元素：统一到四层 Token ============ */
+/* 图标徽标（内容层，允许业务色相） */
 .home-card-orb-mist-blue {
   background: linear-gradient(135deg, #64d6ea, #5e84fb);
 }
@@ -470,9 +151,9 @@
 
 /* 卡片标签胶囊 */
 .home-card-pill {
-  background: rgba(15, 23, 42, 0.065);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  color: #1e293b;
+  background: rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  color: #334155;
 }
 .dark .home-card-pill {
   background: rgba(255, 255, 255, 0.1);
@@ -482,10 +163,10 @@
 
 /* 卡片标题与描述 */
 .home-card-title {
-  color: #111827;
+  color: #0f172a;
 }
 .home-card-desc {
-  color: rgba(17, 24, 39, 0.78);
+  color: rgba(15, 23, 42, 0.72);
 }
 .dark .home-card-title {
   color: #f8fafc;
@@ -494,136 +175,51 @@
   color: #a6aed2;
 }
 
-/* 卡片指标与底部玻璃动作条：按三档分别取色 */
-.home-surface-shell[data-home-intensity='rich'] .home-card-metrics {
-  border-top-color: rgba(255, 255, 255, 0.32);
+/* 卡片指标与底部动作条 */
+.home-card-metrics {
+  border-top-color: rgba(15, 23, 42, 0.06);
 }
-.home-surface-shell[data-home-intensity='rich'] .home-metric-val {
-  color: #ffffff;
-  text-shadow: 0 1px 8px rgba(15, 23, 42, 0.16);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-metric-key {
-  color: rgba(255, 255, 255, 0.92);
-  text-shadow: 0 1px 6px rgba(15, 23, 42, 0.16);
-}
-.home-surface-shell[data-home-intensity='rich'] .home-card-action-bar {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.44);
-  color: #ffffff;
-}
-.home-surface-shell[data-home-intensity='rich'] .home-card-arrow {
-  background: rgba(255, 255, 255, 0.22);
-  border-color: rgba(255, 255, 255, 0.56);
-  color: #ffffff;
-}
-
-.home-surface-shell[data-home-intensity='mist'] .home-card-metrics {
-  border-top-color: rgba(15, 23, 42, 0.1);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-metric-val {
+.home-metric-val {
   color: #0f172a;
 }
-.home-surface-shell[data-home-intensity='mist'] .home-metric-key {
-  color: rgba(15, 23, 42, 0.68);
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-action-bar {
-  background: rgba(255, 255, 255, 0.62);
-  border-color: rgba(255, 255, 255, 0.86);
-  color: #111827;
-}
-.home-surface-shell[data-home-intensity='mist'] .home-card-arrow {
-  background: rgba(var(--glow-primary), 0.12);
-  border-color: rgba(var(--glow-primary), 0.18);
-  color: rgb(var(--glow-primary));
-  transition: background-color 180ms var(--home-ease), border-color 180ms var(--home-ease), color 180ms var(--home-ease), transform 180ms var(--home-ease);
-}
-
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-metrics {
-  border-top-color: rgba(255, 255, 255, 0.1);
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-metric-val {
-  color: #f1f5f9;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-metric-key {
-  color: #a6aed2;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-action-bar {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f1f5f9;
-}
-.dark .home-surface-shell[data-home-intensity='mist'] .home-card-arrow {
-  background: rgba(var(--glow-primary), 0.22);
-  border-color: rgba(var(--glow-primary), 0.3);
-  color: #f8fafc;
-}
-
-.home-surface-shell[data-home-intensity='corner'] .home-card-metrics {
-  border-top-color: rgba(15, 23, 42, 0.08);
-}
-.home-surface-shell[data-home-intensity='corner'] .home-metric-val {
-  color: #0f172a;
-}
-.home-surface-shell[data-home-intensity='corner'] .home-metric-key {
+/* 次要文字不下调：实测文字中心距微融中心归一化距离 1.79–1.89，完全落在微融区外（ADR-0084 决策 8） */
+.home-metric-key {
   color: #64748b;
 }
-.home-surface-shell[data-home-intensity='corner'] .home-card-action-bar {
+.home-card-action-bar {
   background: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.08);
-  color: #111827;
+  border-color: rgba(15, 23, 42, 0.07);
+  color: #0f172a;
 }
-.home-surface-shell[data-home-intensity='corner'] .home-card-arrow {
-  background: rgba(var(--glow-primary), 0.12);
-  border-color: rgba(var(--glow-primary), 0.18);
-  color: rgb(var(--glow-primary));
-  transition: background-color 180ms var(--home-ease), border-color 180ms var(--home-ease), color 180ms var(--home-ease), transform 180ms var(--home-ease);
+/* 卡片箭头：可操作态响应，取 Interactive Accent（不随卡片色相变化） */
+.home-card-arrow {
+  background: rgba(74, 114, 245, 0.08);
+  border-color: rgba(74, 114, 245, 0.18);
+  color: #4a72f5;
 }
 
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-metrics {
-  border-top-color: rgba(255, 255, 255, 0.09);
+.dark .home-card-metrics {
+  border-top-color: rgba(255, 255, 255, 0.08);
 }
-.dark .home-surface-shell[data-home-intensity='corner'] .home-metric-val {
+.dark .home-metric-val {
   color: #f1f5f9;
 }
-.dark .home-surface-shell[data-home-intensity='corner'] .home-metric-key {
-  color: #828bb0;
+.dark .home-metric-key {
+  color: #a6aed2;
 }
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-action-bar {
+.dark .home-card-action-bar {
   background: rgba(9, 12, 20, 0.72);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.08);
   color: #f1f5f9;
 }
-.dark .home-surface-shell[data-home-intensity='corner'] .home-card-arrow {
-  background: rgba(var(--glow-primary), 0.22);
-  border-color: rgba(var(--glow-primary), 0.3);
-  color: #f8fafc;
+.dark .home-card-arrow {
+  background: rgba(125, 152, 255, 0.22);
+  border-color: rgba(125, 152, 255, 0.3);
+  color: #7d98ff;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .home-surface-shell[data-home-intensity='rich'] .home-gradient-card:hover .home-card-action-bar {
-    background: rgba(255, 255, 255, 0.28);
-    border-color: rgba(255, 255, 255, 0.72);
-  }
-  .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-action-bar {
-    background: rgba(255, 255, 255, 0.84);
-  }
-  .dark .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-action-bar {
-    background: rgba(255, 255, 255, 0.14);
-    border-color: rgba(255, 255, 255, 0.24);
-  }
-  .home-surface-shell[data-home-intensity='mist'] .home-gradient-card:hover .home-card-arrow,
-  .home-surface-shell[data-home-intensity='corner'] .home-gradient-card:hover .home-card-arrow {
-    background: rgb(var(--glow-primary));
-    border-color: transparent;
-    color: #ffffff;
-  }
-}
-
+/* ============ 减动效：过渡与按压反馈全部静止 ============ */
 @media (prefers-reduced-motion: reduce) {
-  .home-surface-shell,
-  .home-ambient-layer,
-  .home-command-dock,
-  .home-command-dock::after,
   .home-gradient-card,
   .home-gradient-card::after,
   .home-card-arrow {

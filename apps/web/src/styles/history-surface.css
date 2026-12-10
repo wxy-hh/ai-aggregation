@@ -1,171 +1,58 @@
 /* ═══════════════════════════════════════════════════════════════
-   /history 历史档案馆 · 液态膜玻璃画布与列表行折射体系
-   - 与 /home (home-surface.css) 同源三档氛围底：rich / mist(默认) / corner
-   - 遵循 DESIGN.md §4.1：顶部命令坞与悬浮操作条用 G-2 玻璃（blur + saturate 150%），
-     长滚动列表容器走半透膜表面 + 顶部 1px 高光线，不开 backdrop-blur（无玻璃套玻璃）
-   - 列表行 hover 采用无 blur 的本色径向微光渐显，并严格隔离在 pointer:fine 设备
+   /history 历史档案馆 · 单一视觉系统（ADR-0084）
+   - 画布与卡片表面取四层表面 Token，与 /home、/chat 属同一套视觉系统
+   - 容器层（画布、命令坞、列表容器）恒中性；业务色相只出现在内容层
+     （列表行选中条、图标徽标、语义微标签）
+   - 列表行 hover 采用无 blur 的本色径向微光渐显，严格隔离在 pointer:fine 设备
+   - 过渡属性白名单仅 transform + opacity；颜色 / 边框 / 阴影变化瞬时生效
    ═══════════════════════════════════════════════════════════════ */
 
+/* ============ 画布（Canvas Token） ============ */
 .history-surface-shell {
-  --history-ease: cubic-bezier(0.23, 1, 0.32, 1);
-  --history-canvas: #f4f7fb;
+  --history-canvas: #f7f8fa;
   position: relative;
   background-color: var(--history-canvas);
-  transition: background-color 240ms var(--history-ease);
+}
+.dark .history-surface-shell {
+  --history-canvas: #0b0c10;
 }
 
-.history-surface-shell[data-history-intensity='rich'] {
-  --history-canvas: #edf2fa;
-}
-.history-surface-shell[data-history-intensity='mist'] {
-  --history-canvas: #f4f7fb;
-}
-.history-surface-shell[data-history-intensity='corner'] {
-  --history-canvas: #f8f9fb;
-}
-
-.dark .history-surface-shell[data-history-intensity='rich'] {
-  --history-canvas: #070a14;
-}
-.dark .history-surface-shell[data-history-intensity='mist'] {
-  --history-canvas: #0a0c12;
-}
-.dark .history-surface-shell[data-history-intensity='corner'] {
-  --history-canvas: #0c0d12;
-}
-
-/* ============ 三层极光氛围底：与 /home 同源 ============ */
-.history-ambient-bg {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-}
-
-.history-ambient-layer {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 280ms var(--history-ease);
-}
-
-.history-ambient-layer--rich {
-  background:
-    radial-gradient(36% 58% at 6% 36%, rgba(116, 220, 240, 0.32), transparent 72%),
-    radial-gradient(42% 48% at 88% 14%, rgba(115, 138, 255, 0.26), transparent 70%),
-    radial-gradient(40% 44% at 28% 88%, rgba(249, 168, 178, 0.20), transparent 72%),
-    radial-gradient(38% 44% at 78% 76%, rgba(164, 148, 252, 0.20), transparent 72%),
-    radial-gradient(34% 38% at 54% 52%, rgba(134, 214, 168, 0.16), transparent 70%);
-}
-.dark .history-ambient-layer--rich {
-  background:
-    radial-gradient(36% 58% at 6% 36%, rgba(56, 189, 248, 0.18), transparent 72%),
-    radial-gradient(42% 48% at 88% 14%, rgba(99, 102, 241, 0.20), transparent 70%),
-    radial-gradient(40% 44% at 28% 88%, rgba(216, 82, 137, 0.13), transparent 72%),
-    radial-gradient(38% 44% at 78% 76%, rgba(139, 92, 246, 0.16), transparent 72%),
-    radial-gradient(34% 38% at 54% 52%, rgba(52, 125, 91, 0.13), transparent 70%);
-}
-
-.history-ambient-layer--mist {
-  background:
-    radial-gradient(30% 56% at 5% 44%, rgba(134, 236, 228, 0.20), transparent 72%),
-    radial-gradient(38% 42% at 88% 12%, rgba(125, 145, 255, 0.16), transparent 70%),
-    radial-gradient(34% 40% at 56% 84%, rgba(167, 232, 198, 0.14), transparent 72%),
-    radial-gradient(28% 36% at 84% 72%, rgba(216, 198, 255, 0.12), transparent 72%);
-}
-.dark .history-ambient-layer--mist {
-  background:
-    radial-gradient(30% 56% at 5% 44%, rgba(93, 124, 250, 0.14), transparent 72%),
-    radial-gradient(38% 42% at 88% 12%, rgba(129, 140, 248, 0.12), transparent 70%),
-    radial-gradient(34% 40% at 56% 84%, rgba(52, 211, 153, 0.08), transparent 72%);
-}
-
-.history-ambient-layer--corner {
-  background:
-    radial-gradient(24% 42% at 4% 48%, rgba(148, 163, 184, 0.08), transparent 72%),
-    radial-gradient(26% 32% at 94% 8%, rgba(94, 132, 251, 0.06), transparent 72%);
-}
-.dark .history-ambient-layer--corner {
-  background:
-    radial-gradient(24% 42% at 4% 48%, rgba(93, 124, 250, 0.06), transparent 72%),
-    radial-gradient(26% 32% at 94% 8%, rgba(148, 163, 184, 0.05), transparent 72%);
-}
-
-.history-surface-shell[data-history-intensity='rich'] .history-ambient-layer--rich,
-.history-surface-shell[data-history-intensity='mist'] .history-ambient-layer--mist,
-.history-surface-shell[data-history-intensity='corner'] .history-ambient-layer--corner {
-  opacity: 1;
-}
-
-/* ============ G-2 液态膜命令坞（顶部页头 + 工具条一体化容器） ============ */
+/* ============ 命令坞：Card 表面（容器层恒中性，无玻璃、无极光） ============ */
 .history-command-dock {
   position: relative;
   overflow: hidden;
-  background: rgba(255, 255, 255, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.84);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.07);
   box-shadow:
-    0 16px 38px -18px rgba(15, 23, 42, 0.10),
-    0 4px 16px -8px rgba(94, 132, 251, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
-  transition: background-color 220ms var(--history-ease), border-color 220ms var(--history-ease);
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 12px 32px -18px rgba(15, 23, 42, 0.1);
 }
 
 .dark .history-command-dock {
-  background: rgba(17, 22, 36, 0.68);
-  border-color: rgba(255, 255, 255, 0.12);
+  background: #12151c;
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
-    0 20px 44px -18px rgba(0, 0, 0, 0.60),
-    0 4px 18px -10px rgba(94, 132, 251, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 20px 44px -18px rgba(0, 0, 0, 0.6);
 }
 
-.history-command-dock::after {
-  content: '';
-  position: absolute;
-  top: -68px;
-  right: -36px;
-  width: 340px;
-  height: 210px;
-  border-radius: 999px;
-  background: radial-gradient(
-    closest-side,
-    rgba(127, 228, 232, 0.26),
-    rgba(98, 141, 252, 0.14),
-    transparent 72%
-  );
-  pointer-events: none;
-  opacity: 0.68;
-  transition: opacity 240ms var(--history-ease), transform 240ms var(--history-ease);
-}
-.history-surface-shell[data-history-intensity='rich'] .history-command-dock::after {
-  opacity: 1;
-  transform: scale(1.08);
-}
-.history-surface-shell[data-history-intensity='corner'] .history-command-dock::after {
-  opacity: 0.22;
-  transform: scale(0.92);
-}
-
-/* ============ 列表半透膜容器（滚动区不开 blur，仅亮边 + 捕光线） ============ */
+/* ============ 列表容器：Card 表面（滚动区不开 blur） ============ */
 .history-ledger-shell {
   position: relative;
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.84);
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.07);
   box-shadow:
-    0 14px 34px -18px rgba(15, 23, 42, 0.09),
-    0 2px 10px -4px rgba(94, 132, 251, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 12px 32px -18px rgba(15, 23, 42, 0.1);
   overflow: hidden;
 }
 
 .dark .history-ledger-shell {
-  background: rgba(17, 22, 36, 0.76);
-  border-color: rgba(255, 255, 255, 0.10);
+  background: #12151c;
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
-    0 18px 40px -18px rgba(0, 0, 0, 0.58),
-    inset 0 1px 0 rgba(255, 255, 255, 0.11);
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 18px 40px -18px rgba(0, 0, 0, 0.58);
 }
 
 /* ============ 列表行本色微光折射（对齐 /home 五大域 RGB 令牌） ============ */
@@ -173,7 +60,6 @@
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  transition: background-color 160ms var(--history-ease);
 }
 
 .history-list-row[data-tone='mist-blue'] {
@@ -210,7 +96,9 @@
   background: linear-gradient(180deg, #64d6ea, #4a72f5);
   opacity: 0;
   transform: scaleY(0.5);
-  transition: opacity 160ms var(--history-ease), transform 160ms var(--history-ease);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out);
 }
 .history-list-row[data-selected='true']::before {
   opacity: 1;
@@ -226,9 +114,9 @@
   pointer-events: none;
   opacity: 0;
   background:
-    radial-gradient(38% 140% at 4% 50%, rgba(var(--glow-secondary), 0.20), transparent 72%),
+    radial-gradient(38% 140% at 4% 50%, rgba(var(--glow-secondary), 0.2), transparent 72%),
     radial-gradient(34% 140% at 96% 50%, rgba(var(--glow-primary), 0.14), transparent 72%);
-  transition: opacity 200ms var(--history-ease);
+  transition: opacity 200ms var(--ease-out);
 }
 .dark .history-list-row::after {
   background:
@@ -236,7 +124,7 @@
     radial-gradient(34% 140% at 96% 50%, rgba(var(--glow-primary), 0.18), transparent 72%);
 }
 
-/* 五大域渐变光球 */
+/* 五大域渐变光球（图标徽标，内容层） */
 .history-orb {
   box-shadow:
     0 6px 14px -6px rgba(var(--glow-primary), 0.52),
@@ -261,29 +149,26 @@
 /* 行内语义微标签 */
 .history-subtag {
   color: rgb(var(--glow-primary));
-  background: rgba(var(--glow-primary), 0.10);
+  background: rgba(var(--glow-primary), 0.1);
   border: 1px solid rgba(var(--glow-primary), 0.16);
 }
 .dark .history-subtag {
   color: #f1f5f9;
   background: rgba(var(--glow-primary), 0.22);
-  border-color: rgba(var(--glow-primary), 0.30);
+  border-color: rgba(var(--glow-primary), 0.3);
 }
 
 /* 右侧圆形箭头指示器（对齐 /home .home-card-arrow） */
 .history-row-arrow {
-  background: rgba(var(--glow-primary), 0.10);
+  background: rgba(var(--glow-primary), 0.1);
   border: 1px solid rgba(var(--glow-primary), 0.16);
   color: rgb(var(--glow-primary));
   transition:
-    background-color 180ms var(--history-ease),
-    border-color 180ms var(--history-ease),
-    color 180ms var(--history-ease),
-    transform 180ms var(--history-ease),
-    opacity 160ms var(--history-ease);
+    transform 180ms var(--ease-out),
+    opacity 160ms var(--ease-out);
 }
 .dark .history-row-arrow {
-  background: rgba(var(--glow-primary), 0.20);
+  background: rgba(var(--glow-primary), 0.2);
   border-color: rgba(var(--glow-primary), 0.28);
   color: #f8fafc;
 }
@@ -300,12 +185,8 @@
   }
 }
 
+/* ============ 减动效：过渡全部静止 ============ */
 @media (prefers-reduced-motion: reduce) {
-  .history-surface-shell,
-  .history-ambient-layer,
-  .history-command-dock,
-  .history-command-dock::after,
-  .history-list-row,
   .history-list-row::before,
   .history-list-row::after,
   .history-row-arrow {

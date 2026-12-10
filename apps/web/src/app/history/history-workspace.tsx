@@ -30,7 +30,6 @@ import { toast } from 'sonner';
 import type { HistoryItem, HistoryType, ImageHistoryItem, VideoHistoryItem } from '@/types/history';
 import '@/styles/history-surface.css';
 
-type SurfaceIntensity = 'rich' | 'mist' | 'corner';
 type TimeBucket = '今天' | '昨天' | '更早';
 
 const tabs: Array<{ id: string; label: string; dot?: string }> = [
@@ -109,7 +108,6 @@ export default function HistoryWorkspace() {
   const [deleteTargets, setDeleteTargets] = useState<HistoryItem[]>([]);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isHydrated, setIsHydrated] = useState(false);
-  const [surfaceIntensity, setSurfaceIntensity] = useState<SurfaceIntensity>('mist');
   /** 批量选择态：只有显式入口可进入，进入后勾选控件常驻 */
   const [selectionMode, setSelectionMode] = useState(false);
   /** 已选记录 id 集合：跨筛选保留，但批量操作只作用于当前可见项 */
@@ -167,14 +165,6 @@ export default function HistoryWorkspace() {
 
   useEffect(() => {
     setIsHydrated(true);
-    try {
-      const saved = window.localStorage.getItem('ai-home-surface-intensity');
-      if (saved === 'rich' || saved === 'mist' || saved === 'corner') {
-        setSurfaceIntensity(saved);
-      }
-    } catch {
-      // 忽略无痕模式或受限存储读取异常
-    }
   }, []);
 
   useEffect(() => {
@@ -438,17 +428,7 @@ export default function HistoryWorkspace() {
   return (
     <AuthGuard>
       <AppLayout>
-        <div
-          data-history-intensity={surfaceIntensity}
-          className="history-surface-shell flex h-full w-full flex-col overflow-hidden"
-        >
-          {/* 三层极光氛围画布：与 /home 同源，为玻璃表面提供折射色彩 */}
-          <div className="history-ambient-bg" aria-hidden="true">
-            <div className="history-ambient-layer history-ambient-layer--rich" />
-            <div className="history-ambient-layer history-ambient-layer--mist" />
-            <div className="history-ambient-layer history-ambient-layer--corner" />
-          </div>
-
+        <div className="history-surface-shell flex h-full w-full flex-col overflow-hidden">
           {/* 顶部液态膜玻璃命令坞（页头 + 工具条一体化容器） */}
           <div className="relative z-10 flex-none px-3 pt-3 md:px-6 md:pt-5">
             <div className="history-command-dock mx-auto flex w-full max-w-[1160px] flex-col gap-3 rounded-[24px] p-3.5 md:gap-4 md:rounded-[28px] md:px-6 md:py-5">

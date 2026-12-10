@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useCallback, useMemo } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { cn } from '@/lib/utils';
@@ -20,16 +20,6 @@ import {
 } from 'lucide-react';
 import { RecentCreationsSection } from '@/components/home/recent-creations-section';
 import '@/styles/home-surface.css';
-
-type HomeSurfaceIntensity = 'rich' | 'mist' | 'corner';
-
-const SURFACE_STORAGE_KEY = 'ai-home-surface-intensity';
-
-const INTENSITY_OPTIONS: { id: HomeSurfaceIntensity; label: string }[] = [
-  { id: 'rich', label: '饱和参考' },
-  { id: 'mist', label: '轻雾克制' },
-  { id: 'corner', label: '顶角微融' },
-];
 
 /**
  * 灵感快捷选胶囊：text 为灵感文案，target 决定执行载体
@@ -133,25 +123,12 @@ const UTILITY_LINKS = [
   { href: '/history', label: '全部历史记录', icon: Clock },
 ] as const;
 
-function readInitialIntensity(): HomeSurfaceIntensity {
-  if (typeof window === 'undefined') return 'mist';
-  try {
-    const saved = window.localStorage.getItem(SURFACE_STORAGE_KEY);
-    if (saved === 'rich' || saved === 'mist' || saved === 'corner') {
-      return saved;
-    }
-  } catch {
-    // 忽略隐私模式或存储受限
-  }
-  return 'mist';
-}
-
 /**
  * 首页工作台主内容组件
  * 遵循 DESIGN.md 与 Operate 模式：
- * 1. 支持「饱和参考 / 轻雾克制 / 顶角微融」三档材质与整页极光背景丝滑联动（localStorage 记忆）；
+ * 1. 全站唯一默认视觉系统：四层表面 Token + 容器层中性 / 内容层业务色，无主题切换控件；
  * 2. 顶部即时 Prompt 启动舱直达对话与专项模块，底部衔接统一最近创作；
- * 3. 五大核心模态（对话/知识库/绘图/视频/语音）采用 2+3 响应式卡片骨架与本色弥散 hover；
+ * 3. 五大核心模态（对话/知识库/绘图/视频/语音）采用 2+3 响应式卡片骨架与单角静止态微融；
  * 4. 移动端优先适配：单列呼吸节奏、≥44px 触控热区、无嵌套滚动容器。
  */
 export function HomeContent() {
@@ -159,25 +136,6 @@ export function HomeContent() {
   const user = useAuthStore((state) => state.user);
 
   const [promptText, setPromptText] = useState('');
-  const [intensity, setIntensity] = useState<HomeSurfaceIntensity>('mist');
-
-  const intensityIndex = useMemo(() => {
-    const idx = INTENSITY_OPTIONS.findIndex((opt) => opt.id === intensity);
-    return idx >= 0 ? idx : 1;
-  }, [intensity]);
-
-  useEffect(() => {
-    setIntensity(readInitialIntensity());
-  }, []);
-
-  const handleSelectIntensity = useCallback((next: HomeSurfaceIntensity) => {
-    setIntensity(next);
-    try {
-      window.localStorage.setItem(SURFACE_STORAGE_KEY, next);
-    } catch {
-      // 忽略写入受限
-    }
-  }, []);
 
   const greeting = useMemo(() => {
     const hour = new Date().getHours();
@@ -220,21 +178,11 @@ export function HomeContent() {
   );
 
   return (
-    <div
-      data-home-intensity={intensity}
-      className="home-surface-shell relative flex min-h-full w-full flex-col text-slate-900 dark:text-slate-100 lg:h-full lg:overflow-y-auto custom-scrollbar font-sans"
-    >
-      {/* 三层叠加极光底：随三档材质交叉淡入，桌面端延伸至左侧悬浮玻璃导航下方 */}
-      <div className="home-ambient-bg" aria-hidden="true">
-        <div className="home-ambient-layer home-ambient-layer--rich" />
-        <div className="home-ambient-layer home-ambient-layer--mist" />
-        <div className="home-ambient-layer home-ambient-layer--corner" />
-      </div>
-
+    <div className="home-surface-shell relative flex min-h-full w-full flex-col text-slate-900 dark:text-slate-100 lg:h-full lg:overflow-y-auto custom-scrollbar font-sans">
       <section aria-label="核心工作区" className="relative z-10 flex-1">
         <div className="mx-auto max-w-[1360px] space-y-6 px-4 py-4 sm:px-6 sm:py-6 lg:space-y-8 lg:px-8 lg:py-8">
-          {/* 1. 即时 Prompt 启动舱 */}
-          <div className="home-command-dock rounded-[24px] border border-white/70 bg-white/80 p-4 shadow-[0_10px_30px_-12px_rgba(15,23,42,0.08)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/10 dark:bg-slate-900/75 dark:shadow-none sm:rounded-[28px] sm:p-6 lg:p-7">
+          {/* 1. 即时 Prompt 启动舱（容器层：Card 表面，恒中性，不带业务色相） */}
+          <div className="home-command-dock rounded-[24px] p-4 sm:rounded-[28px] sm:p-6 lg:p-7">
             <div className="relative z-10 mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
               <div>
                 <h1 className="font-heading text-xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-2xl lg:text-[28px]">
@@ -273,7 +221,7 @@ export function HomeContent() {
                       key={tip.text}
                       type="button"
                       onClick={() => handleQuickTip(tip)}
-                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600 transition-[transform,border-color,color] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] dark:border-slate-700/70 dark:bg-slate-800/90 dark:text-slate-300 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/50 [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white sm:min-h-[32px]"
+                      className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200/80 bg-white px-3 py-1.5 text-xs text-slate-600 transition-transform duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] dark:border-slate-700/70 dark:bg-slate-800/90 dark:text-slate-300 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/50 [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white sm:min-h-[32px]"
                     >
                       <span
                         className="h-1.5 w-1.5 shrink-0 rounded-full"
@@ -291,7 +239,7 @@ export function HomeContent() {
                   disabled={!promptText.trim()}
                   aria-label="发起创作"
                   className={cn(
-                    'relative inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-full text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(94,132,251,0.48)] transition-[transform,opacity,box-shadow] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 after:absolute after:-inset-1 after:content-[""] sm:h-auto sm:min-h-[40px] sm:w-auto sm:px-5 sm:after:inset-0',
+                    'relative inline-flex h-10 w-10 shrink-0 items-center justify-center gap-2 rounded-full text-sm font-semibold text-white shadow-[0_10px_24px_-8px_rgba(94,132,251,0.48)] transition-[transform,opacity] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 after:absolute after:-inset-1 after:content-[""] sm:h-auto sm:min-h-[40px] sm:w-auto sm:px-5 sm:after:inset-0',
                     'bg-gradient-to-r from-[#5e84fb] to-[#7d91ff] active:scale-[0.97]',
                     '[@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_12px_28px_-6px_rgba(94,132,251,0.58)]',
                     'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0 disabled:active:scale-100'
@@ -304,9 +252,9 @@ export function HomeContent() {
             </div>
           </div>
 
-          {/* 2. 核心生产力空间（三档材质切换 + 2+3 响应式卡片网格） */}
+          {/* 2. 核心生产力空间（2+3 响应式卡片网格） */}
           <div>
-            <div className="mb-3.5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="mb-3.5 flex flex-col gap-3">
               <div className="flex flex-wrap items-baseline gap-2.5">
                 <h2 className="font-heading text-base font-bold text-slate-900 dark:text-white sm:text-lg">
                   核心生产力空间
@@ -314,41 +262,6 @@ export function HomeContent() {
                 <span className="text-xs text-slate-500 dark:text-[#828bb0]">
                   选择专项工具开启深层次处理
                 </span>
-              </div>
-
-              {/* 三档材质切换器：浅瓷白浮起滑块 + 纯 transform 位移，移动端均分 ≥40px 触控热区 */}
-              <div
-                role="radiogroup"
-                aria-label="首页材质风格切换"
-                data-testid="home-intensity-switcher"
-                className="relative grid w-full grid-cols-3 rounded-full border border-slate-200/80 bg-slate-100/85 p-1 shadow-xs backdrop-blur-md dark:border-white/10 dark:bg-slate-900/80 sm:w-[252px]"
-              >
-                <span
-                  aria-hidden="true"
-                  data-testid="home-intensity-thumb"
-                  style={{ transform: `translateX(${intensityIndex * 100}%)` }}
-                  className="pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-8px)/3)] rounded-full bg-white shadow-[0_2px_8px_-2px_rgba(15,23,42,0.14),0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-slate-200/70 transition-transform duration-[220ms] [transition-timing-function:var(--ease-in-out,cubic-bezier(0.4,0,0.2,1))] dark:bg-slate-800 dark:ring-white/15"
-                />
-                {INTENSITY_OPTIONS.map((opt) => {
-                  const active = intensity === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => handleSelectIntensity(opt.id)}
-                      className={cn(
-                        'relative z-10 min-h-[40px] rounded-full px-3 text-xs font-medium transition-[color,transform] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] sm:min-h-[32px] sm:px-2.5',
-                        active
-                          ? 'font-semibold text-slate-900 dark:text-white'
-                          : 'text-slate-500 dark:text-[#a6aed2] [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white'
-                      )}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
@@ -381,7 +294,7 @@ export function HomeContent() {
                     <Link
                       key={link.href}
                       href={link.href}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 bg-white px-3 text-xs font-medium text-slate-600 transition-[transform,border-color,color] duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-300 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/45 [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white sm:min-h-[36px] sm:justify-start sm:rounded-full sm:px-3.5"
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 bg-white px-3 text-xs font-medium text-slate-600 transition-transform duration-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary active:scale-[0.97] dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-300 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-0.5 [@media(hover:hover)_and_(pointer:fine)]:hover:border-primary/45 [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-white sm:min-h-[36px] sm:justify-start sm:rounded-full sm:px-3.5"
                     >
                       <Icon className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{link.label}</span>
@@ -419,7 +332,7 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
           </span>
           <span
             className={cn(
-              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.18)] transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-105',
+              'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_16px_-4px_rgba(15,23,42,0.18)] transition-transform duration-200 ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:scale-105',
               `home-card-orb-${item.variant}`
             )}
             aria-hidden="true"
@@ -454,10 +367,10 @@ function FeatureCard({ item, className }: { item: FeatureItem; className?: strin
           ))}
         </div>
 
-        <div className="home-card-action-bar mt-3 flex min-h-[44px] items-center justify-between gap-3 rounded-2xl border py-1.5 pr-1.5 pl-4 text-xs font-semibold transition-[background-color,border-color] duration-fast sm:mt-4 sm:min-h-[48px] sm:text-[13px]">
+        <div className="home-card-action-bar mt-3 flex min-h-[44px] items-center justify-between gap-3 rounded-2xl border py-1.5 pr-1.5 pl-4 text-xs font-semibold sm:mt-4 sm:min-h-[48px] sm:text-[13px]">
           <span className="truncate">{item.actionText}</span>
           <span
-            className="home-card-arrow flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 sm:h-9 sm:w-9"
+            className="home-card-arrow flex h-8 w-8 shrink-0 items-center justify-center rounded-full border transition-transform duration-200 ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 sm:h-9 sm:w-9"
             aria-hidden="true"
           >
             <ArrowRight className="h-4 w-4" />

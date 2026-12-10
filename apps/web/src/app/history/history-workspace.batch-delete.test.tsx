@@ -534,4 +534,14 @@ describe('历史大厅布局升级与批量删除 (ADR-0076)', () => {
     expect(screen.getByTestId('select-record-chat-today-2')).toBeChecked();
     expect(screen.getByTestId('select-record-voice-old')).not.toBeChecked();
   });
+
+  it('历史页不再携带 data-history-intensity，遗留首页偏好值不再影响外观', () => {
+    const { container } = render(<HistoryWorkspace />);
+
+    // 正向对照：历史页主体确实渲染了，否则「属性不存在」会因页面缺席而空过成假绿
+    expect(screen.getByTestId('history-header')).toBeInTheDocument();
+
+    // 不再有节点携带驱动三档的属性
+    expect(container.querySelector('[data-history-intensity]')).toBeNull();
+  });
 });

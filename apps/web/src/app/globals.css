@@ -228,46 +228,6 @@
   animation: gradient 3s ease infinite;
 }
 
-/* ═══ /home 极光底与漂移光斑（DESIGN.md §4.1 明度阶梯 / §6.3 注册动画）═══
-   全页静态极光底：所有玻璃面磨同一张底，从根上保证折射均匀；
-   光斑布局原则：每个玻璃面后方都要有一团色可磨——左缘一团纵贯侧栏、
-   右上一团垫 hero、中下一团垫卡片区（初版挤在角落，侧栏后面是白板）；
-   光斑透明度恒定（≤0.20）、只动 transform，拒绝 animate-pulse 式的呼吸闪烁 */
-.home-aurora-base {
-  background-color: #f3f5fa;
-  background-image:
-    radial-gradient(26% 58% at 5% 46%, rgba(125, 145, 255, 0.13), transparent 70%),
-    radial-gradient(38% 34% at 88% 16%, rgba(196, 181, 253, 0.11), transparent 70%),
-    radial-gradient(44% 36% at 58% 72%, rgba(147, 197, 253, 0.1), transparent 70%);
-}
-.dark .home-aurora-base {
-  background-color: #020617; /* 与 dark:bg-slate-950 一致 */
-  background-image:
-    radial-gradient(26% 58% at 5% 46%, rgba(93, 124, 250, 0.14), transparent 70%),
-    radial-gradient(38% 34% at 88% 16%, rgba(167, 139, 250, 0.11), transparent 70%),
-    radial-gradient(44% 36% at 58% 72%, rgba(59, 130, 246, 0.1), transparent 70%);
-}
-
-@keyframes home-aurora-drift {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  33% {
-    transform: translate3d(4%, -3%, 0) scale(1.06);
-  }
-  66% {
-    transform: translate3d(-3%, 2%, 0) scale(0.97);
-  }
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-.animate-home-aurora-drift {
-  animation: home-aurora-drift 18s ease-in-out infinite alternate;
-  will-change: transform;
-}
-
 /* 进度条加载动画 */
 @keyframes loading {
   0% {
@@ -607,9 +567,9 @@
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   /chat 与全局悬浮玻璃岛侧边栏改版样式与动效规范
-   - 严格对齐 .oil-ui/chat-redesign/index.html 与 MIGRATION.md
-   - 支持三档材质（data-chat-intensity="rich | mist | corner"）与深色模式（.dark）
+   /chat 与全局悬浮侧边栏样式与动效规范
+   - 单一视觉系统（ADR-0084）：无材质档位分支，容器层恒中性，色相只出现在内容层
+   - 深色模式（.dark）由四层表面 Token 的深色档承接
    ═══════════════════════════════════════════════════════════════ */
 
 /* 1. AI 头像轻度思考态动效（1.5px 细流光描边环 + 柔和呼吸光晕 + 轻度图标呼吸） */
@@ -905,23 +865,15 @@
   transition: clip-path 650ms linear;
 }
 
-/* 5. 全局悬浮玻璃岛侧边栏（84px 固定宽度 + 独立瓷砖 + 柔雾轻染色激活态 + 双态图标 + 悬浮快捷栈） */
+/* 5. 全局侧边栏（84px 固定宽度 + 中性容器 + 模块业务色激活指示 + 双态图标 + 悬浮快捷栈）
+   容器层恒中性：Rail Token 单色 + 1px 中性边框 + 中性阴影，无 backdrop-filter、无随路由换色的光晕；
+   业务色相只出现在内容层（激活磁贴的图标色与左侧 3px 指示条）。 */
 .global-rail-island {
-  --rail-accent-a: #64d6ea;
-  --rail-accent-b: #4a72f5;
-  --rail-glow-rgb: 94, 132, 251;
-  background: linear-gradient(
-    168deg,
-    rgba(255, 255, 255, 0.72) 0%,
-    rgba(246, 249, 255, 0.6) 100%
-  );
-  border: 1px solid rgba(255, 255, 255, 0.76);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.06);
   box-shadow:
-    0 20px 42px -16px rgba(59, 130, 246, 0.14),
-    0 8px 20px -10px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88);
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 12px 28px -20px rgba(15, 23, 42, 0.12);
 }
 .global-rail-island::before {
   content: '';
@@ -934,18 +886,19 @@
   pointer-events: none;
 }
 .dark .global-rail-island {
-  background: linear-gradient(
-    168deg,
-    rgba(20, 27, 45, 0.78) 0%,
-    rgba(12, 16, 28, 0.72) 100%
-  );
-  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(18, 21, 28, 0.92);
+  border-color: rgba(255, 255, 255, 0.08);
   box-shadow:
-    0 24px 48px -16px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 12px 28px -20px rgba(0, 0, 0, 0.72);
 }
 .dark .global-rail-island::before {
   opacity: 0.25;
+}
+
+/* 品牌标识副弧：容器层里的恒定元素，深色档提亮为 Interactive Accent 深色值（不随路由换色） */
+.dark .global-rail-island .brand-mark-accent {
+  stroke: #7d98ff;
 }
 
 .rail-tile-box {
@@ -957,62 +910,36 @@
   justify-content: center;
   position: relative;
   overflow: hidden;
-  background-color: rgba(255, 255, 255, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.78);
-  color: #5b677d;
-  box-shadow:
-    0 4px 12px -6px rgba(15, 23, 42, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
-  transition:
-    transform 200ms var(--ease-out),
-    background-color 180ms ease,
-    color 180ms ease,
-    border-color 180ms ease,
-    box-shadow 200ms ease;
-}
-.rail-tile-box::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: linear-gradient(135deg, var(--item-a, #64d6ea) 0%, var(--item-b, #4a72f5) 100%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 200ms var(--ease-out);
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: #64748b;
+  box-shadow: none;
+  /* 过渡属性白名单仅 transform + opacity：颜色 / 边框 / 阴影变化瞬时生效 */
+  transition: transform 200ms var(--ease-out);
 }
 .rail-tile-box svg {
   position: relative;
   z-index: 1;
 }
 .dark .rail-tile-box {
-  background-color: rgba(30, 41, 59, 0.48);
-  border-color: rgba(255, 255, 255, 0.09);
+  background-color: transparent;
+  border-color: transparent;
   color: #94a3b8;
-  box-shadow:
-    0 4px 12px -6px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: none;
 }
 .rail-nav-item:active .rail-tile-box {
-  transform: scale(0.95);
-  transition-duration: 120ms;
+  transform: scale(0.97);
+  transition-duration: 160ms;
 }
 @media (hover: hover) and (pointer: fine) {
   .rail-nav-item:hover:not(.is-active) .rail-tile-box {
     transform: translateY(-1px);
-    background-color: rgba(255, 255, 255, 0.92);
-    border-color: rgba(var(--item-rgb, 94, 132, 251), 0.28);
+    background-color: rgba(15, 23, 42, 0.04);
     color: var(--item-b, #4a72f5);
-    box-shadow:
-      0 10px 20px -10px rgba(var(--item-rgb, 94, 132, 251), 0.36),
-      inset 0 1px 0 rgba(255, 255, 255, 0.98);
   }
   .dark .rail-nav-item:hover:not(.is-active) .rail-tile-box {
-    background-color: rgba(30, 41, 59, 0.88);
-    border-color: rgba(var(--item-rgb, 94, 132, 251), 0.38);
+    background-color: rgba(255, 255, 255, 0.06);
     color: var(--item-a, #7d98ff);
-    box-shadow:
-      0 10px 22px -10px rgba(0, 0, 0, 0.65),
-      inset 0 1px 0 rgba(255, 255, 255, 0.1);
   }
   .rail-nav-item:hover:not(.is-active) .rail-nav-caption {
     color: var(--item-b, #4a72f5);
@@ -1022,27 +949,22 @@
   }
 }
 
+/* 激活磁贴：白磁贴 + 1px 中性边框 + 中性阴影；图标色取当前模块业务色（内容层） */
 .rail-nav-item.is-active .rail-tile-box {
-  background-color: rgba(255, 255, 255, 0.9);
-  border-color: rgba(var(--item-rgb, 94, 132, 251), 0.24);
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.08);
   color: var(--item-b, #4a72f5);
   box-shadow:
-    0 8px 18px -10px rgba(var(--item-rgb, 94, 132, 251), 0.28),
-    inset 0 1px 1px rgba(255, 255, 255, 0.96);
-}
-.rail-nav-item.is-active .rail-tile-box::before {
-  opacity: 0.16;
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    0 6px 14px -10px rgba(15, 23, 42, 0.14);
 }
 .dark .rail-nav-item.is-active .rail-tile-box {
   background-color: rgba(30, 41, 59, 0.8);
-  border-color: rgba(var(--item-rgb, 94, 132, 251), 0.36);
+  border-color: rgba(255, 255, 255, 0.08);
   color: var(--item-a, #7d98ff);
   box-shadow:
-    0 8px 20px -10px rgba(0, 0, 0, 0.6),
-    inset 0 1px 1px rgba(255, 255, 255, 0.12);
-}
-.dark .rail-nav-item.is-active .rail-tile-box::before {
-  opacity: 0.24;
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 6px 14px -10px rgba(0, 0, 0, 0.6);
 }
 .rail-nav-item.is-active .rail-nav-caption {
   color: var(--item-b, #4a72f5);
@@ -1052,11 +974,10 @@
   color: var(--item-a, #7d98ff);
 }
 
-/* 侧边栏现代双态图标（Outline ↔ Duotone） */
+/* 侧边栏现代双态图标（Outline ↔ Duotone）；fill-opacity 属绘制属性，变化瞬时生效不写 transition */
 .rail-tile-box svg .ico-duotone {
   fill: currentColor;
   fill-opacity: 0.1;
-  transition: fill-opacity 200ms ease;
 }
 .rail-nav-item.is-active .rail-tile-box svg .ico-duotone {
   fill-opacity: 0.18;
@@ -1064,13 +985,22 @@
 .rail-tile-box svg .ico-solid {
   fill: currentColor;
   fill-opacity: 0.2;
-  transition: fill-opacity 200ms ease;
 }
 .rail-nav-item.is-active .rail-tile-box svg .ico-solid {
   fill-opacity: 0.85;
 }
 .rail-nav-item.is-active .rail-tile-box svg {
   stroke-width: 1.95;
+}
+
+/* 侧栏减动效：过渡与按压反馈全部静止（全局兜底只归零时长，按压位移需域内特判） */
+@media (prefers-reduced-motion: reduce) {
+  .rail-tile-box {
+    transition: none !important;
+  }
+  .rail-nav-item:active .rail-tile-box {
+    transform: none;
+  }
 }
 
 /* 底部悬浮毛玻璃快捷栈（非对称进出 180ms / 125ms + 4px 缝隙桥接） */
@@ -1114,174 +1044,76 @@
     transform 180ms var(--ease-out);
 }
 
-/* 6. /chat 三档材质极光背景、Hero 面与 Gradient Series 快捷卡 */
+/* 6. /chat 画布、Hero 面与 Gradient Series 快捷卡（单一视觉系统，无材质档位分支）
+   浅色背景一律写裸选择器：ComparisonView 渲染在 shell 内外都必须拿到同一套表面（US-12 回归守卫）。 */
 .chat-surface-shell {
-  --chat-canvas: #f4f7fb;
+  --chat-canvas: #f7f8fa;
   background-color: var(--chat-canvas);
-  transition: background-color 220ms ease;
 }
-.chat-surface-shell[data-chat-intensity='rich'] {
-  --chat-canvas: #edf2fa;
-}
-.chat-surface-shell[data-chat-intensity='mist'] {
-  --chat-canvas: #f4f7fb;
-}
-.chat-surface-shell[data-chat-intensity='corner'] {
-  --chat-canvas: #f8f9fb;
-}
-.dark .chat-surface-shell[data-chat-intensity='rich'] {
-  --chat-canvas: #070a14;
-}
-.dark .chat-surface-shell[data-chat-intensity='mist'] {
-  --chat-canvas: #0a0c12;
-}
-.dark .chat-surface-shell[data-chat-intensity='corner'] {
-  --chat-canvas: #0c0d12;
+.dark .chat-surface-shell {
+  --chat-canvas: #0b0c10;
 }
 
-.chat-ambient-layer {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 300ms ease;
-}
-.chat-ambient-layer--rich {
-  background:
-    radial-gradient(38% 60% at 6% 36%, rgba(116, 220, 240, 0.28), transparent 72%),
-    radial-gradient(42% 48% at 88% 12%, rgba(115, 138, 255, 0.24), transparent 70%),
-    radial-gradient(38% 44% at 62% 86%, rgba(164, 148, 252, 0.18), transparent 72%);
-}
-.chat-ambient-layer--mist {
-  background:
-    radial-gradient(32% 58% at 5% 44%, rgba(134, 236, 228, 0.17), transparent 72%),
-    radial-gradient(38% 42% at 88% 12%, rgba(125, 145, 255, 0.14), transparent 70%),
-    radial-gradient(34% 40% at 56% 86%, rgba(168, 194, 255, 0.11), transparent 72%);
-}
-.chat-ambient-layer--corner {
-  background:
-    radial-gradient(24% 42% at 4% 48%, rgba(148, 163, 184, 0.08), transparent 72%),
-    radial-gradient(26% 32% at 94% 8%, rgba(94, 132, 251, 0.06), transparent 72%);
-}
-.dark .chat-ambient-layer--rich {
-  background:
-    radial-gradient(38% 60% at 6% 36%, rgba(56, 189, 248, 0.18), transparent 72%),
-    radial-gradient(42% 48% at 88% 12%, rgba(99, 102, 241, 0.2), transparent 70%),
-    radial-gradient(38% 44% at 62% 86%, rgba(139, 92, 246, 0.14), transparent 72%);
-}
-.dark .chat-ambient-layer--mist {
-  background:
-    radial-gradient(32% 58% at 5% 44%, rgba(93, 124, 250, 0.12), transparent 72%),
-    radial-gradient(38% 42% at 88% 12%, rgba(129, 140, 248, 0.1), transparent 70%);
-}
-.chat-surface-shell[data-chat-intensity='rich'] .chat-ambient-layer--rich,
-.chat-surface-shell[data-chat-intensity='mist'] .chat-ambient-layer--mist,
-.chat-surface-shell[data-chat-intensity='corner'] .chat-ambient-layer--corner {
-  opacity: 1;
-}
-
+/* Hero 面：Card 表面（实色 + 1px 中性边框 + 中性阴影），容器层恒中性，无星芒纹理 */
 .chat-hero-surface {
   position: relative;
   overflow: hidden;
   isolation: isolate;
   border-radius: 30px;
-  border: 1px solid rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  background: #ffffff;
   box-shadow:
-    0 16px 36px -18px rgba(74, 114, 245, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  transition: border-color 200ms ease;
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 12px 32px -18px rgba(15, 23, 42, 0.1);
 }
 .dark .chat-hero-surface {
-  border-color: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.08);
+  background: #12151c;
   box-shadow:
-    0 18px 36px -16px rgba(0, 0, 0, 0.56),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-.chat-hero-surface::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.15;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cpath d='M22 15.5 C22.5 19.6 24.4 21.5 28.5 22 C24.4 22.5 22.5 24.4 22 28.5 C21.5 24.4 19.6 22.5 15.5 22 C19.6 21.5 21.5 19.6 22 15.5 Z' fill='%23ffffff'/%3E%3C/svg%3E");
-  background-size: 42px 42px;
-  mask-image: linear-gradient(180deg, transparent 10%, rgba(0, 0, 0, 0.65) 55%, rgba(0, 0, 0, 0.95) 100%);
-  -webkit-mask-image: linear-gradient(180deg, transparent 10%, rgba(0, 0, 0, 0.65) 55%, rgba(0, 0, 0, 0.95) 100%);
-}
-.chat-surface-shell[data-chat-intensity='mist'] .chat-hero-surface {
-  background:
-    radial-gradient(96% 84% at 92% 6%, #ffffff 0%, rgba(255, 255, 255, 0.94) 40%, rgba(255, 255, 255, 0) 76%),
-    linear-gradient(198deg, #ffffff 0%, #ddf8f6 44%, #c2e7fd 74%, #a8c2ff 100%);
-}
-.chat-surface-shell[data-chat-intensity='rich'] .chat-hero-surface {
-  background:
-    radial-gradient(88% 76% at 94% 4%, #ffffff 0%, rgba(255, 255, 255, 0.9) 28%, rgba(255, 255, 255, 0) 66%),
-    linear-gradient(198deg, #f3fdff 0%, #7de8e0 38%, #57b9f2 68%, #4a72f5 100%);
-}
-.chat-surface-shell[data-chat-intensity='rich'] .chat-hero-surface::before {
-  opacity: 0.22;
-}
-.chat-surface-shell[data-chat-intensity='corner'] .chat-hero-surface {
-  background:
-    radial-gradient(64% 68% at 96% 100%, rgba(94, 132, 251, 0.22) 0%, rgba(134, 236, 228, 0.14) 44%, transparent 74%),
-    #ffffff;
-}
-.chat-surface-shell[data-chat-intensity='corner'] .chat-hero-surface::before {
-  opacity: 0.08;
-}
-.dark .chat-surface-shell .chat-hero-surface {
-  background:
-    radial-gradient(94% 80% at 14% 96%, rgba(94, 132, 251, 0.26) 0%, rgba(127, 228, 232, 0.1) 48%, transparent 78%),
-    #111624;
-}
-.dark .chat-surface-shell[data-chat-intensity='rich'] .chat-hero-surface {
-  background:
-    radial-gradient(86% 72% at 94% 4%, rgba(127, 228, 232, 0.2) 0%, transparent 66%),
-    linear-gradient(198deg, #131b2e 0%, #173452 46%, #24478f 100%);
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 18px 36px -16px rgba(0, 0, 0, 0.56);
 }
 
-/* Gradient Series 四色快捷卡与能力包卡 */
+/* Gradient Series 四色快捷卡与能力包卡：内容层，静止态 12% 单角微融（深色 0.14） */
 .chat-gs-card {
   position: relative;
   overflow: hidden;
   isolation: isolate;
   border-radius: 24px;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  background: #ffffff;
-  transition:
-    transform 200ms var(--ease-out),
-    box-shadow 200ms ease,
-    border-color 200ms ease;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  background:
+    radial-gradient(48% 48% at 96% 100%, rgba(var(--glow, 94, 132, 251), 0.12), transparent 72%),
+    #ffffff;
+  /* 过渡属性白名单仅 transform + opacity：颜色 / 边框 / 阴影变化瞬时生效 */
+  transition: transform 200ms var(--ease-out);
 }
 .dark .chat-gs-card {
-  border-color: rgba(255, 255, 255, 0.09);
-  background: #121826;
+  border-color: rgba(255, 255, 255, 0.08);
+  background:
+    radial-gradient(48% 48% at 96% 100%, rgba(var(--glow, 94, 132, 251), 0.14), transparent 72%),
+    #12151c;
 }
 .chat-gs-card:active {
-  transform: scale(0.98);
-  transition-duration: 120ms;
+  transform: scale(0.97);
+  transition-duration: 160ms;
 }
 .chat-gs-blue {
   --glow: 94, 132, 251;
-  --glow2: 127, 228, 232;
   --accent-fg: #4a72f5;
   --accent-bg: rgba(94, 132, 251, 0.11);
 }
 .chat-gs-green {
   --glow: 52, 125, 91;
-  --glow2: 154, 212, 173;
   --accent-fg: #2f7a59;
   --accent-bg: rgba(52, 125, 91, 0.11);
 }
 .chat-gs-violet {
   --glow: 115, 96, 238;
-  --glow2: 178, 155, 249;
   --accent-fg: #6d5ce7;
   --accent-bg: rgba(115, 96, 238, 0.11);
 }
 .chat-gs-amber {
   --glow: 204, 94, 40;
-  --glow2: 247, 189, 101;
   --accent-fg: #cc5e28;
   --accent-bg: rgba(204, 94, 40, 0.11);
 }
@@ -1302,28 +1134,11 @@
   --accent-bg: rgba(245, 158, 11, 0.15);
 }
 
-.chat-surface-shell[data-chat-intensity='corner'] .chat-gs-card,
-.chat-surface-shell[data-chat-intensity='mist'] .chat-gs-card {
-  background:
-    radial-gradient(72% 72% at 96% 100%, rgba(var(--glow), 0.18), rgba(var(--glow2), 0.1) 46%, transparent 74%),
-    #ffffff;
-}
-.chat-surface-shell[data-chat-intensity='rich'] .chat-gs-card {
-  background:
-    radial-gradient(92% 78% at 94% 6%, rgba(255, 255, 255, 0.85) 0%, transparent 66%),
-    radial-gradient(88% 82% at 14% 100%, rgba(var(--glow), 0.26), rgba(var(--glow2), 0.16) 52%, transparent 78%),
-    #ffffff;
-}
-.dark .chat-surface-shell .chat-gs-card {
-  background:
-    radial-gradient(80% 76% at 96% 100%, rgba(var(--glow), 0.24), rgba(var(--glow2), 0.08) 46%, transparent 76%),
-    #121826;
-}
 @media (hover: hover) and (pointer: fine) {
   .chat-gs-card:hover {
     transform: translateY(-3px);
-    border-color: rgba(var(--glow), 0.36);
-    box-shadow: 0 18px 36px -16px rgba(var(--glow), 0.26);
+    border-color: rgba(var(--glow, 94, 132, 251), 0.36);
+    box-shadow: 0 18px 36px -16px rgba(var(--glow, 94, 132, 251), 0.26);
   }
   .chat-gs-card:hover .chat-gs-arrow {
     transform: translateX(2px);
@@ -1365,7 +1180,8 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-/* 8. 无障碍减动效：定向关闭流光环/呼吸晕/扫光，思考态改为静态 2px 雾蓝描边 */
+/* 8. 无障碍减动效：定向关闭流光环/呼吸晕/扫光，思考态改为静态 2px 雾蓝描边；
+   快捷卡的过渡与按压反馈一并静止（全局兜底只归零时长，按压位移需域内特判） */
 @media (prefers-reduced-motion: reduce) {
   .ai-think-ring::before,
   .ai-core-halo,
@@ -1375,6 +1191,12 @@
   .ai-live-dot,
   .chat-stream-cursor {
     animation: none !important;
+  }
+  .chat-gs-card {
+    transition: none !important;
+  }
+  .chat-gs-card:active {
+    transform: none;
   }
   .ai-avatar-shell.is-busy {
     box-shadow: 0 0 0 2px rgba(74, 114, 245, 0.35) !important;

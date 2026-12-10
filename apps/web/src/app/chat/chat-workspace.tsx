@@ -109,14 +109,6 @@ const MODELS: Record<ProviderName, { name: string; models: { id: string; label: 
   },
 };
 
-type SurfaceIntensity = 'rich' | 'mist' | 'corner';
-
-const SURFACE_INTENSITY_OPTIONS: { value: SurfaceIntensity; label: string }[] = [
-  { value: 'rich', label: '饱和' },
-  { value: 'mist', label: '轻雾' },
-  { value: 'corner', label: '顶角' },
-];
-
 /** 长按 650ms 防误触删除按钮（clip-path 红色进度填充） */
 function HoldToDeleteButton({ onConfirm }: { onConfirm: () => void }) {
   const [holding, setHolding] = useState(false);
@@ -286,27 +278,6 @@ export default function ChatWorkspace() {
   const [showModelSelector, setShowModelSelector] = useState(false);
   const [showConversationDrawer, setShowConversationDrawer] = useState(false);
   const [showMobileModelDrawer, setShowMobileModelDrawer] = useState(false);
-
-  // 同源三档材质浓度（默认轻雾 mist，与 /home Gradient Series 对齐）
-  const [surfaceIntensity, setSurfaceIntensity] = useState<SurfaceIntensity>('mist');
-  useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem('chat-surface-intensity');
-      if (saved === 'rich' || saved === 'mist' || saved === 'corner') {
-        setSurfaceIntensity(saved);
-      }
-    } catch {
-      // 忽略本地存储不可用环境
-    }
-  }, []);
-  const handleChangeIntensity = useCallback((next: SurfaceIntensity) => {
-    setSurfaceIntensity(next);
-    try {
-      window.localStorage.setItem('chat-surface-intensity', next);
-    } catch {
-      // 忽略
-    }
-  }, []);
 
   // 搜索框的输入内容
   // 用于过滤左侧的历史对话列表
@@ -1064,17 +1035,7 @@ export default function ChatWorkspace() {
       <AppLayout>
         {/* 移动端 main 无确定高度（仅 min-h-screen），h-full 百分比链会失效导致壳体被内容撑爆；
             改为 100dvh 减去固定顶栏/底栏让位（变量来源 AppLayout），桌面端维持 h-full 原链路 */}
-        <div
-          data-chat-intensity={surfaceIntensity}
-          className="chat-surface-shell relative flex min-h-0 w-full h-[calc(100dvh_-_var(--app-mobile-chrome-top)_-_var(--app-mobile-chrome-bottom))] lg:h-full lg:gap-[14px] lg:py-[14px] lg:pr-[18px] lg:pl-[6px]"
-        >
-          {/* 三层叠加极光底（与 /home 同源，对话页克制降噪 60%） */}
-          <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0">
-            <div className="chat-ambient-layer chat-ambient-layer--rich" />
-            <div className="chat-ambient-layer chat-ambient-layer--mist" />
-            <div className="chat-ambient-layer chat-ambient-layer--corner" />
-          </div>
-
+        <div className="chat-surface-shell relative flex min-h-0 w-full h-[calc(100dvh_-_var(--app-mobile-chrome-top)_-_var(--app-mobile-chrome-bottom))] lg:h-full lg:gap-[14px] lg:py-[14px] lg:pr-[18px] lg:pl-[6px]">
           {/* 左侧悬浮会话栏 */}
           <aside className="relative z-10 hidden lg:flex w-[264px] flex-shrink-0 flex-col gap-[11px] rounded-[26px] border border-white/80 bg-white/80 p-[14px] shadow-[0_18px_42px_-18px_rgba(30,58,138,0.11),0_2px_8px_rgba(15,23,42,0.03),inset_0_1px_0_rgba(255,255,255,0.65)] backdrop-blur-[22px] backdrop-saturate-150 dark:border-white/[0.13] dark:bg-[#0f1420]/80 dark:shadow-[0_22px_48px_-18px_rgba(0,0,0,0.62),inset_0_1px_0_rgba(255,255,255,0.08)]">
             {renderConversationList()}
@@ -1215,36 +1176,8 @@ export default function ChatWorkspace() {
                     <ModeSegmentedControl mode={comparisonMode} onChange={setComparisonMode} id="desktop" />
                   </div>
 
-                  {/* 右段：三档材质浓度切换器 + 工作台入口 + 移动端操作 */}
+                  {/* 右段：工作台入口 + 移动端操作 */}
                   <div className="flex items-center gap-2">
-                    {/* 同源三档材质切换器（饱和 / 轻雾 / 顶角） */}
-                    <div
-                      role="radiogroup"
-                      aria-label="材质浓度"
-                      className="hidden xl:inline-flex rounded-full border border-slate-900/[0.08] bg-slate-100/80 p-[3px] dark:border-white/[0.09] dark:bg-slate-900/75"
-                    >
-                      {SURFACE_INTENSITY_OPTIONS.map((opt) => {
-                        const active = surfaceIntensity === opt.value;
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            onClick={() => handleChangeIntensity(opt.value)}
-                            className={cn(
-                              'min-h-[28px] rounded-full px-2.5 text-[11.5px] font-semibold transition-[background-color,color,transform] duration-[160ms] ease-[var(--ease-out)] active:scale-[0.96]',
-                              active
-                                ? 'bg-white text-slate-900 shadow-[0_2px_6px_rgba(15,23,42,0.08)] dark:bg-[#1c2438] dark:text-slate-100'
-                                : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
                     {/* 移动端专属双 Tab 切换器（ADR-0060）：点击热区严格 >= 44x44px */}
                     {!isCompareMode && hasArtifacts && (
                       <div className="flex lg:hidden items-center p-0.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80">
@@ -1446,10 +1379,10 @@ export default function ChatWorkspace() {
                                       </div>
                                     </div>
 
-                                    <div className="flex items-center justify-between gap-2.5 rounded-[14px] border border-slate-900/[0.06] bg-white/60 py-1.5 pr-1.5 pl-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] group-hover:bg-white/90 group-hover:text-slate-900 dark:border-white/[0.09] dark:bg-white/[0.05] dark:text-slate-300 dark:group-hover:bg-white/[0.11]">
+                                    <div className="flex items-center justify-between gap-2.5 rounded-[14px] border border-slate-900/[0.06] bg-white/60 py-1.5 pr-1.5 pl-3 text-xs font-semibold text-slate-600 group-hover:bg-white/90 group-hover:text-slate-900 dark:border-white/[0.09] dark:bg-white/[0.05] dark:text-slate-300 dark:group-hover:bg-white/[0.11]">
                                       <span>载入模板</span>
                                       <span
-                                        className="chat-gs-arrow flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-200 ease-[var(--ease-out)]"
+                                        className="chat-gs-arrow flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full transition-transform duration-200 ease-[var(--ease-out)]"
                                         style={{
                                           background: 'var(--accent-bg)',
                                           color: 'var(--accent-fg)',
@@ -1528,7 +1461,7 @@ export default function ChatWorkspace() {
                                       aria-pressed={isSelected}
                                       onClick={() => handleSwitchProvider(item.providerKey, item.modelId)}
                                       className={cn(
-                                        'flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] transition-[transform,opacity,box-shadow,border-color] duration-200 ease-[var(--ease-out)] active:scale-95 dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]',
+                                        'flex h-[42px] w-[42px] items-center justify-center rounded-[14px] border bg-[linear-gradient(145deg,rgba(255,255,255,0.96),rgba(244,248,255,0.9))] transition-[transform,opacity] duration-200 ease-[var(--ease-out)] active:scale-[0.97] dark:bg-[linear-gradient(145deg,rgba(30,41,59,0.92),rgba(15,23,42,0.88))]',
                                         isSelected
                                           ? 'opacity-100 border-[#4a72f5]/35 shadow-[0_0_0_2.5px_rgba(94,132,251,0.14),0_8px_18px_-8px_rgba(74,114,245,0.36)]'
                                           : 'opacity-70 border-slate-900/[0.06] dark:border-slate-400/15 [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-100'
@@ -1584,10 +1517,10 @@ export default function ChatWorkspace() {
                                       </div>
                                     </div>
 
-                                    <div className="flex items-center justify-between gap-2.5 rounded-[14px] border border-slate-900/[0.06] bg-white/60 py-1.5 pr-1.5 pl-3 text-xs font-semibold text-slate-600 transition-colors duration-[160ms] group-hover:bg-white/90 group-hover:text-slate-900 dark:border-white/[0.09] dark:bg-white/[0.05] dark:text-slate-300 dark:group-hover:bg-white/[0.11]">
+                                    <div className="flex items-center justify-between gap-2.5 rounded-[14px] border border-slate-900/[0.06] bg-white/60 py-1.5 pr-1.5 pl-3 text-xs font-semibold text-slate-600 group-hover:bg-white/90 group-hover:text-slate-900 dark:border-white/[0.09] dark:bg-white/[0.05] dark:text-slate-300 dark:group-hover:bg-white/[0.11]">
                                       <span>填入模板</span>
                                       <span
-                                        className="chat-gs-arrow flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-200 ease-[var(--ease-out)]"
+                                        className="chat-gs-arrow flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full transition-transform duration-200 ease-[var(--ease-out)]"
                                         style={{
                                           background: 'var(--accent-bg)',
                                           color: 'var(--accent-fg)',

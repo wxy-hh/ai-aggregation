@@ -93,4 +93,21 @@ describe('ChatWorkspace Header 防遮挡自适应顶部间距', () => {
     // 用户消息正常渲染
     expect(screen.getByText('调研一下各个厂商的 token plan 的套餐用量')).toBeInTheDocument();
   });
+
+  it('对话页顶栏不再渲染材质浓度切换器，根节点不携带 data-chat-intensity', () => {
+    const { container } = render(<ChatWorkspace />);
+
+    // 正向对照：顶栏确实渲染了，否则「切换器不存在」会因顶栏缺席而空过成假绿
+    expect(container.querySelector('header')).not.toBeNull();
+    expect(screen.getByTestId('messages-scroll-container')).toBeInTheDocument();
+
+    // 反例自证：切换器角色与三个档位文案全部不存在
+    expect(screen.queryByRole('radiogroup', { name: '材质浓度' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: '饱和' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: '轻雾' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: '顶角' })).toBeNull();
+
+    // 遗留 localStorage 偏好值不再影响外观：不再有节点携带驱动三档的属性
+    expect(container.querySelector('[data-chat-intensity]')).toBeNull();
+  });
 });

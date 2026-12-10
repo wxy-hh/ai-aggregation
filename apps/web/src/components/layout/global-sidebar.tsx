@@ -140,8 +140,9 @@ function RailDuotoneIcon({ id }: { id: string }) {
   }
 }
 
+// 过渡属性白名单仅 transform + opacity：颜色 / 边框 / 阴影变化瞬时生效（ADR-0084 决策 9）
 const utilBtnCls =
-  'w-[38px] h-[38px] rounded-[12px] border border-white/75 bg-white/65 shadow-[0_4px_10px_-6px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.92)] text-slate-600 inline-flex items-center justify-center transition-[transform,color,border-color,background-color,box-shadow] duration-150 ease-[var(--ease-out)] active:scale-[0.94] dark:bg-slate-800/60 dark:border-white/10 dark:text-slate-300 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/30 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_16px_-8px_rgba(74,114,245,0.30)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/95 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]';
+  'w-[38px] h-[38px] rounded-[12px] border border-white/75 bg-white/65 shadow-[0_4px_10px_-6px_rgba(15,23,42,0.10),inset_0_1px_0_rgba(255,255,255,0.92)] text-slate-600 inline-flex items-center justify-center transition-transform duration-150 ease-[var(--ease-out)] active:scale-[0.97] dark:bg-slate-800/60 dark:border-white/10 dark:text-slate-300 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#5e84fb]/30 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:-translate-y-[1px] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_16px_-8px_rgba(74,114,245,0.30)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/95 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]';
 
 export function GlobalSidebar() {
   const pathname = usePathname();
@@ -164,7 +165,7 @@ export function GlobalSidebar() {
   const footerRef = useRef<HTMLDivElement | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 左侧 3×14px 滑动定位针与环境光位置
+  // 左侧 3×14px 滑动定位针位置
   const navRef = useRef<HTMLElement | null>(null);
   const itemRefs = useRef<Record<string, HTMLElement | null>>({});
   const [indicatorY, setIndicatorY] = useState<number | null>(null);
@@ -186,14 +187,16 @@ export function GlobalSidebar() {
 
   const activeTheme = MODULE_THEMES[activeNavId] ?? DEFAULT_THEME;
 
+  // 指示条只在 activeNavId 确实对应一个 is-active 导航项时渲染：
+  // /profile、/admin/* 等路由下 activeNavId 会回退到 'chat'，此时不得把指示条指向未激活项
+  const activeNavHref =
+    activeNavId === 'home' ? '/home' : APP_CONFIGS.find((a) => a.id === activeNavId)?.href;
+  const showIndicator = activeNavHref !== undefined && isActivePath(activeNavHref);
+
   useLayoutEffect(() => {
-    const activeEl = itemRefs.current[activeNavId];
-    if (activeEl) {
-      setIndicatorY(activeEl.offsetTop);
-    } else {
-      setIndicatorY(null);
-    }
-  }, [activeNavId, pinnedApps]);
+    const activeEl = showIndicator ? itemRefs.current[activeNavId] : null;
+    setIndicatorY(activeEl ? activeEl.offsetTop : null);
+  }, [activeNavId, pinnedApps, showIndicator]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -227,51 +230,35 @@ export function GlobalSidebar() {
     <>
       <aside
         aria-label="主导航"
-        className="global-rail-island fixed top-[14px] bottom-[14px] left-[12px] z-45 flex w-[84px] flex-col items-center rounded-[28px] px-[8px] pt-[18px] pb-[16px] select-none transition-[background-color,border-color,box-shadow] duration-[220ms] ease-out"
-        style={
-          {
-            '--rail-accent-a': activeTheme.a,
-            '--rail-accent-b': activeTheme.b,
-            '--rail-glow-rgb': activeTheme.rgb,
-          } as React.CSSProperties
-        }
+        className="global-rail-island fixed top-[14px] bottom-[14px] left-[12px] z-45 flex w-[84px] flex-col items-center rounded-[28px] px-[8px] pt-[18px] pb-[16px] select-none"
       >
-        {/* 侧栏内部跟随激活模块的柔光弥散层 */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-0 overflow-hidden rounded-[inherit]"
-        >
-          <div
-            className="absolute -left-5 top-0 h-[124px] w-[124px] rounded-full transition-[transform,opacity] duration-[260ms] ease-[var(--ease-in-out)]"
-            style={{
-              background: `radial-gradient(circle, rgba(${activeTheme.rgb}, 0.22) 0%, transparent 70%)`,
-              transform: `translateY(${(indicatorY ?? 14) + 58}px)`,
-            }}
-          />
-        </div>
-
         {/* 顶部纯净品牌标识：方案 B 双轨接力环 + 低饱和中性灰 AI STUDIO 字标 */}
         <Link
           href="/home"
           aria-label="返回首页"
           title="返回首页 /home"
-          className="group relative z-10 mb-[18px] flex flex-col items-center gap-[7px] active:scale-[0.96] transition-transform duration-[140ms] ease-[var(--ease-out)]"
+          className="group relative z-10 mb-[18px] flex flex-col items-center gap-[7px] active:scale-[0.97] transition-transform duration-[160ms] ease-[var(--ease-out)]"
         >
-          <SidebarAppLogo accentColor={activeTheme.b} />
+          <SidebarAppLogo />
           <span className="text-[9.5px] font-semibold uppercase leading-none tracking-[0.12em] text-[#64748b] dark:text-[#94a3b8]">
             AI Studio
           </span>
         </Link>
 
-        {/* 独立瓷砖导航栈 + 左侧 3×14px 物理滑动定位针 */}
+        {/* 独立瓷砖导航栈 + 左侧 3×14px 物理滑动定位针
+            定位针必须落在 nav 的内边距盒（= 滚动口）内，否则会被裁掉：
+            `overflow-y-auto` 会把 `overflow-x-visible` 按 CSS 规范降级为 `auto`，
+            负偏移内容既不可滚动也不可见（阶段 5 实测：指示条整条消失）。
+            故把 nav 的内边距盒向左扩 6px（-ml + 等量加宽 + pl 抵消），
+            内容盒与导航项位置保持不变，指示条改挂 left-0。 */}
         <nav
           ref={navRef}
-          className="sidebar-scrollbar relative z-10 flex w-full flex-1 flex-col items-center gap-[10px] overflow-y-auto overflow-x-visible"
+          className="sidebar-scrollbar relative z-10 -ml-[6px] flex w-[calc(100%_+_6px)] flex-1 flex-col items-center gap-[10px] overflow-y-auto pl-[6px]"
         >
           {indicatorY !== null && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute -left-[6px] top-[14px] h-[14px] w-[3px] rounded-full transition-transform duration-[240ms] ease-[var(--ease-in-out)]"
+              className="pointer-events-none absolute left-0 top-[14px] h-[14px] w-[3px] rounded-full transition-transform duration-[200ms] ease-[var(--ease-out)]"
               style={{
                 background: `linear-gradient(180deg, ${activeTheme.a}, ${activeTheme.b})`,
                 transform: `translateY(${indicatorY}px)`,
@@ -303,7 +290,7 @@ export function GlobalSidebar() {
               <span className="rail-tile-box">
                 <RailDuotoneIcon id="home" />
               </span>
-              <span className="rail-nav-caption text-[10.5px] font-medium leading-none tracking-[0.01em] text-[#64748b] transition-colors duration-[180ms] dark:text-[#94a3b8]">
+              <span className="rail-nav-caption text-[10.5px] font-medium leading-none tracking-[0.01em] text-[#64748b] dark:text-[#94a3b8]">
                 首页
               </span>
             </Link>
@@ -351,7 +338,7 @@ export function GlobalSidebar() {
                     <span className="rail-tile-box">
                       {customIcon ?? <app.icon className="h-5 w-5" strokeWidth={1.85} />}
                     </span>
-                    <span className="rail-nav-caption line-clamp-1 px-0.5 text-center text-[10.5px] font-medium leading-none tracking-[0.01em] text-[#64748b] transition-colors duration-[180ms] dark:text-[#94a3b8]">
+                    <span className="rail-nav-caption line-clamp-1 px-0.5 text-center text-[10.5px] font-medium leading-none tracking-[0.01em] text-[#64748b] dark:text-[#94a3b8]">
                       {caption}
                     </span>
                   </Link>
@@ -367,7 +354,7 @@ export function GlobalSidebar() {
             onClick={() => setAppsModal(true)}
             aria-label="打开应用中心"
             title="更多应用"
-            className="group mt-[2px] flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[14px] border border-dashed border-slate-500/30 bg-white/40 text-slate-500 transition-[transform,background-color,border-color,color,box-shadow] duration-200 ease-[var(--ease-out)] active:scale-[0.95] dark:border-slate-400/25 dark:bg-slate-800/35 dark:text-slate-400 [@media(hover:hover)_and_(pointer:fine)]:hover:border-solid [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#4a72f5]/35 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/90 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_18px_-10px_rgba(74,114,245,0.34)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-[#7d98ff]/35 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/85 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]"
+            className="group mt-[2px] flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-[14px] border border-dashed border-slate-500/30 bg-white/40 text-slate-500 transition-transform duration-200 ease-[var(--ease-out)] active:scale-[0.97] dark:border-slate-400/25 dark:bg-slate-800/35 dark:text-slate-400 [@media(hover:hover)_and_(pointer:fine)]:hover:border-solid [@media(hover:hover)_and_(pointer:fine)]:hover:border-[#4a72f5]/35 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white/90 [@media(hover:hover)_and_(pointer:fine)]:hover:text-[#4a72f5] [@media(hover:hover)_and_(pointer:fine)]:hover:shadow-[0_8px_18px_-10px_rgba(74,114,245,0.34)] dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-[#7d98ff]/35 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800/85 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-[#93c5fd]"
           >
             <svg
               width="18"
@@ -377,7 +364,7 @@ export function GlobalSidebar() {
               stroke="currentColor"
               strokeWidth="2"
               strokeLinecap="round"
-              className="transition-transform duration-[240ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:rotate-90"
+              className="transition-transform duration-[200ms] ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:group-hover:rotate-90"
               aria-hidden="true"
             >
               <line x1="12" y1="5" x2="12" y2="19" />
@@ -459,7 +446,7 @@ export function GlobalSidebar() {
             title={`${displayName} · 悬停展开快捷工具`}
             onClick={() => setIsQuickStackOpen(false)}
             className={cn(
-              'relative flex h-[42px] w-[42px] items-center justify-center overflow-hidden rounded-[14px] border transition-[transform,box-shadow,border-color] duration-200 ease-[var(--ease-out)] active:scale-[0.95]',
+              'relative flex h-[42px] w-[42px] items-center justify-center overflow-hidden rounded-[14px] border transition-transform duration-200 ease-[var(--ease-out)] active:scale-[0.97]',
               hasValidAvatar
                 ? 'border-transparent bg-white shadow-[0_8px_18px_-10px_rgba(15,23,42,0.24)] dark:bg-slate-900'
                 : 'border-[#4a72f5]/[0.18] bg-[linear-gradient(145deg,#eef4ff_0%,#dce8ff_100%)] text-[#4a72f5] shadow-[0_8px_18px_-10px_rgba(74,114,245,0.28),inset_0_1px_1px_rgba(255,255,255,0.92)] dark:border-[#7d98ff]/[0.24] dark:bg-[linear-gradient(145deg,#1d2842_0%,#141c30_100%)] dark:text-[#8aa4ff] dark:shadow-[0_8px_18px_-10px_rgba(0,0,0,0.55),inset_0_1px_1px_rgba(255,255,255,0.10)]',
