@@ -24,16 +24,12 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { useAuthStore } from '@/stores/auth-store';
 import { updateProfile } from '@/lib/api/profile';
+import { SOLID_CARD, DIALOG_OVERLAY } from '@/lib/constants/surface-styles';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
-const SOLID_CARD =
-  'group relative overflow-hidden rounded-[24px] border border-slate-900/[0.06] bg-white shadow-[0_4px_12px_-2px_rgba(15,23,42,0.04),0_2px_6px_-1px_rgba(15,23,42,0.03)] transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_20px_-8px_rgba(15,23,42,0.08),0_4px_10px_-2px_rgba(15,23,42,0.04)] dark:border-white/10 dark:bg-white/[0.04] dark:shadow-none dark:hover:border-white/15';
-
 const DIALOG_SHELL =
   'w-[calc(100vw-32px)] overflow-hidden rounded-[24px] border border-slate-200/80 bg-white/95 p-0 shadow-[0_24px_50px_-12px_rgba(15,23,42,0.25)] backdrop-blur-xl dark:border-white/10 dark:bg-slate-900/95';
-
-const DIALOG_OVERLAY = 'bg-slate-950/45 backdrop-blur-md dark:bg-slate-950/65';
 
 const DIALOG_CANCEL_BUTTON =
   'h-11 rounded-xl border-slate-200/90 text-[#475569] hover:bg-slate-50 dark:border-white/10 dark:text-slate-200 dark:hover:bg-white/10';
@@ -111,14 +107,20 @@ export function ConversationMemoryCard() {
           </p>
         </div>
 
-        <div className="mt-5 flex items-center gap-2">
+        <div className="mt-5 flex items-center gap-2 transition-opacity duration-fast ease-out-expo">
           {isEnabled ? (
-            <span className="inline-flex h-7 items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 text-xs font-semibold text-blue-600 dark:bg-blue-400/10 dark:text-blue-300">
+            <span
+              key="enabled"
+              className="inline-flex h-7 items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 text-xs font-semibold text-blue-600 animate-in fade-in-0 duration-150 motion-reduce:animate-none dark:bg-blue-400/10 dark:text-blue-300"
+            >
               <ShieldCheck className="h-3.5 w-3.5" />
               已开启记忆增强
             </span>
           ) : (
-            <span className="inline-flex h-7 items-center rounded-full bg-slate-500/10 px-2.5 text-xs font-semibold text-slate-500 dark:bg-slate-400/10 dark:text-slate-400">
+            <span
+              key="disabled"
+              className="inline-flex h-7 items-center rounded-full bg-slate-500/10 px-2.5 text-xs font-semibold text-slate-500 animate-in fade-in-0 duration-150 motion-reduce:animate-none dark:bg-slate-400/10 dark:text-slate-400"
+            >
               默认未开启
             </span>
           )}

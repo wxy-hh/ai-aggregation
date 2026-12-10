@@ -7,6 +7,7 @@ import {
   BarChart3,
   Brain,
   Camera,
+  ChevronDown,
   Image as ImageIcon,
   LogIn,
   LogOut,
@@ -170,25 +171,12 @@ function buildProfileViewModel(
     displayName: nickname || username || 'user_unknown',
     email: user?.email || null,
     userId: user?.id ? `UID_${user.id.slice(0, 6).toUpperCase()}` : 'UID_8492015',
-    timezone: '(GMT+08:00) 中国标准时间 - 北京',
+    timezone: 'GMT+8 北京时间',
     bio: '',
     avatar: user?.avatar || DEFAULT_AVATAR,
     membership: '标准版',
     createdAt: user?.createdAt || null,
   };
-}
-
-/** hover 背光：平时隐藏，鼠标移入卡片时淡入（DESIGN.md 7.2 高光流动规范），移动端无 hover 不生效。 */
-function HoverGlow({ className }: { className?: string }) {
-  return (
-    <div
-      aria-hidden
-      className={cn(
-        'pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-blue-400/10 opacity-0 blur-3xl transition-opacity duration-500 group-hover:opacity-100 dark:bg-blue-500/10',
-        className
-      )}
-    />
-  );
 }
 
 /** 扁平功能图标底座：纯色半透明，不叠加模糊，用于卡片标题与统计行。 */
@@ -236,17 +224,21 @@ function ProfileStatField({
   label,
   value,
   mono = false,
+  highlighted = false,
   className,
 }: {
   label: string;
   value: string;
   mono?: boolean;
+  highlighted?: boolean;
   className?: string;
 }) {
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-6 border-b border-slate-900/[0.06] px-2 py-3.5 transition-colors -mx-2 rounded-lg hover:bg-slate-900/[0.03] dark:border-white/[0.08] dark:hover:bg-white/[0.04]',
+        'flex items-center justify-between gap-6 border-b border-slate-900/[0.06] px-2 py-3.5 transition-[background-color,box-shadow] duration-200 ease-out-expo -mx-2 rounded-lg [@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-900/[0.03] dark:border-white/[0.08] [@media(hover:hover)_and_(pointer:fine)]:dark:hover:bg-white/[0.04]',
+        highlighted &&
+          'bg-blue-500/[0.08] ring-1 ring-blue-500/20 dark:bg-blue-400/[0.12] dark:ring-blue-400/25',
         className
       )}
     >
@@ -300,89 +292,114 @@ function UsageStatRow({
   );
 }
 
-/** 额度圆环：瘦身后的细环，去掉外层玻璃罩，数字居中等宽显示。 */
+/** 额度可视化：管理员展示紧凑状态块与累计消耗；普通用户按剩余比例绘制圆环并在 <20% 时切琥珀预警。 */
 function ResourceRing({
   remaining,
   consumed,
   total,
+  totalTokens = 0,
   isAdmin = false,
 }: {
   remaining: number;
   consumed: number;
   total: number;
+  totalTokens?: number;
   isAdmin?: boolean;
 }) {
-  const percent = total > 0 ? (consumed / total) * 100 : 0;
+  if (isAdmin) {
+    return (
+      <div className="rounded-2xl border border-blue-500/15 bg-blue-500/[0.05] px-4 py-4 dark:border-blue-400/15 dark:bg-blue-400/[0.08]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-[#2563EB] dark:bg-blue-400/15 dark:text-[#A8BAFF]">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            管理员 · 无限额度
+          </span>
+          <span className="text-xs text-[#64748B] dark:text-slate-400">无配额限制</span>
+        </div>
+        <div className="mt-4">
+          <p className="text-xs font-medium text-[#64748B] dark:text-slate-400">累计 Token 消耗</p>
+          <p className="mt-1 flex items-baseline gap-1.5 font-[var(--font-space-grotesk)]">
+            <span className="text-[28px] font-bold leading-none tracking-tight tabular-nums text-[#0F172A] dark:text-white">
+              {formatNumber(totalTokens)}
+            </span>
+            <span className="text-xs font-medium text-[#64748B] dark:text-slate-400">Tokens</span>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  const remainPercent = total > 0 ? Math.max(0, Math.min(100, (remaining / total) * 100)) : 0;
+  const isLow = total > 0 && remainPercent < 20;
   const radius = 84;
   const circumference = 2 * Math.PI * radius;
-  // 管理员无配额概念，画满环避免空灰圈；普通用户按已结算比例绘制
-  const offset = isAdmin ? 0 : circumference * (1 - Math.min(percent, 100) / 100);
+  const offset = circumference * (1 - remainPercent / 100);
 
   return (
-    <div className="relative mx-auto h-[208px] w-[208px]">
-      <svg viewBox="0 0 200 200" className="h-full w-full -rotate-90">
-        <defs>
-          <linearGradient id="profile-usage-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor={isAdmin ? '#A78BFA' : '#3B82F6'} />
-            <stop offset="100%" stopColor={isAdmin ? '#7C3AED' : '#2563EB'} />
-          </linearGradient>
-        </defs>
-        <circle
-          cx="100"
-          cy="100"
-          r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="8"
-          className="text-slate-900/[0.08] dark:text-white/[0.14]"
-        />
-        <circle
-          cx="100"
-          cy="100"
-          r={radius}
-          fill="none"
-          stroke="url(#profile-usage-gradient)"
-          strokeWidth="8"
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={offset}
-          className="transition-[stroke-dashoffset] duration-700 ease-out"
-          style={{
-            filter: isAdmin
-              ? 'drop-shadow(0 0 6px rgba(139,92,246,0.45))'
-              : 'drop-shadow(0 0 6px rgba(59,130,246,0.45))',
-          }}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-        {isAdmin ? (
-          <>
-            <p className="font-[var(--font-space-grotesk)] text-[26px] font-bold leading-none tracking-tight text-[#0F172A] dark:text-white">
-              无限额度
-            </p>
-            <p className="mt-2 text-xs font-medium text-[#64748B] dark:text-slate-400">
-              管理员 · 无配额限制
-            </p>
-          </>
-        ) : (
-          <>
-            <p className="text-[11px] font-semibold tracking-[0.14em] text-[#94A3B8] dark:text-slate-500">
-              剩余额度
-            </p>
-            <p className="mt-1.5 font-[var(--font-space-grotesk)] text-[38px] font-bold leading-none tracking-tight tabular-nums text-[#0F172A] dark:text-white">
-              {remaining.toLocaleString()}
-            </p>
-            <div className="mt-3 flex items-center gap-1.5">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#2563EB] shadow-[0_0_6px_rgba(37,99,235,0.6)]" />
-              <span className="text-xs font-medium tabular-nums text-[#64748B] dark:text-slate-400">
-                已结算 {consumed.toLocaleString()}
-              </span>
-            </div>
-            <p className="mt-1 text-xs tabular-nums text-[#94A3B8] dark:text-slate-500">
-              共 {total.toLocaleString()} 统一额度
-            </p>
-          </>
-        )}
+    <div>
+      <div className="relative mx-auto h-[196px] w-[196px]">
+        <svg viewBox="0 0 200 200" className="h-full w-full -rotate-90">
+          <defs>
+            <linearGradient id="profile-usage-gradient" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor={isLow ? '#F59E0B' : '#3B82F6'} />
+              <stop offset="100%" stopColor={isLow ? '#EA580C' : '#2563EB'} />
+            </linearGradient>
+          </defs>
+          <circle
+            cx="100"
+            cy="100"
+            r={radius}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="8"
+            className="text-slate-900/[0.08] dark:text-white/[0.14]"
+          />
+          <circle
+            cx="100"
+            cy="100"
+            r={radius}
+            fill="none"
+            stroke="url(#profile-usage-gradient)"
+            strokeWidth="8"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={offset}
+            className="transition-[stroke-dashoffset] duration-500 ease-out-expo motion-reduce:transition-none"
+            style={{
+              filter: isLow
+                ? 'drop-shadow(0 0 6px rgba(245,158,11,0.45))'
+                : 'drop-shadow(0 0 6px rgba(59,130,246,0.45))',
+            }}
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+          <p className="text-[11px] font-semibold tracking-[0.14em] text-[#94A3B8] dark:text-slate-500">
+            {isLow ? '剩余额度偏低' : '剩余额度'}
+          </p>
+          <p
+            className={cn(
+              'mt-1.5 font-[var(--font-space-grotesk)] text-[34px] font-bold leading-none tracking-tight tabular-nums',
+              isLow ? 'text-amber-600 dark:text-amber-400' : 'text-[#0F172A] dark:text-white'
+            )}
+          >
+            {remaining.toLocaleString()}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-slate-900/[0.03] px-3 py-2.5 dark:bg-white/[0.04]">
+        <div className="text-center">
+          <p className="text-[11px] text-[#94A3B8] dark:text-slate-500">已结算</p>
+          <p className="mt-0.5 font-[var(--font-space-grotesk)] text-sm font-semibold tabular-nums text-[#0F172A] dark:text-slate-100">
+            {consumed.toLocaleString()}
+          </p>
+        </div>
+        <div className="border-l border-slate-900/[0.06] text-center dark:border-white/[0.08]">
+          <p className="text-[11px] text-[#94A3B8] dark:text-slate-500">总额度</p>
+          <p className="mt-0.5 font-[var(--font-space-grotesk)] text-sm font-semibold tabular-nums text-[#0F172A] dark:text-slate-100">
+            {total.toLocaleString()}
+          </p>
+        </div>
       </div>
     </div>
   );
@@ -402,10 +419,12 @@ function EditProfileDialog({
   open,
   onOpenChange,
   value,
+  onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   value: ProfileViewModel;
+  onSaved?: (changedLabels: string[]) => void;
 }) {
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
@@ -421,12 +440,16 @@ function EditProfileDialog({
   const handleSave = async () => {
     setSaving(true);
     try {
+      const changedLabels: string[] = [];
+      if (draft.fullName.trim() !== value.fullName.trim()) changedLabels.push('昵称');
+      if (draft.username.trim() !== value.username.trim()) changedLabels.push('用户名');
       await updateProfile({
         username: draft.username,
         name: draft.fullName,
       });
       await fetchUser();
       toast.success('个人资料已更新');
+      onSaved?.(changedLabels);
       onOpenChange(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '更新失败');
@@ -556,15 +579,11 @@ function AvatarEditor({
 
   return (
     <>
-      <div
-        role="button"
-        tabIndex={0}
+      <button
+        type="button"
         aria-label="更换头像"
-        className="group relative w-fit cursor-pointer rounded-full outline-none transition-transform duration-200 hover:scale-[1.03] focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+        className="group relative w-fit cursor-pointer rounded-full outline-none transition-transform duration-fast ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:hover:scale-[1.03] active:scale-[0.97] motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
         onClick={() => fileInputRef.current?.click()}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-        }}
       >
         <img
           src={avatarSrc}
@@ -572,14 +591,14 @@ function AvatarEditor({
           className="h-32 w-32 rounded-full object-cover shadow-[0_10px_28px_-10px_rgba(15,23,42,0.35)] ring-4 ring-white/90 sm:h-36 sm:w-36 dark:ring-white/15"
         />
         {/* hover 遮罩（桌面端增强） */}
-        <div className="absolute inset-0 flex items-center justify-center rounded-full bg-slate-950/0 transition-colors duration-200 group-hover:bg-slate-950/30">
-          <Camera className="h-6 w-6 text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
-        </div>
+        <span className="absolute inset-0 flex items-center justify-center rounded-full bg-slate-950/0 transition-colors duration-200 [@media(hover:hover)_and_(pointer:fine)]:group-hover:bg-slate-950/30">
+          <Camera className="h-6 w-6 text-white opacity-0 transition-opacity duration-200 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100" />
+        </span>
         {/* 常驻相机角标：移动端无 hover，保证可发现性 */}
         <span className="absolute bottom-0.5 right-0.5 flex h-8 w-8 items-center justify-center rounded-full bg-[#2563EB] text-white shadow-[0_4px_10px_rgba(37,99,235,0.4)] ring-[3px] ring-white dark:ring-slate-900">
           <Camera className="h-3.5 w-3.5" />
         </span>
-      </div>
+      </button>
 
       <input
         ref={fileInputRef}
@@ -650,10 +669,12 @@ function EmailBindingDialog({
   open,
   onOpenChange,
   currentEmail,
+  onSaved,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   currentEmail: string | null;
+  onSaved?: (changedLabels: string[]) => void;
 }) {
   const fetchUser = useAuthStore((s) => s.fetchUser);
   const [email, setEmail] = useState('');
@@ -712,6 +733,7 @@ function EmailBindingDialog({
       await bindEmail(trimmedEmail, code.trim());
       await fetchUser();
       toast.success('邮箱绑定成功');
+      onSaved?.(['邮箱']);
       onOpenChange(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '绑定失败，请重试');
@@ -732,8 +754,8 @@ function EmailBindingDialog({
           'bg-white/90 backdrop-blur-2xl backdrop-saturate-150',
           'shadow-[0_30px_60px_-20px_rgba(15,23,42,0.25),0_10px_30px_-15px_rgba(59,130,246,0.15)]',
           'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-bottom-4',
-          'data-[state=closed]:animate-out data-[state=closed]:fade-out-0',
-          'duration-300',
+          'data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-bottom-4',
+          'ease-[var(--ease-drawer)] data-[state=open]:duration-[260ms] data-[state=closed]:duration-200',
           'lg:inset-x-auto lg:bottom-auto lg:left-[50%] lg:top-[50%] lg:w-[calc(100vw-2rem)] lg:max-w-[480px] lg:-translate-x-1/2 lg:-translate-y-1/2',
           'lg:rounded-[24px] lg:pb-0',
           // 居中断点：入场关键帧会覆盖 -translate-x/y-1/2，居中位移必须烘进关键帧
@@ -937,7 +959,22 @@ export function ProfileShell() {
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [expandedFeature, setExpandedFeature] = useState<ProfileUsageItem['feature'] | null>(null);
+  const [highlightedFields, setHighlightedFields] = useState<string[]>([]);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fetchingUsageRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const triggerFieldHighlight = (labels: string[]) => {
+    if (labels.length === 0) return;
+    setHighlightedFields(labels);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedFields([]), 320);
+  };
 
   const profile = useMemo(() => buildProfileViewModel(user), [user]);
   const isAdminUser = user?.role === 'admin';
@@ -948,8 +985,7 @@ export function ProfileShell() {
     { label: '用户名', value: profile.username },
     ...(profile.email ? [{ label: '邮箱', value: profile.email }] : []),
     ...(joinDate ? [{ label: '注册时间', value: joinDate }] : []),
-    // 时区文案最长，独占整行避免两列网格内被截断
-    { label: '所属时区', value: profile.timezone, span: true },
+    { label: '所属时区', value: profile.timezone },
   ];
   // 剩余额度仅来自统一额度账户，避免用户资料快照与真实账本混用。
   const tokenRemaining = isAdminUser ? Infinity : (usage?.tokenRemaining ?? 0);
@@ -1051,9 +1087,11 @@ export function ProfileShell() {
                 <strong className="font-semibold text-[#0F172A] dark:text-white">已登录</strong>
               </span>
               <span className="inline-flex h-9 items-center gap-2 rounded-full border border-slate-900/[0.06] bg-white/80 px-3.5 text-[13px] shadow-sm backdrop-blur-sm dark:border-white/10 dark:bg-white/[0.06]">
-                <span className="text-[#94A3B8] dark:text-slate-400">文本/语音额度</span>
+                <span className="text-[#94A3B8] dark:text-slate-400">
+                  {isAdminUser ? '身份权限' : '文本/语音额度'}
+                </span>
                 <strong className="font-[var(--font-space-grotesk)] font-bold tabular-nums text-[#2563EB] dark:text-[#A8BAFF]">
-                  {isAdminUser ? '无限额度' : tokenRemaining.toLocaleString()}
+                  {isAdminUser ? '管理员 · 无限额度' : tokenRemaining.toLocaleString()}
                 </strong>
               </span>
             </div>
@@ -1062,7 +1100,6 @@ export function ProfileShell() {
           <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,0.82fr)]">
             <section className="space-y-6">
               <div className={cn(GLASS_CARD, 'p-6 sm:p-8')}>
-                <HoverGlow />
                 <div
                   className={cn(
                     'flex flex-col gap-4 border-b pb-5 sm:flex-row sm:items-center sm:justify-between',
@@ -1106,6 +1143,7 @@ export function ProfileShell() {
                       <ProfileStatField
                         key={field.label}
                         {...field}
+                        highlighted={highlightedFields.includes(field.label)}
                         className={
                           field.span ||
                           (profileFields.length % 2 === 1 && index === profileFields.length - 1)
@@ -1122,7 +1160,6 @@ export function ProfileShell() {
 
               <div className="grid gap-6 md:grid-cols-2">
                 <div className={cn(SOLID_CARD, 'flex h-full flex-col p-6')}>
-                    <HoverGlow />
                     <div className="flex items-center gap-3">
                       <CardIconChip accent="indigo">
                         <Mail className="h-4 w-4" />
@@ -1164,26 +1201,40 @@ export function ProfileShell() {
 
                   <ConversationMemoryCard />
 
-                  <div className={cn(SOLID_CARD, 'flex h-full flex-col p-6')}>
-                    <HoverGlow />
-                    <div className="flex items-center gap-3">
-                      <CardIconChip accent="slate">
-                        <LogOut className="h-4 w-4" />
-                      </CardIconChip>
-                      <h3 className="font-[var(--font-space-grotesk)] text-lg font-semibold tracking-tight text-[#0F172A] dark:text-white">
-                        安全退出
-                      </h3>
+                  <div
+                    className={cn(
+                      SOLID_CARD,
+                      'flex h-full flex-col p-6',
+                      isAdminUser && 'md:col-span-2 md:flex-row md:items-center md:justify-between md:gap-6'
+                    )}
+                  >
+                    <div>
+                      <div className="flex items-center gap-3">
+                        <CardIconChip accent="slate">
+                          <LogOut className="h-4 w-4" />
+                        </CardIconChip>
+                        <h3 className="font-[var(--font-space-grotesk)] text-lg font-semibold tracking-tight text-[#0F172A] dark:text-white">
+                          安全退出
+                        </h3>
+                      </div>
+                      <p
+                        className={cn(
+                          'mt-3 text-sm leading-relaxed text-[#64748B] dark:text-slate-400',
+                          isAdminUser ? 'mb-5 md:mb-0' : 'mb-5'
+                        )}
+                      >
+                        结束当前的会话并清除本地缓存。建议在公用设备上使用。
+                      </p>
                     </div>
-                    <p className="mb-5 mt-3 text-sm leading-relaxed text-[#64748B] dark:text-slate-400">
-                      结束当前的会话并清除本地缓存。建议在公用设备上使用。
-                    </p>
                     <Button
                       type="button"
                       variant="outline"
                       onClick={() => void logout()}
                       className={cn(
                         OUTLINE_BUTTON,
-                        'mt-auto sm:w-auto sm:min-w-[200px] sm:self-start'
+                        isAdminUser
+                          ? 'mt-auto shrink-0 sm:w-auto sm:min-w-[180px] sm:self-start md:mt-0 md:self-center'
+                          : 'mt-auto sm:w-auto sm:min-w-[200px] sm:self-start'
                       )}
                     >
                       <LogOut className="mr-2 h-4 w-4" />
@@ -1198,7 +1249,6 @@ export function ProfileShell() {
                       'flex h-full flex-col border-red-200/70 p-6 dark:border-red-900/40 dark:bg-red-950/[0.06]'
                     )}
                   >
-                    <HoverGlow className="bg-red-400/10 dark:bg-red-500/10" />
                     <div className="flex items-center gap-3">
                       <CardIconChip accent="red">
                         <AlertTriangle className="h-4 w-4" />
@@ -1227,7 +1277,6 @@ export function ProfileShell() {
             </section>
 
             <aside className={cn(GLASS_CARD, 'p-6 sm:p-7 xl:sticky xl:top-8 xl:self-start')}>
-              <HoverGlow />
               <div className={cn('flex items-center gap-3 border-b pb-4', HAIRLINE)}>
                 <CardIconChip>
                   <BarChart3 className="h-4 w-4" />
@@ -1242,18 +1291,21 @@ export function ProfileShell() {
                   remaining={tokenRemaining}
                   consumed={tokenConsumed}
                   total={tokenTotal}
+                  totalTokens={usage?.totalTokens ?? 0}
                   isAdmin={isAdminUser}
                 />
               </div>
 
-              <div className="mt-7">
-                <UsageStatRow
-                  icon={<MessageSquare className="h-4 w-4" />}
-                  label="Token 总消耗"
-                  amount={formatNumber(usage?.totalTokens ?? 0)}
-                  unit="Tokens"
-                  accent="blue"
-                />
+              <div className={cn(isAdminUser ? 'mt-5' : 'mt-7')}>
+                {!isAdminUser ? (
+                  <UsageStatRow
+                    icon={<MessageSquare className="h-4 w-4" />}
+                    label="Token 总消耗"
+                    amount={formatNumber(usage?.totalTokens ?? 0)}
+                    unit="Tokens"
+                    accent="blue"
+                  />
+                ) : null}
                 <UsageStatRow
                   icon={<Mic className="h-4 w-4" />}
                   label="语音转写时长"
@@ -1292,115 +1344,132 @@ export function ProfileShell() {
                     </div>
                   ) : usage?.features.length ? (
                     <div className="space-y-3">
-                      {usage.features.map((item) => (
-                        <div
-                          key={item.feature}
-                          className="rounded-2xl border border-slate-900/[0.06] bg-white/55 px-4 py-3.5 transition-colors hover:bg-white/85 dark:border-white/10 dark:bg-white/[0.04] dark:hover:bg-white/[0.07]"
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <div className="flex min-w-0 items-center gap-3">
+                      {usage.features.map((item) => {
+                        const isExpanded = expandedFeature === item.feature;
+                        return (
+                          <div
+                            key={item.feature}
+                            className="rounded-2xl border border-slate-900/[0.06] bg-slate-50/80 px-4 py-3.5 transition-colors duration-fast [@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-100/80 dark:border-white/10 dark:bg-white/[0.03] [@media(hover:hover)_and_(pointer:fine)]:dark:hover:bg-white/[0.06]"
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedFeature((current) =>
+                                  current === item.feature ? null : item.feature
+                                )
+                              }
+                              className="flex w-full items-start gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-2 rounded-xl"
+                            >
                               <UsageIcon feature={item.feature} />
-                              <div className="min-w-0">
-                                <span className="block truncate text-sm font-semibold text-[#0F172A] dark:text-slate-100">
-                                  {item.label}
-                                </span>
-                                <span className="mt-0.5 block text-xs text-[#94A3B8] dark:text-slate-400">
-                                  {getUsageSourceLabel(item.sourceKind)}
-                                </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-baseline justify-between gap-3">
+                                  <span className="min-w-0 truncate text-sm font-semibold text-[#0F172A] dark:text-slate-100">
+                                    {item.label}
+                                  </span>
+                                  <strong className="shrink-0 text-sm font-semibold tabular-nums text-[#0F172A] dark:text-slate-100">
+                                    {formatUsageValue(item)}
+                                  </strong>
+                                </div>
+                                <div className="mt-1 flex items-center justify-between gap-2">
+                                  <span className="truncate whitespace-nowrap text-xs text-[#94A3B8] dark:text-slate-400">
+                                    {getUsageSourceLabel(item.sourceKind)}
+                                  </span>
+                                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[#2563EB] dark:text-[#A8BAFF]">
+                                    {isExpanded ? '收起明细' : '展开明细'}
+                                    <ChevronDown
+                                      className={cn(
+                                        'h-3.5 w-3.5 transition-transform duration-200 ease-out-expo motion-reduce:transition-none',
+                                        isExpanded && 'rotate-180'
+                                      )}
+                                    />
+                                  </span>
+                                </div>
                               </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-2.5">
-                              <strong className="text-sm font-semibold tabular-nums text-[#475569] dark:text-slate-300">
-                                {formatUsageValue(item)}
-                              </strong>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                onClick={() =>
-                                  setExpandedFeature((current) =>
-                                    current === item.feature ? null : item.feature
-                                  )
-                                }
-                                className="h-9 rounded-lg px-2.5 text-xs font-medium text-[#2563EB] hover:bg-blue-500/[0.08] dark:text-[#A8BAFF] dark:hover:bg-white/[0.06]"
-                              >
-                                {expandedFeature === item.feature ? '收起明细' : '展开明细'}
-                              </Button>
+                            </button>
+
+                            <div
+                              className={cn(
+                                'grid transition-[grid-template-rows,opacity] duration-200 ease-out-expo motion-reduce:transition-none',
+                                isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                              )}
+                            >
+                              <div className="overflow-hidden">
+                                <div className="mt-3.5 space-y-3 rounded-xl border border-slate-900/[0.06] bg-white/85 px-3.5 py-3 text-xs text-slate-600 dark:border-white/10 dark:bg-slate-900/40 dark:text-slate-300">
+                                  {item.details && item.details.length > 0 ? (
+                                    <div className="space-y-2">
+                                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                        分项明细
+                                      </div>
+                                      <div className="space-y-1.5">
+                                        {item.details.map((detail) => (
+                                          <div
+                                            key={detail.key}
+                                            className="flex items-center justify-between gap-3 rounded-lg bg-slate-50/80 px-3 py-2 dark:bg-white/[0.04]"
+                                          >
+                                            <span className="min-w-0 truncate font-medium text-slate-800 dark:text-slate-100">
+                                              {detail.label}
+                                            </span>
+                                            <span className="shrink-0 tabular-nums text-slate-600 dark:text-slate-300">
+                                              {detail.sourceKind === 'audio_seconds'
+                                                ? formatDurationSeconds(detail.audioSeconds)
+                                                : detail.sourceKind === 'tasks'
+                                                  ? formatTaskCount(detail.taskCount)
+                                                  : formatTokenCount(detail.totalTokens)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  ) : null}
+                                  <div className="grid gap-3 sm:grid-cols-3">
+                                    <div>
+                                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                        统计方式
+                                      </div>
+                                      <div className="mt-1 font-medium text-slate-800 dark:text-slate-100">
+                                        {getUsageSourceLabel(item.sourceKind)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                        Token 消耗
+                                      </div>
+                                      <div className="mt-1 font-medium tabular-nums text-slate-800 dark:text-slate-100">
+                                        {formatTokenCount(item.totalTokens)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                        语音转写时长
+                                      </div>
+                                      <div className="mt-1 font-medium tabular-nums text-slate-800 dark:text-slate-100">
+                                        {formatDurationSeconds(item.audioSeconds)}
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                        媒体任务次数
+                                      </div>
+                                      <div className="mt-1 font-medium tabular-nums text-slate-800 dark:text-slate-100">
+                                        {formatTaskCount(item.taskCount)}
+                                      </div>
+                                    </div>
+                                    <div className="sm:col-span-2">
+                                      <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                        说明
+                                      </div>
+                                      <div className="mt-1 font-medium text-slate-800 dark:text-slate-100">
+                                        Token、音频时长与图片/视频任务分别统计；图片和视频任务不会占用文本/语音额度。
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
                             </div>
                           </div>
-                          {expandedFeature === item.feature ? (
-                            <div className="mt-3.5 space-y-3 rounded-xl border border-slate-900/[0.06] bg-slate-50/70 px-3.5 py-3 text-xs text-slate-600 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-300">
-                              {item.details && item.details.length > 0 ? (
-                                <div className="space-y-2">
-                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    分项明细
-                                  </div>
-                                  <div className="space-y-1.5">
-                                    {item.details.map((detail) => (
-                                      <div
-                                        key={detail.key}
-                                        className="flex items-center justify-between gap-3 rounded-lg bg-white/70 px-3 py-2 dark:bg-white/[0.04]"
-                                      >
-                                        <span className="min-w-0 truncate font-medium text-slate-800 dark:text-slate-100">
-                                          {detail.label}
-                                        </span>
-                                        <span className="shrink-0 tabular-nums text-slate-600 dark:text-slate-300">
-                                          {detail.sourceKind === 'audio_seconds'
-                                            ? formatDurationSeconds(detail.audioSeconds)
-                                            : detail.sourceKind === 'tasks'
-                                              ? formatTaskCount(detail.taskCount)
-                                              : formatTokenCount(detail.totalTokens)}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
-                              ) : null}
-                              <div className="grid gap-3 sm:grid-cols-3">
-                                <div>
-                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    统计方式
-                                  </div>
-                                  <div className="mt-1 font-medium text-slate-800 dark:text-slate-100">
-                                    {getUsageSourceLabel(item.sourceKind)}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    Token 消耗
-                                  </div>
-                                  <div className="mt-1 font-medium tabular-nums text-slate-800 dark:text-slate-100">
-                                    {formatTokenCount(item.totalTokens)}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    语音转写时长
-                                  </div>
-                                  <div className="mt-1 font-medium tabular-nums text-slate-800 dark:text-slate-100">
-                                    {formatDurationSeconds(item.audioSeconds)}
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    媒体任务次数
-                                  </div>
-                                  <div className="mt-1 font-medium tabular-nums text-slate-800 dark:text-slate-100">
-                                    {formatTaskCount(item.taskCount)}
-                                  </div>
-                                </div>
-                                <div className="sm:col-span-2">
-                                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                    说明
-                                  </div>
-                                  <div className="mt-1 font-medium text-slate-800 dark:text-slate-100">
-                                    Token、音频时长与图片/视频任务分别统计；图片和视频任务不会占用文本/语音额度。
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          ) : null}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="flex flex-col items-center gap-2.5 rounded-2xl border border-dashed border-slate-300/80 px-4 py-8 text-center dark:border-white/10">
@@ -1419,11 +1488,17 @@ export function ProfileShell() {
         </div>
       </div>
 
-      <EditProfileDialog open={isEditOpen} onOpenChange={setIsEditOpen} value={profile} />
+      <EditProfileDialog
+        open={isEditOpen}
+        onOpenChange={setIsEditOpen}
+        value={profile}
+        onSaved={triggerFieldHighlight}
+      />
       <EmailBindingDialog
         open={isEmailOpen}
         onOpenChange={setIsEmailOpen}
         currentEmail={profile.email}
+        onSaved={triggerFieldHighlight}
       />
       {!isAdminUser ? (
         <DeleteAccountDialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen} />

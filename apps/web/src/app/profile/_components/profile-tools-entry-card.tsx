@@ -14,27 +14,27 @@ import React from 'react';
 import Link from 'next/link';
 import { ChevronRight, Wrench } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { SOLID_CARD } from '@/lib/constants/surface-styles';
+import { INTERACTIVE_SOLID_CARD } from '@/lib/constants/surface-styles';
 
 export function ProfileToolsEntryCard() {
   return (
     <Link
       href="/tools"
       aria-label="前往我的工具工作台"
-      className={cn(SOLID_CARD, 'flex items-center gap-4 p-6')}
+      className={cn(INTERACTIVE_SOLID_CARD, 'flex items-center gap-4 p-6')}
     >
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300">
         <Wrench className="h-5 w-5" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block font-heading text-xl font-bold tracking-tight text-foreground">
+        <span className="block font-heading text-lg font-semibold tracking-tight text-foreground">
           我的工具
         </span>
         <span className="mt-0.5 block text-[13px] text-muted-foreground">
           管理私有 Webhook 接口与 MCP 服务，扩展智能体可调用的外部能力
         </span>
       </span>
-      <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+      <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground transition-transform duration-200 ease-out-expo [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0.5 motion-reduce:transition-none" />
     </Link>
   );
 }
