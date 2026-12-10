@@ -1094,10 +1094,16 @@ export default function ChatWorkspace() {
                     <h1
                       title={currentTitle}
                       className={cn(
-                        'max-w-[160px] sm:max-w-[200px] truncate text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-100',
-                        // 窄屏两行布局下标题独占整行，取消 160/200px 设计上限，交由 truncate 兜底
-                        'max-[599px]:max-w-none max-[599px]:min-w-0 max-[599px]:flex-1',
-                        hasArtifacts && 'max-[1023px]:max-w-none max-[1023px]:min-w-0 max-[1023px]:flex-1'
+                        'truncate text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-100',
+                        // 宽度上限必须与换行断点成对给出，二者不能同时用 sm:：
+                        // ① 无产物页签：<600px 独占整行不设上限；≥600px 用 160/200px 设计上限。
+                        // ② 有产物页签：<1024px 独占整行不设上限；≥1024px 仍用 200px 设计上限。
+                        // 关键：产物态上限不能用 sm:（min-width:640px）——它与 max-[1023px] 在 640–1023px
+                        // 区间同时命中，而 Tailwind 把命名 sm: 排在任意 max- 变体之后，会反压 max-w-none，
+                        // 标题在两行布局里仍被截回 200px（实测 768px 产物态标题宽 200）。
+                        hasArtifacts
+                          ? 'max-[1023px]:max-w-none max-[1023px]:min-w-0 max-[1023px]:flex-1 min-[1024px]:max-w-[200px]'
+                          : 'max-w-[160px] sm:max-w-[200px] max-[599px]:max-w-none max-[599px]:min-w-0 max-[599px]:flex-1'
                       )}
                     >
                       {currentTitle}
