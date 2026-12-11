@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => {
     kbFindUnique: vi.fn(),
     kbUpdate: vi.fn(),
     kbDelete: vi.fn(),
+    queryRaw: vi.fn(),
+    transaction: vi.fn(),
     docAggregate: vi.fn(),
     docFindMany: vi.fn(),
     faqCount: vi.fn(),
@@ -28,6 +30,18 @@ vi.mock('@/lib/auth/get-current-user', () => ({
 
 vi.mock('@repo/db', () => ({
   prisma: {
+    $transaction: vi.fn(async (fn: any) => {
+      mocks.transaction();
+      return fn({
+        $queryRaw: mocks.queryRaw,
+        knowledgeBase: {
+          delete: mocks.kbDelete,
+        },
+        document: {
+          findMany: mocks.docFindMany,
+        },
+      });
+    }),
     knowledgeBase: {
       findUnique: mocks.kbFindUnique,
       update: mocks.kbUpdate,
@@ -266,10 +280,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
 
   describe('DELETE /api/knowledge-bases/[id]', () => {
     it('跨用户删除他人知识库返回 404', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_other',
-        userId: 'user_other',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([]);
 
       const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_other', {
         method: 'DELETE',
@@ -281,10 +292,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
     });
 
     it('正常删除属于自己的知识库', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([]);
       mocks.kbDelete.mockResolvedValueOnce({ id: 'kb_1' });
 
@@ -300,10 +308,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
     });
 
     it('删除时回收该库文档的存储资产：源资产与衍生正文都被清除', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_docx',
@@ -324,11 +329,8 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       expect(mocks.storageDelete).toHaveBeenCalledTimes(2);
     });
 
-    it('先查询文档算键、再删库行、删库成功后再回收存储资产', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+    it('事务内行锁并查文档算键、再删库行、提交后再回收存储资产', async () => {
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_md',
@@ -343,6 +345,14 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       });
       await DELETE(req, { params: Promise.resolve({ id: 'kb_1' }) });
 
+      expect(mocks.transaction).toHaveBeenCalledTimes(1);
+      const [sqlStrings, ...sqlParams] = mocks.queryRaw.mock.calls[0];
+      expect(sqlStrings.join(' ')).toContain('knowledge_bases');
+      expect(sqlStrings.join(' ')).toContain('FOR UPDATE');
+      expect(sqlParams).toEqual(['kb_1', 'user_1']);
+      expect(mocks.queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.docFindMany.mock.invocationCallOrder[0]
+      );
       expect(mocks.docFindMany.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.kbDelete.mock.invocationCallOrder[0]
       );
@@ -353,10 +363,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
 
     it('数据库删除知识库失败时返回 500 且不销毁任何对象存储原件', async () => {
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_docx',
@@ -377,11 +384,31 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       consoleErrorSpy.mockRestore();
     });
 
-    it('Markdown 文档不产生衍生正文键（只回收源资产）', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
+    it('并发重复删除触发 Prisma P2025 时返回 404 且不销毁对象存储', async () => {
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          id: 'doc_1',
+          sourceType: 'file',
+          storageKey: 'docs/user_1/doc_1/v1/a.pdf',
+        },
+      ]);
+      mocks.kbDelete.mockRejectedValueOnce(
+        Object.assign(new Error('Record to delete does not exist.'), { code: 'P2025' })
+      );
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1', {
+        method: 'DELETE',
       });
+      const res = await DELETE(req, { params: Promise.resolve({ id: 'kb_1' }) });
+
+      expect(res.status).toBe(404);
+      expect(mocks.storageDelete).not.toHaveBeenCalled();
+      expect(mocks.storageFactoryCalls).toBe(0);
+    });
+
+    it('Markdown 文档不产生衍生正文键（只回收源资产）', async () => {
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_md',
@@ -401,10 +428,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
     });
 
     it('已软删文档的存储原件同样被回收（回收范围含软删文档）', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_deleted',
@@ -431,10 +455,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
     });
     it('全部回收成功时不产生残留告警日志', async () => {
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_ok',
@@ -455,10 +476,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
     });
 
     it('删除无文档的知识库不依赖存储可用性（空库无需初始化存储客户端）', async () => {
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_empty',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_empty' }]);
       mocks.docFindMany.mockResolvedValueOnce([]);
       mocks.kbDelete.mockResolvedValueOnce({ id: 'kb_empty' });
       // 存储客户端初始化会抛错（配置缺失场景）
@@ -478,10 +496,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
 
     it('存储客户端初始化失败不阻断删除，全部对象记为残留', async () => {
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_1',
@@ -517,10 +532,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
 
     it('存储回收失败不阻断删除，并回报残留数量与失败对象', async () => {
       const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      mocks.kbFindUnique.mockResolvedValueOnce({
-        id: 'kb_1',
-        userId: 'user_1',
-      });
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
       mocks.docFindMany.mockResolvedValueOnce([
         {
           id: 'doc_ok_1',

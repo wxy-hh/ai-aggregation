@@ -195,42 +195,51 @@ function collectStorageKeysToReclaim(
 /**
  * 删除指定知识库
  *
- * 先查询该库全部文档算出待回收键集，随后删除库行（数据库级联清除从属数据），
- * 删库成功后再回收对象存储资产。顺序不可颠倒：库行失败时不销毁原件，而库行一旦成功即依赖内存中已算出的键集回收。
+ * 在同一数据库事务内使用行锁（SELECT ... FOR UPDATE）并发互斥锁定目标知识库、
+ * 查询全部文档算出待回收键集并执行级联删库，避免并发上传漏算键或并发重复删除报错；
+ * 并发重复删除触发 Prisma P2025 时映射为 404，仅在删库事务提交成功后回收对象存储资产。
  */
 export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
     const user = await getCurrentUser(req);
     const { id } = await context.params;
 
-    const existing = await prisma.knowledgeBase.findUnique({
-      where: { id },
+    // 1. 同一事务内加锁核验归属、算出待回收存储键集并执行级联删库（失败或不存在均不破坏对象存储原件）
+    const txResult = await prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "knowledge_bases" WHERE "id" = ${id} AND "user_id" = ${user.id} FOR UPDATE
+      `;
+      if (lockedRows.length === 0) {
+        return null;
+      }
+
+      const documents = await tx.document.findMany({
+        where: {
+          knowledgeBaseId: id,
+          userId: user.id,
+        },
+        select: {
+          sourceType: true,
+          storageKey: true,
+        },
+      });
+
+      const keys = collectStorageKeysToReclaim(documents);
+
+      await tx.knowledgeBase.delete({
+        where: { id },
+      });
+
+      return { keys };
     });
 
-    if (!existing || existing.userId !== user.id) {
+    if (!txResult) {
       return ApiError.notFound('知识库不存在');
     }
 
-    // 1. 查出该库全部文档行（含已软删），先在内存中算出待回收的存储键
-    const documents = await prisma.document.findMany({
-      where: {
-        knowledgeBaseId: id,
-        userId: user.id,
-      },
-      select: {
-        sourceType: true,
-        storageKey: true,
-      },
-    });
+    const { keys } = txResult;
 
-    const keys = collectStorageKeysToReclaim(documents);
-
-    // 2. 删除库行，数据库级联清除文档 / 切片 / 问答对 / 评测用例（失败则不破坏对象存储原件）
-    await prisma.knowledgeBase.delete({
-      where: { id },
-    });
-
-    // 3. 回收存储资产：失败降级为残留记录，不阻断库删除结果返回（对象存储是外部依赖）
+    // 2. 回收存储资产：失败降级为残留记录，不阻断库删除结果返回（对象存储是外部依赖）
     let reclaimedObjects = 0;
     let residualObjects = 0;
     if (keys.length > 0) {
@@ -274,6 +283,15 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);
+    }
+    // P2025：并发重复删除时库行已被清除，统一映射为 404
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: unknown }).code === 'P2025'
+    ) {
+      return ApiError.notFound('知识库不存在');
     }
     console.error('[knowledge-bases/[id]] 删除知识库失败:', error);
     return ApiError.internalError('删除知识库失败，请稍后重试');

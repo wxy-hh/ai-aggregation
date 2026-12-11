@@ -33,7 +33,7 @@ export function git(root, args, { input, env, allowFail = false } = {}) {
     const stdout = execFileSync('git', args, {
       cwd: root,
       input,
-      encoding: 'utf8',
+      encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
       maxBuffer: 32 * 1024 * 1024,
       env: env ? { ...process.env, ...env } : process.env,
     });

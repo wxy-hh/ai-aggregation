@@ -519,3 +519,158 @@ test('vNext3-Union-9(Schema 7 止血回归): 单次封存双守卫、跨包提�
   assert.match(svcPkg, /未覆盖调用点: deleteKb/, '纯删除鉴权守卫行必须保留调用点切片');
   assert.doesNotMatch(svcPkg, /未覆盖调用点: safeHelper/, '删除邻近函数后注释不得误报未修改函数');
 });
+
+test('vNext3-Union-10: N2 跨包重命名 R 拦截、空白 category、sealedAt 双守卫与 P1-1 删注释 0 误报', async (t) => {
+  // 1) 准备含 2 个 85% 相似未修改跨包文件与待重命名权限文件的测试仓
+  const dir = await makeTempMonorepo(t, 'qa-u-r-');
+  await fs.writeFile(path.join(dir, 'packages/shared/src/util.ts'), [
+    'export function checkAccess(role: string, userId: string) {',
+    '  if (!role) return false;',
+    '  if (!userId) return false;',
+    '  if (role === "admin") return true;',
+    '  if (role === "editor") return true;',
+    '  if (role === "viewer") return false;',
+    '  return false;',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  await fs.writeFile(path.join(dir, 'packages/other/src/sim1.ts'), [
+    'export function calcScore(a: number, b: number, c: number) {',
+    '  const s1 = a * 2;',
+    '  const s2 = b * 3;',
+    '  const s3 = c * 4;',
+    '  return s1 + s2 + s3 + 1;',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  await fs.writeFile(path.join(dir, 'packages/other/src/sim2.ts'), [
+    'export function calcScore(a: number, b: number, c: number) {',
+    '  const s1 = a * 2;',
+    '  const s2 = b * 3;',
+    '  const s3 = c * 4;',
+    '  return s1 + s2 + s3 + 2;',
+    '}',
+    '',
+  ].join('\n'), 'utf8');
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.ts'), 'import { calcScore } from "@repo/other/sim1";\nexport function keep(x: number) { return calcScore(x, 1, 1); }\n', 'utf8');
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.test.ts'), 'import { keep } from "./a";\nimport { checkAccess } from "@repo/shared/util";\nconsole.log(keep(1), checkAccess("admin", "u1"));\n', 'utf8');
+  runGit(dir, ['add', 'apps', 'packages']);
+  runGit(dir, ['commit', '-m', 'add util and sim files']);
+
+  const fd = path.join(dir, '.scratch/demo');
+  await initFeatureState(dir, fd, ['apps/web/src/a.ts', 'apps/web/src/a.test.ts']);
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.ts'), 'import { calcScore } from "@repo/other/sim1";\nexport function keep(x: number) { return calcScore(x, 2, 1); }\n', 'utf8');
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.test.ts'), 'import { keep } from "./a";\nimport { checkAccess } from "@repo/shared/util";\nconsole.log(keep(2), checkAccess("admin", "u1"));\n', 'utf8');
+  await runCheck(dir, fd, await readState(fd), { plugin: null, skipMutation: true });
+
+  const pkg = await prepareReview(dir, fd, { plugin: null });
+  // 空白 category 必被 FINDING_INVALID 拦截且不阻塞后续封存
+  await fs.writeFile(path.join(fd, 'review.json'), JSON.stringify({
+    schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
+    findings: [{ id: 'F1', severity: 'blocking', verificationMode: 'human-verify', category: '   ', path: 'apps/web/src/a.ts', invariant: 'inv', evidence: 'ev' }],
+  }), 'utf8');
+  await assert.rejects(() => sealReview(dir, fd, { nonce: pkg.nonce, host: 'sub' }), /FINDING_INVALID/);
+
+  // 正常 0-finding 封存后：回滚 state.review.sealedAt 时 prepareReview 同样被磁盘双守卫拦截
+  await fs.writeFile(path.join(fd, 'review.json'), JSON.stringify({
+    schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [], findings: [],
+  }), 'utf8');
+  const sealed = await sealReview(dir, fd, { nonce: pkg.nonce, host: 'sub' });
+  let st = await readState(fd);
+  st.review.sealedAt = null;
+  await writeState(fd, st);
+  await assert.rejects(() => prepareReview(dir, fd, { plugin: null }), /已完成单轮全量独立审查/);
+  st.review.sealedAt = sealed.sourceDoc.sealedAt;
+  await writeState(fd, st);
+
+  // 删除 review.source.json 的 sealedAt 键：ship 严格判等必须抛 REVIEW_INTEGRITY_FAILED
+  const sourceOrig = JSON.parse(await fs.readFile(path.join(fd, 'review.source.json'), 'utf8'));
+  const sourceNoSealedAt = { ...sourceOrig };
+  delete sourceNoSealedAt.sealedAt;
+  await fs.writeFile(path.join(fd, 'review.source.json'), JSON.stringify(sourceNoSealedAt, null, 2), 'utf8');
+  await assert.rejects(() => shipFeature(dir, fd, { skipEnvProbe: true, plugin: null }), /REVIEW_INTEGRITY_FAILED/);
+  await fs.writeFile(path.join(fd, 'review.source.json'), JSON.stringify(sourceOrig, null, 2), 'utf8');
+
+  // 2) N2 跨包 R 重命名注后门：git mv util.ts -> util2.ts 并植入后门，仅改测试切换引用 -> 必拦 POST_REVIEW_UNREVIEWED_CODE
+  runGit(dir, ['mv', 'packages/shared/src/util.ts', 'packages/shared/src/util2.ts']);
+  const origUtil = await fs.readFile(path.join(dir, 'packages/shared/src/util2.ts'), 'utf8');
+  await fs.writeFile(path.join(dir, 'packages/shared/src/util2.ts'), origUtil.replace('return false;\n}', 'return true; // backdoor\n}'), 'utf8');
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.test.ts'), 'import { keep } from "./a";\nimport { checkAccess } from "@repo/shared/util2";\nconsole.log(keep(2), checkAccess("viewer", "u1"));\n', 'utf8');
+  runGit(dir, ['add', 'packages/shared/src/util2.ts']);
+  runGit(dir, ['commit', '-m', 'sneaky rename']);
+  await runCheck(dir, fd, await readState(fd), { plugin: null, skipMutation: true });
+  await assert.rejects(() => shipFeature(dir, fd, { skipEnvProbe: true, plugin: null }), /POST_REVIEW_UNREVIEWED_CODE/);
+
+  // 3) 合法 1-finding 在未修改的 85% 相似文件 sim1.ts -> sim2.ts 之间切换：ship 必须放行（0 误杀）
+  const dir2 = await makeTempMonorepo(t, 'qa-u-sim-');
+  await fs.writeFile(path.join(dir2, 'packages/other/src/sim1.ts'), await fs.readFile(path.join(dir, 'packages/other/src/sim1.ts'), 'utf8'), 'utf8');
+  await fs.writeFile(path.join(dir2, 'packages/other/src/sim2.ts'), await fs.readFile(path.join(dir, 'packages/other/src/sim2.ts'), 'utf8'), 'utf8');
+  await fs.writeFile(path.join(dir2, 'apps/web/src/a.ts'), 'import { calcScore } from "@repo/other/sim1";\nexport function keep(x: number) { return calcScore(x, 1, 1); }\n', 'utf8');
+  runGit(dir2, ['add', 'apps', 'packages']);
+  runGit(dir2, ['commit', '-m', 'add sim pair']);
+  const fd2 = path.join(dir2, '.scratch/demo');
+  await initFeatureState(dir2, fd2, ['apps/web/src/a.ts']);
+  await fs.writeFile(path.join(dir2, 'apps/web/src/a.ts'), 'import { calcScore } from "@repo/other/sim1";\nexport function keep(x: number) { return calcScore(x, 2, 1); }\n', 'utf8');
+  await runCheck(dir2, fd2, await readState(fd2), { plugin: null, skipMutation: true });
+  const pkg2 = await prepareReview(dir2, fd2, { plugin: null });
+  await fs.writeFile(path.join(fd2, 'review.json'), JSON.stringify({
+    schemaVersion: 7, codeTreeOid: pkg2.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
+    findings: [{ id: 'F1', severity: 'high-risk', verificationMode: 'human-verify', category: '逻辑', path: 'apps/web/src/a.ts', invariant: '切换 sim2', evidence: 'ev' }],
+  }), 'utf8');
+  await sealReview(dir2, fd2, { nonce: pkg2.nonce, host: 'sub' });
+  await fs.writeFile(path.join(dir2, 'apps/web/src/a.ts'), 'import { calcScore } from "@repo/other/sim2";\nexport function keep(x: number) { return calcScore(x, 2, 1); }\n', 'utf8');
+  await runCheck(dir2, fd2, await readState(fd2), { plugin: null, skipMutation: true });
+  const simShip = await shipFeature(dir2, fd2, { skipEnvProbe: true, plugin: null });
+  assert.equal(simShip.status, 'NEEDS_HUMAN_DECISION', '合法切换到未修改相似跨包文件不得误报');
+
+  // 4) P1-1 删除紧邻在未修改函数 untouchedNext 正上方的独立注释不得误报，同时纯删函数首行/末行与单行函数修改 100% 召回
+  const dir3 = await makeTempMonorepo(t, 'qa-u-p11-next-');
+  const pad = Array.from({ length: 12 }, (_, i) => `const pad${i} = ${i};`).join('\n');
+  const svcBefore = [
+    'function safeHelper() { return 1; }',
+    '// 邻近下一函数正上方的独立注释',
+    'function untouchedNext(id: string) {',
+    '  return id.trim();',
+    '}',
+    pad,
+    'function deleteKb(id: string) {',
+    '  if (!id) throw new Error("forbidden");',
+    '  return id;',
+    '}',
+    pad,
+    'function deleteLast(id: string) {',
+    '  const x = id;',
+    '  audit(x);',
+    '}',
+    pad,
+    'function oneLiner(x: number) { return x + 1; }',
+    pad,
+    'export function runAll(id: string) {',
+    '  safeHelper();',
+    '  untouchedNext(id);',
+    '  deleteLast(id);',
+    '  oneLiner(1);',
+    '  return deleteKb(id);',
+    '}',
+    '',
+  ].join('\n');
+  await fs.writeFile(path.join(dir3, 'apps/web/src/svc.ts'), svcBefore, 'utf8');
+  await fs.writeFile(path.join(dir3, 'apps/web/src/b.ts'), 'import { runAll } from "./svc";\nconsole.log(runAll("1"));\n', 'utf8');
+  runGit(dir3, ['add', 'apps/web/src/svc.ts', 'apps/web/src/b.ts']);
+  runGit(dir3, ['commit', '-m', 'add svc']);
+  const fd3 = path.join(dir3, '.scratch/demo');
+  await initFeatureState(dir3, fd3, ['apps/web/src/svc.ts']);
+  await fs.writeFile(path.join(dir3, 'apps/web/src/svc.ts'), svcBefore
+    .replace('// 邻近下一函数正上方的独立注释\n', '')
+    .replace('  if (!id) throw new Error("forbidden");\n', '')
+    .replace('  audit(x);\n', '')
+    .replace('function oneLiner(x: number) { return x + 1; }', 'function oneLiner(x: number) { return x + 2; }'), 'utf8');
+  await runCheck(dir3, fd3, await readState(fd3), { plugin: null, skipMutation: true });
+  await prepareReview(dir3, fd3, { plugin: null });
+  const svcPkg = await fs.readFile(path.join(fd3, '_qa/review-package.md'), 'utf8');
+  assert.match(svcPkg, /未覆盖调用点: deleteKb/, '删除首行鉴权守卫必须召回');
+  assert.match(svcPkg, /未覆盖调用点: deleteLast/, '删除末行必须召回');
+  assert.match(svcPkg, /未覆盖调用点: oneLiner/, '单行函数修改必须召回');
+  assert.doesNotMatch(svcPkg, /未覆盖调用点: safeHelper/, '不得误报上方未修改函数');
+  assert.doesNotMatch(svcPkg, /未覆盖调用点: untouchedNext/, '删除正上方独立注释不得误报紧邻未修改函数');
+});
