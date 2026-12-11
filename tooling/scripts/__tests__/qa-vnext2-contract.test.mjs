@@ -85,7 +85,7 @@ test('vNext2-Contract-3: 安装模板文档零本仓私货且零旧版 QA 符号
     'WAITING_HUMAN', 'review-report.md', 'qa-check', 'qa-run', 'verify-axis',
     'Schema 4', 'Schema 5',
     '--seal-micro', 'targeted-micro-review', '--worktree-mutate', 'skipped-non-production-logic', 'code-only.diff',
-    'Schema 6', '定点微复核', 'setup-matt-pocock-skills',
+    'Schema 6', '定点微复核', 'setup-matt-pocock-skills', '@spec(',
   ];
   const files = [];
   async function walk(dir) {
@@ -148,7 +148,7 @@ test('vNext2-Contract-4(P1-5): 活跃技能与工作流规范零旧版符号残�
   const legacyTokens = [
     'qa-vnext', 'qa-plan.json', 'qa-plan.md', 'triage.json', 'WAITING_HUMAN', 'coverage.units', 'Schema 4', 'Schema 5',
     '--seal-micro', 'targeted-micro-review', '--worktree-mutate', 'skipped-non-production-logic', 'code-only.diff',
-    'Schema 6', '定点微复核', 'setup-matt-pocock-skills',
+    'Schema 6', '定点微复核', 'setup-matt-pocock-skills', '@spec(',
   ];
   await assert.rejects(() => fs.stat(path.resolve('.claude/skills/setup-matt-pocock-skills')), /ENOENT/, '已合并至 setup-qa-workflow，旧目录必须移除');
   for (const full of [...docTargets, ...skillTargets]) {

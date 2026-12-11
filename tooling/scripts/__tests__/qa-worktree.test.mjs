@@ -66,3 +66,33 @@ test('QaWorktree-2(P1-1): create → 只读 finish 预演零写 → finish --app
   assert.equal(await fs.stat(path.join(root, 'app.ts')).then(() => true).catch(() => false), true);
   assert.equal(await fs.stat(wtDir).then(() => true).catch(() => false), false);
 });
+
+test('QaWorktree-3(P0-2): Schema 7 双树 OID（runtimeDepsOid !== codeTreeOid）精准匹配 # runtimeDepsOid 日志复用放行', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'qa-wt-s7-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  runGit(root, ['init', '-b', 'main']);
+  runGit(root, ['config', 'user.email', 'qa@example.com']);
+  runGit(root, ['config', 'user.name', 'QA']);
+  await fs.writeFile(path.join(root, 'README.md'), '# demo\n');
+  runGit(root, ['add', '.']);
+  runGit(root, ['commit', '-m', 'init']);
+
+  runGit(root, ['checkout', '-b', 'feat/s7']);
+  await fs.writeFile(path.join(root, 'app.ts'), 'export const v = 2;\n');
+  runGit(root, ['add', 'app.ts']);
+  runGit(root, ['commit', '-m', 'feat s7']);
+  runGit(root, ['checkout', 'main']);
+
+  const cr = runWorktree(['create', 's7'], root);
+  assert.equal(cr.code, 0, cr.err);
+  const wtDir = path.join(path.dirname(root), `${path.basename(root)}-wt-s7`);
+  const codeOid = 'd'.repeat(40);
+  const rtOid = 'e'.repeat(40);
+  await fs.mkdir(path.join(wtDir, '.scratch/s7/_qa/logs'), { recursive: true });
+  await fs.writeFile(path.join(wtDir, '.scratch/s7/_qa/state.json'), JSON.stringify({ schemaVersion: 7, lastCheck: { codeTreeOid: codeOid, runtimeDepsOid: rtOid } }));
+  await fs.writeFile(path.join(wtDir, '.scratch/s7/_qa/logs/lint.log'), `# qa-run v7\n# runtimeDepsOid: ${rtOid}\n# exit: 0\n`);
+
+  const applied = runWorktree(['finish', 's7', '--apply'], root);
+  assert.equal(applied.code, 0, applied.err);
+  assert.match(applied.out, /沿用既有同 tree、exit 0 日志放行/);
+});

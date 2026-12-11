@@ -7,7 +7,7 @@
 安装方式为整份复制 `templates/to-spec/SKILL.md`：目标已带 `项目定制` 标记时不覆盖，按下列要点核对差异并报告：
 
 ```text
-US 按外部可区分的行为完整覆盖，直接删除实现步骤型或内部接线型 US；每条 US 按 `1. **US-1**：...` 显式编号（UI 类须标明桌面端/移动端适用视口），`.scratch/<feature>/spec.md` 为全程唯一事实源，`init` 后修改可在 `## 规格变更` 追加。spec 必须包含 Testing Decisions、Out of Scope 和 `## 交付命令`（放在 Testing Decisions 之后，用一个代码块逐行写出最终需要真实运行的完整命令；纯文档/纯脚本项目可在代码块外正文行写「构建豁免：<理由>」）；涉及关联 ADR 时明确引用 `ADR-xxxx` 供 `qa review` 提取引用清单。沿用当前车道，只写一个建议下一步：标准车道 `/qa-test-planner`，慢车道 `/to-tickets`，快车道 `/implement`。只有用户显式 `--independent` 才增加一个规划子代理。仅 `QA Kind: fix` 要求经 `qa check --run repro -- <命令>` 留存修复前红灯复现日志；测试只测产品外部可观察行为。
+US 按外部可区分的行为完整覆盖，直接删除实现步骤型或内部接线型 US；每条 US 按 `1. **US-1**：...` 显式编号（UI 类须标明桌面端/移动端适用视口），`.scratch/<feature>/spec.md` 为全程唯一事实源，`init` 后修改可在 `## 规格变更` 追加。spec 必须包含 Testing Decisions、Out of Scope 和 `## 交付命令`（放在 Testing Decisions 之后，用一个代码块逐行写出最终需要真实运行的完整命令；纯文档/纯脚本项目可在代码块外正文行写「构建豁免：<理由>」）；涉及关联 ADR 时明确引用 `ADR-xxxx` 供 `qa review` 提取引用清单。沿用当前车道，只写一个建议下一步：标准车道 `/qa-test-planner`，慢车道 `/to-tickets`，快车道 `/implement`。只有用户显式 `--independent` 才增加一个规划子代理。仅 `QA Kind: fix` 要求经 `qa check --run repro -- <命令>` 留存修复前红灯复现日志；测试只测产品外部可观察行为，严禁沿用已废除的 `US-x` 注释锚点条款。
 ```
 
 ## 2. `implement` —— 基线、串行冲刺与单轮交付

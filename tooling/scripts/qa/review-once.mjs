@@ -8,7 +8,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   appendEvent, classifyFile, computeCodeTreeOid, computeRuntimeDepsOid, diffTreeOids,
-  findRelatedDirtyOutsideScopes, isPathInScopes, readState, sha256, writeStateMerged,
+  findRelatedDirtyOutsideScopes, git, isPathInScopes, readState, sha256, writeStateMerged,
 } from './core-git.mjs';
 import { collectDirectRelatedFiles, loadHostTypeScript, loadProjectRules, redactSensitiveText } from './falsify.mjs';
 
@@ -23,18 +23,21 @@ function isSafeId(id) {
 }
 
 function parseDiffCoveredLineMap(patch) {
-  const map = new Map();
+  const covered = new Map();
+  const changed = new Map();
   let cur = null;
   let newLn = 0;
   for (const line of String(patch ?? '').split('\n')) {
-    if (line.startsWith('+++ b/')) { cur = line.slice(6).trim(); if (!map.has(cur)) map.set(cur, new Set()); }
+    if (line.startsWith('+++ b/')) { cur = line.slice(6).trim(); if (!covered.has(cur)) { covered.set(cur, new Set()); changed.set(cur, new Set()); } }
     else if (line.startsWith('+++ ')) cur = null;
     else if (cur && line.startsWith('@@ ')) {
       const m = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
       if (m) newLn = Number(m[1]);
-    } else if (cur && (line.startsWith('+') || line.startsWith(' '))) { map.get(cur).add(newLn); newLn += 1; }
+    } else if (cur && line.startsWith('+')) { covered.get(cur).add(newLn); changed.get(cur).add(newLn); newLn += 1; }
+    else if (cur && line.startsWith(' ')) { covered.get(cur).add(newLn); newLn += 1; }
+    else if (cur && line.startsWith('-') && !line.startsWith('--- ') && newLn > 0) changed.get(cur).add(newLn);
   }
-  return map;
+  return { covered, changed };
 }
 
 /** 无损折叠 Diff 未变上下文行（保留 keep=1 锚点行）并做变更行逐行签名自检 */
@@ -61,7 +64,7 @@ export function foldDiffContextLossless(diffText, keepAround = 1) {
 }
 
 /** AST 未覆盖调用点索引：定位在 diff 中被修改的函数，输出同文件落在 diff 外的全部调用点 ±3 行微切片 */
-export function buildUncoveredCallsiteIndex(ts, relPath, content, diffCoveredLines) {
+export function buildUncoveredCallsiteIndex(ts, relPath, content, diffCoveredLines, changedLines = diffCoveredLines) {
   const lower = relPath.toLowerCase();
   if (!ts || !['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'].some((e) => lower.endsWith(e))) return [];
   const kind = lower.endsWith('.tsx') ? ts.ScriptKind.TSX : lower.endsWith('.jsx') ? ts.ScriptKind.JSX : ts.ScriptKind.TS;
@@ -78,7 +81,7 @@ export function buildUncoveredCallsiteIndex(ts, relPath, content, diffCoveredLin
     if (fnName && bodyNode && fnName.length >= 4) {
       const sLn = lineOf(bodyNode.getStart(sf));
       const eLn = lineOf(bodyNode.getEnd());
-      for (let l = sLn; l <= eLn; l += 1) if (diffCoveredLines?.has(l)) { modifiedFuncs.add(fnName); break; }
+      for (let l = sLn; l <= eLn; l += 1) if (changedLines?.has(l)) { modifiedFuncs.add(fnName); break; }
     }
     ts.forEachChild(node, collectFuncs);
   };
@@ -203,12 +206,12 @@ export async function prepareReview(root, featureDir, { plugin = undefined } = {
   }
   const rawCodeDiff = codePaths.length ? diffTreeOids(root, state.baseTreeOid, fullTreeOid, { unified: 8, paths: codePaths }).patch : '';
   const foldedDiff = foldDiffContextLossless(rawCodeDiff, 1);
-  const diffCoveredMap = parseDiffCoveredLineMap(rawCodeDiff);
+  const { covered: diffCoveredMap, changed: diffChangedMap } = parseDiffCoveredLineMap(rawCodeDiff);
   const ts = loadHostTypeScript(root);
   const callsiteSlices = [];
   for (const f of files.filter((x) => x.status !== 'D' && codePaths.includes(x.path))) {
     const raw = await readFile(path.join(root, f.path), 'utf8').catch(() => null);
-    if (raw) callsiteSlices.push(...buildUncoveredCallsiteIndex(ts, f.path, raw, diffCoveredMap.get(f.path)));
+    if (raw) callsiteSlices.push(...buildUncoveredCallsiteIndex(ts, f.path, raw, diffCoveredMap.get(f.path), diffChangedMap.get(f.path)));
   }
   const specText = await readFile(path.join(featureDir, 'spec.md'), 'utf8').catch(() => '');
   const adrRefs = [...new Set([...specText.matchAll(/\bADR[- ]?(\d{4})\b/gi)].map((m) => `ADR-${m[1]}`))].sort();
@@ -217,11 +220,12 @@ export async function prepareReview(root, featureDir, { plugin = undefined } = {
   const sameTree = state.review?.codeTreeOid === fullTreeOid;
   const nonce = sameTree && state.review?.nonce ? state.review.nonce : randomUUID();
   const dispatchedAt = sameTree && state.review?.dispatchedAt ? state.review.dispatchedAt : new Date().toISOString();
-  await writeStateMerged(featureDir, (disk) => ({ ...disk, review: { nonce, codeTreeOid: fullTreeOid, dispatchedAt, completedAt: null, sealedAt: null } }));
+  await writeStateMerged(featureDir, (disk) => ({ ...disk, review: { nonce, codeTreeOid: fullTreeOid, runtimeDepsOid: state.lastCheck.runtimeDepsOid, dispatchedAt, completedAt: null, sealedAt: null } }));
 
   const md = [
     '# Schema 7 单一独立审查包（无损折叠 + AST 调用点索引）',
-    `- codeTreeOid: \`${fullTreeOid}\``,
+    `- codeTreeOid: \`${fullTreeOid}\`（仅 scopes 作用域快照树）`,
+    `- runtimeDepsOid: \`${state.lastCheck.runtimeDepsOid}\`（作用域非文档文件 + 跨包依赖闭包；命令缓存与日志以此为准）`,
     `- nonce: \`${nonce}\``,
     `- 活跃 evidenceLogs 白名单：${evidenceLogs.length ? evidenceLogs.map((l) => `\`${l}\``).join('、') : '（无）'}`,
     `- 关联 ADR 引用（正文见 docs/adr/ 按需读取）：${adrRefs.length ? adrRefs.join('、') : '（无）'}`,
@@ -248,6 +252,9 @@ export async function prepareReview(root, featureDir, { plugin = undefined } = {
 export async function sealReview(root, featureDir, { nonce, host, fileRel = 'review.json' } = {}) {
   const state = await readState(featureDir);
   if (!state?.review?.nonce) throw new Error('尚未生成审查包，请先运行 qa review');
+  const sourcePath = path.join(featureDir, 'review.source.json');
+  const prevSource = await readFile(sourcePath, 'utf8').then((t) => JSON.parse(t)).catch(() => null);
+  if (state.review.sealedAt || prevSource?.sealedAt) throw new Error('REVIEW_ALREADY_SEALED：本特性已完成单轮封存，禁止重复封存或覆盖凭据');
   if (!nonce || nonce !== state.review.nonce) throw new Error('NONCE_MISMATCH：审查 nonce 不匹配');
   if (!host) throw new Error('缺少 --host 参数');
   const raw = await readFile(path.join(featureDir, fileRel), 'utf8');
@@ -258,15 +265,15 @@ export async function sealReview(root, featureDir, { nonce, host, fileRel = 'rev
   const modes = new Set(['mutation', 'browser-probe', 'human-verify']);
   const sevs = new Set(['blocking', 'high-risk']);
   for (const f of data.findings) {
-    if (!isSafeId(f.id) || !sevs.has(f.severity) || !modes.has(f.verificationMode) || !f.path || !f.invariant || !f.evidence) throw new Error(`FINDING_INVALID：${f.id}`);
+    if (!isSafeId(f.id) || !sevs.has(f.severity) || !modes.has(f.verificationMode) || !f.category || !f.path || !f.invariant || !f.evidence) throw new Error(`FINDING_INVALID：${f.id}`);
     if (f.verificationMode === 'browser-probe' && !validateProbeContract(f.probeContract)) throw new Error(`PROBE_CONTRACT_REQUIRED：browser-probe 条目 ${f.id} 必须提供含 requiredKeys 的 probeContract`);
   }
   const reviewSha256 = sha256(raw);
   const sealedAt = new Date().toISOString();
-  const sourceDoc = { schemaVersion: 7, nonce, host, codeTreeOid: state.review.codeTreeOid, reviewSha256, sealedAt };
-  await writeFile(path.join(featureDir, 'review.source.json'), `${JSON.stringify(sourceDoc, null, 2)}\n`, 'utf8');
+  const sourceDoc = { schemaVersion: 7, nonce, host, codeTreeOid: state.review.codeTreeOid, runtimeDepsOid: state.review.runtimeDepsOid ?? state.lastCheck?.runtimeDepsOid ?? null, reviewSha256, sealedAt };
+  await writeFile(sourcePath, `${JSON.stringify(sourceDoc, null, 2)}\n`, 'utf8');
   await writeStateMerged(featureDir, (disk) => ({ ...disk, review: { ...(disk.review ?? state.review), completedAt: sealedAt, sealedAt } }));
-  await appendEvent(featureDir, { type: 'review_seal', host, findings: data.findings.length });
+  await appendEvent(featureDir, { type: 'review_seal', host, findings: data.findings.length, reviewSha256 });
   return { receiptLine: `QA_REVIEW_RECEIPT:${state.review.codeTreeOid}:${reviewSha256.slice(0, 12)}`, sourceDoc };
 }
 
@@ -293,9 +300,19 @@ async function computeEffectiveChangedFiles(root, baseOid, headOid) {
 }
 
 /** Post-Review 范围守卫：禁止 0-finding 后偷改生产/样式文件，仅放行纯文档与测试微调 */
-export async function verifyPostReviewScope(root, review, finalTreeOid, plugin = null) {
-  if (!review?.codeTreeOid || review.codeTreeOid === finalTreeOid) return { ok: true };
-  const changed = await computeEffectiveChangedFiles(root, review.codeTreeOid, finalTreeOid);
+export async function verifyPostReviewScope(root, review, finalTreeOid, plugin = null, { reviewRuntimeDepsOid = null, finalRuntimeDepsOid = null, scopes = null, baseCommit = null } = {}) {
+  const changed = review?.codeTreeOid && review.codeTreeOid !== finalTreeOid ? await computeEffectiveChangedFiles(root, review.codeTreeOid, finalTreeOid) : new Set();
+  if (reviewRuntimeDepsOid && finalRuntimeDepsOid && reviewRuntimeDepsOid !== finalRuntimeDepsOid) {
+    const rtEff = await computeEffectiveChangedFiles(root, reviewRuntimeDepsOid, finalRuntimeDepsOid);
+    const oidOf = (args) => git(root, args, { allowFail: true }).stdout.trim();
+    for (const f of diffTreeOids(root, reviewRuntimeDepsOid, finalRuntimeDepsOid, { unified: 0 }).files) {
+      if (scopes && isPathInScopes(f.path, scopes)) continue;
+      if (f.status === 'M' && rtEff.has(f.path)) changed.add(f.path);
+      else if (f.status === 'D' && oidOf(['hash-object', '--', f.path]) !== oidOf(['rev-parse', '--verify', `${reviewRuntimeDepsOid}:${f.path}`])) changed.add(f.path);
+      else if (f.status === 'A' && baseCommit && oidOf(['hash-object', '--', f.path]) !== oidOf(['rev-parse', '--verify', `${baseCommit}:${f.path}`])) changed.add(f.path);
+    }
+  }
+  if (!changed.size) return { ok: true };
   const findings = review.findings ?? [];
   if (!findings.length) {
     const bad = [...changed].filter((p) => !['doc', 'test'].includes(classifyFile(p, plugin)));
@@ -431,10 +448,10 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
   if (!reviewRaw || !sourceRaw) throw new Error('缺少 review.json 或 review.source.json');
   const review = JSON.parse(reviewRaw);
   const source = JSON.parse(sourceRaw);
-  if (sha256(reviewRaw) !== source.reviewSha256 || source.nonce !== state.review.nonce || source.codeTreeOid !== review.codeTreeOid || source.codeTreeOid !== state.review.codeTreeOid) {
+  if (sha256(reviewRaw) !== source.reviewSha256 || source.nonce !== state.review.nonce || source.codeTreeOid !== review.codeTreeOid || source.codeTreeOid !== state.review.codeTreeOid || (source.sealedAt && source.sealedAt !== state.review.sealedAt) || (source.runtimeDepsOid && state.review.runtimeDepsOid && source.runtimeDepsOid !== state.review.runtimeDepsOid)) {
     throw new Error('REVIEW_INTEGRITY_FAILED：审查凭据校验失败');
   }
-  const scopeGuard = await verifyPostReviewScope(root, review, finalCodeTreeOid, loadedPlugin);
+  const scopeGuard = await verifyPostReviewScope(root, review, finalCodeTreeOid, loadedPlugin, { reviewRuntimeDepsOid: source.runtimeDepsOid ?? state.review.runtimeDepsOid, finalRuntimeDepsOid, scopes: state.scopes, baseCommit: state.baseCommit });
   if (!scopeGuard.ok) throw new Error(`${scopeGuard.code}：${scopeGuard.reason}`);
 
   const effectiveMap = await computeEffectiveChangedFiles(root, review.codeTreeOid, finalCodeTreeOid);

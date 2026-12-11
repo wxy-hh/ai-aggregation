@@ -745,7 +745,7 @@ export async function runCommandCached(root, featureDir, state, { label, argv, k
   const compacted = formatCompactLog(`${res.stdout}\n${res.stderr}`, evalRes.effectiveExit);
   const logBody = typeof compacted === 'string' ? compacted : compacted.body;
   const failSig = typeof compacted === 'string' ? null : compacted.failSignature;
-  const header = `# qa-run v7\n# label: ${label}\n# kind: ${kind}\n# codeTreeOid: ${codeTreeOid}\n# worktreeId: ${state.worktreeId}\n# exit: ${evalRes.effectiveExit}\n# rawExit: ${res.exitCode}\n${evalRes.reason ? `# failOpenBlocked: ${evalRes.reason}\n` : ''}# argv: ${JSON.stringify(argv)}\n\n`;
+  const header = `# qa-run v7\n# label: ${label}\n# kind: ${kind}\n# runtimeDepsOid: ${codeTreeOid}\n# worktreeId: ${state.worktreeId}\n# exit: ${evalRes.effectiveExit}\n# rawExit: ${res.exitCode}\n${evalRes.reason ? `# failOpenBlocked: ${evalRes.reason}\n` : ''}# argv: ${JSON.stringify(argv)}\n\n`;
   await writeFile(logAbs, redactSensitiveText(`${header}${logBody}`), 'utf8');
   const cmdText = (argv[0] === 'sh' && (argv[1] === '-lc' || argv[1] === '-c') && argv.length === 3) ? argv[2] : argv.join(' ');
   const slot = { kind, exitCode: evalRes.effectiveExit, cmd: cmdText, codeTreeOid, worktreeId: state.worktreeId, cacheKey, log: logRel, durationMs: res.durationMs, at: new Date().toISOString(), ...(failSig ? { failSignature: failSig } : {}) };
@@ -780,10 +780,12 @@ export async function runCheck(root, featureDir, state, opts = {}) {
   const runtimeDepsOid = await computeRuntimeDepsOid(root, state.scopes, relatedFiles, plugin);
 
   const ranLabels = new Set();
+  const commandCacheHits = {};
   const explicitRuns = [...(opts.runLabel && opts.runArgv?.length ? [{ label: opts.runLabel, argv: opts.runArgv, kind: opts.kind }] : []), ...(opts.extraRuns ?? []).map((r) => ({ ...r, kind: r.kind ?? 'browser' }))];
   for (const run of explicitRuns) {
     const kind = run.kind || ((run.label.toLowerCase().includes('browser') || run.argv.join(' ').toLowerCase().includes('browser')) ? 'browser' : 'check');
-    await runCommandCached(root, featureDir, state, { label: run.label, argv: run.argv, kind, fresh: opts.fresh, freshBrowser: opts.freshBrowser, codeTreeOid: runtimeDepsOid });
+    const r = await runCommandCached(root, featureDir, state, { label: run.label, argv: run.argv, kind, fresh: opts.fresh, freshBrowser: opts.freshBrowser, codeTreeOid: runtimeDepsOid });
+    commandCacheHits[run.label] = Boolean(r.cacheHit);
     ranLabels.add(run.label);
   }
   const requiredLabels = [];
@@ -791,7 +793,7 @@ export async function runCheck(root, featureDir, state, opts = {}) {
     const cmds = await plugin.checkCommands({ root, changedFiles });
     for (const c of cmds) requiredLabels.push(c.label);
     const pending = cmds.filter((c) => !ranLabels.has(c.label));
-    if (pending.length) await Promise.all(pending.map((c) => runCommandCached(root, featureDir, state, { ...c, fresh: opts.fresh, freshBrowser: opts.freshBrowser, codeTreeOid: runtimeDepsOid })));
+    if (pending.length) for (const [lbl, r] of await Promise.all(pending.map(async (c) => [c.label, await runCommandCached(root, featureDir, state, { ...c, fresh: opts.fresh, freshBrowser: opts.freshBrowser, codeTreeOid: runtimeDepsOid })]))) commandCacheHits[lbl] = Boolean(r.cacheHit);
   }
 
   const scopeFiles = listScopeFiles(root, state.scopes);
@@ -802,8 +804,8 @@ export async function runCheck(root, featureDir, state, opts = {}) {
   const cmdFailures = Object.entries(state.commands ?? {}).filter(([, v]) => v.latest?.codeTreeOid === runtimeDepsOid && v.latest.exitCode !== 0);
   const missingRequired = requiredLabels.filter((lbl) => { const l = state.commands?.[lbl]?.latest; return !l || l.codeTreeOid !== runtimeDepsOid || l.exitCode !== 0; });
   const passed = ast.errors.length === 0 && mut.summary.survived === 0 && cmdFailures.length === 0 && missingRequired.length === 0 && relatedOutside.length === 0;
-  state.lastCheck = { codeTreeOid: fullTreeOid, runtimeDepsOid, passed, astFindings: ast.errors, astWarnings: ast.warnings, mutationSummary: mut.summary, suppressions: mut.suppressions, outOfScopePackages: mut.outOfScopePackages, uncoveredUiFiles: mut.uncoveredUiFiles, relatedDirtyOutsideScope: relatedOutside, unrelatedDirtyOutsideScope: unrelatedOutside, relatedFileHashes, checkedAt: new Date().toISOString() };
+  state.lastCheck = { codeTreeOid: fullTreeOid, runtimeDepsOid, passed, commandCacheHits, astFindings: ast.errors, astWarnings: ast.warnings, mutationSummary: mut.summary, suppressions: mut.suppressions, outOfScopePackages: mut.outOfScopePackages, uncoveredUiFiles: mut.uncoveredUiFiles, relatedDirtyOutsideScope: relatedOutside, unrelatedDirtyOutsideScope: unrelatedOutside, relatedFileHashes, checkedAt: new Date().toISOString() };
   await writeStateMerged(featureDir, state);
-  await appendEvent(featureDir, { type: 'check', passed, fullTreeOid, runtimeDepsOid, suppressions: mut.suppressions.length });
+  await appendEvent(featureDir, { type: 'check', passed, fullTreeOid, runtimeDepsOid, suppressions: mut.suppressions.length, cacheHits: Object.values(commandCacheHits).filter(Boolean).length });
   return state.lastCheck;
 }

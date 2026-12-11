@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { initFeatureState, readState } from '../qa/core-git.mjs';
+import { initFeatureState, readState, writeState } from '../qa/core-git.mjs';
 import { computeCommandScriptSha, generateAstMutations, runCheck, runCommandCached } from '../qa/falsify.mjs';
 import { findReusableCheckSlot, foldDiffContextLossless, prepareReview, recordHumanDecision, sealReview, shipFeature, verifyPostReviewScope, verifyProbeContract } from '../qa/review-once.mjs';
 
@@ -154,7 +154,7 @@ test('vNext3-Union-4(hy4 FO-1 + Neon FO-4 + 长日志防截断): 结构化探针
   const pkg = await prepareReview(dir, fd, { plugin: null });
   await fs.writeFile(path.join(fd, 'review.json'), JSON.stringify({
     schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
-    findings: [{ id: 'F2', severity: 'high-risk', verificationMode: 'browser-probe', path: '.scratch/demo/scripts/tc.mjs', invariant: '聚焦目标产物', evidence: 'ev', probeContract }],
+    findings: [{ id: 'F2', severity: 'high-risk', verificationMode: 'browser-probe', category: 'UI交互', path: '.scratch/demo/scripts/tc.mjs', invariant: '聚焦目标产物', evidence: 'ev', probeContract }],
   }), 'utf8');
   await sealReview(dir, fd, { nonce: pkg.nonce, host: 'test' });
   const shipBad = await shipFeature(dir, fd, { skipEnvProbe: true, plugin: null });
@@ -293,14 +293,14 @@ test('vNext3-Union-7(hy4 审查全量回归): 契约强校验、动态 import、
   // 畸形契约在 sealReview 阶段立即拦截
   await fs.writeFile(path.join(fd2, 'review.json'), JSON.stringify({
     schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
-    findings: [{ id: 'F1', severity: 'blocking', verificationMode: 'browser-probe', path: 'apps/web/src/a.ts', invariant: 'inv', evidence: 'ev', probeContract: { requiredKeys: ['constructor'], range: { x: 5 } } }],
+    findings: [{ id: 'F1', severity: 'blocking', verificationMode: 'browser-probe', category: 'UI交互', path: 'apps/web/src/a.ts', invariant: 'inv', evidence: 'ev', probeContract: { requiredKeys: ['constructor'], range: { x: 5 } } }],
   }), 'utf8');
   await assert.rejects(() => sealReview(dir2, fd2, { nonce: pkg.nonce, host: 'test' }), /PROBE_CONTRACT_REQUIRED/);
 
   // 合法封存后：先验证 B-3（篡改 @repo/shared 必拦 SHIP_BLOCKED_STALE_CHECK），再验证 H-1（改 findings 外 CSS 必拦）
   await fs.writeFile(path.join(fd2, 'review.json'), JSON.stringify({
     schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
-    findings: [{ id: 'F1', severity: 'high-risk', verificationMode: 'human-verify', path: 'apps/web/src/a.ts', invariant: 'inv', evidence: 'ev' }],
+    findings: [{ id: 'F1', severity: 'high-risk', verificationMode: 'human-verify', category: '边界语义', path: 'apps/web/src/a.ts', invariant: 'inv', evidence: 'ev' }],
   }), 'utf8');
   await sealReview(dir2, fd2, { nonce: pkg.nonce, host: 'test' });
   await fs.writeFile(path.join(dir2, 'packages/shared/src/index.ts'), 'export const gate = () => false;\n', 'utf8');
@@ -389,4 +389,133 @@ test('vNext3-Union-8(H-6 + H-4 策略收紧回归): --accept-dirty 真空升级�
   runGit(dir2, ['checkout', '--', 'apps/web/src/view.css']);
   await fs.writeFile(path.join(dir2, 'apps/web/src/a.test.ts'), 'console.log(2);\n', 'utf8');
   await assert.rejects(() => runCheck(dir2, fdBiz, stBiz, { plugin: enginePlugin, skipMutation: true }), /ENGINE_FEATURE_MIXED_COMMIT/);
+});
+
+test('vNext3-Union-9(Schema 7 止血回归): 单次封存双守卫、跨包提交逃逸拦截、纯删除调用点、stdout 瘦身与审计契约', async (t) => {
+  // 1) P0-1 + N9 + P0-2 + N8：封存双守卫、缺 category 拦截不误锁、双 OID 包头/日志头与 commandCacheHits
+  const dir = await makeTempMonorepo(t, 'qa-u-stopgap-');
+  const fd = path.join(dir, '.scratch/demo');
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.test.ts'), 'import { keep } from "./a"; console.log(keep(1));\n', 'utf8');
+  runGit(dir, ['add', 'apps/web/src/a.test.ts']);
+  runGit(dir, ['commit', '-m', 'add a.test.ts']);
+  await initFeatureState(dir, fd, ['apps/web/src/a.ts', 'apps/web/src/a.test.ts']);
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.ts'), 'import { gate } from "@repo/shared";\nexport function keep(x: number) { return gate(x, 2); }\n', 'utf8');
+  let st = await readState(fd);
+  const cmdArgv = [process.execPath, '-e', 'console.log("ok")'];
+  const chk1 = await runCheck(dir, fd, st, { plugin: null, skipMutation: true, runLabel: 'unit', kind: 'check', runArgv: cmdArgv });
+  assert.equal(chk1.commandCacheHits.unit, false, '首跑命令槽位应记录 cacheHit=false');
+  st = await readState(fd);
+  const chk2 = await runCheck(dir, fd, st, { plugin: null, skipMutation: true, runLabel: 'unit', kind: 'check', runArgv: cmdArgv });
+  assert.equal(chk2.commandCacheHits.unit, true, '同树复跑命令槽位应记录 cacheHit=true');
+
+  // P1-2：cli check stdout 剥离 relatedFileHashes，磁盘 state.json 保留完整哈希
+  const cliPath = path.resolve('tooling/scripts/qa/cli.mjs');
+  const cliOut = spawnSync(process.execPath, [cliPath, 'check', '.scratch/demo', '--skip-mutation'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(cliOut.status, 0, cliOut.stderr);
+  const parsedOut = JSON.parse(cliOut.stdout);
+  assert.equal('relatedFileHashes' in parsedOut, false, 'stdout 不应再输出 relatedFileHashes');
+  assert.equal(parsedOut.relatedFileCount >= 1, true, 'stdout 必须保留 relatedFileCount');
+  const diskState = await readState(fd);
+  assert.equal('packages/shared/src/index.ts' in diskState.lastCheck.relatedFileHashes, true, '磁盘 state.json 必须保留完整指纹');
+
+  const pkg = await prepareReview(dir, fd, { plugin: null });
+  const pkgMd = await fs.readFile(path.join(fd, '_qa/review-package.md'), 'utf8');
+  assert.match(pkgMd, /codeTreeOid: `.*`（仅 scopes 作用域快照树）/);
+  assert.match(pkgMd, new RegExp(`runtimeDepsOid: \`${chk2.runtimeDepsOid}\``));
+  const unitLog = await fs.readFile(path.join(fd, diskState.commands.unit.latest.log), 'utf8');
+  assert.match(unitLog, new RegExp(`^# runtimeDepsOid: ${chk2.runtimeDepsOid}$`, 'm'));
+
+  // 缺 category 必拦截且不误锁后续正常封存
+  await fs.writeFile(path.join(fd, 'review.json'), JSON.stringify({
+    schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
+    findings: [{ id: 'F1', severity: 'blocking', verificationMode: 'human-verify', path: 'apps/web/src/a.ts', invariant: 'inv', evidence: 'ev' }],
+  }), 'utf8');
+  await assert.rejects(() => sealReview(dir, fd, { nonce: pkg.nonce, host: 'sub' }), /FINDING_INVALID/);
+
+  await fs.writeFile(path.join(fd, 'review.json'), JSON.stringify({
+    schemaVersion: 7, codeTreeOid: pkg.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [], findings: [],
+  }), 'utf8');
+  const s1 = await sealReview(dir, fd, { nonce: pkg.nonce, host: 'sub' });
+  assert.equal(Boolean(s1.sourceDoc.runtimeDepsOid), true);
+  const events = (await fs.readFile(path.join(fd, '_qa/events.jsonl'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(events.find((e) => e.type === 'review_seal')?.reviewSha256, s1.sourceDoc.reviewSha256);
+
+  // 同 nonce 二次封存及回滚 state.sealedAt 覆盖攻击均必拦
+  await assert.rejects(() => sealReview(dir, fd, { nonce: pkg.nonce, host: 'main' }), /REVIEW_ALREADY_SEALED/);
+  st = await readState(fd);
+  st.review.sealedAt = null;
+  await writeState(fd, st);
+  await assert.rejects(() => sealReview(dir, fd, { nonce: pkg.nonce, host: 'main' }), /REVIEW_ALREADY_SEALED/);
+  st.review.sealedAt = s1.sourceDoc.sealedAt;
+  await writeState(fd, st);
+
+  // 2) N2：0-finding 后纯改测试放行；提交跨包篡改后重跑 check 再 ship 必拦
+  await fs.writeFile(path.join(dir, 'apps/web/src/a.test.ts'), 'import { keep } from "./a"; console.log(keep(9));\n', 'utf8');
+  st = await readState(fd);
+  await runCheck(dir, fd, st, { plugin: null, skipMutation: true });
+  const testOnlyShip = await shipFeature(dir, fd, { skipEnvProbe: true, plugin: null });
+  assert.equal(testOnlyShip.status, 'READY', '纯改测试不得被误拦截');
+
+  await fs.writeFile(path.join(dir, 'packages/shared/src/index.ts'), 'export const gate = () => true;\n', 'utf8');
+  runGit(dir, ['add', 'packages/shared/src/index.ts']);
+  runGit(dir, ['commit', '-m', 'sneaky cross-pkg edit']);
+  st = await readState(fd);
+  await runCheck(dir, fd, st, { plugin: null, skipMutation: true });
+  await assert.rejects(() => shipFeature(dir, fd, { skipEnvProbe: true, plugin: null }), /POST_REVIEW_UNREVIEWED_CODE/);
+
+  // 合法修复切换到未修改的 @repo/other 应放行，但随后提交篡改 @repo/other 必拦
+  const dir2 = await makeTempMonorepo(t, 'qa-u-n2-fix-');
+  const fd2 = path.join(dir2, '.scratch/demo');
+  await initFeatureState(dir2, fd2, ['apps/web/src/a.ts']);
+  await fs.writeFile(path.join(dir2, 'apps/web/src/a.ts'), 'import { gate } from "@repo/shared";\nexport function keep(x: number) { return gate(x, 2); }\n', 'utf8');
+  let st2 = await readState(fd2);
+  await runCheck(dir2, fd2, st2, { plugin: null, skipMutation: true });
+  const pkg2 = await prepareReview(dir2, fd2, { plugin: null });
+  await fs.writeFile(path.join(fd2, 'review.json'), JSON.stringify({
+    schemaVersion: 7, codeTreeOid: pkg2.codeTreeOid, checkedScope: ['apps/web/src/a.ts'], adrChecks: [],
+    findings: [{ id: 'F1', severity: 'high-risk', verificationMode: 'human-verify', category: '逻辑', path: 'apps/web/src/a.ts', invariant: '切换依赖', evidence: 'ev' }],
+  }), 'utf8');
+  await sealReview(dir2, fd2, { nonce: pkg2.nonce, host: 'sub' });
+  await fs.writeFile(path.join(dir2, 'apps/web/src/a.ts'), 'import { other } from "@repo/other";\nexport function keep(x: number) { return other > 0 ? x > 0 : false; }\n', 'utf8');
+  st2 = await readState(fd2);
+  await runCheck(dir2, fd2, st2, { plugin: null, skipMutation: true });
+  const legitSwap = await shipFeature(dir2, fd2, { skipEnvProbe: true, plugin: null });
+  assert.equal(legitSwap.status, 'NEEDS_HUMAN_DECISION', '合法切换到未修改 @repo/other 不得误拦');
+
+  await fs.writeFile(path.join(dir2, 'packages/other/src/index.ts'), 'export const other = 999;\n', 'utf8');
+  runGit(dir2, ['add', 'packages/other/src/index.ts']);
+  runGit(dir2, ['commit', '-m', 'sneaky new dep edit']);
+  st2 = await readState(fd2);
+  await runCheck(dir2, fd2, st2, { plugin: null, skipMutation: true });
+  await assert.rejects(() => shipFeature(dir2, fd2, { skipEnvProbe: true, plugin: null }), /POST_REVIEW_UNREVIEWED_SCOPE/);
+
+  // 3) P1-1 方案 C：纯删除函数内鉴权守卫行 + 删除邻近函数后注释，不得漏检也不得误报邻近未改函数
+  const dir3 = await makeTempMonorepo(t, 'qa-u-p11-');
+  const pad = Array.from({ length: 12 }, (_, i) => `const pad${i} = ${i};`).join('\n');
+  const svcBefore = [
+    'function safeHelper() { return 1; }',
+    '// 邻近函数后的独立注释',
+    'function deleteKb(id: string) {',
+    '  if (!id) throw new Error("forbidden");',
+    '  return id;',
+    '}',
+    pad,
+    'export function runDelete(id: string) {',
+    '  safeHelper();',
+    '  return deleteKb(id);',
+    '}',
+  ].join('\n') + '\n';
+  await fs.writeFile(path.join(dir3, 'apps/web/src/svc.ts'), svcBefore, 'utf8');
+  await fs.writeFile(path.join(dir3, 'apps/web/src/b.ts'), 'import { runDelete } from "./svc";\nconsole.log(runDelete("1"));\n', 'utf8');
+  runGit(dir3, ['add', 'apps/web/src/svc.ts', 'apps/web/src/b.ts']);
+  runGit(dir3, ['commit', '-m', 'add svc']);
+  const fd3 = path.join(dir3, '.scratch/demo');
+  await initFeatureState(dir3, fd3, ['apps/web/src/svc.ts']);
+  await fs.writeFile(path.join(dir3, 'apps/web/src/svc.ts'), svcBefore.replace('  if (!id) throw new Error("forbidden");\n', '').replace('// 邻近函数后的独立注释\n', ''), 'utf8');
+  const st3 = await readState(fd3);
+  await runCheck(dir3, fd3, st3, { plugin: null, skipMutation: true });
+  await prepareReview(dir3, fd3, { plugin: null });
+  const svcPkg = await fs.readFile(path.join(fd3, '_qa/review-package.md'), 'utf8');
+  assert.match(svcPkg, /未覆盖调用点: deleteKb/, '纯删除鉴权守卫行必须保留调用点切片');
+  assert.doesNotMatch(svcPkg, /未覆盖调用点: safeHelper/, '删除邻近函数后注释不得误报未修改函数');
 });

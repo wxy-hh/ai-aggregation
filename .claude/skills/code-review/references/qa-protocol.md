@@ -5,14 +5,14 @@
 ## 1. 单轮审查输入与隔离红线
 
 - **前置门禁**：主代理运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 前，当前 `codeTreeOid` 下的 `qa check`（含必要的浏览器探针）必须全部通过。
-- **单一审查包**：`_qa/state.json`（双树 OID、双槽命令缓存、`lastCheck`、`review`）、`_qa/review-package.md`（自适应无损折叠 Code-only Diff + AST 未覆盖调用点索引 + 置顶 `suppressions[]` 豁免台账 + 机器事实 + 关联 ADR 引用清单 + 活跃 `evidenceLogs` 白名单）、`spec.md`。
+- **单一审查包**：`_qa/state.json`（双树 OID、双槽命令缓存、`lastCheck`、`review`）、`_qa/review-package.md`（自适应无损折叠 Code-only Diff + AST 未覆盖调用点索引 + 置顶 `suppressions[]` 豁免台账 + 机器事实 + 关联 ADR 引用清单 + 活跃 `evidenceLogs` 白名单）、`spec.md`。包头同时列出 `codeTreeOid`（仅 `scopes` 作用域快照树）与 `runtimeDepsOid`（作用域非文档文件 + 跨包依赖闭包；命令缓存与日志头以此为准），二者按设计不同，非树漂移。
 - **只读与隔离红线**：不得重跑测试、`typecheck`、`lint` 或启动服务；不得修改源码或执行任何 `git` 写操作；仅可按活跃 `evidenceLogs` 白名单定点读取日志与关联 `docs/adr/` 正文；严禁跨特性读取其他 `.scratch/` 目录。
 - **单轮封顶**：标准与慢车道在涉及任何生产逻辑或 UI 源码改动时均严格封顶 **1 轮**全量审查，`review.json` 封存后严禁重新派发第 2 轮全量审查，也已废除中途独立微复核。
 
 ## 2. 结构化 JSON 产出与 `--seal` 封存
 
-1. 独立子代理直接写出符合 Schema 7 契约的 `.scratch/<feature>/review.json`（主代理不得代写或篡改）。
-2. 子代理执行正式封存（校验 `nonce`、`schemaVersion: 7`、`codeTreeOid`、`probeContract` 及禁用旧版遗留字段检查，生成 `review.source.json`）：
+1. 独立子代理直接写出符合 Schema 7 契约的 `.scratch/<feature>/review.json`（主代理不得代写或篡改；若当前运行环境缺少原生 `write` 工具，直接使用 `cat > .scratch/<feature>/review.json << 'EOF'` 写出后一次执行 `--seal`）。
+2. 子代理执行正式封存（校验 `nonce`、`schemaVersion: 7`、`codeTreeOid`、`probeContract` 及禁用旧版遗留字段检查，生成 `review.source.json`；**单次不可逆硬锁**，封存后严禁修改 `review.json` 或重复 `--seal`）：
    ```bash
    node tooling/scripts/qa/cli.mjs review .scratch/<feature> \
      --seal --nonce <nonce> --host "<宿主名>" --file review.json

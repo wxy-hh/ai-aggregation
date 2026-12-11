@@ -50,13 +50,15 @@
 ```bash
 node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <path...>
 node tooling/scripts/qa/cli.mjs init .scratch/<feature> --add -- <extra-path...>
+# 阶段 4–5：check 默认 stdout 即紧凑 JSON（含 relatedFileCount，完整哈希见 _qa/state.json）；浏览器脚本用 < 重定向传入以计算真实脚本哈希
 node tooling/scripts/qa/cli.mjs check .scratch/<feature>
-node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- <cmd...>
+node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- sh -c "<browser-runner> < .scratch/<feature>/scripts/<probe>.mjs"
 # 多探针：--and-run 缺省按 browser 严格校验（fail-closed），非浏览器命令必须显式 --kind check|build
 node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- <cmd...> --and-run browser-detail -- <cmd...>
 node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- <cmd...> --and-run repro --kind check -- <cmd...>
 node tooling/scripts/qa/cli.mjs review .scratch/<feature>
 node tooling/scripts/qa/cli.mjs review .scratch/<feature> --seal --nonce <uuid> --host "<host>" --file review.json
+# 阶段 7：deliveries 中 reusedFromCheck=true 且 durationMs=0 表示安全复用同 runtimeDepsOid 下的 check 绿灯结论
 node tooling/scripts/qa/cli.mjs ship .scratch/<feature>
 node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<裁决依据>"
 ```

@@ -165,7 +165,7 @@ function readReuseFingerprints(repo, feature) {
   if (existsSync(statePath)) {
     try {
       const data = JSON.parse(readFileSync(statePath, 'utf8'));
-      const oid = data.lastCheck?.codeTreeOid || data.review?.codeTreeOid || data.baseTreeOid || null;
+      const oid = data.lastCheck?.runtimeDepsOid || data.lastCheck?.codeTreeOid || data.review?.codeTreeOid || data.baseTreeOid || null;
       if (typeof oid === 'string' && oid) {
         result.evidenceTree = oid;
         result.qaArtifactsDigest = oid;
@@ -180,7 +180,7 @@ function readReuseFingerprints(repo, feature) {
       let text = '';
       try { text = readFileSync(path.join(logDir, name), 'utf8'); } catch { continue; }
       if (!/^# exit: 0\s*$/m.test(text)) continue;
-      const tree = text.match(/^# codeTreeOid:\s*(\S+)\s*$/m)?.[1] ?? null;
+      const tree = text.match(/^# (?:runtimeDepsOid|codeTreeOid):\s*(\S+)\s*$/m)?.[1] ?? null;
       if (!tree) continue;
       const candidate = { priorEvidenceTree: tree, priorQaArtifactsDigest: tree, greenDeliveryLog: true };
       if (result.evidenceTree && tree === result.evidenceTree) {

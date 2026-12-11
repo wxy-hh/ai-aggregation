@@ -99,7 +99,8 @@ async function main() {
       skipMutation: Boolean(flags['skip-mutation']),
       allowEngineMix: Boolean(flags['allow-engine-mix']),
     });
-    console.log(JSON.stringify(result, null, 2));
+    const { relatedFileHashes, ...stdoutResult } = result;
+    console.log(JSON.stringify({ ...stdoutResult, relatedFileCount: Object.keys(relatedFileHashes ?? {}).length }, null, 2));
     return result.passed ? 0 : 1;
   }
 
