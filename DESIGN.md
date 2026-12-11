@@ -273,6 +273,7 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 - 遮罩 `bg-slate-950/50 backdrop-blur-md`；主体 G-3 玻璃；入场 scale 0.95→1 + fade，200ms。
 - 移动端表单类弹层**一律底部抽屉**（`rounded-t-[28px]`、顶部抓手、安全区内边距），不用居中 Modal。
 - **决策记录（信息型弹层）**：`lg`（1024）起用居中 Modal、`lg` 以下用底部抽屉——640-1023 的触屏平板保持抽屉形态（与 §5 的形态切换点一致）。居中断点的入场动效必须把居中位移烘进关键帧（`data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]` + `zoom-in-95`，同 shadcn dialog 标准模式），否则关键帧的 transform 会覆盖 `-translate-x/y-1/2`，弹层从右下偏半屏滑入再落位。
+- **登记例外（不可逆删除确认轻弹窗）**：涉及高风险破坏性删除确认的轻量 Dialog（如 `/history`、`/knowledge` 单删与批量删确认，详见 §8.7），在桌面端与移动端统一采用居中圆角 Dialog（`rounded-2xl`），不拆分为底部抽屉，以保证双端警示聚焦与防误触一致性。
 - ESC 关闭 + 背景滚锁；焦点进入抽屉，关闭归还触发元素。
 
 ### 8.5 导航

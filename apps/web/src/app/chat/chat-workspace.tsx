@@ -493,7 +493,7 @@ export default function ChatWorkspace() {
       } else {
         switchMode('single');
         useSettingsStore.getState().setAgentMode(true);
-        useChatStore.getState().switchProvider('deepseek', 'deepseek-flash');
+        conversationOrchestrator.updateSessionModel('deepseek', 'deepseek-flash');
       }
     },
     [switchMode]

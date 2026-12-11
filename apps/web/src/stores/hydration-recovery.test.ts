@@ -119,12 +119,32 @@ describe('水合恢复统一入口', () => {
       'utf8'
     );
     const start = source.indexOf('onRehydrateStorage');
-    const end = source.indexOf('        }', start);
+    const end = source.indexOf('\n            },', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
     const hydrationCallback = source.slice(start, end);
 
-    expect(hydrationCallback).toContain('setIsLoaded');
+    expect(hydrationCallback).toContain('setState({ isLoaded: true })');
     expect(hydrationCallback).not.toContain('loadConversation');
     expect(hydrationCallback).not.toContain('loadComparison');
+
+    // 动态触发持久化水合回调，确认仅置位 isLoaded 且不直接拉起聊天/对比运行时
+    const loadChatSpy = vi.spyOn(useChatStore.getState(), 'loadConversation');
+    const loadCompareSpy = vi.spyOn(useComparisonStore.getState(), 'loadComparison');
+    try {
+      useConversationsStore.setState({ isLoaded: false });
+      const finishRehydrate = useConversationsStore.persist
+        .getOptions()
+        .onRehydrateStorage?.(useConversationsStore.getState());
+      finishRehydrate?.(useConversationsStore.getState(), undefined);
+
+      expect(useConversationsStore.getState().isLoaded).toBe(true);
+      expect(loadChatSpy).not.toHaveBeenCalled();
+      expect(loadCompareSpy).not.toHaveBeenCalled();
+    } finally {
+      loadChatSpy.mockRestore();
+      loadCompareSpy.mockRestore();
+    }
   });
 
   // ===== 计划终态收敛修复（agent-plan-dag-fix-1 / TC01）=====
