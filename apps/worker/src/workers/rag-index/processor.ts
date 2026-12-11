@@ -44,6 +44,68 @@ export interface ProcessRagIndexResult {
 }
 
 /**
+ * 检查文档是否仍然存活（未被硬删除也未被软删除）
+ */
+async function isDocumentAlive(
+  db: typeof prisma,
+  documentId: string
+): Promise<boolean> {
+  const current = await db.document.findUnique({
+    where: { id: documentId },
+    select: { id: true, deletedAt: true },
+  });
+  return Boolean(current && current.deletedAt === null);
+}
+
+/**
+ * 构造已删除文档的统一跳过返回结果
+ */
+function buildDeletedDocumentResult(
+  documentId: string,
+  version: number
+): ProcessRagIndexResult {
+  return {
+    success: false,
+    documentId,
+    version,
+    chunkCount: 0,
+    errorMessage: '文档不存在或已删除',
+  };
+}
+
+/**
+ * 尽最大努力回收本次任务新上传但因文档已被并发删除而变成孤儿的对象存储资产
+ */
+async function reclaimUploadedKeys(
+  storage: StorageProvider,
+  uploadedKeys: string[],
+  documentId: string
+): Promise<void> {
+  if (uploadedKeys.length === 0 || typeof storage.delete !== 'function') {
+    return;
+  }
+  const results = await Promise.allSettled(
+    uploadedKeys.map((key) => storage.delete(key))
+  );
+  const failed = results
+    .map((r, idx) =>
+      r.status === 'rejected'
+        ? {
+            key: uploadedKeys[idx],
+            error: r.reason instanceof Error ? r.reason.message : String(r.reason),
+          }
+        : null
+    )
+    .filter(Boolean);
+  if (failed.length > 0) {
+    logger.warn('回收并发已删文档的孤儿存储对象部分失败', {
+      documentId,
+      failed,
+    });
+  }
+}
+
+/**
  * 处理单篇 RAG 文档索引任务的主流管道函数
  */
 export async function processRagIndexJob(
@@ -95,6 +157,8 @@ export async function processRagIndexJob(
   });
 
   let parsedChunks: ParsedDocumentChunks;
+  // 记录本次索引过程中新写入对象存储的键，便于并发删库/删文档时回收孤儿对象
+  const uploadedKeys: string[] = [];
   try {
     let fileBuffer: Buffer;
     const isUrlDoc = sourceType === 'url' && Boolean(jobData.sourceUrl || doc.sourceUrl);
@@ -154,14 +218,30 @@ export async function processRagIndexJob(
       // URL 源资产固定为归一化 Markdown，真实标题只用于文档名称与上下文，不再为解析合成后缀
       fileBuffer = Buffer.from(extracted.markdown, 'utf8');
 
+      // URL 上传前复查文档存活状态，防止并发删库后仍向对象存储写入孤儿文件
+      if (!(await isDocumentAlive(db, documentId))) {
+        logger.warn('RAG 文档在抓取后已被删除，中止上传并跳过索引', { documentId });
+        return buildDeletedDocumentResult(documentId, version);
+      }
+
       // 存储提纯后的 Markdown，保持存储与切片体系一致
       await storage.upload(storageKey, fileBuffer, 'text/markdown');
+      uploadedKeys.push(storageKey);
 
-      // 更新真实文档标题
-      await db.document.update({
-        where: { id: documentId },
-        data: { name: extracted.title },
-      });
+      // 更新真实文档标题；若更新期间文档已被并发硬删，立即回收刚写入的存储对象
+      try {
+        await db.document.update({
+          where: { id: documentId },
+          data: { name: extracted.title },
+        });
+      } catch (updateErr) {
+        if (!(await isDocumentAlive(db, documentId))) {
+          logger.warn('RAG 文档在上传后已被删除，回收孤儿存储对象并跳过索引', { documentId });
+          await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+          return buildDeletedDocumentResult(documentId, version);
+        }
+        throw updateErr;
+      }
     } else {
       // 4. 从对象存储下载任务指定版本的文件
       fileBuffer = await storage.download(storageKey);
@@ -174,6 +254,12 @@ export async function processRagIndexJob(
     // 6. 仅 DOCX/XLSX/CSV 通过共享布局规则写入衍生 Markdown 缓存；
     //    MD/TXT 的 fullMarkdown 只用于解析与大纲，URL 只保留自身源资产 (ADR-0053)
     if (requiresDerivedContent(sourceFormat) && parseResult.fullMarkdown) {
+      // 衍生正文上传前复查文档存活状态，避免并发删库后产生孤儿 content.md
+      if (!(await isDocumentAlive(db, documentId))) {
+        logger.warn('RAG 文档在解析后已被删除，中止衍生缓存写入并跳过索引', { documentId });
+        await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+        return buildDeletedDocumentResult(documentId, version);
+      }
       const parsedContentKey = deriveParsedContentKey(storageKey);
       try {
         await storage.upload(
@@ -181,6 +267,7 @@ export async function processRagIndexJob(
           Buffer.from(parseResult.fullMarkdown, 'utf8'),
           'text/markdown'
         );
+        uploadedKeys.push(parsedContentKey);
       } catch (uploadErr) {
         logger.warn('提纯 Markdown 缓存写入对象存储失败（不阻断主索引流程）', {
           documentId,
@@ -214,6 +301,13 @@ export async function processRagIndexJob(
       };
     }
 
+    // 文档在解析/处理期间被并发删除：回收已上传对象并静默中止，避免后续 db.document.update 二次抛错
+    if (!(await isDocumentAlive(db, documentId))) {
+      logger.warn('RAG 文档处理期间已被删除，回收已上传对象并终止重试', { documentId });
+      await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+      return buildDeletedDocumentResult(documentId, version);
+    }
+
     // 下载失败或其他未知异常：记录状态并向外抛出交由 BullMQ 重试
     const errorMsg = error instanceof Error ? error.message : '文档下载或解析异常';
     logger.error('RAG 文档处理阶段出现异常', error as Error, { documentId });
@@ -241,6 +335,12 @@ export async function processRagIndexJob(
       }
     );
   } catch (error) {
+    if (!(await isDocumentAlive(db, documentId))) {
+      logger.warn('RAG 文档向量化期间已被删除，回收已上传对象并终止重试', { documentId });
+      await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+      return buildDeletedDocumentResult(documentId, version);
+    }
+
     const errorMsg = error instanceof Error ? error.message : 'Embedding 接口调用失败';
     logger.error('RAG 文档向量化失败', error as Error, { documentId });
 
@@ -286,6 +386,12 @@ export async function processRagIndexJob(
   }));
 
   // 9. 事务内原子删旧版本切片 + 插入新切片 + 更新 Document 状态为 ready 与 chunkCount，并持久化大纲元数据 (ADR-0036)
+  // 若本轮曾新写入存储对象，落库前复查文档存活状态，避免并发硬删后残留孤儿对象
+  if (uploadedKeys.length > 0 && !(await isDocumentAlive(db, documentId))) {
+    logger.warn('RAG 文档在切片落库前已被删除，回收本次上传存储对象并跳过入库', { documentId });
+    await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+    return buildDeletedDocumentResult(documentId, version);
+  }
   try {
     await replaceChunks({
       documentId,
@@ -314,6 +420,12 @@ export async function processRagIndexJob(
       chunkCount: chunksToInsert.length,
     };
   } catch (error) {
+    if (!(await isDocumentAlive(db, documentId))) {
+      logger.warn('RAG 文档切片落库期间已被删除，回收本次上传存储对象并跳过入库', { documentId });
+      await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+      return buildDeletedDocumentResult(documentId, version);
+    }
+
     const errorMsg = error instanceof Error ? error.message : '数据库事务提交失败';
     logger.error('RAG 文档切片事务落库失败', error as Error, { documentId });
 

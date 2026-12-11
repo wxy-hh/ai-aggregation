@@ -182,10 +182,13 @@ export function useKnowledgeLifecycle(
         promises.push(loadDocuments(targetId));
       }
       if (plan.clearLocalDocuments === true) {
-        // 知识库已被删除：先抹掉内存中的文档，避免列表重载返回前仍显示已删库的文档。
+        // 知识库已被删除：递增请求序号作废所有在途文档请求，并立即抹掉内存文档与加载态，
+        // 避免已删库的在途响应回写 documents 或重启 3 秒轮询。
         // 显式与 true 比较（而非真值判断）：让该分支可被变异门禁覆盖，
-        // 由「删除后立即清空文档」的回归测试承担击杀。
+        // 由「删除后立即清空文档」与「在途文档请求丢弃」回归测试承担击杀。
+        docRequestIdRef.current += 1;
         setDocuments([]);
+        setDocsLoading(false);
       }
       if (plan.patchLocalDocument) {
         const { id, tags } = plan.patchLocalDocument;

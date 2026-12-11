@@ -399,7 +399,7 @@ export function KnowledgeWorkspace() {
 
     try {
       const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}`);
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (kbDetailRequestIdRef.current !== requestId) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || json.message || '加载知识库信息失败');
@@ -430,7 +430,7 @@ export function KnowledgeWorkspace() {
       const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}`, {
         method: 'DELETE',
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
         throw new Error(json.error || json.message || '删除知识库失败，请稍后重试');
       }
@@ -442,7 +442,7 @@ export function KnowledgeWorkspace() {
       setKbDeleteImpact(null);
       toast.success('知识库已删除');
       if (residualObjects > 0) {
-        toast.warning(`知识库已删除，但有 ${residualObjects} 个文件未能回收`);
+        toast.warning(`知识库已删除，但有 ${residualObjects} 个存储对象未能回收`);
       }
 
       await handleKbDeleteSuccess();

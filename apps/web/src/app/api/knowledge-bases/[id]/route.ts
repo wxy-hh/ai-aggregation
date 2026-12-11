@@ -195,8 +195,8 @@ function collectStorageKeysToReclaim(
 /**
  * 删除指定知识库
  *
- * 先回收该库文档在对象存储中的资产，再删除库行（数据库级联清除从属数据）。
- * 顺序不可颠倒：库行一旦清除，storageKey 即不可复原，待回收键集再也算不出来。
+ * 先查询该库全部文档算出待回收键集，随后删除库行（数据库级联清除从属数据），
+ * 删库成功后再回收对象存储资产。顺序不可颠倒：库行失败时不销毁原件，而库行一旦成功即依赖内存中已算出的键集回收。
  */
 export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
@@ -211,7 +211,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       return ApiError.notFound('知识库不存在');
     }
 
-    // 1. 查出该库全部文档行（含已软删），算出待回收的存储键
+    // 1. 查出该库全部文档行（含已软删），先在内存中算出待回收的存储键
     const documents = await prisma.document.findMany({
       where: {
         knowledgeBaseId: id,
@@ -225,12 +225,17 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
     const keys = collectStorageKeysToReclaim(documents);
 
-    // 2. 回收存储资产：失败降级为残留记录，不阻断库删除（对象存储是外部依赖）
+    // 2. 删除库行，数据库级联清除文档 / 切片 / 问答对 / 评测用例（失败则不破坏对象存储原件）
+    await prisma.knowledgeBase.delete({
+      where: { id },
+    });
+
+    // 3. 回收存储资产：失败降级为残留记录，不阻断库删除结果返回（对象存储是外部依赖）
     let reclaimedObjects = 0;
     let residualObjects = 0;
     if (keys.length > 0) {
       // 存储客户端初始化本身也可能失败（S3 缺凭据、本地目录不可写），
-      // 此时全部对象记为残留，库删除仍须继续。
+      // 此时全部对象记为残留，库删除结果仍须正常返回。
       let storage: StorageProvider | null = null;
       try {
         storage = createStorageProvider();
@@ -257,11 +262,6 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
         residualObjects = keys.length;
       }
     }
-
-    // 3. 删除库行，数据库级联清除文档 / 切片 / 问答对 / 评测用例
-    await prisma.knowledgeBase.delete({
-      where: { id },
-    });
 
     return createSuccessResponse(
       {

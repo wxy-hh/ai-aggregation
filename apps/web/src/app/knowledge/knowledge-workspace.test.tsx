@@ -585,7 +585,7 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
   });
 
-  it('有文件未能回收时提示残留数量', async () => {
+  it('有存储对象未能回收时提示残留存储对象数量', async () => {
     mockLifecycle({ knowledgeBases: [mockKb1] });
 
     fetchWithAuthMock
@@ -612,8 +612,71 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
 
     await waitFor(() => {
       expect(toastMock.warning).toHaveBeenCalledWith(
-        '知识库已删除，但有 2 个文件未能回收'
+        '知识库已删除，但有 2 个存储对象未能回收'
       );
     });
+  });
+
+  it('打开删除弹窗拉取影响面遇到非 JSON 网关错误时展示中文兜底提示', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('Unexpected token <');
+      },
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent(
+        '加载知识库信息失败'
+      );
+    });
+    expect(screen.getByTestId('kb-delete-confirm-dialog').textContent).not.toContain(
+      'Unexpected token'
+    );
+  });
+
+  it('确认删除遇到非 JSON 网关错误时展示中文兜底提示且不暴露 SyntaxError', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { knowledgeBase: { documentCount: 1, chunkCount: 10, faqCount: 0 } },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+    fireEvent.click(screen.getByTestId('confirm-delete-kb-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent(
+        '删除知识库失败，请稍后重试'
+      );
+    });
+    expect(toastMock.error).toHaveBeenCalledWith('删除知识库失败，请稍后重试');
+    expect(screen.getByTestId('kb-delete-confirm-dialog').textContent).not.toContain(
+      'Unexpected token'
+    );
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
   });
 });

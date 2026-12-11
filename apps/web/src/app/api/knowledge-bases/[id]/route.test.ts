@@ -299,7 +299,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       });
     });
 
-    it('删除前回收该库文档的存储资产：源资产与衍生正文都被清除', async () => {
+    it('删除时回收该库文档的存储资产：源资产与衍生正文都被清除', async () => {
       mocks.kbFindUnique.mockResolvedValueOnce({
         id: 'kb_1',
         userId: 'user_1',
@@ -324,7 +324,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       expect(mocks.storageDelete).toHaveBeenCalledTimes(2);
     });
 
-    it('存储回收先于库行删除（顺序不可颠倒：库行清除后键不可复原）', async () => {
+    it('先查询文档算键、再删库行、删库成功后再回收存储资产', async () => {
       mocks.kbFindUnique.mockResolvedValueOnce({
         id: 'kb_1',
         userId: 'user_1',
@@ -343,9 +343,38 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       });
       await DELETE(req, { params: Promise.resolve({ id: 'kb_1' }) });
 
-      expect(mocks.storageDelete.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mocks.docFindMany.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.kbDelete.mock.invocationCallOrder[0]
       );
+      expect(mocks.kbDelete.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.storageDelete.mock.invocationCallOrder[0]
+      );
+    });
+
+    it('数据库删除知识库失败时返回 500 且不销毁任何对象存储原件', async () => {
+      const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_1',
+        userId: 'user_1',
+      });
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          id: 'doc_docx',
+          sourceType: 'file',
+          storageKey: 'docs/user_1/doc_docx/v1/manual.docx',
+        },
+      ]);
+      mocks.kbDelete.mockRejectedValueOnce(new Error('数据库连接超时'));
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1', {
+        method: 'DELETE',
+      });
+      const res = await DELETE(req, { params: Promise.resolve({ id: 'kb_1' }) });
+
+      expect(res.status).toBe(500);
+      expect(mocks.storageDelete).not.toHaveBeenCalled();
+      expect(mocks.storageFactoryCalls).toBe(0);
+      consoleErrorSpy.mockRestore();
     });
 
     it('Markdown 文档不产生衍生正文键（只回收源资产）', async () => {

@@ -677,5 +677,78 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       expect(result.current.documents).toEqual([]);
       expect(client.fetchDocuments).not.toHaveBeenCalledWith('kb-1');
     });
+
+    it('删除知识库时作废在途文档请求，迟到响应不会回写已删库文档或重启轮询且清除加载态', async () => {
+      let resolveStaleDocs: (docs: DocumentItem[]) => void = () => {};
+      const pendingStaleDocs = new Promise<DocumentItem[]>((resolve) => {
+        resolveStaleDocs = resolve;
+      });
+      let docCallIndex = 0;
+
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockImplementation((kbId: string) => {
+          docCallIndex += 1;
+          // 首次挂载返回正常文档；第二次 refreshCurrentDocs 挂起模拟在途请求
+          if (kbId === 'kb-1' && docCallIndex === 1) {
+            return Promise.resolve([mockDocReady]);
+          }
+          if (kbId === 'kb-1') {
+            return pendingStaleDocs;
+          }
+          return Promise.resolve([]);
+        }),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.documents).toEqual([mockDocReady]);
+
+      // 发起刷新 kb-1 文档请求并使其保持在途状态（docsLoading === true）
+      let refreshPromise!: Promise<void>;
+      await act(async () => {
+        refreshPromise = result.current.refreshCurrentDocs();
+        await Promise.resolve();
+      });
+      expect(result.current.docsLoading).toBe(true);
+
+      // 删除 kb-1：令列表重载暂时挂起，以构造删除后尚未切换 selectedKbId 的竞态窗口
+      let resolveKbReload: (kbs: KnowledgeBaseItem[]) => void = () => {};
+      const pendingKbReload = new Promise<KnowledgeBaseItem[]>((resolve) => {
+        resolveKbReload = resolve;
+      });
+      client.fetchKnowledgeBases = vi.fn().mockReturnValue(pendingKbReload);
+
+      let deletePromise!: Promise<void>;
+      await act(async () => {
+        deletePromise = result.current.handleKbDeleteSuccess();
+        await Promise.resolve();
+      });
+
+      // 删除 plan 生效瞬间：已删库文档清空且加载态立即复位为 false
+      expect(result.current.documents).toEqual([]);
+      expect(result.current.docsLoading).toBe(false);
+
+      // 在途的旧库文档（含 processing）迟到返回：必须被递增后的请求序号丢弃，不回写也不重启轮询
+      await act(async () => {
+        resolveStaleDocs([mockDocProcessing]);
+        await refreshPromise;
+        await Promise.resolve();
+      });
+      expect(result.current.documents).toEqual([]);
+      expect(result.current.isPolling).toBe(false);
+
+      // 最后列表重载完成，正常切换到 kb-2
+      await act(async () => {
+        resolveKbReload([mockKb2]);
+        await deletePromise;
+      });
+      expect(result.current.selectedKbId).toBe('kb-2');
+    });
   });
 });
