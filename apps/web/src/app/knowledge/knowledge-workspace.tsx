@@ -28,6 +28,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from '@/components/ui/dialog';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/api/client';
 import { RetrievalDebugger } from './_components/retrieval-debugger';
@@ -56,6 +57,7 @@ import {
   AlertCircle,
   X,
   Trash2,
+  MoreHorizontal,
 } from 'lucide-react';
 
 export type { KnowledgeBaseItem, DocumentItem };
@@ -131,6 +133,7 @@ export function KnowledgeWorkspace() {
     handleMetadataSuccess,
     handleCreateKbSuccess,
     handleDocumentDeleteSuccess,
+    handleKbDeleteSuccess,
   } = useKnowledgeLifecycle({ activeTab });
 
   // 多选与删除确认弹窗状态
@@ -175,6 +178,19 @@ export function KnowledgeWorkspace() {
 
   // 网页外链导入弹窗状态 (ADR-0028)
   const [isUrlImportOpen, setIsUrlImportOpen] = React.useState(false);
+
+  // 知识库「更多」菜单与删除确认弹窗状态 (ADR-0090)
+  const [isKbMenuOpen, setIsKbMenuOpen] = React.useState(false);
+  const [isKbDeleteOpen, setIsKbDeleteOpen] = React.useState(false);
+  const [kbDeleteImpact, setKbDeleteImpact] = React.useState<{
+    documentCount: number | string;
+    chunkCount: number | string;
+    faqCount: number | string;
+  } | null>(null);
+  const [kbDeleteSubmitting, setKbDeleteSubmitting] = React.useState(false);
+  const [kbDeleteError, setKbDeleteError] = React.useState<string | null>(null);
+  // 影响面明细请求序号：用于丢弃过期响应（切换知识库 / 关闭重开弹窗）
+  const kbDetailRequestIdRef = React.useRef(0);
 
   // 文件上传状态与引用 (ADR-0029)
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -368,6 +384,77 @@ export function KnowledgeWorkspace() {
       setDeleteSubmitting(false);
     }
   }, [selectedKbId, deleteConfirmDocs, deleteSubmitting, handleDocumentDeleteSuccess]);
+
+  // 打开知识库删除确认弹窗，并行拉取删除影响面明细 (ADR-0090)
+  const handleOpenKbDeleteDialog = React.useCallback(async () => {
+    if (!selectedKbId) return;
+
+    // 「更多」菜单的收起由 Popover 的 onOpenChange 统一驱动（Radix 在浮层外交互时请求关闭）
+    setKbDeleteError(null);
+    setKbDeleteImpact(null);
+    setIsKbDeleteOpen(true);
+
+    // 请求序号：过期响应必须丢弃，避免把上一个库的明细写进当前库的弹窗
+    const requestId = ++kbDetailRequestIdRef.current;
+
+    try {
+      const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}`);
+      const json = await res.json();
+      if (kbDetailRequestIdRef.current !== requestId) return;
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || json.message || '加载知识库信息失败');
+      }
+      const kb = json.data?.knowledgeBase;
+      setKbDeleteImpact({
+        // 缺字段时显示占位符；真实计数 0 必须如实显示 0
+        documentCount: kb?.documentCount ?? '—',
+        chunkCount: kb?.chunkCount ?? '—',
+        faqCount: kb?.faqCount ?? '—',
+      });
+    } catch (err: unknown) {
+      if (kbDetailRequestIdRef.current !== requestId) return;
+      const msg = err instanceof Error ? err.message : '加载知识库信息失败';
+      console.error('[knowledge] 加载知识库影响面失败:', err);
+      setKbDeleteError(msg);
+    }
+  }, [selectedKbId]);
+
+  // 确认删除知识库：物理级联删除，不可逆
+  const handleConfirmKbDelete = React.useCallback(async () => {
+    if (!selectedKbId || kbDeleteSubmitting) return;
+
+    setKbDeleteSubmitting(true);
+    setKbDeleteError(null);
+
+    try {
+      const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || json.message || '删除知识库失败，请稍后重试');
+      }
+
+      const residualObjects =
+        typeof json.data?.residualObjects === 'number' ? json.data.residualObjects : 0;
+
+      setIsKbDeleteOpen(false);
+      setKbDeleteImpact(null);
+      toast.success('知识库已删除');
+      if (residualObjects > 0) {
+        toast.warning(`知识库已删除，但有 ${residualObjects} 个文件未能回收`);
+      }
+
+      await handleKbDeleteSuccess();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '删除知识库失败，请稍后重试';
+      console.error('[knowledge] 删除知识库失败:', err);
+      setKbDeleteError(msg);
+      toast.error(msg);
+    } finally {
+      setKbDeleteSubmitting(false);
+    }
+  }, [selectedKbId, kbDeleteSubmitting, handleKbDeleteSuccess]);
 
   const openDocumentPreview = React.useCallback((doc: DocumentItem) => {
     setPreviewState({
@@ -699,6 +786,43 @@ export function KnowledgeWorkspace() {
                       )}
                       <span>{uploading ? '上传中...' : '上传文档'}</span>
                     </Button>
+
+                    {/* 知识库更多操作菜单（删除知识库入口，ADR-0090 决策 4） */}
+                    <Popover open={isKbMenuOpen} onOpenChange={setIsKbMenuOpen}>
+                      <PopoverTrigger asChild>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          aria-label="更多操作"
+                          title="更多操作"
+                          data-testid="kb-more-button"
+                          className="min-h-[44px] h-11 w-11 rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] p-0 text-muted-foreground hover:text-foreground sm:min-h-[40px] sm:h-10 sm:w-10"
+                        >
+                          <MoreHorizontal className="h-4 w-4" />
+                          <span className="sr-only">更多</span>
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent
+                        align="end"
+                        sideOffset={8}
+                        className="w-60 rounded-2xl p-1.5"
+                        data-testid="kb-more-menu"
+                      >
+                        <button
+                          type="button"
+                          onClick={handleOpenKbDeleteDialog}
+                          data-testid="kb-delete-menu-item"
+                          className="flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 text-left text-xs font-medium text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-destructive"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                          <span className="shrink-0">删除知识库</span>
+                          <span className="truncate text-[11px] font-normal text-muted-foreground">
+                            {selectedKb?.name ?? ''}
+                          </span>
+                        </button>
+                      </PopoverContent>
+                    </Popover>
                   </div>
                 </div>
 
@@ -1419,6 +1543,98 @@ export function KnowledgeWorkspace() {
               className="min-h-[44px] rounded-xl text-xs font-semibold"
             >
               {deleteSubmitting ? '删除中...' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      {/* 知识库删除二次确认弹窗（ADR-0090：影响面明细 + 不可逆警示） */}
+      <Dialog
+        open={isKbDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !kbDeleteSubmitting) {
+            setIsKbDeleteOpen(false);
+            setKbDeleteImpact(null);
+            setKbDeleteError(null);
+          }
+        }}
+      >
+        <DialogContent
+          className="sm:max-w-md rounded-2xl"
+          data-testid="kb-delete-confirm-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">确认删除知识库</DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              删除后该知识库的文档、切片与问答对将立即退出检索，且无法恢复。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="min-w-0 space-y-3 py-1">
+            <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-3.5 py-2.5 text-xs font-medium text-foreground break-all">
+              {selectedKb?.name ?? ''}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-2 py-2 text-center">
+                <span
+                  className="block text-base font-extrabold tabular-nums text-foreground"
+                  data-testid="kb-delete-impact-documents"
+                >
+                  {kbDeleteImpact ? kbDeleteImpact.documentCount : '—'}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">文档</span>
+              </div>
+              <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-2 py-2 text-center">
+                <span
+                  className="block text-base font-extrabold tabular-nums text-foreground"
+                  data-testid="kb-delete-impact-chunks"
+                >
+                  {kbDeleteImpact ? kbDeleteImpact.chunkCount : '—'}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">切片</span>
+              </div>
+              <div className="rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-2 py-2 text-center">
+                <span
+                  className="block text-base font-extrabold tabular-nums text-foreground"
+                  data-testid="kb-delete-impact-faqs"
+                >
+                  {kbDeleteImpact ? kbDeleteImpact.faqCount : '—'}
+                </span>
+                <span className="mt-0.5 block text-[11px] text-muted-foreground">问答对</span>
+              </div>
+            </div>
+
+            {kbDeleteError && (
+              <p className="rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
+                {kbDeleteError}
+              </p>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 pt-1 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setIsKbDeleteOpen(false);
+                setKbDeleteImpact(null);
+                setKbDeleteError(null);
+              }}
+              disabled={kbDeleteSubmitting}
+              data-testid="cancel-delete-kb-button"
+              className="min-h-[44px] rounded-xl text-xs"
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="confirm-delete-kb-button"
+              onClick={handleConfirmKbDelete}
+              disabled={kbDeleteSubmitting}
+              className="min-h-[44px] rounded-xl text-xs font-semibold"
+            >
+              {kbDeleteSubmitting ? '删除中...' : '确认删除'}
             </Button>
           </DialogFooter>
         </DialogContent>

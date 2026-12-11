@@ -56,6 +56,7 @@ export interface UseKnowledgeLifecycleResult {
   handleMetadataSuccess: (patch: { id: string; tags: string[] }) => void;
   handleCreateKbSuccess: (newKbId: string) => Promise<void>;
   handleDocumentDeleteSuccess: () => Promise<void>;
+  handleKbDeleteSuccess: () => Promise<void>;
 }
 
 export function useKnowledgeLifecycle(
@@ -180,6 +181,12 @@ export function useKnowledgeLifecycle(
       if (plan.reloadDocuments && targetId) {
         promises.push(loadDocuments(targetId));
       }
+      if (plan.clearLocalDocuments === true) {
+        // 知识库已被删除：先抹掉内存中的文档，避免列表重载返回前仍显示已删库的文档。
+        // 显式与 true 比较（而非真值判断）：让该分支可被变异门禁覆盖，
+        // 由「删除后立即清空文档」的回归测试承担击杀。
+        setDocuments([]);
+      }
       if (plan.patchLocalDocument) {
         const { id, tags } = plan.patchLocalDocument;
         if (tags) {
@@ -240,6 +247,14 @@ export function useKnowledgeLifecycle(
     await applyRefreshPlan(plan);
   }, [applyRefreshPlan]);
 
+  // 知识库删除成功：只重载知识库列表，选中项自愈由列表重载完成
+  const handleKbDeleteSuccess = React.useCallback(async () => {
+    const plan = resolveRefreshScope('kb_delete_success', {
+      currentSelectedKbId: selectedKbIdRef.current,
+    });
+    await applyRefreshPlan(plan);
+  }, [applyRefreshPlan]);
+
   const refreshAll = React.useCallback(async () => {
     const plan = resolveRefreshScope('top_refresh_click', {
       currentSelectedKbId: selectedKbIdRef.current,
@@ -275,5 +290,6 @@ export function useKnowledgeLifecycle(
     handleMetadataSuccess,
     handleCreateKbSuccess,
     handleDocumentDeleteSuccess,
+    handleKbDeleteSuccess,
   };
 }

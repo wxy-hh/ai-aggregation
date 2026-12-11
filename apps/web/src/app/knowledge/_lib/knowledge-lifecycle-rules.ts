@@ -97,6 +97,7 @@ export type RefreshActionType =
   | 'url_import_success'
   | 'metadata_update_success'
   | 'kb_create_success'
+  | 'kb_delete_success'
   | 'doc_delete_success'
   | 'top_refresh_click'
   | 'tab_doc_refresh_click';
@@ -106,6 +107,8 @@ export interface RefreshScopePlan {
   reloadDocuments: boolean;
   targetKbId?: string;
   patchLocalDocument?: { id: string; tags?: string[] };
+  /** 是否清空前端持有的文档内存态（知识库被删除时需要，避免间隙内仍显示已删库的文档） */
+  clearLocalDocuments?: boolean;
 }
 
 export function resolveRefreshScope(
@@ -137,6 +140,15 @@ export function resolveRefreshScope(
         reloadKnowledgeBases: true,
         reloadDocuments: false,
         targetKbId: context.newKbId,
+      };
+
+    case 'kb_delete_success':
+      // 知识库已被物理删除：只重载知识库列表（选中项自愈由列表重载后的
+      // resolveSelectedKbId 完成），并清空已删库的文档内存态
+      return {
+        reloadKnowledgeBases: true,
+        reloadDocuments: false,
+        clearLocalDocuments: true,
       };
 
     case 'top_refresh_click':

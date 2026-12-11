@@ -7,6 +7,11 @@ import * as lifecycleModule from './_lib/use-knowledge-lifecycle';
 import type { KnowledgeBaseItem, DocumentItem } from './_lib/knowledge-lifecycle-rules';
 
 const fetchWithAuthMock = vi.fn();
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+}));
 
 vi.mock('@/lib/api/client', () => ({
   fetchWithAuth: (...args: unknown[]) => fetchWithAuthMock(...args),
@@ -14,8 +19,9 @@ vi.mock('@/lib/api/client', () => ({
 
 vi.mock('sonner', () => ({
   toast: {
-    success: vi.fn(),
-    error: vi.fn(),
+    success: toastMock.success,
+    error: toastMock.error,
+    warning: toastMock.warning,
   },
 }));
 
@@ -124,6 +130,7 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       handleMetadataSuccess: vi.fn(),
       handleCreateKbSuccess: vi.fn(),
       handleDocumentDeleteSuccess: vi.fn().mockResolvedValue(undefined),
+      handleKbDeleteSuccess: vi.fn().mockResolvedValue(undefined),
       ...overrides,
     });
   }
@@ -319,6 +326,294 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       );
       expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'false');
       expect(handleDocumentDeleteSuccess).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('页头「更多」入口可打开并提供点名当前知识库的删除项', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1, mockKb2] });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+
+    const menuItem = await screen.findByTestId('kb-delete-menu-item');
+    expect(menuItem).toHaveTextContent('删除知识库');
+    expect(menuItem).toHaveTextContent('知识库 Alpha');
+
+    // 点击菜单项后菜单收起（避免菜单悬浮遮挡确认弹窗）
+    fireEvent.click(menuItem);
+    await waitFor(() => {
+      expect(screen.queryByTestId('kb-delete-menu-item')).not.toBeInTheDocument();
+    });
+  });
+
+  it('删除确认弹窗展示影响面明细：文档数、切片数与标准问答对数', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          knowledgeBase: {
+            id: 'kb-1',
+            name: '知识库 Alpha',
+            documentCount: 5,
+            chunkCount: 128,
+            faqCount: 0,
+          },
+        },
+      }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-impact-documents')).toHaveTextContent('5');
+      expect(screen.getByTestId('kb-delete-impact-chunks')).toHaveTextContent('128');
+      // 计数为 0 必须如实显示 0，不得退化为占位符
+      expect(screen.getByTestId('kb-delete-impact-faqs')).toHaveTextContent('0');
+      expect(screen.getByTestId('kb-delete-impact-faqs')).not.toHaveTextContent('—');
+    });
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent('无法恢复');
+  });
+
+  it('空知识库的影响面明细如实显示 0（不得退化为占位符）', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          knowledgeBase: {
+            id: 'kb-1',
+            name: '知识库 Alpha',
+            documentCount: 0,
+            chunkCount: 0,
+            faqCount: 0,
+          },
+        },
+      }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-impact-documents')).toHaveTextContent('0');
+      expect(screen.getByTestId('kb-delete-impact-chunks')).toHaveTextContent('0');
+      expect(screen.getByTestId('kb-delete-impact-faqs')).toHaveTextContent('0');
+    });
+    expect(screen.getByTestId('kb-delete-impact-documents')).not.toHaveTextContent('—');
+    expect(screen.getByTestId('kb-delete-impact-chunks')).not.toHaveTextContent('—');
+  });
+
+  it('确认删除后调用删除接口并刷新知识库列表，取消则不发出任何删除请求', async () => {
+    const handleKbDeleteSuccess = vi.fn().mockResolvedValue(undefined);
+    mockLifecycle({ knowledgeBases: [mockKb1], handleKbDeleteSuccess });
+
+    fetchWithAuthMock.mockImplementation(
+      async (url: string, init?: { method?: string }) => {
+        if (init?.method === 'DELETE') {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: { knowledgeBaseId: 'kb-1', reclaimedObjects: 2, residualObjects: 0 },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: { knowledgeBase: { documentCount: 1, chunkCount: 10, faqCount: 0 } },
+          }),
+        };
+      }
+    );
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    // 先取消：不发出删除请求
+    fireEvent.click(screen.getByTestId('cancel-delete-kb-button'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('kb-delete-confirm-dialog')).not.toBeInTheDocument();
+    });
+    expect(
+      fetchWithAuthMock.mock.calls.filter(([, init]) => (init as { method?: string })?.method === 'DELETE')
+    ).toHaveLength(0);
+
+    // 再次打开并确认：调用删除接口并刷新列表
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+    fireEvent.click(screen.getByTestId('confirm-delete-kb-button'));
+
+    await waitFor(() => {
+      expect(fetchWithAuthMock).toHaveBeenCalledWith('/api/knowledge-bases/kb-1', {
+        method: 'DELETE',
+      });
+      expect(handleKbDeleteSuccess).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('kb-delete-confirm-dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  it('影响面加载失败时在弹窗内展示服务端返回的错误文案', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ success: false, error: '知识库不存在' }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent('知识库不存在');
+    });
+  });
+
+  it('影响面加载失败且服务端只给出 message 时，展示该 message', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: false, message: '服务暂时不可用' }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent('服务暂时不可用');
+    });
+  });
+
+  it('过期的影响面响应不得写入当前弹窗（切换知识库后不串号）', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1, mockKb2] });
+
+    let resolveStale: (value: unknown) => void = () => {};
+    const staleResponse = new Promise((resolve) => {
+      resolveStale = resolve;
+    });
+
+    // 第一次请求（上一个库的明细）挂起，第二次请求（当前库的明细）立即返回
+    fetchWithAuthMock.mockImplementationOnce(() => staleResponse);
+    fetchWithAuthMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: { knowledgeBase: { documentCount: 2, chunkCount: 20, faqCount: 1 } },
+      }),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    // 取消后重新打开 → 当前库的明细先落地
+    fireEvent.click(screen.getByTestId('cancel-delete-kb-button'));
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-impact-documents')).toHaveTextContent('2');
+    });
+
+    // 上一个库的过期响应此刻才落地：不得覆盖当前弹窗的明细
+    resolveStale({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: { knowledgeBase: { documentCount: 99, chunkCount: 990, faqCount: 9 } },
+      }),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-impact-documents')).not.toHaveTextContent('99');
+    });
+    expect(screen.getByTestId('kb-delete-impact-chunks')).toHaveTextContent('20');
+    expect(screen.getByTestId('kb-delete-impact-faqs')).toHaveTextContent('1');
+  });
+
+  it('删除失败时在弹窗内展示服务端返回的失败原因', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { knowledgeBase: { documentCount: 1, chunkCount: 10, faqCount: 0 } },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ success: false, error: '删除知识库失败，请稍后重试' }),
+      });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+    fireEvent.click(screen.getByTestId('confirm-delete-kb-button'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent(
+        '删除知识库失败，请稍后重试'
+      );
+    });
+    // 失败时弹窗保持打开，库仍在
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
+  });
+
+  it('有文件未能回收时提示残留数量', async () => {
+    mockLifecycle({ knowledgeBases: [mockKb1] });
+
+    fetchWithAuthMock
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { knowledgeBase: { documentCount: 1, chunkCount: 10, faqCount: 0 } },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: { knowledgeBaseId: 'kb-1', reclaimedObjects: 1, residualObjects: 2 },
+        }),
+      });
+
+    render(<KnowledgeWorkspace />);
+
+    fireEvent.click(screen.getByTestId('kb-more-button'));
+    fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
+    fireEvent.click(screen.getByTestId('confirm-delete-kb-button'));
+
+    await waitFor(() => {
+      expect(toastMock.warning).toHaveBeenCalledWith(
+        '知识库已删除，但有 2 个文件未能回收'
+      );
     });
   });
 });

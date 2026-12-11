@@ -223,6 +223,30 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
     expect(mockStorage.download).not.toHaveBeenCalled();
   });
 
+  it('知识库被硬删除后文档行已消失：索引任务直接跳过，不下载、不上传、不写切片', async () => {
+    // 知识库硬删除会物理级联清除文档行，此时 findUnique 返回 null
+    mockDoc = null;
+
+    const mockStorage = {
+      upload: vi.fn(),
+      download: vi.fn(),
+      delete: vi.fn(),
+      getUrl: vi.fn(),
+    };
+
+    const result = await processRagIndexJob(dummyJobData, {
+      prismaClient: createMockDb(),
+      storage: mockStorage as any,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.errorMessage).toContain('文档不存在');
+    expect(mockStorage.download).not.toHaveBeenCalled();
+    expect(mockStorage.upload).not.toHaveBeenCalled();
+    // 不得落下任何切片
+    expect(replaceCalls).toHaveLength(0);
+  });
+
   it('外链与微信文章全流程：拉取 HTML → 提纯 Markdown → 上传 Storage → 切片入库', async () => {
     const urlJobData: RagIndexJobData = {
       ...dummyJobData,

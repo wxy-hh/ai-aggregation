@@ -580,5 +580,102 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       expect(result.current.selectedKb?.documentCount).toBe(1);
       expect(result.current.documents).toEqual([]);
     });
+
+    it('删除知识库成功：重载列表、不重载已删库文档并清空文档内存态', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.selectedKbId).toBe('kb-1');
+
+      // 删除 kb-1 后列表只剩 kb-2
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([mockKb2]);
+      client.fetchDocuments = vi.fn().mockResolvedValue([mockDocProcessing]);
+
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+
+      expect(client.fetchKnowledgeBases).toHaveBeenCalledTimes(1);
+      // 不得再拉取已删库的文档
+      expect(client.fetchDocuments).not.toHaveBeenCalledWith('kb-1');
+      // 选中项自愈到仍存在的知识库，并加载它的文档
+      expect(result.current.selectedKbId).toBe('kb-2');
+      expect(result.current.documents).toEqual([mockDocProcessing]);
+    });
+
+    it('删除知识库后立即清空已删库的文档（不等新库文档加载完成）', async () => {
+      // 新知识库的文档请求保持 pending，用于观察「删除完成到新库文档到达」之间的中间态
+      let resolveNewDocs: (docs: DocumentItem[]) => void = () => {};
+      const pendingDocs = new Promise<DocumentItem[]>((resolve) => {
+        resolveNewDocs = resolve;
+      });
+
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation((kbId: string) =>
+          kbId === 'kb-1' ? Promise.resolve([mockDocReady]) : pendingDocs
+        ),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.documents).toEqual([mockDocReady]);
+
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([mockKb2]);
+
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+
+      // 已删库的文档必须立即消失，不得在新库文档到达前继续显示
+      expect(result.current.documents).toEqual([]);
+      expect(result.current.selectedKbId).toBe('kb-2');
+
+      resolveNewDocs([mockDocProcessing]);
+    });
+
+    it('删除最后一个知识库后回到空态且不再持有任何文档', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.documents).toEqual([mockDocReady]);
+
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([]);
+      client.fetchDocuments = vi.fn().mockResolvedValue([]);
+
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+
+      expect(result.current.selectedKbId).toBeNull();
+      expect(result.current.documents).toEqual([]);
+      expect(client.fetchDocuments).not.toHaveBeenCalledWith('kb-1');
+    });
   });
 });
