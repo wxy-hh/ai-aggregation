@@ -1,7 +1,9 @@
 # AI-Aggregation 生产部署手册
 
 > 目标：让人或大模型按本文**从零部署**到可登录注册的生产环境，并清楚哪些服务必须、哪些可选。  
-> 最近一次生产验证：`2026-07-24`，部署 `Cw1eQYiViG7CB9RtYYUk9a3jLQbF` 状态 Ready，注册/登录/me 均 200。
+> 最近一次 Vercel 方案验证（历史记录）：`2026-07-24`，部署 `Cw1eQYiViG7CB9RtYYUk9a3jLQbF` 状态 Ready，注册/登录/me 均 200。
+>
+> **现状提示（2026-12-14）**：当前生产是腾讯云 Docker 自部署（https://www.chunfen.ink），权威流程见 §14 与 `.claude/skills/deploy-prod`（推送 Gitee → 服务器拉代码 → 按需迁移 → 重建容器 → 验收）。仓库已迁 Gitee（`https://gitee.com/bit-xiaoyu/ai-aggregation.git`）。§0–§9 的 Vercel / Railway / Upstash 方案是 2026-07-24 的验证记录，**不是当前生产依据**；`railway.toml` 与 `nixpacks.toml` 已删除。
 
 ---
 
@@ -17,11 +19,11 @@
 
 **登录注册最小闭环 = Vercel Web + 可用 `DATABASE_URL` + `AUTH_SECRET` + 已执行 Prisma migrate。**
 
-当前生产参考：
+Vercel 方案当时的生产参考（历史记录）：
 
 - 项目：https://vercel.com/weixiaoyus-projects/ai-aggregation-web
 - 生产域名：https://ai-aggregation-web.vercel.app
-- 仓库：`wxy-hh/ai-aggregation`（GitHub）
+- 仓库：`wxy-hh/ai-aggregation`（GitHub，现已迁 Gitee `bit-xiaoyu/ai-aggregation`）
 - 团队/Hobby 账号可用
 
 ---

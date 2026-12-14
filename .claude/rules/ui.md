@@ -23,7 +23,7 @@ paths:
 - 使用 `cn()` 工具函数（`@/lib/utils`）合并 className，不手工拼接字符串。
 - 颜色使用 Tailwind 语义色板（`primary`、`muted`、`destructive`、`accent`），不直接用 `#` 十六进制。
 - 避免深层任意值（如 `top-[calc(50%-12px)]`），改用 CSS 变量或 `inset-` 工具类。
-- `z-index` 使用 Tailwind 层级：dropdown(50)、modal(60)、toast(70)，不跳过层级。
+- `z-index` 不预设固定数值档位：新增或调整层级先在 `DESIGN.md` 登记例外，组件内不写未登记的任意值。
 - 暗色模式通过 `dark:` 前缀处理，不在组件内写 JS 条件判断。
 
 ## 组件设计原则

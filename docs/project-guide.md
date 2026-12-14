@@ -80,18 +80,20 @@ ai-aggregation/
 │   └── worker/               # BullMQ Worker 服务（异步任务执行）
 ├── packages/
 │   ├── shared/               # 共享类型、常量、Zod Schemas
-│   ├── providers/            # AI 提供方适配层（DashScope/Zhipu/DeepSeek）
+│   ├── providers/            # AI 提供方适配层（讯飞星火对话、Embedding、Rerank）
 │   ├── db/                   # Prisma Schema 和数据库客户端
+│   ├── redis/                # Redis 客户端与 Worker 心跳
 │   ├── queue/                # BullMQ 队列定义
 │   ├── storage/              # 对象存储封装（OSS/MinIO）
 │   ├── logger/               # 结构化日志工具
+│   ├── text/                 # 分词与 Embedding 工具
 │   ├── config-typescript/    # 共享 TypeScript 配置
 │   └── config-eslint/        # 共享 ESLint 配置
 ├── infra/
-│   ├── docker/               # 本地开发 docker-compose（PostgreSQL + Redis + MinIO）
+│   ├── docker/               # 本地开发 docker-compose（PostgreSQL + Redis + MinIO）与生产编排
 │   └── worker-rtasr/         # 实时语音转写网关（Cloudflare Workers 部署）
 ├── tooling/
-│   └── scripts/              # 初始化、清理脚本
+│   └── scripts/              # 初始化、清理与 QA 引擎脚本
 └── docs/                     # 技术文档
 ```
 
@@ -101,21 +103,45 @@ ai-aggregation/
 
 | 路径                   | 功能                                   |
 | ---------------------- | -------------------------------------- |
-| `app/page.tsx`         | 首页                                   |
+| `app/page.tsx`         | 根路径兜底重定向（实际访问由 middleware 分流） |
+| `app/home/page.tsx`    | 首页工作台（动态加载 `home-workspace`） |
 | `app/chat/page.tsx`    | 多模型 AI 对话页                       |
 | `app/image/page.tsx`   | 图像生成页（Agnes Image 2.1 Flash）    |
 | `app/video/page.tsx`   | 视频生成页（智谱 CogVideoX + Agnes）   |
 | `app/voice/`           | 语音转写页（录音 + 上传）              |
 | `app/history/page.tsx` | 统一历史记录页                         |
+| `app/knowledge/page.tsx` | 知识库工作台                         |
+| `app/tools/page.tsx`   | 我的工具工作台                         |
+| `app/labs/page.tsx`    | 多模态实验室                           |
+| `app/resume/`          | 简历生成（`resume/template` 为模板页） |
+| `app/feedback/page.tsx` | 反馈列表                              |
+| `app/profile/page.tsx` | 个人中心                               |
+| `app/login/`、`register/`、`forgot-password/`、`reset-password/` | 认证页 |
+| `app/admin/eval/page.tsx` | 评测看板（管理端）                  |
+| `app/admin/users/page.tsx` | 用户管理（管理端）                 |
+| `app/debug-history/page.tsx` | 历史记录调试工具                 |
 
 ### API 路由（`app/api/`）
 
-| 路径         | 功能                 |
-| ------------ | -------------------- |
-| `api/chat/`  | 流式 LLM 对话（SSE） |
-| `api/image/` | 图像生成代理         |
-| `api/video/` | 视频生成任务（轮询） |
-| `api/voice/` | 语音转写相关接口     |
+| 路径                   | 功能                                   |
+| ---------------------- | -------------------------------------- |
+| `api/chat/`            | 流式 LLM 对话（SSE）、Agent 智能体、批量预留、FAQ 提炼 |
+| `api/conversations/`   | 会话管理                               |
+| `api/history/`         | 统一历史记录                           |
+| `api/image/`           | 图像生成代理（Agnes）与媒体代理        |
+| `api/video/`           | 视频生成任务（轮询）、提示词优化、媒体代理 |
+| `api/voice/`           | 语音转写、实时会话、翻译               |
+| `api/files/`           | 文件上传与删除                         |
+| `api/auth/`            | 登录、注册、刷新、登出、邮箱验证码、QQ / 微信 OAuth |
+| `api/profile/`         | 资料、头像、邮箱、用量、注销           |
+| `api/knowledge-bases/` | 知识库、文档、FAQ、检索                |
+| `api/agent-tools/`、`api/agent-runs/` | 智能体工具与运行记录   |
+| `api/mcp-servers/`     | MCP 服务器与工具同步                   |
+| `api/resume/`          | 简历诊断与润色                         |
+| `api/feedback/`        | 反馈、附件、回复                       |
+| `api/events/`          | 事件埋点                               |
+| `api/admin/`           | 管理端（用户、评测报告）               |
+| `api/internal/`        | 内部计费对账、RTASR 结算、连通性探针   |
 
 ### 状态管理（`stores/`，使用 Zustand）
 
@@ -123,36 +149,64 @@ ai-aggregation/
 | ------------------------ | ------------------------------------------- |
 | `chat-store.ts`          | 当前对话消息、流式状态、Provider/Model 切换 |
 | `conversations-store.ts` | 多对话管理（历史列表、新建/删除/分组）      |
+| `conversation-orchestrator.ts` | 跨 store 会话动作的唯一协调位置        |
+| `conversation-port.ts`   | 聊天 store 向外部同步会话快照的唯一边界      |
+| `chat-projectors.ts`     | 聊天流事件纯函数投影器                      |
 | `history-store.ts`       | 统一历史记录（聊天/图像/语音）              |
 | `audio-history-store.ts` | 语音历史记录专用                            |
-| `settings-store.ts`      | 全局设置（主题、语言等）                    |
-| `ui-store.ts`            | UI 状态（侧边栏折叠等）                     |
+| `auth-store.ts`          | 认证状态                                    |
+| `comparison-store.ts`    | 多模型对比                                  |
+| `relay-store.ts`         | 跨模态单引用接力持久化                      |
+| `resume-editor-store.ts` | 简历编辑器状态                              |
+| `settings-store.ts`      | 全局设置（主题、语言、字号）                |
+| `ui-store.ts`            | UI 状态（侧边栏、置顶应用、应用弹窗）       |
 
-注：`stores/index.ts` 是历史遗留的统一出口，只重导出 8 个 store 且已无任何引用，不要走 barrel。
+注：`stores/index.ts` 是历史遗留的统一出口，只重导出 7 个 store 模块且已无任何引用，不要走 barrel。
 
 ### 组件目录（`components/`）
 
 ```
 components/
+├── auth/        # 路由守卫（auth-guard、admin-guard）
 ├── chat/        # 消息列表、输入框等
+├── home/        # 首页内容与最近创作
 ├── image/       # 风格选择器、设置面板、创作灵感舱
 ├── voice/       # 录音控件、音频播放器
 ├── history/     # 历史记录卡片（聊天/图像/语音）
-├── layout/      # AppLayout、侧边栏
+├── layout/      # AppLayout、侧边栏、移动端抽屉与底部导航
+├── login/       # 登录、注册、找回与重置密码表单
+├── relay/       # 跨模态引用接力（引用条、接力菜单）
 ├── theme/       # 主题切换
 ├── providers/   # React 全局 Provider
-└── ui/          # shadcn/ui 基础组件（Badge、Button 等）
+├── ui/          # shadcn/ui 基础组件（Badge、Button 等）
+├── error-boundary.tsx         # 全局错误边界
+└── quota-exhausted-dialog.tsx # 配额耗尽弹窗
 ```
 
 ### 工具库（`lib/`）
 
 ```
 lib/
-├── api/         # API 请求封装（agnes、siliconflow 等）
-├── constants/   # 图像生成参数、模板常量
-├── services/    # 业务逻辑服务层
-├── storage/     # 客户端存储（localStorage）
-└── utils/       # 通用工具函数（history-helpers 等）
+├── agent/           # 智能体意图、审批凭证与展示
+├── api/             # API 请求封装（agnes、siliconflow 等）
+├── auth/            # 认证、限流、锁定、邮箱验证
+├── billing/         # 计费、余额预警、音频时长
+├── chat/            # 对话入口、引用锚点、请求投影
+├── constants/       # 图像生成参数、模型、配额与模板常量
+├── conversation/    # 会话消息快照
+├── crypto/          # Webhook 密钥加密
+├── eval/            # 评测看板投影
+├── events/          # 事件埋点与产物 / 计划事件
+├── history/         # 历史记录投影
+├── mail/            # 邮件发送（阿里云 DirectMail）
+├── observability/   # Langfuse 客户端与脱敏
+├── rag/             # 检索增强、引用、产物沉淀
+├── relay/           # 跨模态接力适配与目标注册
+├── resume/          # 简历 AI 超时控制
+├── services/        # 业务逻辑服务层
+├── storage/         # 客户端存储与会话状态合并
+├── utils/           # 通用工具函数（history-helpers 等）
+└── webhook/         # Webhook 执行器与参数 Schema
 ```
 
 ---
@@ -205,14 +259,13 @@ lib/
 关键环境变量配置在 `apps/web/.env.local`：
 
 ```bash
-DATABASE_URL=              # Supabase / PostgreSQL 连接字符串
-REDIS_HOST=                # Redis（Upstash）地址
+DATABASE_URL=              # PostgreSQL 连接字符串（本地 Docker / 托管均可）
+REDIS_HOST=                # Redis 地址（本地 Docker / 托管均可）
 REDIS_PORT=
 REDIS_PASSWORD=
 DEEPSEEK_API_KEY=          # DeepSeek API Key（对话与 Agent）
 ARK_API_KEY=               # 火山方舟豆包 API Key
-XUNFEI_API_KEY=            # 讯飞星火 API Key
-XUNFEI_API_SECRET=         # 讯飞星火 API Secret
+XUNFEI_API_PASSWORD=       # 讯飞星火 API Password（HTTP 鉴权，providers/src/xunfei.ts 读取）
 ZHIPU_API_KEY=             # 智谱 API Key（视频生成）
 AGNES_API_KEY=             # Agnes API Key（生图服务）
 SILICONFLOW_API_KEY=       # 硅基流动（Embedding / Rerank）
@@ -231,7 +284,7 @@ APPROVAL_TOKEN_SECRET=        # 智能体写操作审批凭证 HMAC-SHA256 签�
 
 - **数据库**：`DATABASE_URL`
 - **队列/缓存（BullMQ）**：`REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`
-- **LLM/多模态**：`DEEPSEEK_API_KEY` / `ARK_API_KEY` / `XUNFEI_API_KEY` / `ZHIPU_API_KEY` / `AGNES_API_KEY` / `SILICONFLOW_API_KEY`
+- **LLM/多模态**：`DEEPSEEK_API_KEY` / `ARK_API_KEY` / `XUNFEI_API_PASSWORD` / `ZHIPU_API_KEY` / `AGNES_API_KEY` / `SILICONFLOW_API_KEY`
 - **媒体代理安全**
   - `MEDIA_PROXY_ALLOWED_DOMAINS`：`/api/image/proxy`、`/api/video/proxy` 的额外域名白名单（逗号分隔，格式 `example.com` 或 `example.com:8443`）。默认白名单为 `storage.googleapis.com`（Agnes 生成结果）与 `sfile.chatglm.cn`（智谱 CogVideoX 视频结果）；代理仅允许 https，只有白名单内的本机地址（如 `localhost:9000`）才允许 http，用于本地 MinIO 开发
 - **认证加固**

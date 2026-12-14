@@ -40,6 +40,6 @@ paths:
 
 ## 构建与部署
 
-- 不要修改 `next.config.js` 中已验证的配置（Prisma、Turbopack 等）。
+- 不要修改 `next.config.ts` 中已验证的配置（Prisma、Turbopack 等）。
 - Clean URL：使用 App Router 目录结构，不用手动配置 `rewrites`/`redirects`。
 - 环境变量通过 `.env.local` 注入，不硬编码。
