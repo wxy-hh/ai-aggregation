@@ -273,6 +273,12 @@ export async function admitAgentRequest(input: AgentAdmissionInput): Promise<Age
     if (!runRegistry.hasCapacity()) {
       throw new AgentAdmissionOverloadedError();
     }
+    if (!runRegistry.hasUserCapacity(userId)) {
+      throw new AgentAdmissionOverloadedError(
+        '同时进行的智能体任务已达上限（最多 3 个），请等待任一任务完成后再试',
+        'AGENT_USER_CONCURRENCY_LIMIT'
+      );
+    }
 
     return { budget, scope, verifiedResume };
   } catch (error) {
@@ -297,11 +303,20 @@ export class AgentAdmissionConflictError extends Error {
   }
 }
 
-/** 运行容量已满（ADR-0061 / 工单 06） */
+/** 过载或并发限流错误码 */
+export type AgentOverloadCode = 'AGENT_RUN_OVERLOADED' | 'AGENT_USER_CONCURRENCY_LIMIT';
+
+/** 运行容量已满或单用户并发超限（ADR-0061 / 工单 06） */
 export class AgentAdmissionOverloadedError extends Error {
-  constructor() {
-    super('当前任务过多，请稍后再试');
+  readonly code: AgentOverloadCode;
+
+  constructor(
+    message = '当前任务过多，请稍后再试',
+    code: AgentOverloadCode = 'AGENT_RUN_OVERLOADED'
+  ) {
+    super(message);
     this.name = 'AgentAdmissionOverloadedError';
+    this.code = code;
   }
 }
 

@@ -20,18 +20,21 @@ export interface RunRegistryLimits {
   maxBytes: number;
   /** 活跃 run 数量上限 */
   maxActiveRuns: number;
+  /** 单用户活跃 run 数量上限 */
+  maxActiveRunsPerUser: number;
   /** 活跃 run 日志字节上限 */
   maxActiveBytes: number;
   /** 单 run 日志软上限（超出只告警，不截断） */
   maxRunBytes: number;
 }
 
-/** 默认上限：30 分钟保留、128 个 / 64MB 全局、16 个 / 32MB 活跃、单 run 8MB 软上限 */
+/** 默认上限：30 分钟保留、128 个 / 64MB 全局、16 个 / 32MB 活跃、单用户 3 个活跃、单 run 8MB 软上限 */
 export const DEFAULT_RUN_REGISTRY_LIMITS: Readonly<RunRegistryLimits> = Object.freeze({
   retentionMs: 30 * 60 * 1000,
   maxRuns: 128,
   maxBytes: 64 * 1024 * 1024,
   maxActiveRuns: 16,
+  maxActiveRunsPerUser: 3,
   maxActiveBytes: 32 * 1024 * 1024,
   maxRunBytes: 8 * 1024 * 1024,
 });
@@ -104,6 +107,8 @@ export interface RunRegistry {
   ownerOf(runId: string): string | null;
   /** 是否仍有活跃运行容量（供配额预留前拒绝过载请求） */
   hasCapacity(): boolean;
+  /** 指定用户是否仍有并发运行容量（防止单用户占满全局运行池） */
+  hasUserCapacity(userId: string): boolean;
   /** 主动中止：只触发信号，终态由运行器收尾后写入 */
   abort(runId: string, userId: string): RunAbortResult;
   /** 检视运行态（不存在或已过期返回 null） */
@@ -161,6 +166,17 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
     return { count, bytes };
   };
 
+  /** 统计指定用户当前处于运行中的任务数 */
+  const activeCountByUser = (userId: string) => {
+    let count = 0;
+    for (const record of runs.values()) {
+      if (record.status === 'running' && record.userId === userId) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
   /** 清理过期终态并按全局上限淘汰最久未访问的终态 run */
   const purge = () => {
     const current = now();
@@ -207,6 +223,15 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
         logger.warn('[run-registry] 活跃运行已达上限，拒绝创建新运行', {
           activeCount: active.count,
           activeBytes: active.bytes,
+        });
+        return null;
+      }
+      const userActiveCount = activeCountByUser(userId);
+      if (userActiveCount >= limits.maxActiveRunsPerUser) {
+        logger.warn('[run-registry] 单用户活跃运行已达上限，拒绝创建新运行', {
+          userId,
+          userActiveCount,
+          maxActiveRunsPerUser: limits.maxActiveRunsPerUser,
         });
         return null;
       }
@@ -334,6 +359,11 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
       return active.count < limits.maxActiveRuns && active.bytes < limits.maxActiveBytes;
     },
 
+    hasUserCapacity(userId) {
+      purge();
+      return activeCountByUser(userId) < limits.maxActiveRunsPerUser;
+    },
+
     abort(runId, userId) {
       purge();
       const record = runs.get(runId);
@@ -365,17 +395,19 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
   };
 }
 
-let defaultRegistry: RunRegistry | null = null;
+const RUN_REGISTRY_GLOBAL_KEY = '__aiAggregationAgentRunRegistry' as const;
 
-/** 进程内默认注册表单例（路由与运行时共用） */
+/** 进程内默认注册表单例（挂载于 globalThis，避免 Next.js 多路由打包或热重载分裂实例） */
 export function getDefaultRunRegistry(): RunRegistry {
-  if (!defaultRegistry) {
-    defaultRegistry = createRunRegistry();
+  const host = globalThis as unknown as Record<string, RunRegistry | undefined>;
+  if (!host[RUN_REGISTRY_GLOBAL_KEY]) {
+    host[RUN_REGISTRY_GLOBAL_KEY] = createRunRegistry();
   }
-  return defaultRegistry;
+  return host[RUN_REGISTRY_GLOBAL_KEY]!;
 }
 
 /** 仅测试使用：重置默认单例，避免跨用例串状态 */
 export function resetDefaultRunRegistryForTests(): void {
-  defaultRegistry = null;
+  const host = globalThis as unknown as Record<string, RunRegistry | undefined>;
+  delete host[RUN_REGISTRY_GLOBAL_KEY];
 }

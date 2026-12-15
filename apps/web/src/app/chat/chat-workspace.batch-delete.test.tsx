@@ -288,4 +288,28 @@ describe('侧边栏批量管理态 (ADR-0076)', () => {
     enterManageMode();
     expect(screen.getByTestId('manage-selected-count')).toHaveTextContent('已选 0 条');
   });
+
+  it('日常态：直接点击删除按钮弹出确认弹窗，取消保留、确认则删除该对话', () => {
+    render(<ChatWorkspace />);
+
+    const deleteButtons = screen.getAllByLabelText('删除此对话');
+    fireEvent.click(deleteButtons[1]);
+
+    const dialog = screen.getByTestId('batch-delete-conversations-dialog');
+    expect(dialog).toHaveTextContent('确认删除 1 条对话');
+    expect(dialog).toHaveTextContent('会话乙');
+
+    // 点击取消不删除
+    fireEvent.click(screen.getByTestId('cancel-batch-delete-conversations'));
+    expect(screen.queryByTestId('batch-delete-conversations-dialog')).not.toBeInTheDocument();
+    expect(remainingTitles()).toEqual(['会话甲', '会话乙', '会话丙']);
+
+    // 再次点击并确认删除
+    fireEvent.click(screen.getAllByLabelText('删除此对话')[1]);
+    fireEvent.click(screen.getByTestId('confirm-batch-delete-conversations'));
+
+    expect(screen.queryByTestId('batch-delete-conversations-dialog')).not.toBeInTheDocument();
+    expect(remainingTitles()).toEqual(['会话甲', '会话丙']);
+    expect(toast.success).toHaveBeenCalledWith('已删除对话');
+  });
 });

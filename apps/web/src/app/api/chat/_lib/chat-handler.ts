@@ -661,7 +661,7 @@ function handleError(error: unknown, errorId: string, startTime: number): Respon
   }
   if (error instanceof AgentAdmissionOverloadedError) {
     return jsonResponse(
-      { error: error.message, code: 'AGENT_RUN_OVERLOADED', errorId },
+      { error: error.message, code: error.code, errorId },
       503
     );
   }

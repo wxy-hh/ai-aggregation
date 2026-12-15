@@ -220,6 +220,7 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 | 全局 `gradient` / `loading` / `accordion-*` / `avatar-glow-breathe` | 3s / 1.5s / 0.2s / 3.4s | 渐变文字流动、进度条、手风琴、头像光晕 |
 | ~~`home-aurora-drift`~~ | 18s/24s 错相位 | **已移除**：`.home-aurora-base` / `.dark .home-aurora-base` / `@keyframes home-aurora-drift` / `.animate-home-aurora-drift` 的定义已从 `globals.css` 一并删除，全仓零引用；如需光斑漂移重新启用，须先在此登记再用 |
 | `agent-pulse` | 1.8s | 运行态 AgentTrace 瞬态状态条微动效（工单 P0a-02：窄带透明度+缩放呼吸，reduce-motion 静止） |
+| `chat-run-spin` | 1.05s | `/chat` 侧边栏会话后台回答中原位细弧转圈（浅 `#4A72F5` / 深 `#7D98FF`，reduce-motion 静止保留细弧） |
 
 ### 6.4 动效技术选型
 

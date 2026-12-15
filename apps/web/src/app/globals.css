@@ -578,6 +578,12 @@
     transform: rotate(360deg);
   }
 }
+/* /chat 侧边栏后台运行态：左侧原位细弧缓速旋转 */
+.chat-run-spinner {
+  animation: aiThinkRingSpin 1.05s linear infinite;
+  transform-origin: center;
+  will-change: transform;
+}
 @keyframes aiHaloPulse {
   0%,
   100% {
@@ -1902,7 +1908,8 @@
   .chat-composer-box.is-streaming::before,
   .chat-composer-box.is-streaming::after,
   .chat-quick-chip,
-  .chat-send-btn.is-just-ready {
+  .chat-send-btn.is-just-ready,
+  .chat-run-spinner {
     animation: none !important;
   }
   .chat-composer-box.is-streaming::before,

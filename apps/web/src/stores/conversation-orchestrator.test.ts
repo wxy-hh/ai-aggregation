@@ -23,11 +23,20 @@ import type { Artifact } from '@repo/shared';
 const mocks = vi.hoisted(() => ({
   mockDeleteConversations: vi.fn(),
   mockToastError: vi.fn(),
+  mockAbortAgentRun: vi.fn(async () => {}),
 }));
 
 vi.mock('@/lib/api/conversations', () => ({
   deleteConversations: mocks.mockDeleteConversations,
 }));
+
+vi.mock('@/lib/utils/chat-stream', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/utils/chat-stream')>();
+  return {
+    ...actual,
+    abortAgentRun: mocks.mockAbortAgentRun,
+  };
+});
 
 vi.mock('sonner', () => ({
   toast: {
@@ -39,6 +48,7 @@ describe('会话编排模块', () => {
   beforeEach(() => {
     mocks.mockDeleteConversations.mockReset();
     mocks.mockToastError.mockReset();
+    mocks.mockAbortAgentRun.mockClear();
     useConversationsStore.setState({
       conversations: [],
       currentConversationId: null,
@@ -112,36 +122,20 @@ describe('会话编排模块', () => {
     expect(restoredChat.activeArtifactId).toBe('art-1');
   });
 
-  it('switchMode 切到对比模式：中断进行中的单聊流式生成并按「有留空删」收尾保留', () => {
+  it('switchMode 切到对比模式：调用 suspendForSwitch 平稳挂起而非强制清除后台运行', () => {
     const store = useConversationsStore.getState();
     const singleId = store.createConversation('xunfei', 'lite');
     conversationOrchestrator.switchConversation(singleId);
 
-    useChatStore.setState({
-      isLoading: true,
-      activeConversationId: singleId,
-      messages: [
-        { id: 'u1', role: 'user', content: '问题' },
-        {
-          id: 'a1',
-          role: 'assistant',
-          content: '',
-          reasoningContent: '已流出的推理',
-          isStreaming: true,
-        },
-      ],
-    });
-
+    const suspendSpy = vi.spyOn(useChatStore.getState(), 'suspendForSwitch');
     conversationOrchestrator.switchMode('compare');
 
-    const chat = useChatStore.getState();
-    expect(chat.isLoading).toBe(false);
-    const a1 = chat.messages.find((m) => m.id === 'a1');
-    expect(a1?.stopped).toBe(true);
-    expect(a1?.reasoningContent).toBe('已流出的推理');
+    expect(suspendSpy).toHaveBeenCalledTimes(1);
+    expect(useConversationsStore.getState().mode).toBe('compare');
+    suspendSpy.mockRestore();
   });
 
-  it('switchMode 切到单聊模式：对称中断进行中的对比页流式生成', () => {
+  it('switchMode 切到单聊模式：保留并行对比在后台运行，不调用 stopModel', () => {
     conversationOrchestrator.switchMode('compare');
     const compareId = useConversationsStore.getState().createComparisonConversation(
       [
@@ -160,7 +154,7 @@ describe('会话编排模块', () => {
     const stopModelSpy = vi.spyOn(useComparisonStore.getState(), 'stopModel');
     conversationOrchestrator.switchMode('single');
 
-    expect(stopModelSpy).toHaveBeenCalledWith('xunfei:lite');
+    expect(stopModelSpy).not.toHaveBeenCalled();
     expect(useConversationsStore.getState().mode).toBe('single');
     stopModelSpy.mockRestore();
   });
@@ -504,5 +498,130 @@ describe('会话编排模块', () => {
     conversationOrchestrator.startNewSession('single');
     expect(useChatStore.getState().toolOverrides).toEqual({});
     expect(useChatStore.getState().activeCapabilityPackKey).toBeNull();
+  });
+
+  it('P0-3：单聊 Agent 运行中切到对比模式时轻量退订保留 runPending，不中止远端并支持切回自动挂载', () => {
+    const store = useConversationsStore.getState();
+    const singleId = store.createConversation('xunfei', 'lite');
+    store.createComparisonConversation([], '对比会话');
+    conversationOrchestrator.switchConversation(singleId);
+
+    const runningMessages = [
+      { id: 'u1', role: 'user' as const, content: '帮我分析' },
+      {
+        id: 'a1',
+        role: 'assistant' as const,
+        content: '已有部分推理输出',
+        isStreaming: true,
+        runId: 'run-switch-mode',
+      },
+    ];
+    store.updateMessages(singleId, runningMessages);
+    useChatStore.setState({
+      isLoading: true,
+      activeConversationId: singleId,
+      messages: runningMessages,
+    });
+
+    conversationOrchestrator.switchMode('compare');
+
+    expect(mocks.mockAbortAgentRun).not.toHaveBeenCalled();
+    expect(useChatStore.getState().isLoading).toBe(false);
+    const savedSingle = useConversationsStore
+      .getState()
+      .conversations.find((c) => c.id === singleId);
+    const savedAsst = savedSingle?.messages.find((m) => m.id === 'a1');
+    expect(savedAsst?.runPending).toBe(true);
+    expect(savedAsst?.isStreaming).toBe(false);
+    expect(savedAsst?.stopped).toBe(false);
+  });
+
+  it('P0-3：删除处于后台 runPending 的非当前会话时主动向服务端发中止请求', async () => {
+    const store = useConversationsStore.getState();
+    const bgId = store.createConversation('xunfei', 'lite');
+    const activeId = store.createConversation('xunfei', 'lite');
+
+    store.updateMessages(bgId, [
+      { id: 'u-bg', role: 'user', content: '后台提问' },
+      { id: 'a-no-run', role: 'assistant', content: '无 runId 占位', isStreaming: false, runPending: true },
+      {
+        id: 'a-bg',
+        role: 'assistant',
+        content: '部分内容',
+        isStreaming: false,
+        runPending: true,
+        runId: 'run-bg-abort',
+      },
+    ]);
+    conversationOrchestrator.switchConversation(activeId);
+
+    conversationOrchestrator.deleteConversation(bgId);
+
+    expect(mocks.mockAbortAgentRun).toHaveBeenCalledTimes(1);
+    expect(mocks.mockAbortAgentRun).toHaveBeenCalledWith('run-bg-abort');
+    expect(
+      useConversationsStore.getState().conversations.some((c) => c.id === bgId)
+    ).toBe(false);
+
+    // 批量删除同样触发后台 run 中止
+    mocks.mockAbortAgentRun.mockClear();
+    const bgBatchId = store.createConversation('xunfei', 'lite');
+    store.updateMessages(bgBatchId, [
+      { id: 'u-b2', role: 'user', content: '批删后台' },
+      {
+        id: 'a-b2',
+        role: 'assistant',
+        content: '',
+        isStreaming: false,
+        runPending: true,
+        runId: 'run-bg-batch',
+      },
+    ]);
+    await conversationOrchestrator.deleteConversations([bgBatchId]);
+    expect(mocks.mockAbortAgentRun).toHaveBeenCalledWith('run-bg-batch');
+  });
+
+  it('Route 1：删除后台单聊或后台对比会话时精准中止目标流而不误杀活跃会话', () => {
+    const store = useConversationsStore.getState();
+    const bgSingleId = store.createConversation('xunfei', 'lite');
+    const activeSingleId = store.createConversation('xunfei', 'lite');
+    const bgCompareId = store.createComparisonConversation([], '后台对比');
+
+    conversationOrchestrator.switchConversation(activeSingleId);
+    const abortSingleSpy = vi.spyOn(useChatStore.getState(), 'abortConversationStream');
+    const abortCompareSpy = vi.spyOn(useComparisonStore.getState(), 'abortComparison');
+
+    conversationOrchestrator.deleteConversation(bgSingleId);
+    expect(abortSingleSpy).toHaveBeenCalledWith(bgSingleId);
+    expect(abortSingleSpy).not.toHaveBeenCalledWith(activeSingleId);
+
+    conversationOrchestrator.deleteConversation(bgCompareId);
+    expect(abortCompareSpy).toHaveBeenCalledWith(bgCompareId);
+
+    abortSingleSpy.mockRestore();
+    abortCompareSpy.mockRestore();
+  });
+
+  it('删除处于前台运行中的 Agent 会话时仅经由 chat.stop() 中止远端运行一次，不重复调用 abortAgentRun', () => {
+    mocks.mockAbortAgentRun.mockClear();
+    const store = useConversationsStore.getState();
+    const activeAgentId = store.createConversation('deepseek', 'deepseek-flash');
+    store.updateMessages(activeAgentId, [
+      { id: 'u-fg', role: 'user', content: '前台 Agent' },
+      { id: 'a-fg', role: 'assistant', content: '生成中', isStreaming: true, runId: 'run-fg-once' },
+    ]);
+    conversationOrchestrator.switchConversation(activeAgentId);
+    useChatStore.setState({
+      activeConversationId: activeAgentId,
+      isLoading: true,
+      messages: [
+        { id: 'u-fg', role: 'user', content: '前台 Agent' },
+        { id: 'a-fg', role: 'assistant', content: '生成中', isStreaming: true, runId: 'run-fg-once' },
+      ],
+    });
+
+    conversationOrchestrator.deleteConversation(activeAgentId);
+    expect(mocks.mockAbortAgentRun).toHaveBeenCalledTimes(1);
+    expect(mocks.mockAbortAgentRun).toHaveBeenCalledWith('run-fg-once');
   });
 });

@@ -17,6 +17,7 @@ import { setupAiSdkMocks, streamTextMock } from './testing/mock-ai-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { createChatHandler } from './chat-handler';
+import { AgentAdmissionOverloadedError } from './agent-admission';
 import { checkAgentEnvironment } from './agent-probe';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 import { createRunRegistry, type RunRegistry } from './agent/run-registry';
@@ -516,6 +517,36 @@ describe('Agent 准入收拢与运行时所有权交接（ADR-0073）', () => {
       const body = (await response.json()) as { code: string };
       expect(body.code).toBe('AGENT_RUN_OVERLOADED');
       expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    });
+
+    it('TC03-3b: 同用户不同会话达到并发上限（默认 3 个）时返回 503 AGENT_USER_CONCURRENCY_LIMIT 且不预留扣费', async () => {
+      const runRegistry = createRunRegistry();
+      const first = runRegistry.start({ userId: 'test-user-id', conversationId: 'conv-a' });
+      runRegistry.start({ userId: 'test-user-id', conversationId: 'conv-b' });
+      runRegistry.start({ userId: 'test-user-id', conversationId: 'conv-c' });
+      const handler = buildHandler({ runRegistry });
+
+      // 当前已达 3 个活跃运行，第 4 个不同会话在预留前被拒绝
+      quotaSessionReserveMock.mockClear();
+      mcpCloseMock.mockClear();
+      const limitedResponse = await handler(agentRequest({ conversationId: 'conv-d' }));
+      expect(limitedResponse.status).toBe(503);
+      const body = (await limitedResponse.json()) as { code: string; error: string };
+      expect(body.code).toBe('AGENT_USER_CONCURRENCY_LIMIT');
+      expect(body.error).toContain('3');
+      expect(new AgentAdmissionOverloadedError().code).toBe('AGENT_RUN_OVERLOADED');
+      expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+
+      // 正反双态：任一运行终态后（剩余 2 个活跃），第 3 个并发会话可正常放行
+      first!.finalize('completed');
+      streamTextMock.mockReturnValueOnce(makeFakeResult(['并行放行']));
+      const recoveredResponse = await handler(agentRequest({ conversationId: 'conv-d' }));
+      expect(recoveredResponse.status).toBe(200);
+      await readSseEvents(recoveredResponse);
+      await vi.waitFor(() => {
+        expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      });
     });
 
     it('TC03-4: 三条拒绝路径各自释放一次运行时连接', async () => {

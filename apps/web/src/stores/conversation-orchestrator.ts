@@ -12,6 +12,7 @@
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { deleteConversations as deleteServerConversations } from '@/lib/api/conversations';
+import { abortAgentRun } from '@/lib/utils/chat-stream';
 import { useConversationsStore, type Conversation } from './conversations-store';
 import { conversationStorage } from '@/lib/storage/conversation-storage';
 import { useChatStore } from './chat-store';
@@ -124,28 +125,16 @@ function clearChatEntryParams(): void {
 }
 
 /**
- * 切换目标模式（或切到目标模式的会话）前，同步中断被离开模式的在途流：
- * - 目标为 compare：停掉单聊流式生成——stop() 同步收尾（按「有留空删」保留已流出内容并落会话快照），
- *   否则后台流与切回时的 loadConversation 快照覆盖竞态会丢掉该轮回复；
- * - 目标为 single：停掉对比页各模型的在途请求（同类竞态的对称防护）。
+ * 切换目标模式（或切到目标模式的会话）前，挂起被离开模式的在途流以便后台继续：
+ * - 目标为 compare：单聊与 Agent 均平稳退居后台流池继续输出/运行，不中止；
+ * - 目标为 single：对比会话同样保留在后台运行时池继续输出，切回直接重挂。
  */
 const abortCrossModeStreams = (targetMode: SessionMode) => {
   if (targetMode === 'compare') {
     try {
-      useChatStore.getState().stop();
+      useChatStore.getState().suspendForSwitch();
     } catch {
       // 单聊 store 未初始化时忽略
-    }
-  } else {
-    try {
-      const comparison = useComparisonStore.getState();
-      if (comparison) {
-        comparison.selectedModels.forEach((model) =>
-          comparison.stopModel(`${model.provider}:${model.model}`)
-        );
-      }
-    } catch {
-      // 对比 store 未初始化时忽略
     }
   }
 };
@@ -166,15 +155,44 @@ const loadSingleRuntime = (conversation: ReturnType<typeof useConversationsStore
   }
 };
 
-/** 删除正在该会话上生成的流：按「有留空删」收尾，避免已流出内容被删除竞态吞掉 */
+/** 删除正在该会话上生成的流（含后台单聊、后台并行对比与后台挂起的 Agent 运行） */
 const stopStreamIfGenerating = (id: string): void => {
+  let handledActiveChat = false;
   try {
     const chat = useChatStore.getState();
     if (chat.activeConversationId === id && chat.isLoading) {
       chat.stop();
+      handledActiveChat = true;
+    } else {
+      chat.abortConversationStream(id);
     }
   } catch {
     // 聊天 store 未初始化时忽略
+  }
+
+  try {
+    useComparisonStore.getState().abortComparison(id);
+  } catch {
+    // 对比 store 未初始化时忽略
+  }
+
+  if (handledActiveChat) return;
+
+  const target = useConversationsStore
+    .getState()
+    .conversations.find((conversation) => conversation.id === id);
+  if (!target) return;
+
+  for (const message of target.messages) {
+    if (
+      message.role === 'assistant' &&
+      message.runId &&
+      (message.runPending || message.isStreaming)
+    ) {
+      void abortAgentRun(message.runId).catch((error) => {
+        console.warn('[orchestrator] 删除后台会话时中止远端运行失败', error);
+      });
+    }
   }
 };
 

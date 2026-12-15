@@ -40,6 +40,7 @@ import {
   useChatStore, // 当前单聊消息管理 Store（管理当前单聊的消息、发送与流式状态）
   type ProviderName, // AI 服务提供商类型（如 'xunfei'、'doubao'）
 } from '@/stores/chat-store';
+import { useRunningComparisonIds } from '@/stores/comparison-store';
 
 
 
@@ -107,57 +108,23 @@ const MODELS: Record<ProviderName, { name: string; models: { id: string; label: 
   },
 };
 
-/** 长按 650ms 防误触删除按钮（clip-path 红色进度填充） */
-function HoldToDeleteButton({ onConfirm }: { onConfirm: () => void }) {
-  const [holding, setHolding] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const confirmedRef = useRef(false);
-
-  const cancelHold = useCallback(() => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    setHolding(false);
-  }, []);
-
-  useEffect(() => () => cancelHold(), [cancelHold]);
-
+/** 单条对话删除按钮：点击直接唤起确认弹窗 */
+function DeleteConversationButton({ onClick }: { onClick: () => void }) {
   return (
     <button
       type="button"
       aria-label="删除此对话"
-      title="长按确认删除"
+      title="删除此对话"
       onClick={(e) => {
         e.stopPropagation();
-        if (!confirmedRef.current) {
-          toast.info('请长按垃圾桶图标确认删除，防止误触');
-        }
-        confirmedRef.current = false;
+        onClick();
       }}
-      onPointerDown={(e) => {
-        e.stopPropagation();
-        confirmedRef.current = false;
-        setHolding(true);
-        timerRef.current = setTimeout(() => {
-          confirmedRef.current = true;
-          setHolding(false);
-          onConfirm();
-        }, 650);
-      }}
-      onPointerUp={cancelHold}
-      onPointerLeave={cancelHold}
-      onPointerCancel={cancelHold}
       className={cn(
-        'hold-del-btn relative inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg text-slate-400 transition-[opacity,color,background-color,transform] duration-[160ms] ease-out-expo active:scale-95',
-        'opacity-70 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-85 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-rose-500/10 [@media(hover:hover)_and_(pointer:fine)]:hover:text-rose-600 [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-100',
-        holding && 'is-holding opacity-100'
+        'relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-[opacity,color,background-color,transform] duration-[160ms] ease-out-expo active:scale-95',
+        'opacity-70 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-85 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-rose-500/10 [@media(hover:hover)_and_(pointer:fine)]:hover:text-rose-600 [@media(hover:hover)_and_(pointer:fine)]:hover:opacity-100'
       )}
     >
       <Trash2 className="h-3.5 w-3.5" />
-      <span className="hold-del-fill" aria-hidden="true">
-        <Trash2 className="h-3.5 w-3.5" />
-      </span>
     </button>
   );
 }
@@ -301,10 +268,15 @@ export default function ChatWorkspace() {
   );
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
+  const [pendingSingleDelete, setPendingSingleDelete] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
   const enterManageMode = useCallback(() => {
     setManageMode(true);
     setSelectedConversationIds(new Set());
+    setPendingSingleDelete(null);
   }, []);
 
   const exitManageMode = useCallback(() => {
@@ -515,6 +487,7 @@ export default function ChatWorkspace() {
     setWorkspaceOpen,
     pendingDraft,
     clearPendingDraft,
+    runningSingleConversationIds,
   } = useChatStore(
     useShallow((state) => ({
       messages: state.messages,
@@ -531,8 +504,10 @@ export default function ChatWorkspace() {
       setWorkspaceOpen: state.setWorkspaceOpen,
       pendingDraft: state.pendingDraft,
       clearPendingDraft: state.clearPendingDraft,
+      runningSingleConversationIds: state.runningSingleConversationIds,
     }))
   );
+  const runningComparisonIds = useRunningComparisonIds();
 
   // 仅将非图片资产（研报、表格、代码）视为工作台有效产物，避免生图结果污染工作台与触发分栏
   const validArtifacts = useMemo(
@@ -905,6 +880,24 @@ export default function ChatWorkspace() {
                   const isActive = item.id === currentConversationId;
                   const isCompare = item.mode === 'compare';
                   const isSelected = selectedConversationIds.has(item.id);
+                  const isAgentRunning = isActive
+                    ? isLoading &&
+                      messages.some(
+                        (m) =>
+                          m.role === 'assistant' &&
+                          Boolean(m.runId) &&
+                          Boolean(m.isStreaming || m.runPending || m.reconnectingAttempt)
+                      )
+                    : item.messages.some(
+                        (m) =>
+                          m.role === 'assistant' &&
+                          Boolean(m.runId) &&
+                          Boolean(m.runPending || m.isStreaming)
+                      );
+                  const isBackgroundRunning =
+                    isAgentRunning ||
+                    runningSingleConversationIds.includes(item.id) ||
+                    runningComparisonIds.includes(item.id);
                   return (
                     <div
                       key={item.id}
@@ -962,6 +955,35 @@ export default function ChatWorkspace() {
                             className="h-3.5 w-3.5 cursor-pointer accent-[#4a72f5]"
                           />
                         </label>
+                      ) : isBackgroundRunning ? (
+                        <span
+                          data-testid={`conversation-running-indicator-${item.id}`}
+                          title="后台任务运行中，点击查看进度"
+                          aria-label="后台任务运行中"
+                          className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[#4A72F5] dark:text-[#7D98FF]"
+                        >
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            aria-hidden="true"
+                            className="chat-run-spinner h-3.5 w-3.5 motion-reduce:animate-none"
+                          >
+                            <circle
+                              cx="8"
+                              cy="8"
+                              r="5.5"
+                              stroke="currentColor"
+                              strokeOpacity="0.18"
+                              strokeWidth="1.8"
+                            />
+                            <path
+                              d="M8 2.5A5.5 5.5 0 0 1 13.5 8"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                            />
+                          </svg>
+                        </span>
                       ) : isCompare ? (
                         <GitCompareArrows
                           className={cn(
@@ -984,7 +1006,11 @@ export default function ChatWorkspace() {
                         </span>
                       )}
                       {!manageMode && (
-                        <HoldToDeleteButton onConfirm={() => deleteConversation(item.id)} />
+                        <DeleteConversationButton
+                          onClick={() =>
+                            setPendingSingleDelete({ id: item.id, title: item.title })
+                          }
+                        />
                       )}
                     </div>
                   );
@@ -1024,7 +1050,7 @@ export default function ChatWorkspace() {
           </>
         ) : (
           <>
-            <span>长按垃圾桶确认删除</span>
+            <span className="tabular-nums">共 {conversations.length} 条对话</span>
             <button
               type="button"
               onClick={enterManageMode}
@@ -1719,14 +1745,29 @@ export default function ChatWorkspace() {
           </div>
         )}
 
-        {/* 侧边栏批量删除的二次确认弹窗 */}
+        {/* 侧边栏单条 / 批量删除的二次确认弹窗 */}
         <ChatBatchDeleteDialog
-          open={batchDeleteOpen}
-          titles={visibleSelectedConversations.map((item) => item.title)}
-          count={visibleSelectedConversations.length}
-          deleting={isBatchDeleting}
-          onOpenChange={setBatchDeleteOpen}
+          open={batchDeleteOpen || pendingSingleDelete !== null}
+          titles={
+            pendingSingleDelete
+              ? [pendingSingleDelete.title]
+              : visibleSelectedConversations.map((item) => item.title)
+          }
+          count={pendingSingleDelete ? 1 : visibleSelectedConversations.length}
+          deleting={pendingSingleDelete ? false : isBatchDeleting}
+          onOpenChange={(open) => {
+            if (!open) {
+              setBatchDeleteOpen(false);
+              setPendingSingleDelete(null);
+            }
+          }}
           onConfirm={() => {
+            if (pendingSingleDelete) {
+              deleteConversation(pendingSingleDelete.id);
+              toast.success('已删除对话');
+              setPendingSingleDelete(null);
+              return;
+            }
             void handleConfirmBatchDelete();
           }}
         />

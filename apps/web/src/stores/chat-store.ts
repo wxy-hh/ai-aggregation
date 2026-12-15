@@ -100,6 +100,8 @@ export interface ChatState {
   activeArtifactId: string | null; // 当前工作台聚焦的产物 ID
   isWorkspaceOpen: boolean; // 桌面端工作台是否展开
   viewingVersions: Record<string, number>; // 各产物当前查看的历史版本序号（缺省 = 查看当前版，瞬态不持久化，ADR-0037）
+  /** 后台或前台正在流式运行的单聊会话 ID 列表（供侧边栏统一指示器订阅） */
+  runningSingleConversationIds: string[];
 
   // ========== 基础操作 ==========
   setInput: (value: string) => void; // 设置输入框内容
@@ -125,6 +127,10 @@ export interface ChatState {
   sendMessage: (content?: string, derivation?: DerivationMetadata) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息（支持流式响应）；derivation 为接力派生元数据（REQ-016）；返回发送结果供目标侧决定 commit/保留引用
   reload: (msgId?: string) => Promise<void>; // 重新生成AI回复
   stop: () => void; // 停止当前的AI生成
+  /** 按会话 ID 精准中止指定单聊会话的在途流（删除会话时避免误杀其他并发会话） */
+  abortConversationStream: (id: string) => void;
+  /** 跨模式切换挂起：Agent 轻量退订保留后台运行，单聊留在后台流池继续输出 */
+  suspendForSwitch: () => void;
   interruptAndResumeWithPlan: (messageId: string, modifiedPlan: AgentPlan) => Promise<void>; // 用户干预计划并中止续跑 (AGENT-PLAN-DAG / ADR-0038)
   confirmApproval: (
     messageId: string,
@@ -208,12 +214,53 @@ interface ContentFlushEntry {
 
 const contentFlushState = new Map<string, ContentFlushEntry>();
 
-/** 正在挂载的 runId 集合：防止打开会话与网络恢复等触发源重复订阅同一运行 */
-const attachingRunIds = new Set<string>();
-/** 当前挂载会话的中止信号：用户停止时终止重连与事件消费 */
-let attachAbortController: AbortController | null = null;
+/** 单聊后台并发流状态：conversationId -> 运行期控制器与最新快照 */
+interface BackgroundSingleStream {
+  conversationId: string;
+  controller: AbortController;
+  messages: Message[];
+  provider: ProviderName;
+  model?: string;
+  assistantId: string;
+  artifacts: Artifact[];
+  activeArtifactId: string | null;
+  isWorkspaceOpen: boolean;
+}
+
+/** 正在运行的单聊会话流池（键为 conversationId，与前台视图解耦） */
+const activeSingleStreams = new Map<string, BackgroundSingleStream>();
+
+/** 正在挂载的运行控制器映射：runId -> AbortController（同步清理支持同 tick 切回重挂） */
+const activeAttachControllers = new Map<string, AbortController>();
+/** 流代际号：切会话、重置或发起新流时递增，隔离旧流的异步回调与清理副作用 */
+let streamGeneration = 0;
 /** 用户主动停止的 runId：传输错误不得把它误判为可重连 */
 const userStoppedRunIds = new Set<string>();
+
+/** 会话至少包含一轮问答时归档到本地历史记录 */
+function archiveCompletedConversation(
+  conversationId: string | null,
+  finalMessages: Message[],
+  provider: ProviderName,
+  model?: string,
+  derivation?: DerivationMetadata
+): void {
+  if (finalMessages.length < 2 || !conversationId) return;
+  const historyItem = {
+    id: conversationId,
+    ...createChatHistoryItem(
+      // 历史归档走唯一转换入口：保留工具记录、计划、审批与工具产出附件，
+      // 丢弃用户上传附件原文、过程旁白、推理、用量、引用与产物关联
+      toArchivedMessages(finalMessages),
+      provider,
+      model || 'unknown'
+    ),
+    ...derivation,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  getConversationPort().appendHistory(historyItem);
+}
 
 /** 合帧兜底时暂存的最新流式产出（code-review Standards 轴：复用 ContentFlushEntry 同构类型，消灭匿名类型） */
 type LatestStreamContent = Pick<ContentFlushEntry, 'text' | 'reasoning'>;
@@ -998,54 +1045,317 @@ export const useChatStore = create<ChatState>((set, get) => {
     return artifactContext ? { artifactContext } : {};
   };
 
-  // 统一会话编排的依赖注入（评审 C6）：把消息/错误/当前会话 id 的读写交给 store
-  const sessionDeps = (): ChatStreamSessionDeps => ({
-    getMessages: () => get().messages,
-    updateMessages: (updater) => {
-      const next = updater(get().messages);
-      set({ messages: next });
-      return next;
-    },
-    setError: (error) => set({ error }),
-    setInput: (input) => get().requestInputDraft(input),
-    onRunDetached: (runId, assistantId) => {
-      void get().attachAgentRun(runId, assistantId);
-    },
-    onRunInProgress: (runId, assistantId) => {
-      const existing = get().messages.find(
-        (message) => message.role === 'assistant' && message.runId === runId
+  // 统一会话编排的依赖注入（评审 C6）：按流代际隔离旧请求的异步状态写入
+  const sessionDeps = (generation: number): ChatStreamSessionDeps => {
+    const isStale = () => generation !== streamGeneration;
+    return {
+      getMessages: () => get().messages,
+      updateMessages: (updater) => {
+        if (isStale()) return [];
+        const next = updater(get().messages);
+        set({ messages: next });
+        return next;
+      },
+      setError: (error) => {
+        if (isStale()) return;
+        set({ error });
+      },
+      setInput: (input) => {
+        if (isStale()) return;
+        get().requestInputDraft(input);
+      },
+      onRunDetached: (runId, assistantId) => {
+        if (isStale()) return;
+        void get().attachAgentRun(runId, assistantId);
+      },
+      onRunInProgress: (runId, assistantId) => {
+        if (isStale()) return;
+        attachConflictRun(runId, assistantId);
+      },
+      activeConversationId: () => (isStale() ? null : get().activeConversationId),
+      getArtifacts: () => get().artifacts,
+      updateArtifacts: (updater) => {
+        if (isStale()) return;
+        const next = updater(get().artifacts);
+        set({ artifacts: next });
+      },
+      setActiveArtifactId: (id) => {
+        if (isStale()) return;
+        set({ activeArtifactId: id });
+      },
+      setWorkspaceOpen: (open) => {
+        if (isStale()) return;
+        set({ isWorkspaceOpen: open });
+      },
+    };
+  };
+
+  // 刷新同步正在运行的单聊会话列表
+  const syncRunningSingleIds = () => {
+    set({ runningSingleConversationIds: Array.from(activeSingleStreams.keys()) });
+  };
+
+  // 409 冲突复用既有运行或插入待挂载占位的共享收尾（供实时会话与单聊池复用）
+  const attachConflictRun = (runId: string, assistantId: string) => {
+    const existing = get().messages.find(
+      (message) => message.role === 'assistant' && message.runId === runId
+    );
+    if (existing) {
+      void get().attachAgentRun(runId, existing.id);
+      return;
+    }
+    const placeholder: Message = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      provider: AGENT_DEFAULT_PROVIDER,
+      model: AGENT_DEFAULT_MODEL,
+      isStreaming: true,
+      runId,
+      runPending: true,
+    };
+    const next = [...get().messages, placeholder];
+    set({ messages: next });
+    const conversationId = get().activeConversationId;
+    if (conversationId) {
+      getConversationPort().saveMessages(conversationId, next, get().artifacts);
+    }
+    void get().attachAgentRun(runId, assistantId);
+  };
+
+  // 注册单聊后台并发池条目并返回对应依赖（供 sendMessage 与 reload 复用）
+  const startSinglePoolEntry = (
+    targetConversationId: string,
+    requestController: AbortController,
+    newMessages: Message[],
+    effectiveProvider: ProviderName,
+    effectiveModel: string | undefined,
+    assistantId: string
+  ): ChatStreamSessionDeps => {
+    activeSingleStreams.set(targetConversationId, {
+      conversationId: targetConversationId,
+      controller: requestController,
+      messages: newMessages,
+      provider: effectiveProvider,
+      model: effectiveModel,
+      assistantId,
+      artifacts: get().artifacts,
+      activeArtifactId: get().activeArtifactId,
+      isWorkspaceOpen: get().isWorkspaceOpen,
+    });
+    syncRunningSingleIds();
+    return createSingleSessionDeps(targetConversationId, requestController);
+  };
+
+  // 单聊流自然结束时从并发池移除并在仍处前台时复位 isLoading
+  const finishSinglePoolEntry = (
+    targetConversationId: string,
+    requestController: AbortController
+  ) => {
+    if (activeSingleStreams.get(targetConversationId)?.controller !== requestController) {
+      return;
+    }
+    activeSingleStreams.delete(targetConversationId);
+    set((state) => ({
+      runningSingleConversationIds: Array.from(activeSingleStreams.keys()),
+      ...(state.activeConversationId === targetConversationId ? { isLoading: false } : {}),
+    }));
+  };
+
+  // 为纳入后台并发池的单聊流构建按会话 ID 隔离的编排依赖
+  const createSingleSessionDeps = (
+    targetConversationId: string,
+    controller: AbortController
+  ): ChatStreamSessionDeps => {
+    const isActiveEntry = () =>
+      activeSingleStreams.get(targetConversationId)?.controller === controller;
+    const isForeground = () =>
+      isActiveEntry() && get().activeConversationId === targetConversationId;
+    const readField = <K extends 'messages' | 'artifacts'>(key: K): ChatState[K] => {
+      const entry = activeSingleStreams.get(targetConversationId);
+      if (!entry || entry.controller !== controller) return [] as ChatState[K];
+      return get().activeConversationId === targetConversationId
+        ? get()[key]
+        : (entry[key] as ChatState[K]);
+    };
+    const writeField = <
+      K extends 'messages' | 'artifacts' | 'activeArtifactId' | 'isWorkspaceOpen',
+    >(
+      key: K,
+      value: BackgroundSingleStream[K]
+    ) => {
+      const entry = activeSingleStreams.get(targetConversationId);
+      if (!entry || entry.controller !== controller) return false;
+      entry[key] = value;
+      if (get().activeConversationId === targetConversationId) {
+        set({ [key]: value } as Partial<ChatState>);
+      }
+      return true;
+    };
+    return {
+      getMessages: () => readField('messages'),
+      updateMessages: (updater) => {
+        if (!isActiveEntry()) return [];
+        const next = updater(readField('messages'));
+        return writeField('messages', next) ? next : [];
+      },
+      setError: (error) => {
+        if (isForeground()) set({ error });
+      },
+      setInput: (input) => {
+        if (isForeground()) get().requestInputDraft(input);
+      },
+      onRunDetached: (runId, assistantId) => {
+        if (!isActiveEntry()) return;
+        activeSingleStreams.delete(targetConversationId);
+        syncRunningSingleIds();
+        if (get().activeConversationId === targetConversationId) {
+          void get().attachAgentRun(runId, assistantId);
+        }
+      },
+      onRunInProgress: (runId, assistantId) => {
+        if (!isActiveEntry()) return;
+        activeSingleStreams.delete(targetConversationId);
+        syncRunningSingleIds();
+        if (get().activeConversationId === targetConversationId) {
+          attachConflictRun(runId, assistantId);
+        }
+      },
+      activeConversationId: () => (isActiveEntry() ? targetConversationId : null),
+      getArtifacts: () => readField('artifacts'),
+      updateArtifacts: (updater) => {
+        if (!isActiveEntry()) return;
+        writeField('artifacts', updater(readField('artifacts')));
+      },
+      setActiveArtifactId: (id) => {
+        writeField('activeArtifactId', id);
+      },
+      setWorkspaceOpen: (open) => {
+        writeField('isWorkspaceOpen', open);
+      },
+    };
+  };
+
+  // 将当前单聊流同步合并进对应会话快照后移交后台继续输出（不中止请求，不提前冻结推理计时）
+  const parkActiveSingleStream = (): boolean => {
+    const activeId = get().activeConversationId;
+    if (!activeId) return false;
+    const entry = activeSingleStreams.get(activeId);
+    if (!entry) return false;
+    const latest = flushLatestContentAndClear(entry.assistantId);
+    const reasoningDurationMs = reasoningTimingState.get(entry.assistantId)?.durationMs;
+    const { messages, artifacts, activeArtifactId, isWorkspaceOpen } = get();
+    const syncedMessages =
+      latest !== undefined || reasoningDurationMs !== undefined
+        ? messages.map((m) =>
+            m.id === entry.assistantId ? mergeLatestStreamContent(m, latest, reasoningDurationMs) : m
+          )
+        : messages;
+    entry.messages = syncedMessages;
+    entry.artifacts = artifacts;
+    entry.activeArtifactId = activeArtifactId;
+    entry.isWorkspaceOpen = isWorkspaceOpen;
+    getConversationPort().saveMessages(activeId, syncedMessages, artifacts);
+    return true;
+  };
+
+  // 精准中止指定会话的单聊后台流并按空删有留规则收尾
+  const abortSingleStream = (
+    targetConversationId: string,
+    options?: { keepEmptyStopped?: boolean; persist?: boolean }
+  ): boolean => {
+    const entry = activeSingleStreams.get(targetConversationId);
+    if (!entry) return false;
+    activeSingleStreams.delete(targetConversationId);
+    syncRunningSingleIds();
+
+    const foreground = get().activeConversationId === targetConversationId;
+    const sourceMessages = foreground ? get().messages : entry.messages;
+    const sourceArtifacts = foreground ? get().artifacts : entry.artifacts;
+
+    const latest = flushLatestContentAndClear(entry.assistantId);
+    const reasoningDurationMs = freezeReasoningDuration(entry.assistantId);
+    reasoningTimingState.delete(entry.assistantId);
+
+    const preparedMessages =
+      latest !== undefined || reasoningDurationMs !== undefined
+        ? sourceMessages.map((m) =>
+            m.id === entry.assistantId ? mergeLatestStreamContent(m, latest, reasoningDurationMs) : m
+          )
+        : sourceMessages;
+
+    const { next, changed } = finalizeAbortedMessages(
+      preparedMessages,
+      (m) => m.id === entry.assistantId,
+      { keepEmptyStopped: options?.keepEmptyStopped }
+    );
+
+    if (foreground) {
+      set({
+        ...(changed ? { messages: next } : {}),
+        isLoading: false,
+      });
+    }
+    if (changed && options?.persist !== false) {
+      getConversationPort().saveMessages(targetConversationId, next, sourceArtifacts);
+    }
+
+    entry.controller.abort();
+    return true;
+  };
+
+  // 推进流代际并同步取消当前全部前端 SSE 订阅（实时流与挂载重连流），释放挂载锁
+  const cancelActiveSubscriptions = () => {
+    streamGeneration += 1;
+    if (abortController) {
+      abortController.abort();
+      abortController = null;
+    }
+    for (const controller of activeAttachControllers.values()) {
+      controller.abort();
+    }
+    activeAttachControllers.clear();
+  };
+
+  // 离开会话时若存在未主动停止的 Agent 运行：保留消息并置 runPending 退订，切回时自动 resume
+  const detachActiveAgentRun = (): boolean => {
+    const { messages, activeConversationId, artifacts } = get();
+    const target = [...messages]
+      .reverse()
+      .find(
+        (m) =>
+          m.role === 'assistant' &&
+          Boolean(m.runId) &&
+          !userStoppedRunIds.has(m.runId!) &&
+          Boolean(m.isStreaming || m.runPending || m.reconnectingAttempt)
       );
-      if (existing) {
-        void get().attachAgentRun(runId, existing.id);
-        return;
-      }
-      const placeholder: Message = {
-        id: assistantId,
-        role: 'assistant',
-        content: '',
-        provider: AGENT_DEFAULT_PROVIDER,
-        model: AGENT_DEFAULT_MODEL,
-        isStreaming: true,
-        runId,
+    if (!target) return false;
+
+    const latest = flushLatestContentAndClear(target.id);
+    const reasoningDurationMs = freezeReasoningDuration(target.id);
+    reasoningTimingState.delete(target.id);
+
+    const next = messages.map((m) => {
+      if (m.id !== target.id) return m;
+      const merged = mergeLatestStreamContent(m, latest, reasoningDurationMs);
+      return {
+        ...merged,
+        isStreaming: false,
+        stopped: false,
+        failed: false,
         runPending: true,
+        reconnectingAttempt: undefined,
+        runReconnectFailed: false,
       };
-      const next = [...get().messages, placeholder];
-      set({ messages: next, isLoading: true });
-      const conversationId = get().activeConversationId;
-      if (conversationId) {
-        getConversationPort().saveMessages(conversationId, next, get().artifacts);
-      }
-      void get().attachAgentRun(runId, assistantId);
-    },
-    activeConversationId: () => get().activeConversationId,
-    getArtifacts: () => get().artifacts,
-    updateArtifacts: (updater) => {
-      const next = updater(get().artifacts);
-      set({ artifacts: next });
-    },
-    setActiveArtifactId: (id) => set({ activeArtifactId: id }),
-    setWorkspaceOpen: (open) => set({ isWorkspaceOpen: open }),
-  });
+    });
+
+    set({ messages: next, isLoading: false });
+    if (activeConversationId) {
+      getConversationPort().saveMessages(activeConversationId, next, artifacts);
+    }
+    cancelActiveSubscriptions();
+    return true;
+  };
 
   // 中止前同步收尾当前流式消息：有部分内容标记 stopped 并同步会话列表落盘，空内容删除。
   // keepEmptyStopped 仅用户主动停止（stop()）置位：零产出也保留消息标记 stopped，
@@ -1100,6 +1410,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     activeArtifactId: null, // 当前工作台聚焦产物 ID
     isWorkspaceOpen: false, // 桌面端工作台是否展开
     viewingVersions: {}, // 无历史版本查看态
+    runningSingleConversationIds: [], // 当前流式运行的单聊会话 ID 列表
 
     // ========== 基础操作方法 ==========
 
@@ -1242,21 +1553,53 @@ export const useChatStore = create<ChatState>((set, get) => {
       const pendingRun = messages.find(
         (m) => m.role === 'assistant' && m.runId && (m.runPending || m.isStreaming)
       );
-      // 停止之前的AI生成（如果有）
-      finalizeStreamingMessage();
-      if (abortController) {
-        abortController.abort();
-        abortController = null;
+      // 离开当前会话：Agent 轻量退订，单聊保留在后台流池，仅无归属普通流按旧策略收尾
+      if (!detachActiveAgentRun() && !parkActiveSingleStream()) {
+        finalizeStreamingMessage();
+      }
+      cancelActiveSubscriptions();
+
+      // 若目标会话仍有单聊流在后台运行：直接切回实时流态并跳过中断清洗（只读已冻结推理时长，不提前冻结）
+      const runningSingle = activeSingleStreams.get(id);
+      if (runningSingle) {
+        const latest = flushLatestContentAndClear(runningSingle.assistantId);
+        const reasoningDurationMs = reasoningTimingState.get(runningSingle.assistantId)?.durationMs;
+        const hydratedMessages =
+          latest !== undefined || reasoningDurationMs !== undefined
+            ? runningSingle.messages.map((m) =>
+                m.id === runningSingle.assistantId
+                  ? mergeLatestStreamContent(m, latest, reasoningDurationMs)
+                  : m
+              )
+            : runningSingle.messages;
+        runningSingle.messages = hydratedMessages;
+        set({
+          activeConversationId: id,
+          messages: hydratedMessages,
+          provider: runningSingle.provider,
+          model: runningSingle.model,
+          activeCapabilityPackKey: capabilityPack ?? null,
+          toolOverrides: toolOverrides ? { ...toolOverrides } : {},
+          artifacts: runningSingle.artifacts,
+          activeArtifactId: runningSingle.activeArtifactId,
+          viewingVersions: {},
+          isWorkspaceOpen: runningSingle.isWorkspaceOpen,
+          input: '',
+          isLoading: true,
+          error: null,
+        });
+        return;
       }
 
-      // 清洗历史消息：处理持久化数据中残留的流式消息（有内容标记 stopped，无内容直接过滤）
+      // 清洗历史消息：处理持久化数据中残留的流式消息（有内容标记 stopped，无内容直接过滤；
+      // 但命中的待挂载 pendingRun 即使尚无正文也必须保留，且保持非 stopped 等待 attachAgentRun 重放）
       // 判空口径与「有留空删」一致：正文/推理/工具记录任一非空即算有内容
       // 另：toolCalls 里残留的 running 中间态一并归一为 failed（刷新时未收到 tool_result）；
       // 过程旁白（agentNotes）属过程性内容，还原时剥离不恢复（spec D-二期-6）
       const sanitizedMessages = sanitizeInterruptedApprovals(
         projectExpireApprovals(
           messages
-            .filter((m) => !(m.isStreaming && !hasRetainableContent(m)))
+            .filter((m) => !(m.isStreaming && !hasRetainableContent(m) && m.id !== pendingRun?.id))
             .map((m) =>
               stripAgentNotes(
                 sanitizeToolCalls(
@@ -1265,7 +1608,9 @@ export const useChatStore = create<ChatState>((set, get) => {
                         ...m,
                         ...(m.plan ? { plan: finalizePlanExecution(m.plan, 'aborted') } : {}),
                         isStreaming: false,
-                        stopped: true,
+                        ...(m.id === pendingRun?.id
+                          ? { stopped: false, runPending: true }
+                          : { stopped: true }),
                       }
                     : m
                 )
@@ -1316,12 +1661,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     // Q1-A：事件应用与收尾统一走 createStreamEventApplier；重连状态机、连接层标记与
     // 410/aborted/重连放弃的生命周期判定留在本调用方。
     attachAgentRun: async (runId, assistantId) => {
-      if (attachingRunIds.has(runId)) return;
-      attachingRunIds.add(runId);
+      if (activeAttachControllers.has(runId)) return;
+      const generation = ++streamGeneration;
       const attachController = new AbortController();
-      attachAbortController = attachController;
+      activeAttachControllers.set(runId, attachController);
 
-      const deps = sessionDeps();
+      const deps = sessionDeps(generation);
       const port = getConversationPort();
       const persist = (next: Message[]) => {
         const conversationId = deps.activeConversationId();
@@ -1342,9 +1687,19 @@ export const useChatStore = create<ChatState>((set, get) => {
 
       /** 统一收尾：把语义终态事实交给共享编排器一次性落盘（spec §3） */
       const finalize = (fact: StreamTerminalFact) => {
+        if (generation !== streamGeneration) return;
         terminal = true;
-        applier.finalize(fact);
+        const finalMessages = applier.finalize(fact);
         set({ isLoading: false });
+        if (fact.kind === 'done') {
+          const target = finalMessages.find((m) => m.id === assistantId);
+          archiveCompletedConversation(
+            deps.activeConversationId(),
+            finalMessages,
+            target?.provider ?? AGENT_DEFAULT_PROVIDER,
+            target?.model ?? AGENT_DEFAULT_MODEL
+          );
+        }
       };
 
       try {
@@ -1362,6 +1717,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           {
             signal: attachController.signal,
             onReconnectScheduled: (attempt) => {
+              if (generation !== streamGeneration) return;
               applier.patchConnectionState({
                 isStreaming: true,
                 reconnectingAttempt: attempt,
@@ -1378,6 +1734,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           finalize({ kind: 'stopped' });
         }
       } catch (error) {
+        if (generation !== streamGeneration) return;
         const status = (error as { status?: number }).status;
         const aborted = (error as { aborted?: boolean }).aborted;
         const isTerminal = (error as { terminal?: boolean }).terminal;
@@ -1397,10 +1754,11 @@ export const useChatStore = create<ChatState>((set, get) => {
           finalize({ kind: 'reconnect-failed' });
         }
       } finally {
-        attachingRunIds.delete(runId);
-        userStoppedRunIds.delete(runId);
-        if (attachAbortController === attachController) {
-          attachAbortController = null;
+        if (activeAttachControllers.get(runId) === attachController) {
+          activeAttachControllers.delete(runId);
+        }
+        if (generation === streamGeneration) {
+          userStoppedRunIds.delete(runId);
         }
       }
     },
@@ -1419,14 +1777,13 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     // 重置聊天状态
-    // 用于开始新对话
+    // 用于整体清空本地会话与在途流池
     reset: () => {
-      // 停止之前的AI生成（如果有）
-      finalizeStreamingMessage();
-      if (abortController) {
-        abortController.abort();
-        abortController = null;
+      for (const id of Array.from(activeSingleStreams.keys())) {
+        abortSingleStream(id, { persist: false });
       }
+      finalizeStreamingMessage();
+      cancelActiveSubscriptions();
 
       // 重置所有状态
       set({
@@ -1442,8 +1799,25 @@ export const useChatStore = create<ChatState>((set, get) => {
         activeArtifactId: null, // 清空活动产物
         viewingVersions: {}, // 清空历史版本查看态
         isWorkspaceOpen: false, // 关闭工作台
+        runningSingleConversationIds: [],
         // 注意：provider 和 model 保持不变，保留用户的选择
       });
+    },
+
+    suspendForSwitch: () => {
+      if (detachActiveAgentRun()) return;
+      if (parkActiveSingleStream()) {
+        cancelActiveSubscriptions();
+        set({ isLoading: false });
+        return;
+      }
+      finalizeStreamingMessage();
+      cancelActiveSubscriptions();
+      set({ isLoading: false });
+    },
+
+    abortConversationStream: (id) => {
+      abortSingleStream(id);
     },
 
     // 停止AI生成
@@ -1462,6 +1836,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       if (activeRun?.runId) {
         const runId = activeRun.runId;
         const messageId = activeRun.id;
+        const originGeneration = streamGeneration;
+        const originConversationId = get().activeConversationId;
         userStoppedRunIds.add(runId);
 
         void abortAgentRun(runId).catch((error) => {
@@ -1469,6 +1845,14 @@ export const useChatStore = create<ChatState>((set, get) => {
         });
 
         setTimeout(() => {
+          // 切走会话或代际推进后，只清停止标记，避免污染新会话状态
+          if (
+            originGeneration !== streamGeneration ||
+            get().activeConversationId !== originConversationId
+          ) {
+            userStoppedRunIds.delete(runId);
+            return;
+          }
           const message = get().messages.find((item) => item.id === messageId);
           if (
             !message ||
@@ -1477,8 +1861,11 @@ export const useChatStore = create<ChatState>((set, get) => {
             return;
           }
           // 服务端未在时限内回传终态：终止本地消费并诚实标记「已请求停止」
-          attachAbortController?.abort();
-          attachAbortController = null;
+          const attachCtrl = activeAttachControllers.get(runId);
+          if (attachCtrl) {
+            attachCtrl.abort();
+            activeAttachControllers.delete(runId);
+          }
           if (abortController) {
             abortController.abort();
             abortController = null;
@@ -1506,12 +1893,15 @@ export const useChatStore = create<ChatState>((set, get) => {
         return;
       }
 
-      // 普通对话维持现状：本地中断即停止
-      finalizeStreamingMessage({ keepEmptyStopped: true });
-      if (abortController) {
-        abortController.abort();
-        abortController = null;
+      // 普通对话停流：优先按当前会话 ID 精确中止（不误杀其他后台单聊）
+      const activeId = get().activeConversationId;
+      if (activeId && abortSingleStream(activeId, { keepEmptyStopped: true })) {
+        return;
       }
+
+      // 无会话归属的前台普通对话维持本地同步停流
+      finalizeStreamingMessage({ keepEmptyStopped: true });
+      cancelActiveSubscriptions();
       set({ isLoading: false });
     },
 
@@ -1553,12 +1943,18 @@ export const useChatStore = create<ChatState>((set, get) => {
         return 'skipped';
       }
 
-      // 1. 中断之前的请求（finalize 可能改动消息列表，其后必须重新读取最新快照）
-      finalizeStreamingMessage();
-      if (abortController) {
-        abortController.abort();
+      // 1. 若有同会话旧流则先行清理；无后台归属的前台旧流同步收尾，保留其他后台单聊流
+      const useSinglePool = !agentMode && Boolean(activeConversationId);
+      if (activeConversationId && activeSingleStreams.has(activeConversationId)) {
+        abortSingleStream(activeConversationId);
       }
-      abortController = new AbortController();
+      finalizeStreamingMessage();
+      cancelActiveSubscriptions();
+      const generation = ++streamGeneration;
+      const requestController = new AbortController();
+      if (!useSinglePool) {
+        abortController = requestController;
+      }
       const currentMessages = get().messages;
 
       // 2. 构造消息对象（按实际运行模式记录产出模型，Agent 模式对齐为 DeepSeek Flash）
@@ -1598,11 +1994,23 @@ export const useChatStore = create<ChatState>((set, get) => {
         getConversationPort().saveMessages(activeConversationId, newMessages);
       }
 
+      const streamDeps =
+        useSinglePool && activeConversationId
+          ? startSinglePoolEntry(
+              activeConversationId,
+              requestController,
+              newMessages,
+              effectiveProvider,
+              effectiveModel,
+              assistantMessage.id
+            )
+          : sessionDeps(generation);
+
       try {
         // ===== 4-9. 流式消费 + 完成/失败/中止的语义映射（统一编排 runChatStreamSession，评审 C6） =====
         // 前置校验已在上方完成；历史保存/接力派生经 onDone 钩子
         const outcome = await runChatStreamSession(
-          sessionDeps(),
+          streamDeps,
           assistantMessage.id,
           {
             // 请求体经唯一投影出口组装（评审 C4）：历史投影（审批剥离/拒绝转写/附件自愈）
@@ -1620,38 +2028,45 @@ export const useChatStore = create<ChatState>((set, get) => {
               disabledToolKeys,
               artifactContext: agentMode ? artifactContextField().artifactContext : null,
             }),
-            signal: abortController.signal, // 支持取消请求
+            signal: requestController.signal, // 支持取消请求
           },
           (finalMessages) => {
-            // 保存到历史记录（携带接力派生元数据，REQ-016「由某来源接力生成」）
-            if (finalMessages.length >= 2 && activeConversationId) {
-              // 至少有一轮对话才保存
-              const historyItem = {
-                id: activeConversationId, // 使用对话ID作为历史记录ID
-                ...createChatHistoryItem(
-                  // 历史归档走唯一转换入口：保留工具记录、计划、审批与工具产出附件，
-                  // 丢弃用户上传附件原文、过程旁白、推理、用量、引用与产物关联
-                  toArchivedMessages(finalMessages),
-                  effectiveProvider,
-                  effectiveModel || 'unknown'
-                ),
-                // 接力派生：成功才记录（失败/取消时已由目标侧保留引用，不进此分支）
-                ...(derivation ?? {}),
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString(),
-              };
-              getConversationPort().appendHistory(historyItem);
+            if (useSinglePool && activeConversationId) {
+              if (activeSingleStreams.get(activeConversationId)?.controller !== requestController) {
+                return;
+              }
+            } else if (generation !== streamGeneration) {
+              return;
             }
+            archiveCompletedConversation(
+              activeConversationId,
+              finalMessages,
+              effectiveProvider,
+              effectiveModel,
+              derivation
+            );
           }
         );
-        if (outcome === 'sent') {
+        const stillValid =
+          useSinglePool && activeConversationId
+            ? activeSingleStreams.get(activeConversationId)?.controller === requestController
+            : generation === streamGeneration;
+        if (stillValid && outcome === 'sent') {
           void checkAndWarnLowBalance(activeConversationId);
         }
         return outcome;
       } finally {
         // ===== 10. 清理工作 =====
-        set({ isLoading: false }); // 重置加载状态
-        abortController = null; // 清空 AbortController
+        if (useSinglePool && activeConversationId) {
+          finishSinglePoolEntry(activeConversationId, requestController);
+        } else {
+          if (generation === streamGeneration) {
+            set({ isLoading: false }); // 重置加载状态
+          }
+          if (abortController === requestController) {
+            abortController = null; // 清空 AbortController
+          }
+        }
       }
     },
 
@@ -1690,9 +2105,17 @@ export const useChatStore = create<ChatState>((set, get) => {
       // 重新生成复用被重新生成那一轮的 user 消息 ID，保证服务端不会重复写 user 行
       const turnId = messages[index].id;
 
-      // 中断
-      if (abortController) abortController.abort();
-      abortController = new AbortController();
+      // 中断同会话旧流（若有）；其余后台单聊流不受影响
+      const useSinglePool = !agentMode && Boolean(activeConversationId);
+      if (activeConversationId && activeSingleStreams.has(activeConversationId)) {
+        abortSingleStream(activeConversationId);
+      }
+      cancelActiveSubscriptions();
+      const generation = ++streamGeneration;
+      const requestController = new AbortController();
+      if (!useSinglePool) {
+        abortController = requestController;
+      }
 
       // 构造新消息（按实际运行模式记录产出模型）
       const effectiveProvider: ProviderName = agentMode ? AGENT_DEFAULT_PROVIDER : provider;
@@ -1724,11 +2147,23 @@ export const useChatStore = create<ChatState>((set, get) => {
         getConversationPort().saveMessages(activeConversationId, newMessages);
       }
 
+      const streamDeps =
+        useSinglePool && activeConversationId
+          ? startSinglePoolEntry(
+              activeConversationId,
+              requestController,
+              newMessages,
+              effectiveProvider,
+              effectiveModel,
+              assistantMessage.id
+            )
+          : sessionDeps(generation);
+
       try {
         // 会话流统一编排（评审 C6），与 sendMessage 共用三态归一；
         // reload 不需要历史保存钩子（沿用既有会话记录）
         const outcome = await runChatStreamSession(
-          sessionDeps(),
+          streamDeps,
           assistantMessage.id,
           {
             // 请求体经唯一投影出口组装（评审 C4）；reload 维持不带附件的既有行为，
@@ -1746,15 +2181,27 @@ export const useChatStore = create<ChatState>((set, get) => {
               disabledToolKeys,
               artifactContext: agentMode ? artifactContextField().artifactContext : null,
             }),
-            signal: abortController.signal,
+            signal: requestController.signal,
           }
         );
-        if (outcome === 'sent') {
+        const stillValid =
+          useSinglePool && activeConversationId
+            ? activeSingleStreams.get(activeConversationId)?.controller === requestController
+            : generation === streamGeneration;
+        if (stillValid && outcome === 'sent') {
           void checkAndWarnLowBalance(activeConversationId);
         }
       } finally {
-        set({ isLoading: false });
-        abortController = null;
+        if (useSinglePool && activeConversationId) {
+          finishSinglePoolEntry(activeConversationId, requestController);
+        } else {
+          if (generation === streamGeneration) {
+            set({ isLoading: false });
+          }
+          if (abortController === requestController) {
+            abortController = null;
+          }
+        }
       }
     },
 
@@ -1836,8 +2283,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       // 传给服务端投影历史的快照使用审批卡片修改前的原始历史列表
       const checkpoint = buildPlanCheckpointMessage(target.plan);
 
-      if (abortController) abortController.abort();
-      abortController = new AbortController();
+      cancelActiveSubscriptions();
+      const generation = ++streamGeneration;
+      const requestController = new AbortController();
+      abortController = requestController;
 
       // A1 单卡闭环：原位更新审批卡为 confirmed + executing，不预设第二条空正文气泡
       const confirmedMessages = messages.map((m) =>
@@ -1861,9 +2310,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         getConversationPort().saveMessages(activeConversationId, confirmedMessages);
       }
 
-      const deps = sessionDeps();
+      const deps = sessionDeps(generation);
       const port = getConversationPort();
       const persistNow = () => {
+        if (generation !== streamGeneration) return;
         const cid = get().activeConversationId;
         if (cid) {
           port.saveMessages(cid, get().messages, get().artifacts);
@@ -1970,10 +2420,11 @@ export const useChatStore = create<ChatState>((set, get) => {
                 ...(editedText ? { editedText } : {}),
               },
             }),
-            signal: abortController.signal,
+            signal: requestController.signal,
           },
           {
             onRunAttached: (runId, resumed) => {
+              if (generation !== streamGeneration) return;
               serverAccepted = true;
               if (followUpState.applier) {
                 followUpState.applier.handlers.onRunAttached?.(runId, resumed);
@@ -2108,6 +2559,9 @@ export const useChatStore = create<ChatState>((set, get) => {
         void checkAndWarnLowBalance(activeConversationId);
         return 'sent';
       } catch (err) {
+        if (generation !== streamGeneration) {
+          return 'aborted';
+        }
         if (err instanceof Error && err.name === 'AbortError') {
           if (followUpState.assistantId) {
             const assistantId = followUpState.assistantId;
@@ -2200,8 +2654,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         return 'failed';
       } finally {
-        set({ isLoading: false });
-        abortController = null;
+        if (generation === streamGeneration) {
+          set({ isLoading: false });
+        }
+        if (abortController === requestController) {
+          abortController = null;
+        }
       }
     },
 

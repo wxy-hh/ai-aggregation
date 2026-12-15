@@ -4,7 +4,12 @@
  * 只通过公开接口观察：创建、追加、订阅、终态、淘汰与上限。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { createRunRegistry, type RunRegistryLimits } from './run-registry';
+import {
+  createRunRegistry,
+  getDefaultRunRegistry,
+  resetDefaultRunRegistryForTests,
+  type RunRegistryLimits,
+} from './run-registry';
 
 const frame = (text: string) =>
   new TextEncoder().encode(`data: ${JSON.stringify({ type: 'text-delta', text })}\n\n`);
@@ -22,6 +27,7 @@ function setup(overrides: Partial<RunRegistryLimits> = {}) {
       maxRuns: 128,
       maxBytes: 64 * 1024 * 1024,
       maxActiveRuns: 16,
+      maxActiveRunsPerUser: 3,
       maxActiveBytes: 32 * 1024 * 1024,
       maxRunBytes: 8 * 1024 * 1024,
       ...overrides,
@@ -146,6 +152,45 @@ describe('运行注册表', () => {
     const { registry } = setup();
     const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
     expect(registry.subscribe(run.runId, 'u2', () => {})).toBeNull();
+  });
+
+  it('单用户默认并发上限为 3：超限时拒绝创建但不影响其他用户，终态后恢复容量', () => {
+    const { registry, warn } = setup();
+    const r1 = registry.start({ userId: 'u1', conversationId: 'c1' });
+    const r2 = registry.start({ userId: 'u1', conversationId: 'c2' });
+    const r3 = registry.start({ userId: 'u1', conversationId: 'c3' });
+
+    expect(r1).not.toBeNull();
+    expect(r2).not.toBeNull();
+    expect(r3).not.toBeNull();
+    expect(registry.hasUserCapacity('u1')).toBe(false);
+    expect(registry.start({ userId: 'u1', conversationId: 'c4' })).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // 其他用户互不挤压
+    expect(registry.hasUserCapacity('u2')).toBe(true);
+    expect(registry.start({ userId: 'u2', conversationId: 'c5' })).not.toBeNull();
+
+    // 任一运行进入终态后立即释放该用户的并发名额
+    r1!.finalize('completed');
+    expect(registry.hasUserCapacity('u1')).toBe(true);
+    expect(registry.start({ userId: 'u1', conversationId: 'c4' })).not.toBeNull();
+  });
+
+  it('默认注册表单例挂载在 globalThis 上，跨调用共享同一实例且可被测试重置', () => {
+    resetDefaultRunRegistryForTests();
+    const first = getDefaultRunRegistry();
+    const second = getDefaultRunRegistry();
+    expect(second).toBe(first);
+
+    const run = first.start({ userId: 'u-global', conversationId: 'c-global' })!;
+    expect(second.ownerOf(run.runId)).toBe('u-global');
+
+    resetDefaultRunRegistryForTests();
+    const third = getDefaultRunRegistry();
+    expect(third).not.toBe(first);
+    expect(third.ownerOf(run.runId)).toBeNull();
+    resetDefaultRunRegistryForTests();
   });
 });
 
