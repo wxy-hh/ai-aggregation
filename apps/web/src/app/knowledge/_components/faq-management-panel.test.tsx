@@ -248,4 +248,153 @@ describe('FaqManagementPanel 组件单元与交互测试 (ADR-0027)', () => {
       expect(screen.queryByText('什么是量子纠缠')).not.toBeInTheDocument();
     });
   });
+
+  it('点击导出 CSV 时通过 fetchWithAuth 带认证下载 Blob，不再裸调 window.open', async () => {
+    const user = userEvent.setup();
+    const createObjectURL = vi.fn(() => 'blob:http://localhost/faq-csv');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_exp_1',
+                knowledgeBaseId: 'kb_test_1',
+                question: '如何导出',
+                answer: '点按钮',
+                similarQuestions: [],
+                enabled: true,
+                hitCount: 0,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Disposition': 'attachment; filename="kb-faq.csv"' }),
+        blob: async () => new Blob(['q,a'], { type: 'text/csv' }),
+      } as unknown as Response);
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('如何导出')).toBeInTheDocument();
+    });
+
+    const originalCreateElement = document.createElement.bind(document);
+    const createdLinks: HTMLAnchorElement[] = [];
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = originalCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        createdLinks.push(el as HTMLAnchorElement);
+      }
+      return el;
+    });
+
+    await user.click(screen.getByRole('button', { name: '导出 CSV' }));
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledWith('/api/knowledge-bases/kb_test_1/faqs/export');
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(createdLinks[0]?.download).toBe('kb-faq.csv');
+      expect(revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/faq-csv');
+    });
+
+    createSpy.mockRestore();
+    clickSpy.mockRestore();
+  });
+
+  it('导出 CSV 缺少 Content-Disposition 时回退默认文件名，失败时优先展示接口错误或 HTTP 状态提示', async () => {
+    const user = userEvent.setup();
+    const { toast } = await import('sonner');
+    const createObjectURL = vi.fn(() => 'blob:http://localhost/fallback');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const originalCreateElement = document.createElement.bind(document);
+    const createdLinks: HTMLAnchorElement[] = [];
+    const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = originalCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        createdLinks.push(el as HTMLAnchorElement);
+      }
+      return el;
+    });
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_fb_1',
+                knowledgeBaseId: 'kb_test_1',
+                question: '回退文件名测试',
+                answer: '答案内容',
+                similarQuestions: [],
+                enabled: true,
+                hitCount: 0,
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        blob: async () => new Blob(['q,a'], { type: 'text/csv' }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({}),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        json: async () => ({ error: '无权限导出' }),
+      } as unknown as Response);
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" />);
+    await waitFor(() => {
+      expect(screen.getByText('回退文件名测试')).toBeInTheDocument();
+    });
+
+    const exportBtn = screen.getByRole('button', { name: '导出 CSV' });
+    await user.click(exportBtn);
+    await waitFor(() => {
+      expect(createdLinks[0]?.download).toBe('kb-kb_test_1-faq-export.csv');
+    });
+
+    await user.click(exportBtn);
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('导出失败（HTTP 500）');
+    });
+
+    await user.click(exportBtn);
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('无权限导出');
+    });
+
+    createSpy.mockRestore();
+    clickSpy.mockRestore();
+  });
 });

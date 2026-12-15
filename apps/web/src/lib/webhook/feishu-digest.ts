@@ -13,6 +13,29 @@
  * 非飞书 Webhook 不经过本模块，保持原样透传。
  */
 
+/** 飞书自定义机器人 Webhook 请求体硬上限（UTF-8 字节数：20 KB） */
+export const FEISHU_WEBHOOK_MAX_BODY_BYTES = 20 * 1024;
+
+/** 飞书推送标题单条字符上限：防止异常长标题挤占摘要正文字节 */
+export const FEISHU_MAX_TITLE_CHARS = 120;
+
+/** Prompt 主题提炼默认标题上限：避免截在长句数字或词语中间 */
+const PROMPT_TITLE_MAX_CHARS = 36;
+
+/** 无信息量通用 Markdown 标题集合：仅作为文档结构占位符，不适合做推送标题 */
+const GENERIC_HEADING_TITLES = new Set(['目录', '引言', '前言', '概要', '摘要', '总结', '结语', '概览', '简介', '背景']);
+
+/** 悬空配图开头模式：纯文本飞书消息不附带图片，提到配图会让群成员误解 */
+const DANGLING_MEDIA_LEAD_RE =
+  /^(?:配图|插图|附图|图片|上图|下图|图示|封面图|生成的图(?:片|像)?)(?:中|里|采用|把|以|展示|描绘|呈现|为|是|风格|画面|内容|如下|部分)?/;
+
+/** 悬空配图文中指向语模式 */
+const DANGLING_MEDIA_PHRASE_RE =
+  /(?:如图所示|见上图|见下图|如上图|如下图|附(?:上)?(?:配图|插图|图片)|已生成(?:一张)?(?:配图|插图|图片))/;
+
+/** 飞书工具参数载体形态：msg_type + content（JSON 字符串）或纯 text 文本字段 */
+export type FeishuPayloadMode = 'msg_type_content' | 'plain_text';
+
 /** 会被渲染的飞书 Webhook 目标域名白名单（仅 hostname，不含路径与凭证） */
 export const FEISHU_WEBHOOK_HOSTS: readonly string[] = Object.freeze([
   'open.feishu.cn',
@@ -54,9 +77,16 @@ export function findSenderSideTerms(text: string): string[] {
   return SENDER_SIDE_TERMS.filter((term) => normalized.includes(term.toLowerCase()));
 }
 
-/** 要点结构闸：内部词、标题回声（【…】）与引言行（以冒号结尾）都不是结论 */
+/** 判断是否属于纯文本飞书消息中的悬空配图/画面描述句 */
+function isDanglingMediaBullet(line: string): boolean {
+  const trimmed = line.trim();
+  return DANGLING_MEDIA_LEAD_RE.test(trimmed) || DANGLING_MEDIA_PHRASE_RE.test(trimmed);
+}
+
+/** 要点结构闸：内部词、标题回声（【…】）、引言行（以冒号结尾）与悬空配图句都不是有效结论 */
 function isRecipientSafeBullet(line: string): boolean {
   if (findSenderSideTerms(line).length > 0) return false;
+  if (isDanglingMediaBullet(line)) return false;
   if (line.startsWith('【') || line.endsWith('】')) return false;
   if (/[：:]$/.test(line)) return false;
   return true;
@@ -95,19 +125,190 @@ export interface FeishuDigestResult {
 }
 
 /**
- * 把要点渲染成收件人正文。
+ * 组装飞书收件人纯文本正文：标题（超长截断）+ 要点 + 范围说明 + 落款。
  * 标题不做内部词校验——它是作者自己的产物名（例如「工作台使用调研」）。
  */
-export function renderFeishuDigest(input: FeishuDigestInput): FeishuDigestResult {
-  const title = input.title.trim() || '消息推送';
+export function renderFeishuDigestText(input: FeishuDigestInput): string {
+  const rawTitle = input.title.trim() || '消息推送';
+  const title =
+    rawTitle.length > FEISHU_MAX_TITLE_CHARS
+      ? `${rawTitle.slice(0, FEISHU_MAX_TITLE_CHARS)}…`
+      : rawTitle;
   const digest = input.digest.trim();
   const lines: string[] = [`【${title}】`, ''];
   if (digest) {
     lines.push(digest, '');
   }
   lines.push(RECIPIENT_SCOPE_NOTE, RECIPIENT_FOOTER);
+  return lines.join('\n');
+}
+
+/**
+ * 把要点渲染成飞书 `msg_type + content` 结构化负载。
+ */
+export function renderFeishuDigest(input: FeishuDigestInput): FeishuDigestResult {
   // 飞书 Webhook text 消息的 content 是 { "text": "..." } 的 JSON 字符串
-  return { msg_type: 'text', content: JSON.stringify({ text: lines.join('\n') }) };
+  return { msg_type: 'text', content: JSON.stringify({ text: renderFeishuDigestText(input) }) };
+}
+
+/**
+ * 按参数载体形态渲染飞书推送参数补丁：
+ * - `msg_type_content`: `{ msg_type: 'text', content: JSON.stringify({ text }) }`
+ * - `plain_text`: `{ text }`
+ */
+export function renderFeishuPayload(
+  input: FeishuDigestInput,
+  mode: FeishuPayloadMode = 'msg_type_content'
+): Record<string, unknown> {
+  if (mode === 'plain_text') {
+    return { text: renderFeishuDigestText(input) };
+  }
+  return { ...renderFeishuDigest(input) };
+}
+
+/**
+ * 基于用户手动编辑或已渲染好的纯文本，按载体形态重建飞书请求参数（保留其余非冲突字段）。
+ */
+export function buildFeishuTextPayload(
+  baseParams: Record<string, unknown>,
+  text: string,
+  mode: FeishuPayloadMode
+): Record<string, unknown> {
+  if (mode === 'plain_text') {
+    return { ...baseParams, text };
+  }
+  return { ...baseParams, msg_type: 'text', content: JSON.stringify({ text }) };
+}
+
+/** 从正文首个有效 Markdown 标题提炼主题 */
+function extractHeadingTitle(content: string): string | null {
+  for (const rawLine of content.split('\n')) {
+    const match = /^\s*#{1,3}\s+(.+)$/.exec(rawLine);
+    if (!match) continue;
+    const cleaned = match[1].replace(/[*_`~#]/g, '').trim();
+    if (cleaned.length < 2 || cleaned.length > PROMPT_TITLE_MAX_CHARS) continue;
+    if (GENERIC_HEADING_TITLES.has(cleaned)) continue;
+    return cleaned;
+  }
+  return null;
+}
+
+/** 从用户首条复合 Prompt 中清洗核心主题词，避免按字数暴力截断在词句或数字中间 */
+function cleanPromptAsTitle(rawPrompt: string): string {
+  const firstLine = rawPrompt.trim().split('\n')[0]?.trim() || '';
+  if (!firstLine) return '消息推送';
+
+  // 先提取首段主题：遇到句读或「并生成/然后/最后/推送到」等后续动作连接处即止
+  const clause =
+    firstLine
+      .split(/[，,。；;！？!?]|(?:\s*(?:并且|并生成|并把|并将|然后|最后|再把|再将|推送到|发送到))/)[0]
+      ?.trim() || firstLine;
+
+  // 去掉开头礼貌/动作引导词（如「请简短调研」「帮我分析一下」）
+  const stripped = clause
+    .replace(
+      /^(?:请你?|麻烦(?:你)?|帮我|请帮我|能否|可以)?\s*(?:简短|简要|简单|详细|深入|深度|快速|帮忙)?\s*(?:调研|调查|研究|介绍|总结|分析|整理|撰写|编写|写一篇|生成|查询|查看|对比|解释|说明|梳理)(?:一下|关于)?\s*/,
+      ''
+    )
+    .trim();
+
+  const candidate = stripped || clause;
+  // 若包含书名号/片名号（如《大闹天宫》）且前缀/后缀较啰嗦或超长，优先保留完整专名主题
+  const quoted = /《([^《》]{1,28})》/.exec(candidate);
+  if (quoted && (candidate.length > 20 || quoted[0].length >= candidate.length - 6)) {
+    return `${quoted[0]}要点摘要`;
+  }
+
+  if (candidate.length <= PROMPT_TITLE_MAX_CHARS) {
+    return candidate || '消息推送';
+  }
+  // 超长时按词边界（空格/标点）截断，避免把数字或专名腰斩
+  const sliced = candidate.slice(0, PROMPT_TITLE_MAX_CHARS);
+  const safeSlice = sliced.replace(/[\s\-_、，,]+[^\s\-_、，,]*$/, '').trim();
+  return `${safeSlice || sliced}…`;
+}
+
+/**
+ * 确定飞书推送卡片标题：产物标题 > 目录标题 > 正文首个有效标题 > 用户 Prompt 核心主题提炼。
+ */
+export function resolveFeishuPushTitle(params: {
+  focusTitle?: string;
+  directoryTitle?: string;
+  content: string;
+  firstUserPrompt?: string;
+}): string {
+  const focus = params.focusTitle?.trim();
+  if (focus) return focus;
+  const directory = params.directoryTitle?.trim();
+  if (directory) return directory;
+  const heading = extractHeadingTitle(params.content);
+  if (heading) return heading;
+  if (params.firstUserPrompt?.trim()) {
+    return cleanPromptAsTitle(params.firstUserPrompt);
+  }
+  return '消息推送';
+}
+
+const FEISHU_BUSINESS_ERROR_MAP: Record<number, string> = {
+  19024: '飞书机器人安全设置「自定义关键词」未命中，请确保推送内容包含群机器人关键词',
+  19021: '飞书机器人签名校验失败，请检查机器人安全配置',
+  19022: '服务器出口 IP 不在飞书机器人白名单中',
+  11232: '飞书机器人触发频率限制（上限 100 次/分钟），请稍后重试',
+  9499: '飞书拒绝了该请求（消息体可能超出 20 KB 或格式不合法）',
+};
+
+/**
+ * 解析飞书自定义机器人响应体中的业务错误码（飞书常以 HTTP 200 返回 `{ code !== 0 }` / `{ StatusCode !== 0 }`）。
+ * 仅对飞书域名生效；成功或非 JSON 响应返回 null。
+ */
+export function parseFeishuWebhookBusinessError(
+  hostname: string,
+  rawText: string
+): { code: number; rawMsg: string; friendlyReason: string } | null {
+  if (!isFeishuWebhookHost(hostname)) return null;
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rawCode =
+      typeof parsed.code === 'number'
+        ? parsed.code
+        : typeof parsed.StatusCode === 'number'
+          ? parsed.StatusCode
+          : null;
+    if (rawCode === null || rawCode === 0) return null;
+    const rawMsg =
+      typeof parsed.msg === 'string'
+        ? parsed.msg.trim()
+        : typeof parsed.StatusMessage === 'string'
+          ? parsed.StatusMessage.trim()
+          : '';
+    const mapped = FEISHU_BUSINESS_ERROR_MAP[rawCode];
+    const friendlyReason =
+      mapped ?? `飞书返回业务错误（错误码 ${rawCode}${rawMsg ? `：${rawMsg}` : ''}）`;
+    return { code: rawCode, rawMsg, friendlyReason };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 校验飞书 Webhook POST 请求体是否超过官方 20 KB（UTF-8）硬上限。
+ * 必须按 UTF-8 字节计数，不可用字符串长度 `.length` 替代。
+ */
+export function checkFeishuPayloadByteLimit(
+  body: string
+): { ok: true; bytes: number } | { ok: false; bytes: number; limitBytes: number } {
+  const bytes = Buffer.byteLength(body, 'utf8');
+  if (bytes <= FEISHU_WEBHOOK_MAX_BODY_BYTES) {
+    return { ok: true, bytes };
+  }
+  return {
+    ok: false,
+    bytes,
+    limitBytes: FEISHU_WEBHOOK_MAX_BODY_BYTES,
+  };
 }
 
 /** 摘要生成的最小模型接口（由调用方注入真实的 generateText，便于测试与降级） */
@@ -127,6 +328,7 @@ const DIGEST_SYSTEM_PROMPT = [
   '你是推送摘要助手。阅读用户给出的报告正文，提炼 3～5 条能让群成员不打开网页就能理解的独立核心结论。',
   `要求：仅输出结论本身，每条一行，以「1. 」「2. 」等序号开头；每条不超过 ${MAX_BULLET_CHARS} 字；`,
   '不要输出标题、引言、总结语或 Markdown 代码块；',
+  '纯文本消息不会附带图片，不得提及「配图」「插图」「上图」「下图」或描述画面构图；',
   `不得出现只有发送方看得懂的内部说法（${SENDER_SIDE_TERMS.join('、')}）；`,
   '不得编造正文没有的事实。',
 ].join('\n');

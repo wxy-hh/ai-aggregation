@@ -12,7 +12,7 @@ datasource db {
 model User {
   id            String   @id @default(cuid())
   username      String   @unique
-  email         String?
+  email         String?  @unique
   name          String?
   passwordHash  String?
   role          String   @default("user")   // 用户角色："user"（普通用户）| "admin"（管理员）
@@ -82,7 +82,7 @@ model RefreshToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([token])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }
 

@@ -135,4 +135,13 @@ describe('ChatWorkspace Header 防遮挡自适应顶部间距', () => {
       offsetSpy.mockRestore();
     }
   });
+
+  it('非空对话态顶栏使用合法高遮罩表面，禁止静默失效的裸透明度刻度（防滚动透字重叠）', () => {
+    render(<ChatWorkspace />);
+
+    const header = screen.getByTestId('chat-workspace-header');
+    expect(header).toBeInTheDocument();
+    expect(header.className).not.toMatch(/\/92\b|\/94\b|\/76\b/);
+    expect(header.className).toContain('bg-white/[0.96]');
+  });
 });

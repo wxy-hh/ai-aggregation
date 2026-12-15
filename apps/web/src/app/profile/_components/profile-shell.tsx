@@ -42,7 +42,7 @@ import {
   uploadAvatar,
   bindEmail,
 } from '@/lib/api/profile';
-import { authApi } from '@/lib/api/auth';
+import { authFetch } from '@/lib/api/client';
 import {
   GLASS_CARD,
   SOLID_CARD,
@@ -708,7 +708,14 @@ function EmailBindingDialog({
 
     setSendingCode(true);
     try {
-      const res = await authApi.sendEmailCode('bind', trimmedEmail);
+      const response = await authFetch('/api/auth/email/send-code', {
+        method: 'POST',
+        body: JSON.stringify({ purpose: 'bind', email: trimmedEmail }),
+      });
+      const res = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(res.error || '验证码发送失败，请重试');
+      }
       toast.success(res.message || '验证码已发送，请在 10 分钟内完成绑定');
       setCountdown(RESEND_COUNTDOWN_SECONDS);
     } catch (err) {
@@ -949,7 +956,6 @@ function DeleteAccountDialog({
 export function ProfileShell() {
   const user = useAuthStore((state) => state.user);
   const logout = useAuthStore((state) => state.logout);
-  const accessToken = useAuthStore((state) => state.accessToken);
   const authStatus = useAuthStore((state) => state.status);
   const fetchUser = useAuthStore((state) => state.fetchUser);
   const [isEditOpen, setIsEditOpen] = useState(false);
@@ -994,9 +1000,11 @@ export function ProfileShell() {
   // 总额读取统一额度账户。
   const tokenTotal = isAdminUser ? 20000 : (usage?.quota?.grantedUnits ?? 0);
 
+  const userId = user?.id ?? null;
+
   useEffect(() => {
-    // 等待 auth 引导结束（status 为 ready）再取用量，避免用过期 token 触发不必要的 401 刷新
-    if (!accessToken || authStatus !== 'ready') {
+    // 仅在认证引导完成且存在合法用户时拉取用量；不再订阅短生命周期 accessToken 避免 15 分钟续期闪刷
+    if (!userId || authStatus !== 'ready') {
       setUsage(null);
       setUsageLoading(false);
       setUsageError(null);
@@ -1032,7 +1040,7 @@ export function ProfileShell() {
       // React StrictMode 会先清理再重新执行 effect，这里需要及时释放请求锁。
       fetchingUsageRef.current = false;
     };
-  }, [accessToken, authStatus]);
+  }, [userId, authStatus]);
 
   return (
     <>

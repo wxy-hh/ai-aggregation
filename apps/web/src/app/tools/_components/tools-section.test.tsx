@@ -1024,4 +1024,28 @@ describe('ToolsSection 我的工具板块', () => {
     // 抽屉内也展示同一成功率（卡片与抽屉各一处 80%，用 getAllByText 限定两处）
     expect(screen.getAllByText('80%')).toHaveLength(2);
   });
+
+  it('userId 缺失或 authStatus 尚未就绪时均不请求工具列表', async () => {
+    useAuthStore.setState({
+      status: 'bootstrapping',
+      user: {
+        id: 'user_1',
+        username: 'test_user',
+        name: null,
+        email: 'test@example.com',
+        emailVerified: null,
+        avatar: null,
+        role: 'user',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    const { rerender } = render(<ToolsSection />);
+    await Promise.resolve();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    useAuthStore.setState({ status: 'ready', user: null });
+    rerender(<ToolsSection />);
+    await Promise.resolve();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });

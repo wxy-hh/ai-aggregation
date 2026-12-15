@@ -1365,3 +1365,92 @@ describe('双来源真实入口一致性（P-W1 / Q2）', () => {
     resetConversationPort();
   });
 });
+
+describe('助手消息模型记录与归档对齐（fix-1）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    mockedCheckAndWarnLowBalance.mockReset();
+    resetState();
+  });
+
+  it('Agent 模式下即使会话仍停留在 xunfei，sendMessage 产出的助手消息与历史归档均记录 DeepSeek Flash', async () => {
+    const savedHistory: any[] = [];
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: (item) => savedHistory.push(item),
+    });
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"text-delta","text":"Agent 报告"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    const { useSettingsStore } = await import('@/stores/settings-store');
+    useSettingsStore.setState({ agentModeEnabled: true });
+    useChatStore.setState({
+      input: '写一份分析报告',
+      provider: 'xunfei',
+      model: 'lite',
+      activeConversationId: 'conv-agent-brand',
+    });
+
+    const outcome = await useChatStore.getState().sendMessage();
+    expect(outcome).toBe('sent');
+
+    const assistantMsg = useChatStore.getState().messages.find((m) => m.role === 'assistant');
+    expect(assistantMsg?.provider).toBe('deepseek');
+    expect(assistantMsg?.model).toBe('deepseek-flash');
+    expect(savedHistory[0]?.provider).toBe('deepseek');
+    expect(savedHistory[0]?.model).toBe('deepseek-flash');
+    expect(savedHistory[0]?.messages[1]?.provider).toBe('deepseek');
+    expect(savedHistory[0]?.messages[1]?.model).toBe('deepseek-flash');
+
+    resetConversationPort();
+  });
+
+  it('单聊模式下 sendMessage 与 reload 按当前所选模型记录助手消息 provider 与 model', async () => {
+    setConversationPort({
+      saveMessages: () => {},
+      saveToolOverrides: () => {},
+      appendHistory: () => {},
+    });
+    mockedAuthFetch
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"type":"text-delta","text":"首次回答"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
+        ])
+      )
+      .mockResolvedValueOnce(
+        sseResponse([
+          'data: {"type":"text-delta","text":"重新生成回答"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
+        ])
+      );
+
+    const { useSettingsStore } = await import('@/stores/settings-store');
+    useSettingsStore.setState({ agentModeEnabled: false });
+    useChatStore.setState({
+      input: '测试单聊',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      activeConversationId: 'conv-single-brand',
+    });
+
+    await useChatStore.getState().sendMessage();
+    const firstAsst = useChatStore.getState().messages.find((m) => m.role === 'assistant');
+    expect(firstAsst?.provider).toBe('doubao');
+    expect(firstAsst?.model).toBe('doubao-seed-evolving');
+
+    // 切模型后 reload 应记录新模型
+    useChatStore.setState({ provider: 'xunfei', model: 'generalv3.5' });
+    await useChatStore.getState().reload();
+    const reloadedAsst = useChatStore.getState().messages.find((m) => m.role === 'assistant');
+    expect(reloadedAsst?.provider).toBe('xunfei');
+    expect(reloadedAsst?.model).toBe('generalv3.5');
+
+    resetConversationPort();
+  });
+});

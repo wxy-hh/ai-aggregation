@@ -23,6 +23,7 @@ import { markSourcesInvalidBySourceIds, useRelayStore } from './relay-store';
 import { hasRetainableContent } from './chat-projectors';
 import { fromArchivedMessages } from '@/lib/conversation/message-snapshots';
 import { resolveChatEntryIntent } from '@/lib/chat/chat-entry';
+import { AGENT_DEFAULT_MODEL, AGENT_DEFAULT_PROVIDER } from '@/lib/constants/chat-models';
 import { setConversationPort, type ConversationPort } from './conversation-port';
 import type { ChatHistoryItem, HistoryType } from '@/types/history';
 import type { Message } from '@/types/chat-message';
@@ -571,6 +572,7 @@ export const conversationOrchestrator = {
         conversationOrchestrator.startNewSession();
         if (intent.enableAgent) {
           useSettingsStore.getState().setAgentMode(true);
+          conversationOrchestrator.updateSessionModel(AGENT_DEFAULT_PROVIDER, AGENT_DEFAULT_MODEL);
         }
         if (intent.capabilityPack) {
           conversationOrchestrator.updateSessionCapabilityPack(intent.capabilityPack);

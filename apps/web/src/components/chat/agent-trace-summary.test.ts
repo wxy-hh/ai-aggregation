@@ -25,11 +25,12 @@ function call(overrides: Partial<ToolCallRecord> = {}): ToolCallRecord {
 
 describe('agent-trace-summary 纯函数模块', () => {
   describe('getToolLabel', () => {
-    it('返回预设中文名或原名，wh_ 开头归为外部工具', () => {
+    it('返回预设中文名或原名，wh_ 优先用 displayName 否则回退外部工具', () => {
       expect(getToolLabel('web_fetch')).toBe('网页抓取');
       expect(getToolLabel('image_generate')).toBe('图像生成');
       expect(getToolLabel('web_search')).toBe('联网搜索');
       expect(getToolLabel('wh_weather')).toBe('外部工具');
+      expect(getToolLabel('wh_feishu_bot', undefined, '飞书群机器人')).toBe('飞书群机器人');
       expect(getToolLabel('custom_tool')).toBe('custom_tool');
     });
   });
@@ -52,8 +53,9 @@ describe('agent-trace-summary 纯函数模块', () => {
       expect(getRunningActionText('image_generate')).toBe('正在生成图像…');
     });
 
-    it('wh_ 前缀映射为「正在调用外部工具…」', () => {
+    it('wh_ 前缀映射为「正在调用外部工具…」，有 displayName 时展示友好名', () => {
       expect(getRunningActionText('wh_send_msg')).toBe('正在调用外部工具…');
+      expect(getRunningActionText('wh_feishu_bot', undefined, '飞书群机器人')).toBe('正在调用「飞书群机器人」…');
     });
 
     it('未知工具兜底为「正在调用工具…」', () => {

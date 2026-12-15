@@ -382,4 +382,32 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
       expect(r.messages).toHaveLength(1);
     });
   });
+
+  describe('工具展示名透传 (displayName / ADR-0092)', () => {
+    it('projectToolResult 在缺失 displayName 时补全，已有时保留原值', () => {
+      const base = projectToolCall([createBaseAssistantMessage('a1')], 'a1', {
+        id: 'c1',
+        name: 'wh_feishu_bot',
+        argsSummary: '{}',
+      }).messages;
+      const filled = projectToolResult(base, 'a1', {
+        callId: 'c1',
+        name: 'wh_feishu_bot',
+        displayName: '飞书群机器人',
+        status: 'success',
+        summary: '成功',
+      }).messages;
+      expect(filled[0].toolCalls?.[0].displayName).toBe('飞书群机器人');
+
+      // 已有 displayName 时不被覆盖
+      const preserved = projectToolResult(filled, 'a1', {
+        callId: 'c1',
+        name: 'wh_feishu_bot',
+        displayName: '不应覆盖',
+        status: 'success',
+        summary: '成功',
+      }).messages;
+      expect(preserved[0].toolCalls?.[0].displayName).toBe('飞书群机器人');
+    });
+  });
 });

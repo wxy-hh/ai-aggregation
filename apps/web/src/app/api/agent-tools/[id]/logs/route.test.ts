@@ -36,11 +36,11 @@ vi.mock('@repo/db', () => ({
   },
 }));
 
-vi.mock('@/lib/auth/rate-limit', () => ({
-  AUTH_RATE_LIMITS: {
+vi.mock('@/lib/rate-limit/feature-rate-limit', () => ({
+  FEATURE_RATE_LIMITS: {
     agentToolsCrud: { prefix: 'ratelimit:agent-tools', limit: 60, windowSeconds: 60 },
   },
-  enforceAuthRateLimit: vi.fn().mockResolvedValue(null),
+  enforceFeatureRateLimit: vi.fn().mockResolvedValue(null),
 }));
 
 import { GET } from './route';

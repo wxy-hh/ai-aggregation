@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { prisma } from '@repo/db';
 
 function sanitize(name: string): string {
@@ -7,6 +8,14 @@ function sanitize(name: string): string {
     .replace(/_+/g, '_')
     .replace(/^_|_$/g, '')
     .slice(0, 20);
+}
+
+/** 构造带随机后缀的用户名，供并发建号遇唯一约束冲突时回退使用 */
+export function buildFallbackOAuthUsername(provider: string, nickname: string): string {
+  const base = sanitize(nickname) || `${provider}_user`;
+  const prefix = `${provider}_${base}`.slice(0, 20);
+  const randomSuffix = crypto.randomBytes(3).toString('hex');
+  return `${prefix}_${randomSuffix}`;
 }
 
 export async function generateOAuthUsername(

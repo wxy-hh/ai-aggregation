@@ -7,7 +7,9 @@ import {
   AGENT_MAX_STEPS,
   AGENT_MIN_STEPS,
   AGENT_STEP_OUTPUT_LIMIT,
+  AGENT_DECISION_OUTPUT_LIMIT,
   resolveAgentStepBudget,
+  resolveDecisionStepOutputLimit,
   fullAgentStepBudget,
 } from './agent-config';
 
@@ -75,6 +77,21 @@ describe('Agent 步数预算与配额换算 (ADR-0014 / 工单 01)', () => {
       const budget = resolveAgentStepBudget(100, 500, 8);
       expect(budget.steps).toBe(0);
       expect(budget.reserveOutputLimit).toBe(0);
+    });
+  });
+
+  describe('决策步动态输出上限解耦 (AGENT_DECISION_OUTPUT_LIMIT = 4096)', () => {
+    it('常量解耦：预留基准仍为 2048，决策步单步上限提升至 4096', () => {
+      expect(AGENT_STEP_OUTPUT_LIMIT).toBe(2048);
+      expect(AGENT_DECISION_OUTPUT_LIMIT).toBe(4096);
+    });
+
+    it('充沛预留初始返回 4096，累计消耗接近上限时按剩余预留封顶，耗尽兜底 1', () => {
+      expect(resolveDecisionStepOutputLimit(10_240, 0)).toBe(4096);
+      expect(resolveDecisionStepOutputLimit(10_240, 8_000)).toBe(2240);
+      expect(resolveDecisionStepOutputLimit(3_000, 0)).toBe(3000);
+      expect(resolveDecisionStepOutputLimit(10_240, 12_000)).toBe(1);
+      expect(resolveDecisionStepOutputLimit(10_240, 0, 2048)).toBe(2048);
     });
   });
 });

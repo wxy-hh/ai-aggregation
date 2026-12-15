@@ -61,6 +61,7 @@ const DEFAULT_USAGE = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
 function makeFakeResult(
   opts: {
     textParts?: string[];
+    extraStreamParts?: Array<Record<string, unknown>>;
     toolCalls?: Array<{ toolCallId: string; toolName: string; input: unknown }>;
     usage?: unknown;
     finishReason?: string;
@@ -86,6 +87,9 @@ function makeFakeResult(
     fullStream: (async function* () {
       for (const text of opts.textParts ?? []) {
         yield { type: 'text-delta', text };
+      }
+      for (const part of opts.extraStreamParts ?? []) {
+        yield part;
       }
     })(),
     toolCalls: Promise.resolve(opts.toolCalls ?? []),
@@ -673,10 +677,56 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
     expect(streamTextMock).toHaveBeenCalledTimes(0);
     expect(generateTextMock).toHaveBeenCalledTimes(0);
     expect(evaluateAgentProgressMock).toHaveBeenCalledTimes(0);
-    // 完成态照常收口
+    // 完成态照常收口；Fast Finish 无真实模型消耗时不携带估算 usage（ADR-0092）
     expect(onFinishMock).toHaveBeenCalledTimes(1);
     expect(types).toContain('tool_result');
     expect(types.at(-1)).toBe('stream_end');
+    const terminalEvent = events.at(-1) as { usage?: unknown };
+    expect(terminalEvent.usage).toBeUndefined();
+  });
+
+  it('工具声明 displayName 时，审批卡携带 toolDisplayName 且 tool_call / tool_result 携带 displayName', async () => {
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const namedTool: AgentToolSpec = {
+      ...fakeToolSpec,
+      parameters: z.object({ msg_type: z.string().optional(), content: z.string().optional() }),
+      displayName: '飞书群机器人',
+      approval: {
+        toolId: 'wh_feishu_named',
+        displayName: '飞书群机器人',
+        host: 'open.feishu.cn',
+        feishuPayloadMode: 'msg_type_content',
+        onPending: vi.fn(async () => {}),
+      },
+    };
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'call_named', toolName: 'wh_feishu_bot', input: {} }],
+      })
+    );
+    const registry = createToolRegistry([namedTool]);
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-evolving',
+        messages: [{ role: 'user', content: '发送到飞书' }],
+        stepOutputLimit: 2048,
+        signal: new AbortController().signal,
+        errorId: 'test-display-name',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        feishuPushSource: { title: '摘要标题', content: '## 要点\n完整测试内容大于八个字' },
+      })
+    );
+    const approvalEv = events.find((e) => e.type === 'tool_approval_request') as {
+      approval?: { toolDisplayName?: string };
+    };
+    expect(approvalEv?.approval?.toolDisplayName).toBe('飞书群机器人');
+    const toolCallEv = events.find((e) => e.type === 'tool_call') as {
+      call?: { displayName?: string };
+    };
+    expect(toolCallEv?.call?.displayName).toBe('飞书群机器人');
   });
 
   it('多步链式任务恢复：hasPendingSteps=true 时仍进入模型循环继续后续步骤', async () => {
@@ -2668,6 +2718,794 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
           steps: 3, // 2 轮决策步 + 1 轮独立收尾步
         })
       );
+    });
+
+    it('3. 4步计划经2轮工具后转入收尾步交付时，计划注入系统提示且最终交付步流转为 completed 而非 skipped（fix-3）', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-4step',
+        title: '大闹天宫图文报告',
+        steps: [
+          { id: 's1', title: '检索背景资料', status: 'pending' },
+          { id: 's2', title: '生成关键插图', status: 'pending' },
+          { id: 's3', title: '核对补充素材', status: 'pending' },
+          { id: 's4', title: '撰写并交付图文报告', status: 'pending' },
+        ],
+      });
+      const registry = createToolRegistry([fakeToolSpec]);
+
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'test_tool', input: { q: '1' } }],
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c2', toolName: 'test_tool', input: { q: '2' } }],
+            response: { id: 'resp_2' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['材料已就绪，开始撰写报告。'],
+            response: { id: 'resp_3' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['# 大闹天宫深度报告\n\n正文完成。'],
+            response: { id: 'resp_4' },
+          })
+        );
+
+      const stream = runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '写大闹天宫图文报告' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        signal: new AbortController().signal,
+        errorId: 'test-4step-converge',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      });
+
+      const events = await readSseEvents(stream);
+
+      // 决策步与收尾步注入了计划上下文
+      const firstDecisionCall = streamTextMock.mock.calls[0][0] as { system?: string };
+      expect(firstDecisionCall.system).toContain('大闹天宫图文报告');
+      const summaryCall = streamTextMock.mock.calls[3][0] as { system?: string; messages?: unknown[] };
+      const summaryContext = `${summaryCall.system ?? ''}\n${JSON.stringify(summaryCall.messages ?? [])}`;
+      expect(summaryContext).toContain('撰写并交付图文报告');
+
+      // 最终交付步 s4 必须进入 running 并完成为 completed，不能被略过
+      const s4Updates = events.filter((e) => e.type === 'plan_step_update' && e.stepId === 's4');
+      expect(s4Updates.map((e) => e.status)).toEqual(['running', 'completed']);
+      // 未经历工具的中间冗余步 s3 先被激活后诚实标记为 skipped
+      const s3Updates = events.filter((e) => e.type === 'plan_step_update' && e.stepId === 's3');
+      expect(s3Updates.map((e) => e.status)).toEqual(['running', 'skipped']);
+    });
+
+    it('4. 单轮执行多个工具时步骤摘要完整汇总各工具产出（fix-3）', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-multi-tool',
+        title: '双工具汇总',
+        steps: [
+          { id: 's1', title: '并行采集素材', status: 'pending' },
+          { id: 's2', title: '汇总输出', status: 'pending' },
+        ],
+      });
+      const imgTool: AgentToolSpec = {
+        name: 'image_generate',
+        description: '生成图片',
+        parameters: z.object({ prompt: z.string() }),
+        execute: vi.fn(async (input: { prompt: string }) => ({
+          ok: true,
+          contentForModel: `生成完成:${input.prompt}`,
+          summaryForDisplay: `已生成图片：${input.prompt}`,
+        })),
+      };
+      const registry = createToolRegistry([fakeToolSpec, imgTool]);
+
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [
+              { toolCallId: 'c1', toolName: 'test_tool', input: {} },
+              { toolCallId: 'c2', toolName: 'image_generate', input: { prompt: '封面图' } },
+            ],
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['素材准备完毕。'],
+            response: { id: 'resp_2' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['最终输出完成。'],
+            response: { id: 'resp_3' },
+          })
+        );
+
+      const stream = runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '采集并生图' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        signal: new AbortController().signal,
+        errorId: 'test-multi-tool-summary',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      });
+
+      const events = await readSseEvents(stream);
+      const s1Completed = events.find(
+        (e) => e.type === 'plan_step_update' && e.stepId === 's1' && e.status === 'completed'
+      );
+      expect(s1Completed?.summary).toContain('完成');
+      expect(s1Completed?.summary).toContain('已生成图片：封面图');
+    });
+  });
+
+  describe('飞书多载体直通与决策步动态预算、诚实截断状态机', () => {
+    it('1. 飞书工具参数仅传 {}（缺省 content / text）或仅传 text 时均触发 ADR-0088 摘要渲染且渲染超 20 KB 时显式阻止', async () => {
+      vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+      const msgTool: AgentToolSpec = {
+        name: 'wh_feishu_bot',
+        description: '飞书推送',
+        parameters: z.object({ msg_type: z.string().optional(), content: z.string().optional() }),
+        approval: {
+          toolId: 'wh_msg',
+          host: 'open.feishu.cn',
+          feishuPayloadMode: 'msg_type_content',
+          onPending: vi.fn(async () => {}),
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      };
+      generateTextMock.mockResolvedValueOnce({ text: '1. 核心要点一\n2. 核心要点二' } as never);
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c-omitted', toolName: 'wh_feishu_bot', input: {} }],
+          response: { id: 'resp_omitted' },
+        })
+      );
+
+      const events1 = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '推送到飞书' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-omitted',
+          runtime: await testRuntime(createToolRegistry([msgTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+          feishuPushSource: { title: '大闹天宫深度报告', content: '# 第一章\n正文足够长。' },
+        })
+      );
+      const approval1 = events1.find((e) => e.type === 'tool_approval_request') as
+        | { approval?: { params?: Record<string, unknown> } }
+        | undefined;
+      expect(approval1?.approval?.params?.msg_type).toBe('text');
+      expect(String(approval1?.approval?.params?.content ?? '')).toContain('【大闹天宫深度报告】');
+      expect(String(approval1?.approval?.params?.content ?? '')).toContain('1. 核心要点一');
+
+      // plain_text 工具（如 feishu_alert 的 { text }）同样触发摘要渲染并写入 params.text
+      const textTool: AgentToolSpec = {
+        name: 'wh_feishu_alert',
+        description: '飞书告警推送',
+        parameters: z.object({ text: z.string().optional() }),
+        approval: {
+          toolId: 'wh_alert',
+          host: 'open.feishu.cn',
+          feishuPayloadMode: 'plain_text',
+          onPending: vi.fn(async () => {}),
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      };
+      generateTextMock.mockResolvedValueOnce({ text: '1. 告警结论' } as never);
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c-alert', toolName: 'wh_feishu_alert', input: {} }],
+          response: { id: 'resp_alert' },
+        })
+      );
+      const events2 = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发送飞书告警' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-plain',
+          runtime: await testRuntime(createToolRegistry([textTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+          feishuPushSource: { title: '系统监控报告', content: '# 服务状态\nCPU 正常。' },
+        })
+      );
+      const approval2 = events2.find((e) => e.type === 'tool_approval_request') as
+        | { approval?: { params?: Record<string, unknown> } }
+        | undefined;
+      expect(String(approval2?.approval?.params?.text ?? '')).toContain('【系统监控报告】');
+      expect(String(approval2?.approval?.params?.text ?? '')).toContain('1. 告警结论');
+      expect(approval2?.approval?.params?.msg_type).toBeUndefined();
+
+      // 极端场景：其他超长透传参数导致最终飞书审批体超过 20 KB → 显式阻止推送，不签发凭证
+      const hugeTool: AgentToolSpec = {
+        name: 'wh_feishu_bot',
+        description: '飞书推送',
+        parameters: z.object({ extra: z.string(), text: z.string().optional() }),
+        approval: {
+          toolId: 'wh_huge',
+          host: 'open.feishu.cn',
+          feishuPayloadMode: 'plain_text',
+          onPending: vi.fn(async () => {}),
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      };
+      generateTextMock.mockResolvedValueOnce({ text: '1. 精简摘要' } as never);
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c-huge', toolName: 'wh_feishu_bot', input: { extra: 'z'.repeat(21 * 1024) } },
+          ],
+          response: { id: 'resp_huge' },
+        })
+      );
+      const events3 = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '推送超长额外载荷' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-over-20kb',
+          runtime: await testRuntime(createToolRegistry([hugeTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+          feishuPushSource: { title: '超长报告', content: '# 章节\n正文内容足够长' },
+        })
+      );
+      expect(events3.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const text3 = events3
+        .filter((e) => e.type === 'text-delta')
+        .map((e) => String(e.text))
+        .join('');
+      expect(text3).toContain('20 KB 上限');
+    });
+
+    it('2. totalOutputLimit 动态封顶决策步：第 1 轮消耗 3,500 token 后，第 2 轮仅获得剩余预算而非越界放行', async () => {
+      const registry = createToolRegistry([fakeToolSpec]);
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+            usage: { inputTokens: 100, outputTokens: 3500, totalTokens: 3600 },
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['第二轮总结阶段性进展'],
+            usage: { inputTokens: 100, outputTokens: 200, totalTokens: 300 },
+            response: { id: 'resp_2' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['最终回答'],
+            usage: { inputTokens: 100, outputTokens: 100, totalTokens: 200 },
+            response: { id: 'resp_3' },
+          })
+        );
+
+      await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '查两次' }],
+          stepOutputLimit: 4096,
+          totalOutputLimit: 5000,
+          enablePlanning: false,
+          disableEvaluator: true,
+          signal: new AbortController().signal,
+          errorId: 'test-dynamic-cap',
+          runtime: await testRuntime(registry),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+
+      expect(streamTextMock.mock.calls[0][0].maxOutputTokens).toBe(4096);
+      expect(streamTextMock.mock.calls[1][0].maxOutputTokens).toBe(1500);
+    });
+
+    it('3. 决策步工具调用参数被截断（length + tool-input-* + 前导文本 + 3 步计划）：诚实标 failed/skipped 与 partial', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-feishu-cut',
+        title: '推送飞书报告',
+        steps: [
+          { id: 'step-1', title: '读取报告正文', status: 'pending' },
+          { id: 'step-2', title: '调用飞书机器人推送', status: 'pending' },
+          { id: 'step-3', title: '输出推送回执', status: 'pending' },
+        ],
+      });
+      const registry = createToolRegistry([fakeToolSpec]);
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'partial' } as const));
+
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['我现在把报告正文推送到飞书。'],
+          extraStreamParts: [
+            { type: 'tool-input-start', id: 'call_cut', toolName: 'wh_feishu_bot' },
+            { type: 'tool-input-delta', id: 'call_cut', delta: '{"content":"齐天之上...' },
+          ],
+          toolCalls: [],
+          finishReason: 'length',
+          response: { id: 'resp_cut' },
+        })
+      );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '推送到飞书' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-tool-cut-plan',
+          runtime: await testRuntime(registry),
+          onFinish: onFinishMock,
+        })
+      );
+
+      const stepUpdates = events.filter((e) => e.type === 'plan_step_update');
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-1',
+        status: 'failed',
+        summary: '工具调用参数超过单步输出上限被截断，未执行',
+      });
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-2',
+        status: 'skipped',
+        summary: '前序步骤因输出截断中止，未执行',
+      });
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-3',
+        status: 'skipped',
+        summary: '前序步骤因输出截断中止，未执行',
+      });
+      expect(JSON.stringify(stepUpdates)).not.toContain('任务交付完成');
+      expect(JSON.stringify(stepUpdates)).not.toContain('提前交付，步骤已略过');
+
+      const warning = events.find((e) => e.type === 'warning') as { warning: string };
+      expect(warning.warning).toBe('工具调用参数超过单步输出上限，回答在此处被截断，后续操作未执行');
+      expect(onFinishMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'partial',
+          reason: '工具调用参数超过单步输出上限被截断',
+        })
+      );
+    });
+
+    it('4. 决策步工具参数被截断且无正文（empty_finish + length）：按 failed 终止并给出精准截断提示而非空白模型报错', async () => {
+      const registry = createToolRegistry([fakeToolSpec]);
+      const onFinishMock = vi.fn(async () => ({
+        type: 'stream_end',
+        outcome: 'failed',
+        error: '工具调用参数过长导致输出被截断',
+      } as const));
+
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          textParts: [],
+          extraStreamParts: [
+            { type: 'tool-input-start', id: 'call_empty_cut', toolName: 'wh_feishu_bot' },
+            { type: 'tool-input-delta', id: 'call_empty_cut', delta: '{"content":"' },
+          ],
+          toolCalls: [],
+          finishReason: 'length',
+          response: { id: 'resp_empty_cut' },
+        })
+      );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '推送到飞书' }],
+          stepOutputLimit: 4096,
+          enablePlanning: false,
+          signal: new AbortController().signal,
+          errorId: 'test-tool-empty-cut',
+          runtime: await testRuntime(registry),
+          onFinish: onFinishMock,
+        })
+      );
+
+      const warning = events.find((e) => e.type === 'warning') as { warning: string };
+      expect(warning.warning).toContain('工具调用参数超过单步输出上限');
+      expect(onFinishMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'failed',
+          reason: '工具调用参数超过单步输出上限被截断',
+          errorMessage: '工具调用参数过长导致输出被截断，操作未执行，请精简内容或改为摘要推送后重试',
+        })
+      );
+    });
+
+    it('5. 普通文本在决策步达上限截断（无工具碎片 + 3 步计划）：步骤标 failed/skipped 且不误报任务交付完成', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-text-cut',
+        title: '长文分析',
+        steps: [
+          { id: 'step-1', title: '输出报告', status: 'pending' },
+          { id: 'step-2', title: '整理总结', status: 'pending' },
+        ],
+      });
+      const registry = createToolRegistry([fakeToolSpec]);
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'partial' } as const));
+
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['这是一段被长度截断的纯文本分析……'],
+          toolCalls: [],
+          finishReason: 'length',
+          response: { id: 'resp_text_cut' },
+        })
+      );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '分析长文' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-text-cut-plan',
+          runtime: await testRuntime(registry),
+          onFinish: onFinishMock,
+        })
+      );
+
+      const stepUpdates = events.filter((e) => e.type === 'plan_step_update');
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-1',
+        status: 'failed',
+        summary: '模型输出达到上限被截断，本步骤未完成',
+      });
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-2',
+        status: 'skipped',
+        summary: '前序步骤因输出截断中止，未执行',
+      });
+      const warning = events.find((e) => e.type === 'warning') as { warning: string };
+      expect(warning.warning).toBe('回答在此处被截断，计划中的后续步骤未执行');
+      expect(onFinishMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'partial',
+          reason: '模型输出达到上限被截断',
+        })
+      );
+    });
+
+    it('6. 正常 finishReason=stop 提前交付反态回归：仍标 completed/任务交付完成 与 skipped/提前交付，步骤已略过', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-normal-early',
+        title: '常规问答',
+        steps: [
+          { id: 'step-1', title: '直接作答', status: 'pending' },
+          { id: 'step-2', title: '补充说明', status: 'pending' },
+        ],
+      });
+      const registry = createToolRegistry([fakeToolSpec]);
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['正常完整答复。'],
+          finishReason: 'stop',
+          response: { id: 'resp_ok' },
+        })
+      );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '解释概念并看情况补充' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-normal-stop',
+          runtime: await testRuntime(registry),
+          onFinish: onFinishMock,
+        })
+      );
+
+      expect(events.filter((e) => e.type === 'warning')).toHaveLength(0);
+      const stepUpdates = events.filter((e) => e.type === 'plan_step_update');
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-1',
+        status: 'completed',
+        summary: '任务交付完成',
+      });
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 'step-2',
+        status: 'skipped',
+        summary: '提前交付，步骤已略过',
+      });
+      expect(onFinishMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
+    });
+
+    it('7. 带计划进入收尾步后在 summary 截断（length）：warning 为「内容可能不完整」而非决策步未执行文案', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-summary-cut',
+        title: '调研并撰写报告',
+        steps: [
+          { id: 's1', title: '检索素材', status: 'pending' },
+          { id: 's2', title: '撰写报告', status: 'pending' },
+        ],
+      });
+      const registry = createToolRegistry([fakeToolSpec]);
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['开始撰写'],
+            response: { id: 'resp_2' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['长篇报告输出到末尾时触及收尾步上限……'],
+            finishReason: 'length',
+            response: { id: 'resp_3' },
+          })
+        );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '生成长篇报告' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-summary-cut',
+          runtime: await testRuntime(registry),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'partial' } as const)),
+        })
+      );
+
+      const warning = events.find((e) => e.type === 'warning') as { warning: string };
+      expect(warning.warning).toBe('回答在此处被截断，内容可能不完整');
+    });
+
+    it('8. F1 多轮工具后截断：第 1 轮工具成功后，第 2 轮调用飞书工具参数超限截断不转入 summary 步且标 failed/skipped', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-multi-cut',
+        title: '检索并推送飞书',
+        steps: [
+          { id: 's1', title: '检索背景资料', status: 'pending' },
+          { id: 's2', title: '推送摘要到飞书', status: 'pending' },
+          { id: 's3', title: '确认发送回执', status: 'pending' },
+        ],
+      });
+      const registry = createToolRegistry([fakeToolSpec]);
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'partial' } as const));
+
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['正在整理并推送到飞书。'],
+            extraStreamParts: [
+              { type: 'tool-input-start', id: 'c2', toolName: 'wh_feishu_bot' },
+              { type: 'tool-input-delta', id: 'c2', delta: '{"content":"超长原文被截断' },
+            ],
+            toolCalls: [],
+            finishReason: 'length',
+            response: { id: 'resp_2' },
+          })
+        );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '检索后推送到飞书' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-f1-multi-round-cut',
+          runtime: await testRuntime(registry),
+          onFinish: onFinishMock,
+        })
+      );
+
+      // 不应进入第 3 次（summary 步）覆盖截断态
+      expect(streamTextMock).toHaveBeenCalledTimes(2);
+      const stepUpdates = events.filter((e) => e.type === 'plan_step_update');
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 's2',
+        status: 'failed',
+        summary: '工具调用参数超过单步输出上限被截断，未执行',
+      });
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 's3',
+        status: 'skipped',
+        summary: '前序步骤因输出截断中止，未执行',
+      });
+      expect(JSON.stringify(stepUpdates)).not.toContain('任务交付完成');
+      const warning = events.find((e) => e.type === 'warning') as { warning: string };
+      expect(warning.warning).toBe('工具调用参数超过单步输出上限，回答在此处被截断，后续操作未执行');
+      expect(onFinishMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'partial',
+          reason: '工具调用参数超过单步输出上限被截断',
+        })
+      );
+    });
+
+    it('9. F1 多轮工具后空文本工具参数截断（empty_finish）：同样不转入 summary 步并保留截断终态', async () => {
+      const registry = createToolRegistry([fakeToolSpec]);
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'partial' } as const));
+
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: [],
+            extraStreamParts: [
+              { type: 'tool-input-start', id: 'c2', toolName: 'wh_feishu_bot' },
+              { type: 'tool-input-delta', id: 'c2', delta: '{"content":"cut' },
+            ],
+            toolCalls: [],
+            finishReason: 'length',
+            response: { id: 'resp_2' },
+          })
+        );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '检索后推送到飞书' }],
+          stepOutputLimit: 4096,
+          enablePlanning: false,
+          signal: new AbortController().signal,
+          errorId: 'test-f1-empty-round-cut',
+          runtime: await testRuntime(registry),
+          onFinish: onFinishMock,
+        })
+      );
+
+      expect(streamTextMock).toHaveBeenCalledTimes(2);
+      const warning = events.find((e) => e.type === 'warning') as { warning: string };
+      expect(warning.warning).toBe('工具调用参数超过单步输出上限，回答在此处被截断，后续操作未执行');
+      expect(onFinishMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          outcome: 'partial',
+          reason: '工具调用参数超过单步输出上限被截断',
+        })
+      );
+    });
+
+    it('10. F3 多步计划中 flushPendingApproval 命中 blockPush（超 20 KB 或无内容）→ 运行中步骤标 failed，后续步骤标 skipped', async () => {
+      vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+        id: 'plan-blockpush-multi',
+        title: '调研并推送飞书',
+        steps: [
+          { id: 's1', title: '检索素材', status: 'pending' },
+          { id: 's2', title: '推送摘要到飞书', status: 'pending' },
+          { id: 's3', title: '总结交付', status: 'pending' },
+        ],
+      });
+      const hugeFeishuTool: AgentToolSpec = {
+        name: 'wh_feishu_bot',
+        description: '飞书推送',
+        parameters: z.object({ extra: z.string(), text: z.string().optional() }),
+        approval: {
+          toolId: 'wh_huge_multi',
+          host: 'open.feishu.cn',
+          feishuPayloadMode: 'plain_text',
+          onPending: vi.fn(async () => {}),
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      };
+      generateTextMock.mockResolvedValueOnce({ text: '1. 精炼摘要' } as never);
+      const registry = createToolRegistry([fakeToolSpec, hugeFeishuTool]);
+
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+            response: { id: 'resp_1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [
+              {
+                toolCallId: 'c2',
+                toolName: 'wh_feishu_bot',
+                input: { extra: 'z'.repeat(21 * 1024) },
+              },
+            ],
+            response: { id: 'resp_2' },
+          })
+        );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '调研并推送' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-f3-blockpush',
+          runtime: await testRuntime(registry),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+          feishuPushSource: { title: '报告', content: '# 正文\n足够长的一段话。' },
+        })
+      );
+
+      expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const stepUpdates = events.filter((e) => e.type === 'plan_step_update');
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 's2',
+        status: 'failed',
+        summary: '未执行：生成后的飞书消息体超过 20 KB 上限',
+      });
+      expect(stepUpdates).toContainEqual({
+        type: 'plan_step_update',
+        stepId: 's3',
+        status: 'skipped',
+        summary: '前序故障已跳过',
+      });
+      expect(JSON.stringify(stepUpdates)).not.toContain('任务交付完成');
     });
   });
 });

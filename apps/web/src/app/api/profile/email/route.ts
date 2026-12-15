@@ -53,13 +53,21 @@ export async function POST(req: NextRequest) {
         return ApiError.badRequest('验证码错误或已过期，请重新获取', 'INVALID_EMAIL_CODE');
       }
 
-      const updatedUser = await prisma.user.update({
-        where: { id: user.id },
-        data: { email, emailVerified: new Date() },
-        select: { id: true, username: true, email: true, emailVerified: true },
-      });
+      try {
+        const updatedUser = await prisma.user.update({
+          where: { id: user.id },
+          data: { email, emailVerified: new Date() },
+          select: { id: true, username: true, email: true, emailVerified: true },
+        });
 
-      return createSuccessResponse({ user: updatedUser }, '邮箱绑定成功');
+        return createSuccessResponse({ user: updatedUser }, '邮箱绑定成功');
+      } catch (updateError) {
+        const err = updateError as { code?: string };
+        if (err?.code === 'P2002') {
+          return ApiError.badRequest('该邮箱已被其他账号绑定', 'EMAIL_EXISTS');
+        }
+        throw updateError;
+      }
     } catch (error) {
       console.error('绑定邮箱失败:', error);
       // 不向客户端透传底层异常细节（数据库地址、约束名等），仅保留服务端日志

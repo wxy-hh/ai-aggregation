@@ -17,8 +17,29 @@ export const AGENT_MODEL = 'deepseek-flash';
 export const AGENT_PROVIDER_LEGACY_DOUBAO: ProviderName = 'doubao';
 export const AGENT_MODEL_LEGACY_DOUBAO = 'doubao-seed-evolving';
 
-/** 单步输出 token 基准上限；预留按「基准 × 实际步数」，单步生成受基准约束 */
+/** 单步输出 token 基准上限；预留按「基准 × 实际步数」，低余额门槛与预留倍率保持不变 */
 export const AGENT_STEP_OUTPUT_LIMIT = 2048;
+
+/**
+ * 决策步输出 token 上限（4,096 tokens）：
+ * 与步数预留基准解耦，使大模型发起复杂 JSON 工具调用时不再受 2,048 过低上限截断，
+ * 同时受会话总预留输出限额与已消耗输出预算双封顶。
+ */
+export const AGENT_DECISION_OUTPUT_LIMIT = 4096;
+
+/**
+ * 解析当前决策步实际允许的输出上限：在单决策步上限与会话剩余输出预算间取最小合规值。
+ */
+export function resolveDecisionStepOutputLimit(
+  reservedOutputLimit: number,
+  usedOutputTokens: number = 0,
+  decisionCap: number = AGENT_DECISION_OUTPUT_LIMIT
+): number {
+  const safeReserved = Math.max(1, Math.floor(reservedOutputLimit));
+  const safeCap = Math.max(1, Math.floor(decisionCap));
+  const remaining = safeReserved - Math.max(0, Math.floor(usedOutputTokens));
+  return Math.max(1, Math.min(safeCap, remaining));
+}
 
 /** 最终收尾步（产出完整研报/长篇交付物）输出上限：充分利用预留额度，支持长篇完整交付不被截断 */
 export const AGENT_SUMMARY_OUTPUT_LIMIT = 8192;

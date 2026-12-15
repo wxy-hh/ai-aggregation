@@ -1,4 +1,5 @@
 import { getPendingAuthBootstrap, useAuthStore } from '@/stores/auth-store';
+import { buildLoginRedirectPath, isAuthFlowPath } from '@/lib/auth/route-policy';
 import { dispatchQuotaExhausted } from './quota-events';
 
 const QUOTA_EXHAUSTED_CODES = new Set(['QUOTA_INSUFFICIENT', 'QUOTA_LIMIT_REACHED']);
@@ -9,7 +10,7 @@ export function getAccessToken(): string | null {
 }
 
 /**
- * 构建带 Authorization 的请求头。
+ * 构建带 Authorization 的请求头（保留供表单流/旧调用方兼容）。
  * - contentType 不传时默认 application/json
  * - contentType 传 null 时不设 Content-Type（用于 FormData 上传）
  */
@@ -35,18 +36,6 @@ export function authHeaders(init?: HeadersInit, contentType?: string | null): He
   return headers;
 }
 
-// 防止并发刷新：多个 401 请求共享同一个刷新 Promise（auth-store 内部也做了同样的收敛）
-let refreshPromise: Promise<string | null> | null = null;
-
-function getRefreshPromise(): Promise<string | null> {
-  if (!refreshPromise) {
-    refreshPromise = useAuthStore.getState().refreshAccessToken().finally(() => {
-      refreshPromise = null;
-    });
-  }
-  return refreshPromise;
-}
-
 /** 构建请求头，自动附加 Bearer token，FormData 时不设 Content-Type */
 function buildRequestHeaders(explicitHeaders?: HeadersInit): Headers {
   const headers = new Headers(explicitHeaders ?? {});
@@ -62,15 +51,42 @@ function buildRequestHeaders(explicitHeaders?: HeadersInit): Headers {
   return headers;
 }
 
+async function waitForInFlightBootstrap(): Promise<void> {
+  const pending = getPendingAuthBootstrap?.();
+  if (pending) {
+    await pending;
+  }
+}
+
+function redirectToLoginPreservingIntent(): void {
+  if (typeof window === 'undefined') return;
+  const pathname = window.location.pathname || '';
+  if (isAuthFlowPath(pathname)) return;
+  const currentPath = `${pathname}${window.location.search || ''}`;
+  window.location.href = buildLoginRedirectPath(currentPath);
+}
+
 /**
- * 纯 HTTP 层：带 Authorization 的 fetch 封装，401 自动刷新 token 并重试一次。
- * - 自动从 auth-store 读取 Access Token
- * - FormData body 时不设 Content-Type（由浏览器自动设置 multipart boundary）
- * - 非 FormData 且未显式设 Content-Type 时默认 application/json
- * - 不处理任何 UI 副作用（如额度弹窗），便于单元测试和复用
+ * 纯 HTTP 层：带 Authorization 的 fetch 封装。
+ *
+ * - 若发出时存在在途认证引导（getPendingAuthBootstrap），先等待引导完成再附带凭证发出，消灭首屏盲发 401
+ * - 遇到 401 时复用 auth-store 引导或单飞刷新机制重试一次
+ * - 仅当刷新确认会话已失效/账号被停用（unauthorized / forbidden）时清空状态并保留来源意图回跳登录页；
+ *   遇到网络抖动或 5xx 瞬态故障时绝不误登出
  */
 export async function rawAuthFetch(url: string, options?: RequestInit): Promise<Response> {
-  // 记录首跳实际生效的 token：401 之后要靠它判断引导是否换回了新凭证
+  const explicitAuth =
+    options?.headers instanceof Headers
+      ? options.headers.has('Authorization')
+      : Boolean(
+          options?.headers &&
+            Object.keys(options.headers).some((k) => k.toLowerCase() === 'authorization')
+        );
+
+  if (!explicitAuth) {
+    await waitForInFlightBootstrap();
+  }
+
   const sentToken = getAccessToken();
   const headers = buildRequestHeaders(options?.headers);
   const isFormData = options?.body instanceof FormData;
@@ -88,40 +104,36 @@ export async function rawAuthFetch(url: string, options?: RequestInit): Promise<
     return response;
   }
 
-  // accessToken 内存化后，引导结束前内存里必然没有 token（刷新页面后的首屏请求正是这个形态）。
-  // 先等引导得出结论——它自己会换 token，并对 refresh 失败重试一次：
-  // 这里若直接刷新，会和引导抢同一枚 refresh token 的轮换；
-  // 这里若直接登出，会在引导重试成功之前把用户踢出会话。
+  // 若发出前引导尚未开始或仍在途，先等待完成（复用 store 单飞引导）
   const store = useAuthStore.getState();
-  const pendingBootstrap = getPendingAuthBootstrap();
-  if (pendingBootstrap) {
-    await pendingBootstrap;
-  } else if (store.status === 'bootstrapping') {
-    // 引导还没被触发（首个请求早于 useAuth 的 effect）：主动跑一次，等它出结论
+  if (store.status === 'bootstrapping') {
     await store.initialize();
+  } else {
+    await waitForInFlightBootstrap();
   }
 
-  const bootstrappedToken = getAccessToken();
-  if (bootstrappedToken && bootstrappedToken !== sentToken) {
-    headers.set('Authorization', `Bearer ${bootstrappedToken}`);
+  // 检查在途引导或并发请求是否已经换回了新凭证
+  const latestToken = getAccessToken();
+  if (latestToken && latestToken !== sentToken) {
+    headers.set('Authorization', `Bearer ${latestToken}`);
     return fetch(url, {
       ...options,
       headers,
     });
   }
 
-  // 401：尝试刷新 token
-  const newToken = await getRefreshPromise();
+  // 401：走 auth-store 单飞刷新与结构化错误分级
+  const refreshResult = await useAuthStore.getState().refreshSession();
 
-  if (!newToken) {
-    // 刷新失败，清除登录状态，跳转登录页
-    useAuthStore.getState().logout();
+  if (!refreshResult.ok) {
+    if (refreshResult.reason === 'unauthorized' || refreshResult.reason === 'forbidden') {
+      useAuthStore.getState().expireSession();
+      redirectToLoginPreservingIntent();
+    }
     return response;
   }
 
-  // 用新 token 重试，复用之前构建的 headers（含 Content-Type 决策）
-  headers.set('Authorization', `Bearer ${newToken}`);
-
+  headers.set('Authorization', `Bearer ${refreshResult.accessToken}`);
   return fetch(url, {
     ...options,
     headers,
@@ -151,6 +163,5 @@ export async function authFetch(url: string, options?: RequestInit): Promise<Res
   return response;
 }
 
-/** 规范别名导出：对齐 nextjs.md 与各处工单中的 fetchWithAuth 命名 */
+/** 规范别名导出：对齐全站 fetchWithAuth 命名 */
 export const fetchWithAuth = authFetch;
-

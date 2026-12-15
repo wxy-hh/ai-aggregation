@@ -5,7 +5,6 @@
 // ============ 导入外部组件 ============
 import React from 'react';
 import { AppLayout } from '@/components/layout/app-layout';
-import { AuthGuard } from '@/components/auth/auth-guard'; // 应用的整体布局组件（包含侧边栏、头部等）
 import { MessageItem } from '@/components/chat/message-item'; // 单条聊天消息的展示组件
 import { ChatInput } from '@/components/chat/chat-input'; // 聊天输入框组件（底部的输入区域）
 import { ModelBrandIcon } from '@/components/chat/model-brand-icon';
@@ -514,6 +513,8 @@ export default function ChatWorkspace() {
     activeArtifactId,
     isWorkspaceOpen,
     setWorkspaceOpen,
+    pendingDraft,
+    clearPendingDraft,
   } = useChatStore(
     useShallow((state) => ({
       messages: state.messages,
@@ -528,6 +529,8 @@ export default function ChatWorkspace() {
       activeArtifactId: state.activeArtifactId,
       isWorkspaceOpen: state.isWorkspaceOpen,
       setWorkspaceOpen: state.setWorkspaceOpen,
+      pendingDraft: state.pendingDraft,
+      clearPendingDraft: state.clearPendingDraft,
     }))
   );
 
@@ -1110,16 +1113,21 @@ export default function ChatWorkspace() {
   // 如果数据还没从本地存储加载完成，显示加载动画
   if (!isLoaded) {
     return (
-      <AuthGuard>
-        <AppLayout>
-          <div className="flex items-center justify-center w-full h-full">
-            {/* 旋转的加载动画 */}
-            <div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full" />
-          </div>
-        </AppLayout>
-      </AuthGuard>
+      <AppLayout>
+        <div className="flex items-center justify-center w-full h-full">
+          {/* 旋转的加载动画 */}
+          <div className="animate-spin w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full" />
+        </div>
+      </AppLayout>
     );
   }
+
+  // 统一外部草稿源与消费回调（空态与对话态输入坞共用，接力草稿优先）
+  const resolvedExternalDraft = relayDraft || pendingDraft;
+  const handleExternalDraftConsumed = (id: string) => {
+    if (relayDraft?.id === id) setRelayDraft(null);
+    clearPendingDraft(id);
+  };
 
   // 接力引用条（空态居中输入坞与对话态底栏共用）
   const relayBarNode =
@@ -1165,9 +1173,8 @@ export default function ChatWorkspace() {
     ) : null;
 
   return (
-    <AuthGuard>
-      <AppLayout>
-        {/* 移动端 main 无确定高度（仅 min-h-screen），h-full 百分比链会失效导致壳体被内容撑爆；
+    <AppLayout>
+      {/* 移动端 main 无确定高度（仅 min-h-screen），h-full 百分比链会失效导致壳体被内容撑爆；
             改为 100dvh 减去固定顶栏/底栏让位（变量来源 AppLayout），桌面端维持 h-full 原链路 */}
         <div className="chat-surface-shell relative flex min-h-0 w-full h-[calc(100dvh_-_var(--app-mobile-chrome-top)_-_var(--app-mobile-chrome-bottom))] lg:h-full lg:gap-[14px] lg:py-[14px] lg:pr-[18px] lg:pl-[6px]">
           {/* 左侧悬浮会话栏 */}
@@ -1186,14 +1193,15 @@ export default function ChatWorkspace() {
               {/* 舞台中央柔光天光层（空态随输入坞聚焦轻度聚拢，对话态退隐顶角） */}
               <div className="chat-stage-ambient-glow" aria-hidden="true" />
 
-              {/* 头部：去标题化三态统一顶栏（空态全透明透出天光，对话态顶部柔化渐隐） */}
+              {/* 头部：去标题化三态统一顶栏（空态全透明透出天光，对话态使用高遮罩磨砂防滚动内容穿透） */}
               <header
                 ref={measureHeader}
+                data-testid="chat-workspace-header"
                 className={cn(
                   'absolute inset-x-0 top-0 z-20 flex-none px-4 py-2.5 sm:px-5 sm:py-3',
                   isEmptyChat && !isCompareMode
                     ? 'bg-transparent'
-                    : 'bg-gradient-to-b from-white/92 via-white/75 to-transparent dark:from-[#0f1420]/94 dark:via-[#0f1420]/76'
+                    : 'bg-white/[0.96] shadow-[0_8px_20px_-14px_rgba(15,23,42,0.12)] lg:bg-white/[0.92] lg:backdrop-blur-xl lg:backdrop-saturate-150 dark:bg-[#0f1420]/[0.96] dark:shadow-[0_10px_24px_-14px_rgba(0,0,0,0.65)] dark:lg:bg-[#0f1420]/[0.92]'
                 )}
               >
                 {/* 桌面端三列对称布局：左（可扩展引擎槽） / 中（三态模式主轴） / 右（交付物工作台入口） */}
@@ -1490,8 +1498,8 @@ export default function ChatWorkspace() {
                               isLoading={isLoading}
                               isEmptyCentered
                               draftKey={activeConversationId}
-                              externalDraft={relayDraft}
-                              onExternalDraftConsumed={() => setRelayDraft(null)}
+                              externalDraft={resolvedExternalDraft}
+                              onExternalDraftConsumed={handleExternalDraftConsumed}
                               externalAttachmentUrl={relayAttachmentUrl}
                               externalAttachmentSourceId={relayAttachmentSourceId}
                               onExternalAttachmentConsumed={() => {
@@ -1580,12 +1588,14 @@ export default function ChatWorkspace() {
                         // 消息列：桌面端限制阅读列宽
                         <div className="mx-auto flex w-full max-w-[780px] flex-col pb-4">
                           {messages.map((msg, i) => {
-                            // 「重新生成」仅挂在最后一条 AI 消息上：线性会话只允许重生成最后一轮（防中间轮截断丢消息）
+                            // 「重新生成」仅挂在最后一条 AI 消息上；纯审批单卡回执不挂重生成，避免误触发重复外发（ADR-0083 / ADR-0092）
                             const isLastAssistant =
                               msg.role === 'assistant' && i === messages.length - 1;
-                            const prevUser = isLastAssistant
-                              ? [...messages.slice(0, i)].reverse().find((m) => m.role === 'user')
-                              : undefined;
+                            const isPureApprovalCard = Boolean(msg.approval && !msg.content.trim());
+                            const prevUser =
+                              isLastAssistant && !isPureApprovalCard
+                                ? [...messages.slice(0, i)].reverse().find((m) => m.role === 'user')
+                                : undefined;
                             return (
                               <MessageItem
                                 key={msg.id}
@@ -1649,8 +1659,8 @@ export default function ChatWorkspace() {
                           isLoading={isLoading}
                           // 草稿按会话隔离（2026-10-15 评审 H5）：切换会话时各自暂存/还原
                           draftKey={activeConversationId}
-                          externalDraft={relayDraft}
-                          onExternalDraftConsumed={() => setRelayDraft(null)}
+                          externalDraft={resolvedExternalDraft}
+                          onExternalDraftConsumed={handleExternalDraftConsumed}
                           externalAttachmentUrl={relayAttachmentUrl}
                           externalAttachmentSourceId={relayAttachmentSourceId}
                           onExternalAttachmentConsumed={() => {
@@ -1803,6 +1813,5 @@ export default function ChatWorkspace() {
           fallbackSnippet={citationPreviewState.fallbackSnippet}
         />
       </AppLayout>
-    </AuthGuard>
-  );
-}
+    );
+  }

@@ -37,6 +37,17 @@ interface IssueCodeInput {
 }
 
 async function issueCode({ purpose, email, userId, mailer }: IssueCodeInput) {
+  // 日配额先于存在性判断计数：存在与不存在的邮箱在第 11 次请求上表现一致，堵死无限探测旁路
+  const quota = await consumeEmailDailyQuota(email);
+  if (quota.status === 'unavailable') {
+    return ApiError.serviceUnavailable('服务暂不可用，请稍后再试');
+  }
+  if (quota.status === 'exceeded') {
+    return ApiError.tooManyRequests('该邮箱今日获取验证码次数过多，请稍后再试', {
+      retryAfter: quota.retryAfter,
+    });
+  }
+
   if (purpose === 'register') {
     const taken = await prisma.user.findFirst({ where: { email } });
     if (taken) {
@@ -49,17 +60,6 @@ async function issueCode({ purpose, email, userId, mailer }: IssueCodeInput) {
     if (taken) {
       return ApiError.badRequest('该邮箱已被其他账号绑定', 'EMAIL_EXISTS');
     }
-  }
-
-  // 日配额先于存在性判断计数：存在与不存在的邮箱在第 11 次请求上表现一致
-  const quota = await consumeEmailDailyQuota(email);
-  if (quota.status === 'unavailable') {
-    return ApiError.serviceUnavailable('服务暂不可用，请稍后再试');
-  }
-  if (quota.status === 'exceeded') {
-    return ApiError.tooManyRequests('该邮箱今日获取验证码次数过多，请稍后再试', {
-      retryAfter: quota.retryAfter,
-    });
   }
 
   const code = generateEmailCode();

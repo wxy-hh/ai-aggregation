@@ -1232,7 +1232,7 @@ describe('agent 模式编排（HTTP 级）', () => {
       expect(response.status).toBe(200);
       const events = await readSseEvents(response);
 
-      // 断言 reserve 入参中 maxOutputTokens 为 2048 × 5 = 10240
+      // 断言 reserve 入参中 maxOutputTokens 为 2048 × 5 = 10240，同时决策步解耦获得 4096 上限
       expect(quotaSessionReserveMock).toHaveBeenCalledWith(
         expect.objectContaining({
           feature: 'chat-agent',
@@ -1436,6 +1436,43 @@ describe('agent 模式编排（HTTP 级）', () => {
         expect.objectContaining({ feature: 'chat' }),
         'user'
       );
+    });
+
+    it('决策步解耦上限：5 步 10,240 预留时首步 maxOutputTokens 放宽至 4,096，且多轮消耗后按剩余预留封顶', async () => {
+      fakeSession = createFakeQuotaSession({ outputLimit: 10_240 });
+      quotaSessionReserveMock.mockResolvedValue(fakeSession);
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [
+              { toolCallId: 'c_cap_1', toolName: 'web_fetch', input: { url: 'https://example.com/1' } },
+            ],
+            usage: { inputTokens: 100, outputTokens: 3500, totalTokens: 3600 },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [
+              { toolCallId: 'c_cap_2', toolName: 'web_fetch', input: { url: 'https://example.com/2' } },
+            ],
+            usage: { inputTokens: 100, outputTokens: 3500, totalTokens: 3600 },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['第三轮触发剩余预算封顶（10240 - 7000 = 3240）'],
+            usage: { inputTokens: 100, outputTokens: 100, totalTokens: 200 },
+          })
+        )
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['总结交付'] }));
+
+      const response = await handler(agentRequest());
+      expect(response.status).toBe(200);
+      await readSseEvents(response);
+
+      expect(streamTextMock.mock.calls[0][0].maxOutputTokens).toBe(4096);
+      expect(streamTextMock.mock.calls[1][0].maxOutputTokens).toBe(4096);
+      expect(streamTextMock.mock.calls[2][0].maxOutputTokens).toBe(3240);
     });
   });
 });

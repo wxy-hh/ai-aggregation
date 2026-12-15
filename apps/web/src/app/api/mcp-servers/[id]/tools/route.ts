@@ -16,7 +16,7 @@ import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
+import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { evaluateMcpToolSupport } from '@/lib/agent/mcp/snapshot';
 import { MCP_MAX_ENABLED_TOOLS, type McpToolDefinition } from '@/lib/agent/mcp/contracts';
 import { withMcpUserLimitLock } from '@/lib/agent/mcp/limit-transaction';
@@ -90,7 +90,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
   try {
     const user = await getCurrentUser(req);
 
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.mcpServersCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.mcpServersCrud, user.id);
     if (limited) {
       return limited;
     }
@@ -143,7 +143,7 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
   try {
     const user = await getCurrentUser(req);
 
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.mcpServersCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.mcpServersCrud, user.id);
     if (limited) {
       return limited;
     }

@@ -30,12 +30,16 @@ import { extractCitationIndices } from '@/lib/rag/citation';
 import type { Attachment, Message } from '@/stores/chat-store';
 import { useChatStore } from '@/stores/chat-store';
 import { useAuthStore } from '@/stores/auth-store';
+import { useSettingsStore } from '@/stores/settings-store';
+import { resolveMessageBrand } from '@/lib/chat/message-brand';
 import { ModelBrandIcon } from './model-brand-icon';
 import { RelayAction } from '@/components/relay/relay-action';
 import { RelayMenu } from '@/components/relay/relay-menu';
 import { useRelayLauncher } from '@/components/relay/use-relay-launcher';
 import { RELAY_COPY } from '@/lib/relay/copy';
 import type { RelayReferenceItem, CitationAnchor } from '@repo/shared';
+import { toast } from 'sonner';
+import { extractApprovalPreviewText, isFeishuHostClient } from '@/lib/agent/approval-display';
 
 /** 格式化消息 token 消耗展示文案 */
 export function formatUsageText(usage: NonNullable<Message['usage']>): string {
@@ -375,15 +379,17 @@ const AIAvatar = memo(function AIAvatar({
   phase,
   provider,
   modelName,
+  label,
 }: {
   phase: 'idle' | 'thinking' | 'streaming';
   provider?: string | null;
   modelName?: string | null;
+  label: string;
 }) {
   return (
     <div
       data-testid="ai-avatar"
-      aria-label={modelName || 'AI 助手'}
+      aria-label={label}
       className={cn(
         'ai-avatar-shell',
         phase !== 'idle' && 'is-busy',
@@ -549,9 +555,15 @@ export const MessageItem = memo(function MessageItem({
     }
     return map;
   }, [message.citations]);
+  // 过滤掉已被审批卡承载的挂起工具调用记录，消除暂停前占位条的重复噪声（ADR-0092）
+  const visibleToolCalls = useMemo(() => {
+    const calls = message.toolCalls || [];
+    if (!message.approval) return calls;
+    return calls.filter((c) => c.id !== message.approval!.callId);
+  }, [message.toolCalls, message.approval]);
   // 是否持有 agent 过程记录（工具调用或过程旁白；决定过程卡片是否渲染；非 agent 轮次自然为 0）
   const hasAgentTrace =
-    !isUser && Boolean(message.toolCalls?.length || message.agentNotes?.length);
+    !isUser && Boolean(visibleToolCalls.length || message.agentNotes?.length);
   // 首字节等待态：AI 消息 + 流式中 + 推理/正文/工具记录均未到达（骨架屏展示条件）
   // 工具记录也算「已有产出」：决策步只产 tool_call 时不挂骨架屏，视觉由过程卡片接管
   const isAwaitingFirstByte =
@@ -577,6 +589,17 @@ export const MessageItem = memo(function MessageItem({
   // 接力：仅非流式、非空的 AI 助手回答可发起（REQ-007）
   const currentModel = useChatStore((s) => s.model);
   const currentProvider = useChatStore((s) => s.provider);
+  const agentModeEnabled = useSettingsStore((s) => s.agentModeEnabled);
+  const {
+    provider: resolvedProvider,
+    modelName: resolvedModel,
+    displayLabel: resolvedModelLabel,
+    sourceModel: resolvedSourceModel,
+  } = resolveMessageBrand(message, {
+    agentModeEnabled,
+    currentProvider,
+    currentModel,
+  });
   const canRelay = !isUser && !isStreaming && !isAwaitingFirstByte && message.content.trim().length > 0;
   // 气泡容器 ref：用于判定用户是否在气泡内选中了片段（REQ-009 选区优先）
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -597,7 +620,7 @@ export const MessageItem = memo(function MessageItem({
         sourceType: 'text',
         sourceId: message.id,
         sourceTitle: snapshot.slice(0, 30) || '对话回答',
-        sourceModel: currentModel ?? currentProvider,
+        sourceModel: resolvedSourceModel,
         snapshotText: snapshot,
       };
       return partial;
@@ -605,8 +628,15 @@ export const MessageItem = memo(function MessageItem({
   });
 
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(message.content);
-  }, [message.content]);
+    const textToCopy =
+      message.content ||
+      (message.approval
+        ? (message.approval.execution?.sentText ??
+          extractApprovalPreviewText(message.approval.params, message.approval.host) ??
+          '')
+        : '');
+    navigator.clipboard.writeText(textToCopy);
+  }, [message.content, message.approval]);
 
   return (
     <div
@@ -633,8 +663,9 @@ export const MessageItem = memo(function MessageItem({
                   ? 'streaming'
                   : 'idle'
             }
-            provider={currentProvider}
-            modelName={currentModel}
+            provider={resolvedProvider}
+            modelName={resolvedModel}
+            label={resolvedModelLabel}
           />
         )}
 
@@ -686,17 +717,26 @@ export const MessageItem = memo(function MessageItem({
                     isStreaming={isStreaming}
                   />
                 )}
-                {/* 写操作审批卡片 (AGENT-HITL-ACTION / ADR-0041)：确认走恢复请求，拒绝为纯前端终止 */}
+                {/* 写操作审批卡片 (AGENT-HITL-ACTION / ADR-0041 / ADR-0092)：确认在原卡就地闭环，拒绝为纯前端终止 */}
                 {message.approval && (
                   <ApprovalCard
                     approval={message.approval}
-                    onConfirm={() => useChatStore.getState().confirmApproval(message.id)}
+                    onConfirm={(_callId, options) =>
+                      useChatStore.getState().confirmApproval(message.id, options)
+                    }
                     onReject={() => useChatStore.getState().rejectApproval(message.id)}
+                    onResendFeishu={(editedText) =>
+                      useChatStore.getState().resendFeishuApproval(message.id, editedText)
+                    }
                     onEditResend={() => {
-                      const store = useChatStore.getState();
-                      store.setInput(
-                        '请修改刚才推送到飞书群的内容后重新发送一条新消息（会再发一条，不会覆盖已送达的那条）：'
-                      );
+                      const approval = message.approval!;
+                      const isFeishu = isFeishuHostClient(approval.host);
+                      const toolLabel = approval.toolDisplayName?.trim() || approval.toolName;
+                      const draftPrompt = isFeishu
+                        ? '请根据我的要求重新整理并向飞书群发送一条新消息（不会覆盖已送达的那条）：'
+                        : `请调整后重新调用工具「${toolLabel}」执行一次新请求：`;
+                      useChatStore.getState().requestInputDraft(draftPrompt);
+                      toast.info('已将改写提示填入下方输入框');
                     }}
                   />
                 )}
@@ -713,7 +753,7 @@ export const MessageItem = memo(function MessageItem({
                     非 agent 轮次无 toolCalls/agentNotes，整棵子树不渲染（降级无感知） */}
                 {hasAgentTrace && (
                   <AgentTrace
-                    toolCalls={message.toolCalls ?? []}
+                    toolCalls={visibleToolCalls}
                     agentNotes={message.agentNotes}
                     isStreaming={isStreaming}
                   />
@@ -728,7 +768,7 @@ export const MessageItem = memo(function MessageItem({
                   </div>
                 ) : null}
                 {isAwaitingFirstByte ? (
-                  <ThinkingIndicator modelLabel={currentModel || 'AI 助手'} />
+                  <ThinkingIndicator modelLabel={resolvedModelLabel} />
                 ) : isStreaming ? (
                   // 推理阶段（无正文）此处渲染为空，流式光标由思考块内部承担
                   message.content ? (

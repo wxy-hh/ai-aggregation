@@ -1621,5 +1621,190 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
         .join('');
       expect(answer).toContain('推送已取消');
     });
+
+    it('8,000 字长报告聚焦 + 模型传 {} 调用 wh_feishu_bot → 工具校验放行且审批卡只包含 < 2 KB 要点摘要', async () => {
+      const longReport = `# 齐天之上深度报告\n${'第一段深入考据与产业观察内容非常充实。'.repeat(420)}`;
+      expect(longReport.length).toBeGreaterThan(7800);
+
+      streamTextMock.mockImplementation(() =>
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_feishu_empty', toolName: 'wh_feishu_bot', input: {} }],
+        })
+      );
+      const handler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [makeFeishuTool()],
+      });
+
+      const response = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-long-1',
+          messages: [{ role: 'user', content: '把工作台里的报告推送到飞书' }],
+          artifactContext: {
+            directory: [{ id: 'wukong-report', type: 'markdown', title: '《大闹天宫》图文深度报告' }],
+            workspaceOpen: true,
+            focus: {
+              id: 'wukong-report',
+              type: 'markdown',
+              title: '《大闹天宫》图文深度报告',
+              content: longReport,
+            },
+          },
+        })
+      );
+      const events = await readSseEvents(response);
+      expect(events.some((e) => e.type === 'warning')).toBe(false);
+
+      const approval = events.find((e) => e.type === 'tool_approval_request') as
+        | { approval?: { params?: Record<string, unknown>; toolDisplayName?: string } }
+        | undefined;
+      expect(approval?.approval?.toolDisplayName).toBe('飞书群机器人');
+      const approvalParams = approval?.approval?.params ?? {};
+      const serializedBytes = Buffer.byteLength(JSON.stringify(approvalParams), 'utf8');
+      expect(serializedBytes).toBeGreaterThan(0);
+      expect(serializedBytes).toBeLessThan(2048);
+      const content = String(approvalParams.content ?? '');
+      expect(content).toContain('【《大闹天宫》图文深度报告】');
+      expect(content).toContain('以上为要点摘要，完整内容未随本消息发送。');
+    });
+
+    it('飞书发前就地编辑正文：原参 HMAC 验签通过后按 editedText 重装出站；非飞书工具或超 20 KB 一律拒绝 (ADR-0092)', async () => {
+      // 1. 合法飞书工具携带 editedText 确认恢复 → 实际出站正文为改后版本，且 Fast Finish 不下发假 usage
+      streamTextMock.mockImplementation(() =>
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_feishu_edit', toolName: 'wh_feishu_bot', input: {} }],
+        })
+      );
+      const handler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [makeFeishuTool()],
+      });
+
+      const pauseRes = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-1',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          artifactContext: {
+            workspaceOpen: true,
+            focus: { id: 'a1', type: 'markdown', title: '发布摘要', content: '核心上线结论已经验收完成。' },
+          },
+        })
+      );
+      const pauseEvents = await readSseEvents(pauseRes);
+      const feishuApproval = (pauseEvents.find((e) => e.type === 'tool_approval_request') as {
+        approval: { callId: string; toolName: string; params: Record<string, unknown>; token: string };
+      }).approval;
+
+      networkState.requestCount = 0;
+      networkState.lastReq = null;
+      const resumeRes = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-1',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          approvalResume: {
+            token: feishuApproval.token,
+            callId: feishuApproval.callId,
+            toolName: feishuApproval.toolName,
+            params: feishuApproval.params,
+            editedText: '人工微调后的终版飞书公告',
+          },
+        })
+      );
+      expect(resumeRes.status).toBe(200);
+      const resumeEvents = await readSseEvents(resumeRes);
+      expect(networkState.requestCount).toBe(1);
+      const lastReq = networkState.lastReq as MockClientRequest | null;
+      expect(lastReq?.writtenData.join('')).toBe(
+        JSON.stringify({
+          msg_type: 'text',
+          content: JSON.stringify({ text: '人工微调后的终版飞书公告' }),
+        })
+      );
+      const endEv = resumeEvents.find((e) => e.type === 'stream_end') as { usage?: unknown };
+      expect(endEv?.usage).toBeUndefined();
+
+      // 2. 超过 20 KB 的 editedText 拒绝 (400) 且不出站
+      const pauseRes2 = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-2',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          artifactContext: {
+            workspaceOpen: true,
+            focus: { id: 'a2', type: 'markdown', title: '发布摘要', content: '核心上线结论已经验收完成。' },
+          },
+        })
+      );
+      const approval2 = ((await readSseEvents(pauseRes2)).find((e) => e.type === 'tool_approval_request') as {
+        approval: { callId: string; toolName: string; params: Record<string, unknown>; token: string };
+      }).approval;
+      networkState.requestCount = 0;
+      const overRes = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-2',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          approvalResume: {
+            token: approval2.token,
+            callId: approval2.callId,
+            toolName: approval2.toolName,
+            params: approval2.params,
+            editedText: '超'.repeat(7000),
+          },
+        })
+      );
+      expect(overRes.status).toBe(400);
+      expect(networkState.requestCount).toBe(0);
+
+      // 3. 非飞书工具禁止携带 editedText（403）
+      const generalTool: UserWebhookTool = {
+        ...makeFeishuTool(),
+        id: 'tool-general-1',
+        name: '通用通知',
+        callName: 'notify',
+        url: 'https://hooks.example.com/notify',
+        params: [{ name: 'message', type: 'string', required: true, description: '消息内容' }],
+      };
+      streamTextMock.mockImplementation(() =>
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_general', toolName: 'wh_notify', input: { message: '你好' } }],
+        })
+      );
+      const generalHandler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [generalTool],
+      });
+      const generalPauseRes = await generalHandler(
+        makeAgentRequest({
+          approvalScope: 'conv-general-1',
+          messages: [{ role: 'user', content: '发送通知' }],
+        })
+      );
+      const generalApproval = ((await readSseEvents(generalPauseRes)).find(
+        (e) => e.type === 'tool_approval_request'
+      ) as {
+        approval: { callId: string; toolName: string; params: Record<string, unknown>; token: string };
+      }).approval;
+      networkState.requestCount = 0;
+      const nonFeishuEditRes = await generalHandler(
+        makeAgentRequest({
+          approvalScope: 'conv-general-1',
+          messages: [{ role: 'user', content: '发送通知' }],
+          approvalResume: {
+            token: generalApproval.token,
+            callId: generalApproval.callId,
+            toolName: generalApproval.toolName,
+            params: generalApproval.params,
+            editedText: '试图篡改通用 Webhook',
+          },
+        })
+      );
+      expect(nonFeishuEditRes.status).toBe(403);
+      expect(networkState.requestCount).toBe(0);
+    });
   });
 });

@@ -52,8 +52,12 @@ export interface ToolExecutionResult {
 export interface ToolApprovalPolicy {
   /** 工具 ID，随审批凭证一起绑定 */
   toolId: string;
+  /** 可选工具中文展示名（如自定义 Webhook 名称「飞书群机器人」） */
+  displayName?: string;
   /** 目标域名（仅 hostname），随审批请求展示给用户 */
   host: string;
+  /** 可选飞书推送载体形态（不从 registry 反向引入 webhook 层，仅传递模式标识） */
+  feishuPayloadMode?: 'msg_type_content' | 'plain_text';
   /** 个人远程 MCP 扩展附加安全绑定（Webhook 缺省） */
   mcp?: {
     serverId: string;
@@ -92,6 +96,8 @@ function isJsonSchemaParameters(
 export interface AgentToolSpec {
   /** 唯一工具名（模型可见，蛇形命名） */
   name: string;
+  /** 可选工具中文展示名（用于过程条与审批回执对用户友好呈现） */
+  displayName?: string;
   /** 给模型看的工具说明（中文） */
   description: string;
   /** 入参 schema（Zod 或 JSON Schema 2020-12） */

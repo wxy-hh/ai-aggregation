@@ -43,6 +43,8 @@ export interface Message {
   id: string; // 消息唯一标识
   role: 'user' | 'assistant' | 'system'; // 消息角色：用户 | AI助手 | 系统
   content: string; // 消息文本内容
+  provider?: ProviderName; // 产出本条消息的模型提供商（用于跨模式/切模型后头像对齐）
+  model?: string; // 产出本条消息的模型名称
   isStreaming?: boolean; // 是否正在流式传输（AI回复时为 true）
   stopped?: boolean; // 是否被用户/隐式中止（保留部分内容时标记）
   failed?: boolean; // 生成失败但保留了部分内容（流中途错误）
@@ -92,6 +94,8 @@ export interface Message {
 export interface ArchivedMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+  provider?: ProviderName;
+  model?: string;
   toolCalls?: ToolCallRecord[];
   plan?: AgentPlan;
   approval?: MessageApproval;

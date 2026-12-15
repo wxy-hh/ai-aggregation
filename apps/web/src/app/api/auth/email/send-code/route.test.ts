@@ -2,57 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 
+import { createFakeAuthRedis } from '@/lib/auth/__tests__/fake-auth-redis';
+
 const mocks = vi.hoisted(() => {
   process.env.AUTH_SECRET = 'test-secret-key-for-email-send-code-tests-32ch!!';
 
-  /** 内存版 Redis 假实现：覆盖验证码存储与日计数用到的命令子集 */
-  function createFakeRedis() {
-    const entries = new Map<string, { value: string; expireAt: number | null }>();
-    const now = () => Date.now();
-    return {
-      entries,
-      async set(key: string, value: string, _mode?: string, seconds?: number) {
-        entries.set(key, {
-          value,
-          expireAt: typeof seconds === 'number' ? now() + seconds * 1000 : null,
-        });
-        return 'OK';
-      },
-      async get(key: string) {
-        const entry = entries.get(key);
-        if (!entry) return null;
-        if (entry.expireAt !== null && entry.expireAt <= now()) {
-          entries.delete(key);
-          return null;
-        }
-        return entry.value;
-      },
-      async del(key: string) {
-        return entries.delete(key) ? 1 : 0;
-      },
-      async incr(key: string) {
-        const entry = entries.get(key);
-        const next = (entry ? Number(entry.value) : 0) + 1;
-        entries.set(key, { value: String(next), expireAt: entry?.expireAt ?? null });
-        return next;
-      },
-      async expire(key: string, seconds: number) {
-        const entry = entries.get(key);
-        if (!entry) return 0;
-        entry.expireAt = now() + seconds * 1000;
-        return 1;
-      },
-      async ttl(key: string) {
-        const entry = entries.get(key);
-        if (!entry || entry.expireAt === null) return -1;
-        return Math.max(0, Math.ceil((entry.expireAt - now()) / 1000));
-      },
-    };
-  }
-
   return {
-    createFakeRedis,
-    redis: null as unknown as ReturnType<typeof createFakeRedis>,
+    redis: null as unknown as ReturnType<typeof createFakeAuthRedis>,
     userFindUnique: vi.fn(),
     userFindFirst: vi.fn(),
     check: vi.fn(),
@@ -108,7 +64,7 @@ function fakeMailer(): MailAdapter {
 
 describe('POST /api/auth/email/send-code', () => {
   beforeEach(() => {
-    mocks.redis = mocks.createFakeRedis();
+    mocks.redis = createFakeAuthRedis();
     for (const mock of [
       mocks.userFindUnique,
       mocks.userFindFirst,
@@ -224,18 +180,18 @@ describe('POST /api/auth/email/send-code', () => {
     expect(mocks.sendVerificationCode).not.toHaveBeenCalled();
   });
 
-  it('单邮箱日上限：第 11 次请求返回 429，对未注册邮箱同样生效（不泄露存在性）', async () => {
-    mocks.userFindFirst.mockResolvedValue(null);
+  it('单邮箱日上限：第 11 次请求返回 429，且先于存在性判断计数（对已注册/未注册邮箱一视同仁）', async () => {
+    mocks.userFindFirst.mockResolvedValue({ id: 'user_existing' });
 
     for (let i = 0; i < 10; i += 1) {
-      const allowed = await POST(
-        sendCodeRequest({ purpose: 'register', email: 'anyone@example.com' })
+      const taken = await POST(
+        sendCodeRequest({ purpose: 'register', email: 'taken-probe@example.com' })
       );
-      expect(allowed.status).toBe(200);
+      expect(taken.status).toBe(400);
     }
 
     const blocked = await POST(
-      sendCodeRequest({ purpose: 'register', email: 'anyone@example.com' })
+      sendCodeRequest({ purpose: 'register', email: 'taken-probe@example.com' })
     );
 
     expect(blocked.status).toBe(429);
@@ -243,7 +199,7 @@ describe('POST /api/auth/email/send-code', () => {
       errorCode: 'TOO_MANY_REQUESTS',
       details: { retryAfter: expect.any(Number) },
     });
-    expect(mocks.sendVerificationCode).toHaveBeenCalledTimes(10);
+    expect(mocks.sendVerificationCode).not.toHaveBeenCalled();
   });
 
   it('IP 限流命中时返回 429，且不发验证码', async () => {

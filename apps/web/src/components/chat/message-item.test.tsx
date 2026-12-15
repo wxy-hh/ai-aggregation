@@ -5,6 +5,8 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MessageItem } from './message-item';
 import type { Message } from '@/stores/chat-store';
+import { useChatStore } from '@/stores/chat-store';
+import { useSettingsStore } from '@/stores/settings-store';
 import type { CitationAnchor } from '@repo/shared';
 
 vi.mock('next/navigation', () => ({
@@ -369,5 +371,174 @@ describe('审批卡片与运行态入口（ADR-0041 / ADR-0061）', () => {
     expect(screen.getAllByTestId('approval-card')).toHaveLength(1);
     expect(screen.getByText('wh_notify')).toBeInTheDocument();
     expect(message.approval?.token).toHaveLength('tok-123'.length);
+  });
+
+  it('过滤同 callId 的冗余占位工具条，保留前置其他工具过程条，并复制飞书审批正文', () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const message: Message = {
+      id: 'msg-feishu-closure',
+      role: 'assistant',
+      content: '',
+      isStreaming: false,
+      toolCalls: [
+        {
+          id: 'call-search',
+          name: 'web_search',
+          argsSummary: '{"q":"大闹天宫"}',
+          status: 'success',
+          resultSummary: '找到 3 条来源',
+          durationMs: 300,
+        },
+        {
+          id: 'call-feishu',
+          name: 'wh_feishu_bot',
+          displayName: '飞书群机器人',
+          argsSummary: '{}',
+          status: 'success',
+          resultSummary: '等待用户确认',
+        },
+      ],
+      approval: {
+        callId: 'call-feishu',
+        toolName: 'wh_feishu_bot',
+        toolDisplayName: '飞书群机器人',
+        host: 'open.feishu.cn',
+        params: { msg_type: 'text', content: JSON.stringify({ text: '已整理摘要正文' }) },
+        token: 'tok-feishu',
+        expiresAt: Date.now() + 60_000,
+        status: 'confirmed',
+        execution: {
+          state: 'succeeded',
+          summary: '调用成功 (HTTP 200)',
+          durationMs: 400,
+          completedAt: Date.now(),
+          sentText: '已整理摘要正文',
+        },
+      },
+    };
+
+    render(<MessageItem message={message} />);
+
+    // 同 callId 的 wh_feishu_bot 占位条被过滤，过程条仅统计前置 web_search
+    const trace = screen.getByTestId('agent-trace');
+    expect(trace.textContent).toContain('引用 1 个来源');
+    expect(trace.textContent).not.toContain('外部工具');
+
+    // 若消息仅有同 callId 的工具调用而无前置其他工具，过程条完全隐藏
+    render(
+      <MessageItem
+        message={{
+          ...message,
+          id: 'msg-feishu-single',
+          toolCalls: [message.toolCalls![1]],
+        }}
+      />
+    );
+    expect(screen.getAllByTestId('agent-trace')).toHaveLength(1);
+
+    // 复制纯审批回执气泡时复制实际发送的飞书正文，而不是空字符串
+    fireEvent.click(screen.getAllByRole('button', { name: '复制消息内容' })[0]);
+    expect(writeText).toHaveBeenCalledWith('已整理摘要正文');
+
+    // 若同 callId 被过滤后可见工具数为 0、但仍有 agentNotes 旁白，过程卡片仍保留渲染
+    render(
+      <MessageItem
+        message={{
+          ...message,
+          id: 'msg-feishu-notes-only',
+          toolCalls: [message.toolCalls![1]],
+          agentNotes: [{ beforeCallIndex: 0, text: '正在准备飞书推送摘要…' }],
+        }}
+      />
+    );
+    expect(screen.getAllByTestId('agent-trace')).toHaveLength(2);
+
+    // 点击已确认审批卡的重发入口应按 toolDisplayName 写入 store.pendingDraft
+    render(
+      <MessageItem
+        message={{
+          ...message,
+          id: 'msg-feishu-confirmed-resend',
+          approval: {
+            callId: 'call-gen-1',
+            toolName: 'wh_notify',
+            toolDisplayName: '告警机器人',
+            host: 'hooks.example.com',
+            params: { msg: 'hi' },
+            token: 'tok-g',
+            expiresAt: Date.now() + 60_000,
+            status: 'confirmed',
+          },
+        }}
+      />
+    );
+    const resendBtns = screen.getAllByTestId('approval-edit-resend');
+    fireEvent.click(resendBtns[resendBtns.length - 1]);
+    expect(useChatStore.getState().pendingDraft?.text).toContain('告警机器人');
+  });
+});
+
+describe('模型品牌头像对齐回归（fix-1）', () => {
+  it('Agent 模式下即使 chatStore 仍为默认 xunfei，无显式 provider 的助手消息头像也应显示 DeepSeek', () => {
+    const prevProvider = useChatStore.getState().provider;
+    const prevModel = useChatStore.getState().model;
+    const prevAgent = useSettingsStore.getState().agentModeEnabled;
+
+    try {
+      useSettingsStore.setState({ agentModeEnabled: true });
+      useChatStore.setState({ provider: 'xunfei', model: undefined });
+
+      const message: Message = {
+        id: 'msg-agent-legacy',
+        role: 'assistant',
+        content: '已完成深度报告。',
+        isStreaming: false,
+      };
+
+      render(<MessageItem message={message} />);
+
+      const avatar = screen.getByTestId('ai-avatar');
+      const brandEl = avatar.querySelector('[data-lobe-id], [data-model-brand-fallback]');
+      expect(brandEl).toHaveAttribute('data-lobe-id', 'deepseek');
+      expect(avatar).toHaveAttribute('aria-label', 'DeepSeek Flash');
+    } finally {
+      useChatStore.setState({ provider: prevProvider, model: prevModel });
+      useSettingsStore.setState({ agentModeEnabled: prevAgent });
+    }
+  });
+
+  it('单聊切换当前模型后，已记录产出模型的历史消息保持原品牌头像不漂移', () => {
+    const prevProvider = useChatStore.getState().provider;
+    const prevModel = useChatStore.getState().model;
+    const prevAgent = useSettingsStore.getState().agentModeEnabled;
+
+    try {
+      useSettingsStore.setState({ agentModeEnabled: false });
+      useChatStore.setState({ provider: 'xunfei', model: 'lite' });
+
+      const deepseekMsg: Message = {
+        id: 'msg-ds-saved',
+        role: 'assistant',
+        content: '这是 DeepSeek 生成的历史回复。',
+        isStreaming: false,
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+      } as Message & { provider?: string; model?: string };
+
+      render(<MessageItem message={deepseekMsg} />);
+
+      const avatar = screen.getByTestId('ai-avatar');
+      const brandEl = avatar.querySelector('[data-lobe-id], [data-model-brand-fallback]');
+      expect(brandEl).toHaveAttribute('data-lobe-id', 'deepseek');
+      expect(avatar).toHaveAttribute('aria-label', 'DeepSeek Flash');
+    } finally {
+      useChatStore.setState({ provider: prevProvider, model: prevModel });
+      useSettingsStore.setState({ agentModeEnabled: prevAgent });
+    }
   });
 });

@@ -341,4 +341,190 @@ describe('TC08: Chat Store 审批卡片：拒绝、确认恢复、落盘与失�
     expect(outcome).toBe('failed');
     expect(useChatStore.getState().messages.find((m) => m.id === 'a-1')?.approval?.status).toBe('pending');
   });
+
+  it('18. Fast Finish 单步直出回执（A1）：不新建第二气泡，结果与耗时就地写回原审批卡', async () => {
+    const feishuPaused: Message[] = [
+      { id: 'u-1', role: 'user', content: '发送到飞书' },
+      {
+        id: 'a-1',
+        role: 'assistant',
+        content: '',
+        plan: {
+          id: 'p-1',
+          title: '推送飞书',
+          steps: [{ id: 's1', title: '发送到飞书', status: 'running' }],
+        },
+        approval: makeApproval({
+          callId: 'call-feishu-1',
+          toolName: 'wh_feishu_bot',
+          toolDisplayName: '飞书群机器人',
+          host: 'open.feishu.cn',
+          params: { msg_type: 'text', content: JSON.stringify({ text: '原始飞书正文' }) },
+        }),
+      },
+    ];
+    useChatStore.setState({ activeConversationId: 'conv-fast-1', messages: feishuPaused });
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        {
+          type: 'tool_call',
+          call: { id: 'call-feishu-1', name: 'wh_feishu_bot', displayName: '飞书群机器人', argsSummary: '{}' },
+        },
+        {
+          type: 'tool_result',
+          callId: 'call-feishu-1',
+          name: 'wh_feishu_bot',
+          displayName: '飞书群机器人',
+          status: 'success',
+          summary: '调用成功 (HTTP 200)',
+          durationMs: 410,
+        },
+        { type: 'stream_end', outcome: 'success' },
+      ])
+    );
+
+    const outcome = await useChatStore
+      .getState()
+      .confirmApproval('a-1', { editedText: '改后飞书正文' });
+
+    expect(outcome).toBe('sent');
+    const body = requestBody();
+    expect(body.approvalResume).toEqual({
+      token: TOKEN,
+      callId: 'call-feishu-1',
+      toolName: 'wh_feishu_bot',
+      // 传给服务端验签的仍是原始签发参数
+      params: { msg_type: 'text', content: JSON.stringify({ text: '原始飞书正文' }) },
+      editedText: '改后飞书正文',
+    });
+
+    const msgs = useChatStore.getState().messages;
+    // A1 核心不变量：不新建第二条空正文气泡
+    expect(msgs).toHaveLength(2);
+    const updated = msgs[1];
+    expect(updated.approval?.status).toBe('confirmed');
+    expect(updated.approval?.execution).toMatchObject({
+      state: 'succeeded',
+      summary: '调用成功 (HTTP 200)',
+      durationMs: 410,
+      sentText: '改后飞书正文',
+    });
+    expect(updated.plan?.steps[0].status).toBe('completed');
+    expect(updated.plan?.steps[0].summary).toContain('调用成功 (HTTP 200)');
+  });
+
+  it('19. Fast Finish 下游失败（如 19024）：不建第二气泡，原卡记录 failed 与失败原因并同步计划失败', async () => {
+    useChatStore.setState({ activeConversationId: 'conv-fail-1', messages: pausedMessages(makeApproval(), true) });
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        { type: 'tool_call', call: { id: 'call-1', name: 'wh_notify', argsSummary: '{}' } },
+        {
+          type: 'tool_result',
+          callId: 'call-1',
+          name: 'wh_notify',
+          status: 'failed',
+          summary: '飞书机器人安全设置「自定义关键词」未命中',
+          durationMs: 220,
+        },
+        { type: 'stream_end', outcome: 'success' },
+      ])
+    );
+
+    await useChatStore.getState().confirmApproval('a-1');
+
+    const msgs = useChatStore.getState().messages;
+    expect(msgs).toHaveLength(2);
+    expect(msgs[1].approval?.status).toBe('confirmed');
+    expect(msgs[1].approval?.execution?.state).toBe('failed');
+    expect(msgs[1].approval?.execution?.summary).toContain('自定义关键词');
+    expect(msgs[1].plan?.steps[1].status).toBe('failed');
+  });
+
+  it('20. resendFeishuApproval 直发补发记录成功与失败态，requestInputDraft 驱动 pendingDraft', async () => {
+    const feishuMessages: Message[] = [
+      { id: 'u-1', role: 'user', content: '发送到飞书' },
+      {
+        id: 'a-1',
+        role: 'assistant',
+        content: '',
+        approval: makeApproval({
+          status: 'confirmed',
+          toolName: 'wh_feishu_bot',
+          toolDisplayName: '飞书群机器人',
+          host: 'open.feishu.cn',
+          params: { msg_type: 'text', content: JSON.stringify({ text: '首版' }) },
+        }),
+      },
+    ];
+    useChatStore.setState({ activeConversationId: 'conv-resend-1', messages: feishuMessages });
+
+    mockedAuthFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          summary: '调用成功 (HTTP 200)',
+          durationMs: 180,
+          sentAt: 1_700_000_001_000,
+          sentText: '补发版',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const res1 = await useChatStore.getState().resendFeishuApproval('a-1', '补发版');
+    expect(res1).toEqual({ ok: true, summary: '调用成功 (HTTP 200)' });
+    expect(mockedAuthFetch).toHaveBeenCalledWith(
+      '/api/chat/feishu-resend',
+      expect.objectContaining({ method: 'POST' })
+    );
+    const resendsAfter1 = useChatStore.getState().messages[1].approval?.resends;
+    expect(resendsAfter1).toHaveLength(1);
+    expect(resendsAfter1?.[0]).toMatchObject({
+      status: 'succeeded',
+      text: '补发版',
+      durationMs: 180,
+    });
+
+    // 失败场景记录 failed，不抛未捕获异常
+    mockedAuthFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '发送过于频繁，请稍后再试' }), { status: 429 })
+    );
+    const res2 = await useChatStore.getState().resendFeishuApproval('a-1', '再次补发');
+    expect(res2.ok).toBe(false);
+    expect(res2.summary).toContain('发送过于频繁');
+    expect(useChatStore.getState().messages[1].approval?.resends?.[1].status).toBe('failed');
+
+    // pendingDraft 通道：不匹配 id 不误清，匹配 id 才清理
+    useChatStore.getState().requestInputDraft('请重写内容');
+    const draft = useChatStore.getState().pendingDraft;
+    expect(draft?.text).toBe('请重写内容');
+    expect(useChatStore.getState().input).toBe('请重写内容');
+    useChatStore.getState().clearPendingDraft('wrong-draft-id');
+    expect(useChatStore.getState().pendingDraft?.id).toBe(draft!.id);
+    useChatStore.getState().clearPendingDraft(draft!.id);
+    expect(useChatStore.getState().pendingDraft).toBeNull();
+  });
+
+  it('21. loadConversation 收敛残留的 executing 审批与流式未完成消息', () => {
+    const stuckMessages: Message[] = [
+      { id: 'u-1', role: 'user', content: '发送到飞书' },
+      {
+        id: 'a-1',
+        role: 'assistant',
+        content: '正在推送…',
+        isStreaming: true,
+        approval: makeApproval({
+          status: 'confirmed',
+          execution: { state: 'executing', sentText: '正文' },
+          resends: [{ id: 'r1', status: 'executing', text: '补发', sentAt: 10 }],
+        }),
+      },
+    ];
+    useChatStore.getState().loadConversation('conv-stuck', stuckMessages, 'doubao', 'doubao-pro');
+    const loadedMsg = useChatStore.getState().messages[1];
+    expect(loadedMsg.isStreaming).toBe(false);
+    expect(loadedMsg.stopped).toBe(true);
+    expect(loadedMsg.approval?.execution?.state).toBe('failed');
+    expect(loadedMsg.approval?.execution?.summary).toContain('页面刷新前未收到最终结果');
+    expect(loadedMsg.approval?.resends?.[0].status).toBe('failed');
+  });
 });

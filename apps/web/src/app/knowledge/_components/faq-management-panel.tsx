@@ -214,9 +214,31 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
     return json.data;
   };
 
-  // 6. CSV 导出
-  const handleExportCsv = () => {
-    window.open(`/api/knowledge-bases/${knowledgeBaseId}/faqs/export`, '_blank');
+  // 6. CSV 导出（走认证传输通道下载 Blob，避免裸 window.open 缺失 Bearer 必返 401）
+  const handleExportCsv = async () => {
+    try {
+      const res = await fetchWithAuth(`/api/knowledge-bases/${knowledgeBaseId}/faqs/export`);
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || `导出失败（HTTP ${res.status}）`);
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const matched = disposition.match(/filename="?([^"]+)"?/i);
+      const filename = matched?.[1] || `kb-${knowledgeBaseId}-faq-export.csv`;
+
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '导出失败，请稍后重试');
+    }
   };
 
   return (

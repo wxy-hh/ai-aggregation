@@ -1,43 +1,20 @@
 /**
  * 获取当前请求用户上下文。
  *
- * 在 `requireAuth` 验证 JWT 之后，再查询一次用户表获取 role / status，
- * 供需要业务权限判断的 API 路由复用，避免每个路由重复写同样的 `prisma.user.findUnique`。
+ * 内部直连单次查库请求鉴权深模块，校验 JWT 后仅查询一次数据库，
+ * 避免路由层重复查库，同时保证停用账号实时拦截。
  */
 
-import { requireAuth } from './require-auth';
-import { AuthError } from './errors';
-import { prisma } from '@repo/db';
+import {
+  authenticateRequest,
+  type AuthenticatedUserContext,
+} from '@/lib/auth/request-auth';
 
-export interface UserContext {
-  id: string;
-  role: string;
-  status: string;
-  tokens?: number;
-}
-
-const DEFAULT_SELECT = {
-  id: true,
-  role: true,
-  status: true,
-  tokens: true,
-} as const;
+export type UserContext = AuthenticatedUserContext;
 
 /**
- * 返回包含默认字段的当前用户上下文。
- * 如路由需要额外字段，可通过 `select` 参数自定义查询列。
+ * 返回包含默认字段的当前用户上下文（单次查库）。
  */
 export async function getCurrentUser(req: Request): Promise<UserContext> {
-  const userId = await requireAuth(req);
-
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: DEFAULT_SELECT,
-  });
-
-  if (!user) {
-    throw new AuthError('用户不存在', 'UNAUTHORIZED');
-  }
-
-  return user as UserContext;
+  return authenticateRequest(req);
 }

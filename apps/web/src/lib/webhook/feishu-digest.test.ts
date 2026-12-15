@@ -1,14 +1,22 @@
 import { describe, it, expect } from 'vitest';
 import {
+  FEISHU_MAX_TITLE_CHARS,
   FEISHU_WEBHOOK_HOSTS,
+  FEISHU_WEBHOOK_MAX_BODY_BYTES,
   MAX_BULLET_CHARS,
   RECIPIENT_FOOTER,
   RECIPIENT_SCOPE_NOTE,
+  checkFeishuPayloadByteLimit,
+  buildFeishuTextPayload,
   extractDeterministicDigest,
   findSenderSideTerms,
   generateFeishuDigest,
   isFeishuWebhookHost,
+  parseFeishuWebhookBusinessError,
   renderFeishuDigest,
+  renderFeishuDigestText,
+  renderFeishuPayload,
+  resolveFeishuPushTitle,
 } from './feishu-digest';
 
 /**
@@ -188,5 +196,175 @@ describe('飞书收件人正文渲染器（RecipientBody）', () => {
     expect(bullets.length).toBeLessThanOrEqual(5);
     expect(bullets).toContain('标题一');
     expect(bullets.some((b) => b.includes('工作台'))).toBe(false);
+  });
+
+  it('飞书 20 KB UTF-8 硬上限校验：20,480 B 通过，20,481 B 拒绝，7,862 汉字被拒', () => {
+    expect(FEISHU_WEBHOOK_MAX_BODY_BYTES).toBe(20 * 1024);
+
+    const exactOk = checkFeishuPayloadByteLimit('a'.repeat(FEISHU_WEBHOOK_MAX_BODY_BYTES));
+    expect(exactOk).toEqual({ ok: true, bytes: FEISHU_WEBHOOK_MAX_BODY_BYTES });
+
+    const overAscii = checkFeishuPayloadByteLimit('a'.repeat(FEISHU_WEBHOOK_MAX_BODY_BYTES + 1));
+    expect(overAscii).toEqual({
+      ok: false,
+      bytes: FEISHU_WEBHOOK_MAX_BODY_BYTES + 1,
+      limitBytes: FEISHU_WEBHOOK_MAX_BODY_BYTES,
+    });
+
+    // 7,862 个汉字 UTF-8 占 23,586 字节，远超 20 KB 上限
+    const reportBody = JSON.stringify({ msg_type: 'text', content: JSON.stringify({ text: '字'.repeat(7862) }) });
+    const overReport = checkFeishuPayloadByteLimit(reportBody);
+    expect(overReport.ok).toBe(false);
+    if (!overReport.ok) {
+      expect(overReport.bytes).toBeGreaterThan(FEISHU_WEBHOOK_MAX_BODY_BYTES);
+    }
+  });
+
+  it('支持 msg_type_content 与 plain_text 双载体渲染，超长标题截断后仍远低于 20 KB', () => {
+    const longTitle = '标'.repeat(FEISHU_MAX_TITLE_CHARS + 50);
+    const plainText = renderFeishuDigestText({ title: longTitle, digest: '1. 核心结论' });
+    expect(plainText).toContain(`【${'标'.repeat(FEISHU_MAX_TITLE_CHARS)}…】`);
+    expect(plainText).not.toContain('标'.repeat(FEISHU_MAX_TITLE_CHARS + 1));
+
+    // 边界：恰等于 FEISHU_MAX_TITLE_CHARS 时完整保留且不加省略号
+    const exactTitle = '正'.repeat(FEISHU_MAX_TITLE_CHARS);
+    const exactText = renderFeishuDigestText({ title: exactTitle, digest: '1. 结论' });
+    expect(exactText).toContain(`【${exactTitle}】`);
+    expect(exactText).not.toContain(`${exactTitle}…`);
+
+    const msgContentPayload = renderFeishuPayload(
+      { title: '深度报告', digest: '1. 要点一' },
+      'msg_type_content'
+    );
+    expect(msgContentPayload.msg_type).toBe('text');
+    expect(typeof msgContentPayload.content).toBe('string');
+    expect(checkFeishuPayloadByteLimit(JSON.stringify(msgContentPayload)).ok).toBe(true);
+
+    const plainPayload = renderFeishuPayload(
+      { title: '告警通知', digest: '1. 接口耗时升高' },
+      'plain_text'
+    );
+    expect(plainPayload).toEqual({
+      text: renderFeishuDigestText({ title: '告警通知', digest: '1. 接口耗时升高' }),
+    });
+    expect(checkFeishuPayloadByteLimit(JSON.stringify(plainPayload)).ok).toBe(true);
+  });
+
+  it('resolveFeishuPushTitle 智能提炼标题，避免暴力截断复合 Prompt 在数字中间', () => {
+    expect(
+      resolveFeishuPushTitle({
+        focusTitle: '产物标题',
+        directoryTitle: '目录标题',
+        content: '# 正文标题\n结论',
+        firstUserPrompt: '用户提示',
+      })
+    ).toBe('产物标题');
+
+    expect(
+      resolveFeishuPushTitle({
+        directoryTitle: '目录标题',
+        content: '# 正文标题\n结论',
+      })
+    ).toBe('目录标题');
+
+    // 跳过无信息量泛化标题「总结」，采用正文真正主题标题
+    expect(
+      resolveFeishuPushTitle({
+        content: '# 总结\n## 大闹天宫经典动画考据\n由上海美术电影制片厂出品',
+        firstUserPrompt: '请简短调研动画电影《大闹天宫》的出品年份',
+      })
+    ).toBe('大闹天宫经典动画考据');
+
+    // 复合多任务 Prompt（用户实测复现素材）提取首段核心主题，不再暴力截断为「…最后用 2」
+    const realTitle = resolveFeishuPushTitle({
+      content: '1961年出品，由上海美术电影制片厂制作。',
+      firstUserPrompt:
+        '请简短调研动画电影《大闹天宫》的出品年份，并生成一张孙悟空闹天宫插图，最后用 200 字总结',
+    });
+    expect(realTitle).toBe('动画电影《大闹天宫》的出品年份');
+    expect(realTitle).not.toContain('最后用');
+
+    expect(
+      resolveFeishuPushTitle({
+        content: '正文内容足够长的一段话。',
+        firstUserPrompt: '请帮我深入分析一下动画电影《大闹天宫》的制作工艺与艺术影响力，然后发到群里',
+      })
+    ).toBe('《大闹天宫》要点摘要');
+
+    // 标题长度边界：1 字忽略、2 字保留、36 字保留、37 字忽略并回退到 Prompt 主题
+    expect(resolveFeishuPushTitle({ content: '# 短\n正文', firstUserPrompt: '回退主题测试' })).toBe('回退主题测试');
+    expect(resolveFeishuPushTitle({ content: '# 两字\n正文', firstUserPrompt: '回退主题测试' })).toBe('两字');
+    const title36 = '甲'.repeat(36);
+    const title37 = '乙'.repeat(37);
+    expect(resolveFeishuPushTitle({ content: `# ${title36}\n正文`, firstUserPrompt: '回退主题测试' })).toBe(title36);
+    expect(resolveFeishuPushTitle({ content: `# ${title37}\n正文`, firstUserPrompt: '回退主题测试' })).toBe('回退主题测试');
+
+    expect(resolveFeishuPushTitle({ content: '纯段落无标题', firstUserPrompt: '   \n  ' })).toBe('消息推送');
+    expect(resolveFeishuPushTitle({ content: '纯段落无标题' })).toBe('消息推送');
+  });
+
+  it('过滤纯文本飞书消息中的悬空配图描述句', async () => {
+    const outcome = await generateFeishuDigest({
+      title: '《大闹天宫》要点摘要',
+      content: '正文',
+      generateText: async () => ({
+        text: [
+          '1. 1961年至1964年出品，由上美影制作。',
+          '2. 配图把京剧脸谱式造型与工笔重彩相结合：披金甲持金箍棒的孙悟空立在云海。',
+          '3. 插图展示了金色天宫。',
+          '4. 详见上图对比说明。',
+          '5. 影片获第二届电影百花奖最佳美术片奖。',
+        ].join('\n'),
+      }),
+    });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(outcome.digest).toContain('1961年至1964年出品');
+      expect(outcome.digest).toContain('最佳美术片奖');
+      expect(outcome.digest).not.toContain('配图');
+      expect(outcome.digest).not.toContain('插图');
+      expect(outcome.digest).not.toContain('上图');
+    }
+
+    const det = extractDeterministicDigest('配图描绘了金色天宫\n影片历时四年纯手绘完成，全片近7万幅画作。');
+    expect(det).toEqual(['影片历时四年纯手绘完成，全片近7万幅画作。']);
+  });
+
+  it('buildFeishuTextPayload 与 parseFeishuWebhookBusinessError 准确识别飞书业务码', () => {
+    expect(buildFeishuTextPayload({ extra: 'a' }, '你好', 'msg_type_content')).toEqual({
+      extra: 'a',
+      msg_type: 'text',
+      content: JSON.stringify({ text: '你好' }),
+    });
+    expect(buildFeishuTextPayload({ extra: 'a' }, '你好', 'plain_text')).toEqual({
+      extra: 'a',
+      text: '你好',
+    });
+
+    expect(parseFeishuWebhookBusinessError('open.feishu.cn', JSON.stringify({ code: 0, msg: 'success' }))).toBeNull();
+    expect(parseFeishuWebhookBusinessError('open.feishu.cn', JSON.stringify({ StatusCode: 0 }))).toBeNull();
+    expect(parseFeishuWebhookBusinessError('hooks.example.com', JSON.stringify({ code: 19024 }))).toBeNull();
+    expect(parseFeishuWebhookBusinessError('open.feishu.cn', 'not-json')).toBeNull();
+
+    const err19024 = parseFeishuWebhookBusinessError(
+      'open.feishu.cn',
+      JSON.stringify({ code: 19024, msg: 'Key Words Not Found' })
+    );
+    expect(err19024?.code).toBe(19024);
+    expect(err19024?.friendlyReason).toContain('自定义关键词');
+
+    const err11232 = parseFeishuWebhookBusinessError(
+      'open.larksuite.com',
+      JSON.stringify({ StatusCode: 11232, StatusMessage: 'rate limit' })
+    );
+    expect(err11232?.code).toBe(11232);
+    expect(err11232?.friendlyReason).toContain('频率限制');
+
+    const errUnknown = parseFeishuWebhookBusinessError(
+      'open.feishu.cn',
+      JSON.stringify({ code: 99999, msg: 'custom fail' })
+    );
+    expect(errUnknown?.friendlyReason).toContain('99999');
+    expect(errUnknown?.friendlyReason).toContain('custom fail');
   });
 });

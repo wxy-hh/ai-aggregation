@@ -481,6 +481,119 @@ describe('Webhook 执行器与探测测试', () => {
       // 断言 POST body 确实写出
       expect(req?.writtenData.join('')).toBe(JSON.stringify(args));
     });
+
+    it('飞书域名 POST 请求体超过 20 KB（如 7,862 字长报告）→ 拦截不出站并写 failed/payload_too_large 审计', async () => {
+      const tool = createTestTool({
+        name: '飞书群机器人',
+        callName: 'feishu_bot',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-hook-id',
+        method: 'POST',
+      });
+
+      const result = await executeWebhookTool(tool, {
+        msg_type: 'text',
+        content: JSON.stringify({ text: '天'.repeat(7862) }),
+      });
+
+      expect(result.ok).toBe(false);
+      expect(mocks.isConnectionAttempted()).toBe(false);
+      expect(result.contentForModel).toContain('20 KB');
+      expect(result.summaryForDisplay).toContain('超过飞书 20 KB 上限');
+      expect(mocks.auditCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            hostname: 'open.feishu.cn',
+            outcome: 'failed',
+            errorKind: 'payload_too_large',
+          }),
+        })
+      );
+    });
+
+    it('飞书域名 POST 请求体恰等于 20,480 B → 允许正常出站，且非飞书域名超 20 KB 不受飞书限制拦截', async () => {
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 0 }),
+      });
+
+      const feishuTool = createTestTool({
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-hook-id',
+        method: 'POST',
+      });
+      const prefixLen = Buffer.byteLength(JSON.stringify({ text: '' }), 'utf8');
+      const exactResult = await executeWebhookTool(feishuTool, {
+        text: 'x'.repeat(20 * 1024 - prefixLen),
+      });
+      expect(exactResult.ok).toBe(true);
+      expect(mocks.isConnectionAttempted()).toBe(true);
+
+      const thirdPartyTool = createTestTool({
+        url: 'https://hooks.example.com/ingest',
+        method: 'POST',
+      });
+      const thirdPartyResult = await executeWebhookTool(thirdPartyTool, {
+        text: '天'.repeat(7862),
+      });
+      expect(thirdPartyResult.ok).toBe(true);
+    });
+
+    it('飞书域名 HTTP 200 返回业务错误码 { code: 19024 } / { StatusCode: 11232 } → 判 failed 并落盘审计', async () => {
+      const feishuTool = createTestTool({
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-hook-id',
+        method: 'POST',
+      });
+
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 19024, msg: 'Key Words Not Found' }),
+      });
+      const res19024 = await executeWebhookTool(feishuTool, { text: '你好' });
+      expect(res19024.ok).toBe(false);
+      expect(res19024.summaryForDisplay).toContain('自定义关键词');
+      expect(res19024.contentForModel).toContain('19024');
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            hostname: 'open.feishu.cn',
+            statusCode: 200,
+            outcome: 'failed',
+            errorKind: 'http_error',
+          }),
+        })
+      );
+
+      // 非飞书域名 HTTP 200 返回 { code: 1 } 不误判失败
+      const thirdPartyTool = createTestTool({
+        url: 'https://hooks.example.com/ingest',
+        method: 'POST',
+      });
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 1, msg: 'accepted' }),
+      });
+      const thirdPartyOk = await executeWebhookTool(thirdPartyTool, { text: '你好' });
+      expect(thirdPartyOk.ok).toBe(true);
+
+      // 状态码 199（非 2xx）即便带 code: 0 仍判失败；状态码 299 仍在 2xx 区间判成功
+      mocks.setResponseConfig({
+        statusCode: 199,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 0 }),
+      });
+      const res199 = await executeWebhookTool(feishuTool, { text: '你好' });
+      expect(res199.ok).toBe(false);
+
+      mocks.setResponseConfig({
+        statusCode: 299,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 0 }),
+      });
+      const res299 = await executeWebhookTool(feishuTool, { text: '你好' });
+      expect(res299.ok).toBe(true);
+    });
   });
 
   describe('鉴权凭证处理', () => {

@@ -52,6 +52,67 @@ describe('tool_approval_request 事件契约', () => {
     expect(() => parseChatStreamEvent({ type: 'some_future_event', foo: 1 })).not.toThrow();
     expect(parseChatStreamEvent({ type: 'some_future_event', foo: 1 })).toBeNull();
   });
+
+  it('5. toolDisplayName 与 tool_call/tool_result.displayName 合法保留、空串拒收', () => {
+    const withDisplay = parseChatStreamEvent({
+      type: 'tool_approval_request',
+      approval: { ...validApproval, toolDisplayName: '飞书群机器人' },
+    });
+    expect(withDisplay).toEqual({
+      type: 'tool_approval_request',
+      approval: { ...validApproval, toolDisplayName: '飞书群机器人' },
+    });
+    expect(
+      parseChatStreamEvent({
+        type: 'tool_approval_request',
+        approval: { ...validApproval, toolDisplayName: '' },
+      })
+    ).toBeNull();
+
+    expect(
+      parseChatStreamEvent({
+        type: 'tool_call',
+        call: { id: 'c1', name: 'wh_feishu_bot', displayName: '飞书群机器人', argsSummary: '{}' },
+      })
+    ).toEqual({
+      type: 'tool_call',
+      call: { id: 'c1', name: 'wh_feishu_bot', displayName: '飞书群机器人', argsSummary: '{}' },
+    });
+    expect(
+      parseChatStreamEvent({
+        type: 'tool_call',
+        call: { id: 'c1', name: 'wh_feishu_bot', displayName: '', argsSummary: '{}' },
+      })
+    ).toBeNull();
+
+    expect(
+      parseChatStreamEvent({
+        type: 'tool_result',
+        callId: 'c1',
+        name: 'wh_feishu_bot',
+        displayName: '飞书群机器人',
+        status: 'success',
+        summary: '调用成功',
+      })
+    ).toEqual({
+      type: 'tool_result',
+      callId: 'c1',
+      name: 'wh_feishu_bot',
+      displayName: '飞书群机器人',
+      status: 'success',
+      summary: '调用成功',
+    });
+    expect(
+      parseChatStreamEvent({
+        type: 'tool_result',
+        callId: 'c1',
+        name: 'wh_feishu_bot',
+        displayName: 123,
+        status: 'success',
+        summary: '调用成功',
+      })
+    ).toBeNull();
+  });
 });
 
 describe('run_attached 事件契约（ADR-0061）', () => {

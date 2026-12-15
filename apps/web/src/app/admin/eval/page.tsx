@@ -129,7 +129,7 @@ function RegionStateHint({
 
 export default function AdminEvalPage() {
   const user = useAuthStore((s) => s.user);
-  const accessToken = useAuthStore((s) => s.accessToken);
+  const userId = user ? user.id : null;
   const isAdmin = user?.role === 'admin';
 
   const [loadState, setLoadState] = useState<LoadState>('loading');
@@ -198,8 +198,10 @@ export default function AdminEvalPage() {
   };
 
   useEffect(() => {
-    fetchEvalReports();
-  }, [accessToken]);
+    if (userId) {
+      fetchEvalReports();
+    }
+  }, [userId]);
 
   /** 失败下钻区状态：加载中 / 出错 / 就绪 */
   const failedCasesRegionState = resolveRegionState(loadState, failedCases.length > 0);

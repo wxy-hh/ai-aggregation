@@ -24,7 +24,6 @@ import {
   mergeHistoryWithConversations,
 } from '@/lib/history/project-conversations';
 import { conversationOrchestrator } from '@/stores/conversation-orchestrator';
-import { AuthGuard } from '@/components/auth/auth-guard';
 import { LayoutGrid, List, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { HistoryItem, HistoryType, ImageHistoryItem, VideoHistoryItem } from '@/types/history';
@@ -426,9 +425,8 @@ export default function HistoryWorkspace() {
   };
 
   return (
-    <AuthGuard>
-      <AppLayout>
-        <div className="history-surface-shell flex h-full w-full flex-col overflow-hidden">
+    <AppLayout>
+      <div className="history-surface-shell flex h-full w-full flex-col overflow-hidden">
           {/* 顶部液态膜玻璃命令坞（页头 + 工具条一体化容器） */}
           <div className="relative z-10 flex-none px-3 pt-3 md:px-6 md:pt-5">
             <div className="history-command-dock mx-auto flex w-full max-w-[1160px] flex-col gap-3 rounded-[24px] p-3.5 md:gap-4 md:rounded-[28px] md:px-6 md:py-5">
@@ -912,7 +910,6 @@ export default function HistoryWorkspace() {
             }}
           />
         </div>
-      </AppLayout>
-    </AuthGuard>
+    </AppLayout>
   );
 }

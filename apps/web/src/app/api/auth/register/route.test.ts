@@ -2,53 +2,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 
+import { createFakeAuthRedis } from '@/lib/auth/__tests__/fake-auth-redis';
+
 const mocks = vi.hoisted(() => {
   process.env.AUTH_SECRET = 'test-secret-key-for-register-route-tests-32-chars!!';
 
-  /** 内存版 Redis 假实现：覆盖验证码存储/读取/删除与日计数用到的命令子集 */
-  function createFakeRedis() {
-    const entries = new Map<string, { value: string; expireAt: number | null }>();
-    const now = () => Date.now();
-    return {
-      entries,
-      async set(key: string, value: string, _mode?: string, seconds?: number) {
-        entries.set(key, {
-          value,
-          expireAt: typeof seconds === 'number' ? now() + seconds * 1000 : null,
-        });
-        return 'OK';
-      },
-      async get(key: string) {
-        const entry = entries.get(key);
-        if (!entry) return null;
-        if (entry.expireAt !== null && entry.expireAt <= now()) {
-          entries.delete(key);
-          return null;
-        }
-        return entry.value;
-      },
-      async del(key: string) {
-        return entries.delete(key) ? 1 : 0;
-      },
-      async incr(key: string) {
-        const entry = entries.get(key);
-        const next = (entry ? Number(entry.value) : 0) + 1;
-        entries.set(key, { value: String(next), expireAt: entry?.expireAt ?? null });
-        return next;
-      },
-      async expire(key: string, seconds: number) {
-        const entry = entries.get(key);
-        if (!entry) return 0;
-        entry.expireAt = now() + seconds * 1000;
-        return 1;
-      },
-    };
-  }
-
   return {
     cookieJar: new Map<string, string>(),
-    createFakeRedis,
-    redis: null as unknown as ReturnType<typeof createFakeRedis>,
+    redis: null as unknown as ReturnType<typeof createFakeAuthRedis>,
     userFindUnique: vi.fn(),
     userFindFirst: vi.fn(),
     userCreate: vi.fn(),
@@ -123,7 +84,7 @@ function seedRegisterCode(email: string, code: string) {
 describe('POST /api/auth/register', () => {
   beforeEach(() => {
     mocks.cookieJar.clear();
-    mocks.redis = mocks.createFakeRedis();
+    mocks.redis = createFakeAuthRedis();
     for (const mock of [
       mocks.userFindUnique,
       mocks.userFindFirst,
@@ -147,6 +108,9 @@ describe('POST /api/auth/register', () => {
       email: null,
       emailVerified: null,
       role: 'user',
+      tokens: 20000,
+      memorySearchEnabled: false,
+      createdAt: new Date('2026-10-01T00:00:00.000Z'),
     });
     mocks.refreshTokenCreate.mockResolvedValue({ id: 'token_9' });
   });
@@ -191,8 +155,91 @@ describe('POST /api/auth/register', () => {
 
     const plainToken = mocks.cookieJar.get('refresh_token');
     const stored = mocks.refreshTokenCreate.mock.calls[0][0].data.token as string;
+    expect(mocks.cookieJar.get('auth_kind')).toBeUndefined();
     expect(stored).not.toBe(plainToken);
     expect(stored).toBe(sha256(plainToken!));
+  });
+
+  it('并发冲突触发 Prisma P2002（邮箱唯一约束）时返回 400 EMAIL_EXISTS', async () => {
+    seedRegisterCode('race@example.com', '246810');
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: ['email'] } });
+
+    const response = await POST(
+      registerRequest({
+        username: 'newbie',
+        password: 'password123',
+        email: 'race@example.com',
+        emailCode: '246810',
+      })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ errorCode: 'EMAIL_EXISTS' });
+  });
+
+  it('并发冲突触发 P2002（字符串 target / 用户名 / 未知 target）时准确归类且非 P2002 抛 500', async () => {
+    seedRegisterCode('str-email@example.com', '246810');
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: 'email' } });
+    const resEmailStr = await POST(
+      registerRequest({
+        username: 'newbie',
+        password: 'password123',
+        email: 'str-email@example.com',
+        emailCode: '246810',
+      })
+    );
+    expect(resEmailStr.status).toBe(400);
+    await expect(resEmailStr.json()).resolves.toMatchObject({ errorCode: 'EMAIL_EXISTS' });
+
+    seedRegisterCode('str-key-email@example.com', '246810');
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: 'users_email_key' } });
+    const resEmailConstraintStr = await POST(
+      registerRequest({
+        username: 'newbie',
+        password: 'password123',
+        email: 'str-key-email@example.com',
+        emailCode: '246810',
+      })
+    );
+    expect(resEmailConstraintStr.status).toBe(400);
+    await expect(resEmailConstraintStr.json()).resolves.toMatchObject({ errorCode: 'EMAIL_EXISTS' });
+
+    seedRegisterCode('arr-email@example.com', '246810');
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: ['users_email_key'] } });
+    const resEmailConstraintArr = await POST(
+      registerRequest({
+        username: 'newbie',
+        password: 'password123',
+        email: 'arr-email@example.com',
+        emailCode: '246810',
+      })
+    );
+    expect(resEmailConstraintArr.status).toBe(400);
+    await expect(resEmailConstraintArr.json()).resolves.toMatchObject({ errorCode: 'EMAIL_EXISTS' });
+
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: ['username'] } });
+    const resUserArr = await POST(registerRequest());
+    expect(resUserArr.status).toBe(400);
+    await expect(resUserArr.json()).resolves.toMatchObject({ errorCode: 'USERNAME_EXISTS' });
+
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: 'users_username_key' } });
+    const resUserConstraintStr = await POST(registerRequest());
+    expect(resUserConstraintStr.status).toBe(400);
+    await expect(resUserConstraintStr.json()).resolves.toMatchObject({ errorCode: 'USERNAME_EXISTS' });
+
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002', meta: { target: [] } });
+    const resEmptyArr = await POST(registerRequest());
+    expect(resEmptyArr.status).toBe(400);
+    await expect(resEmptyArr.json()).resolves.toMatchObject({ errorCode: 'USERNAME_EXISTS' });
+
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2002' });
+    const resNoMeta = await POST(registerRequest());
+    expect(resNoMeta.status).toBe(400);
+    await expect(resNoMeta.json()).resolves.toMatchObject({ errorCode: 'USERNAME_EXISTS' });
+
+    mocks.userCreate.mockRejectedValueOnce({ code: 'P2025' });
+    const resOtherCode = await POST(registerRequest());
+    expect(resOtherCode.status).toBe(500);
   });
 
   it('参数非法时返回 400 中文提示', async () => {
@@ -326,8 +373,8 @@ describe('POST /api/auth/register', () => {
 
   it('验证码存储设施故障时 fail-closed 返回 503，且不创建用户', async () => {
     seedRegisterCode('newbie@example.com', '246810');
-    // 让后续 Redis 读取失败：直接替换为抛错的 get
-    mocks.redis.get = async () => {
+    // 让后续 Redis 原子消费失败：直接替换为抛错的 eval
+    mocks.redis.eval = async () => {
       throw new Error('connect ECONNREFUSED 10.0.0.5:6379');
     };
 

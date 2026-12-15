@@ -54,9 +54,7 @@ export async function DELETE(req: NextRequest) {
       if (error instanceof AuthError) {
         return handleAuthError(error);
       }
-      return ApiError.internalError('账户注销失败', {
-        error: error instanceof Error ? error.message : '未知错误',
-      });
+      return ApiError.internalError('账户注销失败，请稍后重试');
     }
   });
 }

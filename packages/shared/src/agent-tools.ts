@@ -18,6 +18,8 @@ export const toolCallRecordSchema = z.object({
   id: z.string().min(1),
   /** 工具名（如 image_generate / web_fetch） */
   name: z.string().min(1),
+  /** 可选工具中文展示名（如自定义 Webhook 名称「飞书群机器人」） */
+  displayName: z.string().min(1).optional(),
   /** 参数展示摘要（已截断） */
   argsSummary: z.string(),
   /**

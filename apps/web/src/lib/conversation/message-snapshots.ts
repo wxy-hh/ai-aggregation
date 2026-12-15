@@ -25,6 +25,8 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
   return {
     role: message.role,
     content: message.content,
+    ...(message.provider ? { provider: message.provider } : {}),
+    ...(message.model ? { model: message.model } : {}),
     ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
     ...(message.plan ? { plan: message.plan } : {}),
     ...(message.approval ? { approval: message.approval } : {}),
@@ -42,6 +44,8 @@ export function fromArchivedMessage(message: ArchivedMessage, id: string): Messa
     id,
     role: message.role,
     content: message.content,
+    ...(message.provider ? { provider: message.provider } : {}),
+    ...(message.model ? { model: message.model } : {}),
     ...(message.toolCalls?.length ? { toolCalls: message.toolCalls } : {}),
     ...(message.plan ? { plan: message.plan } : {}),
     ...(message.approval ? { approval: message.approval } : {}),

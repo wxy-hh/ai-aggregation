@@ -30,12 +30,14 @@ export interface WireMessage {
   attachments?: WireAttachment[];
 }
 
-/** 审批恢复载荷（ADR-0041）：形状由契约校验，签名与绑定由服务端验签 */
+/** 审批恢复载荷（ADR-0041 / ADR-0092）：形状由契约校验，签名与绑定由服务端验签 */
 export interface ApprovalResumePayload {
   token: string;
   callId: string;
   toolName: string;
   params: Record<string, unknown>;
+  /** 飞书纯文本审批用户在发前就地编辑后的正文（可选，服务端另行验签原参后安全重装） */
+  editedText?: string;
 }
 
 export const CHAT_SCENES = ['single', 'compare'] as const;
@@ -369,12 +371,21 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
 
 function parseApprovalResume(raw: unknown): ApprovalResumePayload | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { token, callId, toolName, params } = raw as Record<string, unknown>;
+  const { token, callId, toolName, params, editedText } = raw as Record<string, unknown>;
   if (typeof token !== 'string' || !token) return null;
   if (typeof callId !== 'string' || !callId) return null;
   if (typeof toolName !== 'string' || !toolName) return null;
   if (!params || typeof params !== 'object' || Array.isArray(params)) return null;
-  return { token, callId, toolName, params: params as Record<string, unknown> };
+  if (editedText !== undefined) {
+    if (typeof editedText !== 'string' || !editedText.trim()) return null;
+  }
+  return {
+    token,
+    callId,
+    toolName,
+    params: params as Record<string, unknown>,
+    ...(typeof editedText === 'string' ? { editedText } : {}),
+  };
 }
 
 // ==================== 请求投影 ====================

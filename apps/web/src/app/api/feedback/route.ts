@@ -6,9 +6,9 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@repo/db';
 import { requireAuth } from '@/lib/auth/require-auth';
-import { requireAdmin } from '@/lib/auth/require-admin';
+import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
-import { ApiError, createSuccessResponse } from '@/lib/api/responses';
+import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
 import { z } from 'zod';
 
 // 查询参数校验
@@ -36,24 +36,18 @@ const createFeedbackSchema = z.object({
  */
 export async function GET(req: NextRequest) {
   try {
-    // 强制认证
+    // 单次查库认证，同时取得用户 ID 与实时角色
     let userId: string;
-    try {
-      userId = await requireAuth(req);
-    } catch (error) {
-      if (error instanceof AuthError) {
-        return ApiError.unauthorized('请先登录后查看反馈');
-      }
-      return ApiError.unauthorized('请先登录');
-    }
-
-    // 检查管理员
     let isAdmin = false;
     try {
-      await requireAdmin(req);
-      isAdmin = true;
-    } catch {
-      /* 非管理员 */
+      const user = await getCurrentUser(req);
+      userId = user.id;
+      isAdmin = user.role === 'admin';
+    } catch (error) {
+      if (error instanceof AuthError) {
+        return handleAuthError(error);
+      }
+      return ApiError.unauthorized('请先登录');
     }
 
     const url = new URL(req.url);

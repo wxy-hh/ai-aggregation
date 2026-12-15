@@ -19,6 +19,11 @@ import { validateWebhookUrl } from '@/lib/webhook/validation';
 import { guardedLookup } from '@/lib/agent/guarded-lookup';
 import { ToolError } from '@/lib/agent/tool-error';
 import { truncate, DEFAULT_TOOL_POLICY } from '@/lib/agent/tool-policy';
+import {
+  checkFeishuPayloadByteLimit,
+  isFeishuWebhookHost,
+  parseFeishuWebhookBusinessError,
+} from '@/lib/webhook/feishu-digest';
 
 /** Webhook 工具执行上下文（与既有 ToolExecutionContext 契约对齐） */
 export interface WebhookExecutionContext {
@@ -412,6 +417,31 @@ export async function executeWebhookTool(
       }
     }
 
+    // 3.5 飞书自定义机器人请求体 20 KB（UTF-8）硬守卫：超限前拦截不出站，避免必败 9499 报错
+    if (tool.method === 'POST' && body && isFeishuWebhookHost(hostname)) {
+      const sizeCheck = checkFeishuPayloadByteLimit(body);
+      if (!sizeCheck.ok) {
+        const durationMs = Date.now() - startTime;
+        const sizeKb = (sizeCheck.bytes / 1024).toFixed(1);
+        await writeAuditRecord({
+          userId,
+          toolId: tool.id,
+          hostname,
+          method: tool.method,
+          statusCode: null,
+          durationMs,
+          responseBytes: 0,
+          outcome: 'failed',
+          errorKind: 'payload_too_large',
+        });
+        return {
+          ok: false,
+          contentForModel: `工具「${tool.name}」未发送：请求体大小（${sizeKb} KB）超过飞书自定义机器人 Webhook 20 KB 硬上限。请改发精炼要点摘要或拆分为多条短消息后再试。`,
+          summaryForDisplay: `未发送：内容（${sizeKb} KB）超过飞书 20 KB 上限`,
+        };
+      }
+    }
+
     // 4. 超时与取消信号控制（15 秒总超时兜底）
     const controller = new AbortController();
     let timedOut = false;
@@ -583,8 +613,10 @@ export async function executeWebhookTool(
 
     const truncatedContent = truncate(formattedContent, MAX_CONTENT_CHARS);
 
-    // 9. 判定成功或失败（HTTP 2xx 视为成功，4xx/5xx 视为失败并带错误内容）
-    const isSuccess = status >= 200 && status < 300;
+    // 9. 判定成功或失败（HTTP 2xx 且未命中飞书业务错误码才视为成功；否则记为失败）
+    const isHttp2xx = status >= 200 && status <= 299;
+    const feishuBizError = isHttp2xx ? parseFeishuWebhookBusinessError(hostname, rawText) : null;
+    const isSuccess = isHttp2xx && feishuBizError === null;
     const outcome = isSuccess ? 'success' : 'failed';
     const errorKind = isSuccess ? null : 'http_error';
 
@@ -605,6 +637,14 @@ export async function executeWebhookTool(
         ok: true,
         contentForModel: truncatedContent || '（目标接口返回空响应）',
         summaryForDisplay: truncate(`调用成功 (HTTP ${status})`, MAX_SUMMARY_CHARS),
+      };
+    }
+
+    if (feishuBizError) {
+      return {
+        ok: false,
+        contentForModel: `${feishuBizError.friendlyReason}\n响应内容：\n${truncatedContent || '（无响应体）'}`,
+        summaryForDisplay: truncate(feishuBizError.friendlyReason, MAX_SUMMARY_CHARS),
       };
     }
 

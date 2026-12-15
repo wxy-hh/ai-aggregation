@@ -2,10 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 
-const mocks = vi.hoisted(() => ({
-  cookieJar: new Map<string, string>(),
-  deleteMany: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  process.env.AUTH_SECRET = 'test-secret-key-for-logout-route-tests-32-chars!!';
+  return {
+    cookieJar: new Map<string, string>(),
+    deleteMany: vi.fn(),
+  };
+});
 
 vi.mock('@repo/db', () => ({
   prisma: { refreshToken: { deleteMany: mocks.deleteMany } },
@@ -47,7 +50,6 @@ describe('/api/auth/logout', () => {
 
   it('POST 清除会话并按摘要删除 refresh token 记录', async () => {
     mocks.cookieJar.set('refresh_token', 'plain-refresh-token');
-    mocks.cookieJar.set('auth_kind', 'user');
 
     const response = await route.POST(logoutRequest());
 
@@ -57,7 +59,6 @@ describe('/api/auth/logout', () => {
       where: { token: sha256('plain-refresh-token') },
     });
     expect(mocks.cookieJar.get('refresh_token')).toBe('');
-    expect(mocks.cookieJar.get('auth_kind')).toBe('');
   });
 
   it('无 cookie 时也返回成功（登出幂等）', async () => {

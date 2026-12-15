@@ -49,8 +49,10 @@ export interface ToolCallOutcome {
    */
   pendingApproval?: {
     toolId: string;
+    displayName?: string;
     host: string;
     params: unknown;
+    feishuPayloadMode?: ToolApprovalPolicy['feishuPayloadMode'];
     mcp?: ToolApprovalPolicy['mcp'];
   };
 }
@@ -335,8 +337,12 @@ export function createToolExecutionPipeline(
               summaryForDisplay: '等待用户确认',
               pendingApproval: {
                 toolId: spec.approval.toolId,
+                ...(spec.approval.displayName ? { displayName: spec.approval.displayName } : {}),
                 host: spec.approval.host,
                 params: validation.args,
+                ...(spec.approval.feishuPayloadMode
+                  ? { feishuPayloadMode: spec.approval.feishuPayloadMode }
+                  : {}),
                 ...(spec.approval.mcp ? { mcp: spec.approval.mcp } : {}),
               },
             };

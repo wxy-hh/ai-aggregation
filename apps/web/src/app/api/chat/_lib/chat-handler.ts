@@ -21,6 +21,7 @@ import {
   AGENT_MODEL,
   AGENT_PROVIDER,
   AGENT_SUMMARY_OUTPUT_LIMIT,
+  resolveDecisionStepOutputLimit,
   type AgentStepBudget,
 } from './agent/agent-config';
 import { type UserWebhookTool } from '@repo/db';
@@ -42,6 +43,7 @@ import {
   probeAgentEnvironment,
   AgentAdmissionConflictError,
   AgentAdmissionOverloadedError,
+  type AgentAdmissionGranted,
   type AgentQuotaSnapshot,
 } from './agent-admission';
 import { runAgent } from './agent/agent-runner';
@@ -56,6 +58,7 @@ import {
   ApprovalRejectedError,
   consumeApprovalToken,
 } from '@/lib/agent/approval-token';
+import { resolveFeishuPushTitle } from '@/lib/webhook/feishu-digest';
 import { createRootTrace, type ObservabilityTrace } from '@/lib/observability/langfuse-client';
 import {
   ChatCompletionLifecycle,
@@ -216,10 +219,12 @@ export function createChatHandler(config: ChatHandlerConfig) {
         const firstUser = messages.find((m) => m.role === 'user' && m.content.trim());
         const content = focusContent ?? lastAssistant?.content ?? '';
         if (!content.trim()) return undefined;
-        const title =
-          focusTitle ??
-          directoryTitle ??
-          (firstUser ? firstUser.content.trim().slice(0, 40) : '消息推送');
+        const title = resolveFeishuPushTitle({
+          focusTitle,
+          directoryTitle,
+          content,
+          firstUserPrompt: firstUser?.content,
+        });
         return { title, content };
       })();
 
@@ -315,7 +320,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
       // agent 运行时上下文：工具装配与调次统计全部内聚在运行时内部（Candidate 04 / ADR-0011），
       // 路由层只负责创建它并把 userId 交给它
       let agentTrace: ObservabilityTrace | null = null;
-      let verifiedResume: { nonce: string; hasPendingSteps: boolean } | null = null;
+      let verifiedResume: AgentAdmissionGranted['verifiedResume'] = null;
       const runRegistry = config.runRegistry ?? getDefaultRunRegistry();
       if (agent) {
         const admission = await admitAgentRequest({
@@ -468,11 +473,9 @@ export function createChatHandler(config: ChatHandlerConfig) {
           provider: effectiveProvider,
           model: modelName,
           messages,
-          // 单步上限 = 预留总量 / 实际步数，保证各步之和不超过预留
-          stepOutputLimit: Math.max(
-            1,
-            Math.floor(reservedSession.outputLimit / agentBudget.steps)
-          ),
+          // 决策步上限与预算基准解耦（4,096 tokens），同时受总预留输出限额动态封顶
+          stepOutputLimit: resolveDecisionStepOutputLimit(reservedSession.outputLimit),
+          totalOutputLimit: reservedSession.outputLimit,
           // 收尾步上限：在总预留限额与模型单次最大输出（8192）之间取合规值，确保长文研报不被截断
           summaryOutputLimit: Math.min(
             AGENT_SUMMARY_OUTPUT_LIMIT,
@@ -499,7 +502,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
                 resume: {
                   callId: approvalResume.callId,
                   toolName: approvalResume.toolName,
-                  params: approvalResume.params,
+                  params: verifiedResume.effectiveParams,
                   // 终态标志由服务端凭证签发时锁定，经验签读回；客户端无从传入
                   hasPendingSteps: verifiedResume.hasPendingSteps,
                 },

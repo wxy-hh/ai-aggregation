@@ -164,12 +164,16 @@ describe('对话页面入口命令', () => {
     expect(state.getCurrentConversation()?.messages[0]?.content).toBe('历史内容');
   });
 
-  it('?new=true 携带能力包与 agent 参数时同步绑定', () => {
+  it('?new=true 携带能力包与 agent 参数时同步绑定并对齐 DeepSeek 模型', () => {
     conversationOrchestrator.enterChatFromUrl('?new=true&pack=deep-research&agent=true');
 
     const current = useConversationsStore.getState().getCurrentConversation();
     expect(current?.capabilityPack).toBe('deep-research');
     expect(useSettingsStore.getState().agentModeEnabled).toBe(true);
+    expect(current?.provider).toBe('deepseek');
+    expect(current?.model).toBe('deepseek-flash');
+    expect(useChatStore.getState().provider).toBe('deepseek');
+    expect(useChatStore.getState().model).toBe('deepseek-flash');
   });
 
   it('?new=true 携带 goal 时返回草稿预填文本', () => {

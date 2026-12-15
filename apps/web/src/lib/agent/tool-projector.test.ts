@@ -78,6 +78,7 @@ describe('ToolStreamProjector 工具流投影适配器', () => {
 
     // 验证计费观测计数
     expect(outcome.searchCallsIncrement).toBe(1);
+    expect(outcome.hadIncompleteToolCall).toBe(false);
 
     // 验证动作规约
     expect(outcome.action).toEqual({
@@ -353,9 +354,85 @@ describe('ToolStreamProjector 工具流投影适配器', () => {
     expect(events).toHaveLength(2);
     // 非 web_search 不累加 searchCalls
     expect(outcome.searchCallsIncrement).toBe(0);
+    expect(outcome.hadIncompleteToolCall).toBe(false);
     expect(outcome.action).toEqual({
       type: 'deliver_answer',
       text: '完成处理',
     });
+  });
+
+  it('存在未闭合的 tool-input-start / delta（含混合闭合调用、id/toolCallId 回退与非字符串 id）→ 精准判定 hadIncompleteToolCall', async () => {
+    const withTextStream = makeFakeStream([
+      { type: 'text-delta', text: '我现在把报告推送到飞书。' },
+      { type: 'tool-input-start', id: 'call_cut_1', toolName: 'wh_feishu_bot' },
+      { type: 'tool-input-delta', id: 'call_cut_1', delta: '{"content":"很长但未闭合' },
+    ]);
+    const withTextOutcome = await projectDecisionStream(withTextStream, []);
+    expect(withTextOutcome.action).toEqual({
+      type: 'deliver_answer',
+      text: '我现在把报告推送到飞书。',
+    });
+    expect(withTextOutcome.hadIncompleteToolCall).toBe(true);
+
+    // 同一轮中一个工具完整闭合（call_ok），另一个（经空 id 回退 toolCallId=call_cut_2）未闭合 → 仍检出未闭合碎片
+    const mixedStream = makeFakeStream([
+      { type: 'tool-input-start', id: 'call_ok', toolName: 'web_fetch' },
+      { type: 'tool-call', toolCallId: 'call_ok', toolName: 'web_fetch' },
+      { type: 'tool-input-start', id: '', toolCallId: 'call_cut_2', toolName: 'wh_feishu_bot' },
+    ]);
+    const mixedOutcome = await projectDecisionStream(mixedStream, [
+      { toolCallId: 'call_ok', toolName: 'web_fetch', input: {} },
+    ]);
+    expect(mixedOutcome.hadIncompleteToolCall).toBe(true);
+
+    // 同一轮中一个工具完整闭合，另一个仅传 id（无 toolCallId）未闭合 → 必须检出未闭合碎片（防止 || 退化为 &&）
+    const mixedIdOnlyStream = makeFakeStream([
+      { type: 'tool-input-start', id: 'call_ok', toolName: 'web_fetch' },
+      { type: 'tool-call', toolCallId: 'call_ok', toolName: 'web_fetch' },
+      { type: 'tool-input-start', id: 'call_cut_3', toolName: 'wh_feishu_bot' },
+    ]);
+    const mixedIdOnlyOutcome = await projectDecisionStream(mixedIdOnlyStream, [
+      { toolCallId: 'call_ok', toolName: 'web_fetch', input: {} },
+    ]);
+    expect(mixedIdOnlyOutcome.hadIncompleteToolCall).toBe(true);
+
+    // 闭合工具调用旁若混入非字符串 id 噪声事件，不误判为未闭合字符串 toolCallId
+    const nonStringIdStream = makeFakeStream([
+      { type: 'tool-input-start', id: 'call_ok', toolName: 'web_fetch' },
+      { type: 'tool-call', toolCallId: 'call_ok', toolName: 'web_fetch' },
+      { type: 'tool-input-delta', id: 123 as unknown as string, delta: 'noise' },
+    ]);
+    const nonStringOutcome = await projectDecisionStream(nonStringIdStream, [
+      { toolCallId: 'call_ok', toolName: 'web_fetch', input: {} },
+    ]);
+    expect(nonStringOutcome.hadIncompleteToolCall).toBe(false);
+
+    // 无 id 裸 delta 且 rawToolCalls 为空时同样检出
+    const noIdStream = makeFakeStream([
+      { type: 'tool-input-delta', delta: '{"text":"cut' },
+    ]);
+    const noIdOutcome = await projectDecisionStream(noIdStream, []);
+    expect(noIdOutcome.action).toEqual({ type: 'empty_finish' });
+    expect(noIdOutcome.hadIncompleteToolCall).toBe(true);
+  });
+
+  it('正常闭合工具调用或 providerExecuted 工具输入碎片 → hadIncompleteToolCall 为 false', async () => {
+    const closedStream = makeFakeStream([
+      { type: 'tool-input-start', toolCallId: 'call_ok_1', toolName: 'wh_feishu_bot' },
+      { type: 'tool-input-delta', toolCallId: 'call_ok_1', delta: '{}' },
+      { type: 'tool-call', toolCallId: 'call_ok_1', toolName: 'wh_feishu_bot' },
+    ]);
+    const closedOutcome = await projectDecisionStream(closedStream, [
+      { toolCallId: 'call_ok_1', toolName: 'wh_feishu_bot', input: {} },
+    ]);
+    expect(closedOutcome.hadIncompleteToolCall).toBe(false);
+    expect(closedOutcome.action.type).toBe('execute_local_tools');
+
+    const providerStream = makeFakeStream([
+      { type: 'tool-input-start', id: 'ws_1', toolName: 'web_search', providerExecuted: true },
+      { type: 'text-delta', text: '直接作答' },
+    ]);
+    const providerOutcome = await projectDecisionStream(providerStream, []);
+    expect(providerOutcome.hadIncompleteToolCall).toBe(false);
   });
 });

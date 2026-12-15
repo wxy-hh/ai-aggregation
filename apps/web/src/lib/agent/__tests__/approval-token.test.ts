@@ -206,5 +206,9 @@ describe('审批凭证与 MCP 配置指纹绑定（工单 05）', () => {
         params: {},
       })
     ).toThrow(ApprovalRejectedError);
+
+    const customErr = new ApprovalRejectedError('params_too_large', '自定义 20 KB 超限提示');
+    expect(customErr.message).toBe('自定义 20 KB 超限提示');
+    expect(customErr.status).toBe(400);
   });
 });

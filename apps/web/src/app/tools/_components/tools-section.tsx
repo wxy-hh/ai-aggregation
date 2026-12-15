@@ -57,8 +57,8 @@ const MAX_TOOLS_LIMIT = 10;
 
 export function ToolsSection() {
   const user = useAuthStore((s) => s.user);
-  const accessToken = useAuthStore((s) => s.accessToken);
   const authStatus = useAuthStore((s) => s.status);
+  const userId = user ? user.id : null;
 
   const [tools, setTools] = useState<SanitizedAgentTool[]>([]);
   /**
@@ -87,9 +87,9 @@ export function ToolsSection() {
   const [deletingTool, setDeletingTool] = useState<SanitizedAgentTool | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // 加载工具列表（连同各工具调用指标，一次请求取回）
+  // 加载工具列表（连同各工具调用指标，一次请求取回；不依赖短生命周期 accessToken）
   const loadTools = useCallback(async () => {
-    if (!accessToken || authStatus !== 'ready') {
+    if (!userId || authStatus !== 'ready') {
       setLoading(false);
       return;
     }
@@ -107,7 +107,7 @@ export function ToolsSection() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, authStatus]);
+  }, [userId, authStatus]);
 
   useEffect(() => {
     void loadTools();
@@ -232,7 +232,7 @@ export function ToolsSection() {
   const isLimitReached = tools.length >= MAX_TOOLS_LIMIT;
 
   // 未登录用户展示提示卡片
-  if (!accessToken) {
+  if (!userId) {
     return (
       <div className={cn(GLASS_CARD, 'p-6 sm:p-8')}>
         <div className="flex items-center gap-3">

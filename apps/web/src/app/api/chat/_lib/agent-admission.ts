@@ -33,6 +33,12 @@ import {
 import { createAgentRuntimeContext, type AgentRuntimeContextOptions } from './agent/runtime-context';
 import { createAgentRuntimeScope, type AgentRuntimeScope } from './agent/runtime-scope';
 import { ApprovalRejectedError, verifyApprovalToken } from '@/lib/agent/approval-token';
+import { validateToolArgs } from '@/lib/agent/registry';
+import {
+  buildFeishuTextPayload,
+  checkFeishuPayloadByteLimit,
+  isFeishuWebhookHost,
+} from '@/lib/webhook/feishu-digest';
 import type { RunRegistry } from './agent/run-registry';
 
 /** 准入早段的可用额度快照：探针门槛与步数预算共用同一份读取结果 */
@@ -93,8 +99,12 @@ export interface AgentAdmissionGranted {
   readonly budget: AgentStepBudget;
   /** 运行时所有权 scope：交接前由调用方释放，交接后由执行期唯一释放 */
   readonly scope: AgentRuntimeScope;
-  /** 审批恢复验签结果（含服务端签发的终态标志）；非审批恢复请求为 null */
-  readonly verifiedResume: { nonce: string; hasPendingSteps: boolean } | null;
+  /** 审批恢复验签结果（含服务端签发的终态标志与最终生效参数）；非审批恢复请求为 null */
+  readonly verifiedResume: {
+    nonce: string;
+    hasPendingSteps: boolean;
+    effectiveParams: Record<string, unknown>;
+  } | null;
 }
 
 /**
@@ -182,17 +192,22 @@ export async function admitAgentRequest(input: AgentAdmissionInput): Promise<Age
       });
     }
 
-    // 5. 审批恢复验签（ADR-0041 §4）：先验签名/绑定/有效期，再确认工具仍可用
-    let verifiedResume: { nonce: string; hasPendingSteps: boolean } | null = null;
+    // 5. 审批恢复验签（ADR-0041 §4 / ADR-0092）：先验签名/绑定/有效期，再确认工具仍可用与编辑边界
+    let verifiedResume: {
+      nonce: string;
+      hasPendingSteps: boolean;
+      effectiveParams: Record<string, unknown>;
+    } | null = null;
     if (input.approvalResume) {
       // 工具已停用、删除或不再需要审批：没有可绑定的工具身份，直接视为不可用
-      const resumeApproval = runtime.registry.get(input.approvalResume.toolName)?.approval;
-      if (!resumeApproval) {
+      const resumeTool = runtime.registry.get(input.approvalResume.toolName);
+      const resumeApproval = resumeTool?.approval;
+      if (!resumeTool || !resumeApproval) {
         throw new ApprovalRejectedError('tool_unavailable');
       }
       // 工具 ID、目标域名与 MCP 配置指纹全部取自当前服务端配置与快照，不接受请求体传入；
       // 修改 URL / 鉴权 / 刷新 Schema / 停用 Server / 改策略后旧凭证一律失效
-      verifiedResume = verifyApprovalToken(input.approvalResume.token, {
+      const verified = verifyApprovalToken(input.approvalResume.token, {
         userId,
         scope: input.approvalScope,
         toolName: input.approvalResume.toolName,
@@ -209,6 +224,43 @@ export async function admitAgentRequest(input: AgentAdmissionInput): Promise<Age
             }
           : {}),
       });
+
+      let effectiveParams = input.approvalResume.params;
+      if (input.approvalResume.editedText !== undefined) {
+        // 仅允许非 MCP 的飞书文本工具在发前就地编辑正文（ADR-0092）
+        if (
+          resumeApproval.mcp ||
+          !resumeApproval.feishuPayloadMode ||
+          !isFeishuWebhookHost(resumeApproval.host)
+        ) {
+          throw new ApprovalRejectedError('invalid', '仅支持在发送前就地修改飞书群机器人纯文本消息');
+        }
+        const editedText = input.approvalResume.editedText;
+        if (!editedText.trim()) {
+          throw new ApprovalRejectedError('invalid', '发送内容不能为空');
+        }
+        effectiveParams = buildFeishuTextPayload(
+          input.approvalResume.params,
+          editedText,
+          resumeApproval.feishuPayloadMode
+        );
+        const byteCheck = checkFeishuPayloadByteLimit(JSON.stringify(effectiveParams));
+        if (!byteCheck.ok) {
+          throw new ApprovalRejectedError(
+            'params_too_large',
+            `编辑后的飞书消息超过 20 KB（当前 ${byteCheck.bytes.toLocaleString('en-US')} 字节），请精简后再试`
+          );
+        }
+        const argCheck = validateToolArgs(resumeTool, effectiveParams);
+        if (!argCheck.ok) {
+          throw new ApprovalRejectedError('invalid', argCheck.reason);
+        }
+      }
+
+      verifiedResume = {
+        ...verified,
+        effectiveParams,
+      };
     }
 
     // 6. 过载与容量守卫（ADR-0061 / 工单 06）：必须在配额预留之前拒绝

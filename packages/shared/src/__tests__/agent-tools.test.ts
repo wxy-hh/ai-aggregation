@@ -56,4 +56,18 @@ describe('toolCallRecordSchema（工单 P0a-01：durationMs 校验）', () => {
       })
     ).toThrow();
   });
+
+  it('displayName 可选：非空字符串通过、空串拒绝', () => {
+    const withName = toolCallRecordSchema.parse({
+      ...baseRecord,
+      displayName: '飞书群机器人',
+    });
+    expect(withName.displayName).toBe('飞书群机器人');
+    expect(() =>
+      toolCallRecordSchema.parse({
+        ...baseRecord,
+        displayName: '',
+      })
+    ).toThrow();
+  });
 });

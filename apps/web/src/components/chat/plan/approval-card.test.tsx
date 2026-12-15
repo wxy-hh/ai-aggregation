@@ -243,3 +243,167 @@ describe('ApprovalCard MCP 标识、倒计时与窄屏热区（工单 05 / TC03�
       .toBe('https://example.com/hook/abcd****');
   });
 });
+
+describe('ApprovalCard 单卡闭环 (A1) 与飞书就地编辑/补发 (B1 / ADR-0092)', () => {
+  const feishuPending: MessageApproval = {
+    callId: 'call-f1',
+    toolName: 'wh_feishu_bot',
+    toolDisplayName: '飞书群机器人',
+    host: 'open.feishu.cn',
+    params: { msg_type: 'text', content: JSON.stringify({ text: '【报告】\n初始飞书正文' }) },
+    token: 'tok-feishu',
+    expiresAt: Date.now() + 10 * 60 * 1000,
+    status: 'pending',
+  };
+
+  it('待确认态展示中文工具名、发前编辑改稿后确认传递 editedText，清空正文禁用确认', () => {
+    const onConfirm = vi.fn();
+    render(<ApprovalCard approval={feishuPending} onConfirm={onConfirm} onReject={vi.fn()} />);
+
+    expect(screen.getByText('飞书群机器人')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('approval-edit-inline'));
+    const textarea = screen.getByTestId('approval-edit-textarea') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('【报告】\n初始飞书正文');
+    expect(screen.getByTestId('approval-edit-bytes').textContent).toContain('/ 20 KB');
+
+    // 清空文本，即使切回完成编辑，确认按钮仍禁用（防绕过 Bug 回归）
+    fireEvent.change(textarea, { target: { value: '   ' } });
+    expect(screen.getByTestId('approval-confirm')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('approval-edit-inline'));
+    expect(screen.getByTestId('approval-edit-empty-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('approval-confirm')).toBeDisabled();
+
+    // 恢复编辑后填写超 20 KB 同样禁用
+    fireEvent.click(screen.getByTestId('approval-edit-inline'));
+    const textareaAgain = screen.getByTestId('approval-edit-textarea');
+    fireEvent.change(textareaAgain, { target: { value: '超'.repeat(7000) } });
+    expect(screen.getByTestId('approval-confirm')).toBeDisabled();
+
+    // 改为合法正文后点确认，传递 { editedText }
+    fireEvent.change(textareaAgain, { target: { value: '【报告】\n人工微调正文' } });
+    expect(screen.getByTestId('approval-confirm')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('approval-confirm'));
+    expect(onConfirm).toHaveBeenCalledWith('call-f1', { editedText: '【报告】\n人工微调正文' });
+  });
+
+  it('单卡成功回执：展示人话回执、时间与耗时，折叠正文与技术详情，并支持卡内带原文补发或让 AI 改写', async () => {
+    const onResendFeishu = vi.fn(async () => ({ ok: true, summary: '调用成功 (HTTP 200)' }));
+    const onEditResend = vi.fn();
+    const succeededApproval: MessageApproval = {
+      ...feishuPending,
+      status: 'confirmed',
+      execution: {
+        state: 'succeeded',
+        summary: '调用成功 (HTTP 200)',
+        durationMs: 420,
+        completedAt: new Date(2026, 11, 15, 16, 8).getTime(),
+        sentText: '【报告】\n已发送终稿正文',
+      },
+    };
+
+    render(
+      <ApprovalCard
+        approval={succeededApproval}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+        onResendFeishu={onResendFeishu}
+        onEditResend={onEditResend}
+      />
+    );
+
+    const receipt = screen.getByTestId('approval-receipt');
+    expect(receipt.textContent).toContain('已发送到「飞书群机器人」');
+    expect(receipt.textContent).toContain('0.4s');
+    // 正文与技术详情默认折叠
+    expect(screen.queryByTestId('approval-sent-content')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('approval-tech-details')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('approval-toggle-content'));
+    expect(screen.getByTestId('approval-sent-content').textContent).toContain('已发送终稿正文');
+    fireEvent.click(screen.getByTestId('approval-toggle-tech'));
+    expect(screen.getByTestId('approval-tech-details').textContent).toContain('wh_feishu_bot');
+
+    // 打开补发编辑面板：显式警示不覆盖旧消息、预填已发送正文
+    fireEvent.click(screen.getByTestId('approval-edit-resend'));
+    const panel = screen.getByTestId('approval-resend-panel');
+    expect(panel.textContent).toContain('不会覆盖已送达的那条');
+    const resendInput = screen.getByTestId('approval-resend-textarea') as HTMLTextAreaElement;
+    expect(resendInput.value).toBe('【报告】\n已发送终稿正文');
+
+    // 让 AI 重新改写触发 onEditResend
+    fireEvent.click(screen.getByTestId('approval-ask-ai-rewrite'));
+    expect(onEditResend).toHaveBeenCalledTimes(1);
+
+    // 提交直发补发
+    fireEvent.change(resendInput, { target: { value: '【报告】\n直发补发新版' } });
+    fireEvent.click(screen.getByTestId('approval-resend-submit'));
+    await waitFor(() => expect(onResendFeishu).toHaveBeenCalledWith('【报告】\n直发补发新版'));
+  });
+
+  it('单卡失败回执直接展示人话失败原因并提供直发重发', () => {
+    const failedApproval: MessageApproval = {
+      ...feishuPending,
+      status: 'confirmed',
+      execution: {
+        state: 'failed',
+        summary: '飞书机器人安全设置「自定义关键词」未命中',
+        durationMs: 180,
+        completedAt: Date.now(),
+        sentText: '缺关键词的文本',
+      },
+    };
+    render(
+      <ApprovalCard
+        approval={failedApproval}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+        onResendFeishu={vi.fn(async () => ({ ok: true, summary: 'ok' }))}
+      />
+    );
+    const receipt = screen.getByTestId('approval-receipt');
+    expect(receipt.textContent).toContain('发送到「飞书群机器人」失败');
+    expect(receipt.textContent).toContain('自定义关键词');
+    expect(screen.getByTestId('approval-edit-resend').textContent).toContain('修改并重新发送');
+  });
+
+  it('耗时 0ms 与 1024 字节格式化边界精确渲染', () => {
+    // 1. 待确认态恰等于 1024 字节时显示 KB 而非 B（验证 < 1024 边界）
+    const baseTextLen = Buffer.byteLength(
+      JSON.stringify({ msg_type: 'text', content: JSON.stringify({ text: '' }) }),
+      'utf8'
+    );
+    const exactKbApproval: MessageApproval = {
+      ...feishuPending,
+      params: { msg_type: 'text', content: JSON.stringify({ text: 'a'.repeat(1024 - baseTextLen) }) },
+    };
+    render(<ApprovalCard approval={exactKbApproval} onConfirm={vi.fn()} onReject={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('approval-edit-inline'));
+    expect(screen.getByTestId('approval-edit-bytes').textContent).toBe('1.0 KB / 20 KB');
+
+    // 2. 已确认态：completedAt / durationMs 为 0 与缺失态均安全显示
+    render(
+      <ApprovalCard
+        approval={{
+          ...feishuPending,
+          status: 'confirmed',
+          execution: {
+            state: 'succeeded',
+            summary: '调用成功',
+            durationMs: 0,
+            completedAt: new Date(2026, 11, 15, 9, 5).getTime(),
+            sentText: '短',
+          },
+          resends: [{ id: 'r1', status: 'succeeded', text: '补发', sentAt: Number.NaN }],
+        }}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+      />
+    );
+    const receipts = screen.getAllByTestId('approval-receipt');
+    expect(receipts[0].textContent).toContain('09:05');
+    expect(receipts[0].textContent).toContain('耗时 0.0s');
+    // 非法 NaN 时间戳应返回空（不得渲染出 NaN:NaN）
+    const resendRecord = screen.getByTestId('approval-resend-record');
+    expect(resendRecord.textContent).not.toContain('NaN');
+  });
+});

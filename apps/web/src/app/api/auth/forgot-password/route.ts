@@ -6,6 +6,7 @@ import { forgotPasswordSchema } from '@/schemas/auth.schema';
 import { ApiError, createSuccessResponse } from '@/lib/api/responses';
 import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
 import { hashResetToken } from '@/lib/auth/jwt';
+import { getOriginFromRequest } from '@/lib/auth/origin';
 import { getMailer } from '@/lib/mail/mailer';
 
 // 重置 Token 5 分钟有效
@@ -63,7 +64,7 @@ export async function POST(req: NextRequest) {
       });
 
       const appUrl =
-        process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '') || req.nextUrl.origin;
+        process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/+$/, '') || getOriginFromRequest(req);
       const resetUrl = `${appUrl}/reset-password?token=${token}`;
 
       try {

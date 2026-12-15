@@ -19,13 +19,14 @@ vi.mock('@/lib/api/agent-runs', () => ({
   deleteAgentRun: (...args: any[]) => mockDeleteAgentRun(...args),
 }));
 
+const authMockState = {
+  accessToken: 'mock_token' as string | null,
+  status: 'ready' as 'ready' | 'bootstrapping',
+  user: { id: 'u_1', username: 'testuser' } as { id: string; username: string } | null,
+};
+
 vi.mock('@/stores/auth-store', () => ({
-  useAuthStore: (selector: any) =>
-    selector({
-      accessToken: 'mock_token',
-      status: 'ready',
-      user: { id: 'u_1', username: 'testuser' },
-    }),
+  useAuthStore: (selector: any) => selector(authMockState),
 }));
 
 const sampleRuns = [
@@ -79,6 +80,9 @@ const sampleRuns = [
 describe('AgentRunHistoryView (工单 02)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authMockState.accessToken = 'mock_token';
+    authMockState.status = 'ready';
+    authMockState.user = { id: 'u_1', username: 'testuser' };
   });
 
   it('成功拉取并渲染任务列表与统计信息', async () => {
@@ -219,5 +223,18 @@ describe('AgentRunHistoryView (工单 02)', () => {
     await waitFor(() => {
       expect(mockDeleteAgentRun).toHaveBeenCalledWith('run_1');
     });
+  });
+
+  it('认证尚未就绪或用户缺失时不发起拉取运行记录请求', async () => {
+    authMockState.status = 'bootstrapping';
+    const { rerender } = render(<AgentRunHistoryView />);
+    await Promise.resolve();
+    expect(mockFetchAgentRuns).not.toHaveBeenCalled();
+
+    authMockState.status = 'ready';
+    authMockState.user = null;
+    rerender(<AgentRunHistoryView />);
+    await Promise.resolve();
+    expect(mockFetchAgentRuns).not.toHaveBeenCalled();
   });
 });

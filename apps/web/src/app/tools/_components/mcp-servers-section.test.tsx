@@ -35,7 +35,7 @@ vi.mock('@/stores/auth-store', () => {
   const useAuthStore = (selector: (state: Record<string, unknown>) => unknown) =>
     selector(state());
   useAuthStore.getState = state;
-  return { useAuthStore };
+  return { useAuthStore, getPendingAuthBootstrap: () => null };
 });
 
 vi.mock('@/lib/api/mcp-servers', () => ({
@@ -176,13 +176,20 @@ describe('McpServersSection MCP 服务器板块', () => {
     });
   });
 
-  it('未登录时展示登录引导而非表单', async () => {
+  it('未登录或认证尚未就绪时不发起 MCP 列表请求并展示登录引导', async () => {
+    mocks.user = null;
     mocks.accessToken = null;
 
-    render(<McpServersSection />);
+    const { rerender } = render(<McpServersSection />);
 
     expect(await screen.findByText('登录后即可管理您的 MCP 服务器')).toBeTruthy();
     expect(screen.queryByLabelText('服务器地址')).toBeNull();
+    expect(mocks.fetchServers).not.toHaveBeenCalled();
+
+    mocks.user = { id: 'user_1', username: 'u1' };
+    mocks.status = 'bootstrapping';
+    rerender(<McpServersSection />);
+    expect(mocks.fetchServers).not.toHaveBeenCalled();
   });
 
   it('已达 10 个服务器上限时计数徽标显示 10 / 10 且新增按钮禁用并提示上限', async () => {

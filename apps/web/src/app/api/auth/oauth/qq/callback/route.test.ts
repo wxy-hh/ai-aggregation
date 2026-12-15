@@ -25,9 +25,14 @@ vi.mock('@repo/db', () => ({
 }));
 
 vi.mock('@/lib/auth/oauth', () => ({
+  generateOAuthState: vi.fn(() => 'state-1'),
+  getQQAuthUrl: vi.fn(() => 'https://graph.qq.com/oauth2.0/authorize?state=state-1'),
   getQQAccessToken: mocks.getQQAccessToken,
   getQQOpenId: mocks.getQQOpenId,
   getQQUserInfo: mocks.getQQUserInfo,
+  getWechatAuthUrl: vi.fn(),
+  getWechatAccessToken: vi.fn(),
+  getWechatUserInfo: vi.fn(),
 }));
 
 vi.mock('next/headers', () => ({
@@ -42,12 +47,19 @@ vi.mock('next/headers', () => ({
 
 import { GET } from './route';
 
-function callbackRequest(query = '?code=code-1&state=state-1', cookieState = 'state-1') {
+function callbackRequest(
+  query = '?code=code-1&state=state-1',
+  cookieState: string | null = 'state-1',
+  redirectPath: string | null = null
+) {
   const req = new NextRequest(`http://localhost/api/auth/oauth/qq/callback${query}`, {
     method: 'GET',
   });
   if (cookieState) {
-    req.cookies.set('oauth_state', cookieState);
+    req.cookies.set(
+      'oauth_state_qq',
+      JSON.stringify({ state: cookieState, redirect: redirectPath })
+    );
   }
   req.headers.set('host', 'app.example.com');
   return req;
@@ -57,7 +69,7 @@ function sha256(value: string) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-describe('GET /api/auth/oauth/qq/callback', () => {
+describe('GET /api/auth/oauth/qq/callback（统一 HTTP 302 流程，遵循 ADR-0091）', () => {
   beforeEach(() => {
     mocks.cookieJar.clear();
     for (const mock of [
@@ -79,7 +91,7 @@ describe('GET /api/auth/oauth/qq/callback', () => {
     mocks.refreshTokenCreate.mockResolvedValue({ id: 'token_1' });
   });
 
-  it('已绑定账号被停用时拒绝签发会话并向父窗口发送 account_disabled 错误', async () => {
+  it('已绑定账号被停用时拒绝签发会话并 302 重定向到 account_disabled 错误提示', async () => {
     mocks.oauthFindUnique.mockResolvedValue({
       id: 'oauth_1',
       user: { id: 'user_1', role: 'user', status: 'disabled' },
@@ -87,18 +99,16 @@ describe('GET /api/auth/oauth/qq/callback', () => {
 
     const response = await GET(callbackRequest());
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-type')).toContain('text/html');
-
-    const html = await response.text();
-    expect(html).toContain('QQ_AUTH_ERROR');
-    expect(html).toContain('account_disabled');
-    expect(html).toContain('window.opener.postMessage');
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(
+      'https://app.example.com/login?error=account_disabled'
+    );
     expect(mocks.refreshTokenCreate).not.toHaveBeenCalled();
     expect(mocks.oauthUpdate).not.toHaveBeenCalled();
+    expect(mocks.cookieJar.get('oauth_state_qq')).toBe('');
   });
 
-  it('已绑定账号正常时签发会话，返回 QQ_AUTH_SUCCESS 并写入摘要', async () => {
+  it('已绑定账号正常时签发会话，无回跳意图默认 302 至 /chat，refresh token 以摘要落库', async () => {
     mocks.oauthFindUnique.mockResolvedValue({
       id: 'oauth_1',
       user: { id: 'user_1', role: 'user', status: 'active' },
@@ -106,17 +116,26 @@ describe('GET /api/auth/oauth/qq/callback', () => {
 
     const response = await GET(callbackRequest());
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-type')).toContain('text/html');
-
-    const html = await response.text();
-    expect(html).toContain('QQ_AUTH_SUCCESS');
-    expect(html).toContain('window.opener.postMessage');
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.example.com/chat');
 
     const plainToken = mocks.cookieJar.get('refresh_token');
     const stored = mocks.refreshTokenCreate.mock.calls[0][0].data.token as string;
     expect(plainToken).toBeTruthy();
     expect(stored).toBe(sha256(plainToken!));
+    expect(mocks.cookieJar.get('oauth_state_qq')).toBe('');
+  });
+
+  it('携带安全 redirect 时登录后 302 回跳至来源页面', async () => {
+    mocks.oauthFindUnique.mockResolvedValue({
+      id: 'oauth_1',
+      user: { id: 'user_1', role: 'user', status: 'active' },
+    });
+
+    const response = await GET(callbackRequest('?code=code-1&state=state-1', 'state-1', '/profile'));
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.example.com/profile');
   });
 
   it('未绑定账号的新用户首次授权时静默建号，升级 https 头像并签发会话', async () => {
@@ -134,10 +153,8 @@ describe('GET /api/auth/oauth/qq/callback', () => {
 
     const response = await GET(callbackRequest());
 
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain('QQ_AUTH_SUCCESS');
-
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.example.com/chat');
     expect(mocks.userCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -148,34 +165,33 @@ describe('GET /api/auth/oauth/qq/callback', () => {
     );
   });
 
-  it('state 不匹配时返回 oauth_state_mismatch 错误', async () => {
+  it('state 不匹配时 302 重定向到 oauth_state_mismatch 并清理 state cookie', async () => {
     const response = await GET(callbackRequest('?code=code-1&state=wrong-state', 'state-1'));
 
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain('QQ_AUTH_ERROR');
-    expect(html).toContain('oauth_state_mismatch');
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(
+      'https://app.example.com/login?error=oauth_state_mismatch'
+    );
+    expect(mocks.cookieJar.get('oauth_state_qq')).toBe('');
     expect(mocks.refreshTokenCreate).not.toHaveBeenCalled();
   });
 
-  it('缺少 code 时返回 no_code 错误（用户取消授权）', async () => {
+  it('缺少 code 时 302 重定向到 no_code', async () => {
     const response = await GET(callbackRequest('?state=state-1', 'state-1'));
 
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain('QQ_AUTH_ERROR');
-    expect(html).toContain('no_code');
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://app.example.com/login?error=no_code');
     expect(mocks.refreshTokenCreate).not.toHaveBeenCalled();
   });
 
-  it('上游接口异常时返回 oauth_failed 错误', async () => {
+  it('上游接口异常时 302 重定向到 oauth_failed', async () => {
     mocks.getQQAccessToken.mockRejectedValue(new Error('QQ 服务不可用'));
 
     const response = await GET(callbackRequest());
 
-    expect(response.status).toBe(200);
-    const html = await response.text();
-    expect(html).toContain('QQ_AUTH_ERROR');
-    expect(html).toContain('oauth_failed');
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe(
+      'https://app.example.com/login?error=oauth_failed'
+    );
   });
 });

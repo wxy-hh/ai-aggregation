@@ -12,7 +12,7 @@ import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
+import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { validateWebhookUrl } from '@/lib/webhook/validation';
 import { CALL_NAME_REGEX } from '@/schemas/agent-tool-constants';
 import { createProvider } from '@repo/providers';
@@ -122,7 +122,7 @@ export async function POST(req: NextRequest) {
     const user = await getCurrentUser(req);
 
     // 用户级限流（fail-closed）
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.agentToolsCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.agentToolsCrud, user.id);
     if (limited) {
       return limited;
     }

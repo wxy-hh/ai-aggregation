@@ -1,6 +1,6 @@
-/** 客户端认证 API 封装 */
+/** 客户端认证传输适配器（纯 HTTP 层，不依赖 store，避免循环引用） */
 
-interface User {
+export interface AuthUser {
   id: string;
   username: string;
   email: string | null;
@@ -8,22 +8,59 @@ interface User {
   avatar: string | null;
   role: string;
   tokens?: number;
+  memorySearchEnabled?: boolean;
   emailVerified: string | null;
   createdAt?: string;
 }
 
-interface AuthResponse {
+export type AuthApiErrorKind =
+  | 'unauthorized'
+  | 'forbidden'
+  | 'locked'
+  | 'rate_limited'
+  | 'transient'
+  | 'client_error';
+
+/** 结构化认证传输错误：保留 HTTP 状态码、业务错误码与故障分类 */
+export class AuthApiError extends Error {
+  public readonly status: number | null;
+  public readonly errorCode?: string;
+  public readonly kind: AuthApiErrorKind;
+
+  constructor(
+    message: string,
+    options: {
+      status: number | null;
+      errorCode?: string;
+      kind: AuthApiErrorKind;
+    }
+  ) {
+    super(message);
+    this.name = 'AuthApiError';
+    this.status = options.status;
+    this.errorCode = options.errorCode;
+    this.kind = options.kind;
+  }
+}
+
+interface AuthResponse<T = { user?: AuthUser; accessToken?: string }> {
   success: boolean;
-  data?: {
-    user?: User;
-    accessToken?: string;
-  };
+  data?: T;
   error?: string;
   errorCode?: string;
   message?: string;
 }
 
 const AUTH_REQUEST_TIMEOUT_MS = 8_000;
+
+function classifyHttpError(status: number): AuthApiErrorKind {
+  if (status === 401) return 'unauthorized';
+  if (status === 403) return 'forbidden';
+  if (status === 423) return 'locked';
+  if (status === 429) return 'rate_limited';
+  if (status >= 500) return 'transient';
+  return 'client_error';
+}
 
 async function request<T = AuthResponse>(
   url: string,
@@ -53,26 +90,43 @@ async function request<T = AuthResponse>(
       signal: controller.signal,
     });
 
-    const data = await res.json();
+    const data = (await res.json().catch(() => ({}))) as AuthResponse;
 
     if (!res.ok) {
-      throw new Error((data as AuthResponse).error || `请求失败: ${res.status}`);
+      throw new AuthApiError(data.error || `请求失败: ${res.status}`, {
+        status: res.status,
+        errorCode: data.errorCode,
+        kind: classifyHttpError(res.status),
+      });
     }
 
-    return data;
+    return data as T;
   } catch (error) {
-    if (timedOut) {
-      throw new Error('网络连接超时，请稍后重试');
+    if (error instanceof AuthApiError) {
+      throw error;
     }
-    throw error;
+    if (timedOut) {
+      throw new AuthApiError('网络连接超时，请稍后重试', {
+        status: null,
+        kind: 'transient',
+      });
+    }
+    // 浏览器主动取消（非超时）与底层网络异常统一归类为瞬态故障，绝不误判为会话失效
+    throw new AuthApiError(
+      error instanceof Error && error.message ? error.message : '网络请求失败，请稍后重试',
+      {
+        status: null,
+        kind: 'transient',
+      }
+    );
   } finally {
     clearTimeout(timer);
     callerSignal?.removeEventListener('abort', forwardAbort);
   }
 }
 
-/** 请求中自动附带 Access Token */
-function authHeaders(accessToken: string): HeadersInit {
+/** 请求中附带 Access Token */
+function bearerHeaders(accessToken: string): HeadersInit {
   return { Authorization: `Bearer ${accessToken}` };
 }
 
@@ -107,20 +161,21 @@ export const authApi = {
 
   async getMe(accessToken: string) {
     return request('/api/auth/me', {
-      headers: authHeaders(accessToken),
+      headers: bearerHeaders(accessToken),
     });
   },
 
   async refresh() {
-    return request<{ accessToken?: string }>('/api/auth/refresh', {
+    return request<AuthResponse<{ user?: AuthUser; accessToken?: string }>>('/api/auth/refresh', {
       method: 'POST',
     });
   },
 
-  /** 发送邮箱验证码（注册验证 / 绑定邮箱两处复用；忘记密码走重置链接） */
-  async sendEmailCode(purpose: 'register' | 'bind', email: string) {
+  /** 发送邮箱验证码；bind 用途必须附带当前会话 accessToken */
+  async sendEmailCode(purpose: 'register' | 'bind', email: string, accessToken?: string) {
     return request('/api/auth/email/send-code', {
       method: 'POST',
+      headers: accessToken ? bearerHeaders(accessToken) : undefined,
       body: JSON.stringify({ purpose, email }),
     });
   },

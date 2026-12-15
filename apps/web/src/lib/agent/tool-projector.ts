@@ -62,6 +62,8 @@ export interface RawToolCall {
 export interface ProjectorOutcome {
   action: StepAction;
   searchCallsIncrement: number;
+  /** 流中存在未闭合的本地工具调用输入碎片（典型如输出触顶截断导致工具参数 JSON 未写完） */
+  hadIncompleteToolCall: boolean;
 }
 
 /** 投影配置项 */
@@ -109,6 +111,9 @@ export async function projectDecisionStream(
   let decisionBufferedText = '';
   let sawProviderExecuted = false;
   let searchCallsIncrement = 0;
+  let sawLocalToolInput = false;
+  const startedToolInputIds = new Set<string>();
+  const completedLocalToolIds = new Set<string>();
 
   for await (const rawPart of decisionStream) {
     if (!rawPart || typeof rawPart !== 'object') {
@@ -117,6 +122,7 @@ export async function projectDecisionStream(
 
     const part = rawPart as {
       type?: string;
+      id?: string;
       text?: string;
       toolCallId?: string;
       toolName?: string;
@@ -125,6 +131,22 @@ export async function projectDecisionStream(
 
     if (part.type === 'text-delta' && typeof part.text === 'string') {
       decisionBufferedText += part.text;
+    }
+
+    // 捕获本地工具调用流式拼装过程（AI SDK v6 通常用 id，兼容 toolCallId）
+    if (
+      (part.type === 'tool-input-start' || part.type === 'tool-input-delta') &&
+      !isProviderExecuted(rawPart)
+    ) {
+      sawLocalToolInput = true;
+      const inputId = part.id || part.toolCallId;
+      if (typeof inputId === 'string') {
+        startedToolInputIds.add(inputId);
+      }
+    }
+
+    if (part.type === 'tool-call' && !isProviderExecuted(rawPart) && part.toolCallId) {
+      completedLocalToolIds.add(part.toolCallId);
     }
 
     if (part.type === 'tool-call' && isProviderExecuted(rawPart)) {
@@ -168,6 +190,16 @@ export async function projectDecisionStream(
       input: call.input,
     }));
 
+  const completedIds = new Set([
+    ...completedLocalToolIds,
+    ...localCalls.map((c) => c.toolCallId),
+  ]);
+  const hadIncompleteToolCall =
+    sawLocalToolInput &&
+    (startedToolInputIds.size > 0
+      ? [...startedToolInputIds].some((id) => !completedIds.has(id))
+      : localCalls.length === 0);
+
   // 根据本地工具与缓冲文本规约步骤动作
   if (localCalls.length === 0) {
     if (decisionBufferedText) {
@@ -177,6 +209,7 @@ export async function projectDecisionStream(
           text: decisionBufferedText,
         },
         searchCallsIncrement,
+        hadIncompleteToolCall,
       };
     }
 
@@ -190,6 +223,7 @@ export async function projectDecisionStream(
           },
         },
         searchCallsIncrement,
+        hadIncompleteToolCall,
       };
     }
 
@@ -198,6 +232,7 @@ export async function projectDecisionStream(
         type: 'empty_finish',
       },
       searchCallsIncrement,
+      hadIncompleteToolCall,
     };
   }
 
@@ -208,5 +243,6 @@ export async function projectDecisionStream(
       localCalls,
     },
     searchCallsIncrement,
+    hadIncompleteToolCall,
   };
 }

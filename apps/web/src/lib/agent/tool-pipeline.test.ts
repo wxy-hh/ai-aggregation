@@ -875,4 +875,40 @@ describe('写操作审批（AGENT-HITL-ACTION / ADR-0041）', () => {
     expect(onPending).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it('4. spec.approval.feishuPayloadMode 存在时透传到 pendingApproval，缺省时不携带该键', async () => {
+    const execute = vi.fn(async () => okResult());
+    const onPending = vi.fn(async () => {});
+    const withMode: AgentToolSpec = {
+      ...makeSpec('wh_feishu_bot', execute, z.object({ text: z.string().optional() })),
+      approval: {
+        toolId: 'wh-1',
+        host: 'open.feishu.cn',
+        feishuPayloadMode: 'plain_text',
+        onPending,
+      },
+    };
+    const { spec: withoutMode } = makeApprovalSpec(execute);
+    const { pipeline } = makePipeline({ registry: createToolRegistry([withMode, withoutMode]) });
+    pipeline.beginRound();
+
+    const feishuOutcome = await pipeline.executeCall({
+      toolCallId: 'c-feishu',
+      toolName: 'wh_feishu_bot',
+      input: {},
+    });
+    expect(feishuOutcome.pendingApproval).toEqual({
+      toolId: 'wh-1',
+      host: 'open.feishu.cn',
+      params: {},
+      feishuPayloadMode: 'plain_text',
+    });
+
+    const plainOutcome = await pipeline.executeCall({
+      toolCallId: 'c-plain',
+      toolName: 'wh_notify',
+      input: { message: 'hello' },
+    });
+    expect(plainOutcome.pendingApproval).not.toHaveProperty('feishuPayloadMode');
+  });
 });

@@ -19,9 +19,9 @@ vi.mock('@/lib/auth/get-current-user', () => ({
   }),
 }));
 
-vi.mock('@/lib/auth/rate-limit', () => ({
-  AUTH_RATE_LIMITS: { agentToolsCrud: { key: 'test', limit: 10, windowSeconds: 60 } },
-  enforceAuthRateLimit: vi.fn().mockResolvedValue(null),
+vi.mock('@/lib/rate-limit/feature-rate-limit', () => ({
+  FEATURE_RATE_LIMITS: { agentToolsCrud: { key: 'test', limit: 10, windowSeconds: 60 } },
+  enforceFeatureRateLimit: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('@repo/db', () => ({

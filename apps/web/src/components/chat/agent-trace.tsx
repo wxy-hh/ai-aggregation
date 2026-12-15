@@ -145,7 +145,7 @@ function AuditList({ toolCalls, agentNotes }: AuditListProps) {
                     <ToolIcon className="h-3 w-3 shrink-0 text-slate-400" />
                     {/* shrink-0 + whitespace-nowrap：防止窄屏下中文任意折行，截断由右侧承载 */}
                     <span className="shrink-0 whitespace-nowrap font-medium">
-                      {getToolLabel(call.name)}
+                      {getToolLabel(call.name, call.serverName, call.displayName)}
                     </span>
                     {/* 单条工具耗时：有 durationMs 时如实渲染 x.xs */}
                     {durationText && (
@@ -220,7 +220,11 @@ export const AgentTrace = memo(function AgentTrace({
 
   // 运行态：寻找当前正在执行的工具调用
   const runningCall = toolCalls.find((c) => c.status === 'running');
-  const runningActionText = getRunningActionText(runningCall?.name, runningCall?.serverName);
+  const runningActionText = getRunningActionText(
+    runningCall?.name,
+    runningCall?.serverName,
+    runningCall?.displayName
+  );
 
   // 完成态：纯函数聚合元信息
   const completeSummary = getCompleteSummary(toolCalls);

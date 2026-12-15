@@ -16,16 +16,16 @@ export function isMcpToolCall(call: Pick<ToolCallRecord, 'name' | 'serverName'>)
 }
 
 /**
- * 获取工具中文展示名
+ * 获取工具中文展示名：远程 MCP 优先标注服务名；Webhook 优先使用用户配置中文名
  */
-export function getToolLabel(name: string, serverName?: string): string {
+export function getToolLabel(name: string, serverName?: string, displayName?: string): string {
   if (serverName || name.startsWith('mcp_')) {
     return `[MCP: ${serverName || '远程服务'}]`;
   }
   if (name.startsWith('wh_')) {
-    return '外部工具';
+    return displayName?.trim() || '外部工具';
   }
-  return TOOL_LABELS[name] ?? name;
+  return TOOL_LABELS[name] || displayName?.trim() || name;
 }
 
 /**
@@ -33,12 +33,16 @@ export function getToolLabel(name: string, serverName?: string): string {
  * - web_fetch: 正在抓取网页…
  * - web_search: 正在联网搜索…
  * - image_generate: 正在生成图像…
- * - mcp_ 前缀 / 带 serverName: 正在调用外部 MCP 工具…
- * - wh_ 前缀（webhook）: 正在调用外部工具…
+ * - mcp_ 前缀 / 带 serverName: 正在调用 MCP 服务「…」… / 正在调用外部 MCP 工具…
+ * - wh_ 前缀（webhook）: 正在调用「displayName」… / 正在调用外部工具…
  * - 兜底: 正在调用工具…
  * - 无工具名/无工具运行: 正在思考下一步…
  */
-export function getRunningActionText(toolName?: string, serverName?: string): string {
+export function getRunningActionText(
+  toolName?: string,
+  serverName?: string,
+  displayName?: string
+): string {
   if (!toolName) {
     return '正在思考下一步…';
   }
@@ -55,7 +59,7 @@ export function getRunningActionText(toolName?: string, serverName?: string): st
     return '正在生成图像…';
   }
   if (toolName.startsWith('wh_')) {
-    return '正在调用外部工具…';
+    return displayName?.trim() ? `正在调用「${displayName.trim()}」…` : '正在调用外部工具…';
   }
   return '正在调用工具…';
 }

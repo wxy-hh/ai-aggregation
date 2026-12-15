@@ -87,7 +87,7 @@ function describeDiscovery(
 }
 
 export function McpServersSection() {
-  const accessToken = useAuthStore((s) => s.accessToken);
+  const userId = useAuthStore((s) => (s.user ? s.user.id : null));
   const authStatus = useAuthStore((s) => s.status);
 
   const [servers, setServers] = useState<SanitizedMcpServer[]>([]);
@@ -115,7 +115,7 @@ export function McpServersSection() {
   const [toolsServerId, setToolsServerId] = useState<string | null>(null);
 
   const loadServers = useCallback(async () => {
-    if (!accessToken || authStatus !== 'ready') {
+    if (!userId || authStatus !== 'ready') {
       setLoading(false);
       return;
     }
@@ -129,7 +129,7 @@ export function McpServersSection() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, authStatus]);
+  }, [userId, authStatus]);
 
   useEffect(() => {
     void loadServers();
@@ -259,7 +259,7 @@ export function McpServersSection() {
   const isLimitReached = servers.length >= MAX_SERVERS_LIMIT;
 
   // 未登录用户展示提示卡片
-  if (!accessToken) {
+  if (!userId) {
     return (
       <div className={cn(GLASS_CARD, 'p-6 sm:p-8')}>
         <div className="flex items-center gap-3">

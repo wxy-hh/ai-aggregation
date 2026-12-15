@@ -65,8 +65,8 @@ export class ApprovalRejectedError extends Error {
   readonly kind: ApprovalRejectKind;
   readonly status: number;
 
-  constructor(kind: ApprovalRejectKind) {
-    super(REJECT_PRESETS[kind].message);
+  constructor(kind: ApprovalRejectKind, customMessage?: string) {
+    super(customMessage || REJECT_PRESETS[kind].message);
     this.name = 'ApprovalRejectedError';
     this.kind = kind;
     this.status = REJECT_PRESETS[kind].status;

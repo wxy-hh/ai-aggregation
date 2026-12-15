@@ -17,7 +17,7 @@ import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
+import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { encryptWebhookSecret } from '@/lib/crypto/webhook-secret';
 import {
   createMcpServerSchema,
@@ -83,7 +83,7 @@ export async function GET(req: NextRequest) {
     const user = await getCurrentUser(req);
 
     // 用户级限流（fail-closed：限流设施故障拒绝访问）
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.mcpServersCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.mcpServersCrud, user.id);
     if (limited) {
       return limited;
     }
@@ -163,7 +163,7 @@ export async function POST(req: NextRequest) {
   try {
     const user = await getCurrentUser(req);
 
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.mcpServersCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.mcpServersCrud, user.id);
     if (limited) {
       return limited;
     }

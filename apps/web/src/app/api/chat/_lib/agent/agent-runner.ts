@@ -51,9 +51,11 @@ import {
 } from 'ai';
 import { jsonSchema, generateText } from 'ai';
 import {
+  checkFeishuPayloadByteLimit,
   generateFeishuDigest,
   isFeishuWebhookHost,
-  renderFeishuDigest,
+  renderFeishuPayload,
+  type FeishuPayloadMode,
 } from '@/lib/webhook/feishu-digest';
 import { createProvider, type ProviderName } from '@repo/providers';
 import {
@@ -66,6 +68,13 @@ import {
   finalizePlanExecution,
 } from '@repo/shared';
 import { generateAgentPlan } from './planner';
+import {
+  buildPlanExecutionGuidance,
+  buildPlanSummaryGuidance,
+  computeSummaryEntryTransitions,
+  computeToolRoundStepTransitions,
+  type RoundToolCallInfo,
+} from './plan-progress';
 import {
   evaluateAgentProgress,
   buildRemedyNote,
@@ -92,6 +101,7 @@ import {
   AGENT_MAX_TOOL_CALLS_TOTAL,
   AGENT_RUN_TIME_BUDGET_MS,
   AGENT_SUMMARY_OUTPUT_LIMIT,
+  resolveDecisionStepOutputLimit,
 } from './agent-config';
 import { isZodParameters, type ToolRegistry } from '@/lib/agent/registry';
 import type { ObservabilityTrace } from '@/lib/observability/langfuse-client';
@@ -102,8 +112,10 @@ export interface AgentRunOptions {
   provider: ProviderName;
   model: string;
   messages: WireMessage[];
-  /** 单步输出上限（预留总量由 handler 侧按步数系数放大） */
+  /** 单步输出上限（决策步单轮基准 cap，如 4,096） */
   stepOutputLimit: number;
+  /** 本次会话总预留输出限额（用于决策步多轮累计剩余额度动态封顶） */
+  totalOutputLimit?: number;
   /** 收尾步输出上限（用于长篇技术研报/完整交付物，默认 8192） */
   summaryOutputLimit?: number;
   signal: AbortSignal;
@@ -304,8 +316,10 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         supportsChaining: options.provider === 'doubao',
       });
 
-      // 最终文本步的 finishReason
+      // 最终文本步的 finishReason 与截断阶段定位（区分决策步截断与收尾步截断）
       let finalFinishReason = 'stop';
+      let lastStepKind: 'decision' | 'summary' = 'decision';
+      let lastDecisionOutcome: { truncatedToolCall?: boolean } | null = null;
       // 是否已在无工具调用的决策步产出最终回答（无需收尾步）
       let finalAnswerDelivered = false;
       // 决策步轮次计数需在完成快照出口（buildFinishPayload）可见，故声明于 try 外与累积状态同域
@@ -331,10 +345,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         info: {
           callId: string;
           toolName: string;
+          toolDisplayName?: string;
           approvalServerName?: string;
           host: string;
           params: Record<string, unknown>;
           toolId: string;
+          feishuPayloadMode?: FeishuPayloadMode;
           mcp?: { serverId: string; snapshotVersion: number; configFingerprint: string };
           summary: string;
           durationMs?: number;
@@ -450,11 +466,17 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
         if (options.enablePlanning !== false && !signal.aborted) {
           try {
+            const availableTools = [
+              ...registry.list().map((spec) => ({ name: spec.name, description: spec.description })),
+              ...(canUseArkWebSearch ? [{ name: 'web_search', description: '联网搜索' }] : []),
+            ];
             currentPlan = await generateAgentPlan({
               model: agentModel,
               messages: session.getStepPayload().messages,
               system: effectiveSystemPrompt,
               signal,
+              maxToolRounds: regularDecisionStepsLimit,
+              availableTools,
             });
             if (currentPlan && currentPlan.steps.length > 0) {
               // Fast Path：先开启缓冲，计划事件暂不下发（首轮决策后按结果决定丢弃或 flush）
@@ -481,11 +503,21 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           const info = pendingApprovalBox.info;
           pendingApprovalBox.info = null;
 
-          // 飞书收件人正文（ADR-0088）：目标是飞书域名且参数含 content 时一律由系统生成正文，
+          // 飞书收件人正文（ADR-0088）：目标是飞书域名且存在受接管载体形态（msg_type+content 或 text）时一律由系统生成正文，
           // 渲染先于凭证签发——改写后的 params 进入参数哈希，审批卡预览与实发同源。
-          // 渲染不出合格正文时不签发凭证、显式阻止推送，绝不静默透传模型原文。
+          // 渲染不出合格正文或渲染后超过飞书 20 KB 硬上限时不签发凭证、显式阻止推送，绝不静默透传模型原文。
           let finalParams = info.params;
-          if (isFeishuWebhookHost(info.host) && typeof info.params.content === 'string') {
+          const feishuMode: FeishuPayloadMode | null = isFeishuWebhookHost(info.host)
+            ? info.feishuPayloadMode
+              ? info.feishuPayloadMode
+              : typeof info.params.content === 'string'
+                ? 'msg_type_content'
+                : typeof info.params.text === 'string'
+                  ? 'plain_text'
+                  : null
+            : null;
+
+          if (feishuMode !== null) {
             /** 阻止本次推送：纠正此前因暂停而下发的「等待用户确认」成功态，并告知用户原因 */
             const blockPush = (reason: string) => {
               const summary = `未执行：${reason}`;
@@ -510,6 +542,13 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               emitText(
                 `这次推送已取消：${reason}。请重新发起推送，或先让智能体产出一份可对外发送的内容。`
               );
+              // 多步计划中推送在签发前被阻止：将当前运行中步骤诚实标记为 failed，避免收尾误标 completed（F3）
+              if (currentPlan) {
+                const runningStep = currentPlan.steps.find((s) => s.status === 'running');
+                if (runningStep) {
+                  emitStepUpdate(runningStep.id, 'failed', summary);
+                }
+              }
               // 任务已结束，不再等待审批：计划照常收敛
               pausedForApproval = false;
             };
@@ -540,11 +579,19 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 blockPush(outcome.reason);
                 return;
               }
-              const rendered = renderFeishuDigest({
-                title: source.title,
-                digest: outcome.digest,
-              });
-              finalParams = { ...info.params, msg_type: rendered.msg_type, content: rendered.content };
+              const rendered = renderFeishuPayload(
+                {
+                  title: source.title,
+                  digest: outcome.digest,
+                },
+                feishuMode
+              );
+              finalParams = { ...info.params, ...rendered };
+              const payloadSizeCheck = checkFeishuPayloadByteLimit(JSON.stringify(finalParams));
+              if (!payloadSizeCheck.ok) {
+                blockPush('生成后的飞书消息体超过 20 KB 上限');
+                return;
+              }
             } catch (error) {
               // 渲染异常同样不得退化为透传：宁可阻止，也不把模型原文发进群
               console.warn('[agent] 飞书收件人正文渲染异常，已阻止推送:', errorId, error);
@@ -569,6 +616,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               approval: {
                 callId: info.callId,
                 toolName: info.toolName,
+                ...(info.toolDisplayName ? { toolDisplayName: info.toolDisplayName } : {}),
                 ...(info.approvalServerName ? { serverName: info.approvalServerName } : {}),
                 host: info.host,
                 params: finalParams,
@@ -591,16 +639,32 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           halted: boolean;
           paused?: boolean;
           shouldSummarize?: boolean;
+          truncatedToolCall?: boolean;
         }> => {
           pipeline.beginRound();
+          lastStepKind = 'decision';
           const decisionStart = Date.now();
           const stepPayload = session.getStepPayload();
+          const stepSystemPrompt = currentPlan
+            ? [effectiveSystemPrompt, buildPlanExecutionGuidance(currentPlan)]
+                .filter(Boolean)
+                .join('\n\n')
+            : effectiveSystemPrompt;
+
+          const effectiveStepLimit =
+            options.totalOutputLimit !== undefined
+              ? resolveDecisionStepOutputLimit(
+                  options.totalOutputLimit,
+                  totals ? totals.outputTokens : 0,
+                  stepOutputLimit
+                )
+              : stepOutputLimit;
 
           // 决策步：挂 tools，stopWhen 为 1 步
           const decision: StreamTextResult<ToolSet, any> = streamText<ToolSet>({
             model: agentModel,
             messages: stepPayload.messages,
-            ...(effectiveSystemPrompt ? { system: effectiveSystemPrompt } : {}),
+            ...(stepSystemPrompt ? { system: stepSystemPrompt } : {}),
             tools: {
               ...buildToolSet(registry),
               // Ark 服务端执行的内置联网搜索：依据能力包白名单与供应方自适应挂载
@@ -609,7 +673,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             // 教学重点：stopWhen: stepCountIs(1) 将单步决策控制权夺回到我们自己的 Node.js 运行时中
             // 严禁让上游 SDK 黑盒自动多步循环，这样我们才能在每一步执行去重、耗时统计、连败熔断与自定义 SSE 事件推送
             stopWhen: stepCountIs(1),
-            maxOutputTokens: stepOutputLimit,
+            maxOutputTokens: effectiveStepLimit,
             abortSignal: signal,
             headers:
               options.thinking !== undefined
@@ -642,6 +706,10 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           finalFinishReason = await decision.finishReason;
 
           const action = projectorOutcome.action;
+          const incompleteToolCut =
+            finalFinishReason === 'length' &&
+            (action.type === 'deliver_answer' || action.type === 'empty_finish') &&
+            projectorOutcome.hadIncompleteToolCall;
 
           // 决策步可观测 Generation 记录（工单 01）
           if (options.trace) {
@@ -690,7 +758,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
           // 决策动作规约派发：消除编排器特异分支与防御断言
           if (action.type === 'deliver_answer') {
-            if (recordedToolCalls.length > 0) {
+            if (!incompleteToolCut && recordedToolCalls.length > 0) {
               // 自适应两阶段收敛：已执行过工具调研时，决策步停止调工具输出的文本作为阶段小结下发（agent_note），
               // 不直接推入主回答正文，保持 finalAnswerDelivered = false，优雅退出决策循环并转入 8192 Token 独立收尾步，
               // 彻底消除 2048 Token 截断导致的半成品报告与未闭合 Artifact。
@@ -698,10 +766,10 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               return { answerDelivered: false, halted: false, shouldSummarize: true };
             }
 
-            // 零工具调研场景（如打招呼、简单常识问答）：单步极速交付，保留直接响应
+            // 零工具调研场景或工具调用本身因 length 截断：直接交付当前正文并止步收口（绝不转入 summary 掩盖截断）
             emitText(action.text);
             finalAnswerDelivered = true;
-            return { answerDelivered: true, halted: false };
+            return { answerDelivered: true, halted: incompleteToolCut, truncatedToolCall: incompleteToolCut };
           }
 
           if (action.type === 'nudge_continue') {
@@ -711,12 +779,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           }
 
           if (action.type === 'empty_finish') {
-            // 空决策（无工具、无文本、无服务端执行）：模型选择不说话
-            if (recordedToolCalls.length > 0) {
+            // 空决策（无工具、无文本、无服务端执行）：工具被截断时不得转入 summary 覆盖截断状态
+            if (!incompleteToolCut && recordedToolCalls.length > 0) {
               return { answerDelivered: false, halted: false, shouldSummarize: true };
             }
             finalAnswerDelivered = true;
-            return { answerDelivered: true, halted: false };
+            return { answerDelivered: true, halted: incompleteToolCut, truncatedToolCall: incompleteToolCut };
           }
 
           // 动作类型为 execute_local_tools：有待本地执行的自有工具
@@ -731,13 +799,16 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               type: 'tool-result';
               toolCallId: string;
               toolName: string;
-              output: { type: 'text', value: string };
+              output: { type: 'text'; value: string };
             }> = [];
+            const roundToolCalls: RoundToolCallInfo[] = [];
 
             for (const call of action.localCalls) {
               const callId = call.toolCallId;
               const name = call.toolName;
-              const serverName = registry.get(name)?.serverName;
+              const toolSpec = registry.get(name);
+              const serverName = toolSpec?.serverName;
+              const displayName = toolSpec?.displayName;
 
               if (currentPlan) {
                 currentPlan = attachToolCallToRunningStep(currentPlan, callId);
@@ -750,6 +821,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   call: {
                     id: callId,
                     name,
+                    ...(displayName ? { displayName } : {}),
                     argsSummary: summarizeArgs(call.input),
                     ...(serverName ? { serverName } : {}),
                   },
@@ -768,15 +840,20 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               if (outcome.pendingApproval) {
                 const mcpApproval = outcome.pendingApproval.mcp;
                 const approvalServerName = mcpApproval?.serverName ?? serverName;
+                const toolDisplayName = displayName;
                 // 暂存审批信息；凭证签发与审批卡下发延迟到首轮决策后的 Fast Path 判定处，
                 // 以便用判定后的计划状态计算终态标志（ADR-0082）。
                 pendingApprovalBox.info = {
                   callId,
                   toolName: name,
+                  ...(toolDisplayName ? { toolDisplayName } : {}),
                   ...(approvalServerName ? { approvalServerName } : {}),
                   host: outcome.pendingApproval.host,
                   params: outcome.pendingApproval.params as Record<string, unknown>,
                   toolId: outcome.pendingApproval.toolId,
+                  ...(outcome.pendingApproval.feishuPayloadMode
+                    ? { feishuPayloadMode: outcome.pendingApproval.feishuPayloadMode }
+                    : {}),
                   ...(mcpApproval
                     ? {
                         mcp: {
@@ -794,6 +871,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                     type: 'tool_result',
                     callId,
                     name,
+                    ...(displayName ? { displayName } : {}),
                     status: 'success',
                     summary: outcome.summaryForDisplay,
                     ...(approvalServerName ? { serverName: approvalServerName } : {}),
@@ -803,6 +881,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 recordedToolCalls.push({
                   id: callId,
                   name,
+                  ...(displayName ? { displayName } : {}),
                   argsSummary: summarizeArgs(call.input),
                   ...(approvalServerName ? { serverName: approvalServerName } : {}),
                   status: 'success',
@@ -826,6 +905,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   type: 'tool_result',
                   callId,
                   name,
+                  ...(displayName ? { displayName } : {}),
                   status: outcome.ok ? 'success' : 'failed',
                   summary: outcome.summaryForDisplay,
                   ...(serverName ? { serverName } : {}),
@@ -839,6 +919,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               recordedToolCalls.push({
                 id: callId,
                 name,
+                ...(displayName ? { displayName } : {}),
                 argsSummary: summarizeArgs(call.input),
                 ...(serverName ? { serverName } : {}),
                 status: outcome.ok ? 'success' : 'failed',
@@ -851,6 +932,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               if (outcome.ok && outcome.attachment) {
                 toolProducedOutput = true;
               }
+
+              roundToolCalls.push({
+                name,
+                summary: outcome.summaryForDisplay,
+                ok: outcome.ok,
+              });
 
               // 回注给模型的内容：软提示 / 未执行 / 过检后内容均由管道组装完毕
               toolResultParts.push({
@@ -868,19 +955,10 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             const toolMessage: ModelMessage = { role: 'tool', content: toolResultParts };
             session.appendToolResult(toolMessage);
 
-            // 步骤流转 (AGENT-PLAN-DAG / ADR-0038)：本轮工具执行完成，推进当前 running 步骤为 completed 并开始下一步
+            // 步骤流转 (AGENT-PLAN-DAG / ADR-0038)：本轮全部工具执行完成后汇总摘要并推进至下一步
             if (currentPlan) {
-              const runningIndex = currentPlan.steps.findIndex((s) => s.status === 'running');
-              if (runningIndex !== -1 && runningIndex < currentPlan.steps.length - 1) {
-                const curStepId = currentPlan.steps[runningIndex].id;
-                const lastToolCall = recordedToolCalls[recordedToolCalls.length - 1];
-                const stepSummary = lastToolCall?.summary
-                  ? `已完成：${lastToolCall.summary}`
-                  : '阶段任务已完成';
-                emitStepUpdate(curStepId, 'completed', stepSummary);
-
-                const nextStepId = currentPlan.steps[runningIndex + 1].id;
-                emitStepUpdate(nextStepId, 'running');
+              for (const transition of computeToolRoundStepTransitions(currentPlan, roundToolCalls)) {
+                emitStepUpdate(transition.stepId, transition.status, transition.summary);
               }
             }
 
@@ -903,7 +981,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         // 调用方已验签并标记凭证已用；这里不经过模型决策，参数即凭证所绑定的参数。
         if (options.resume && !signal.aborted) {
           const { callId, toolName, params } = options.resume;
-          const serverName = registry.get(toolName)?.serverName;
+          const resumeSpec = registry.get(toolName);
+          const serverName = resumeSpec?.serverName;
+          const displayName = resumeSpec?.displayName;
           pipeline.beginRound();
           controller.enqueue(
             encodeSseEvent({
@@ -911,6 +991,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               call: {
                 id: callId,
                 name: toolName,
+                ...(displayName ? { displayName } : {}),
                 argsSummary: summarizeArgs(params),
                 ...(serverName ? { serverName } : {}),
               },
@@ -930,6 +1011,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               type: 'tool_result',
               callId,
               name: toolName,
+              ...(displayName ? { displayName } : {}),
               status: resumed.ok ? 'success' : 'failed',
               summary: resumed.summaryForDisplay,
               ...(serverName ? { serverName } : {}),
@@ -939,6 +1021,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           recordedToolCalls.push({
             id: callId,
             name: toolName,
+            ...(displayName ? { displayName } : {}),
             argsSummary: summarizeArgs(params),
             ...(serverName ? { serverName } : {}),
             status: resumed.ok ? 'success' : 'failed',
@@ -989,6 +1072,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             roundIndex,
             false
           );
+          lastDecisionOutcome = outcome;
 
           // Fast Path 判定（ADR-0082）：首轮决策后决定缓存的计划事件去向。
           // 首个决策即待审批写调用（paused）→ 单步写操作，丢弃假计划，currentPlan 清空，
@@ -1091,6 +1175,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               roundIndex,
               true
             );
+            lastDecisionOutcome = remedyOutcome;
             // 自愈决策步也可能触发待审批写操作（审查 F1）：与主循环统一签发，不能静默丢弃
             await flushPendingApproval();
 
@@ -1112,8 +1197,18 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
         // ==================== 收尾步（若仍需收尾） ====================
         if (!fastFinish && !finalAnswerDelivered) {
+          if (currentPlan) {
+            for (const transition of computeSummaryEntryTransitions(currentPlan)) {
+              emitStepUpdate(transition.stepId, transition.status, transition.summary);
+            }
+          }
           const summaryStart = Date.now();
           const summaryPayload = session.getStepPayload();
+          const summarySystemPrompt = currentPlan
+            ? [effectiveSystemPrompt, buildPlanSummaryGuidance(currentPlan)]
+                .filter(Boolean)
+                .join('\n\n')
+            : effectiveSystemPrompt;
 
           // 收尾步不挂 tools，强制产出最终文本回答（充分利用收尾上限，防止长文报告被截断）
           const effectiveSummaryLimit =
@@ -1143,7 +1238,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           const summary = streamText({
             model: agentModel,
             messages: summaryMessages,
-            ...(effectiveSystemPrompt ? { system: effectiveSystemPrompt } : {}),
+            ...(summarySystemPrompt ? { system: summarySystemPrompt } : {}),
             maxOutputTokens: effectiveSummaryLimit,
             abortSignal: signal,
             headers:
@@ -1166,6 +1261,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           }
           accumulate(await summary.usage, 'summary');
           finalFinishReason = await summary.finishReason;
+          lastStepKind = 'summary';
 
           // 收尾步可观测 Generation 记录（工单 01）
           if (options.trace) {
@@ -1219,55 +1315,94 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         }
 
         // ==================== 完成态上报 ====================
+        const isTruncated = finalFinishReason === 'length';
+        const truncatedToolCall =
+          isTruncated && lastStepKind === 'decision' && Boolean(lastDecisionOutcome?.truncatedToolCall);
         // 计划收尾 (AGENT-PLAN-DAG / ADR-0038 / [P-W1] / [P-W13])：诚实状态机收敛
-        // 因等待审批而暂停时不收敛：任务尚未交付，计划保持当前状态等待恢复
+        // 因等待审批而暂停时不收敛：任务尚未交付，计划保持当前状态等待恢复；
+        // 输出被 maxOutputTokens 截断时禁止伪造「任务交付完成」与「提前交付，步骤已略过」。
         if (currentPlan && !pausedForApproval) {
           const hasFailure = currentPlan.steps.some((s) => s.status === 'failed');
           for (const step of currentPlan.steps) {
             if (step.status === 'running') {
-              emitStepUpdate(
-                step.id,
-                hasFailure ? 'failed' : 'completed',
-                hasFailure ? '前序故障中止执行' : '任务交付完成'
-              );
+              if (hasFailure) {
+                emitStepUpdate(step.id, 'failed', '前序故障中止执行');
+              } else if (isTruncated) {
+                emitStepUpdate(
+                  step.id,
+                  'failed',
+                  truncatedToolCall
+                    ? '工具调用参数超过单步输出上限被截断，未执行'
+                    : '模型输出达到上限被截断，本步骤未完成'
+                );
+              } else {
+                emitStepUpdate(step.id, 'completed', '任务交付完成');
+              }
             } else if (step.status === 'pending') {
               // 诚实状态机：未执行的步骤无论是否失败，均不能冒充 completed，应标记为 skipped
               emitStepUpdate(
                 step.id,
                 'skipped',
-                hasFailure ? '前序故障已跳过' : '提前交付，步骤已略过'
+                hasFailure
+                  ? '前序故障已跳过'
+                  : isTruncated
+                    ? '前序步骤因输出截断中止，未执行'
+                    : '提前交付，步骤已略过'
               );
             }
           }
         }
 
         // 输出被 maxOutputTokens 截断时显式提示警告（B-3）
-        if (finalFinishReason === 'length') {
-          controller.enqueue(
-            encodeSseEvent({ type: 'warning', warning: '回答在此处被截断，内容可能不完整' })
-          );
+        if (isTruncated) {
+          const warningMessage = truncatedToolCall
+            ? '工具调用参数超过单步输出上限，回答在此处被截断，后续操作未执行'
+            : lastStepKind === 'decision' && Boolean(currentPlan)
+              ? '回答在此处被截断，计划中的后续步骤未执行'
+              : '回答在此处被截断，内容可能不完整';
+          controller.enqueue(encodeSseEvent({ type: 'warning', warning: warningMessage }));
         }
 
         // 判定是否有产出（正文或工具交付产物任一存在）
         const produced = hasOutput();
+        const finalOutcome: StreamCompletionFact['outcome'] = !produced
+          ? 'failed'
+          : isTruncated
+            ? 'partial'
+            : 'success';
         // 用户主动停止是传输终态（stopped），不进入计费三态枚举（ADR-0074）：
         // 计费 outcome 仍按既有产出判定，stopped 只体现在公共终止事件上。
         const userStopped = signal.aborted;
         // 完成事实 → 完成生命周期闭环 → 唯一公共终止事件（ADR-0074）
         const terminal = await onFinish(
           buildCompletionFact({
-            outcome: produced ? 'success' : 'failed',
+            outcome: finalOutcome,
             ...(userStopped
               ? {
                   reason: '用户已停止本次运行',
                   terminalOutcome: 'stopped' as const,
                 }
               : produced
-                ? {}
-                : {
-                    reason: 'agent 未产生任何回答内容',
-                    errorMessage: '模型未返回任何内容，请重试',
-                  }),
+                ? isTruncated
+                  ? {
+                      reason: truncatedToolCall
+                        ? '工具调用参数超过单步输出上限被截断'
+                        : '模型输出达到上限被截断',
+                    }
+                  : {}
+                : isTruncated
+                  ? {
+                      reason: truncatedToolCall
+                        ? '工具调用参数超过单步输出上限被截断'
+                        : '模型输出达到上限被截断',
+                      errorMessage: truncatedToolCall
+                        ? '工具调用参数过长导致输出被截断，操作未执行，请精简内容或改为摘要推送后重试'
+                        : '模型输出达到上限被截断且未生成有效正文，请精简输入或重试',
+                    }
+                  : {
+                      reason: 'agent 未产生任何回答内容',
+                      errorMessage: '模型未返回任何内容，请重试',
+                    }),
           })
         );
 
@@ -1277,7 +1412,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           options.trace.update({
             output: text,
             metadata: {
-              outcome: produced ? 'success' : 'failed',
+              outcome: finalOutcome,
               steps: roundIndex + (finalAnswerDelivered ? 0 : 1),
               durationMs: Date.now() - startedAt,
               totalTokens: currentTotals?.totalTokens,
@@ -1293,9 +1428,11 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         });
 
         // 唯一公共终止事件（ADR-0074）：完成生命周期闭环后才发出，且是最后一个事件
+        // 终态单步 Fast Finish 无任何模型调用（normalized 为 null）时不下发估算 usage（ADR-0092），避免显示假 token
         const normalized = totals ? normalizeUsage(totals) : null;
+        const shouldEmitUsage = produced && !(fastFinish && !normalized);
         controller.enqueue(
-          produced
+          shouldEmitUsage
             ? encodeSseEvent({
                 ...terminal,
                 usage: resolveChatStreamUsage(normalized, options.messages, text),

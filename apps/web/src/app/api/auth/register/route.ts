@@ -1,19 +1,32 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@repo/db';
 import { hashPassword } from '@/lib/auth/password';
-import {
-  signAccessToken,
-  generateRefreshToken,
-  hashRefreshToken,
-  setRefreshTokenCookie,
-  setAuthKindCookie,
-  REFRESH_TOKEN_EXPIRES,
-} from '@/lib/auth/jwt';
+import { AUTH_USER_SELECT } from '@/lib/auth/request-auth';
+import { issueUserSession, toAuthUserDto } from '@/lib/auth/session';
 import { registerSchema } from '@/schemas/auth.schema';
 import { ApiError, createSuccessResponse } from '@/lib/api/responses';
 import { REGISTERED_FREE_TOKENS } from '@/lib/constants/quota';
 import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
 import { consumeEmailCode } from '@/lib/auth/email-verification';
+
+function resolvePrismaUniqueField(error: unknown): 'email' | 'username' | 'unknown' | null {
+  const err = error as { code?: string; meta?: { target?: unknown } };
+  if (err?.code !== 'P2002') return null;
+  const target = err.meta?.target;
+  const rawTargets = Array.isArray(target)
+    ? target.filter((item): item is string => typeof item === 'string')
+    : typeof target === 'string'
+      ? [target]
+      : [];
+  const joined = rawTargets.join(',').toLowerCase();
+  if (joined.includes('email')) {
+    return 'email';
+  }
+  if (joined.includes('username')) {
+    return 'username';
+  }
+  return 'unknown';
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -61,48 +74,42 @@ export async function POST(req: NextRequest) {
 
     const passwordHash = await hashPassword(password);
 
-    const user = await prisma.user.create({
-      data: {
-        username,
-        passwordHash,
-        name,
-        // 邮箱只有通过验证码校验后才写入，并同时标记已验证
-        ...(email ? { email, emailVerified: new Date() } : {}),
-        tokens: REGISTERED_FREE_TOKENS,
-        quotaAccount: {
-          create: {
-            grantedUnits: REGISTERED_FREE_TOKENS,
-            availableUnits: REGISTERED_FREE_TOKENS,
+    let user;
+    try {
+      user = await prisma.user.create({
+        data: {
+          username,
+          passwordHash,
+          name,
+          // 邮箱只有通过验证码校验后才写入，并同时标记已验证
+          ...(email ? { email, emailVerified: new Date() } : {}),
+          tokens: REGISTERED_FREE_TOKENS,
+          quotaAccount: {
+            create: {
+              grantedUnits: REGISTERED_FREE_TOKENS,
+              availableUnits: REGISTERED_FREE_TOKENS,
+            },
           },
         },
-      },
-      select: {
-        id: true,
-        username: true,
-        name: true,
-        avatar: true,
-        email: true,
-        emailVerified: true,
-        role: true,
-      },
-    });
+        select: AUTH_USER_SELECT,
+      });
+    } catch (createError) {
+      const uniqueField = resolvePrismaUniqueField(createError);
+      if (uniqueField === 'email') {
+        return ApiError.badRequest('该邮箱已被注册，请更换邮箱或直接登录', 'EMAIL_EXISTS');
+      }
+      if (uniqueField === 'username' || uniqueField === 'unknown') {
+        return ApiError.badRequest('该用户名已被注册', 'USERNAME_EXISTS');
+      }
+      throw createError;
+    }
 
-    const accessToken = signAccessToken(user.id, user.role);
-    const refreshToken = generateRefreshToken();
-    const expiresAt = new Date(Date.now() + REFRESH_TOKEN_EXPIRES * 1000);
+    const { accessToken } = await issueUserSession(user.id, user.role);
 
-    await prisma.refreshToken.create({
-      // 库中只存摘要，明文仅存在于 httpOnly cookie
-      data: { userId: user.id, token: hashRefreshToken(refreshToken), expiresAt },
-    });
-
-    await setRefreshTokenCookie(refreshToken, expiresAt);
-    await setAuthKindCookie('user', expiresAt);
-
-    return createSuccessResponse({ user, accessToken }, '注册成功');
+    return createSuccessResponse({ user: toAuthUserDto(user), accessToken }, '注册成功');
   } catch (error) {
     console.error('注册失败:', error);
-    // 不向客户端透传底层异常细节（数据库地址、约束名等），仅保留服务端日志
+    // 不向客户端透传底层异常细节，仅保留服务端日志
     return ApiError.internalError('注册失败，请稍后重试');
   }
 }

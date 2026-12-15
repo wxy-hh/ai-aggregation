@@ -10,6 +10,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useAuthStore } from '@/stores/auth-store';
 import { authApi } from '@/lib/api/auth';
+import { resolvePostAuthTarget } from '@/lib/auth/route-policy';
 import { toast } from 'sonner';
 
 const USERNAME_REGEX = /^[a-z0-9_]+$/;
@@ -128,9 +129,8 @@ export function RegisterForm() {
         ...(hasEmail ? { email: trimmedEmail, emailCode: emailCode.trim() } : {}),
       });
       toast.success('注册成功');
-      const redirect = searchParams.get('redirect');
-      const target = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/home';
-      router.push(target);
+      const target = resolvePostAuthTarget(searchParams.get('redirect'));
+      router.replace(target);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '注册失败，请重试');
     } finally {

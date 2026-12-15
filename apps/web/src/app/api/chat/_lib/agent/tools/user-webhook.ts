@@ -19,8 +19,9 @@ import type {
   ToolRegistry,
 } from '@/lib/agent/registry';
 import { getDefaultToolRegistry } from './index';
-import { buildZodSchemaFromParams } from '@/lib/webhook/param-schema';
+import { buildZodSchemaFromParams, type WebhookParamDefinition } from '@/lib/webhook/param-schema';
 import { executeWebhookTool, tryExtractHostname, writeAuditRecord } from '@/lib/webhook/executor';
+import { isFeishuWebhookHost, type FeishuPayloadMode } from '@/lib/webhook/feishu-digest';
 
 /** 用户自定义 Webhook 工具快照对象 */
 export interface UserWebhookToolsSnapshot {
@@ -28,6 +29,103 @@ export interface UserWebhookToolsSnapshot {
   registry: ToolRegistry;
   /** 获取本次请求已发起的 Webhook 调用次数（供 onFinish 结算 metadata 读取） */
   getWebhookCallsCount: () => number;
+}
+
+/** 飞书需审批工具的模型侧提示：系统接管正文并限制 20 KB，阻止模型复制长文 */
+const FEISHU_APPROVAL_TOOL_HINT =
+  '\n【重要：飞书群机器人请求体上限 20 KB，推送正文将由系统自动从当前工作台产物或最近回答提炼 3～5 条要点摘要生成；调用本工具时严禁在参数中复述或拷贝长报告全文，正文参数留空或填极简占位即可】';
+
+/** 飞书免审批工具的模型侧提示：同样约束 20 KB 上限 */
+const FEISHU_PLAIN_TOOL_HINT =
+  '\n【重要：飞书群机器人请求体上限 20 KB，切勿推送超长报告全文，请提炼精炼要点摘要后再发送】';
+
+/** 飞书受接管字段的模型侧补充说明 */
+const FEISHU_MANAGED_PARAM_NOTE =
+  '（可选：正文将由系统自动从当前产物或最近回复提炼要点摘要生成，切勿在此复制粘贴长文全文）';
+
+export interface AdaptedFeishuWebhookTool {
+  params: unknown;
+  description: string;
+  feishuPayloadMode?: FeishuPayloadMode;
+}
+
+/**
+ * 检测飞书域名 Webhook 工具的纯文本载体形态：
+ * 含 `content`（string）判为 `msg_type_content`，含 `text`（string）判为 `plain_text`，其余返回 undefined。
+ */
+export function detectFeishuPayloadMode(rawParams: unknown): FeishuPayloadMode | undefined {
+  if (!Array.isArray(rawParams)) return undefined;
+  const items = rawParams as Array<Partial<WebhookParamDefinition>>;
+  const getTrimmedName = (item: Partial<WebhookParamDefinition>) =>
+    typeof item?.name === 'string' ? item.name.trim() : '';
+  const hasContent = items.some((p) => getTrimmedName(p) === 'content' && p?.type === 'string');
+  if (hasContent) return 'msg_type_content';
+  const hasText = items.some((p) => getTrimmedName(p) === 'text' && p?.type === 'string');
+  if (hasText) return 'plain_text';
+  return undefined;
+}
+
+/**
+ * 识别并适配飞书域名 Webhook 工具的模型侧规格：
+ * - 非飞书域名：原样透传参数与描述；
+ * - 飞书域名（需审批且含 content 或 text 字符串参数）：识别载体形态、对模型侧放宽为可选并注入防抄录提示；
+ * - 飞书域名（免审批或其它参数形态）：保留原必填校验，仅追加 20 KB 提示。
+ */
+export function adaptFeishuWebhookTool(
+  hostname: string,
+  rawParams: unknown,
+  description: string,
+  requiresApproval: boolean
+): AdaptedFeishuWebhookTool {
+  if (!isFeishuWebhookHost(hostname)) {
+    return { params: rawParams, description };
+  }
+
+  const feishuPayloadMode = detectFeishuPayloadMode(rawParams);
+  const managedFieldNames: ReadonlySet<string> =
+    feishuPayloadMode === 'msg_type_content'
+      ? new Set(['content', 'msg_type'])
+      : feishuPayloadMode === 'plain_text'
+        ? new Set(['text'])
+        : new Set();
+
+  if (requiresApproval && feishuPayloadMode && Array.isArray(rawParams)) {
+    const adaptedParams = (rawParams as Array<Record<string, unknown>>).map((item) => {
+      const name = typeof item?.name === 'string' ? item.name.trim() : '';
+      if (!managedFieldNames.has(name)) {
+        return { ...item };
+      }
+      const origDesc = typeof item.description === 'string' ? item.description.trim() : '';
+      return {
+        ...item,
+        name,
+        required: false,
+        description: origDesc ? `${origDesc}${FEISHU_MANAGED_PARAM_NOTE}` : FEISHU_MANAGED_PARAM_NOTE,
+      };
+    });
+    // 若用户仅声明 content 而缺省 msg_type，必须显式补齐可选 msg_type 以免审批恢复校验时被 z.object 剥离
+    if (
+      feishuPayloadMode === 'msg_type_content' &&
+      !adaptedParams.some((p) => (typeof p?.name === 'string' ? p.name.trim() : '') === 'msg_type')
+    ) {
+      adaptedParams.push({
+        name: 'msg_type',
+        type: 'string',
+        required: false,
+        description: `消息类型${FEISHU_MANAGED_PARAM_NOTE}`,
+      });
+    }
+    return {
+      params: adaptedParams,
+      description: `${description}${FEISHU_APPROVAL_TOOL_HINT}`,
+      feishuPayloadMode,
+    };
+  }
+
+  return {
+    params: rawParams,
+    description: `${description}${FEISHU_PLAIN_TOOL_HINT}`,
+  };
 }
 
 /**
@@ -42,19 +140,30 @@ function createWebhookToolSpec(
     ctx: ToolExecutionContext
   ) => Promise<{ allow: true } | { allow: false; result: ToolExecutionResult }>
 ): AgentToolSpec {
-  const schema = buildZodSchemaFromParams(record.params);
   const hostname = tryExtractHostname(record.url);
+  const adapted = adaptFeishuWebhookTool(
+    hostname,
+    record.params,
+    record.description,
+    record.requiresApproval
+  );
+  const schema = buildZodSchemaFromParams(adapted.params);
+
+  const cleanDisplayName = record.name.trim();
 
   return {
     name: `wh_${record.callName}`,
-    description: record.description,
+    ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
+    description: adapted.description,
     parameters: schema,
     // 写操作审批（ADR-0041）：标记需审批的工具由管道拦截，暂停时只写 pending_approval 审计、不出站
     ...(record.requiresApproval
       ? {
           approval: {
             toolId: record.id,
+            ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
             host: hostname,
+            ...(adapted.feishuPayloadMode ? { feishuPayloadMode: adapted.feishuPayloadMode } : {}),
             onPending: async (ctx: ToolExecutionContext) => {
               await writeAuditRecord({
                 userId: ctx.userId,

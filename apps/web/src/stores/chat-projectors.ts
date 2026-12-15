@@ -197,6 +197,7 @@ export function projectFinalizeStreamingMessage(
 export interface ToolCallInput {
   id: string;
   name: string;
+  displayName?: string;
   argsSummary?: string;
   serverName?: string;
 }
@@ -204,6 +205,7 @@ export interface ToolCallInput {
 export interface ToolResultInput {
   callId: string;
   name: string;
+  displayName?: string;
   status: ChatStreamToolStatus;
   summary: string;
   serverName?: string;
@@ -233,6 +235,7 @@ export function projectToolCall(
         {
           id: call.id,
           name: call.name,
+          ...(call.displayName ? { displayName: call.displayName } : {}),
           argsSummary: call.argsSummary ?? '',
           ...(call.serverName ? { serverName: call.serverName } : {}),
           status: 'running' as const,
@@ -262,6 +265,7 @@ export function projectToolResult(
           c.id === result.callId
             ? {
                 ...c,
+                ...(result.displayName && !c.displayName ? { displayName: result.displayName } : {}),
                 status: result.status,
                 resultSummary: result.summary,
                 ...(result.serverName && !c.serverName ? { serverName: result.serverName } : {}),
@@ -274,6 +278,7 @@ export function projectToolResult(
           {
             id: result.callId,
             name: result.name,
+            ...(result.displayName ? { displayName: result.displayName } : {}),
             argsSummary: '',
             ...(result.serverName ? { serverName: result.serverName } : {}),
             status: result.status,
