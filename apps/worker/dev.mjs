@@ -8,6 +8,7 @@ function loadSharedEnv() {
   const envFiles = [
     path.join(rootDir, 'apps/web/.env.local'),
     path.join(rootDir, 'apps/worker/.env.local'),
+    path.join(rootDir, 'apps/worker/.env'),
   ];
 
   for (const filePath of envFiles) {
@@ -55,8 +56,19 @@ function run(command, args) {
 }
 
 loadSharedEnv();
+const appUrlStatus = process.env.NEXT_PUBLIC_APP_URL?.trim()
+  ? process.env.NEXT_PUBLIC_APP_URL.trim()
+  : 'UNSET（飞书卡片「去知识库查看」将回退相对路径，手机端无法直接打开；本地联调请填局域网 IP 或上线配正式域名）';
+const rawWebPort = process.env.WEB_PORT?.trim() || process.env.PORT?.trim();
+const webInternalStatus =
+  process.env.WEB_INTERNAL_URL?.trim() ||
+  process.env.BILLING_API_URL?.trim() ||
+  (rawWebPort && /^\d+$/.test(rawWebPort) ? `http://127.0.0.1:${rawWebPort}` : 'http://127.0.0.1:3000');
+const channelSecretStatus = process.env.INTERNAL_CHANNEL_SECRET?.trim()
+  ? 'SET'
+  : 'UNSET（场景 2 图文对话调用 Web 内网接口将返回 503）';
 console.log(
-  `Worker 共享环境加载完成：ARK_API_KEY=${process.env.ARK_API_KEY ? 'SET' : 'UNSET'}，REDIS_HOST=${process.env.REDIS_HOST || '127.0.0.1'}`
+  `Worker 共享环境加载完成：ARK_API_KEY=${process.env.ARK_API_KEY ? 'SET' : 'UNSET'}，REDIS_HOST=${process.env.REDIS_HOST || '127.0.0.1'}，WEB_INTERNAL_URL=${webInternalStatus}，INTERNAL_CHANNEL_SECRET=${channelSecretStatus}，NEXT_PUBLIC_APP_URL=${appUrlStatus}`
 );
 
 const mode = process.argv[2] || 'dev';

@@ -750,5 +750,99 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       });
       expect(result.current.selectedKbId).toBe('kb-2');
     });
+
+    it('传入 initialKbId 时首屏优先选中指定目标知识库（跨端深链），切为空字符串时回退首项', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result, rerender } = renderHook(
+        ({ initialKbId }: { initialKbId?: string | null }) =>
+          useKnowledgeLifecycle({ activeTab: 'documents', initialKbId, client }),
+        { initialProps: { initialKbId: 'kb-2' as string | null } }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.selectedKbId).toBe('kb-2');
+
+      // 从 kb-2 切为空字符串 '' 时应传 '' 而非 undefined，从而触发 resolveSelectedKbId 回落至第一项 kb-1
+      rerender({ initialKbId: '' });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.selectedKbId).toBe('kb-1');
+    });
+
+    it('首屏选库与加载文档之间不存在 loading=false 且 docsLoading=false 的空窗帧（防止深链提前消费），非文档页签及同库刷新不误设', async () => {
+      let resolveDocs!: (docs: DocumentItem[]) => void;
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation(
+          () =>
+            new Promise<DocumentItem[]>((resolve) => {
+              resolveDocs = resolve;
+            })
+        ),
+      };
+
+      const snapshots: Array<{
+        loading: boolean;
+        docsLoading: boolean;
+        selectedKbId: string | null;
+      }> = [];
+
+      const { result } = renderHook(() => {
+        const res = useKnowledgeLifecycle({ activeTab: 'documents', client });
+        snapshots.push({
+          loading: res.loading,
+          docsLoading: res.docsLoading,
+          selectedKbId: res.selectedKbId,
+        });
+        return res;
+      });
+
+      // 等待 fetchKnowledgeBases resolve，此时 fetchDocuments 尚未 resolve
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 不应出现 selectedKbId='kb-1' 且 loading=false 但 docsLoading=false 的空窗帧
+      const gapFrame = snapshots.find(
+        (s) => s.selectedKbId === 'kb-1' && !s.loading && !s.docsLoading
+      );
+      expect(gapFrame).toBeUndefined();
+      expect(result.current.docsLoading).toBe(true);
+
+      // 解决文档请求后正确落位为 docsLoading=false
+      await act(async () => {
+        resolveDocs([mockDocReady]);
+        await Promise.resolve();
+      });
+      expect(result.current.docsLoading).toBe(false);
+
+      // 同一知识库刷新列表时（nextSelectedId === selectedKbId，如 kb_delete_success 仅重载库列表），不误置 docsLoading=true 卡死
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+      expect(result.current.docsLoading).toBe(false);
+
+      // activeTab='retrieval' 时，选中知识库后不会将 docsLoading 误置为 true
+      const retrievalClient: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([]),
+      };
+      const { result: retrievalResult } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'retrieval', client: retrievalClient })
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(retrievalResult.current.selectedKbId).toBe('kb-1');
+      expect(retrievalResult.current.docsLoading).toBe(false);
+    });
   });
 });

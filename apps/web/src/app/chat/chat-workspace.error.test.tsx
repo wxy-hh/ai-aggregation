@@ -47,6 +47,42 @@ vi.mock('@/lib/api/client', () => ({
   authFetch: vi.fn(),
 }));
 
+const { mockPushMessageToFeishu, mockFetchChannelsOverview } = vi.hoisted(() => ({
+  mockPushMessageToFeishu: vi.fn(),
+  mockFetchChannelsOverview: vi.fn(),
+}));
+
+vi.mock('@/lib/api/channels', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/channels')>();
+  return {
+    ...actual,
+    pushMessageToFeishu: (...args: unknown[]) => mockPushMessageToFeishu(...args),
+    fetchChannelsOverview: (...args: unknown[]) => mockFetchChannelsOverview(...args),
+  };
+});
+
+vi.mock('@/app/channels/_components/feishu-connect-modal', () => ({
+  FeishuConnectModal: ({
+    open,
+    onConnected,
+    onOpenChange,
+  }: {
+    open: boolean;
+    onConnected?: () => void;
+    onOpenChange?: (next: boolean) => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-chat-feishu-modal">
+        <button type="button" data-testid="mock-chat-feishu-connected" onClick={() => onConnected?.()}>
+          模拟绑定完成
+        </button>
+        <button type="button" data-testid="mock-chat-feishu-cancel" onClick={() => onOpenChange?.(false)}>
+          取消
+        </button>
+      </div>
+    ) : null,
+}));
+
 describe('ChatWorkspace 错误提示去重', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/chat');
@@ -179,5 +215,144 @@ describe('ChatWorkspace 错误提示去重', () => {
       });
     });
     expect(screen.getByRole('button', { name: '重新生成回答' })).toBeInTheDocument();
+  });
+
+  it('推到飞书与完成后通知开关在未绑定时打开原位扫码弹层并在绑定后自动续接', async () => {
+    const { ChannelApiError } = await import('@/lib/api/channels');
+    const successSpy = vi.spyOn(toast, 'success');
+    const errorSpy = vi.spyOn(toast, 'error');
+
+    act(() => {
+      useConversationsStore.setState({
+        conversations: [
+          {
+            id: 'conv-push-test',
+            title: '海报精修对话',
+            messages: [],
+            mode: 'single',
+            provider: 'doubao',
+            model: 'doubao-seed-evolving',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        currentConversationId: 'conv-push-test',
+      });
+      useChatStore.setState({
+        messages: [
+          { id: 'u-p1', role: 'user', content: '做张海报' },
+          {
+            id: 'a-p1',
+            role: 'assistant',
+            content: '海报精修结果正文',
+            isStreaming: false,
+            attachments: [
+              { id: 'img-1', type: 'image', name: 'p1.png', imageUrl: 'https://cdn.example.com/p1.png', status: 'ready' },
+            ],
+            citations: {
+              1: {
+                knowledgeBaseId: 'kb-1',
+                documentId: 'doc-1',
+                documentName: '规范.pdf',
+                documentVersion: 1,
+                pageNumber: null,
+                headingPath: null,
+                chunkIndex: 0,
+                snippet: '摘录',
+              },
+            },
+          },
+        ],
+      });
+    });
+
+    render(<ChatWorkspace />);
+
+    // 1. 点击推到飞书遇到未绑定 -> 弹原位框 -> 完成绑定后自动续推成功
+    mockPushMessageToFeishu
+      .mockRejectedValueOnce(new ChannelApiError('未绑定', 400, 'FEISHU_NOT_BOUND'))
+      .mockResolvedValueOnce({
+        conversationId: 'conv-push-test',
+        channelMessageId: 'cm-1',
+        feishuMessageId: 'om-1',
+      });
+
+    fireEvent.click(screen.getByTestId('message-push-feishu-btn'));
+    await screen.findByTestId('mock-chat-feishu-modal');
+
+    fireEvent.click(screen.getByTestId('mock-chat-feishu-connected'));
+    await screen.findByText(/海报精修结果正文/);
+    expect(mockPushMessageToFeishu).toHaveBeenCalledTimes(2);
+    expect(mockPushMessageToFeishu).toHaveBeenLastCalledWith({
+      conversationId: 'conv-push-test',
+      title: '海报精修对话',
+      content: '海报精修结果正文',
+      images: [{ url: 'https://cdn.example.com/p1.png' }],
+      citations: ['规范.pdf'],
+    });
+    expect(successSpy).toHaveBeenCalledWith('已推送到你的飞书私聊');
+
+    // 2. 其他推送错误 -> error toast
+    mockPushMessageToFeishu.mockRejectedValueOnce(new Error('服务异常'));
+    fireEvent.click(screen.getByTestId('message-push-feishu-btn'));
+    await vi.waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith('服务异常');
+    });
+
+    // 3. ChannelApiError(非 NOT_BOUND 且非 404) 与纯文本（无 title、无 attachments、无 citations）分支
+    mockPushMessageToFeishu.mockRejectedValueOnce(
+      new ChannelApiError('服务端限流', 429, 'RATE_LIMIT')
+    );
+    act(() => {
+      useConversationsStore.setState({
+        conversations: [
+          {
+            id: 'conv-plain',
+            title: '',
+            messages: [],
+            mode: 'single',
+            provider: 'doubao',
+            model: 'doubao-seed-evolving',
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+        currentConversationId: 'conv-plain',
+      });
+      useChatStore.setState({
+        messages: [
+          {
+            id: 'a-plain',
+            role: 'assistant',
+            content: '纯文本回答',
+            isStreaming: false,
+            attachments: [
+              { id: 'f1', type: 'file', name: 'doc.pdf', fileId: 'file-1', status: 'ready' },
+              { id: 'i-empty', type: 'image', name: 'empty.png', imageUrl: '', status: 'ready' },
+            ],
+          },
+        ],
+      });
+    });
+    fireEvent.click(screen.getByTestId('message-push-feishu-btn'));
+    await vi.waitFor(() => {
+      expect(errorSpy).toHaveBeenCalledWith('服务端限流');
+    });
+    expect(mockPushMessageToFeishu).toHaveBeenLastCalledWith({
+      conversationId: 'conv-plain',
+      title: undefined,
+      content: '纯文本回答',
+      images: [],
+      citations: [],
+    });
+
+    // 4. 完成后通知开关未绑定 -> 弹原位框 -> 绑定完成后自动开启 notifyFeishuOnComplete
+    mockFetchChannelsOverview.mockResolvedValueOnce({ feishu: { status: 'unbound' } });
+    fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+    await screen.findByTestId('mock-chat-feishu-modal');
+    fireEvent.click(screen.getByTestId('mock-chat-feishu-connected'));
+    await vi.waitFor(() => {
+      expect(useChatStore.getState().notifyFeishuOnComplete).toBe(true);
+    });
   });
 });

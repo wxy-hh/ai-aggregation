@@ -1,0 +1,1218 @@
+/**
+ * 飞书随手转发知识库入库服务（R1 / R3 / R5 / R7 / R9 / R10 / R11，PRD-06）
+ *
+ * 全流程：
+ * - 入库不扣除对话 QuotaAccount（仅图片视觉提纯受每日 30 张 Redis 频控限制）；
+ * - 优先命中模糊匹配 ≥0.8 的目标库，未命中则经 DefaultKbSelfHealing 回退最近活跃库或懒创建「飞书收件箱」；
+ * - 1 秒内回复接单蓝卡并写入 ChannelSessionAnchor，完成切片向量化后原位 PATCH 绿卡并刷新绑定 lastSyncAt。
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import type { Prisma, UserChannelBinding } from '@repo/db';
+import {
+  buildFeishuIngestDedupCard,
+  buildFeishuIngestFailedCard,
+  buildFeishuIngestPendingCard,
+  buildFeishuIngestSuccessCard,
+  buildFileStorageKey,
+  buildUrlStorageKey,
+  RAG_CAPACITY_LIMITS,
+  validateRagDocument,
+  type FeishuRouteDecision,
+  type IngestFailCategory,
+} from '@repo/shared';
+import { guardedFetch, SsrfSecurityError, validateUrlLiteral } from '@repo/shared/server';
+import {
+  findDuplicateUserDocument,
+  prisma,
+  resolveOrCreateDefaultKnowledgeBase,
+  updateUserChannelBindingConfig,
+  upsertChannelSessionAnchor,
+  type ChannelDbClient,
+} from '@repo/db';
+import { analyzeImageWithVision } from '@repo/providers';
+import { createStorageProvider, type StorageProvider } from '@repo/storage';
+import {
+  processRagIndexJob,
+  type ProcessRagIndexDependencies,
+} from '../workers/rag-index/processor';
+import { extractContentFromHtml, type WebArticlePlatform } from '../workers/rag-index/html-extractor';
+import { fetchAndExtractWebArticle } from '../workers/rag-index/web-article-fetcher';
+import { mirrorArticleImagesToStorage } from '../workers/rag-index/article-image-mirror';
+import { DocumentParseError } from '../workers/rag-index/parser';
+import type { FeishuBotApi, FeishuMessageBundle, FeishuMergedSubMessage } from './types';
+
+const DEFAULT_VISION_DAILY_LIMIT = 30;
+const FEISHU_RESCUE_TTL_SECONDS = 300;
+
+export interface FeishuRescueSlotPayload {
+  userId: string;
+  chatId: string;
+  sourceUrl: string;
+  kbId: string;
+  kbName: string;
+  createdAt: number;
+}
+
+export interface FeishuRedisLike {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ...args: unknown[]): Promise<unknown>;
+  del(key: string): Promise<unknown>;
+  incrby(key: string, increment: number): Promise<number>;
+  expire(key: string, seconds: number): Promise<unknown>;
+}
+
+export interface FeishuIngestDeps {
+  db?: ChannelDbClient;
+  storage?: StorageProvider;
+  redis?: FeishuRedisLike | null;
+  processRagIndexFn?: typeof processRagIndexJob;
+  ragProcessorDeps?: ProcessRagIndexDependencies;
+  analyzeVisionFn?: typeof analyzeImageWithVision;
+  guardedFetchFn?: typeof guardedFetch;
+  extractHtmlFn?: typeof extractContentFromHtml;
+  fallbackFetchFn?: typeof fetch;
+  enableUrlFallback?: boolean;
+  enableImageMirror?: boolean;
+  publicBaseUrl?: string | null;
+  visionDailyLimit?: number;
+}
+
+interface TargetKbResolution {
+  kbId: string;
+  kbName: string;
+  fallbackNotice: string | null;
+}
+
+function sha256Hex(buf: Buffer | string): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+/** 从 Markdown 正文中提取干净纯文本摘要，避免飞书绿卡露出原始图片链接或排版标记 */
+export function extractPlainSummarySnippet(
+  markdown: string,
+  fallback = '已完成正文提取与切片索引。'
+): string {
+  const stripped = markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(?:#{1,6}|>+|\*|-|\d+\.)\s+/gm, '')
+    .replace(/[`*_~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!stripped) return fallback;
+  return stripped.slice(0, 110);
+}
+
+function formatDaysAgoLabel(createdAt: Date): string {
+  const diffDays = Math.floor((Date.now() - createdAt.getTime()) / (24 * 60 * 60 * 1000));
+  if (diffDays <= 0) return '今天';
+  if (diffDays === 1) return '昨天';
+  return `${diffDays} 天前`;
+}
+
+function buildRescueSlotKey(userId: string, chatId: string): string {
+  return `feishu:rescue:${userId}:${chatId}`;
+}
+
+function buildVisionDailyKey(userId: string): string {
+  const day = new Date().toISOString().slice(0, 10);
+  return `feishu:vision:daily:${userId}:${day}`;
+}
+
+/** 写入或消费 5 分钟反爬补救槽 */
+async function saveFeishuRescueSlot(
+  redis: FeishuRedisLike | null | undefined,
+  payload: FeishuRescueSlotPayload
+): Promise<void> {
+  if (!redis) return;
+  await redis.set(
+    buildRescueSlotKey(payload.userId, payload.chatId),
+    JSON.stringify(payload),
+    'EX',
+    FEISHU_RESCUE_TTL_SECONDS
+  );
+}
+
+export async function peekFeishuRescueSlot(
+  redis: FeishuRedisLike | null | undefined,
+  userId: string,
+  chatId: string
+): Promise<FeishuRescueSlotPayload | null> {
+  if (!redis) return null;
+  const raw = await redis.get(buildRescueSlotKey(userId, chatId));
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as FeishuRescueSlotPayload;
+  } catch {
+    return null;
+  }
+}
+
+async function consumeFeishuRescueSlot(
+  redis: FeishuRedisLike | null | undefined,
+  userId: string,
+  chatId: string
+): Promise<FeishuRescueSlotPayload | null> {
+  const slot = await peekFeishuRescueSlot(redis, userId, chatId);
+  if (slot && redis) {
+    await redis.del(buildRescueSlotKey(userId, chatId)).catch(() => undefined);
+  }
+  return slot;
+}
+
+/** 检查并扣减用户每日视觉提取限额（默认 30 张/天） */
+async function checkAndConsumeVisionQuota(
+  redis: FeishuRedisLike | null | undefined,
+  userId: string,
+  imageCount: number,
+  dailyLimit: number
+): Promise<{ allowed: boolean; current: number }> {
+  if (!redis || imageCount <= 0) {
+    return { allowed: true, current: imageCount };
+  }
+  const key = buildVisionDailyKey(userId);
+  const currentRaw = await redis.get(key);
+  const current = currentRaw ? Number.parseInt(currentRaw, 10) || 0 : 0;
+  if (current + imageCount > dailyLimit) {
+    return { allowed: false, current };
+  }
+  const next = await redis.incrby(key, imageCount);
+  if (next === imageCount) {
+    await redis.expire(key, 86_400);
+  }
+  return { allowed: true, current: next };
+}
+
+/** 识别网页抓取或飞书云文档失败根因（R5 / 4 类根因分级） */
+export function classifyUrlFetchFailure(
+  url: string,
+  error: unknown
+): { category: IngestFailCategory; reasonDetail: string } {
+  const lowerUrl = url.toLowerCase();
+  if (
+    /feishu\.cn\/(docx|docs|wiki|sheets|base)/i.test(lowerUrl) ||
+    /larksuite\.com\/(docx|docs|wiki|sheets|base)/i.test(lowerUrl)
+  ) {
+    return {
+      category: 'feishu_doc_no_permission',
+      reasonDetail: '飞书云文档需要授权或仅对组织内可见',
+    };
+  }
+
+  if (error instanceof SsrfSecurityError) {
+    return {
+      category: 'anti_crawl',
+      reasonDetail: error.message || '目标网址被安全策略拦截',
+    };
+  }
+
+  const msg = error instanceof Error ? error.message : String(error);
+  if (
+    /401|403|429|验证码|登录|反爬|安全验证|环境异常|HTTP 403|HTTP 401/i.test(msg)
+  ) {
+    let host = '目标网站';
+    try {
+      host = new URL(url).hostname;
+    } catch {
+      // 忽略解析失败
+    }
+    return {
+      category: 'anti_crawl',
+      reasonDetail: `${host} 触发了访问限制或登录验证（${msg.slice(0, 80)}）`,
+    };
+  }
+
+  if (error instanceof DocumentParseError) {
+    return {
+      category: 'anti_crawl',
+      reasonDetail: error.message,
+    };
+  }
+
+  return {
+    category: 'anti_crawl',
+    reasonDetail: msg.slice(0, 100) || '网页抓取未成功',
+  };
+}
+
+/** 将合并转发子消息树格式化为结构化 Markdown */
+export function formatMergeForwardMarkdown(
+  items: FeishuMergedSubMessage[],
+  visionDescriptions: Map<string, string>
+): string {
+  const lines: string[] = ['# 飞书合并转发聊天记录', ''];
+  for (const item of items) {
+    let bodyText = '';
+    try {
+      const parsed = JSON.parse(item.content || '{}') as Record<string, unknown>;
+      if (item.msgType === 'text' && typeof parsed.text === 'string') {
+        bodyText = parsed.text;
+      } else if (item.msgType === 'image' && typeof parsed.image_key === 'string') {
+        const desc = visionDescriptions.get(parsed.image_key);
+        bodyText = desc ? `[图片理解]\n${desc}` : '[图片]';
+      } else if (item.msgType === 'file' && typeof parsed.file_name === 'string') {
+        bodyText = `[文件：${parsed.file_name}]`;
+      } else {
+        bodyText = item.content || `[${item.msgType}]`;
+      }
+    } catch {
+      bodyText = item.content || `[${item.msgType}]`;
+    }
+
+    const speaker = item.senderName ? `**${item.senderName}**` : '**成员**';
+    lines.push(`- ${speaker}：${bodyText}`);
+  }
+  return lines.join('\n');
+}
+
+/** 从 URL 文本生成简洁文档名称 */
+function deriveTitleFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const tail = parsed.pathname.split('/').filter(Boolean).pop();
+    return tail ? `${parsed.hostname}-${tail.slice(0, 24)}.md` : `${parsed.hostname}-网页文章.md`;
+  } catch {
+    return '网页文章.md';
+  }
+}
+
+/** 执行单个入库流（含接单蓝卡、内容拉取/视觉提纯/索引、防重与结果回执） */
+export async function executeFeishuIngestBundle(input: {
+  binding: UserChannelBinding;
+  bundle: FeishuMessageBundle;
+  route: FeishuRouteDecision;
+  api: FeishuBotApi;
+  deps?: FeishuIngestDeps;
+}): Promise<void> {
+  const { binding, bundle, route, api } = input;
+  const deps = input.deps ?? {};
+  const db = deps.db ?? prisma;
+  const storage = deps.storage ?? createStorageProvider();
+  const processRagFn = deps.processRagIndexFn ?? processRagIndexJob;
+  const analyzeVisionFn = deps.analyzeVisionFn ?? analyzeImageWithVision;
+  const publicBaseUrl = deps.publicBaseUrl ?? process.env.NEXT_PUBLIC_APP_URL ?? null;
+  const visionDailyLimit =
+    deps.visionDailyLimit ??
+    (Number(process.env.FEISHU_VISION_DAILY_LIMIT) || DEFAULT_VISION_DAILY_LIMIT);
+
+  // 1. 解析目标知识库（模糊匹配 >=0.8 优先，否则 DefaultKbSelfHealing）
+  const kbRes = await resolveTargetKnowledgeBase(binding, route, db);
+
+  // 2. 立即回复接单蓝卡（1 秒内）
+  const objectLabel = resolvePendingObjectLabel(bundle, route);
+  const pendingReply = await api.replyCard(
+    bundle.primaryMessageId,
+    buildFeishuIngestPendingCard({ kbName: kbRes.kbName, objectLabel })
+  );
+
+  // 辅助：失败原位 PATCH 红卡并记录锚点（多 URL 场景支持指定独立接单卡消息 ID）
+  const failWithRedCard = async (
+    category: IngestFailCategory,
+    reasonDetail: string,
+    extraMeta?: { sourceUrl?: string; targetPendingMessageId?: string }
+  ) => {
+    const targetMsgId = extraMeta?.targetPendingMessageId ?? pendingReply.messageId;
+    await api.patchCard(
+      targetMsgId,
+      buildFeishuIngestFailedCard({ category, reasonDetail, kbName: kbRes.kbName })
+    );
+    await upsertChannelSessionAnchor(
+      {
+        userId: binding.userId,
+        channelType: 'feishu',
+        externalMessageId: targetMsgId,
+        externalChatId: bundle.chatId,
+        anchorType: 'ingest_failed',
+        kbId: kbRes.kbId,
+        sourceUrl: extraMeta?.sourceUrl ?? null,
+        payloadMeta: { category, reasonDetail, kbName: kbRes.kbName },
+      },
+      db
+    );
+  };
+
+  // 检查目标库 50 篇容量上限
+  const docCountInTarget = await db.document.count({
+    where: { knowledgeBaseId: kbRes.kbId, deletedAt: null },
+  });
+  if (docCountInTarget >= RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase) {
+    await failWithRedCard(
+      'kb_capacity_exceeded',
+      `《${kbRes.kbName}》已达到单库 ${RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase} 篇文档上限`
+    );
+    return;
+  }
+
+  try {
+    // 分支 A：R1 文件入库
+    if (route.rule === 'R1' && bundle.fileMessages.length > 0) {
+      const fileMsg = bundle.fileMessages[0]!;
+      const rawName = fileMsg.fileName || '飞书文档.txt';
+      const downloaded = await api.downloadMessageResource(
+        fileMsg.messageId,
+        fileMsg.fileKey!,
+        'file'
+      );
+      const validation = validateRagDocument({
+        name: rawName,
+        size: downloaded.buffer.length,
+        type: downloaded.contentType || '',
+      });
+      if (!validation.valid) {
+        await failWithRedCard('unsupported_or_oversize', validation.error);
+        return;
+      }
+
+      const contentHash = sha256Hex(downloaded.buffer);
+      const dup = await findDuplicateUserDocument({ userId: binding.userId, contentHash }, db);
+      if (dup) {
+        await sendDedupCard({
+          api,
+          pendingMessageId: pendingReply.messageId,
+          binding,
+          bundle,
+          dup,
+          pendingReplacePayload: {
+            kind: 'file',
+            fileName: validation.safeName,
+            contentBase64: downloaded.buffer.toString('base64'),
+            contentHash,
+          },
+          publicBaseUrl,
+          db,
+        });
+        return;
+      }
+
+      await indexFileBufferToKnowledgeBase({
+        db,
+        storage,
+        processRagFn,
+        ragProcessorDeps: deps.ragProcessorDeps,
+        api,
+        binding,
+        bundle,
+        pendingMessageId: pendingReply.messageId,
+        kbRes,
+        fileName: validation.safeName,
+        buffer: downloaded.buffer,
+        contentHash,
+        contentType: downloaded.contentType || 'application/octet-stream',
+        summaryHint: `文件《${validation.safeName}》已提取内容并切片建立检索索引。`,
+        publicBaseUrl,
+      });
+      return;
+    }
+
+    // 分支 B：R3 / R7 图片单张或 3.5 秒连发多图合并视觉入库
+    if (route.rule === 'R3' && bundle.imageMessages.length > 0) {
+      const quota = await checkAndConsumeVisionQuota(
+        deps.redis,
+        binding.userId,
+        bundle.imageMessages.length,
+        visionDailyLimit
+      );
+      if (!quota.allowed) {
+        await failWithRedCard(
+          'vision_quota_exceeded',
+          `今日已使用 ${quota.current}/${visionDailyLimit} 张视觉理解配额，当前 ${bundle.imageMessages.length} 张图片将超出上限`
+        );
+        return;
+      }
+
+      const sections: string[] = [];
+      const downloadedBuffers: Buffer[] = [];
+      let primaryOriginalImageKey: string | null = null;
+      let summarySnippet = '';
+
+      for (let idx = 0; idx < bundle.imageMessages.length; idx++) {
+        const img = bundle.imageMessages[idx]!;
+        const dl = await api.downloadMessageResource(img.messageId, img.imageKey, 'image');
+        downloadedBuffers.push(dl.buffer);
+
+        if (idx === 0) {
+          primaryOriginalImageKey = `docs/${binding.userId}/feishu-img-${Date.now()}-${randomUUID().slice(0, 8)}.png`;
+          await storage.upload(primaryOriginalImageKey, dl.buffer, dl.contentType || 'image/png');
+        }
+
+        const vision = await analyzeVisionFn({
+          imageBuffer: dl.buffer,
+          mimeType: dl.contentType || 'image/png',
+          fileName: `图片_${idx + 1}`,
+        });
+        if (!summarySnippet) summarySnippet = vision.summary;
+        sections.push(
+          bundle.imageMessages.length > 1
+            ? `## 第 ${idx + 1} 张图片提纯\n\n${vision.markdown}`
+            : vision.markdown
+        );
+      }
+
+      const contentHash = sha256Hex(Buffer.concat(downloadedBuffers));
+      const dup = await findDuplicateUserDocument({ userId: binding.userId, contentHash }, db);
+      const mdTitle =
+        bundle.imageMessages.length > 1
+          ? `飞书连续截图组（${bundle.imageMessages.length} 张）.md`
+          : `飞书截图笔记-${new Date().toISOString().slice(11, 16)}.md`;
+      const combinedMd = `# ${mdTitle.replace(/\.md$/, '')}\n\n${sections.join('\n\n---\n\n')}`;
+
+      if (dup) {
+        await sendDedupCard({
+          api,
+          pendingMessageId: pendingReply.messageId,
+          binding,
+          bundle,
+          dup,
+          pendingReplacePayload: {
+            kind: 'markdown',
+            fileName: mdTitle,
+            markdown: combinedMd,
+            contentHash,
+          },
+          publicBaseUrl,
+          db,
+        });
+        return;
+      }
+
+      await indexMarkdownToKnowledgeBase({
+        db,
+        storage,
+        processRagFn,
+        ragProcessorDeps: deps.ragProcessorDeps,
+        api,
+        binding,
+        bundle,
+        pendingMessageId: pendingReply.messageId,
+        kbRes,
+        title: mdTitle,
+        markdown: combinedMd,
+        sourceType: 'file',
+        contentHash,
+        extraMetadata: {
+          visionBatchCount: bundle.imageMessages.length,
+          ...(primaryOriginalImageKey ? { originalImageStorageKey: primaryOriginalImageKey } : {}),
+        },
+        summaryHint: summarySnippet || '已通过视觉理解提取画面内容与文字。',
+        publicBaseUrl,
+      });
+      return;
+    }
+
+    // 分支 C：R5 网页链接入库（单次支持 1~3 条 URL，每条独立卡片、独立锚点与容量校验，互不阻断）
+    if (route.rule === 'R5' && route.urls.length > 0) {
+      const targetUrls = route.urls.slice(0, 3);
+      for (let idx = 0; idx < targetUrls.length; idx++) {
+        const targetUrl = targetUrls[idx]!;
+        const itemPendingId =
+          idx === 0
+            ? pendingReply.messageId
+            : (
+                await api.replyCard(
+                  bundle.primaryMessageId,
+                  buildFeishuIngestPendingCard({
+                    kbName: kbRes.kbName,
+                    objectLabel: targetUrl,
+                  })
+                )
+              ).messageId;
+
+        if (idx > 0) {
+          const latestCount = await db.document.count({
+            where: { knowledgeBaseId: kbRes.kbId, deletedAt: null },
+          });
+          if (latestCount >= RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase) {
+            await failWithRedCard(
+              'kb_capacity_exceeded',
+              `《${kbRes.kbName}》已达到单库 ${RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase} 篇文档上限`,
+              { sourceUrl: targetUrl, targetPendingMessageId: itemPendingId }
+            );
+            continue;
+          }
+        }
+
+        const dup = await findDuplicateUserDocument(
+          { userId: binding.userId, sourceUrl: targetUrl },
+          db
+        );
+        if (dup) {
+          await sendDedupCard({
+            api,
+            pendingMessageId: itemPendingId,
+            binding,
+            bundle,
+            dup,
+            pendingReplacePayload: {
+              kind: 'url',
+              sourceUrl: targetUrl,
+            },
+            publicBaseUrl,
+            db,
+          });
+          continue;
+        }
+
+        const guard = validateUrlLiteral(targetUrl);
+        if (!guard.ok) {
+          const classified = classifyUrlFetchFailure(targetUrl, new SsrfSecurityError(guard.reason));
+          await saveFeishuRescueSlot(deps.redis, {
+            userId: binding.userId,
+            chatId: bundle.chatId,
+            sourceUrl: targetUrl,
+            kbId: kbRes.kbId,
+            kbName: kbRes.kbName,
+            createdAt: Date.now(),
+          });
+          await failWithRedCard(classified.category, classified.reasonDetail, {
+            sourceUrl: targetUrl,
+            targetPendingMessageId: itemPendingId,
+          });
+          continue;
+        }
+
+        try {
+          const extracted = await fetchAndExtractWebArticle(targetUrl, {
+            guardedFetchFn: deps.guardedFetchFn,
+            extractHtmlFn: deps.extractHtmlFn,
+            fallbackFetchFn: deps.fallbackFetchFn,
+            enableFallback: deps.enableUrlFallback,
+            analyzeVisionFn,
+            consumeVisionQuotaFn: async (count) => {
+              const quota = await checkAndConsumeVisionQuota(
+                deps.redis,
+                binding.userId,
+                count,
+                visionDailyLimit
+              );
+              return quota.allowed;
+            },
+          });
+          const contentHash = sha256Hex(extracted.markdown);
+
+          await indexMarkdownToKnowledgeBase({
+            db,
+            storage,
+            processRagFn,
+            ragProcessorDeps: deps.ragProcessorDeps,
+            api,
+            binding,
+            bundle,
+            pendingMessageId: itemPendingId,
+            kbRes,
+            title: extracted.title || deriveTitleFromUrl(targetUrl),
+            markdown: extracted.markdown,
+            sourceType: 'url',
+            sourceUrl: targetUrl,
+            contentHash,
+            platform: extracted.platform,
+            enableImageMirror: deps.enableImageMirror ?? !deps.guardedFetchFn,
+            guardedFetchFn: deps.guardedFetchFn,
+            summaryHint: extractPlainSummarySnippet(extracted.markdown),
+            publicBaseUrl,
+          });
+        } catch (err) {
+          const classified = classifyUrlFetchFailure(targetUrl, err);
+          if (classified.category === 'anti_crawl') {
+            await saveFeishuRescueSlot(deps.redis, {
+              userId: binding.userId,
+              chatId: bundle.chatId,
+              sourceUrl: targetUrl,
+              kbId: kbRes.kbId,
+              kbName: kbRes.kbName,
+              createdAt: Date.now(),
+            });
+          }
+          await failWithRedCard(classified.category, classified.reasonDetail, {
+            sourceUrl: targetUrl,
+            targetPendingMessageId: itemPendingId,
+          });
+          continue;
+        }
+      }
+      return;
+    }
+
+    // 分支 D：R7 合并转发消息入库
+    if (route.rule === 'R7' && bundle.mergeForwardMessageIds.length > 0) {
+      const children = await api.getMergeForwardChildren(bundle.mergeForwardMessageIds[0]!);
+      if (children.length === 0) {
+        await failWithRedCard('empty_or_scanned', '未能拉取到合并转发中的有效子消息内容');
+        return;
+      }
+
+      const visionDescMap = new Map<string, string>();
+      const imageChildren = children.filter((c) => c.msgType === 'image').slice(0, 5);
+      if (imageChildren.length > 0) {
+        const quota = await checkAndConsumeVisionQuota(
+          deps.redis,
+          binding.userId,
+          imageChildren.length,
+          visionDailyLimit
+        );
+        if (quota.allowed) {
+          for (const imgChild of imageChildren) {
+            try {
+              const p = JSON.parse(imgChild.content || '{}') as { image_key?: string };
+              if (p.image_key && imgChild.id) {
+                const dl = await api.downloadMessageResource(imgChild.id, p.image_key, 'image');
+                const vision = await analyzeVisionFn({ imageBuffer: dl.buffer });
+                visionDescMap.set(p.image_key, vision.summary);
+              }
+            } catch {
+              // 单张子图理解失败不阻断整条合并转发入库
+            }
+          }
+        }
+      }
+
+      const md = formatMergeForwardMarkdown(children, visionDescMap);
+      const contentHash = sha256Hex(md);
+      const title = `飞书讨论归档-${new Date().toISOString().slice(0, 10)}.md`;
+      const dup = await findDuplicateUserDocument({ userId: binding.userId, contentHash }, db);
+      if (dup) {
+        await sendDedupCard({
+          api,
+          pendingMessageId: pendingReply.messageId,
+          binding,
+          bundle,
+          dup,
+          pendingReplacePayload: {
+            kind: 'text',
+            title,
+            markdown: md,
+            sourceType: 'file',
+            contentHash,
+          },
+          publicBaseUrl,
+          db,
+        });
+        return;
+      }
+
+      await indexMarkdownToKnowledgeBase({
+        db,
+        storage,
+        processRagFn,
+        ragProcessorDeps: deps.ragProcessorDeps,
+        api,
+        binding,
+        bundle,
+        pendingMessageId: pendingReply.messageId,
+        kbRes,
+        title,
+        markdown: md,
+        sourceType: 'file',
+        contentHash,
+        summaryHint: `已整理 ${children.length} 条聊天记录并入库。`,
+        publicBaseUrl,
+      });
+      return;
+    }
+
+    // 分支 E：R9 显式文本片段或 R10 5 分钟补救槽正文
+    if (route.rule === 'R9' || route.rule === 'R10') {
+      const textBody = route.strippedText.trim();
+      if (!textBody) {
+        await failWithRedCard('empty_or_scanned', '文本内容为空，未找到可入库的有效信息');
+        return;
+      }
+
+      let rescueSourceUrl: string | undefined;
+      let effectiveKb = kbRes;
+      if (route.rule === 'R10') {
+        const slot = await consumeFeishuRescueSlot(deps.redis, binding.userId, bundle.chatId);
+        if (slot) {
+          rescueSourceUrl = slot.sourceUrl;
+          effectiveKb = {
+            kbId: slot.kbId,
+            kbName: slot.kbName,
+            fallbackNotice: null,
+          };
+        }
+      }
+
+      const firstLine = textBody.split(/\r?\n/)[0]?.trim() || '';
+      const safeTitle =
+        firstLine.replace(/[#*`]/g, '').slice(0, 28) ||
+        `飞书笔记-${new Date().toISOString().slice(11, 16)}`;
+      const md = `# ${safeTitle}\n\n${
+        rescueSourceUrl ? `> 来源链接：${rescueSourceUrl}\n\n` : ''
+      }${textBody}`;
+      const contentHash = sha256Hex(textBody);
+
+      await indexMarkdownToKnowledgeBase({
+        db,
+        storage,
+        processRagFn,
+        ragProcessorDeps: deps.ragProcessorDeps,
+        api,
+        binding,
+        bundle,
+        pendingMessageId: pendingReply.messageId,
+        kbRes: effectiveKb,
+        title: `${safeTitle}.md`,
+        markdown: md,
+        sourceType: rescueSourceUrl ? 'url' : 'file',
+        sourceUrl: rescueSourceUrl,
+        contentHash,
+        summaryHint: extractPlainSummarySnippet(textBody),
+        publicBaseUrl,
+      });
+    }
+  } catch (err) {
+    if (err instanceof DocumentParseError) {
+      await failWithRedCard('empty_or_scanned', err.message);
+      return;
+    }
+    const reason = err instanceof Error ? err.message : String(err);
+    await failWithRedCard('unsupported_or_oversize', `入库处理失败：${reason.slice(0, 120)}`);
+  }
+}
+
+async function resolveTargetKnowledgeBase(
+  binding: UserChannelBinding,
+  route: FeishuRouteDecision,
+  db: ChannelDbClient
+): Promise<TargetKbResolution> {
+  if (route.matchedKb) {
+    return {
+      kbId: route.matchedKb.kbId,
+      kbName: route.matchedKb.kbName,
+      fallbackNotice: null,
+    };
+  }
+
+  const hadExplicitKbAttempt = /(?:存到|存入|归入|放到)《?[^\s，。]+》?/u.test(route.strippedText);
+  const resolved = await resolveOrCreateDefaultKnowledgeBase(binding.userId, binding, db);
+
+  let fallbackNotice: string | null = null;
+  if (resolved.autoCreated) {
+    fallbackNotice = `你名下暂无知识库，已为你自动创建《${resolved.name}》并存入。`;
+  } else if (hadExplicitKbAttempt) {
+    fallbackNotice = `未匹配到指定库名，已自动存入默认库《${resolved.name}》。`;
+  }
+
+  return {
+    kbId: resolved.id,
+    kbName: resolved.name,
+    fallbackNotice,
+  };
+}
+
+function resolvePendingObjectLabel(
+  bundle: FeishuMessageBundle,
+  route: FeishuRouteDecision
+): string {
+  if (bundle.fileMessages.length > 0) {
+    return bundle.fileMessages[0]!.fileName || '文档文件';
+  }
+  if (bundle.imageMessages.length > 0) {
+    return bundle.imageMessages.length > 1
+      ? `${bundle.imageMessages.length} 张截图`
+      : '图片截图';
+  }
+  if (route.urls.length > 0) {
+    return route.urls[0]!;
+  }
+  if (bundle.hasMergeForward) {
+    return '合并转发聊天记录';
+  }
+  if (route.rule === 'R10') {
+    return '补救粘贴正文';
+  }
+  return '文本笔记片段';
+}
+
+async function sendDedupCard(params: {
+  api: FeishuBotApi;
+  pendingMessageId: string;
+  binding: UserChannelBinding;
+  bundle: FeishuMessageBundle;
+  dup: { id: string; name: string; knowledgeBaseId: string; knowledgeBaseName: string; createdAt: Date };
+  pendingReplacePayload: Prisma.InputJsonValue;
+  publicBaseUrl: string | null;
+  db: ChannelDbClient;
+}) {
+  const { api, pendingMessageId, binding, bundle, dup, pendingReplacePayload, publicBaseUrl, db } = params;
+  await api.patchCard(
+    pendingMessageId,
+    buildFeishuIngestDedupCard({
+      title: dup.name,
+      kbName: dup.knowledgeBaseName,
+      kbId: dup.knowledgeBaseId,
+      docId: dup.id,
+      daysAgoLabel: formatDaysAgoLabel(dup.createdAt),
+      publicBaseUrl,
+    })
+  );
+
+  await upsertChannelSessionAnchor(
+    {
+      userId: binding.userId,
+      channelType: 'feishu',
+      externalMessageId: pendingMessageId,
+      externalChatId: bundle.chatId,
+      anchorType: 'ingest_dedup',
+      kbId: dup.knowledgeBaseId,
+      docId: dup.id,
+      payloadMeta: {
+        duplicateDocId: dup.id,
+        duplicateDocName: dup.name,
+        kbName: dup.knowledgeBaseName,
+        pendingReplacePayload,
+      },
+    },
+    db
+  );
+}
+
+async function indexFileBufferToKnowledgeBase(params: {
+  db: ChannelDbClient;
+  storage: StorageProvider;
+  processRagFn: typeof processRagIndexJob;
+  ragProcessorDeps?: ProcessRagIndexDependencies;
+  api: FeishuBotApi;
+  binding: UserChannelBinding;
+  bundle: FeishuMessageBundle;
+  pendingMessageId: string;
+  kbRes: TargetKbResolution;
+  fileName: string;
+  buffer: Buffer;
+  contentHash: string;
+  contentType: string;
+  summaryHint: string;
+  publicBaseUrl: string | null;
+}) {
+  const { db, storage, processRagFn, ragProcessorDeps, api, binding, bundle, pendingMessageId, kbRes, fileName, buffer, contentHash, contentType, summaryHint, publicBaseUrl } = params;
+
+  const doc = await db.document.create({
+    data: {
+      userId: binding.userId,
+      knowledgeBaseId: kbRes.kbId,
+      name: fileName,
+      storageKey: 'pending',
+      status: 'pending',
+      sourceType: 'file',
+      contentHash,
+      metadata: {
+        channelType: 'feishu',
+        feishuChatId: bundle.chatId,
+        feishuMessageId: bundle.primaryMessageId,
+      },
+    },
+  });
+
+  const storageKey = buildFileStorageKey({
+    userId: binding.userId,
+    documentId: doc.id,
+    version: 1,
+    safeFileName: fileName,
+  });
+
+  await storage.upload(storageKey, buffer, contentType);
+  await db.document.update({ where: { id: doc.id }, data: { storageKey } });
+
+  await upsertChannelSessionAnchor(
+    {
+      userId: binding.userId,
+      channelType: 'feishu',
+      externalMessageId: pendingMessageId,
+      externalChatId: bundle.chatId,
+      anchorType: 'ingest_pending',
+      kbId: kbRes.kbId,
+      docId: doc.id,
+      payloadMeta: { kbName: kbRes.kbName, documentName: fileName },
+    },
+    db
+  );
+
+  const indexResult = await processRagFn(
+    {
+      documentId: doc.id,
+      knowledgeBaseId: kbRes.kbId,
+      userId: binding.userId,
+      version: 1,
+      storageKey,
+      fileName,
+      sourceType: 'file',
+    },
+    {
+      storage,
+      prismaClient: db,
+      ...(ragProcessorDeps ?? {}),
+    }
+  );
+
+  if (!indexResult.success) {
+    const isEmptyOrScanned = /空|扫描件|未能提取|无法提取/i.test(indexResult.errorMessage || '');
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: isEmptyOrScanned ? 'empty_or_scanned' : 'unsupported_or_oversize',
+        reasonDetail: indexResult.errorMessage || '文档解析未产生有效内容',
+        kbName: kbRes.kbName,
+      })
+    );
+    await upsertChannelSessionAnchor(
+      {
+        userId: binding.userId,
+        channelType: 'feishu',
+        externalMessageId: pendingMessageId,
+        externalChatId: bundle.chatId,
+        anchorType: 'ingest_failed',
+        kbId: kbRes.kbId,
+        docId: doc.id,
+      },
+      db
+    );
+    return;
+  }
+
+  await updateUserChannelBindingConfig(
+    binding.userId,
+    'feishu',
+    { lastSyncAt: new Date() },
+    db
+  ).catch(() => undefined);
+
+  await api.patchCard(
+    pendingMessageId,
+    buildFeishuIngestSuccessCard({
+      title: fileName,
+      kbId: kbRes.kbId,
+      kbName: kbRes.kbName,
+      docId: doc.id,
+      chunkCount: indexResult.chunkCount,
+      summary: summaryHint,
+      kbFallbackNotice: kbRes.fallbackNotice,
+      publicBaseUrl,
+    })
+  );
+
+  await upsertChannelSessionAnchor(
+    {
+      userId: binding.userId,
+      channelType: 'feishu',
+      externalMessageId: pendingMessageId,
+      externalChatId: bundle.chatId,
+      anchorType: 'ingest_success',
+      kbId: kbRes.kbId,
+      docId: doc.id,
+      payloadMeta: {
+        kbName: kbRes.kbName,
+        documentName: fileName,
+        chunkCount: indexResult.chunkCount,
+      },
+    },
+    db
+  );
+}
+
+/** 供 R3/R5/R7/R9/R10/R12 复用的归一化 Markdown 直接入库公共函数 */
+export async function indexMarkdownToKnowledgeBase(params: {
+  db: ChannelDbClient;
+  storage: StorageProvider;
+  processRagFn: typeof processRagIndexJob;
+  ragProcessorDeps?: ProcessRagIndexDependencies;
+  api: FeishuBotApi;
+  binding: UserChannelBinding;
+  bundle: Pick<FeishuMessageBundle, 'chatId' | 'primaryMessageId'>;
+  pendingMessageId: string;
+  kbRes: TargetKbResolution;
+  title: string;
+  markdown: string;
+  sourceType: 'file' | 'url';
+  sourceUrl?: string;
+  contentHash: string;
+  platform?: WebArticlePlatform;
+  enableImageMirror?: boolean;
+  guardedFetchFn?: typeof guardedFetch;
+  extraMetadata?: Record<string, unknown>;
+  summaryHint: string;
+  publicBaseUrl: string | null;
+}) {
+  const {
+    db,
+    storage,
+    processRagFn,
+    ragProcessorDeps,
+    api,
+    binding,
+    bundle,
+    pendingMessageId,
+    kbRes,
+    title,
+    markdown,
+    sourceType,
+    sourceUrl,
+    contentHash,
+    platform,
+    enableImageMirror = false,
+    guardedFetchFn,
+    extraMetadata,
+    summaryHint,
+    publicBaseUrl,
+  } = params;
+
+  const storageKey =
+    sourceType === 'url'
+      ? buildUrlStorageKey({
+          userId: binding.userId,
+          timestamp: Date.now(),
+          randomToken: randomUUID().slice(0, 8),
+        })
+      : `docs/${binding.userId}/feishu-md-${Date.now()}-${randomUUID().slice(0, 8)}/v1/content.md`;
+
+  const normalizedName = title.endsWith('.md') ? title : `${title}.md`;
+
+  let effectiveMarkdown = markdown;
+  let storedAssetKeys: string[] = [];
+  if (sourceType === 'url' && enableImageMirror) {
+    const mirrored = await mirrorArticleImagesToStorage({
+      markdown,
+      storageKey,
+      storage,
+      platform,
+      guardedFetchFn,
+    });
+    effectiveMarkdown = mirrored.markdown;
+    storedAssetKeys = mirrored.storedAssetKeys;
+  }
+
+  const uploadedNow = [storageKey, ...storedAssetKeys];
+  await storage.upload(
+    storageKey,
+    Buffer.from(effectiveMarkdown, 'utf-8'),
+    'text/markdown; charset=utf-8'
+  );
+
+  let doc: { id: string };
+  try {
+    doc = await db.document.create({
+      data: {
+        userId: binding.userId,
+        knowledgeBaseId: kbRes.kbId,
+        name: normalizedName,
+        storageKey,
+        status: 'pending',
+        sourceType,
+        sourceUrl: sourceUrl ?? null,
+        contentHash,
+        metadata: {
+          channelType: 'feishu',
+          feishuChatId: bundle.chatId,
+          feishuMessageId: bundle.primaryMessageId,
+          ...(storedAssetKeys.length > 0 ? { storedAssetKeys } : {}),
+          ...(extraMetadata ?? {}),
+        },
+      },
+    });
+  } catch (err) {
+    // 写库失败立即回收刚写入的 Markdown 与配图资产，防止服务器留下孤儿文件
+    if (typeof storage.delete === 'function') {
+      await Promise.allSettled(uploadedNow.map((k) => storage.delete(k)));
+    }
+    throw err;
+  }
+
+  await upsertChannelSessionAnchor(
+    {
+      userId: binding.userId,
+      channelType: 'feishu',
+      externalMessageId: pendingMessageId,
+      externalChatId: bundle.chatId,
+      anchorType: 'ingest_pending',
+      kbId: kbRes.kbId,
+      docId: doc.id,
+      sourceUrl: sourceUrl ?? null,
+      payloadMeta: { kbName: kbRes.kbName, documentName: normalizedName },
+    },
+    db
+  );
+
+  const indexResult = await processRagFn(
+    {
+      documentId: doc.id,
+      knowledgeBaseId: kbRes.kbId,
+      userId: binding.userId,
+      version: 1,
+      storageKey,
+      fileName: normalizedName,
+      sourceType,
+      sourceUrl,
+    },
+    {
+      storage,
+      prismaClient: db,
+      ...(sourceType === 'url' ? { useStoredMarkdown: true } : {}),
+      ...(ragProcessorDeps ?? {}),
+    }
+  );
+
+  if (!indexResult.success) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: 'empty_or_scanned',
+        reasonDetail: indexResult.errorMessage || '正文切片失败',
+        kbName: kbRes.kbName,
+      })
+    );
+    await upsertChannelSessionAnchor(
+      {
+        userId: binding.userId,
+        channelType: 'feishu',
+        externalMessageId: pendingMessageId,
+        externalChatId: bundle.chatId,
+        anchorType: 'ingest_failed',
+        kbId: kbRes.kbId,
+        docId: doc.id,
+        sourceUrl: sourceUrl ?? null,
+      },
+      db
+    );
+    return;
+  }
+
+  await updateUserChannelBindingConfig(
+    binding.userId,
+    'feishu',
+    { lastSyncAt: new Date() },
+    db
+  ).catch(() => undefined);
+
+  await api.patchCard(
+    pendingMessageId,
+    buildFeishuIngestSuccessCard({
+      title: normalizedName.replace(/\.md$/, ''),
+      kbId: kbRes.kbId,
+      kbName: kbRes.kbName,
+      docId: doc.id,
+      chunkCount: indexResult.chunkCount,
+      summary: summaryHint,
+      kbFallbackNotice: kbRes.fallbackNotice,
+      publicBaseUrl,
+    })
+  );
+
+  await upsertChannelSessionAnchor(
+    {
+      userId: binding.userId,
+      channelType: 'feishu',
+      externalMessageId: pendingMessageId,
+      externalChatId: bundle.chatId,
+      anchorType: 'ingest_success',
+      kbId: kbRes.kbId,
+      docId: doc.id,
+      sourceUrl: sourceUrl ?? null,
+      payloadMeta: {
+        kbName: kbRes.kbName,
+        documentName: normalizedName,
+        chunkCount: indexResult.chunkCount,
+      },
+    },
+    db
+  );
+}

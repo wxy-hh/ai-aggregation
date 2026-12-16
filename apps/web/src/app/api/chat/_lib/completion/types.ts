@@ -53,6 +53,8 @@ export interface ChatCompletionContext {
   messagesCount?: number;
   /** 附件条数（可选，缺省时取 0） */
   attachmentCount?: number;
+  /** 完成后是否显式推送到本人飞书私聊（默认关闭，仅主动勾选时开启） */
+  notifyFeishuOnComplete?: boolean;
 }
 
 /**
@@ -71,6 +73,8 @@ export interface ChatCompletionSideEffects {
   observabilityFlushed: boolean;
   /** 记忆索引任务是否已成功派发（未开启或派发失败为 false） */
   memoryJobDispatched: boolean;
+  /** 是否已完成显式飞书完成通知投递（仅 notifyFeishuOnComplete=true 时写入） */
+  feishuNotified?: boolean;
 }
 
 /**
@@ -107,6 +111,15 @@ export interface ChatCompletionDependencies {
   ) => Promise<PersistMemoryTurnResult>;
   /** 观测性刷新超时限制（毫秒），默认 500ms */
   flushTimeoutMs?: number;
+  /** 显式完成后飞书推送实现（默认走 pushWebMessageToFeishu；单测可注入替身） */
+  pushFeishuOnCompleteFn?: (input: {
+    userId: string;
+    conversationId?: string | null;
+    userPrompt?: string;
+    content: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  /** 飞书推送超时限制（毫秒），默认 5000ms */
+  feishuNotifyTimeoutMs?: number;
   /** 结构化日志记录器，默认 console */
   logger?: {
     warn: (message: string, ...args: any[]) => void;

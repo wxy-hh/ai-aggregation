@@ -9,6 +9,13 @@
 /** 源资产格式运行时清单：类型由元组派生，新增格式只改这一处 */
 export const SOURCE_FORMATS = ['pdf', 'md', 'txt', 'docx', 'xlsx', 'csv', 'unknown'] as const;
 
+/** 允许文章配图持久化转存的扩展名与对应 MIME 映射 */
+export const ALLOWED_DOCUMENT_ASSET_EXTS = ['jpg', 'jpeg', 'png', 'webp', 'gif'] as const;
+export type DocumentAssetExt = (typeof ALLOWED_DOCUMENT_ASSET_EXTS)[number];
+
+/** 同源认证图片读取接口前缀 */
+export const DOCUMENT_ASSET_ROUTE_PREFIX = '/api/knowledge-bases/assets?key=';
+
 /** 源资产格式：与 Document.sourceType（来源渠道）和 RenderMode（渲染方式）相互独立 */
 export type SourceFormat = (typeof SOURCE_FORMATS)[number];
 
@@ -119,4 +126,117 @@ export function requiresDerivedContent(sourceFormat: SourceFormat): boolean {
  */
 export function deriveParsedContentKey(storageKey: string): string {
   return storageKey.replace(/\/[^/]+$/, '/content.md');
+}
+
+/** 由文档主存储键派生配图资源目录前缀（尾段替换为 assets/） */
+export function deriveAssetDirPrefix(storageKey: string): string {
+  if (!storageKey || !storageKey.includes('/')) {
+    return 'assets/';
+  }
+  return storageKey.replace(/\/[^/]+$/, '/assets/');
+}
+
+/** 构造文档内转存配图的对象存储键：{docDir}/assets/{safeFileName} */
+export function buildDocumentImageAssetKey(storageKey: string, fileName: string): string {
+  if (!/^[a-zA-Z0-9_.-]+\.(?:jpg|jpeg|png|webp|gif)$/i.test(fileName) || fileName.includes('..')) {
+    throw new Error(`非法文档配图文件名: ${fileName}`);
+  }
+  return `${deriveAssetDirPrefix(storageKey)}${fileName}`;
+}
+
+/** 构造受认证保护的同源图片访问地址 */
+export function buildDocumentAssetApiUrl(assetKey: string): string {
+  return `${DOCUMENT_ASSET_ROUTE_PREFIX}${encodeURIComponent(assetKey)}`;
+}
+
+/** 校验并解析前端传入的文档配图资产 key，防止跨用户越权与路径穿越 */
+export function parseOwnedDocumentAssetKey(
+  rawKey: string | null | undefined,
+  expectedUserId: string
+): { ok: true; key: string; ext: DocumentAssetExt } | { ok: false } {
+  if (!rawKey || !expectedUserId) {
+    return { ok: false };
+  }
+  const trimmed = rawKey.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('\\')) {
+    return { ok: false };
+  }
+  const match = trimmed.match(
+    /^docs\/([^/]+)\/([^/]+)\/v\d+\/assets\/([a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp|gif))$/i
+  );
+  if (!match) {
+    return { ok: false };
+  }
+  const ownerId = match[1];
+  const extRaw = match[4]?.toLowerCase() as DocumentAssetExt | undefined;
+  if (!ownerId || ownerId !== expectedUserId || !extRaw) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    key: trimmed,
+    ext: extRaw,
+  };
+}
+
+/** 从 Document.metadata 中安全提取受当前用户归属约束的所有派生资产键 */
+export function extractDocumentAssetKeysFromMetadata(
+  metadata: unknown,
+  expectedUserId?: string
+): string[] {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return [];
+  }
+  const record = metadata as Record<string, unknown>;
+  const candidates: string[] = [];
+
+  if (Array.isArray(record.storedAssetKeys)) {
+    for (const item of record.storedAssetKeys) {
+      if (typeof item === 'string') {
+        candidates.push(item);
+      }
+    }
+  }
+  if (typeof record.originalImageStorageKey === 'string') {
+    candidates.push(record.originalImageStorageKey);
+  }
+
+  const keys: string[] = [];
+  const requiredPrefix = expectedUserId ? `docs/${expectedUserId}/` : 'docs/';
+  for (const raw of candidates) {
+    const key = raw.trim();
+    if (!key || key.includes('..') || key.includes('\\')) continue;
+    if (!key.startsWith(requiredPrefix)) continue;
+    if (!keys.includes(key)) {
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+/** 统一收集单篇文档待清理的对象存储全量键（源资产 + 衍生正文 + 转存配图） */
+export function collectDocumentStorageKeys(doc: {
+  userId?: string;
+  sourceType: string;
+  storageKey: string;
+  metadata?: unknown;
+}): string[] {
+  const keys = new Set<string>();
+  const primaryKey = typeof doc.storageKey === 'string' ? doc.storageKey.trim() : '';
+  if (primaryKey) {
+    keys.add(primaryKey);
+    const sourceFormat = deriveSourceFormat({
+      sourceType: doc.sourceType,
+      storageKey: primaryKey,
+    });
+    if (requiresDerivedContent(sourceFormat)) {
+      keys.add(deriveParsedContentKey(primaryKey));
+    }
+  }
+
+  for (const assetKey of extractDocumentAssetKeysFromMetadata(doc.metadata, doc.userId)) {
+    keys.add(assetKey);
+  }
+
+  return [...keys];
 }

@@ -5,6 +5,7 @@ import { AuthError } from '@/lib/auth/errors';
 import { verifyPassword } from '@/lib/auth/password';
 import { clearRefreshTokenCookie } from '@/lib/auth/jwt';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
+import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
 
 export async function DELETE(req: NextRequest) {
   return withAuth(req, async (user) => {
@@ -38,8 +39,30 @@ export async function DELETE(req: NextRequest) {
         }
       }
 
+      // 先查名下全量文档存储键，用户级联删库完成后同步释放存储资产
+      const rawDocsToReclaim =
+        typeof (prisma as { document?: { findMany?: unknown } }).document?.findMany === 'function'
+          ? await prisma.document.findMany({
+              where: { userId: user.id },
+              select: { sourceType: true, storageKey: true, metadata: true },
+            })
+          : [];
+      const docsToReclaim = Array.isArray(rawDocsToReclaim) ? rawDocsToReclaim : [];
+
       // 级联删除用户及所有关联数据
       await prisma.user.delete({ where: { id: user.id } });
+
+      if (docsToReclaim.length > 0) {
+        await reclaimDocumentStorageAssets(
+          docsToReclaim.map((d) => ({
+            userId: user.id,
+            sourceType: d.sourceType,
+            storageKey: d.storageKey,
+            metadata: d.metadata,
+          })),
+          { logTag: 'profile/delete' }
+        );
+      }
 
       // 清除 refresh token cookie
       try {

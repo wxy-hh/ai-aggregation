@@ -65,6 +65,8 @@ export interface ChatRequestBody {
   turnId?: string;
   requestId?: string;
   reservationId?: string;
+  /** 完成后是否显式通知推送至本人飞书私聊（默认关闭，仅用户主动勾选为 true 时触发） */
+  notifyFeishuOnComplete?: boolean;
 }
 
 /** 解析拒绝时的结构化错误（errorId 由路由层注入请求关联标识） */
@@ -366,6 +368,7 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   if (disabledToolKeys) body.disabledToolKeys = disabledToolKeys;
   if (artifactContext !== undefined) body.artifactContext = artifactContext;
   if (approvalResume) body.approvalResume = approvalResume;
+  if (raw.notifyFeishuOnComplete === true) body.notifyFeishuOnComplete = true;
   return { ok: true, body };
 }
 

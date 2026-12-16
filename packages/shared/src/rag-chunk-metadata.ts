@@ -20,8 +20,8 @@ export const SYSTEM_DERIVED_KEYS = ['sourceType', 'fileName', 'storageKey', 'par
 /** C 层：文档溯源键（BidirectionalProvenance，继承自主表，只读） */
 export const SYSTEM_PROVENANCE_KEYS = ['sourceSessionId', 'sourceArtifactId', 'depositedAt', 'artifactType'] as const;
 
-/** D 层：显式剔除键（ADR-0036 大纲树只存主表，严禁流入切片） */
-export const EXCLUDED_CHUNK_METADATA_KEYS = ['outline'] as const;
+/** D 层：显式剔除键（ADR-0036 大纲树与转存图片资产索引键只留主表，严禁流入切片） */
+export const EXCLUDED_CHUNK_METADATA_KEYS = ['outline', 'storedAssetKeys'] as const;
 
 /**
  * 判断键名是否为系统保护键（B/C/D 层），PATCH 等编辑入口据此拒绝写入

@@ -38,6 +38,20 @@ vi.mock('@/lib/events/tracker', () => ({
   trackEvent: vi.fn(),
 }));
 
+const mockFetchChannelsOverview = vi.fn();
+vi.mock('@/lib/api/channels', () => ({
+  fetchChannelsOverview: (...args: unknown[]) => mockFetchChannelsOverview(...args),
+}));
+
+const mockToastInfo = vi.fn();
+vi.mock('sonner', () => ({
+  toast: {
+    info: (...args: unknown[]) => mockToastInfo(...args),
+    success: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
 describe('ChatInput 主操作按钮（发送/停止切换）', () => {
   // 用 spy 拦截 store.stop（不覆盖实现，避免跨用例污染 store 方法）
   let stopSpy: ReturnType<typeof vi.spyOn>;
@@ -683,6 +697,45 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
 
       expect(container.firstElementChild).toHaveClass('max-w-[740px]');
       expect(screen.getByPlaceholderText('输入消息…')).toHaveClass('min-h-[50px]');
+    });
+  });
+
+  describe('ChatInput 完成后飞书通知开关', () => {
+    it('未绑定点击开关时优先回调 onRequireFeishuBind，缺回调时 toast 引导；已绑定时切换开/关状态', async () => {
+      useChatStore.setState({ notifyFeishuOnComplete: false });
+      const onRequireBind = vi.fn();
+
+      // 未绑定 + 提供 onRequireFeishuBind
+      mockFetchChannelsOverview.mockResolvedValueOnce({ feishu: { status: 'unbound' } });
+      const { rerender } = render(
+        <ChatInput onSend={vi.fn()} isLoading={false} onRequireFeishuBind={onRequireBind} />
+      );
+      const toggle = screen.getByTestId('chat-notify-feishu-toggle');
+      expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(toggle);
+      await waitFor(() => {
+        expect(onRequireBind).toHaveBeenCalledTimes(1);
+      });
+      expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
+
+      // 请求失败且无回调时走 toast 降级
+      mockFetchChannelsOverview.mockRejectedValueOnce(new Error('network fail'));
+      rerender(<ChatInput onSend={vi.fn()} isLoading={false} />);
+      fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+      await waitFor(() => {
+        expect(mockToastInfo).toHaveBeenCalledWith('请先绑定飞书机器人后再开启完成通知');
+      });
+
+      // 已连接时点击开启 -> 再点击关闭
+      mockFetchChannelsOverview.mockResolvedValueOnce({ feishu: { status: 'connected' } });
+      fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+      await waitFor(() => {
+        expect(useChatStore.getState().notifyFeishuOnComplete).toBe(true);
+      });
+      expect(screen.getByTestId('chat-notify-feishu-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+      expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
     });
   });
 });

@@ -24,6 +24,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { fetchWithAuth } from '@/lib/api/client';
 import { cn } from '@/lib/utils';
 import { CodeBlock } from '@/components/chat/code-block';
+import { MarkdownImage } from '@/components/shared/markdown-image';
 import { saveAs } from 'file-saver';
 import { toast } from 'sonner';
 import ReactMarkdown from 'react-markdown';
@@ -292,6 +293,7 @@ export function DocumentPreviewDrawer({
           </td>
         );
       },
+      img: MarkdownImage,
     };
   }, []);
 
@@ -327,6 +329,7 @@ export function DocumentPreviewDrawer({
         overlayClassName={modal ? 'bg-black/40 backdrop-blur-sm' : 'hidden pointer-events-none'}
         className="!fixed !left-auto !right-0 !top-0 !translate-x-0 !translate-y-0 h-full w-full sm:w-[600px] lg:w-[680px] max-w-full p-0 gap-0 border-l border-border/70 bg-card shadow-2xl flex flex-col z-50 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right duration-300 rounded-none sm:rounded-l-2xl overflow-hidden"
       >
+        <div data-testid="document-preview-drawer" className="flex h-full flex-col">
         {/* 抽屉头部 */}
         <DialogHeader className="p-4 sm:p-5 border-b border-border/50 bg-muted/20 shrink-0">
           <div className="flex items-start justify-between gap-3">
@@ -687,6 +690,7 @@ export function DocumentPreviewDrawer({
               )}
             </div>
           )}
+        </div>
         </div>
       </DialogContent>
     </Dialog>

@@ -10,11 +10,7 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@repo/db';
-import {
-  deriveParsedContentKey,
-  deriveSourceFormat,
-  requiresDerivedContent,
-} from '@repo/shared';
+import { collectDocumentStorageKeys } from '@repo/shared';
 import { createStorageProvider, type StorageProvider } from '@repo/storage';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
@@ -168,28 +164,19 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 /**
  * 收集知识库全部文档（含已软删）在对象存储中的待回收键
  *
- * 键的构造与派生唯一来自 @repo/shared 的文档存储布局（ADR-0053）：
- * 源资产取 Document.storageKey；衍生正文取 deriveParsedContentKey，
- * 且仅在 requiresDerivedContent 为真时存在（DOCX / XLSX / CSV）。
- *
- * 回收范围含已软删文档——文档软删除只标记 deletedAt，其原件仍留在对象存储中。
+ * 复用 @repo/shared 的 collectDocumentStorageKeys 统一汇总源资产、衍生正文与转存配图资产。
  */
 function collectStorageKeysToReclaim(
-  documents: Array<{ sourceType: string; storageKey: string }>
+  userId: string,
+  documents: Array<{ sourceType: string; storageKey: string; metadata?: unknown }>
 ): string[] {
-  const keys: string[] = [];
+  const keys = new Set<string>();
   for (const doc of documents) {
-    if (!doc.storageKey) continue;
-    keys.push(doc.storageKey);
-    const sourceFormat = deriveSourceFormat({
-      sourceType: doc.sourceType,
-      storageKey: doc.storageKey,
-    });
-    if (requiresDerivedContent(sourceFormat)) {
-      keys.push(deriveParsedContentKey(doc.storageKey));
+    for (const key of collectDocumentStorageKeys({ ...doc, userId })) {
+      keys.add(key);
     }
   }
-  return keys;
+  return [...keys];
 }
 
 /**
@@ -221,10 +208,11 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
         select: {
           sourceType: true,
           storageKey: true,
+          metadata: true,
         },
       });
 
-      const keys = collectStorageKeysToReclaim(documents);
+      const keys = collectStorageKeysToReclaim(user.id, documents);
 
       await tx.knowledgeBase.delete({
         where: { id },

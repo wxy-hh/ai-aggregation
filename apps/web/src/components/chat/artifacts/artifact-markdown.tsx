@@ -7,12 +7,14 @@ import rehypeHighlight from 'rehype-highlight';
 import 'highlight.js/styles/github-dark.css';
 import { CodeBlock } from '../code-block';
 import { SafeParagraph } from '../markdown-utils';
+import { MarkdownImage } from '@/components/shared/markdown-image';
 
 const REMARK_PLUGINS = [remarkGfm];
 const REHYPE_PLUGINS = [rehypeHighlight];
 
 const MARKDOWN_COMPONENTS: React.ComponentProps<typeof ReactMarkdown>['components'] = {
   p: SafeParagraph,
+  img: MarkdownImage,
   code({ className, children, ...props }) {
     const match = /language-(\w+)/.exec(className || '');
     const codeString = String(children);

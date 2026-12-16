@@ -15,6 +15,7 @@
  */
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import '@/styles/knowledge-surface.css';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -31,6 +32,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toast } from 'sonner';
 import { fetchWithAuth } from '@/lib/api/client';
+import { fetchChannelsOverview } from '@/lib/api/channels';
 import { RetrievalDebugger } from './_components/retrieval-debugger';
 import { DocumentPreviewDrawer } from './_components/document-preview-drawer';
 import { FaqManagementPanel } from './_components/faq-management-panel';
@@ -58,7 +60,16 @@ import {
   X,
   Trash2,
   MoreHorizontal,
+  Smartphone,
 } from 'lucide-react';
+
+const FeishuConnectModal = dynamic(
+  () =>
+    import('@/app/channels/_components/feishu-connect-modal').then(
+      (mod) => mod.FeishuConnectModal
+    ),
+  { ssr: false } // qa-mutate-ignore: 客户端动态分包选项，单测环境无 SSR 差异
+);
 
 export type { KnowledgeBaseItem, DocumentItem };
 
@@ -117,6 +128,25 @@ export function KnowledgeWorkspace() {
   const [docSearch, setDocSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
   const [viewMode, setViewMode] = React.useState<DocViewMode>('list');
+  const [feishuModalOpen, setFeishuModalOpen] = React.useState(false);
+
+  // 解析跨端深链入口 ?kbId=&docId=，首屏消费后立刻清理防止刷新重复弹窗
+  const deepLinkTargetRef = React.useRef<{
+    kbId: string | null;
+    docId: string | null;
+    consumed: boolean;
+  }>({ kbId: null, docId: null, consumed: false }); // qa-mutate-ignore: initialKbId 非空时在下方 useMemo 同步重置 consumed，空时因 !kbId && !docId 提前返回
+
+  const initialKbId = React.useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const kbId = params.get('kbId');
+    const docId = params.get('docId');
+    if (kbId || docId) {
+      deepLinkTargetRef.current = { kbId, docId, consumed: false };
+    }
+    return kbId;
+  }, []);
 
   const {
     knowledgeBases,
@@ -134,7 +164,24 @@ export function KnowledgeWorkspace() {
     handleCreateKbSuccess,
     handleDocumentDeleteSuccess,
     handleKbDeleteSuccess,
-  } = useKnowledgeLifecycle({ activeTab });
+  } = useKnowledgeLifecycle({ activeTab, initialKbId });
+
+  const handleOpenFeishuGuide = React.useCallback(async () => {
+    try {
+      const overview = await fetchChannelsOverview();
+      if (overview.feishu.status === 'connected') {
+        toast.success(
+          `飞书机器人已在线，直接转发文档、链接或截图到飞书即可自动归入《${
+            selectedKb?.name || '默认知识库'
+          }》`
+        );
+        return;
+      }
+    } catch {
+      // 未绑定或请求失败时原位唤起扫码绑定弹层
+    }
+    setFeishuModalOpen(true);
+  }, [selectedKb?.name]);
 
   // 多选与删除确认弹窗状态
   const [selectedDocIds, setSelectedDocIds] = React.useState<Set<string>>(() => new Set());
@@ -148,6 +195,53 @@ export function KnowledgeWorkspace() {
     setStatusFilter('all');
     setSelectedDocIds(new Set());
   }, [selectedKbId]);
+
+  // 跨端深链自动定位 docId 并展开预览抽屉，同时清理 URL 参数防刷新重复弹出
+  React.useEffect(() => {
+    const target = deepLinkTargetRef.current;
+    if (target.consumed || loading || docsLoading) return;
+    if (!target.kbId && !target.docId) return;
+
+    const cleanDeepLinkUrl = () => {
+      if (typeof window === 'undefined') return;
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete('kbId');
+      nextUrl.searchParams.delete('docId');
+      window.history.replaceState(null, '', `${nextUrl.pathname}${nextUrl.search}`);
+    };
+
+    if (target.kbId && selectedKbId !== target.kbId) {
+      if (knowledgeBases.length > 0 && !knowledgeBases.some((k) => k.id === target.kbId)) {
+        target.consumed = true;
+        cleanDeepLinkUrl();
+      }
+      return;
+    }
+
+    if (!target.docId) {
+      target.consumed = true;
+      cleanDeepLinkUrl();
+      return;
+    }
+
+    const matched = documents.find((d) => d.id === target.docId);
+    if (matched) {
+      target.consumed = true;
+      cleanDeepLinkUrl();
+      setPreviewState({
+        isOpen: true,
+        documentId: matched.id,
+        documentName: matched.name,
+        documentVersion: matched.version,
+        initialStatus: matched.status,
+        initialErrorMessage: matched.errorMessage,
+        sourceUrl: matched.sourceUrl,
+      });
+    } else if (!docsLoading && selectedKbId) {
+      target.consumed = true;
+      cleanDeepLinkUrl();
+    }
+  }, [loading, docsLoading, selectedKbId, knowledgeBases, documents]);
 
   // 搜索词或状态筛选变化时清空勾选态，避免误删不可见文档
   React.useEffect(() => {
@@ -708,17 +802,29 @@ export function KnowledgeWorkspace() {
               <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground">
                 创建您的首个知识库并上传 Markdown、PDF、Word 或表格文档，开启私有知识双路混合检索增强
               </p>
-              <Button
-                type="button"
-                onClick={() => {
-                  setCreateError(null);
-                  setIsCreateOpen(true);
-                }}
-                className="kb-cta-btn mt-5 min-h-[44px] rounded-xl border-0 px-5 text-xs font-semibold"
-              >
-                <Plus className="mr-1.5 h-4 w-4" />
-                <span>新建知识库</span>
-              </Button>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <Button
+                  type="button"
+                  onClick={() => {
+                    setCreateError(null);
+                    setIsCreateOpen(true);
+                  }}
+                  className="kb-cta-btn min-h-[44px] rounded-xl border-0 px-5 text-xs font-semibold"
+                >
+                  <Plus className="mr-1.5 h-4 w-4" />
+                  <span>新建知识库</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  data-testid="knowledge-feishu-guide-btn"
+                  onClick={() => void handleOpenFeishuGuide()}
+                  className="min-h-[44px] rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] px-4 text-xs font-semibold text-foreground hover:border-[var(--kb-accent-border)]"
+                >
+                  <Smartphone className="mr-1.5 h-4 w-4" />
+                  <span>在飞书随手转发入库</span>
+                </Button>
+              </div>
             </div>
           ) : selectedKb ? (
             <Tabs
@@ -758,6 +864,18 @@ export function KnowledgeWorkspace() {
                     >
                       <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
                       <span>刷新状态</span>
+                    </Button>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="knowledge-feishu-guide-btn"
+                      onClick={() => void handleOpenFeishuGuide()}
+                      className="min-h-[44px] rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] px-3.5 text-xs font-semibold text-foreground hover:border-[var(--kb-accent-border)]"
+                    >
+                      <Smartphone className="mr-1.5 h-3.5 w-3.5" />
+                      <span>在飞书随手转发入库</span>
                     </Button>
 
                     <Button
@@ -1448,7 +1566,7 @@ export function KnowledgeWorkspace() {
         />
       )}
 
-      {/* 文档全文预览与失败诊断抽屉 */}
+      {/* 文档预览抽屉 */}
       <DocumentPreviewDrawer
         open={previewState.isOpen}
         onOpenChange={(open) => setPreviewState((prev) => ({ ...prev, isOpen: open }))}
@@ -1639,6 +1757,23 @@ export function KnowledgeWorkspace() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* 原位飞书扫码接入弹层（未绑定时点击「在飞书随手转发入库」不跳页打开） */}
+      {feishuModalOpen && (
+        <FeishuConnectModal
+          open={feishuModalOpen}
+          onOpenChange={setFeishuModalOpen}
+          knowledgeBases={knowledgeBases.map((kb) => ({
+            id: kb.id,
+            name: kb.name,
+            documentCount: kb.documentCount ?? 0,
+          }))}
+          onConnected={() => {
+            setFeishuModalOpen(false);
+            toast.success('飞书绑定成功，现在可在飞书直接转发文档或截图入库');
+          }}
+        />
+      )}
     </div>
   );
 }

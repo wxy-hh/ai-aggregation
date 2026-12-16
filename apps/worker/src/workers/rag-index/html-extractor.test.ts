@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { extractContentFromHtml } from './html-extractor';
+import { AntiCrawlDetectedError, extractContentFromHtml } from './html-extractor';
 import { DocumentParseError } from './parser';
 
 describe('HTML 网页与微信文章提纯降噪器 (TC02 & TC03)', () => {
@@ -105,6 +105,114 @@ describe('HTML 网页与微信文章提纯降噪器 (TC02 & TC03)', () => {
         expect((err as DocumentParseError).isFatal).toBe(true);
         expect((err as Error).message).toContain('网页正文提取失败或内容过短');
       }
+    });
+  });
+
+  describe('TC04: 微信公众号验证拦截、小绿书图文、小红书 __INITIAL_STATE__ 与知乎 #js-initialData 提取', () => {
+    it('微信公众号命中「环境异常 / 去验证」时抛出 AntiCrawlDetectedError 触发降级', () => {
+      const verifyHtml = `
+        <!DOCTYPE html>
+        <html>
+          <head><title>微信公众平台</title></head>
+          <body>
+            <div class="weui-msg"><h2>环境异常</h2><p>当前环境异常，完成验证后即可继续访问</p><a id="js_verify">去验证</a></div>
+            <script>var cgi = 'wappoc_appmsgcaptcha';</script>
+          </body>
+        </html>
+      `;
+      expect(() =>
+        extractContentFromHtml(verifyHtml, 'https://mp.weixin.qq.com/s/test_verify')
+      ).toThrowError(AntiCrawlDetectedError);
+    });
+
+    it('微信公众号小绿书缺乏 #js_content 时，从 content_noencode 与 picture_page_info_list 补全图文', () => {
+      const greenBookHtml = `
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <meta property="og:title" content="AI 提示词工程图解清单" />
+            <meta property="og:description" content="一份适用于日常研发的系统化提示词模板合集。" />
+          </head>
+          <body>
+            <script>
+              var title = 'AI 提示词工程图解清单';
+              var content_noencode = JsDecode('这一组工程化提示词模板涵盖需求拆解、架构评审、代码纠偏与自动化验收四大环节，建议直接收藏复用。\\n包含六个常用核心骨架，开箱即用。');
+              var picture_page_info_list = [
+                { cdn_url: 'https://mmbiz.qpic.cn/mmbiz_jpg/pic1/0?wx_fmt=jpeg' },
+                { cdn_url: 'https://mmbiz.qpic.cn/mmbiz_jpg/pic2/0?wx_fmt=jpeg' }
+              ];
+            </script>
+          </body>
+        </html>
+      `;
+      const res = extractContentFromHtml(greenBookHtml, 'https://mp.weixin.qq.com/s/green_book_1');
+      expect(res.platform).toBe('wechat');
+      expect(res.title).toBe('AI 提示词工程图解清单');
+      expect(res.markdown).toContain('需求拆解、架构评审');
+      expect(res.imageUrls).toEqual([
+        'https://mmbiz.qpic.cn/mmbiz_jpg/pic1/0?wx_fmt=jpeg',
+        'https://mmbiz.qpic.cn/mmbiz_jpg/pic2/0?wx_fmt=jpeg',
+      ]);
+    });
+
+    it('小红书无 Cookie HTML 静态安全解析 window.__INITIAL_STATE__（清洗 undefined）并输出正文与配图', () => {
+      const xhsHtml = `
+        <!DOCTYPE html>
+        <html>
+          <head><title>小红书笔记</title></head>
+          <body>
+            <script>
+              window.__INITIAL_STATE__={"user":{"loggedIn":false,"extra":undefined},"note":{"noteDetailMap":{"66abc123":{"note":{"noteId":"66abc123","title":"Claude Code 工作流实战笔记","desc":"把需求先拆成规格文档再交给编码代理执行，能把返工率压低 80% 以上。附完整检查清单与模板目录，适合中大型全栈仓库日常开发。","user":{"nickname":"效率实验室"},"tagList":[{"name":"ClaudeCode"},{"name":"AI编程"}],"imageList":[{"urlDefault":"http://sns-img-qc.xhscdn.com/note1.jpg"},{"urlDefault":"https://sns-img-qc.xhscdn.com/note2.jpg"}]}}}}};
+            </script>
+          </body>
+        </html>
+      `;
+      const res = extractContentFromHtml(xhsHtml, 'https://www.xiaohongshu.com/explore/66abc123');
+      expect(res.platform).toBe('xiaohongshu');
+      expect(res.title).toBe('Claude Code 工作流实战笔记');
+      expect(res.markdown).toContain('作者：效率实验室');
+      expect(res.markdown).toContain('#ClaudeCode');
+      expect(res.markdown).toContain('返工率压低 80% 以上');
+      expect(res.imageUrls).toEqual([
+        'https://sns-img-qc.xhscdn.com/note1.jpg',
+        'https://sns-img-qc.xhscdn.com/note2.jpg',
+      ]);
+    });
+
+    it('知乎 HTML 从 #js-initialData 提取专栏正文，遇 40362 风控抛出 AntiCrawlDetectedError', () => {
+      const zhihuHtml = `
+        <!DOCTYPE html>
+        <html>
+          <head><title>知乎专栏</title></head>
+          <body>
+            <script id="js-initialData" type="text/json">${JSON.stringify({
+              initialState: {
+                entities: {
+                  articles: {
+                    '2024962102616408173': {
+                      title: 'Claude Code 保姆级指南：20 个实用技巧',
+                      content:
+                        '<p>熟练使用工作区上下文裁剪与分层验证流水线，可以让大仓库下的代码变更稳定通过自动化测试与门禁检查。</p><p>第二部分介绍并行多终端协作技巧。</p>',
+                    },
+                  },
+                },
+              },
+            })}</script>
+          </body>
+        </html>
+      `;
+      const okRes = extractContentFromHtml(
+        zhihuHtml,
+        'https://zhuanlan.zhihu.com/p/2024962102616408173'
+      );
+      expect(okRes.platform).toBe('zhihu');
+      expect(okRes.title).toBe('Claude Code 保姆级指南：20 个实用技巧');
+      expect(okRes.markdown).toContain('分层验证流水线');
+
+      const blockedZhihu = '{"error":{"message":"您当前请求存在异常，暂时限制本次访问。","code":40362}}';
+      expect(() =>
+        extractContentFromHtml(blockedZhihu, 'https://zhuanlan.zhihu.com/p/2024962102616408173')
+      ).toThrowError(AntiCrawlDetectedError);
     });
   });
 });

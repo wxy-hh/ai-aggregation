@@ -26,6 +26,7 @@ import { ragIndexQueue } from '@repo/queue';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
+import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
 
 /**
  * 修复部分环境（如 Node.js / multipart 解析器）对 UTF-8 文件名的 latin1 误解码
@@ -361,6 +362,24 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       return ApiError.badRequest(`单次最多批量删除 ${MAX_BATCH_DELETE_DOCUMENTS} 篇文档`);
     }
 
+    const rawDocsToReclaim =
+      typeof prisma.document.findMany === 'function'
+        ? await prisma.document.findMany({
+            where: {
+              id: { in: uniqueIds },
+              knowledgeBaseId,
+              userId: user.id,
+              deletedAt: null,
+            },
+            select: {
+              sourceType: true,
+              storageKey: true,
+              metadata: true,
+            },
+          })
+        : [];
+    const docsToReclaim = Array.isArray(rawDocsToReclaim) ? rawDocsToReclaim : [];
+
     const result = await prisma.document.updateMany({
       where: {
         id: { in: uniqueIds },
@@ -372,6 +391,18 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
         deletedAt: new Date(),
       },
     });
+
+    if (result.count > 0 && docsToReclaim.length > 0) {
+      await reclaimDocumentStorageAssets(
+        docsToReclaim.map((d) => ({
+          userId: user.id,
+          sourceType: d.sourceType,
+          storageKey: d.storageKey,
+          metadata: d.metadata,
+        })),
+        { logTag: 'knowledge-bases/documents' }
+      );
+    }
 
     return createSuccessResponse(
       { deletedCount: result.count },

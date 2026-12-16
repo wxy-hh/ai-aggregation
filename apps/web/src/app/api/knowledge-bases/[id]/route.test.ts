@@ -449,7 +449,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       expect(mocks.docFindMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { knowledgeBaseId: 'kb_1', userId: 'user_1' },
-          select: { sourceType: true, storageKey: true },
+          select: { sourceType: true, storageKey: true, metadata: true },
         })
       );
     });
@@ -573,6 +573,33 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       ).join(' ');
       expect(logged).toContain('docs/user_1/doc_fail/v1/c.pdf');
       consoleErrorSpy.mockRestore();
+    });
+
+    it('删除知识库时一并回收文档 metadata.storedAssetKeys 中的持久化配图', async () => {
+      mocks.queryRaw.mockResolvedValueOnce([{ id: 'kb_1' }]);
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          id: 'doc_wx',
+          sourceType: 'url',
+          storageKey: 'docs/user_1/url-wx/v1/content.md',
+          metadata: {
+            storedAssetKeys: ['docs/user_1/url-wx/v1/assets/img-1-12345678.png'],
+          },
+        },
+      ]);
+      mocks.storageDelete.mockResolvedValue(undefined);
+      mocks.kbDelete.mockResolvedValueOnce({ id: 'kb_1' });
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1', {
+        method: 'DELETE',
+      });
+      const res = await DELETE(req, { params: Promise.resolve({ id: 'kb_1' }) });
+
+      expect(res.status).toBe(200);
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-wx/v1/content.md');
+      expect(mocks.storageDelete).toHaveBeenCalledWith(
+        'docs/user_1/url-wx/v1/assets/img-1-12345678.png'
+      );
     });
   });
 });

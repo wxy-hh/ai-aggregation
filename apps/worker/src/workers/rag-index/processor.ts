@@ -21,9 +21,15 @@ import {
   requiresDerivedContent,
 } from '@repo/shared';
 import { guardedFetch, SsrfSecurityError } from '@repo/shared/server';
+import type { analyzeImageWithVision } from '@repo/providers';
 import type { RagIndexJobData } from '@repo/queue';
 import { parseDocument, DocumentParseError, ParsedDocumentChunks } from './parser';
 import { extractContentFromHtml } from './html-extractor';
+import {
+  fetchAndExtractWebArticle,
+  WebArticleHttpError,
+} from './web-article-fetcher';
+import { mirrorArticleImagesToStorage } from './article-image-mirror';
 
 export interface ProcessRagIndexDependencies {
   storage?: StorageProvider;
@@ -32,6 +38,13 @@ export interface ProcessRagIndexDependencies {
   prismaClient?: typeof prisma;
   guardedFetchFn?: typeof guardedFetch;
   extractContentFn?: typeof extractContentFromHtml;
+  fallbackFetchFn?: typeof fetch;
+  enableUrlFallback?: boolean;
+  analyzeVisionFn?: typeof analyzeImageWithVision;
+  /** 飞书入库等上游已抓取并转存完成时为 true，直接读 storageKey 跳过二次抓网页 */
+  useStoredMarkdown?: boolean;
+  /** 是否在 Worker 抓取 URL 时顺带转存高防盗链配图；注入自定义 guardedFetchFn 时默认关闭以保护离线单测 */
+  enableImageMirror?: boolean;
 }
 
 export interface ProcessRagIndexResult {
@@ -224,13 +237,19 @@ export async function processRagIndexJob(
     const isUrlDoc = sourceType === 'url' && Boolean(jobData.sourceUrl || doc.sourceUrl);
     const targetUrl = jobData.sourceUrl || doc.sourceUrl || '';
 
-    if (isUrlDoc) {
-      const fetchFn = deps.guardedFetchFn || guardedFetch;
-      const extractFn = deps.extractContentFn || extractContentFromHtml;
-
-      let htmlResponse;
+    if (isUrlDoc && deps.useStoredMarkdown) {
+      // 上游（如飞书入库/覆盖）已完成抓取、配图转存与 Markdown 上传，直接读取源文件切片
+      fileBuffer = await storage.download(storageKey);
+    } else if (isUrlDoc) {
+      let extracted;
       try {
-        htmlResponse = await fetchFn(targetUrl);
+        extracted = await fetchAndExtractWebArticle(targetUrl, {
+          guardedFetchFn: deps.guardedFetchFn,
+          extractHtmlFn: deps.extractContentFn,
+          fallbackFetchFn: deps.fallbackFetchFn,
+          enableFallback: deps.enableUrlFallback,
+          analyzeVisionFn: deps.analyzeVisionFn,
+        });
       } catch (err) {
         if (err instanceof SsrfSecurityError) {
           logger.error('RAG 外链抓取触发 SSRF 防御拦截', err, { documentId, targetUrl });
@@ -250,33 +269,61 @@ export async function processRagIndexJob(
             isFatal: true,
           };
         }
+        if (err instanceof WebArticleHttpError) {
+          const isFatalStatus =
+            err.status === 404 || err.status === 403 || err.status === 410;
+          const errorMsg = err.message;
+          logger.error(errorMsg, undefined, { documentId, targetUrl, status: err.status });
+          await db.document.update({
+            where: { id: documentId },
+            data: {
+              status: 'failed',
+              errorMessage: errorMsg,
+            },
+          });
+          return {
+            success: false,
+            documentId,
+            version,
+            chunkCount: 0,
+            errorMessage: errorMsg,
+            isFatal: isFatalStatus,
+          };
+        }
         throw err;
       }
 
-      if (htmlResponse.status >= 400) {
-        const isFatalStatus = htmlResponse.status === 404 || htmlResponse.status === 403 || htmlResponse.status === 410;
-        const errorMsg = `抓取目标页面失败（HTTP ${htmlResponse.status}）`;
-        logger.error(errorMsg, undefined, { documentId, targetUrl, status: htmlResponse.status });
-        await db.document.update({
-          where: { id: documentId },
-          data: {
-            status: 'failed',
-            errorMessage: errorMsg,
-          },
+      // 方案 3：转存高防盗链/易过期平台配图到对象存储（提前复查文档存活状态，避免并发删库写入孤儿图片）
+      const abortedBeforeMirror = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档在抓取后已被删除，中止配图转存与上传并跳过索引'
+      );
+      if (abortedBeforeMirror) return abortedBeforeMirror;
+
+      const shouldMirrorImages = deps.enableImageMirror ?? !deps.guardedFetchFn;
+      let finalMarkdown = extracted.markdown;
+      let mirroredAssetKeys: string[] = [];
+      if (shouldMirrorImages) {
+        const mirrored = await mirrorArticleImagesToStorage({
+          markdown: extracted.markdown,
+          storageKey,
+          storage,
+          platform: extracted.platform,
+          guardedFetchFn: deps.guardedFetchFn,
         });
-        return {
-          success: false,
-          documentId,
-          version,
-          chunkCount: 0,
-          errorMessage: errorMsg,
-          isFatal: isFatalStatus,
-        };
+        finalMarkdown = mirrored.markdown;
+        mirroredAssetKeys = mirrored.storedAssetKeys;
+        if (mirroredAssetKeys.length > 0) {
+          uploadedKeys.push(...mirroredAssetKeys);
+        }
       }
 
-      const extracted = extractFn(htmlResponse.text, targetUrl);
       // URL 源资产固定为归一化 Markdown，真实标题只用于文档名称与上下文，不再为解析合成后缀
-      fileBuffer = Buffer.from(extracted.markdown, 'utf8');
+      fileBuffer = Buffer.from(finalMarkdown, 'utf8');
 
       // URL 上传前复查文档存活状态，防止并发删库/软删后向对象存储写入无效文件
       const abortedBeforeUrlUpload = await abortIfDocumentDeleted(
@@ -293,10 +340,25 @@ export async function processRagIndexJob(
       await storage.upload(storageKey, fileBuffer, 'text/markdown');
       uploadedKeys.push(storageKey);
 
-      // 更新真实文档标题；若期间被并发硬删，由外层 catch 统一按删除状态处理并回收
+      // 更新真实文档标题与转存图片索引键；若期间被并发硬删，由外层 catch 统一按删除状态处理并回收
+      const existingMetadata =
+        (doc as { metadata?: unknown }).metadata &&
+        typeof (doc as { metadata?: unknown }).metadata === 'object' &&
+        !Array.isArray((doc as { metadata?: unknown }).metadata)
+          ? ((doc as { metadata?: Record<string, unknown> }).metadata as Record<string, unknown>)
+          : {};
       await db.document.update({
         where: { id: documentId },
-        data: { name: extracted.title },
+        data:
+          mirroredAssetKeys.length > 0
+            ? {
+                name: extracted.title,
+                metadata: {
+                  ...existingMetadata,
+                  storedAssetKeys: mirroredAssetKeys,
+                },
+              }
+            : { name: extracted.title },
       });
     } else {
       // 4. 从对象存储下载任务指定版本的文件

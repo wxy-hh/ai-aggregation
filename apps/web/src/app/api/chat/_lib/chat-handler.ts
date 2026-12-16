@@ -155,6 +155,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
         artifactContext,
         approvalResume,
         approvalScope,
+        notifyFeishuOnComplete,
       } = parsed.body;
 
       // 智能体环境探针检测（ADR-0060）与准入早段额度快照（ADR-0073）：
@@ -401,6 +402,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
         reservedSession,
         messagesCount,
         attachmentCount,
+        ...(notifyFeishuOnComplete === true ? { notifyFeishuOnComplete: true } : {}),
         agentContext: {
           enabled: agent,
           ...(activeCapabilityPack ? { activeCapabilityPack } : {}),

@@ -71,6 +71,8 @@ export interface AgentRuntimeContextOptions {
   hasKnowledgeBases?: (userId: string) => Promise<boolean>;
   /** 用户会话记忆检索开关状态，缺省时自动查询数据库判断用户是否已开启 (工单 09) */
   memorySearchEnabled?: boolean;
+  /** 飞书闭环隔离开关：true 时屏蔽全部用户 Webhook 与 MCP 外部工具，仅挂载内置闭环白名单 */
+  excludeExternalTools?: boolean;
 }
 
 /**
@@ -109,8 +111,8 @@ export async function createAgentRuntimeContext(
   const {
     userId,
     errorId,
-    loadUserTools,
-    loadMcpServers,
+    loadUserTools = defaultLoadUserTools,
+    loadMcpServers = defaultLoadMcpServers,
     createMcpClient,
     mcpClientOptions,
     mcpCallAudit,
@@ -118,6 +120,7 @@ export async function createAgentRuntimeContext(
     capabilityPack,
     disabledToolKeys,
     hasKnowledgeBases,
+    excludeExternalTools = false,
   } = options;
 
   // 0. 规范化临时停用键名集合（容错清洗非字符串项）
@@ -145,17 +148,20 @@ export async function createAgentRuntimeContext(
     disabledSet.add('memory_search');
   }
 
-  // 1. 加载用户工具：失败降级为无用户工具（沿用既有告警文案，测试接缝保持不变）
+  // 1. 加载用户工具：飞书等闭环入口指定 excludeExternalTools 时强制零挂载；其余失败降级为无用户工具
   let userTools: UserWebhookTool[] = [];
-  try {
-    userTools = (await (loadUserTools ?? defaultLoadUserTools)(userId)) ?? [];
-  } catch (error) {
-    console.warn('[chat] 加载用户自定义工具失败，按无用户工具继续', {
-      errorId,
-      userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    userTools = [];
+  if (!excludeExternalTools) {
+    try {
+      const loadedUserTools = await loadUserTools(userId);
+      userTools = Array.isArray(loadedUserTools) ? loadedUserTools : [];
+    } catch (error) {
+      console.warn('[chat] 加载用户自定义工具失败，按无用户工具继续', {
+        errorId,
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      userTools = [];
+    }
   }
 
   // 二次过滤用户自定义 Webhook 工具：剔除被临时停用的工具（支持按 id、callName 或 wh_ 前缀）
@@ -204,21 +210,24 @@ export async function createAgentRuntimeContext(
   // 3. 装配快照：合并已收敛的内置工具与用户 Webhook 扩展插槽 + 每请求调次闭包计数器
   const snapshot = createUserWebhookToolsSnapshot(effectiveUserTools, effectiveBaseRegistry);
 
-  // 3.1 加载并合并用户 MCP 工具（受白名单、快照指纹、支持状态与会话级收窄约束；CapabilityPack 语义对齐 Webhook）
+  // 3.1 加载并合并用户 MCP 工具（excludeExternalTools 时彻底跳过）
   let mcpBundles: LoadedMcpServerBundle[] = [];
-  try {
-    mcpBundles = (await (loadMcpServers ?? defaultLoadMcpServers)(userId)) ?? [];
-  } catch (error) {
-    console.warn('[chat] 加载用户 MCP 工具失败，按无 MCP 工具继续', {
-      errorId,
-      userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    mcpBundles = [];
+  if (!excludeExternalTools) {
+    try {
+      const loadedMcp = await loadMcpServers(userId);
+      mcpBundles = Array.isArray(loadedMcp) ? loadedMcp : [];
+    } catch (error) {
+      console.warn('[chat] 加载用户 MCP 工具失败，按无 MCP 工具继续', {
+        errorId,
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      mcpBundles = [];
+    }
   }
 
   let activeMcpClient: McpRunClient | null =
-    mcpBundles.length > 0 || Boolean(createMcpClient)
+    !excludeExternalTools && (mcpBundles.length > 0 || Boolean(createMcpClient))
       ? (createMcpClient ?? (() => createMcpClientManager()))()
       : null;
 

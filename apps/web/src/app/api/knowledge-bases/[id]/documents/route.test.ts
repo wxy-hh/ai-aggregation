@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
     taskFindUnique: vi.fn(),
     taskCreate: vi.fn(),
     storageUpload: vi.fn(),
+    storageDelete: vi.fn(),
   };
 });
 
@@ -71,6 +72,7 @@ vi.mock('@repo/db', () => ({
 vi.mock('@repo/storage', () => ({
   createStorageProvider: vi.fn(() => ({
     upload: mocks.storageUpload,
+    delete: mocks.storageDelete,
     getUrl: vi.fn(async (key: string) => `http://storage.local/${key}`),
   })),
 }));
@@ -464,6 +466,26 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
           deletedAt: expect.any(Date),
         },
       });
+    });
+
+    it('批量软删除时同步释放命中文档的原件与转存配图资源', async () => {
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          sourceType: 'url',
+          storageKey: 'docs/user_1/url-1/v1/content.md',
+          metadata: { storedAssetKeys: ['docs/user_1/url-1/v1/assets/img-1-a.png'] },
+        },
+      ]);
+      mocks.docUpdateMany.mockResolvedValueOnce({ count: 1 });
+
+      const res = await DELETE(
+        createDeleteRequest({ documentIds: ['doc_1'] }),
+        routeContext
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-1/v1/content.md');
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-1/v1/assets/img-1-a.png');
     });
   });
 });

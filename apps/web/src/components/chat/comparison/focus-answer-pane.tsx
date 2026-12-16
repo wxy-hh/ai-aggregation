@@ -17,6 +17,7 @@ import { Copy, Check, RotateCw, Square, Loader2, AlertCircle } from 'lucide-reac
 import { cn } from '@/lib/utils';
 import { CodeBlock } from '../code-block';
 import { SafeParagraph } from '../markdown-utils';
+import { MarkdownImage } from '@/components/shared/markdown-image';
 import { ModelBrandIcon } from '../model-brand-icon';
 import type { ModelRun } from '@/types/comparison';
 import { RelayAction } from '@/components/relay/relay-action';
@@ -80,6 +81,7 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
       },
       // 使用 SafeParagraph 替代 p 作为代码块的父容器，避免 div 在 p 内的 HTML 规范问题
       p: SafeParagraph,
+      img: MarkdownImage,
     }),
     []
   );

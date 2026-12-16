@@ -541,4 +541,42 @@ describe('模型品牌头像对齐回归（fix-1）', () => {
       useSettingsStore.setState({ agentModeEnabled: prevAgent });
     }
   });
+
+  it('助手消息展示「推到飞书」按钮并响应点击回调（用户消息不显示）', () => {
+    const onPush = vi.fn();
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-ai-push',
+          role: 'assistant',
+          content: '可推送的成品方案。',
+          isStreaming: false,
+        }}
+        onPushToFeishu={onPush}
+      />
+    );
+
+    const pushBtn = screen.getByTestId('message-push-feishu-btn');
+    fireEvent.click(pushBtn);
+    expect(onPush).toHaveBeenCalledTimes(1);
+
+    // 用户消息不显示推到飞书按钮
+    const userView = render(
+      <MessageItem
+        message={{ id: 'msg-u-push', role: 'user', content: '用户提问' }}
+        onPushToFeishu={onPush}
+      />
+    );
+    expect(userView.container.querySelector('[data-testid="message-push-feishu-btn"]')).toBeNull();
+    userView.unmount();
+
+    // 空白内容助手消息不显示推到飞书按钮
+    const blankAiView = render(
+      <MessageItem
+        message={{ id: 'msg-ai-blank', role: 'assistant', content: '   ', isStreaming: false }}
+        onPushToFeishu={onPush}
+      />
+    );
+    expect(blankAiView.container.querySelector('[data-testid="message-push-feishu-btn"]')).toBeNull();
+  });
 });

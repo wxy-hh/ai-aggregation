@@ -30,7 +30,13 @@ describe('应用启动台注册表：我的工具入口', () => {
     const productivityOrder = APP_CONFIGS.filter((app) => app.category === 'productivity').map(
       (app) => app.id
     );
-    expect(productivityOrder).toEqual(['knowledge', 'tools', 'resume']);
+    expect(productivityOrder).toEqual(['knowledge', 'tools', 'resume', 'channels']);
+  });
+
+  it('注册了「消息渠道」条目并指向 /channels 路由', () => {
+    const entry = APP_CONFIGS.find((app) => app.id === 'channels');
+    expect(entry?.label).toBe('消息渠道');
+    expect(entry?.href).toBe('/channels');
   });
 
   it('该条目允许侧边栏置顶（未列入禁用清单）', () => {

@@ -11,3 +11,4 @@
 export * from './rate-limit';
 export * from './redis-config';
 export * from './security/ssrf';
+export * from './security/secret-crypto';

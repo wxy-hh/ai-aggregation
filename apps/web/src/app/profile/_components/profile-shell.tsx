@@ -53,6 +53,7 @@ import {
 import type { ProfileUsageItem } from '@repo/shared';
 import type { ProfileViewModel, ResourceUsageViewModel } from './profile-types';
 import { ProfileToolsEntryCard } from './profile-tools-entry-card';
+import { ProfileChannelsEntryCard } from './profile-channels-entry-card';
 import { ConversationMemoryCard } from './conversation-memory-card';
 import { toast } from 'sonner';
 
@@ -1164,7 +1165,10 @@ export function ProfileShell() {
                 </div>
               </div>
 
-              <ProfileToolsEntryCard />
+              <div className="grid gap-4 md:grid-cols-2">
+                <ProfileChannelsEntryCard />
+                <ProfileToolsEntryCard />
+              </div>
 
               <div className="grid gap-6 md:grid-cols-2">
                 <div className={cn(SOLID_CARD, 'flex h-full flex-col p-6')}>

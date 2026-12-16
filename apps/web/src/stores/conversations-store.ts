@@ -31,6 +31,8 @@ export interface Conversation {
     toolOverrides?: Record<string, boolean>;
     // P1 会话级产物集合池（ADR-0015）
     artifacts?: Artifact[];
+    /** 服务端 ChannelConversation 版本号，用于跨端按需导入增量判新 */
+    remoteVersion?: number;
 }
 
 // 按日期分组的对话
@@ -110,6 +112,8 @@ interface ConversationsState {
     setSessionState: (patch: SessionStatePatch) => void;
     // 历史回填：按 id 去重插入，已存在的会话保持现有版本
     importConversations: (conversations: Conversation[]) => void;
+    // 跨端深链按需导入/增量刷新远端渠道会话
+    upsertRemoteChannelConversation: (conversation: Conversation) => void;
     createConversation: (provider?: string, model?: string, capabilityPack?: string) => string;
     updateMessages: (id: string, messages: ChatMessage[], artifacts?: Artifact[]) => void;
     updateConversationSettings: (id: string, provider: string, model: string) => void;
@@ -154,6 +158,32 @@ export const useConversationsStore = create<ConversationsState>()(
                     );
                     if (additions.length === 0) return state;
                     return { conversations: [...additions, ...state.conversations] };
+                });
+            },
+
+            upsertRemoteChannelConversation: (incoming) => {
+                set(state => {
+                    const existingIdx = state.conversations.findIndex(c => c.id === incoming.id);
+                    if (existingIdx === -1) {
+                        return { conversations: [incoming, ...state.conversations] };
+                    }
+                    const existing = state.conversations[existingIdx]!;
+                    const existingVer =
+                      typeof existing.remoteVersion === 'number' ? existing.remoteVersion : 0;
+                    const incomingVer = incoming.remoteVersion ?? 1;
+                    if (incomingVer <= existingVer) {
+                        return state;
+                    }
+                    const nextList = [...state.conversations];
+                    nextList[existingIdx] = {
+                        ...existing,
+                        title: incoming.title || existing.title,
+                        messages: incoming.messages,
+                        ...(incoming.artifacts ? { artifacts: incoming.artifacts } : {}),
+                        remoteVersion: incomingVer,
+                        updatedAt: incoming.updatedAt,
+                    };
+                    return { conversations: nextList };
                 });
             },
 

@@ -15,9 +15,11 @@ import {
   BookOpen,
   Sparkles,
   Loader2,
+  Send,
 } from 'lucide-react';
 import { CodeBlock } from './code-block';
 import { SafeParagraph } from './markdown-utils';
+import { MarkdownImage } from '@/components/shared/markdown-image';
 import { AgentTrace } from './agent-trace';
 import { AgentPlanCard } from './plan/agent-plan-card';
 import { ApprovalCard } from './plan/approval-card';
@@ -55,6 +57,8 @@ interface MessageItemProps {
   message: Message;
   onRegenerate?: (messageId: string) => void;
   onOpenCitation?: (anchor: CitationAnchor) => void;
+  /** 显式将本条助手成果推送到本人飞书私聊 */
+  onPushToFeishu?: (message: Message) => void;
 }
 
 // 附件列表组件
@@ -101,12 +105,14 @@ const ActionButtons = memo(function ActionButtons({
   onCopy,
   onRegenerate,
   onDistillFaq,
+  onPushToFeishu,
   isUser,
   relay,
 }: {
   onCopy: () => void;
   onRegenerate?: () => void;
   onDistillFaq?: () => void;
+  onPushToFeishu?: () => void;
   isUser?: boolean;
   relay?: {
     disabled: boolean;
@@ -196,6 +202,21 @@ const ActionButtons = memo(function ActionButtons({
           aria-label="提炼并沉淀为 FAQ"
         >
           <Sparkles className="w-4 h-4 text-purple-600 hover:text-purple-700 dark:text-purple-400" />
+        </button>
+      )}
+
+      {/* 显式推到飞书按钮（仅对 AI 成品消息显示，克制不自动触发） */}
+      {!isUser && onPushToFeishu && (
+        <button
+          type="button"
+          data-testid="message-push-feishu-btn"
+          onClick={onPushToFeishu}
+          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-full border border-transparent px-2.5 text-xs font-medium text-day-muted select-none transition-[color,background-color,border-color,transform] duration-[150ms] ease-out-expo dark:text-slate-400 active:scale-[0.96] [@media(hover:hover)_and_(pointer:fine)]:hover:border-slate-900/[0.08] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-white [@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-900 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:border-white/10 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:bg-slate-800 dark:[@media(hover:hover)_and_(pointer:fine)]:hover:text-slate-100"
+          title="推到飞书"
+          aria-label="推到飞书"
+        >
+          <Send className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">推到飞书</span>
         </button>
       )}
 
@@ -302,6 +323,7 @@ const MarkdownContent = memo(function MarkdownContent({
         const wrapped = wrapCitationsInReactNode(children, anchorMap, onOpenCitation);
         return <li {...props}>{wrapped}</li>;
       },
+      img: MarkdownImage,
     }),
     [anchorMap, onOpenCitation, getTextContent]
   );
@@ -522,6 +544,7 @@ export const MessageItem = memo(function MessageItem({
   message,
   onRegenerate,
   onOpenCitation,
+  onPushToFeishu,
 }: MessageItemProps) {
   const isUser = message.role === 'user';
   const isStreaming = message.isStreaming ?? false;
@@ -896,6 +919,11 @@ export const MessageItem = memo(function MessageItem({
               onCopy={handleCopy}
               onRegenerate={onRegenerate ? () => onRegenerate(message.id) : undefined}
               onDistillFaq={!isUser && message.content.trim().length > 0 ? () => setDistillDialogOpen(true) : undefined}
+              onPushToFeishu={
+                !isUser && onPushToFeishu && message.content.trim().length > 0
+                  ? () => onPushToFeishu(message)
+                  : undefined
+              }
               isUser={isUser}
               relay={
                 !isUser

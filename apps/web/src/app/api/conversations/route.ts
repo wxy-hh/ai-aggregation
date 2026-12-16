@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { prisma } from '@repo/db';
+import { deleteUserChannelConversations, prisma } from '@repo/db';
 import { requireAuth } from '@/lib/auth/require-auth';
 import { AuthError } from '@/lib/auth/errors';
 
@@ -25,7 +25,8 @@ function normalizeIds(raw: string | null): { ids: string[]; error?: string } {
 
 /**
  * DELETE /api/conversations?ids=a,b
- * 按 userId 过滤删除记忆会话；不存在或已删除的 ID 也返回成功（幂等）。
+ * 按 userId 幂等删除显式指定会话的服务端记忆记录与飞书等渠道会话（不存在或已删除的 ID 也返回成功）。
+ * 说明：关闭 ADR-0058 记忆开关仍由 /api/profile/update 单独清理 ChatSession，遵循 ADR-0093 不误删渠道会话。
  */
 export async function DELETE(request: NextRequest) {
   try {
@@ -40,14 +41,17 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ deleted: 0 });
     }
 
-    const result = await prisma.chatSession.deleteMany({
-      where: {
-        id: { in: ids },
-        userId,
-      },
-    });
+    const [chatResult, channelDeleted] = await Promise.all([
+      prisma.chatSession.deleteMany({
+        where: {
+          id: { in: ids },
+          userId,
+        },
+      }),
+      deleteUserChannelConversations(userId, ids),
+    ]);
 
-    return NextResponse.json({ deleted: result.count });
+    return NextResponse.json({ deleted: chatResult.count + channelDeleted });
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json(

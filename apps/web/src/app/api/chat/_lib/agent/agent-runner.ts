@@ -230,6 +230,30 @@ export function computeHasPendingSteps(
   return Boolean(plan?.steps.some((s) => s.status === 'pending'));
 }
 
+/** 收尾总结阶段无工具可用声明：防止模型在无 tools 参数时输出原始 DSML 调用标记 */
+const SUMMARY_NO_TOOL_OVERRIDE = `【最终汇总阶段强制约束】：工具调用阶段已结束，当前没有任何可调用的工具，也禁止调用任何工具。请直接输出完整、结构化、排版清晰的中文正文回答（或使用 <artifact> 标签），严禁输出 <｜DSML｜...>、<|DSML|...>、<function_calls> 等任何工具调用协议标记；若未能成功生成配图，请在文末如实说明，绝不虚构配图。`;
+
+/** 匹配 DeepSeek DSML 工具调用协议起始标记（兼容半角/全角竖线及空白） */
+const DSML_START_RE = /<[|｜\s]*DSML/iu;
+
+/** 剔除偶发泄漏的 DSML 工具调用原始文本（先匹配外层 calls/invoke 闭合块，防止内层 parameter 标签提前截断） */
+function stripLeakedDsmlMarkup(raw: string): string {
+  return raw
+    .replace(/<[|｜\s]*DSML[|｜\s]*(?:function_)?calls[\s\S]*?<\/[|｜\s]*DSML[|｜\s]*(?:function_)?calls\s*>/giu, '')
+    .replace(/<[|｜\s]*DSML[|｜\s]*invoke[\s\S]*?<\/[|｜\s]*DSML[|｜\s]*invoke\s*>/giu, '')
+    .replace(/<[|｜\s]*DSML[|｜\s]*[\s\S]*?<\/[|｜\s]*DSML[|｜\s]*[^>]*>/giu, '')
+    .replace(/<[|｜\s]*DSML[\s\S]*$/giu, '')
+    .trim();
+}
+
+/** 判断用户原始提问是否明确要求生成/配图 */
+function userExplicitlyRequestedImage(prompt: string): boolean {
+  if (!prompt) return false;
+  return /(?:配|画|绘[制画]?|生[成出]|来|做|出)(?:一|两|二|三|几|\d+)?(?:张|幅|组)?(?:配图|图片|插图|头图|海报|配画|图)/u.test(
+    prompt
+  );
+}
+
 /**
  * 执行 agent 编排，返回 SSE 字节流（已编码为契约事件）。
  */
@@ -1125,7 +1149,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             .join('\n');
           const userPrompt = extractUserPrompt(options.messages);
 
-          const evalResult = await evaluateAgentProgress({
+          let evalResult = await evaluateAgentProgress({
             model: agentModel,
             userPrompt,
             toolResultsSummary,
@@ -1133,6 +1157,23 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             signal,
             trace: options.trace,
           });
+          if (
+            evalResult.passed &&
+            registry.has('image_generate') &&
+            !recordedToolCalls.some((c) => c.name === 'image_generate') &&
+            userExplicitlyRequestedImage(userPrompt) &&
+            evaluatorRetriesCount < 1 &&
+            roundIndex < maxDecisionSteps &&
+            !pipeline.shouldHalt()
+          ) {
+            evalResult = {
+              ...evalResult,
+              passed: false,
+              missingAspects: ['尚未调用 image_generate 工具生成用户要求的配图'],
+              suggestion:
+                '现有文字检索素材已足够，请立即并行调用 image_generate 工具生成用户要求的配图（单次最多 3 张，入参为 prompt 与 size），本轮不要再调用 knowledge_search 或 knowledge_outline。',
+            };
+          }
           evaluatorMeta.passed = evalResult.passed;
 
           // 质检模型 Token 计入整场会话结算 (P-M1, S-J2)
@@ -1204,18 +1245,20 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           }
           const summaryStart = Date.now();
           const summaryPayload = session.getStepPayload();
-          const summarySystemPrompt = currentPlan
-            ? [effectiveSystemPrompt, buildPlanSummaryGuidance(currentPlan)]
-                .filter(Boolean)
-                .join('\n\n')
-            : effectiveSystemPrompt;
+          const summarySystemPrompt = [
+            effectiveSystemPrompt,
+            currentPlan ? buildPlanSummaryGuidance(currentPlan) : null,
+            SUMMARY_NO_TOOL_OVERRIDE,
+          ]
+            .filter(Boolean)
+            .join('\n\n');
 
           // 收尾步不挂 tools，强制产出最终文本回答（充分利用收尾上限，防止长文报告被截断）
           const effectiveSummaryLimit =
             options.summaryOutputLimit ?? Math.max(stepOutputLimit, AGENT_SUMMARY_OUTPUT_LIMIT);
 
           const summaryBasePrompt =
-            '请基于上述各轮工具调研检索到的信息，整理并输出完整、详尽、结构化的最终中文回答。请直接输出最终交付内容，不要再输出任何工具调用标记。';
+            '当前为最终汇总阶段（工具已关闭，不可调用任何工具）。请基于上述各轮调研检索与工具结果，直接整理并输出完整、详尽、结构化的最终中文回答，严禁输出 <｜DSML｜...> 或任何工具调用标记。';
           const summaryPromptText = [summaryBasePrompt, evaluationLimitationPrompt]
             .filter(Boolean)
             .join('\n\n');
@@ -1254,10 +1297,39 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             },
           });
 
+          const DSML_CARRY_WINDOW = 16;
+          let summaryCarry = '';
+          let dsmlDetected = false;
+
           for await (const part of summary.fullStream) {
             if (part.type === 'text-delta') {
-              emitText(part.text);
+              if (dsmlDetected) continue;
+              const combined = summaryCarry + part.text;
+              const dsmlIdx = combined.search(DSML_START_RE);
+              if (dsmlIdx >= 0) {
+                const safePrefix = combined.slice(0, dsmlIdx);
+                if (safePrefix) emitText(safePrefix);
+                summaryCarry = '';
+                dsmlDetected = true;
+                console.warn('[agent] 收尾步检测到 DSML 原始标记泄漏，已拦截丢弃', { errorId });
+                continue;
+              }
+              const tailStart = Math.max(0, combined.length - DSML_CARRY_WINDOW);
+              const pendingLtIdx = combined.indexOf('<', tailStart);
+              if (pendingLtIdx >= 0) {
+                if (pendingLtIdx > 0) {
+                  emitText(combined.slice(0, pendingLtIdx));
+                }
+                summaryCarry = combined.slice(pendingLtIdx);
+              } else {
+                if (combined) emitText(combined);
+                summaryCarry = '';
+              }
             }
+          }
+          if (!dsmlDetected && summaryCarry) {
+            const cleanedTail = stripLeakedDsmlMarkup(summaryCarry);
+            if (cleanedTail) emitText(cleanedTail);
           }
           accumulate(await summary.usage, 'summary');
           finalFinishReason = await summary.finishReason;

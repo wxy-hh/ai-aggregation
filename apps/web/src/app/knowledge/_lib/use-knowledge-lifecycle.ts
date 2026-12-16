@@ -37,6 +37,8 @@ export interface UseKnowledgeLifecycleOptions {
   activeTab: string;
   pollingIntervalMs?: number;
   client?: KnowledgeApiClient;
+  /** 可选首屏目标知识库 ID（如从飞书深链 ?kbId=&docId= 进入时优先选中） */
+  initialKbId?: string | null;
 }
 
 export interface UseKnowledgeLifecycleResult {
@@ -62,7 +64,7 @@ export interface UseKnowledgeLifecycleResult {
 export function useKnowledgeLifecycle(
   options: UseKnowledgeLifecycleOptions
 ): UseKnowledgeLifecycleResult {
-  const { activeTab, pollingIntervalMs = 3000, client = defaultApiClient } = options;
+  const { activeTab, pollingIntervalMs = 3000, client = defaultApiClient, initialKbId } = options;
 
   const [knowledgeBases, setKnowledgeBases] = React.useState<KnowledgeBaseItem[]>([]);
   const [selectedKbId, setSelectedKbIdState] = React.useState<string | null>(null);
@@ -73,6 +75,9 @@ export function useKnowledgeLifecycle(
   // 竞态保护与同步引用
   const selectedKbIdRef = React.useRef<string | null>(selectedKbId);
   selectedKbIdRef.current = selectedKbId;
+
+  const activeTabRef = React.useRef(activeTab);
+  activeTabRef.current = activeTab;
 
   const docRequestIdRef = React.useRef(0);
 
@@ -125,6 +130,15 @@ export function useKnowledgeLifecycle(
           preferredSelectId ?? selectedKbIdRef.current,
           list
         );
+        // 切换/首屏选中有效库且处于文档视图时，提前将 docsLoading 置为 true，
+        // 避免 loading=false 与下一轮 useEffect 触发 loadDocuments 之间出现一帧无保护空窗导致深链提前消费。
+        if (
+          nextSelectedId &&
+          activeTabRef.current === 'documents' &&
+          nextSelectedId !== selectedKbIdRef.current
+        ) {
+          setDocsLoading(true);
+        }
         setSelectedKbId(nextSelectedId);
       } catch (err) {
         console.error('[knowledge-lifecycle] 加载知识库列表失败:', err);
@@ -137,8 +151,8 @@ export function useKnowledgeLifecycle(
 
   // 首屏自动加载知识库列表
   React.useEffect(() => {
-    loadKnowledgeBases();
-  }, [loadKnowledgeBases]);
+    loadKnowledgeBases(initialKbId ?? undefined);
+  }, [loadKnowledgeBases, initialKbId]);
 
   // 当选中知识库或活跃 Tab 变化时加载文档
   React.useEffect(() => {

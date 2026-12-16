@@ -2242,4 +2242,19 @@ describe('单聊后台并行输出与活流重挂（Route 1）', () => {
     expect(finalAsst?.isStreaming).toBe(false);
     expect(useChatStore.getState().runningSingleConversationIds).toEqual([]);
   });
+
+  it('notifyFeishuOnComplete 默认关闭，支持显式切换并在 reset() 时复位', async () => {
+    vi.resetModules();
+    const freshMod = await import('./chat-store');
+    expect(freshMod.useChatStore.getState().notifyFeishuOnComplete).toBe(false);
+
+    useChatStore.getState().reset();
+    expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
+
+    useChatStore.getState().setNotifyFeishuOnComplete(true);
+    expect(useChatStore.getState().notifyFeishuOnComplete).toBe(true);
+
+    useChatStore.getState().reset();
+    expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
+  });
 });

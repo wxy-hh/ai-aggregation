@@ -1,0 +1,622 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FEISHU_CARD_MAX_IMAGES,
+  FEISHU_CARD_SAFE_MAX_BYTES,
+  FEISHU_CARD_SUMMARY_MAX_CHARS,
+  buildCardImageElements,
+  buildFeishuChatPartialCard,
+  buildFeishuChatSuccessCard,
+  buildFeishuIngestFailedCard,
+  buildFeishuIngestSuccessCard,
+  checkOwnerOnlyGroupGuard,
+  extractUrlsFromText,
+  formatFeishuPlainCopyText,
+  matchKnowledgeBaseByName,
+  measureFeishuCardPayloadBytes,
+  resolveChannelSessionMount,
+  routeFeishuInboundBundle,
+  truncateCardSummary,
+} from '../channels';
+
+const SAMPLE_KBS = [
+  { id: 'kb-industry', name: '行业报告库' },
+  { id: 'kb-retro', name: '复盘库' },
+  { id: 'kb-comp', name: '竞品库' },
+  { id: 'kb-inbox', name: '飞书收件箱' },
+];
+
+describe('飞书意图路由（15 条修订后脏样本回放与模糊匹配）', () => {
+  it('库名模糊匹配支持阈值 0.8 并能识别《》与后缀', () => {
+    expect(matchKnowledgeBaseByName('存到行业报告库', SAMPLE_KBS)?.kbId).toBe('kb-industry');
+    expect(matchKnowledgeBaseByName('《复盘库》', SAMPLE_KBS)?.kbId).toBe('kb-retro');
+    expect(matchKnowledgeBaseByName('移到竞品', SAMPLE_KBS)?.kbId).toBe('kb-comp');
+    expect(matchKnowledgeBaseByName('完全不相关的名称xyz', SAMPLE_KBS)).toBeNull();
+  });
+
+  it('回放全部 15 条脏样本，均精准命中唯一预期规则与会话挂载决策', () => {
+    // 1. 私聊单张海报截图 -> R3
+    const s1 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'image', imageKeys: ['img_1'] }],
+      combinedText: '',
+      urls: [],
+      hasFile: false,
+      imageCount: 1,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s1.rule).toBe('R3');
+    expect(s1.category).toBe('ingest_image');
+
+    // 2. 私聊 2 秒内连发 3 张 PPT 截图 -> 合并 R3/R7 批量视觉入库
+    const s2 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [
+        { kind: 'image', imageKeys: ['img_1'] },
+        { kind: 'image', imageKeys: ['img_2'] },
+        { kind: 'image', imageKeys: ['img_3'] },
+      ],
+      combinedText: '',
+      urls: [],
+      hasFile: false,
+      imageCount: 3,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s2.rule).toBe('R3');
+    expect(s2.category).toBe('ingest_image');
+
+    // 3. 私聊图片 + 照这个构图画两张极简风头图 -> R4
+    const s3 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [
+        { kind: 'image', imageKeys: ['img_1'] },
+        { kind: 'text', text: '照这个构图画两张极简风头图' },
+      ],
+      combinedText: '照这个构图画两张极简风头图',
+      urls: [],
+      hasFile: false,
+      imageCount: 1,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s3.rule).toBe('R4');
+    expect(s3.category).toBe('chat_with_image');
+    expect(s3.isInImageTextEditRequest).toBe(false);
+
+    // 4. 修订后脏样本 #4：富文本 post [图] + 把图里文字改成 Q4 发布 -> R4 且触发原图改字诚实边界标记
+    const s4 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'post', text: '把图里文字改成 Q4 发布', imageKeys: ['img_post'] }],
+      combinedText: '把图里文字改成 Q4 发布',
+      urls: [],
+      hasFile: false,
+      imageCount: 1,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s4.rule).toBe('R4');
+    expect(s4.isInImageTextEditRequest).toBe(true);
+
+    // 5. 私聊 PDF + 存到行业报告库 -> R1 匹配 kb-industry
+    const s5 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [
+        { kind: 'file', fileName: 'report.pdf' },
+        { kind: 'text', text: '存到行业报告库' },
+      ],
+      combinedText: '存到行业报告库',
+      urls: [],
+      hasFile: true,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s5.rule).toBe('R1');
+    expect(s5.matchedKb?.kbId).toBe('kb-industry');
+
+    // 6. 私聊 PDF + 总结里面 3 个核心风险 -> R2（同步解答且后台入库）
+    const s6 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [
+        { kind: 'file', fileName: 'risk.pdf' },
+        { kind: 'text', text: '总结里面 3 个核心风险' },
+      ],
+      combinedText: '总结里面 3 个核心风险',
+      urls: [],
+      hasFile: true,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s6.rule).toBe('R2');
+    expect(s6.alsoIngestInBackground).toBe(true);
+
+    // 7. 私聊单发微信文章链接 -> R5
+    const s7Urls = extractUrlsFromText('https://mp.weixin.qq.com/s/abcdefg');
+    const s7 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: 'https://mp.weixin.qq.com/s/abcdefg', urls: s7Urls }],
+      combinedText: 'https://mp.weixin.qq.com/s/abcdefg',
+      urls: s7Urls,
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s7.rule).toBe('R5');
+    expect(s7.urls).toEqual(['https://mp.weixin.qq.com/s/abcdefg']);
+
+    // 8. 紧接 #7 激活 5 分钟补救槽，直接粘贴 >= 150 字纯正文 -> R10
+    const longPaste = '这是一篇关于人工智能知识库工作流闭环设计的完整正文内容。'.repeat(12);
+    const s8 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: longPaste }],
+      combinedText: longPaste,
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      rescueSlotActive: true,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s8.rule).toBe('R10');
+    expect(s8.category).toBe('ingest_rescue_slot');
+
+    // 9. 合并转发 + 存到复盘库 -> R7 命中 kb-retro
+    const s9 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [
+        { kind: 'merge_forward' },
+        { kind: 'text', text: '存到复盘库' },
+      ],
+      combinedText: '存到复盘库',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: true,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s9.rule).toBe('R7');
+    expect(s9.matchedKb?.kbId).toBe('kb-retro');
+
+    // 10. URL + 帮我翻译成中文并提炼金句 -> R6（默认不自动入库）
+    const s10Text = 'https://x.com/example/status/1 帮我翻译成中文并提炼金句';
+    const s10 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: s10Text, urls: extractUrlsFromText(s10Text) }],
+      combinedText: s10Text,
+      urls: extractUrlsFromText(s10Text),
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s10.rule).toBe('R6');
+    expect(s10.alsoIngestInBackground).toBe(false);
+
+    // 11. 收到图文卡 3 分钟后直发「文案压到 100 字以内」-> <=10min 微调词自动续接
+    const now = Date.UTC(2026, 11, 16, 10, 0, 0);
+    const m11 = resolveChannelSessionMount({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      text: '文案压到 100 字以内',
+      nowMs: now,
+      latestP2pConversation: {
+        id: 'conv-prev-1',
+        lastCompletedAtMs: now - 3 * 60 * 1000,
+      },
+    });
+    expect(m11.mode).toBe('continue_recent');
+    expect(m11.conversationId).toBe('conv-prev-1');
+    expect(m11.isImplicitRecentContinue).toBe(true);
+
+    // 12. 收到图文卡 4 分钟后直发「帮我写个明天请假半天的邮件」-> 换题检测自动新建
+    const m12 = resolveChannelSessionMount({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      text: '帮我写个明天请假半天的邮件',
+      nowMs: now,
+      latestP2pConversation: {
+        id: 'conv-prev-1',
+        lastCompletedAtMs: now - 4 * 60 * 1000,
+      },
+    });
+    expect(m12.mode).toBe('new');
+    expect(m12.conversationId).toBeNull();
+
+    // 13. 引用入库绿卡回复「移到竞品库」-> R11 move_kb 命中 kb-comp
+    const s13 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '移到竞品库' }],
+      combinedText: '移到竞品库',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'ingest_success',
+      knowledgeBases: SAMPLE_KBS,
+    });
+    expect(s13.rule).toBe('R11');
+    expect(s13.correctionAction).toEqual({
+      type: 'move_kb',
+      targetKbName: '竞品库',
+      matchedKb: { kbId: 'kb-comp', kbName: '竞品库', score: 1 },
+    });
+
+    // 14. 修订后群聊：非绑定成员 B @机器人 被 OwnerOnlyGroupGuard 拦截；绑定者本人无引用新建
+    const m14NonOwner = resolveChannelSessionMount({
+      chatType: 'group',
+      senderOpenId: 'ou_stranger',
+      bindingExternalUserId: 'ou_owner',
+      text: '报销标准是什么',
+      nowMs: now,
+    });
+    expect(m14NonOwner.mode).toBe('rejected_non_owner');
+
+    const m14OwnerNew = resolveChannelSessionMount({
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      text: '报销标准是什么',
+      nowMs: now,
+      latestP2pConversation: {
+        id: 'conv-prev-1',
+        lastCompletedAtMs: now - 60 * 1000,
+      },
+    });
+    expect(m14OwnerNew.mode).toBe('new');
+
+    // 15. 群聊绑定者本人引用历史结果卡并 @机器人 发「上线日改 12/15」-> 强制续接原会话
+    const m15OwnerRef = resolveChannelSessionMount({
+      chatType: 'group',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      text: '上线日改 12/15',
+      nowMs: now,
+      referencedConversationId: 'conv-group-a',
+    });
+    expect(m15OwnerRef.mode).toBe('continue_referenced');
+    expect(m15OwnerRef.conversationId).toBe('conv-group-a');
+  });
+
+  it('语音消息命中 R14 友好兜底，帮助/知识库命中 R13，引用结果卡命中 R12', () => {
+    const r14 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'audio' }],
+      combinedText: '',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: true,
+    });
+    expect(r14.rule).toBe('R14');
+
+    const r13 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '知识库' }],
+      combinedText: '知识库',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+    });
+    expect(r13.rule).toBe('R13');
+    expect(r13.systemShortcut).toBe('list_kbs');
+
+    const r12 = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '发原图' }],
+      combinedText: '发原图',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'chat_result',
+    });
+    expect(r12.rule).toBe('R12');
+    expect(r12.chatResultShortcut).toEqual({ type: 'send_original_images' });
+  });
+});
+
+describe('飞书 Interactive Card JSON 2.0 渲染契约', () => {
+  it('强制 update_multi=true，正文严格截断至 180 字内，多图封顶 3 张采用上 1 下 2 网格', () => {
+    const longCopy = '飞书图文工作台能力评测结论总结如下。'.repeat(25);
+    const truncated = truncateCardSummary(longCopy);
+    expect(truncated.length).toBeLessThanOrEqual(FEISHU_CARD_SUMMARY_MAX_CHARS);
+
+    const grid3 = buildCardImageElements([
+      { feishuImgKey: 'img_1' },
+      { feishuImgKey: 'img_2' },
+      { feishuImgKey: 'img_3' },
+      { feishuImgKey: 'img_4_extra' },
+    ]);
+    expect(FEISHU_CARD_MAX_IMAGES).toBe(3);
+    expect(grid3).toHaveLength(2);
+    expect(grid3[0]?.tag).toBe('img');
+    expect((grid3[1] as { columns: unknown[] }).columns).toHaveLength(2);
+
+    const successCard = buildFeishuChatSuccessCard({
+      shortTitle: '产品发布配图',
+      copyText: longCopy,
+      images: [
+        { feishuImgKey: 'img_1' },
+        { feishuImgKey: 'img_2' },
+        { feishuImgKey: 'img_3' },
+      ],
+      citations: ['竞品分析报告.pdf'],
+      conversationId: 'conv-abc',
+      versionLabel: 'v2 · 续接上一轮',
+      publicBaseUrl: 'https://www.chunfen.ink',
+    });
+
+    expect(successCard.schema).toBe('2.0');
+    expect(successCard.config.update_multi).toBe(true);
+    expect(successCard.header.template).toBe('green');
+    expect(JSON.stringify(successCard)).toContain('https://www.chunfen.ink/chat?historyId=conv-abc');
+  });
+
+  it('入库成功卡、失败红卡与半成功橙卡包含正确按钮深链与补救指引', () => {
+    const ingestOk = buildFeishuIngestSuccessCard({
+      title: '2026 智能体行业架构深度洞察报告长标题超长部分截断',
+      kbId: 'kb-1',
+      kbName: '飞书收件箱',
+      docId: 'doc-1',
+      chunkCount: 14,
+      summary: '这是一篇关于私有知识库构建实践的总结摘要。',
+      kbFallbackNotice: '未指定目标库，已自动存入《飞书收件箱》',
+    });
+    expect(ingestOk.header.template).toBe('green');
+    expect(JSON.stringify(ingestOk)).toContain('/knowledge?kbId=kb-1&docId=doc-1');
+
+    const failCard = buildFeishuIngestFailedCard({
+      category: 'anti_crawl',
+      reasonDetail: '目标域名返回验证码拦截页',
+      kbName: '行业报告库',
+    });
+    expect(failCard.header.template).toBe('red');
+    expect(JSON.stringify(failCard)).toContain('5 分钟');
+
+    const partialCard = buildFeishuChatPartialCard({
+      shortTitle: '海报创作',
+      copyText: '这里是一段完整的海报推广文案。',
+      succeededImages: [{ feishuImgKey: 'img_ok_1' }],
+      failedImages: [{ index: 2, reason: '生图上游超时' }],
+      conversationId: 'conv-partial',
+    });
+    expect(partialCard.header.template).toBe('orange');
+    expect(JSON.stringify(partialCard)).toContain('补画第 2 张');
+  });
+
+  it('extractUrlsFromText 在知乎/博客园/小红书分享文案紧跟中文时精准截断并保留目标库匹配语', () => {
+    const zhihuText = 'https://zhuanlan.zhihu.com/p/2024962102616408173存到飞书笔记';
+    const zhihuUrls = extractUrlsFromText(zhihuText);
+    expect(zhihuUrls).toEqual(['https://zhuanlan.zhihu.com/p/2024962102616408173']);
+
+    const zhihuRoute = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: zhihuText, urls: zhihuUrls }],
+      combinedText: zhihuText,
+      urls: zhihuUrls,
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: [{ id: 'kb-feishu', name: '飞书笔记' }],
+    });
+    expect(zhihuRoute.rule).toBe('R5');
+    expect(zhihuRoute.matchedKb?.kbId).toBe('kb-feishu');
+
+    const cnblogsUrls = extractUrlsFromText(
+      'https://www.cnblogs.com/javastack/p/18888888.html存到飞书笔记'
+    );
+    expect(cnblogsUrls).toEqual(['https://www.cnblogs.com/javastack/p/18888888.html']);
+
+    const xhsUrls = extractUrlsFromText(
+      'http://xhslink.com/a/abcDEF123，复制本条信息，打开【小红书】App查看精彩内容！'
+    );
+    expect(xhsUrls).toEqual(['http://xhslink.com/a/abcDEF123']);
+
+    const encodedAndParenUrls = extractUrlsFromText(
+      '(https://en.wikipedia.org/wiki/Markdown_(markup)) 以及 https://mp.weixin.qq.com/s?__biz=MzA=&amp;mid=1#wechat_redirect。'
+    );
+    expect(encodedAndParenUrls).toEqual([
+      'https://en.wikipedia.org/wiki/Markdown_(markup)',
+      'https://mp.weixin.qq.com/s?__biz=MzA=&mid=1#wechat_redirect',
+    ]);
+  });
+
+  it('F3 回归：群聊在 bindingExternalUserId 缺失时 fail-closed 拦截，私聊放行以触发自动绑定', () => {
+    const blocked = checkOwnerOnlyGroupGuard('group', 'ou_stranger', null);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toContain('发送「帮助」完成绑定');
+
+    const p2pAllowed = checkOwnerOnlyGroupGuard('p2p', 'ou_owner', null);
+    expect(p2pAllowed.allowed).toBe(true);
+  });
+
+  it('F4 回归：R10 反爬补救槽接收含常规叙述词（如何/说明/分析/？）的长文章不误判 R15，句首显式提问才走 R15', () => {
+    const longArticle =
+      '现代企业知识库工程演进深度分析：很多团队在早期落地时常问一个基础问题——如何保证检索召回率与精度平衡？本文将详细说明分块策略、混合检索与重排流水线的核心设计。' +
+      '在向量检索阶段，通过引入语义切分与多路召回机制，可以有效解决长文档上下文割裂的问题，确保关键结论不丢失，并能稳定支撑多轮复杂问答与引用溯源闭环验证。';
+    expect(longArticle.length).toBeGreaterThanOrEqual(150);
+
+    const rescueRoute = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: longArticle }],
+      combinedText: longArticle,
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      rescueSlotActive: true,
+    });
+    expect(rescueRoute.rule).toBe('R10');
+
+    const explicitQuestion =
+      '帮我总结一下：下面这段超长的项目复盘资料里有哪些关键风险需要下周优先整改，请列出三点具体行动建议并说明负责人分工安排，最好同步给出一份简洁的周报汇报提纲，便于周一晨会直接对齐各方团队并推进落实闭环。';
+    const chatRoute = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: explicitQuestion }],
+      combinedText: explicitQuestion,
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      rescueSlotActive: true,
+    });
+    expect(chatRoute.rule).toBe('R15');
+  });
+
+  it('方案 A 单卡一体交付：短文直出不折叠、长文用 collapsible_panel 展开全文、万字超长文受 26KB 字节护栏约束、R12 支持「发纯文本」与无 Markdown 清洗', () => {
+    // 1. R12 「发纯文本 / 纯文本 / 复制版」路由命中 send_plain_text
+    for (const cmd of ['发纯文本', '纯文本', '复制版']) {
+      const r12Text = routeFeishuInboundBundle({
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        bindingExternalUserId: 'ou_owner',
+        items: [{ kind: 'text', text: cmd }],
+        combinedText: cmd,
+        urls: [],
+        hasFile: false,
+        imageCount: 0,
+        hasMergeForward: false,
+        hasAudio: false,
+        replyToAnchorType: 'chat_result',
+      });
+      expect(r12Text.rule).toBe('R12');
+      expect(r12Text.chatResultShortcut).toEqual({ type: 'send_plain_text' });
+    }
+
+    // 2. 短文（<= 350 字）直接在卡片展示完整 Markdown，不包含折叠面板
+    const shortCard = buildFeishuChatSuccessCard({
+      shortTitle: '简短公告',
+      copyText: '## 本周上线速览\n\n已完成 **飞书单卡交付** 优化。',
+      images: [{ feishuImgKey: 'img_short_1' }],
+      conversationId: 'conv-short',
+    });
+    const shortJson = JSON.stringify(shortCard);
+    expect(shortJson).not.toContain('collapsible_panel');
+    expect(shortJson).toContain('已完成 **飞书单卡交付** 优化。');
+
+    // 3. 中长文（约 3700 字）：顶部为去寒暄去 Markdown 符号的精炼导语，正文放进 collapsible_panel
+    const articleBody =
+      '# 榨干 Claude Code：日常编程技巧\n\n' +
+      '## 一、先审计再改写\n\n每次改动前让模型读取边界条件与相关测试[1]。\n\n'.repeat(85);
+    const wrappedWithPreamble =
+      '两张配图已生成：第一张是深色终端风格，第二张是工作流插画。\n\n' +
+      '下面是整理好的图文一体介绍文稿，可直接复制转发。\n\n' +
+      articleBody;
+    const longCard = buildFeishuChatSuccessCard({
+      shortTitle: '编程技巧指南',
+      copyText: wrappedWithPreamble,
+      images: [{ feishuImgKey: 'img_1' }, { feishuImgKey: 'img_2' }],
+      conversationId: 'conv-long',
+    });
+    const elements = longCard.body.elements;
+    const leadContent = String(elements[0]?.content ?? '');
+    expect(leadContent).not.toContain('两张配图已生成');
+    expect(leadContent).not.toContain('# ');
+    expect(leadContent).not.toContain('**');
+
+    const panel = elements.find((el) => el.tag === 'collapsible_panel') as
+      | {
+          expanded?: boolean;
+          header?: { title?: { content?: string } };
+          elements?: Array<{ content?: string }>;
+        }
+      | undefined;
+    expect(panel).toBeDefined();
+    expect(panel?.expanded).toBe(false);
+    expect(panel?.header?.title?.content).toContain('展开完整图文正文');
+    expect(panel?.elements?.[0]?.content).toContain('# 榨干 Claude Code：日常编程技巧');
+    expect(panel?.elements?.[0]?.content).not.toContain('两张配图已生成');
+    expect(measureFeishuCardPayloadBytes(longCard)).toBeLessThanOrEqual(FEISHU_CARD_SAFE_MAX_BYTES);
+
+    // 4. 万字超长文 + 代码块：触发 26 KB 精确字节护栏并闭合截断代码块
+    const megaMarkdown =
+      '# 万字深度指南\n\n' +
+      ('这里是详细工程实践正文，包含关键结论、边界约束与落地步骤说明。\n\n```ts\nconst x = "--dangerously-skip-permissions";\n```\n\n').repeat(
+        180
+      );
+    const megaCard = buildFeishuChatSuccessCard({
+      shortTitle: '万字指南',
+      copyText: megaMarkdown,
+      images: [{ feishuImgKey: 'img_1' }, { feishuImgKey: 'img_2' }],
+      conversationId: 'conv-mega',
+    });
+    expect(measureFeishuCardPayloadBytes(megaCard)).toBeLessThanOrEqual(FEISHU_CARD_SAFE_MAX_BYTES);
+    const megaPanel = megaCard.body.elements.find((el) => el.tag === 'collapsible_panel') as {
+      elements?: Array<{ content?: string }>;
+    };
+    const clippedBody = String(megaPanel?.elements?.[0]?.content ?? '');
+    expect(clippedBody).toContain('引用本卡回复「发纯文本」获取完整纯文本');
+    const codeFences = (clippedBody.match(/```/g) ?? []).length;
+    expect(codeFences % 2).toBe(0);
+
+    // 5. formatFeishuPlainCopyText 彻底去除寒暄、Markdown 符号与脚标，且不误伤参数连字符
+    const plain = formatFeishuPlainCopyText(
+      wrappedWithPreamble +
+        '\n\n| 步骤 | 命令 |\n| --- | --- |\n| 跳过权限 | `--dangerously-skip-permissions` |\n\n**核心提醒**：切勿在生产环境滥用。\n\n参考来源：技术笔记.md'
+    );
+    expect(plain).not.toContain('两张配图已生成');
+    expect(plain).not.toContain('**');
+    expect(plain).not.toContain('`');
+    expect(plain).not.toContain('[1]');
+    expect(plain).not.toContain('参考来源');
+    expect(plain).toContain('【榨干 Claude Code：日常编程技巧】');
+    expect(plain).toContain('跳过权限 · --dangerously-skip-permissions');
+  });
+});

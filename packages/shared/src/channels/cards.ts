@@ -1,0 +1,698 @@
+/**
+ * 飞书 Interactive Card JSON 2.0 统一卡片构造器 (PRD-06 §5.2 / ADR-0093)
+ *
+ * 所有卡片强制开启 `config.update_multi: true`，采用单卡一体交付：
+ * - 短内容（≤ 350 字）直接在卡片展示完整渲染后的 Markdown；
+ * - 中长内容（> 350 字）顶部展示去寒暄精炼导语 + 配图 + 可展开的 `collapsible_panel` 全文；
+ * - 统一受 26 KB（飞书 30 KB 硬上限预留 4 KB 余量）UTF-8 精确字节护栏保护；
+ * - 单次配图上限 3 张（1 图横铺 / 2 图 2 列 / 3 图上 1 横幅下 2 列）。
+ */
+
+export const FEISHU_CARD_SUMMARY_MAX_CHARS = 180 as const;
+export const FEISHU_CARD_INLINE_MAX_CHARS = 350 as const;
+export const FEISHU_CARD_SAFE_MAX_BYTES = 26 * 1024;
+export const FEISHU_AUTO_PLAIN_BUBBLE_MAX_CHARS = 600 as const;
+export const FEISHU_CARD_MAX_IMAGES = 3 as const;
+
+const utf8Encoder = new TextEncoder();
+
+export type FeishuCardTemplateColor =
+  | 'blue'
+  | 'green'
+  | 'orange'
+  | 'red'
+  | 'yellow'
+  | 'grey';
+
+export interface FeishuCardImageItem {
+  feishuImgKey: string;
+  alt?: string;
+}
+
+export interface FeishuCardJson {
+  schema: '2.0';
+  config: {
+    update_multi: true;
+    wide_screen_mode?: boolean;
+  };
+  header: {
+    template: FeishuCardTemplateColor;
+    title: {
+      tag: 'plain_text';
+      content: string;
+    };
+  };
+  body: {
+    elements: Array<Record<string, unknown>>;
+  };
+}
+
+export type IngestFailCategory =
+  | 'anti_crawl'
+  | 'feishu_doc_no_permission'
+  | 'unsupported_or_oversize'
+  | 'empty_or_scanned'
+  | 'vision_quota_exceeded'
+  | 'kb_capacity_exceeded';
+
+/** 裁剪卡片摘要正文（严格封顶 180 字） */
+export function truncateCardSummary(
+  raw: string,
+  maxChars: number = FEISHU_CARD_SUMMARY_MAX_CHARS
+): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/** 精确计算飞书消息体（JSON.stringify({ content: JSON.stringify(card) })）的 UTF-8 字节数 */
+export function measureFeishuCardPayloadBytes(card: FeishuCardJson): number {
+  return utf8Encoder.encode(JSON.stringify({ content: JSON.stringify(card) })).byteLength;
+}
+
+/** 去除常见 AI 开场寒暄与「配图已生成/以下是整理文稿」元叙述段落（保留核心正文） */
+function stripLeadingAiMetaPreamble(raw: string): string {
+  let text = raw.replace(/\r\n?/g, '\n').trim();
+  text = text.replace(
+    /^(?:好的|没问题|收到|当然|了解|为你整理如下|以下是.*?)[，,：:\n]+/u,
+    ''
+  ).trim();
+
+  // 若前面存在「配图已生成…下面整理了…」这类元叙述段且后文仍有实质内容，最多剥离前 2 段
+  for (let i = 0; i < 2; i += 1) {
+    const sepIdx = text.indexOf('\n\n');
+    if (sepIdx < 0) break;
+    const firstPara = text.slice(0, sepIdx).trim();
+    const rest = text.slice(sepIdx + 2).trim();
+    if (!rest) break;
+    const isMetaPreamble =
+      /^(?:(?:一|两|二|三|\d+)[张幅组]?配图(?:均)?已(?:成功)?生成|已完成知识库检索|已为你(?:生成|整理)|下面(?:是整理好的|把|为你整理)|整理好的(?:图文|文稿|介绍)如下)/u.test(
+        firstPara
+      ) ||
+      (firstPara.length <= 220 &&
+        /(?:配图已生成|整理在右侧工作台|可直接复制转发|介绍文稿如下|题图与章节插图)/.test(
+          firstPara
+        ));
+    if (!isMetaPreamble) break;
+    text = rest;
+  }
+
+  return text;
+}
+
+/** 规范化卡片内 Markdown 文本：去除前导寒暄、降级过深标题并收紧空行 */
+export function normalizeFeishuCardMarkdown(raw: string): string {
+  let text = stripLeadingAiMetaPreamble(raw);
+  // 飞书 Card 2.0 对 5/6 级标题渲染支持有限，转为加粗小节更易读
+  text = text.replace(/^#{5,6}\s+(.+)$/gmu, '**$1**');
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text.trim() || raw.trim();
+}
+
+/**
+ * 清洗为适合飞书/微信直接复制转发的干净纯文本：
+ * 去除寒暄、引用脚标与参考来源尾段，并把 Markdown 语法转为纯文本排版。
+ */
+export function formatFeishuPlainCopyText(raw: string, maxChars = 36000): string {
+  let text = stripLeadingAiMetaPreamble(raw);
+  // 去除行内脚标与文末参考来源段落
+  text = text.replace(/\[\d+\]/g, '');
+  text = text.replace(/\n+(?:参考来源|引用来源|信息来源)[:：][\s\S]*$/u, '');
+  // 移除 Markdown 图片与转换超链接
+  text = text.replace(/!\[[^\]]*]\([^)]*\)/g, '');
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) =>
+    label.trim() === url.trim() ? url.trim() : `${label.trim()}（${url.trim()}）`
+  );
+  // 移除代码块围栏与行内反引号，保留代码正文
+  text = text.replace(/```[^\n]*\n([\s\S]*?)```/g, '$1');
+  text = text.replace(/```[a-zA-Z0-9_-]*/g, '');
+  text = text.replace(/`([^`\n]+)`/g, '$1');
+  // 逐行转换表格行并过滤分隔行
+  text = text
+    .split('\n')
+    .filter((line) => !/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/u.test(line))
+    .map((line) => {
+      if (/^\s*\|.+\|\s*$/u.test(line)) {
+        return line
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((cell) => cell.trim())
+          .filter(Boolean)
+          .join(' · ');
+      }
+      return line;
+    })
+    .join('\n');
+  // 标题与引用块转为纯文本可读符号
+  text = text.replace(/^#{1,2}\s+(.+)$/gmu, '【$1】');
+  text = text.replace(/^#{3,6}\s+(.+)$/gmu, '▸ $1');
+  text = text.replace(/^>\s?/gmu, '');
+  text = text.replace(/^[ \t]*[-*+]\s+/gmu, '• ');
+  // 去掉加粗/删除线/成对星号斜体符号（避免误删参数中的连字符与下划线）
+  text = text.replace(/(\*\*|__)(.+?)\1/gu, '$2');
+  text = text.replace(/~~(.+?)~~/gu, '$1');
+  text = text.replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/gu, '$1');
+  // 清理水平分割线并压紧空行
+  text = text.replace(/^\s*(?:---+|===+|\*\*\*+)\s*$/gmu, '');
+  text = text.replace(/\n{3,}/g, '\n\n');
+
+  const cleaned = text.trim() || raw.trim();
+  if (cleaned.length <= maxChars) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, maxChars).trimEnd()}…\n\n（完整长文请点击卡片「去工作台精修」查看）`;
+}
+
+/** 提纯卡片顶部导语摘要（去寒暄、去 Markdown 符号并限制 180 字） */
+export function extractCardLeadSummary(
+  raw: string,
+  maxChars: number = FEISHU_CARD_SUMMARY_MAX_CHARS
+): string {
+  const normalized = normalizeFeishuCardMarkdown(raw);
+  const plain = formatFeishuPlainCopyText(normalized);
+  return truncateCardSummary(plain, maxChars);
+}
+
+/** 安全切分字符串末尾，避免从 UTF-16 代理对（emoji 等）中间断开 */
+function safeSliceEnd(text: string, end: number): string {
+  if (end <= 0) return '';
+  let clamped = Math.min(end, text.length);
+  const code = text.charCodeAt(clamped - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    clamped -= 1;
+  }
+  return text.slice(0, clamped);
+}
+
+/** 优先在段落/换行边界安全截断折叠正文，并补齐未闭合的代码围栏 */
+function clipPanelMarkdownAtBoundary(text: string, maxLen: number, totalCharCount: number): string {
+  let prefix = safeSliceEnd(text, maxLen);
+  if (prefix.length < text.length) {
+    const minKeep = Math.floor(prefix.length * 0.6);
+    const paraBreak = prefix.lastIndexOf('\n\n');
+    if (paraBreak >= minKeep) {
+      prefix = prefix.slice(0, paraBreak);
+    } else {
+      const lineBreak = prefix.lastIndexOf('\n');
+      if (lineBreak >= minKeep) {
+        prefix = prefix.slice(0, lineBreak);
+      }
+    }
+  }
+  prefix = prefix.trimEnd();
+  // 若截断位置落入未闭合代码块，自动补齐围栏避免卡片后半段样式错乱
+  const fenceCount = (prefix.match(/```/g) ?? []).length;
+  if (fenceCount % 2 === 1) {
+    prefix += '\n```';
+  }
+  const notice =
+    `\n\n---\n\n> 全文较长（共 ${totalCharCount} 字），已按飞书单卡体积上限展示前部内容；点击下方「去工作台精修」查看完整版，或引用本卡回复「发纯文本」获取完整纯文本。`;
+  return `${prefix}${notice}`;
+}
+
+/** 在卡片超 26 KB 安全上限时对目标 Markdown 节点二分裁剪，确保绝不触发飞书 230025 体积超限 */
+function fitCardWithinByteBudget(
+  card: FeishuCardJson,
+  targetMarkdownNode: Record<string, unknown>,
+  fullMarkdown: string,
+  totalCharCount: number
+): FeishuCardJson {
+  targetMarkdownNode.content = fullMarkdown;
+  if (measureFeishuCardPayloadBytes(card) <= FEISHU_CARD_SAFE_MAX_BYTES) {
+    return card;
+  }
+
+  let low = 0;
+  let high = fullMarkdown.length;
+  let bestContent = clipPanelMarkdownAtBoundary(fullMarkdown, 0, totalCharCount);
+
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = clipPanelMarkdownAtBoundary(fullMarkdown, mid, totalCharCount);
+    targetMarkdownNode.content = candidate;
+    if (measureFeishuCardPayloadBytes(card) <= FEISHU_CARD_SAFE_MAX_BYTES) {
+      bestContent = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  targetMarkdownNode.content = bestContent;
+  return card;
+}
+
+/** 构造统一图文正文区块（短文直出渲染全文，中长文精炼导语 + 配图 + 折叠全文面板） */
+function buildChatContentSection(input: {
+  copyText: string;
+  images: FeishuCardImageItem[];
+}): {
+  charCount: number;
+  elements: Array<Record<string, unknown>>;
+  panelMarkdownNode: Record<string, unknown>;
+  fullMarkdown: string;
+} {
+  const fullMarkdown = normalizeFeishuCardMarkdown(input.copyText);
+  const charCount = input.copyText.replace(/\s+/g, '').length;
+  const imageElements = buildCardImageElements(input.images);
+
+  if (charCount <= FEISHU_CARD_INLINE_MAX_CHARS) {
+    const inlineNode = makeMarkdownElement(fullMarkdown);
+    return {
+      charCount,
+      elements: [inlineNode, ...imageElements],
+      panelMarkdownNode: inlineNode,
+      fullMarkdown,
+    };
+  }
+
+  const leadNode = makeMarkdownElement(
+    extractCardLeadSummary(input.copyText, FEISHU_CARD_SUMMARY_MAX_CHARS)
+  );
+  const panelMarkdownNode = makeMarkdownElement(fullMarkdown);
+  const collapsiblePanel: Record<string, unknown> = {
+    tag: 'collapsible_panel',
+    expanded: false,
+    background_color: 'grey',
+    header: {
+      title: {
+        tag: 'markdown',
+        content: `**📄 展开完整图文正文（${charCount} 字）**`,
+      },
+    },
+    elements: [panelMarkdownNode],
+  };
+
+  return {
+    charCount,
+    elements: [leadNode, ...imageElements, collapsiblePanel],
+    panelMarkdownNode,
+    fullMarkdown,
+  };
+}
+
+/** 构造跨端知识库深链（支持绝对基址与相对路径） */
+function buildCrossEndKnowledgeUrl(
+  kbId: string,
+  docId: string,
+  publicBaseUrl?: string | null
+): string {
+  const path = `/knowledge?kbId=${encodeURIComponent(kbId)}&docId=${encodeURIComponent(docId)}`;
+  return joinPublicUrl(path, publicBaseUrl);
+}
+
+/** 构造跨端对话工作台深链（支持绝对基址与相对路径） */
+function buildCrossEndChatUrl(
+  conversationId: string,
+  publicBaseUrl?: string | null
+): string {
+  const path = `/chat?historyId=${encodeURIComponent(conversationId)}`;
+  return joinPublicUrl(path, publicBaseUrl);
+}
+
+function joinPublicUrl(path: string, publicBaseUrl?: string | null): string {
+  const base = publicBaseUrl?.trim().replace(/\/+$/, '');
+  if (!base) return path;
+  return `${base}${path}`;
+}
+
+function makeMarkdownElement(content: string): Record<string, unknown> {
+  return { tag: 'markdown', content };
+}
+
+function makeGreyNoteElement(content: string): Record<string, unknown> {
+  return {
+    tag: 'markdown',
+    content: `<font color="grey">${content}</font>`,
+  };
+}
+
+function makeActionLinkButton(text: string, url: string): Record<string, unknown> {
+  return {
+    tag: 'button',
+    text: { tag: 'plain_text', content: text },
+    type: 'primary_text',
+    behaviors: [
+      {
+        type: 'open_url',
+        default_url: url,
+        pc_url: url,
+        ios_url: url,
+        android_url: url,
+      },
+    ],
+  };
+}
+
+/**
+ * 构造配图网格元素（上限 3 张）：
+ * - 1 张：横铺 fit_horizontal
+ * - 2 张：2 列 column_set
+ * - 3 张：上 1 横铺 + 下 2 列 column_set
+ */
+export function buildCardImageElements(
+  images: FeishuCardImageItem[]
+): Array<Record<string, unknown>> {
+  const valid = images
+    .filter((img) => Boolean(img.feishuImgKey))
+    .slice(0, FEISHU_CARD_MAX_IMAGES);
+  if (valid.length === 0) return [];
+
+  const toImg = (item: FeishuCardImageItem, idx: number, mode: 'fit_horizontal' | 'crop_center') => ({
+    tag: 'img',
+    img_key: item.feishuImgKey,
+    alt: { tag: 'plain_text', content: item.alt || `配图 ${idx + 1}` },
+    mode,
+    preview: true,
+  });
+
+  if (valid.length === 1) {
+    return [toImg(valid[0]!, 0, 'fit_horizontal')];
+  }
+
+  if (valid.length === 2) {
+    return [
+      {
+        tag: 'column_set',
+        flex_mode: 'none',
+        horizontal_spacing: '8px',
+        columns: [
+          { tag: 'column', width: 'weighted', weight: 1, elements: [toImg(valid[0]!, 0, 'crop_center')] },
+          { tag: 'column', width: 'weighted', weight: 1, elements: [toImg(valid[1]!, 1, 'crop_center')] },
+        ],
+      },
+    ];
+  }
+
+  return [
+    toImg(valid[0]!, 0, 'fit_horizontal'),
+    {
+      tag: 'column_set',
+      flex_mode: 'none',
+      horizontal_spacing: '8px',
+      columns: [
+        { tag: 'column', width: 'weighted', weight: 1, elements: [toImg(valid[1]!, 1, 'crop_center')] },
+        { tag: 'column', width: 'weighted', weight: 1, elements: [toImg(valid[2]!, 2, 'crop_center')] },
+      ],
+    },
+  ];
+}
+
+function createCard(
+  template: FeishuCardTemplateColor,
+  title: string,
+  elements: Array<Record<string, unknown>>
+): FeishuCardJson {
+  return {
+    schema: '2.0',
+    config: {
+      update_multi: true,
+      wide_screen_mode: true,
+    },
+    header: {
+      template,
+      title: {
+        tag: 'plain_text',
+        content: title,
+      },
+    },
+    body: {
+      elements,
+    },
+  };
+}
+
+// ==================== 场景 1：入库四态与纠错卡片 ====================
+
+export function buildFeishuIngestPendingCard(input: {
+  kbName: string;
+  objectLabel: string;
+}): FeishuCardJson {
+  return createCard('blue', `⏳ 正在入库 · ${input.kbName}`, [
+    makeMarkdownElement(
+      `正在处理 **${input.objectLabel}**，预计耗时 3～10 秒，完成后将在此卡片原位更新结果。`
+    ),
+  ]);
+}
+
+export function buildFeishuIngestSuccessCard(input: {
+  title: string;
+  kbId: string;
+  kbName: string;
+  docId: string;
+  chunkCount: number;
+  summary: string;
+  kbFallbackNotice?: string | null;
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  const shortTitle = input.title.length > 24 ? `${input.title.slice(0, 23)}…` : input.title;
+  const elements: Array<Record<string, unknown>> = [
+    makeMarkdownElement(
+      `**归属库**：《${input.kbName}》 · **有效切片**：${input.chunkCount} 条${
+        input.kbFallbackNotice ? `\n${input.kbFallbackNotice}` : ''
+      }\n\n${truncateCardSummary(input.summary, 100)}`
+    ),
+    makeGreyNoteElement('引用本卡回复「撤回」或「移到某库」可立即调整。'),
+    makeActionLinkButton('去知识库查看', buildCrossEndKnowledgeUrl(input.kbId, input.docId, input.publicBaseUrl)),
+  ];
+  return createCard('green', `✅ 已入库 · ${shortTitle}`, elements);
+}
+
+export function buildFeishuIngestFailedCard(input: {
+  category: IngestFailCategory;
+  reasonDetail: string;
+  kbName?: string;
+}): FeishuCardJson {
+  let title = '❌ 入库未成功';
+  let guidance = '';
+
+  switch (input.category) {
+    case 'anti_crawl':
+      title = '❌ 网页抓取受阻（已开启 5 分钟补救槽）';
+      guidance = `原因：${input.reasonDetail}\n\n**补救方式**：直接把文章正文（≥ 150 字，无需加前缀）粘贴发给我，5 分钟内将自动归入《${input.kbName ?? '默认知识库'}》并保留原链接；也可以在浏览器另存为 PDF 后转发给我。`;
+      break;
+    case 'feishu_doc_no_permission':
+      title = '❌ 飞书云文档暂无读取权限';
+      guidance = `原因：${input.reasonDetail}\n\n**补救方式**：机器人当前暂无权限访问该飞书云文档，请导出为 PDF/Markdown 文件转发给我，或复制正文直接发我。`;
+      break;
+    case 'unsupported_or_oversize':
+      title = '❌ 文件格式或体积暂不支持';
+      guidance = `原因：${input.reasonDetail}\n\n**支持格式**：PDF、DOCX、MD、TXT、XLSX、CSV（单文件不超过 20MB），或常见图片截图（PNG/JPG/WEBP）。`;
+      break;
+    case 'empty_or_scanned':
+      title = '❌ 未能从文档提取有效文本';
+      guidance = `原因：${input.reasonDetail}\n\n**补救方式**：若文档为纯扫描件或加密图片 PDF，可将关键页截图直接发我，系统会通过视觉理解提取内容入库。`;
+      break;
+    case 'vision_quota_exceeded':
+      title = '❌ 今日图片视觉提纯额度已达上限';
+      guidance = `原因：${input.reasonDetail}\n\n可明日再试，或改为直接发送文字/文档（PDF/DOCX/MD）继续入库。`;
+      break;
+    case 'kb_capacity_exceeded':
+      title = '❌ 知识库容量已达上限';
+      guidance = `原因：${input.reasonDetail}\n\n请引用其他卡片回复「移到」整理或前往 Web 端知识库清理后再入库。`;
+      break;
+  }
+
+  return createCard('red', title, [makeMarkdownElement(guidance)]);
+}
+
+export function buildFeishuIngestDedupCard(input: {
+  title: string;
+  kbName: string;
+  kbId: string;
+  docId: string;
+  daysAgoLabel: string;
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  return createCard('yellow', `ℹ️ 检测到重复资料 · ${input.title}`, [
+    makeMarkdownElement(
+      `《${input.title}》已于 **${input.daysAgoLabel}** 存入《${input.kbName}》，已跳过重复切片避免污染召回。`
+    ),
+    makeGreyNoteElement('引用本卡回复「覆盖更新」即可按当前版本替换旧版索引。'),
+    makeActionLinkButton('去知识库查看', buildCrossEndKnowledgeUrl(input.kbId, input.docId, input.publicBaseUrl)),
+  ]);
+}
+
+export function buildFeishuIngestUndoneCard(input: { title: string; kbName: string }): FeishuCardJson {
+  return createCard('grey', `↩️ 已撤回入库 · ${input.title}`, [
+    makeMarkdownElement(`已从《${input.kbName}》移除《${input.title}》，后续检索将不再召回该内容。`),
+  ]);
+}
+
+// ==================== 场景 2 & 3：图文生成分阶段卡片 ====================
+
+export function buildFeishuChatPendingCard(input: {
+  shortTitle: string;
+  versionLabel?: string;
+}): FeishuCardJson {
+  const versionPrefix = input.versionLabel ? `${input.versionLabel} · ` : '';
+  return createCard('blue', `⏳ 正在处理 · ${versionPrefix}${input.shortTitle}`, [
+    makeMarkdownElement('步骤 1/3：正在检索知识库并构思内容方案…'),
+  ]);
+}
+
+export function buildFeishuChatCopyReadyCard(input: {
+  shortTitle: string;
+  copyText: string;
+  expectedImageCount: number;
+  versionLabel?: string;
+}): FeishuCardJson {
+  const versionPrefix = input.versionLabel ? `${input.versionLabel} · ` : '';
+  const elements: Array<Record<string, unknown>> = [
+    makeMarkdownElement(truncateCardSummary(input.copyText)),
+  ];
+  if (input.expectedImageCount > 0) {
+    elements.push(
+      makeGreyNoteElement(
+        `🎨 文案已就绪，正在绘制 ${Math.min(input.expectedImageCount, FEISHU_CARD_MAX_IMAGES)} 张配图（预计 15～30 秒）…`
+      )
+    );
+  }
+  return createCard('blue', `🎨 文案已就绪 · ${versionPrefix}${input.shortTitle}`, elements);
+}
+
+export function buildFeishuChatSuccessCard(input: {
+  shortTitle: string;
+  copyText: string;
+  images: FeishuCardImageItem[];
+  citations?: string[];
+  conversationId: string;
+  versionLabel?: string;
+  saveToKbHint?: boolean;
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  const versionPrefix = input.versionLabel ? `${input.versionLabel} · ` : '';
+  const imgCount = Math.min(input.images.length, FEISHU_CARD_MAX_IMAGES);
+  const section = buildChatContentSection({
+    copyText: input.copyText,
+    images: input.images,
+  });
+  const headerSuffix =
+    imgCount > 0 ? `（${imgCount} 图 + ${section.charCount} 字）` : `（${section.charCount} 字）`;
+
+  const elements: Array<Record<string, unknown>> = [...section.elements];
+
+  if (input.citations && input.citations.length > 0) {
+    elements.push(
+      makeGreyNoteElement(`引用来源：${input.citations.slice(0, 3).join(' · ')}`)
+    );
+  }
+
+  elements.push(
+    makeGreyNoteElement(
+      input.saveToKbHint
+        ? '提示：引用本卡回复「发纯文本」「发原图」「存一下」或「存到某库」，也可直接引用提修改意见。'
+        : '引用本卡回复「发纯文本」「发原图」「存一下」或直接提修改意见。'
+    )
+  );
+
+  elements.push(
+    makeActionLinkButton('去工作台精修', buildCrossEndChatUrl(input.conversationId, input.publicBaseUrl))
+  );
+
+  const card = createCard(
+    'green',
+    `✅ 图文已就绪 · ${versionPrefix}${input.shortTitle}${headerSuffix}`,
+    elements
+  );
+  return fitCardWithinByteBudget(
+    card,
+    section.panelMarkdownNode,
+    section.fullMarkdown,
+    section.charCount
+  );
+}
+
+export function buildFeishuChatPartialCard(input: {
+  shortTitle: string;
+  copyText: string;
+  succeededImages: FeishuCardImageItem[];
+  failedImages: Array<{ index: number; reason: string }>;
+  conversationId: string;
+  versionLabel?: string;
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  const versionPrefix = input.versionLabel ? `${input.versionLabel} · ` : '';
+  const section = buildChatContentSection({
+    copyText: input.copyText,
+    images: input.succeededImages,
+  });
+  const elements: Array<Record<string, unknown>> = [...section.elements];
+
+  const failureNotes = input.failedImages
+    .map((f) => `第 ${f.index} 张失败（${f.reason}）`)
+    .join('；');
+  const retryHint =
+    input.succeededImages.length > 0
+      ? `引用本卡回复「补画第 ${input.failedImages[0]?.index ?? 1} 张」即可单独重绘，不会覆盖文案与已成功配图。`
+      : '引用本卡回复「重新配图」即可按原描述重试绘制。';
+
+  elements.push(
+    makeGreyNoteElement(
+      `⚠️ 部分配图未成功：${failureNotes}。\n${retryHint}（也可回复「发纯文本」获取完整文字）`
+    )
+  );
+  elements.push(
+    makeActionLinkButton('去工作台精修', buildCrossEndChatUrl(input.conversationId, input.publicBaseUrl))
+  );
+
+  const card = createCard(
+    'orange',
+    `⚠️ 图文部分就绪 · ${versionPrefix}${input.shortTitle}`,
+    elements
+  );
+  return fitCardWithinByteBudget(
+    card,
+    section.panelMarkdownNode,
+    section.fullMarkdown,
+    section.charCount
+  );
+}
+
+export function buildFeishuChatFailedCard(input: {
+  shortTitle: string;
+  reason: string;
+  guidance?: string;
+}): FeishuCardJson {
+  const bodyText = `**失败原因**：${input.reason}\n\n${
+    input.guidance ?? '可引用本卡回复「重试」再次尝试，或前往 Web 工作台查看账户配额状态。'
+  }`;
+  return createCard('red', `❌ 执行未完成 · ${input.shortTitle}`, [makeMarkdownElement(bodyText)]);
+}
+
+// ==================== 速查、测试与语音兜底 ====================
+
+export function buildFeishuHelpCard(): FeishuCardJson {
+  return createCard('blue', '📘 飞书 AI 工作助手 · 4 步速查', [
+    makeMarkdownElement(
+      '1. **随手入库**：直接转发文件、图片截图、链接或合并转发（3.5s 内多图自动合并）即可存入默认知识库；\n' +
+        '2. **图文生成**：直接提需求，或发「文件/图片 + 指令」，卡片原位出文案与配图；\n' +
+        '3. **聊天流轻改**：引用卡片回复修改意见产出 `v2` 新卡，或回复「发纯文本 / 发原图 / 存一下 / 移到某库 / 撤回」；\n' +
+        '4. **速查指令**：发送「知识库」查看名下全部库名与文档数量，点击卡片按钮直达 Web 工作台精修。'
+    ),
+  ]);
+}
+
+export function buildFeishuKbListCard(input: {
+  knowledgeBases: Array<{ id: string; name: string; documentCount: number }>;
+  defaultKbId: string | null;
+}): FeishuCardJson {
+  if (input.knowledgeBases.length === 0) {
+    return createCard('blue', '📚 我的知识库（暂无）', [
+      makeMarkdownElement('当前名下暂无知识库。直接发送文档、链接或截图给我，系统会自动为你创建「飞书收件箱」并入库。'),
+    ]);
+  }
+  const lines = input.knowledgeBases.map((kb, idx) => {
+    const isDefault = kb.id === input.defaultKbId ? '（默认入库）' : '';
+    return `${idx + 1}. **《${kb.name}》**${isDefault} — ${kb.documentCount} 篇`;
+  });
+  return createCard('blue', `📚 我的知识库（${input.knowledgeBases.length} 个）`, [
+    makeMarkdownElement(lines.join('\n')),
+    makeGreyNoteElement('转发资料后直接补充「存到 + 库名」即可归入指定知识库。'),
+  ]);
+}
+
+export const FEISHU_VOICE_FALLBACK_TEXT =
+  '暂不支持直接处理语音消息，请使用飞书自带的「语音转文字」发送，我就能立刻为你入库或生成图文啦。';

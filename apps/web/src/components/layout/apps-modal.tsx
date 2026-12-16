@@ -20,6 +20,7 @@ import {
   BookOpen,
   FlaskConical,
   Wrench,
+  Radio,
 } from 'lucide-react';
 
 export type AppId =
@@ -31,7 +32,8 @@ export type AppId =
   | 'resume'
   | 'video'
   | 'feedback'
-  | 'tools';
+  | 'tools'
+  | 'channels';
 
 // 应用图标组件类型：lucide 图标与自定义图标组件都满足该签名
 export type AppIconComponent = React.ComponentType<{ className?: string; strokeWidth?: number }>;
@@ -118,6 +120,16 @@ export const APP_CONFIGS: AppConfig[] = [
     href: '/resume',
     iconColor: 'text-emerald-500',
     iconBg: 'bg-emerald-100 dark:bg-emerald-900/30',
+  },
+  {
+    id: 'channels',
+    label: '消息渠道',
+    description: '扫码连接飞书机器人，随手转发资料入库并接收图文交付。',
+    icon: Radio,
+    category: 'productivity',
+    href: '/channels',
+    iconColor: 'text-blue-500',
+    iconBg: 'bg-blue-100 dark:bg-blue-900/30',
   },
   // 创意工具
   {

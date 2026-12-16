@@ -30,6 +30,7 @@ import type {
 
 const VALID_OUTCOMES: ReadonlySet<string> = new Set(['success', 'partial', 'failed']);
 const DEFAULT_FLUSH_TIMEOUT_MS = 500;
+const DEFAULT_FEISHU_NOTIFY_TIMEOUT_MS = 5000;
 
 export class ChatCompletionLifecycle {
   private completed = false;
@@ -49,6 +50,13 @@ export class ChatCompletionLifecycle {
     input: PersistMemoryTurnInput
   ) => Promise<PersistMemoryTurnResult>;
   private readonly flushTimeoutMs: number;
+  private readonly pushFeishuOnComplete?: (input: {
+    userId: string;
+    conversationId?: string | null;
+    userPrompt?: string;
+    content: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  private readonly feishuNotifyTimeoutMs: number;
   private readonly logger: {
     warn: (message: string, ...args: any[]) => void;
     error?: (message: string, ...args: any[]) => void;
@@ -62,6 +70,9 @@ export class ChatCompletionLifecycle {
     this.memoryIndexQueue = dependencies.memoryIndexQueue;
     this.persistMemoryTurn = dependencies.persistMemoryTurnFn ?? persistMemoryTurn;
     this.flushTimeoutMs = dependencies.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS;
+    this.pushFeishuOnComplete = dependencies.pushFeishuOnCompleteFn;
+    this.feishuNotifyTimeoutMs =
+      dependencies.feishuNotifyTimeoutMs ?? DEFAULT_FEISHU_NOTIFY_TIMEOUT_MS;
     this.logger = dependencies.logger ?? console;
   }
 
@@ -378,6 +389,53 @@ export class ChatCompletionLifecycle {
       }
     } else {
       sideEffects.memoryJobDispatched = false;
+    }
+
+    // 副作用 7: 显式「完成后飞书通知我」（仅用户主动勾选为 true 且存在有效正文产出时触发）
+    if (
+      context.notifyFeishuOnComplete === true &&
+      effectiveOutcome !== 'failed' &&
+      fact.outputText &&
+      fact.outputText.trim().length > 0
+    ) {
+      let notifyTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const firstUserText = context.messages
+          .slice()
+          .reverse()
+          .find((m) => m.role === 'user' && typeof m.content === 'string')
+          ?.content;
+        const notifyInput = {
+          userId: context.userId,
+          conversationId: context.conversationId,
+          userPrompt: firstUserText,
+          content: fact.outputText,
+        };
+        const notifyRes = await Promise.race([
+          this.pushFeishuOnComplete
+            ? this.pushFeishuOnComplete(notifyInput)
+            : import('@/app/api/channels/_lib/feishu-push').then((m) =>
+                m.pushWebMessageToFeishu(notifyInput)
+              ),
+          new Promise<{ ok: false; error: string }>((resolve) => {
+            notifyTimer = setTimeout(() => {
+              resolve({ ok: false, error: '飞书推送超时熔断' });
+            }, this.feishuNotifyTimeoutMs);
+          }),
+        ]);
+        sideEffects.feishuNotified = Boolean(notifyRes.ok);
+        if (!notifyRes.ok) {
+          this.logger.warn('[chat] 完成后飞书通知投递未成功（容错不阻断）:', {
+            userId: context.userId,
+            error: notifyRes.error,
+          });
+        }
+      } catch (notifyErr) {
+        this.logger.warn('[chat] 完成后飞书通知异常（容错不阻断）:', notifyErr);
+        sideEffects.feishuNotified = false;
+      } finally {
+        if (notifyTimer) clearTimeout(notifyTimer);
+      }
     }
 
     const summary: ChatCompletionSummary = {

@@ -102,8 +102,11 @@ export interface ChatState {
   viewingVersions: Record<string, number>; // 各产物当前查看的历史版本序号（缺省 = 查看当前版，瞬态不持久化，ADR-0037）
   /** 后台或前台正在流式运行的单聊会话 ID 列表（供侧边栏统一指示器订阅） */
   runningSingleConversationIds: string[];
+  /** 是否在本次回复完成后通知飞书（默认 false，不触发自动推送） */
+  notifyFeishuOnComplete: boolean;
 
   // ========== 基础操作 ==========
+  setNotifyFeishuOnComplete: (enabled: boolean) => void;
   setInput: (value: string) => void; // 设置输入框内容
   /** 请求把指定草稿填入底部 ChatInput（带聚焦与光标置尾，供审批重填、409 冲突恢复使用） */
   requestInputDraft: (text: string) => void;
@@ -1411,8 +1414,10 @@ export const useChatStore = create<ChatState>((set, get) => {
     isWorkspaceOpen: false, // 桌面端工作台是否展开
     viewingVersions: {}, // 无历史版本查看态
     runningSingleConversationIds: [], // 当前流式运行的单聊会话 ID 列表
+    notifyFeishuOnComplete: false, // 默认关闭「完成后飞书通知我」
 
     // ========== 基础操作方法 ==========
+    setNotifyFeishuOnComplete: (enabled) => set({ notifyFeishuOnComplete: enabled }),
 
     // 设置输入框内容
     setInput: (value) => set({ input: value }),
@@ -1800,6 +1805,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         viewingVersions: {}, // 清空历史版本查看态
         isWorkspaceOpen: false, // 关闭工作台
         runningSingleConversationIds: [],
+        notifyFeishuOnComplete: false,
         // 注意：provider 和 model 保持不变，保留用户的选择
       });
     },
@@ -2027,6 +2033,7 @@ export const useChatStore = create<ChatState>((set, get) => {
               capabilityPackKey: activeCapabilityPackKey,
               disabledToolKeys,
               artifactContext: agentMode ? artifactContextField().artifactContext : null,
+              notifyFeishuOnComplete: get().notifyFeishuOnComplete,
             }),
             signal: requestController.signal, // 支持取消请求
           },
@@ -2180,6 +2187,7 @@ export const useChatStore = create<ChatState>((set, get) => {
               capabilityPackKey: activeCapabilityPackKey,
               disabledToolKeys,
               artifactContext: agentMode ? artifactContextField().artifactContext : null,
+              notifyFeishuOnComplete: get().notifyFeishuOnComplete,
             }),
             signal: requestController.signal,
           }

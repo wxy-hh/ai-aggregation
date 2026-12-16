@@ -7,10 +7,37 @@ import * as lifecycleModule from './_lib/use-knowledge-lifecycle';
 import type { KnowledgeBaseItem, DocumentItem } from './_lib/knowledge-lifecycle-rules';
 
 const fetchWithAuthMock = vi.fn();
+const fetchChannelsOverviewMock = vi.fn();
 const toastMock = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   warning: vi.fn(),
+}));
+
+vi.mock('@/lib/api/channels', () => ({
+  fetchChannelsOverview: (...args: unknown[]) => fetchChannelsOverviewMock(...args),
+}));
+
+vi.mock('@/app/channels/_components/feishu-connect-modal', () => ({
+  FeishuConnectModal: ({
+    open,
+    onConnected,
+    onOpenChange,
+  }: {
+    open: boolean;
+    onConnected?: () => void;
+    onOpenChange?: (next: boolean) => void;
+  }) =>
+    open ? (
+      <div data-testid="mock-feishu-connect-modal">
+        <button type="button" data-testid="mock-feishu-complete" onClick={() => onConnected?.()}>
+          完成绑定
+        </button>
+        <button type="button" data-testid="mock-feishu-close" onClick={() => onOpenChange?.(false)}>
+          关闭
+        </button>
+      </div>
+    ) : null,
 }));
 
 vi.mock('@/lib/api/client', () => ({
@@ -42,13 +69,24 @@ vi.mock('./_components/document-preview-drawer', () => ({
   DocumentPreviewDrawer: ({
     open,
     documentId,
+    onOpenChange,
     onDelete,
   }: {
     open: boolean;
     documentId: string | null;
+    onOpenChange?: (nextOpen: boolean) => void;
     onDelete?: (docId: string) => void;
   }) => (
     <div data-testid="mock-preview-drawer" data-open={open ? 'true' : 'false'}>
+      {open && onOpenChange && (
+        <button
+          type="button"
+          data-testid="mock-preview-close-btn"
+          onClick={() => onOpenChange(false)}
+        >
+          关闭预览
+        </button>
+      )}
       {open && documentId && onDelete && (
         <button
           type="button"
@@ -678,5 +716,84 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       'Unexpected token'
     );
     expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
+  });
+
+  it('点击「在飞书随手转发入库」在已连接态提示成功文案，未连接态唤起原位扫码框并支持完成回调', async () => {
+    window.history.replaceState({}, '', '/knowledge');
+    mockLifecycle({ knowledgeBases: [mockKb1], documents: [mockDoc] });
+
+    fetchChannelsOverviewMock.mockResolvedValueOnce({
+      feishu: { status: 'connected' },
+    });
+    const view1 = render(<KnowledgeWorkspace />);
+    expect(screen.queryByTestId('mock-feishu-connect-modal')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('knowledge-feishu-guide-btn'));
+    await waitFor(() => {
+      expect(toastMock.success).toHaveBeenCalledWith(
+        expect.stringContaining('《知识库 Alpha》')
+      );
+    });
+    view1.unmount();
+
+    fetchChannelsOverviewMock.mockResolvedValueOnce({
+      feishu: { status: 'unbound' },
+    });
+    render(<KnowledgeWorkspace />);
+    fireEvent.click(screen.getByTestId('knowledge-feishu-guide-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-feishu-connect-modal')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('mock-feishu-complete'));
+    expect(toastMock.success).toHaveBeenCalledWith(
+      '飞书绑定成功，现在可在飞书直接转发文档或截图入库'
+    );
+  });
+
+  it('通过 ?kbId=&docId= 或仅 ?docId= 深链访问时均自动打开预览抽屉并清理 URL 查询参数', async () => {
+    // 列表仍在加载（loading: false, docsLoading: true）时即便已有残留文档列表也不得提前消费深链
+    window.history.replaceState({}, '', '/knowledge?kbId=kb-1&docId=doc-1');
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [mockDoc],
+      loading: false,
+      docsLoading: true,
+    });
+    const view1 = render(<KnowledgeWorkspace />);
+    expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'false');
+    expect(window.location.search).toBe('?kbId=kb-1&docId=doc-1');
+
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [mockDoc],
+      loading: false,
+      docsLoading: false,
+    });
+    view1.rerender(<KnowledgeWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'true');
+    });
+    expect(window.location.search).toBe('');
+
+    // 关闭预览抽屉后即使 documents 重刷也不得重复弹出（验证 target.consumed 消费锁）
+    fireEvent.click(screen.getByTestId('mock-preview-close-btn'));
+    expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'false');
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [mockDoc, mockProcessingDoc],
+      loading: false,
+      docsLoading: false,
+    });
+    view1.rerender(<KnowledgeWorkspace />);
+    expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'false');
+    view1.unmount();
+
+    // 仅传 docId（无 kbId）同样自动展开预览抽屉并清理 URL
+    window.history.replaceState({}, '', '/knowledge?docId=doc-1');
+    render(<KnowledgeWorkspace />);
+    await waitFor(() => {
+      expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'true');
+    });
+    expect(window.location.search).toBe('');
   });
 });

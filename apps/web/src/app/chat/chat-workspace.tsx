@@ -4,7 +4,9 @@
 
 // ============ 导入外部组件 ============
 import React from 'react';
+import dynamic from 'next/dynamic';
 import { AppLayout } from '@/components/layout/app-layout';
+import { pushMessageToFeishu, ChannelApiError } from '@/lib/api/channels';
 import { MessageItem } from '@/components/chat/message-item'; // 单条聊天消息的展示组件
 import { ChatInput } from '@/components/chat/chat-input'; // 聊天输入框组件（底部的输入区域）
 import { ModelBrandIcon } from '@/components/chat/model-brand-icon';
@@ -20,6 +22,7 @@ import { ReferenceSourcePreview } from '@/components/relay/reference-source-prev
 import { useRelayReceive } from '@/components/relay/use-relay-receive';
 import { RELAY_COPY } from '@/lib/relay/copy';
 import { isNearBottom } from '@/lib/utils/scroll';
+import { useAuthStore } from '@/stores/auth-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { CAPABILITY_PACKS, type CitationAnchor } from '@repo/shared';
 import { DocumentPreviewDrawer } from '@/app/knowledge/_components/document-preview-drawer';
@@ -38,8 +41,17 @@ import {
 import { conversationOrchestrator } from '@/stores/conversation-orchestrator';
 import {
   useChatStore, // 当前单聊消息管理 Store（管理当前单聊的消息、发送与流式状态）
+  type Message,
   type ProviderName, // AI 服务提供商类型（如 'xunfei'、'doubao'）
 } from '@/stores/chat-store';
+
+const FeishuConnectModal = dynamic(
+  () =>
+    import('@/app/channels/_components/feishu-connect-modal').then(
+      (mod) => mod.FeishuConnectModal
+    ),
+  { ssr: false } // qa-mutate-ignore: 客户端动态分包选项，单测环境无 SSR 差异
+);
 import { useRunningComparisonIds } from '@/stores/comparison-store';
 
 
@@ -532,6 +544,59 @@ export default function ChatWorkspace() {
   const [relayAttachmentSourceId, setRelayAttachmentSourceId] = useState<string | null>(null);
   // 查看来源快照预览
   const [relayPreviewOpen, setRelayPreviewOpen] = useState(false);
+  // 原位飞书扫码接入与推回续接状态
+  const [feishuBindModalOpen, setFeishuBindModalOpen] = useState(false);
+  const pendingFeishuActionRef = React.useRef<
+    { kind: 'push_message'; message: Message } | { kind: 'enable_notify' } | null
+  >(null);
+
+  const setNotifyFeishuOnComplete = useChatStore((s) => s.setNotifyFeishuOnComplete);
+
+  const handlePushToFeishu = useCallback(async (msg: Message) => {
+    const activeConvId = useConversationsStore.getState().currentConversationId;
+    const convTitle = useConversationsStore.getState().getCurrentConversation()?.title;
+    const imgs = msg.attachments
+      ? msg.attachments
+          .filter((att) => att.type === 'image' && Boolean(att.imageUrl))
+          .slice(0, 3)
+          .map((att) => ({ url: att.imageUrl! }))
+      : [];
+    const cits = msg.citations
+      ? Array.from(
+          new Set(
+            Object.values(msg.citations)
+              .map((c) => c.documentName)
+              .filter(Boolean)
+          )
+        )
+      : [];
+
+    try {
+      await pushMessageToFeishu({
+        conversationId: activeConvId,
+        title: convTitle || undefined,
+        content: msg.content,
+        images: imgs,
+        citations: cits,
+      });
+      toast.success('已推送到你的飞书私聊');
+    } catch (error) {
+      if (
+        error instanceof ChannelApiError &&
+        (error.code === 'FEISHU_NOT_BOUND' || error.statusCode === 404)
+      ) {
+        pendingFeishuActionRef.current = { kind: 'push_message', message: msg };
+        setFeishuBindModalOpen(true);
+        return;
+      }
+      toast.error(error instanceof Error ? error.message : '推送到飞书失败，请稍后重试');
+    }
+  }, []);
+
+  const handleRequireFeishuBindForNotify = useCallback(() => {
+    pendingFeishuActionRef.current = { kind: 'enable_notify' };
+    setFeishuBindModalOpen(true);
+  }, []);
   // 接力到达且有文本快照时，若当前输入为空则直接预填，非空则由「填入输入框」显式触发
   const relayBundleText = relay.bundle?.items[0]?.snapshotText ?? '';
   const relayBundleMediaUrl = relay.bundle?.items[0]?.snapshotMediaUrl ?? '';
@@ -590,6 +655,31 @@ export default function ChatWorkspace() {
       setRelayDraft({ id: `goal-${Date.now()}`, text: draftText });
     }
   }, [isLoaded]);
+
+  // 登录后自动静默拉取近期飞书会话到左侧历史列表，切回前台时按 15 秒节流刷新
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const lastChannelSyncAtRef = useRef(0);
+  useEffect(() => {
+    if (!isLoaded || !isAuthenticated) return;
+
+    const triggerSync = () => {
+      const now = Date.now();
+      if (now - lastChannelSyncAtRef.current < 15_000) return;
+      lastChannelSyncAtRef.current = now;
+      void conversationOrchestrator.syncRecentChannelConversations();
+    };
+
+    triggerSync();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isLoaded, isAuthenticated]);
 
   // 点击外部或按 Esc 关闭模型选择器与 Agent 托管说明弹层
   useEffect(() => {
@@ -1524,6 +1614,7 @@ export default function ChatWorkspace() {
                               isLoading={isLoading}
                               isEmptyCentered
                               draftKey={activeConversationId}
+                              onRequireFeishuBind={handleRequireFeishuBindForNotify}
                               externalDraft={resolvedExternalDraft}
                               onExternalDraftConsumed={handleExternalDraftConsumed}
                               externalAttachmentUrl={relayAttachmentUrl}
@@ -1612,7 +1703,10 @@ export default function ChatWorkspace() {
                         </div>
                       ) : (
                         // 消息列：桌面端限制阅读列宽
-                        <div className="mx-auto flex w-full max-w-[780px] flex-col pb-4">
+                        <div
+                          data-testid="chat-message-list"
+                          className="mx-auto flex w-full max-w-[780px] flex-col pb-4"
+                        >
                           {messages.map((msg, i) => {
                             // 「重新生成」仅挂在最后一条 AI 消息上；纯审批单卡回执不挂重生成，避免误触发重复外发（ADR-0083 / ADR-0092）
                             const isLastAssistant =
@@ -1632,6 +1726,7 @@ export default function ChatWorkspace() {
                                     : undefined
                                 }
                                 onOpenCitation={handleOpenCitation}
+                                onPushToFeishu={(targetMsg) => void handlePushToFeishu(targetMsg)}
                               />
                             );
                           })}
@@ -1685,6 +1780,7 @@ export default function ChatWorkspace() {
                           isLoading={isLoading}
                           // 草稿按会话隔离（2026-10-15 评审 H5）：切换会话时各自暂存/还原
                           draftKey={activeConversationId}
+                          onRequireFeishuBind={handleRequireFeishuBindForNotify}
                           externalDraft={resolvedExternalDraft}
                           onExternalDraftConsumed={handleExternalDraftConsumed}
                           externalAttachmentUrl={relayAttachmentUrl}
@@ -1853,6 +1949,29 @@ export default function ChatWorkspace() {
           modal={false}
           fallbackSnippet={citationPreviewState.fallbackSnippet}
         />
+
+        {/* 原位飞书扫码接入弹层（未绑定时推送或开启完成通知不跳页打开，授权成功后自动续接） */}
+        {feishuBindModalOpen && (
+          <FeishuConnectModal
+            open={feishuBindModalOpen}
+            onOpenChange={(open) => {
+              setFeishuBindModalOpen(open);
+              if (!open) pendingFeishuActionRef.current = null;
+            }}
+            knowledgeBases={[]}
+            onConnected={() => {
+              setFeishuBindModalOpen(false);
+              const pending = pendingFeishuActionRef.current;
+              pendingFeishuActionRef.current = null;
+              if (pending?.kind === 'push_message') {
+                void handlePushToFeishu(pending.message);
+              } else if (pending?.kind === 'enable_notify') {
+                setNotifyFeishuOnComplete(true);
+                toast.success('飞书绑定成功，已为你开启完成后通知');
+              }
+            }}
+          />
+        )}
       </AppLayout>
     );
   }

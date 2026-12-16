@@ -379,4 +379,43 @@ describe('聊天请求传输契约接入（评审 C4 / ADR-0050）', () => {
     expect(response.status).toBe(400);
     expect(mockAdapterStream).not.toHaveBeenCalled();
   });
+
+  it('notifyFeishuOnComplete 仅在显式为 true 时透传给完成生命周期上下文', async () => {
+    const { ChatCompletionLifecycle } = await import('./completion');
+    const spy = vi.spyOn(ChatCompletionLifecycle.prototype, 'complete').mockResolvedValue({
+      settled: true,
+      settledUnits: 5,
+      sideEffects: {
+        safetyFlag: null,
+        quotaSettled: true,
+        agentRunPersisted: false,
+        memoryPersisted: false,
+        observabilityFlushed: true,
+        memoryJobDispatched: false,
+      },
+    });
+
+    try {
+      await handler(
+        postJson({
+          messages: [{ role: 'user', content: '写一份发布总结' }],
+          provider: 'xunfei',
+          notifyFeishuOnComplete: true,
+        })
+      );
+      expect(spy.mock.calls[0]?.[0]?.notifyFeishuOnComplete).toBe(true);
+
+      spy.mockClear();
+      await handler(
+        postJson({
+          messages: [{ role: 'user', content: '写一份发布总结' }],
+          provider: 'xunfei',
+          notifyFeishuOnComplete: false,
+        })
+      );
+      expect(spy.mock.calls[0]?.[0]?.notifyFeishuOnComplete).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

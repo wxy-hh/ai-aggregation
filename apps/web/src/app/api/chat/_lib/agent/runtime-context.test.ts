@@ -542,4 +542,49 @@ describe('MCP 工具装配、策略边界与 dispose 生命周期（工单 04）
       warnSpy.mockRestore();
     }
   });
+
+  it('excludeExternalTools 为 true 时彻底跳过用户 Webhook 与 MCP 加载及客户端实例化', async () => {
+    const { registry: base } = makeBaseRegistry();
+    const loadUserToolsSpy = vi.fn(async () => [makeUserTool()]);
+    const loadMcpServersSpy = vi.fn(async () => [makeMcpBundle()]);
+    const createMcpClientSpy = vi.fn(() => ({ callTool: vi.fn(), close: vi.fn() }));
+
+    const runtime = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: base,
+      excludeExternalTools: true,
+      loadUserTools: loadUserToolsSpy,
+      loadMcpServers: loadMcpServersSpy,
+      createMcpClient: createMcpClientSpy,
+      hasKnowledgeBases: async () => true,
+      memorySearchEnabled: true,
+    });
+
+    expect(loadUserToolsSpy).not.toHaveBeenCalled();
+    expect(loadMcpServersSpy).not.toHaveBeenCalled();
+    expect(createMcpClientSpy).not.toHaveBeenCalled();
+    expect(runtime.registry.has('web_fetch')).toBe(true);
+    expect(runtime.registry.has('wh_weather')).toBe(false);
+    expect(runtime.registry.has('mcp_amap_search')).toBe(false);
+  });
+
+  it('无 MCP 服务器且未注入 createMcpClient 时不实例化 MCP 客户端管理器', async () => {
+    const mcpClientMod = await import('@/lib/agent/mcp/client');
+    const spy = vi.spyOn(mcpClientMod, 'createMcpClientManager');
+    try {
+      const { registry: base } = makeBaseRegistry();
+      const runtime = await createAgentRuntimeContext({
+        userId: 'u1',
+        baseRegistry: base,
+        loadUserTools: async () => [],
+        loadMcpServers: async () => [],
+        hasKnowledgeBases: async () => false,
+        memorySearchEnabled: false,
+      });
+      await runtime.dispose?.();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });

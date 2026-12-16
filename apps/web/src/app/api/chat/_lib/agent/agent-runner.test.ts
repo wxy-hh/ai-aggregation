@@ -3508,6 +3508,159 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
       expect(JSON.stringify(stepUpdates)).not.toContain('任务交付完成');
     });
   });
+
+  describe('缺图确定性自愈与收尾步 DSML 协议防泄漏', () => {
+    it('1. 用户要求配图但前 3 轮只调知识库检索时，即使质检放行也确定性触发第 4 步自愈补画 image_generate', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce(null);
+      evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+
+      const kbTool: AgentToolSpec = {
+        name: 'knowledge_search',
+        description: '检索知识库',
+        parameters: z.object({ query: z.string() }),
+        execute: vi.fn(async () => ({
+          ok: true,
+          contentForModel: '找到土豆姐技巧资料。',
+          summaryForDisplay: '命中 1 条切片',
+        })),
+      };
+      const imageExecute = vi.fn(async () => ({
+        ok: true,
+        contentForModel: '已生成配图',
+        summaryForDisplay: '已生成配图',
+        attachment: { kind: 'image' as const, url: 'https://cdn.example.com/auto-remedy.png' },
+      }));
+      const imgTool: AgentToolSpec = {
+        name: 'image_generate',
+        description: '生成图片',
+        parameters: z.object({ prompt: z.string(), size: z.string().optional() }),
+        execute: imageExecute,
+      };
+      const registry = createToolRegistry([kbTool, imgTool]);
+
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'knowledge_search', input: { query: '技巧1' } }],
+            response: { id: 'r1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c2', toolName: 'knowledge_search', input: { query: '技巧2' } }],
+            response: { id: 'r2' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c3', toolName: 'knowledge_search', input: { query: '技巧3' } }],
+            response: { id: 'r3' },
+          })
+        )
+        // 第 4 轮自愈决策步：模型按引导调用 image_generate
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c4', toolName: 'image_generate', input: { prompt: '技术极简插画', size: '1024x576' } }],
+            response: { id: 'r4' },
+          })
+        )
+        // 第 5 轮收尾步
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['## 土豆姐日常编程技巧\n\n已整理完毕并生成配图。'],
+            response: { id: 'r5' },
+          })
+        );
+
+      const runtimeScope = createAgentRuntimeScope(
+        await createAgentRuntimeContext({
+          userId: 'u1',
+          loadUserTools: async () => [],
+          hasKnowledgeBases: async () => true,
+          baseRegistry: registry,
+        })
+      );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '在飞书笔记知识库中查找技巧，然后配两张图片生成一篇介绍' }],
+          stepOutputLimit: 4096,
+          maxSteps: 5,
+          signal: new AbortController().signal,
+          errorId: 'test-auto-image-remedy',
+          runtime: runtimeScope,
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+
+      expect(imageExecute).toHaveBeenCalledTimes(1);
+      const imgResult = events.find(
+        (e) => e.type === 'tool_result' && e.name === 'image_generate'
+      ) as { attachment?: { url: string } } | undefined;
+      expect(imgResult?.attachment?.url).toBe('https://cdn.example.com/auto-remedy.png');
+    });
+
+    it('2. 收尾步注入无工具硬约束，且跨 chunk 切分的 DSML 原始标记被流式拦截丢弃', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce(null);
+      evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+
+      const registry = createToolRegistry([fakeToolSpec]);
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'search_tool', input: {} }],
+            response: { id: 'r1' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['整理资料中，进入汇总。'],
+            response: { id: 'r2' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: [
+              '知识库整理完成，核心要点如下。',
+              '<｜',
+              '｜DSML｜',
+              '｜calls><｜DSML｜invoke name="image_generate"><｜DSML｜parameter name="prompt">画图</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜calls>',
+            ],
+            response: { id: 'r3' },
+          })
+        );
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '查资料总结技巧' }],
+          stepOutputLimit: 4096,
+          maxSteps: 5,
+          signal: new AbortController().signal,
+          errorId: 'test-dsml-strip',
+          runtime: await testRuntime(registry),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+
+      const summaryCall = streamTextMock.mock.calls[2]?.[0] as { system?: string };
+      expect(summaryCall?.system).toContain('最终汇总阶段强制约束');
+      expect(summaryCall?.system).toContain('没有任何可调用的工具');
+
+      const deliveredText = events
+        .filter((e) => e.type === 'text-delta')
+        .map((e) => String(e.text ?? ''))
+        .join('');
+      expect(deliveredText).toBe('知识库整理完成，核心要点如下。');
+      expect(deliveredText).not.toContain('DSML');
+      expect(deliveredText).not.toContain('invoke');
+    });
+  });
 });
 
 

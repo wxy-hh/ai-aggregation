@@ -28,6 +28,7 @@ const MODULE_THEMES: Record<string, ModuleTheme> = {
   video: { a: '#b89eff', b: '#7360ee', rgb: '115, 96, 238', shortLabel: '视频' },
   voice: { a: '#f7be63', b: '#cc5e28', rgb: '204, 94, 40', shortLabel: '语音' },
   tools: { a: '#f7be63', b: '#cc5e28', rgb: '204, 94, 40', shortLabel: '工具' },
+  channels: { a: '#64d6ea', b: '#4a72f5', rgb: '94, 132, 251', shortLabel: '渠道' },
   resume: { a: '#8ccf9f', b: '#347d5b', rgb: '52, 125, 91', shortLabel: '简历' },
   labs: { a: '#b89eff', b: '#7360ee', rgb: '115, 96, 238', shortLabel: '实验' },
   feedback: { a: '#f7be63', b: '#cc5e28', rgb: '204, 94, 40', shortLabel: '反馈' },

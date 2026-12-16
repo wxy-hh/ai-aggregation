@@ -7,6 +7,7 @@
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { lookup as dnsLookup } from 'node:dns';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import type { ClientRequestArgs } from 'node:http';
 import {
   validateUrlLiteral,
@@ -32,11 +33,23 @@ export const BROWSER_FETCH_HEADERS: Record<string, string> = {
   Accept:
     'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,application/json,text/plain;q=0.8,*/*;q=0.5',
   'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  'Accept-Encoding': 'gzip, deflate, br',
   'Sec-Fetch-Dest': 'document',
   'Sec-Fetch-Mode': 'navigate',
   'Sec-Fetch-Site': 'none',
   'Sec-Fetch-User': '?1',
   'Upgrade-Insecure-Requests': '1',
+};
+
+/** 模拟微信内置移动端浏览器标头（用于公众号链接二次直连重试） */
+export const WECHAT_MOBILE_FETCH_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x1800323d) NetType/WIFI Language/zh_CN',
+  Accept:
+    'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9',
+  'Accept-Encoding': 'gzip, deflate, br',
+  Referer: 'https://mp.weixin.qq.com/',
 };
 
 /** Node 原生 ClientRequestArgs 的安全 lookup 回调 */
@@ -81,11 +94,57 @@ interface RawResponse {
   status: number;
   location?: string;
   contentType: string;
+  contentEncoding: string;
   body: Buffer;
   isTruncated: boolean;
 }
 
-function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
+/** 构造安全请求头，屏蔽 Host 覆盖与控制字符以防请求走私 */
+function mergeRequestHeaders(
+  customHeaders?: Record<string, string>
+): Record<string, string> {
+  const merged: Record<string, string> = { ...BROWSER_FETCH_HEADERS };
+  if (!customHeaders) return merged;
+  for (const [key, value] of Object.entries(customHeaders)) {
+    if (!key || key.toLowerCase() === 'host') continue;
+    if (typeof value !== 'string') continue;
+    merged[key] = value.replace(/[\r\n]/g, ' ');
+  }
+  return merged;
+}
+
+/** 按 Content-Encoding 安全解压响应体（限制最大输出字节以防解压炸弹） */
+export function decompressHttpBody(body: Buffer, contentEncoding: string): Buffer {
+  if (!body.length || !contentEncoding) return body;
+  const maxOutputLength = SSRF_MAX_RESPONSE_BYTES * 4;
+  const encodings = contentEncoding
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+    .reverse();
+
+  let current = body;
+  try {
+    for (const enc of encodings) {
+      if (enc === 'gzip' || enc === 'x-gzip') {
+        current = gunzipSync(current, { maxOutputLength });
+      } else if (enc === 'deflate') {
+        current = inflateSync(current, { maxOutputLength });
+      } else if (enc === 'br') {
+        current = brotliDecompressSync(current, { maxOutputLength });
+      }
+    }
+    return current;
+  } catch {
+    return body;
+  }
+}
+
+function requestOnce(
+  target: URL,
+  signal?: AbortSignal,
+  customHeaders?: Record<string, string>
+): Promise<RawResponse> {
   return new Promise<RawResponse>((resolve, reject) => {
     const isHttps = target.protocol === 'https:';
     const requestFn = isHttps ? httpsRequest : httpRequest;
@@ -97,7 +156,7 @@ function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
         port: target.port || (isHttps ? 443 : 80),
         path: `${target.pathname}${target.search}`,
         method: 'GET',
-        headers: BROWSER_FETCH_HEADERS,
+        headers: mergeRequestHeaders(customHeaders),
         lookup: guardedLookup,
         timeout: SSRF_CONNECT_TIMEOUT_MS,
       },
@@ -109,6 +168,7 @@ function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
             status,
             location: res.headers.location,
             contentType: '',
+            contentEncoding: '',
             body: Buffer.alloc(0),
             isTruncated: false,
           });
@@ -118,6 +178,10 @@ function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
         const chunks: Buffer[] = [];
         let total = 0;
         let reachedMax = false;
+        const contentEncoding =
+          typeof res.headers['content-encoding'] === 'string'
+            ? res.headers['content-encoding']
+            : '';
 
         res.on('data', (chunk: Buffer) => {
           if (reachedMax) return;
@@ -127,10 +191,12 @@ function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
           if (total >= SSRF_MAX_RESPONSE_BYTES) {
             reachedMax = true;
             req.destroy();
+            const rawBuf = Buffer.concat(chunks).subarray(0, SSRF_MAX_RESPONSE_BYTES);
             resolve({
               status,
               contentType: res.headers['content-type'] ?? '',
-              body: Buffer.concat(chunks).subarray(0, SSRF_MAX_RESPONSE_BYTES),
+              contentEncoding,
+              body: decompressHttpBody(rawBuf, contentEncoding),
               isTruncated: true,
             });
           }
@@ -138,10 +204,12 @@ function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
 
         res.on('end', () => {
           if (!reachedMax) {
+            const rawBuf = Buffer.concat(chunks);
             resolve({
               status,
               contentType: res.headers['content-type'] ?? '',
-              body: Buffer.concat(chunks),
+              contentEncoding,
+              body: decompressHttpBody(rawBuf, contentEncoding),
               isTruncated: false,
             });
           }
@@ -175,12 +243,39 @@ function requestOnce(target: URL, signal?: AbortSignal): Promise<RawResponse> {
 }
 
 /**
+ * 校验目标 URL 为合法且 DNS 全部指向公网地址（转发至外部抓取服务前必查，防内网地址泄露）
+ */
+export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  const guard = validateUrlLiteral(rawUrl);
+  if (!guard.ok) {
+    throw new SsrfSecurityError(guard.reason);
+  }
+  const hostname = guard.url.hostname.replace(/^\[|\]$/g, '');
+  await new Promise<void>((resolve, reject) => {
+    dnsLookup(hostname, { all: true }, (err, addresses) => {
+      if (err) {
+        reject(new SsrfSecurityError(`域名解析失败，已拦截外部转发（${hostname}）`));
+        return;
+      }
+      const list = Array.isArray(addresses) ? addresses : [addresses];
+      const addrGuard = guardResolvedAddresses(list);
+      if (!addrGuard.ok) {
+        reject(new SsrfSecurityError(addrGuard.reason));
+        return;
+      }
+      resolve();
+    });
+  });
+  return guard.url;
+}
+
+/**
  * 安全的出站网络获取客户端 (GuardedWebFetch)
  * 具备连接级 DNS 锁定与逐跳重定向复核
  */
 export async function guardedFetch(
   rawUrl: string,
-  options: { signal?: AbortSignal; maxRedirects?: number } = {}
+  options: { signal?: AbortSignal; maxRedirects?: number; headers?: Record<string, string> } = {}
 ): Promise<GuardedFetchResponse> {
   const maxRedirects = options.maxRedirects ?? SSRF_MAX_REDIRECTS;
   let currentTarget = rawUrl;
@@ -202,7 +297,7 @@ export async function guardedFetch(
         throw new SsrfSecurityError(guard.reason);
       }
 
-      const res = await requestOnce(guard.url, controller.signal);
+      const res = await requestOnce(guard.url, controller.signal, options.headers);
 
       // 重定向逐跳重新走完整校验
       if (res.status >= 300 && res.status < 400 && res.location) {

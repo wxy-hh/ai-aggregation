@@ -148,6 +148,7 @@ export async function runToolWithPolicy(
       contentForModel: truncate(raw.contentForModel, policy.maxContentChars),
       summaryForDisplay: truncate(raw.summaryForDisplay, policy.maxSummaryChars),
       ...(raw.attachment ? { attachment: raw.attachment } : {}),
+      ...(raw.citations ? { citations: raw.citations } : {}),
     };
   } catch (error) {
     // 判定顺序：用户取消 > 本层超时 > 其它。

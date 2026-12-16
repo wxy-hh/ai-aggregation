@@ -16,6 +16,7 @@ import { useSettingsStore } from '@/stores/settings-store';
 import { getCapabilityPack } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
 import { fetchAgentTools, type SanitizedAgentTool } from '@/lib/api/agent-tools';
+import { fetchChannelsOverview } from '@/lib/api/channels';
 import {
   fetchEnabledMcpTools,
   type EnabledMcpToolItem,
@@ -40,6 +41,7 @@ import {
   Globe,
   Brain,
   BookOpen,
+  Send,
 } from 'lucide-react';
 // Image: 图片图标
 // FileText: 文件图标
@@ -95,6 +97,8 @@ interface ChatInputProps {
   onExternalAttachmentConsumed?: (sourceId: string) => void;
   // 是否处于空态居中输入坞（与并行对比空态共享 740px 骨架与更宽裕的首行输入区）
   isEmptyCentered?: boolean;
+  // 开启「完成后飞书通知我」时若未绑定，原位唤起飞书扫码弹层
+  onRequireFeishuBind?: () => void;
 }
 
 // ============ 聊天输入组件 ============
@@ -113,6 +117,7 @@ export function ChatInput({
   externalAttachmentSourceId,
   onExternalAttachmentConsumed,
   isEmptyCentered = false,
+  onRequireFeishuBind,
 }: ChatInputProps) {
   // ============ 组件内部状态 ============
 
@@ -224,6 +229,8 @@ export function ChatInput({
   } = useChatStore();
   const stop = useChatStore((s) => s.stop);
   const switchProvider = useChatStore((s) => s.switchProvider);
+  const notifyFeishuOnComplete = useChatStore((s) => s.notifyFeishuOnComplete);
+  const setNotifyFeishuOnComplete = useChatStore((s) => s.setNotifyFeishuOnComplete);
 
   // 监听激活会话 ID（切会话消失）
   const activeConversationId = useChatStore((s) => s.activeConversationId);
@@ -1127,6 +1134,56 @@ export function ChatInput({
     </Button>
   );
 
+  const handleToggleNotifyFeishu = useCallback(async () => {
+    if (notifyFeishuOnComplete) {
+      setNotifyFeishuOnComplete(false);
+      return;
+    }
+    try {
+      const overview = await fetchChannelsOverview();
+      if (overview.feishu.status !== 'connected') {
+        if (onRequireFeishuBind) {
+          onRequireFeishuBind();
+          return;
+        }
+        toast.info('请先在消息渠道绑定飞书机器人');
+        return;
+      }
+      setNotifyFeishuOnComplete(true);
+    } catch {
+      if (onRequireFeishuBind) {
+        onRequireFeishuBind();
+        return;
+      }
+      toast.info('请先绑定飞书机器人后再开启完成通知');
+    }
+  }, [notifyFeishuOnComplete, onRequireFeishuBind, setNotifyFeishuOnComplete]);
+
+  // 显式开启「完成后飞书通知我」（默认关闭，绝不静默推送）
+  const notifyFeishuButton = (
+    <button
+      type="button"
+      data-testid="chat-notify-feishu-toggle"
+      onClick={() => void handleToggleNotifyFeishu()}
+      aria-pressed={notifyFeishuOnComplete}
+      title={
+        notifyFeishuOnComplete
+          ? '已开启：本轮完成后将自动推送到你的飞书私聊'
+          : '勾选后在回答完成时主动通知到你的飞书私聊'
+      }
+      className={cn(
+        'inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium select-none',
+        'transition-[color,background-color,border-color,transform] duration-[160ms] ease-out-expo active:scale-[0.97]',
+        notifyFeishuOnComplete
+          ? 'border-[#4a72f5]/30 bg-[#4a72f5]/[0.1] text-[#3557d4] dark:border-[#7d98ff]/35 dark:bg-[#4a72f5]/20 dark:text-[#a8beff]'
+          : 'border-slate-900/[0.08] bg-slate-50/85 text-slate-600 hover:bg-white hover:text-slate-900 dark:border-white/[0.09] dark:bg-slate-800/75 dark:text-slate-300 dark:hover:bg-slate-800'
+      )}
+    >
+      <Send className="h-3.5 w-3.5" />
+      <span>完成后飞书通知我</span>
+    </button>
+  );
+
   // 芯片展示条件（ADR-0012 / 工单 04）：命中意图 且 agentMode 关 且 本草稿未 dismiss
   const showIntentChip =
     Boolean(detectedIntent) && !agentModeEnabled && !isDraftDismissed;
@@ -1339,6 +1396,8 @@ export function ChatInput({
             {thinkingButton}
 
             {attachButton}
+
+            {notifyFeishuButton}
 
             {/* Agent 模式可用工具入口（ADR-0014 / 工单 02） */}
             {agentModeEnabled && (

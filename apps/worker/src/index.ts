@@ -10,12 +10,14 @@ import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo
 import { ragIndexWorker } from './workers/rag-index';
 import { memoryIndexWorker } from './workers/memory-index';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
+import { FeishuGatewayManager } from './feishu/gateway-manager';
 
 export const activeWorkers = [ragIndexWorker, memoryIndexWorker, maintenanceWorker];
 
 let isRunning = false;
 let heartbeatTimer: NodeJS.Timeout | null = null;
 let billingReconcileTimer: NodeJS.Timeout | null = null;
+let feishuGateway: FeishuGatewayManager | null = null;
 let isShuttingDown = false;
 
 function getBillingReconcileIntervalMs(): number {
@@ -91,7 +93,11 @@ async function main() {
       billingReconcileTimer = null;
     }
 
-    await Promise.allSettled(workers.map((worker) => worker.close()));
+    await Promise.allSettled([
+      ...workers.map((worker) => worker.close()),
+      ...(feishuGateway ? [feishuGateway.stop()] : []),
+    ]);
+    feishuGateway = null;
     await shutdownRedisClient();
     isRunning = false;
     isShuttingDown = false;
@@ -138,6 +144,14 @@ async function main() {
     billingReconcileTimer = setInterval(() => {
       void reconcileBilling();
     }, getBillingReconcileIntervalMs());
+
+    // 启动多用户飞书长连接池（未配置密钥或无绑定时不阻断 Worker 主循环）
+    feishuGateway = new FeishuGatewayManager();
+    await feishuGateway.start().catch((err) => {
+      logger.warn('启动飞书长连接池失败，已降级跳过', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
   } catch (error) {
     isRunning = false;
     if (heartbeatTimer) {

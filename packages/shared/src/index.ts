@@ -19,13 +19,22 @@ export * from './model-json';
 export * from './rag-config';
 // DocumentStorageLayout 纯契约；deriveParsedContentKey 与 C1 转出口为同一定义
 export {
+  ALLOWED_DOCUMENT_ASSET_EXTS,
   buildArtifactStorageKey,
+  buildDocumentAssetApiUrl,
+  buildDocumentImageAssetKey,
   buildFileStorageKey,
   buildUrlStorageKey,
+  collectDocumentStorageKeys,
+  deriveAssetDirPrefix,
   deriveParsedContentKey,
   deriveSourceFormat,
+  DOCUMENT_ASSET_ROUTE_PREFIX,
+  extractDocumentAssetKeysFromMetadata,
+  parseOwnedDocumentAssetKey,
   requiresDerivedContent,
   SOURCE_FORMATS,
+  type DocumentAssetExt,
   type DocumentSourceFormatFacts,
   type FileStorageKeyFacts,
   type SourceFormat,
@@ -41,6 +50,7 @@ export * from './rag-outline';
 export * from './rag-retrieval';
 export * from './rag-chunk-metadata';
 export * from './security/url-guard';
+export * from './channels';
 
 // ============================================
 // 注意: 仅以下模块依赖 Node.js / ioredis，只限服务端使用
