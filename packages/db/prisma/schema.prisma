@@ -943,7 +943,7 @@ model ChannelSessionAnchor {
   channelType       String   @map("channel_type")
   externalMessageId String   @map("external_message_id")
   externalChatId    String   @map("external_chat_id")
-  anchorType        String   @map("anchor_type") // "ingest_pending" | "ingest_success" | "ingest_failed" | "ingest_dedup" | "ingest_undone" | "chat_result" | "chat_partial" | "chat_failed"
+  anchorType        String   @map("anchor_type") // "ingest_pending" | "ingest_success" | "ingest_failed" | "ingest_dedup" | "ingest_undone" | "chat_result" | "chat_partial" | "chat_failed" | "approval_pending" | "approval_executing" | "approval_executed" | "approval_rejected" | "approval_expired"
   conversationId    String?  @map("conversation_id")
   channelMessageId  String?  @map("channel_message_id")
   kbId              String?  @map("kb_id")

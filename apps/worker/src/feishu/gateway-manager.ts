@@ -20,9 +20,15 @@ import {
   FEISHU_REDIS_KEYS,
   type ChannelHealthHeartbeat,
   type FeishuBindingSyncEvent,
+  type FeishuCardCallbackResponse,
 } from '@repo/shared';
 import { decryptChannelSecret } from '@repo/shared/server';
 import { getRedisClient } from '@repo/redis';
+import {
+  handleFeishuApprovalCardCallback,
+  type FeishuApprovalServiceDeps,
+  type FeishuRawCardActionEvent,
+} from './approval-service';
 import { createFeishuBotApi } from './feishu-api';
 import { FeishuDebounceBundler } from './debounce-bundler';
 import { dispatchFeishuBundle, type FeishuBundleDispatcherDeps } from './dispatcher';
@@ -63,10 +69,16 @@ export interface FeishuGatewayManagerOptions {
     bundle: FeishuMessageBundle;
     api: FeishuBotApi;
   }) => Promise<void>;
+  handleCardActionFn?: (input: {
+    binding: UserChannelBinding;
+    rawEvent: FeishuRawCardActionEvent;
+    api: FeishuBotApi;
+  }) => Promise<FeishuCardCallbackResponse>;
   redis?: FeishuGatewayRedisLike | null;
   debounceWindowMs?: number;
   healthIntervalMs?: number;
   dispatcherDeps?: FeishuBundleDispatcherDeps;
+  approvalDeps?: FeishuApprovalServiceDeps;
 }
 
 interface ManagedConnection {
@@ -233,6 +245,9 @@ export class FeishuGatewayManager {
       'im.chat.access_event.bot_p2p_chat_entered_v1': async (data: unknown) => {
         void this.handleBotP2pEnteredEvent(binding.id, data as FeishuBotP2pEnteredEvent);
       },
+      'card.action.trigger': async (data: unknown) => {
+        return this.handleCardActionEvent(binding.id, data as FeishuRawCardActionEvent);
+      },
     });
 
     const managed: ManagedConnection = {
@@ -282,6 +297,62 @@ export class FeishuGatewayManager {
 
     await managed.bundler.push(normalized);
     return { deduplicated: false, accepted: true };
+  }
+
+  /** 响应卡片交互回调 `card.action.trigger`（3 秒内同步返回 Toast 与新卡片） */
+  async handleCardActionEvent(
+    bindingId: string,
+    rawEvent: FeishuRawCardActionEvent
+  ): Promise<FeishuCardCallbackResponse> {
+    const managed = this.connections.get(bindingId);
+    if (!managed) {
+      return {
+        toast: { type: 'warning', content: '当前飞书连接已离线，请稍后重试' },
+      };
+    }
+
+    // 手动接入留空 Open ID 后若首条私聊已异步补齐属主，及时刷新内存中的绑定快照
+    if (!managed.binding.externalUserId) {
+      const findBinding =
+        this.options.findBindingById ??
+        ((id: string) => prisma.userChannelBinding.findUnique({ where: { id } }));
+      const latest = await findBinding(bindingId).catch(() => null);
+      if (latest && latest.externalUserId) {
+        managed.binding = latest;
+      }
+    }
+
+    const redis = this.getRedis();
+    const handleFn =
+      this.options.handleCardActionFn ??
+      ((params) =>
+        handleFeishuApprovalCardCallback({
+          ...params,
+          deps: {
+            redis,
+            ...(this.options.approvalDeps ?? {}),
+          },
+        }));
+
+    try {
+      return await handleFn({
+        binding: managed.binding,
+        rawEvent,
+        api: managed.api,
+      });
+    } catch (err) {
+      logger.error(
+        '[feishu-gateway] 处理卡片交互回调异常',
+        err instanceof Error ? err : new Error(String(err)),
+        { bindingId }
+      );
+      return {
+        toast: {
+          type: 'error',
+          content: err instanceof Error ? err.message : '处理卡片操作失败，请稍后重试',
+        },
+      };
+    }
   }
 
   /** 幂等下发首次添加机器人的 4 行速查欢迎卡（优先按 openId 去重，其次 chatId） */

@@ -11,6 +11,7 @@
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   Bot,
@@ -22,6 +23,7 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Unlink,
 } from 'lucide-react';
@@ -431,6 +433,35 @@ export function ChannelsWorkspace() {
                   </div>
                 </div>
               </div>
+
+              {/* 外部工具联动与飞书远程审批提示（无模糊实底，避免玻璃套玻璃） */}
+              {status === 'connected' && (
+                <div
+                  data-testid="channels-remote-approval-banner"
+                  className="mt-4 flex flex-col gap-3 rounded-2xl border border-slate-900/[0.06] bg-slate-50/90 p-4 dark:border-white/[0.08] dark:bg-white/[0.03] sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                      <ShieldCheck className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-foreground">
+                        已开放外部工具与飞书端远程拍板
+                      </p>
+                      <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                        飞书对话已接入你在工作台启用的自定义 Webhook 与远程 MCP 工具，外部写操作将推送审批卡片到飞书确认；早期绑定应用可点击上方「重新授权」开启卡片按钮回调（也支持引用审批卡回复「批准」/「拒绝」）。
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="min-h-[44px] shrink-0 self-start px-4 sm:self-center"
+                  >
+                    <Link href="/tools">管理外部工具</Link>
+                  </Button>
+                </div>
+              )}
 
               {/* 底部：同步状态、本周统计与快捷指令 */}
               <div className="mt-5 flex flex-col gap-3 border-t border-slate-900/[0.06] pt-4 text-xs text-muted-foreground dark:border-white/[0.08] sm:flex-row sm:items-center sm:justify-between">

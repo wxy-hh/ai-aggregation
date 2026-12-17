@@ -8,6 +8,8 @@
  * - 单次配图上限 3 张（1 图横铺 / 2 图 2 列 / 3 图上 1 横幅下 2 列）。
  */
 
+import type { FeishuApprovalCardCallbackValue } from './types';
+
 export const FEISHU_CARD_SUMMARY_MAX_CHARS = 180 as const;
 export const FEISHU_CARD_INLINE_MAX_CHARS = 350 as const;
 export const FEISHU_CARD_SAFE_MAX_BYTES = 26 * 1024;
@@ -44,6 +46,18 @@ export interface FeishuCardJson {
   };
   body: {
     elements: Array<Record<string, unknown>>;
+  };
+}
+
+/** 飞书 `card.action.trigger` 3 秒同步回调响应载荷 */
+export interface FeishuCardCallbackResponse {
+  toast?: {
+    type: 'info' | 'success' | 'warning' | 'error';
+    content: string;
+  };
+  card?: {
+    type: 'raw';
+    data: FeishuCardJson;
   };
 }
 
@@ -341,6 +355,27 @@ function makeActionLinkButton(text: string, url: string): Record<string, unknown
         pc_url: url,
         ios_url: url,
         android_url: url,
+      },
+    ],
+  };
+}
+
+/** 构造飞书 Card JSON 2.0 回调按钮（触发 `card.action.trigger` 事件） */
+function makeCallbackButton(input: {
+  elementId: string;
+  text: string;
+  type: 'primary' | 'danger' | 'default';
+  value: FeishuApprovalCardCallbackValue;
+}): Record<string, unknown> {
+  return {
+    tag: 'button',
+    element_id: input.elementId,
+    text: { tag: 'plain_text', content: input.text },
+    type: input.type,
+    behaviors: [
+      {
+        type: 'callback',
+        value: input.value as unknown as Record<string, unknown>,
       },
     ],
   };
@@ -668,9 +703,249 @@ export function buildFeishuHelpCard(): FeishuCardJson {
   return createCard('blue', '📘 飞书 AI 工作助手 · 4 步速查', [
     makeMarkdownElement(
       '1. **随手入库**：直接转发文件、图片截图、链接或合并转发（3.5s 内多图自动合并）即可存入默认知识库；\n' +
-        '2. **图文生成**：直接提需求，或发「文件/图片 + 指令」，卡片原位出文案与配图；\n' +
-        '3. **聊天流轻改**：引用卡片回复修改意见产出 `v2` 新卡，或回复「发纯文本 / 发原图 / 存一下 / 移到某库 / 撤回」；\n' +
+        '2. **图文与外部工具**：直接提需求，或调用你在工作台配置并启用的 Webhook / MCP 工具，外部写操作会弹出审批卡片等你拍板；\n' +
+        '3. **聊天流轻改与回执**：引用卡片回复修改意见产出 `v2` 新卡，也可回复「发纯文本 / 发原图 / 存一下 / 移到某库 / 撤回」或对审批卡回复「批准 / 拒绝」；\n' +
         '4. **速查指令**：发送「知识库」查看名下全部库名与文档数量，点击卡片按钮直达 Web 工作台精修。'
+    ),
+  ]);
+}
+
+// ==================== 场景 5：飞书远程审批五态卡片（ADR-0094） ====================
+
+/** 格式化审批过期时间（固定东八区 HH:mm，便于移动端直观判断有效期） */
+function formatApprovalExpiresAt(expiresAt: number): string {
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return '10 分钟内有效';
+  const hhmm = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+  return `${hhmm}（东八区）前有效`;
+}
+
+/** 转义代码块围栏，避免参数正文内含三个反引号时破坏卡片 Markdown 渲染 */
+function formatApprovalParamsBlock(params: Record<string, unknown>): {
+  text: string;
+  charCount: number;
+} {
+  const rawJson = JSON.stringify(params ?? {}, null, 2);
+  const safeJson = rawJson.replace(/```/g, '` ` `');
+  return {
+    text: `\`\`\`json\n${safeJson}\n\`\`\``,
+    charCount: rawJson.length,
+  };
+}
+
+/**
+ * 构造待审批确认卡片（JSON 2.0 按钮回调 + 完整参数硬字节校验）：
+ * - 严格禁止将 HMAC token 放入按钮回调载荷；
+ * - 严格完整展示调用参数（ADR-0064 §3），超过 26 KB 安全上限直接返回 { ok: false } 阻断审批。
+ */
+export function buildFeishuApprovalPendingCard(input: {
+  callId: string;
+  toolName: string;
+  toolDisplayName?: string;
+  serverName?: string;
+  host: string;
+  params: Record<string, unknown>;
+  expiresAt: number;
+  retryNotice?: string | null;
+}): { ok: true; card: FeishuCardJson } | { ok: false; reason: string } {
+  const toolLabel = input.toolDisplayName?.trim() || input.toolName;
+  const sourceLabel = input.serverName?.trim()
+    ? `MCP 服务 · ${input.serverName.trim()}`
+    : '自定义 Webhook';
+  const paramsBlock = formatApprovalParamsBlock(input.params);
+  const expiresLabel = formatApprovalExpiresAt(input.expiresAt);
+
+  const elements: Array<Record<string, unknown>> = [];
+  if (input.retryNotice?.trim()) {
+    elements.push(makeMarkdownElement(`⚠️ **上次执行未完成**：${input.retryNotice.trim()}`));
+  }
+
+  elements.push(
+    makeMarkdownElement(
+      `**即将调用**：${toolLabel}（\`${input.toolName}\`）\n` +
+        `**工具来源**：${sourceLabel}\n` +
+        `**目标域名**：\`${input.host}\`\n` +
+        `**有效期限**：${expiresLabel}`
+    )
+  );
+
+  if (paramsBlock.charCount <= 600) {
+    elements.push(makeMarkdownElement(`**调用参数**：\n${paramsBlock.text}`));
+  } else {
+    elements.push({
+      tag: 'collapsible_panel',
+      expanded: false,
+      background_color: 'grey',
+      header: {
+        title: {
+          tag: 'markdown',
+          content: `**📋 展开查看完整调用参数（${paramsBlock.charCount} 字符）**`,
+        },
+      },
+      elements: [makeMarkdownElement(paramsBlock.text)],
+    });
+  }
+
+  elements.push(
+    makeMarkdownElement('⚠️ **风险提示**：批准后将向外部服务真实发送上述参数并产生副作用，请确认无误后操作。')
+  );
+
+  elements.push({
+    tag: 'column_set',
+    flex_mode: 'none',
+    horizontal_spacing: '12px',
+    columns: [
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [
+          makeCallbackButton({
+            elementId: 'approval_approve',
+            text: '✅ 批准执行',
+            type: 'primary',
+            value: {
+              v: 1,
+              kind: 'approval',
+              decision: 'approve',
+              callId: input.callId,
+            },
+          }),
+        ],
+      },
+      {
+        tag: 'column',
+        width: 'weighted',
+        weight: 1,
+        elements: [
+          makeCallbackButton({
+            elementId: 'approval_reject',
+            text: '拒绝',
+            type: 'danger',
+            value: {
+              v: 1,
+              kind: 'approval',
+              decision: 'reject',
+              callId: input.callId,
+            },
+          }),
+        ],
+      },
+    ],
+  });
+
+  elements.push(
+    makeGreyNoteElement(
+      '如点击按钮无响应，可在 Web「消息渠道」点重新授权开启卡片按钮，或引用本卡回复「批准」/「拒绝」。'
+    )
+  );
+
+  const card = createCard('yellow', `🔐 等待确认执行 · ${toolLabel}`, elements);
+  // ADR-0064 §3：完整展示参数，严禁静默截断后批准；超出 26 KB 硬上限直接拒发审批卡
+  if (measureFeishuCardPayloadBytes(card) > FEISHU_CARD_SAFE_MAX_BYTES) {
+    return {
+      ok: false,
+      reason: '审批参数过大，超出飞书单卡 26 KB 安全限制，已阻止发起审批；请精简参数后重试。',
+    };
+  }
+
+  return { ok: true, card };
+}
+
+/** 构造审批执行中蓝卡（去除交互按钮防重复提交） */
+export function buildFeishuApprovalExecutingCard(input: {
+  toolDisplayName: string;
+  host: string;
+  serverName?: string;
+}): FeishuCardJson {
+  const sourceLabel = input.serverName?.trim() ? `（${input.serverName.trim()}）` : '';
+  return createCard('blue', `⏳ 正在执行 · ${input.toolDisplayName}`, [
+    makeMarkdownElement(
+      `已收到批准指令，正在调用 **${input.toolDisplayName}**${sourceLabel}（目标域名 \`${input.host}\`），请稍候查看执行回执…`
+    ),
+  ]);
+}
+
+/** 构造审批执行完成绿/红卡（无回调按钮，可选携带工作台深链） */
+export function buildFeishuApprovalExecutedCard(input: {
+  toolDisplayName: string;
+  host?: string;
+  serverName?: string;
+  status: 'success' | 'failed';
+  summary: string;
+  durationMs?: number;
+  conversationId?: string | null;
+  publicBaseUrl?: string | null;
+  followUpNotice?: string | null;
+}): FeishuCardJson {
+  const isSuccess = input.status === 'success';
+  const durationNote =
+    typeof input.durationMs === 'number' && Number.isFinite(input.durationMs)
+      ? `（耗时 ${(input.durationMs / 1000).toFixed(1)} 秒）`
+      : '';
+  const targetMeta = [
+    input.serverName?.trim() ? `MCP · ${input.serverName.trim()}` : null,
+    input.host?.trim() ? `\`${input.host.trim()}\`` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const elements: Array<Record<string, unknown>> = [
+    makeMarkdownElement(
+      `**执行状态**：${isSuccess ? '已成功执行' : '执行未成功'}${durationNote}${
+        targetMeta ? `\n**目标服务**：${targetMeta}` : ''
+      }\n\n**结果回执**：${input.summary || (isSuccess ? '已完成外部调用' : '调用返回异常')}`
+    ),
+  ];
+
+  if (input.followUpNotice?.trim()) {
+    elements.push(makeGreyNoteElement(input.followUpNotice.trim()));
+  }
+
+  if (input.conversationId) {
+    elements.push(
+      makeActionLinkButton(
+        '去工作台查看',
+        buildCrossEndChatUrl(input.conversationId, input.publicBaseUrl)
+      )
+    );
+  }
+
+  return createCard(
+    isSuccess ? 'green' : 'red',
+    `${isSuccess ? '✅ 已执行' : '❌ 执行失败'} · ${input.toolDisplayName}`,
+    elements
+  );
+}
+
+/** 构造审批已拒绝灰卡（零模型、零额度） */
+export function buildFeishuApprovalRejectedCard(input: {
+  toolDisplayName: string;
+  host: string;
+  serverName?: string;
+}): FeishuCardJson {
+  const sourceLabel = input.serverName?.trim() ? `（${input.serverName.trim()}）` : '';
+  return createCard('grey', `🚫 已拒绝执行 · ${input.toolDisplayName}`, [
+    makeMarkdownElement(
+      `已取消调用 **${input.toolDisplayName}**${sourceLabel}（目标域名 \`${input.host}\`），本次未产生任何外部写入，且未消耗模型额度。`
+    ),
+  ]);
+}
+
+/** 构造审批已过期/失效灰卡 */
+export function buildFeishuApprovalExpiredCard(input: {
+  toolDisplayName: string;
+  host: string;
+  reason: string;
+}): FeishuCardJson {
+  return createCard('grey', `⌛ 审批已失效 · ${input.toolDisplayName}`, [
+    makeMarkdownElement(
+      `目标工具 **${input.toolDisplayName}**（\`${input.host}\`）的确认请求已失效：${input.reason}\n\n如需继续，请在飞书重新发送指令发起新任务。`
     ),
   ]);
 }

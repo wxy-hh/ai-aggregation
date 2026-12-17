@@ -95,6 +95,9 @@ describe('飞书扫码会话管理器 qr-session-manager', () => {
               ]),
             }),
           }),
+          callbacks: expect.objectContaining({
+            items: expect.arrayContaining(['card.action.trigger']),
+          }),
         }),
       })
     );

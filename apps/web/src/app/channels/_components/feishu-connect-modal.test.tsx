@@ -507,5 +507,9 @@ describe('FeishuConnectModal 扫码与首配弹层状态机', () => {
     expect(screen.getByText('等待企业管理员审批')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '发一条测试消息' })).not.toBeInTheDocument();
     expect(onConnected).toHaveBeenCalled();
+
+    const drawerHeader = screen.getByTestId('feishu-drawer-header');
+    expect(drawerHeader.className).toContain('touch-none');
+    expect(drawerHeader.className).toContain('select-none');
   });
 });

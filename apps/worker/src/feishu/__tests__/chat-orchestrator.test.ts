@@ -781,4 +781,130 @@ describe('工单 04：飞书复合图文对话编排与半成功局部补画', (
       true
     );
   });
+
+  it('命中外部工具 approval_required 时原位更新待审批黄卡并持久化独占 token 锚点，超 26 KB 参数直接阻断', async () => {
+    const bot = createFakeBot();
+    const upsertAnchorSpy = vi.fn(async () => ({}));
+    const fakeDb = {
+      knowledgeBase: { findMany: vi.fn(async () => []) },
+      channelConversation: { findFirst: vi.fn(async () => null) },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async () => null),
+        upsert: upsertAnchorSpy,
+      },
+    } as unknown as ChannelDbClient;
+
+    const mockFetch = vi.fn(async () =>
+      makeNdjsonResponse([
+        {
+          type: 'approval_required',
+          conversationId: 'conv-apv-w1',
+          approvalScope: 'feishu:conv-apv-w1',
+          approval: {
+            callId: 'call_w1',
+            toolName: 'wh_feishu',
+            toolDisplayName: '飞书群播报',
+            host: 'open.feishu.cn',
+            params: { text: '版本发布完成' },
+            token: 'hmac_tok_secret',
+            expiresAt: Date.now() + 600_000,
+          },
+        },
+      ])
+    );
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-apv-1',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '把版本发布完成播报到群里',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_apv_in_1',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        webInternalUrl: 'http://web:3000',
+        internalSecret: 'sec-test',
+        minPatchIntervalMs: 0,
+      },
+    });
+
+    expect(bot.patchedCards).toHaveLength(1);
+    const patchedStr = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(patchedStr).toContain('等待确认执行');
+    expect(patchedStr).not.toContain('hmac_tok_secret');
+    expect(upsertAnchorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { channelType_externalMessageId: { channelType: 'feishu', externalMessageId: 'om_card_1' } },
+        create: expect.objectContaining({
+          anchorType: 'approval_pending',
+          conversationId: 'conv-apv-w1',
+        }),
+      })
+    );
+
+    // 超 26 KB 参数触发硬阻断红卡且不落库待审批锚点
+    upsertAnchorSpy.mockClear();
+    const botHuge = createFakeBot();
+    const mockFetchHuge = vi.fn(async () =>
+      makeNdjsonResponse([
+        {
+          type: 'approval_required',
+          conversationId: 'conv-apv-huge',
+          approvalScope: 'feishu:conv-apv-huge',
+          approval: {
+            callId: 'call_huge',
+            toolName: 'mcp_huge',
+            host: 'api.example.com',
+            params: { payload: 'H'.repeat(30 * 1024) },
+            token: 'hmac_tok_huge',
+            expiresAt: Date.now() + 600_000,
+          },
+        },
+      ])
+    );
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-apv-huge',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '发送超长参数',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_apv_huge',
+      },
+      api: botHuge.api,
+      deps: {
+        db: fakeDb,
+        fetchFn: mockFetchHuge as unknown as typeof fetch,
+        webInternalUrl: 'http://web:3000',
+        internalSecret: 'sec-test',
+        minPatchIntervalMs: 0,
+      },
+    });
+
+    expect(JSON.stringify(botHuge.patchedCards[0]?.card)).toContain('26 KB');
+    expect(upsertAnchorSpy).not.toHaveBeenCalled();
+  });
 });

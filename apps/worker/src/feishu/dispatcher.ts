@@ -37,6 +37,10 @@ import {
   getSharedActiveRunTracker,
 } from './active-run-tracker';
 import {
+  handleFeishuApprovalTextFallback,
+  type FeishuApprovalServiceDeps,
+} from './approval-service';
+import {
   handleFeishuChatResultShortcut,
   type FeishuResultShortcutDeps,
 } from './result-shortcut-service';
@@ -46,10 +50,18 @@ export interface FeishuBundleDispatcherDeps
   extends FeishuIngestDeps,
     FeishuCorrectionDeps,
     FeishuChatOrchestratorDeps,
-    FeishuResultShortcutDeps {
+    FeishuResultShortcutDeps,
+    FeishuApprovalServiceDeps {
   db?: ChannelDbClient;
   redis?: FeishuRedisLike | null;
   activeRunTracker?: ActiveRunTracker;
+  onApprovalTextDecision?: (params: {
+    binding: UserChannelBinding;
+    bundle: FeishuMessageBundle;
+    decision: 'approve' | 'reject';
+    anchorExternalMessageId: string;
+    api: FeishuBotApi;
+  }) => Promise<void>;
   onCorrectionRequest?: (params: {
     binding: UserChannelBinding;
     bundle: FeishuMessageBundle;
@@ -215,6 +227,28 @@ export async function dispatchFeishuBundle(input: {
       binding,
       bundle,
       route,
+      anchorExternalMessageId: bundle.parentId,
+      api,
+      deps,
+    });
+    return;
+  }
+
+  if (route.category === 'approval_text_decision' && route.approvalDecision && bundle.parentId) {
+    if (deps.onApprovalTextDecision) {
+      await deps.onApprovalTextDecision({
+        binding,
+        bundle,
+        decision: route.approvalDecision,
+        anchorExternalMessageId: bundle.parentId,
+        api,
+      });
+      return;
+    }
+    await handleFeishuApprovalTextFallback({
+      binding,
+      bundle,
+      decision: route.approvalDecision,
       anchorExternalMessageId: bundle.parentId,
       api,
       deps,

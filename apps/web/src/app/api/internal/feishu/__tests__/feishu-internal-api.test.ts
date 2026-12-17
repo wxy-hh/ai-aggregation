@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { ChannelDbClient } from '@repo/db';
 import { createToolRegistry } from '@/lib/agent/registry';
+import { ApprovalRejectedError } from '@/lib/agent/approval-token';
 import { BillingError } from '@/lib/billing/billing-errors';
 import { createAgentRuntimeScope } from '@/app/api/chat/_lib/agent/runtime-scope';
 import { AgentAdmissionOverloadedError } from '@/app/api/chat/_lib/agent-admission';
@@ -95,7 +96,7 @@ describe('飞书内网受保护执行与局部补画接口', () => {
     ).rejects.toBeInstanceOf(FeishuExecutionRejectedError);
   });
 
-  it('强制 excludeExternalTools=true，包装捕获 image_generate 元信息并输出 NDJSON 阶段流', async () => {
+  it('默认放开外部工具挂载，包装捕获 image_generate 元信息并输出 NDJSON 阶段流', async () => {
     const fakeDb = {
       user: { findUnique: vi.fn(async () => ({ id: 'u1', role: 'user' })) },
     } as unknown as ChannelDbClient;
@@ -199,7 +200,7 @@ describe('飞书内网受保护执行与局部补画接口', () => {
     );
 
     const events = await readNdjson(stream);
-    expect(capturedExcludeExternal).toBe(true);
+    expect(capturedExcludeExternal).toBe(false);
     expect(events.some((e) => e.type === 'stage_copy_ready')).toBe(true);
     const imgEvent = events.find((e) => e.type === 'image_generated') as { image: { prompt: string; size: string; status: string } };
     expect(imgEvent.image.prompt).toBe('极简发布会蓝白主视觉海报');
@@ -996,5 +997,415 @@ describe('飞书内网受保护执行与局部补画接口', () => {
     };
     expect(completed?.copyText).toBe('核心编程技巧整理完成。');
     expect(completed?.cleanBubbleText).toBe('核心编程技巧整理完成。');
+  });
+
+  it('Phase 2A 远程审批：命中外部工具暂停推送 approval_required 且仅写入用户消息，构造 feishuPushSource，并支持先预留后消耗的 Fast Finish 恢复', async () => {
+    const fakeDb = {
+      user: { findUnique: vi.fn(async () => ({ id: 'u1', role: 'user' })) },
+      channelConversation: {
+        findFirst: vi.fn(async () => ({
+          id: 'conv-apv-1',
+          userId: 'u1',
+          messages: [
+            {
+              role: 'user',
+              content: '整理竞品要点',
+              artifacts: [],
+            },
+            {
+              role: 'assistant',
+              content: '这是一份普通回复。',
+              artifacts: [{ title: 'Q4 竞品调研摘要', content: '核心结论 1 与核心结论 2。' }],
+            },
+          ],
+        })),
+      },
+    } as unknown as ChannelDbClient;
+
+    const baseRegistry = createToolRegistry([]);
+    const recordPendingSpy = vi.fn(async (input: { conversationId?: string | null }) => ({
+      conversation: { id: input.conversationId || 'conv-apv-1' } as never,
+      userMessage: { id: 'um-1' } as never,
+    }));
+    const appendTurnSpy = vi.fn(async (input: { conversationId?: string | null }) => ({
+      conversation: { id: input.conversationId || 'conv-apv-1' } as never,
+      assistantMessage: { id: 'am-fast-1' } as never,
+      versionNumber: 2,
+    }));
+
+    let capturedApprovalScope: string | undefined;
+    let capturedPushSource: { title: string; content: string } | undefined;
+
+    // 1. 触发外部工具审批暂停
+    const pauseStream = await startFeishuInternalExecute(
+      {
+        userId: 'u1',
+        conversationId: 'conv-apv-1',
+        externalChatId: 'oc_1',
+        chatType: 'p2p',
+        userDisplayText: '把这份摘要发到飞书通知群',
+        messages: [{ role: 'user', content: '把这份摘要发到飞书通知群' }],
+      },
+      new AbortController().signal,
+      {
+        db: fakeDb,
+        baseRegistry,
+        runRegistry: {
+          start: () => ({ controller: new AbortController(), finalize: vi.fn() }),
+        } as never,
+        admitAgentFn: async (input) => {
+          capturedApprovalScope = input.approvalScope;
+          return {
+            budget: { steps: 3, reserveOutputLimit: 4096 },
+            verifiedResume: null,
+            scope: createAgentRuntimeScope({
+              registry: baseRegistry,
+              finishMetadata: () => ({ webhookCalls: 0, mcpCalls: 0 }),
+            }),
+          };
+        },
+        reserveQuotaFn: async () => ({
+          outputLimit: 4096,
+          finalize: vi.fn(async () => ({ settled: true, settledUnits: 1 })),
+          release: vi.fn(async () => {}),
+        }) as never,
+        recordPendingUserTurnFn: recordPendingSpy as never,
+        appendTurnFn: appendTurnSpy as never,
+        runAgentFn: (opts) => {
+          capturedPushSource = opts.feishuPushSource;
+          return new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encodeSseEvent({
+                  type: 'tool_approval_request',
+                  approval: {
+                    callId: 'call-wh-1',
+                    toolName: 'wh_feishu_group',
+                    toolDisplayName: '飞书群播报',
+                    host: 'open.feishu.cn',
+                    params: { msg_type: 'text', content: '{"text":"【Q4 竞品调研摘要】"}' },
+                    token: 'hmac-tok-1',
+                    expiresAt: Date.now() + 600_000,
+                  },
+                })
+              );
+              controller.enqueue(encodeSseEvent({ type: 'stream_end', outcome: 'success' }));
+              controller.close();
+            },
+          });
+        },
+      }
+    );
+
+    const pauseEvents = await readNdjson(pauseStream);
+    expect(capturedApprovalScope).toBe('feishu:conv-apv-1');
+    expect(capturedPushSource).toEqual({
+      title: 'Q4 竞品调研摘要',
+      content: '核心结论 1 与核心结论 2。',
+    });
+    expect(recordPendingSpy).toHaveBeenCalledTimes(1);
+    expect(appendTurnSpy).not.toHaveBeenCalled();
+    expect(pauseEvents.some((e) => e.type === 'failed')).toBe(false);
+    const apvEv = pauseEvents.find((e) => e.type === 'approval_required') as {
+      conversationId: string;
+      approvalScope: string;
+      approval: { callId: string; token: string };
+    };
+    expect(apvEv.conversationId).toBe('conv-apv-1');
+    expect(apvEv.approvalScope).toBe('feishu:conv-apv-1');
+    expect(apvEv.approval.callId).toBe('call-wh-1');
+
+    // 2. 审批恢复 Fast Finish（无 text-delta，先 reserve 后 consume，且不重复写 user 消息）
+    const callOrder: string[] = [];
+    const consumeSpy = vi.fn(async () => {
+      callOrder.push('consume');
+    });
+    let capturedResumeOpts: Record<string, unknown> | undefined;
+    let capturedEnablePlanning: boolean | undefined;
+
+    const resumeStream = await startFeishuInternalExecute(
+      {
+        userId: 'u1',
+        conversationId: 'conv-apv-1',
+        externalChatId: 'oc_1',
+        chatType: 'p2p',
+        userDisplayText: '把这份摘要发到飞书通知群',
+        approvalScope: 'feishu:conv-apv-1',
+        approvalResume: {
+          token: 'hmac-tok-1',
+          callId: 'call-wh-1',
+          toolName: 'wh_feishu_group',
+          params: { msg_type: 'text', content: '{"text":"【Q4 竞品调研摘要】"}' },
+        },
+        messages: [],
+      },
+      new AbortController().signal,
+      {
+        db: fakeDb,
+        baseRegistry,
+        runRegistry: {
+          start: () => ({ controller: new AbortController(), finalize: vi.fn() }),
+        } as never,
+        admitAgentFn: async () => {
+          callOrder.push('admit');
+          return {
+            budget: { steps: 3, reserveOutputLimit: 4096 },
+            verifiedResume: {
+              nonce: 'nonce-1',
+              hasPendingSteps: false,
+              effectiveParams: { msg_type: 'text', content: '{"text":"【Q4 竞品调研摘要】"}' },
+            },
+            scope: createAgentRuntimeScope({
+              registry: baseRegistry,
+              finishMetadata: () => ({ webhookCalls: 1, mcpCalls: 0 }),
+            }),
+          };
+        },
+        reserveQuotaFn: async () => {
+          callOrder.push('reserve');
+          return {
+            outputLimit: 4096,
+            finalize: vi.fn(async () => ({ settled: true, settledUnits: 0 })),
+            release: vi.fn(async () => {}),
+          } as never;
+        },
+        consumeApprovalTokenFn: consumeSpy,
+        appendTurnFn: appendTurnSpy as never,
+        runAgentFn: (opts) => {
+          capturedResumeOpts = opts.resume as Record<string, unknown>;
+          capturedEnablePlanning = opts.enablePlanning;
+          return new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encodeSseEvent({
+                  type: 'tool_result',
+                  callId: 'call-wh-1',
+                  name: 'wh_feishu_group',
+                  displayName: '飞书群播报',
+                  status: 'success',
+                  summary: '已成功推送至目标群',
+                  durationMs: 320,
+                })
+              );
+              controller.enqueue(encodeSseEvent({ type: 'stream_end', outcome: 'success' }));
+              controller.close();
+            },
+          });
+        },
+      }
+    );
+
+    const resumeEvents = await readNdjson(resumeStream);
+    expect(callOrder).toEqual(['admit', 'reserve', 'consume']);
+    expect(consumeSpy).toHaveBeenCalledWith('nonce-1');
+    expect(capturedEnablePlanning).toBe(false);
+    expect(capturedResumeOpts).toMatchObject({
+      callId: 'call-wh-1',
+      toolName: 'wh_feishu_group',
+      hasPendingSteps: false,
+    });
+    expect(appendTurnSpy).toHaveBeenCalledTimes(1);
+    const savedArg = appendTurnSpy.mock.calls[0]?.[0] as unknown as {
+      userContent?: string;
+      assistantContent?: string;
+    };
+    expect(savedArg.userContent).toBeUndefined();
+    expect(savedArg.assistantContent).toContain('飞书群播报');
+
+    const resumeCompleted = resumeEvents.find((e) => e.type === 'completed') as {
+      approvalExecution?: { fastFinish: boolean; status: string; summary: string };
+    };
+    expect(resumeCompleted?.approvalExecution).toMatchObject({
+      fastFinish: true,
+      status: 'success',
+      summary: '已成功推送至目标群',
+    });
+
+    // 3. 路由校验：非恢复空 messages 报 400；携带 approvalResume 空 messages 放行校验；重放消耗释放预留并返回 409
+    const prevSecret = process.env.INTERNAL_CHANNEL_SECRET;
+    try {
+      process.env.INTERNAL_CHANNEL_SECRET = 'sec-apv';
+      const badEmptyMsgs = await executePost(
+        new Request('http://localhost/api/internal/feishu/execute', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer sec-apv' },
+          body: JSON.stringify({
+            userId: 'u1',
+            externalChatId: 'oc_1',
+            chatType: 'p2p',
+            userDisplayText: '测试',
+            messages: [],
+          }),
+        })
+      );
+      expect(badEmptyMsgs.status).toBe(400);
+    } finally {
+      if (prevSecret === undefined) delete process.env.INTERNAL_CHANNEL_SECRET;
+      else process.env.INTERNAL_CHANNEL_SECRET = prevSecret;
+    }
+
+    const releaseOnUsed = vi.fn(async () => {});
+    const scopeReleaseOnUsed = vi.fn(async () => {});
+    const finalizeOnUsed = vi.fn();
+    await expect(
+      startFeishuInternalExecute(
+        {
+          userId: 'u1',
+          conversationId: 'conv-apv-1',
+          externalChatId: 'oc_1',
+          chatType: 'p2p',
+          userDisplayText: '重放',
+          approvalScope: 'feishu:conv-apv-1',
+          approvalResume: {
+            token: 'hmac-tok-1',
+            callId: 'call-wh-1',
+            toolName: 'wh_feishu_group',
+            params: {},
+          },
+          messages: [],
+        },
+        new AbortController().signal,
+        {
+          db: fakeDb,
+          baseRegistry,
+          runRegistry: {
+            start: () => ({ controller: new AbortController(), finalize: finalizeOnUsed }),
+          } as never,
+          admitAgentFn: async () => ({
+            budget: { steps: 3, reserveOutputLimit: 4096 },
+            verifiedResume: { nonce: 'nonce-used', hasPendingSteps: false, effectiveParams: {} },
+            scope: createAgentRuntimeScope({
+              registry: baseRegistry,
+              finishMetadata: () => ({ webhookCalls: 0, mcpCalls: 0 }),
+              dispose: scopeReleaseOnUsed,
+            }),
+          }),
+          reserveQuotaFn: async () => ({
+            outputLimit: 4096,
+            release: releaseOnUsed,
+          }) as never,
+          consumeApprovalTokenFn: async () => {
+            throw new ApprovalRejectedError('used');
+          },
+        }
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'APPROVAL_USED' });
+    expect(finalizeOnUsed).toHaveBeenCalledWith('failed');
+    expect(releaseOnUsed).toHaveBeenCalledTimes(1);
+    expect(scopeReleaseOnUsed).toHaveBeenCalledTimes(1);
+
+    // 3b. runRegistry.start 返回 null（429 并发占满）时绝不误烧审批凭证
+    const consumeOn429 = vi.fn(async () => {});
+    const releaseOn429 = vi.fn(async () => {});
+    await expect(
+      startFeishuInternalExecute(
+        {
+          userId: 'u1',
+          conversationId: 'conv-apv-1',
+          externalChatId: 'oc_1',
+          chatType: 'p2p',
+          userDisplayText: '并发占满',
+          approvalScope: 'feishu:conv-apv-1',
+          approvalResume: {
+            token: 'hmac-tok-1',
+            callId: 'call-wh-1',
+            toolName: 'wh_feishu_group',
+            params: {},
+          },
+          messages: [],
+        },
+        new AbortController().signal,
+        {
+          db: fakeDb,
+          baseRegistry,
+          runRegistry: { start: () => null } as never,
+          admitAgentFn: async () => ({
+            budget: { steps: 3, reserveOutputLimit: 4096 },
+            verifiedResume: { nonce: 'nonce-429', hasPendingSteps: false, effectiveParams: {} },
+            scope: createAgentRuntimeScope({
+              registry: baseRegistry,
+              finishMetadata: () => ({ webhookCalls: 0, mcpCalls: 0 }),
+            }),
+          }),
+          reserveQuotaFn: async () => ({
+            outputLimit: 4096,
+            release: releaseOn429,
+          }) as never,
+          consumeApprovalTokenFn: consumeOn429,
+        }
+      )
+    ).rejects.toMatchObject({ status: 429, code: 'AGENT_USER_CONCURRENCY_LIMIT' });
+    expect(consumeOn429).not.toHaveBeenCalled();
+    expect(releaseOn429).toHaveBeenCalledTimes(1);
+
+    // 4. feishuPushSource 回退：无有效 artifact（含 null/非字符串脏项）时取最新有效 assistant 正文与首条有效 user 主题
+    const fallbackDb = {
+      user: { findUnique: vi.fn(async () => ({ id: 'u1', role: 'user' })) },
+      channelConversation: {
+        findFirst: vi.fn(async () => ({
+          id: 'conv-push-fallback',
+          userId: 'u1',
+          messages: [
+            { role: 'user', content: '   ', artifacts: [] },
+            { role: 'user', content: '请调研飞书文档导出方案', artifacts: [] },
+            { role: 'user', content: '第二轮补充无关词', artifacts: [] },
+            {
+              role: 'assistant',
+              content: '第一条助手有效正文内容',
+              artifacts: [null, 'bad-item', { content: 123 }, { content: '   ' }],
+            },
+            { role: 'assistant', content: 999 as never, artifacts: [] },
+            { role: 'assistant', content: '   ', artifacts: [] },
+          ],
+        })),
+      },
+    } as unknown as ChannelDbClient;
+
+    let capturedFallbackPush: { title: string; content: string } | undefined;
+    const fallbackStream = await startFeishuInternalExecute(
+      {
+        userId: 'u1',
+        conversationId: 'conv-push-fallback',
+        externalChatId: 'oc_1',
+        chatType: 'p2p',
+        userDisplayText: '推到飞书群',
+        messages: [{ role: 'user', content: '推到飞书群' }],
+      },
+      new AbortController().signal,
+      {
+        db: fallbackDb,
+        baseRegistry,
+        runRegistry: { start: () => ({ controller: new AbortController(), finalize: vi.fn() }) } as never,
+        admitAgentFn: async () => ({
+          budget: { steps: 3, reserveOutputLimit: 4096 },
+          verifiedResume: null,
+          scope: createAgentRuntimeScope({
+            registry: baseRegistry,
+            finishMetadata: () => ({ webhookCalls: 0, mcpCalls: 0 }),
+          }),
+        }),
+        reserveQuotaFn: async () => ({
+          outputLimit: 4096,
+          finalize: vi.fn(async () => ({ settled: true, settledUnits: 1 })),
+          release: vi.fn(async () => {}),
+        }) as never,
+        appendTurnFn: appendTurnSpy as never,
+        runAgentFn: (opts) => {
+          capturedFallbackPush = opts.feishuPushSource;
+          return new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(encodeSseEvent({ type: 'text-delta', text: '完成' }));
+              controller.enqueue(encodeSseEvent({ type: 'stream_end', outcome: 'success' }));
+              controller.close();
+            },
+          });
+        },
+      }
+    );
+    await readNdjson(fallbackStream);
+    expect(capturedFallbackPush).toEqual({
+      title: '飞书文档导出方案',
+      content: '第一条助手有效正文内容',
+    });
   });
 });

@@ -7,7 +7,9 @@ import {
   getUserChannelConversationWithMessages,
   getUserChannelSessionAnchor,
   moveDocumentToKnowledgeBase,
+  recordChannelPendingUserTurn,
   softDeleteUserDocument,
+  transitionUserChannelSessionAnchor,
   upsertChannelSessionAnchor,
 } from '../channels';
 import { replaceDocumentChunksInTransaction } from '../rag';
@@ -246,5 +248,63 @@ runDbTests('渠道会话仓储与文档防重/跨库迁移集成测试', () => {
 
     // 重复删除幂等返回 0
     expect(await deleteUserChannelConversations(userAId, [created.conversation.id])).toBe(0);
+  });
+
+  it('recordChannelPendingUserTurn 仅写用户消息且 transitionUserChannelSessionAnchor 支持原子 CAS 状态迁移', async () => {
+    const pendingConvId = `conv-pending-${Date.now()}`;
+    const pendingTurn = await recordChannelPendingUserTurn({
+      userId: userAId,
+      channelType: 'feishu',
+      conversationId: pendingConvId,
+      externalChatId: 'oc_apv',
+      chatType: 'p2p',
+      userContent: '把这份调研推到群里',
+    });
+    expect(pendingTurn.conversation.id).toBe(pendingConvId);
+    expect(pendingTurn.userMessage?.role).toBe('user');
+
+    const loaded = await getUserChannelConversationWithMessages(userAId, pendingConvId);
+    expect(loaded?.messages).toHaveLength(1);
+    expect(loaded?.messages[0]?.role).toBe('user');
+
+    const anchorMsgId = `om_apv_${Date.now()}`;
+    await upsertChannelSessionAnchor({
+      userId: userAId,
+      channelType: 'feishu',
+      externalMessageId: anchorMsgId,
+      externalChatId: 'oc_apv',
+      anchorType: 'approval_pending',
+      conversationId: pendingConvId,
+      payloadMeta: { step: 1 },
+    });
+
+    // 跨用户 B CAS 失败，归属用户 A 首次 CAS 成功、二次竞争失败
+    const casOther = await transitionUserChannelSessionAnchor({
+      userId: userBId,
+      channelType: 'feishu',
+      externalMessageId: anchorMsgId,
+      expectedAnchorTypes: ['approval_pending'],
+      nextAnchorType: 'approval_executing',
+    });
+    expect(casOther.updated).toBe(false);
+
+    const casFirst = await transitionUserChannelSessionAnchor({
+      userId: userAId,
+      channelType: 'feishu',
+      externalMessageId: anchorMsgId,
+      expectedAnchorTypes: ['approval_pending'],
+      nextAnchorType: 'approval_executing',
+      payloadMeta: { step: 2 },
+    });
+    expect(casFirst.updated).toBe(true);
+
+    const casSecond = await transitionUserChannelSessionAnchor({
+      userId: userAId,
+      channelType: 'feishu',
+      externalMessageId: anchorMsgId,
+      expectedAnchorTypes: ['approval_pending'],
+      nextAnchorType: 'approval_executing',
+    });
+    expect(casSecond.updated).toBe(false);
   });
 });

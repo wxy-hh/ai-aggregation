@@ -4,16 +4,15 @@
 
 import { logger } from '@repo/logger';
 import {
+  buildFeishuApprovalPendingCard,
   buildFeishuChatCopyReadyCard,
   buildFeishuChatFailedCard,
   buildFeishuChatPartialCard,
   buildFeishuChatPendingCard,
   buildFeishuChatSuccessCard,
   deriveSourceFormat,
-  FEISHU_AUTO_PLAIN_BUBBLE_MAX_CHARS,
   resolveChannelSessionMount,
   type FeishuCardJson,
-  type FeishuImageMeta,
   type FeishuInternalExecuteStreamEvent,
   type FeishuRetryImageResponse,
   type FeishuRouteDecision,
@@ -36,6 +35,14 @@ import {
   WebArticleHttpError,
 } from '../workers/rag-index/web-article-fetcher';
 import {
+  consumeNdjsonStream,
+  deliverFeishuChatCompletion,
+  deriveShortTitle,
+  formatVersionBadge,
+  resolveWebInternalUrl,
+  uploadGeneratedImagesToFeishu,
+} from './chat-delivery';
+import {
   executeFeishuIngestBundle,
   extractMergeForwardImageDescriptions,
   formatMergeForwardMarkdown,
@@ -46,26 +53,6 @@ import type { FeishuBotApi, FeishuMergedSubMessage, FeishuMessageBundle } from '
 const FEISHU_CARD_MIN_PATCH_INTERVAL_MS = 1500;
 const MAX_INLINE_CONTEXT_CHARS = 8000;
 
-/** 解析 Web 内网执行地址：优先显式注入，其次 WEB_INTERNAL_URL / BILLING_API_URL / WEB_PORT */
-function resolveWebInternalUrl(explicitUrl?: string): string {
-  const candidates = [
-    explicitUrl,
-    process.env.WEB_INTERNAL_URL,
-    process.env.BILLING_API_URL,
-  ];
-  for (const candidate of candidates) {
-    const trimmed = candidate?.trim();
-    if (trimmed) {
-      return trimmed.replace(/\/+$/, '');
-    }
-  }
-  const rawPort = process.env.WEB_PORT?.trim() || process.env.PORT?.trim();
-  if (rawPort && /^\d+$/.test(rawPort)) {
-    return `http://127.0.0.1:${rawPort}`;
-  }
-  return 'http://127.0.0.1:3000';
-}
-
 export interface FeishuChatOrchestratorDeps extends FeishuIngestDeps {
   db?: ChannelDbClient;
   fetchFn?: typeof fetch;
@@ -74,24 +61,6 @@ export interface FeishuChatOrchestratorDeps extends FeishuIngestDeps {
   minPatchIntervalMs?: number;
   parseDocumentFn?: typeof parseDocument;
   onBackgroundIngest?: (targetRoute?: FeishuRouteDecision) => Promise<void>;
-}
-
-function deriveShortTitle(text: string): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return '图文创作任务';
-  return cleaned.length > 18 ? `${cleaned.slice(0, 17)}…` : cleaned;
-}
-
-/** 构造版本标签（如 v2 或 v2 · 续接上一轮） */
-function formatVersionBadge(
-  versionNumber: number,
-  isImplicitRecentContinue: boolean
-): string | undefined {
-  if (versionNumber <= 1 && !isImplicitRecentContinue) return undefined;
-  if (isImplicitRecentContinue) {
-    return `v${versionNumber} · 续接上一轮`;
-  }
-  return `v${versionNumber}`;
 }
 
 /** 节流卡片原位更新控制器（确保相邻两次 PATCH 间隔 >= minIntervalMs，终态强制刷新） */
@@ -329,80 +298,6 @@ async function buildPreprocessedContextPrompt(input: {
   return { userPrompt: combined, saveToKbHint };
 }
 
-/** 消费 NDJSON 响应流 */
-async function consumeNdjsonStream(
-  response: Response,
-  onEvent: (event: FeishuInternalExecuteStreamEvent) => Promise<void> | void
-): Promise<void> {
-  if (!response.body) {
-    throw new Error('内网执行接口未返回有效流响应体');
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  const drain = async (flushAll: boolean) => {
-    const lines = buffer.split('\n');
-    buffer = flushAll ? '' : (lines.pop() ?? '');
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const ev = JSON.parse(trimmed) as FeishuInternalExecuteStreamEvent;
-        await onEvent(ev);
-      } catch {
-        // 忽略非法行
-      }
-    }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      buffer += decoder.decode();
-      await drain(true);
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true });
-    await drain(false);
-  }
-}
-
-/** 将生成的图片下载并上传至飞书换取 image_key */
-async function uploadGeneratedImagesToFeishu(
-  images: FeishuImageMeta[],
-  api: FeishuBotApi,
-  fetchFn: typeof fetch
-): Promise<FeishuImageMeta[]> {
-  const result: FeishuImageMeta[] = [];
-  for (const img of images) {
-    const copy = { ...img };
-    if (copy.status === 'succeeded' && copy.url && !copy.feishuImgKey) {
-      try {
-        const res = await fetchFn(copy.url);
-        if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          const contentType = res.headers.get('content-type') || 'image/png';
-          copy.feishuImgKey = await api.uploadImage(buf, `img-${copy.index}.png`, contentType);
-        } else {
-          logger.warn('[feishu-chat] 下载生成图片失败，跳过上传飞书', {
-            index: copy.index,
-            status: res.status,
-          });
-        }
-      } catch (err) {
-        // 单张转传飞书失败不影响其余图
-        logger.warn('[feishu-chat] 生成图片转传飞书失败，跳过该图', {
-          index: copy.index,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-    result.push(copy);
-  }
-  return result;
-}
-
 /** 执行复合图文对话编排（R2/R4/R6/R8/R15） */
 export async function executeFeishuCompositeChat(input: {
   binding: UserChannelBinding;
@@ -535,6 +430,10 @@ export async function executeFeishuCompositeChat(input: {
 
     let completedEvent: Extract<FeishuInternalExecuteStreamEvent, { type: 'completed' }> | null =
       null;
+    let approvalEvent: Extract<
+      FeishuInternalExecuteStreamEvent,
+      { type: 'approval_required' }
+    > | null = null;
     let failedEvent: Extract<FeishuInternalExecuteStreamEvent, { type: 'failed' }> | null = null;
 
     await consumeNdjsonStream(response, (ev) => {
@@ -547,6 +446,9 @@ export async function executeFeishuCompositeChat(input: {
             versionLabel: versionBadge,
           })
         );
+      } else if (ev.type === 'approval_required') {
+        approvalEvent = ev;
+        resolvedConversationId = ev.conversationId;
       } else if (ev.type === 'completed') {
         completedEvent = ev;
         resolvedConversationId = ev.conversationId;
@@ -554,6 +456,55 @@ export async function executeFeishuCompositeChat(input: {
         failedEvent = ev;
       }
     });
+
+    // 若命中外部写工具审批暂停，原位刷新为待审批确认卡并持久化服务端独占 token 锚点
+    if (approvalEvent !== null) {
+      const pending = approvalEvent as Extract<
+        FeishuInternalExecuteStreamEvent,
+        { type: 'approval_required' }
+      >;
+      const cardRes = buildFeishuApprovalPendingCard({
+        callId: pending.approval.callId,
+        toolName: pending.approval.toolName,
+        toolDisplayName: pending.approval.toolDisplayName,
+        serverName: pending.approval.serverName,
+        host: pending.approval.host,
+        params: pending.approval.params,
+        expiresAt: pending.approval.expiresAt,
+      });
+
+      if (!cardRes.ok) {
+        await patcher.flushTerminal(
+          buildFeishuChatFailedCard({
+            shortTitle,
+            reason: cardRes.reason,
+          })
+        );
+        return { conversationId: pending.conversationId };
+      }
+
+      await patcher.flushTerminal(cardRes.card);
+      await upsertChannelSessionAnchor(
+        {
+          userId: binding.userId,
+          channelType: 'feishu',
+          externalMessageId: pendingCardReply.messageId,
+          externalChatId: bundle.chatId,
+          anchorType: 'approval_pending',
+          conversationId: pending.conversationId,
+          payloadMeta: {
+            shortTitle,
+            approvalScope: pending.approvalScope,
+            approval: pending.approval,
+            resumeUserPrompt: userPrompt,
+            userDisplayText: bundle.combinedText || shortTitle,
+            chatType: bundle.chatType,
+          } as unknown as Prisma.InputJsonValue,
+        },
+        db
+      );
+      return { conversationId: pending.conversationId };
+    }
 
     if (failedEvent || !completedEvent) {
       const f = failedEvent as Extract<FeishuInternalExecuteStreamEvent, { type: 'failed' }> | null;
@@ -567,77 +518,21 @@ export async function executeFeishuCompositeChat(input: {
     }
 
     const done = completedEvent as Extract<FeishuInternalExecuteStreamEvent, { type: 'completed' }>;
-    const finalVersionBadge = formatVersionBadge(done.versionNumber, isImplicitRecentContinue);
-
-    // 上传成功生成图换取飞书 image_key
-    const uploadedImages = await uploadGeneratedImagesToFeishu(done.images, api, fetchFn);
-    const succeededCardImgs = uploadedImages
-      .filter((img) => img.status === 'succeeded' && Boolean(img.feishuImgKey))
-      .map((img) => ({ feishuImgKey: img.feishuImgKey! }));
-    const failedImgItems = uploadedImages
-      .filter((img) => img.status === 'failed')
-      .map((img) => ({ index: img.index, reason: img.error || '生成失败' }));
-
-    if (done.outcome === 'partial' || failedImgItems.length > 0) {
-      await patcher.flushTerminal(
-        buildFeishuChatPartialCard({
-          shortTitle,
-          copyText: done.copyText,
-          succeededImages: succeededCardImgs,
-          failedImages:
-            failedImgItems.length > 0
-              ? failedImgItems
-              : [{ index: 1, reason: '生图未成功' }],
-          conversationId: done.conversationId,
-          versionLabel: finalVersionBadge,
-          publicBaseUrl,
-        })
-      );
-    } else {
-      await patcher.flushTerminal(
-        buildFeishuChatSuccessCard({
-          shortTitle,
-          copyText: done.copyText,
-          images: succeededCardImgs,
-          citations: done.citations,
-          conversationId: done.conversationId,
-          versionLabel: finalVersionBadge,
-          saveToKbHint,
-          publicBaseUrl,
-        })
-      );
-    }
-
-    await upsertChannelSessionAnchor(
-      {
-        userId: binding.userId,
-        channelType: 'feishu',
-        externalMessageId: pendingCardReply.messageId,
-        externalChatId: bundle.chatId,
-        anchorType: failedImgItems.length > 0 ? 'chat_partial' : 'chat_result',
-        conversationId: done.conversationId,
-        channelMessageId: done.channelMessageId,
-        payloadMeta: {
-          shortTitle,
-          copyText: done.copyText,
-          citations: done.citations,
-          generatedImages: uploadedImages,
-          versionNumber: done.versionNumber,
-        } as unknown as Prisma.InputJsonValue,
-      },
-      db
-    );
-
-    // 仅当私聊开启开关且正文属于 ≤ 600 字短文案时自动附带纯文本气泡；长文默认单卡折叠（可回「发纯文本」按需索取）
-    const plainCharCount = done.copyText.replace(/\s+/g, '').length;
-    if (
-      bundle.chatType === 'p2p' &&
-      binding.p2pPlainTextBubble &&
-      done.cleanBubbleText &&
-      plainCharCount <= FEISHU_AUTO_PLAIN_BUBBLE_MAX_CHARS
-    ) {
-      await api.replyText(pendingCardReply.messageId, done.cleanBubbleText).catch(() => undefined);
-    }
+    await deliverFeishuChatCompletion({
+      binding,
+      chatId: bundle.chatId,
+      chatType: bundle.chatType,
+      targetMessageId: pendingCardReply.messageId,
+      shortTitle,
+      done,
+      isImplicitRecentContinue,
+      saveToKbHint,
+      publicBaseUrl,
+      api,
+      fetchFn,
+      db,
+      flushCardFn: (card) => patcher.flushTerminal(card),
+    });
 
     return { conversationId: done.conversationId };
   } catch (err) {

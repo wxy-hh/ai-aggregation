@@ -1,10 +1,10 @@
 /**
- * 飞书内网 Agent 流式执行编排服务（工单 04，ADR-0012 / ADR-0093）
+ * 飞书内网 Agent 流式执行编排服务（ADR-0012 / ADR-0041 / ADR-0082 / ADR-0088 / ADR-0093 / ADR-0094）
  *
  * - 复用 getDefaultToolRegistry() 并在请求级克隆包装 `image_generate`，
  *   无需改动 agent-runner.ts 核心循环即可精确捕获每张生图的 prompt/size/url/error；
- * - 强制开启 `excludeExternalTools: true`，零 Webhook / MCP 外工具挂载；
- * - 完整复用 admitAgentRequest、QuotaSession、RunRegistry（3 并发）、runAgent、ChatCompletionLifecycle；
+ * - 默认放开用户在 `/tools` 配置并启用的 Webhook / MCP 外部工具挂载，写操作自动触发审批暂停；
+ * - 完整复用 admitAgentRequest（审批验签）、QuotaSession（先预留后消耗凭证）、RunRegistry（3 并发）、runAgent（含 Fast Finish）、ChatCompletionLifecycle；
  * - 低余额或并发超限严格返回错误，绝不降级无检索裸聊（ADR-0012）。
  */
 
@@ -13,6 +13,7 @@ import {
   appendChannelConversationTurn,
   getUserChannelConversationWithMessages,
   prisma,
+  recordChannelPendingUserTurn,
   type ChannelDbClient,
   type Prisma,
 } from '@repo/db';
@@ -20,13 +21,17 @@ import {
   formatFeishuPlainCopyText,
   type Artifact,
   type ArtifactType,
+  type ChatStreamToolApproval,
+  type FeishuApprovalExecutionReceipt,
   type FeishuImageMeta,
   type FeishuInternalExecuteRequest,
   type FeishuInternalExecuteStreamEvent,
 } from '@repo/shared';
+import { ApprovalRejectedError, consumeApprovalToken } from '@/lib/agent/approval-token';
 import { createToolRegistry, type ToolRegistry } from '@/lib/agent/registry';
 import { BillingError } from '@/lib/billing/billing-errors';
 import { QuotaSession } from '@/lib/billing/quota-session';
+import { resolveFeishuPushTitle } from '@/lib/webhook/feishu-digest';
 import { getDefaultToolRegistry } from '@/app/api/chat/_lib/agent/tools';
 import {
   AGENT_MODEL,
@@ -50,8 +55,10 @@ export interface ExecuteFeishuAgentDeps {
   baseRegistry?: ToolRegistry;
   admitAgentFn?: typeof admitAgentRequest;
   reserveQuotaFn?: typeof QuotaSession.reserve;
+  consumeApprovalTokenFn?: typeof consumeApprovalToken;
   runAgentFn?: typeof runAgent;
   appendTurnFn?: typeof appendChannelConversationTurn;
+  recordPendingUserTurnFn?: typeof recordChannelPendingUserTurn;
 }
 
 export class FeishuExecutionRejectedError extends Error {
@@ -67,11 +74,12 @@ export class FeishuExecutionRejectedError extends Error {
 
 const MAX_FEISHU_BUBBLE_CHARS = 6000;
 
-/** 飞书渠道专属系统提示词：高效规划检索与生图步数、禁止虚构配图与 DSML 协议泄漏 */
+/** 飞书渠道专属系统提示词：高效规划检索与生图步数、禁止虚构配图与 DSML 协议泄漏、外部写操作如实交由审批 */
 const FEISHU_CHANNEL_SYSTEM_PROMPT = `【飞书终端输出与工具协同规范】：
 1. 当用户同时要求「查知识库/资料」与「配图/画图」时，必须在决策阶段高效分配步数：第 1 轮直接用 knowledge_search 传入精准关键词检索（无需先调 knowledge_outline，也严禁使用 query="*" 等空通配词浪费步数），拿到核心素材后，第 2 轮立即并行调用 image_generate 生成所需配图（单次最多 3 张，入参为 prompt 与 size，可选 1024x1024 / 1024x768 / 1024x576 / 768x1024，不要传 aspect_ratio）。
 2. 严禁虚构配图状态，严禁在正文中输出 <｜DSML｜...>、<|DSML|...> 或任何 XML 工具调用标记；只有当 image_generate 工具真实执行并返回成功结果后，才可在文案中提及配图已生成；若未调用或生图失败，请完整交付文字内容并在文末如实说明。
-3. 你的回答会直接渲染为飞书图文一体卡片（不是桌面网页端）。严禁在正文前写「两张配图已生成…下面是整理好的文稿，可直接复制转发」等重复元叙述寒暄，也严禁只输出「已整理在右侧工作台」而省略正文；若使用了 <artifact> 标签产出长文，请把完整排版正文直接写在 <artifact> 内，标签外仅用 1 句核心结论导语即可。`;
+3. 你的回答会直接渲染为飞书图文一体卡片（不是桌面网页端）。严禁在正文前写「两张配图已生成…下面是整理好的文稿，可直接复制转发」等重复元叙述寒暄，也严禁只输出「已整理在右侧工作台」而省略正文；若使用了 <artifact> 标签产出长文，请把完整排版正文直接写在 <artifact> 内，标签外仅用 1 句核心结论导语即可。
+4. 若用户的请求涉及调用已启用的外部 Webhook 或 MCP 写工具，请直接发起对应的工具调用（系统会自动向用户推送飞书确认卡片），严禁在未收到真实成功返回前声称「已发送」「已推送」或「已写入」。`;
 
 /** 剔除模型偶发泄漏的 DSML 工具调用原始文本（二道防线，优先匹配外层 calls/invoke 闭合块） */
 function stripLeakedDsmlMarkup(raw: string): string {
@@ -226,23 +234,36 @@ function createInstrumentedToolRegistry(
 const MAX_PRIOR_HISTORY_MESSAGES = 12;
 const MAX_PRIOR_MESSAGE_CHARS = 6000;
 
-/** 按属主查询并投影飞书会话历史消息，供多轮续接挂载上下文 */
-async function loadPriorChannelMessages(
+interface LoadedPriorChannelContext {
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  latestArtifact: { title: string; content: string } | null;
+  latestAssistantText: string | null;
+  firstUserText: string | null;
+}
+
+/** 按属主查询并投影飞书会话历史消息及最新产物，供多轮续接与飞书推送摘要复用 */
+async function loadPriorChannelContext(
   conversationId: string | null | undefined,
   userId: string,
   db: ChannelDbClient
-): Promise<Array<{ role: 'user' | 'assistant'; content: string }>> {
+): Promise<LoadedPriorChannelContext> {
+  const empty: LoadedPriorChannelContext = {
+    messages: [],
+    latestArtifact: null,
+    latestAssistantText: null,
+    firstUserText: null,
+  };
   if (!conversationId || !conversationId.startsWith('conv-')) {
-    return [];
+    return empty;
   }
   const candidateDb = db as { channelConversation?: { findFirst?: unknown } };
   if (typeof candidateDb.channelConversation?.findFirst !== 'function') {
-    return [];
+    return empty;
   }
 
   const record = await getUserChannelConversationWithMessages(userId, conversationId, db);
   if (!record || !Array.isArray(record.messages)) {
-    return [];
+    return empty;
   }
 
   const normalized: Array<{ role: 'user' | 'assistant'; content: string }> = [];
@@ -255,7 +276,81 @@ async function loadPriorChannelMessages(
       content: trimmed.slice(0, MAX_PRIOR_MESSAGE_CHARS),
     });
   }
-  return normalized;
+
+  let latestArtifact: { title: string; content: string } | null = null;
+  let latestAssistantText: string | null = null;
+  let firstUserText: string | null = null;
+
+  for (const msg of record.messages) {
+    if (!firstUserText && msg.role === 'user' && typeof msg.content === 'string' && msg.content.trim()) {
+      firstUserText = msg.content.trim();
+    }
+    if (msg.role === 'assistant') {
+      if (typeof msg.content === 'string' && msg.content.trim()) {
+        latestAssistantText = msg.content.trim();
+      }
+      const rawArtifacts = Array.isArray(msg.artifacts) ? msg.artifacts : [];
+      for (const art of rawArtifacts) {
+        if (art && typeof art === 'object') {
+          const item = art as { title?: unknown; content?: unknown };
+          if (typeof item.content === 'string' && item.content.trim()) {
+            latestArtifact = {
+              title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '飞书会话摘要',
+              content: item.content,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    messages: normalized,
+    latestArtifact,
+    latestAssistantText,
+    firstUserText,
+  };
+}
+
+/** 根据已审批工具调用结果构造确定性单步中文回执（ADR-0082 Fast Finish） */
+function buildFastFinishReceiptText(receipt: FeishuApprovalExecutionReceipt): string {
+  const label = receipt.toolDisplayName?.trim() || receipt.toolName;
+  const detail = receipt.summary?.trim();
+  if (receipt.status === 'success') {
+    return detail ? `已执行「${label}」：${detail}` : `已成功执行「${label}」。`;
+  }
+  return detail ? `执行「${label}」失败：${detail}` : `执行「${label}」未成功。`;
+}
+
+/** 构造 ADR-0088 飞书群机器人收件人正文源（优先最新产物，其次最近助手回复，最后回退当前用户输入） */
+function buildChannelFeishuPushSource(input: {
+  priorContext: LoadedPriorChannelContext;
+  requestMessages: FeishuInternalExecuteRequest['messages'];
+  userDisplayText: string;
+}): { title: string; content: string } | undefined {
+  const lastInputUser = [...input.requestMessages]
+    .reverse()
+    .find((m) => m.role === 'user' && m.content.trim());
+  const firstPrompt = input.priorContext.firstUserText ?? lastInputUser?.content ?? input.userDisplayText;
+
+  if (input.priorContext.latestArtifact) {
+    return {
+      title: input.priorContext.latestArtifact.title,
+      content: input.priorContext.latestArtifact.content,
+    };
+  }
+  const content =
+    input.priorContext.latestAssistantText ||
+    lastInputUser?.content ||
+    input.userDisplayText.trim();
+  if (!content.trim()) {
+    return undefined;
+  }
+  const title = resolveFeishuPushTitle({
+    content,
+    firstUserPrompt: firstPrompt,
+  });
+  return { title, content };
 }
 
 /** 执行飞书入站 Agent 任务并返回 NDJSON 可读流 */
@@ -268,12 +363,15 @@ export async function startFeishuInternalExecute(
     baseRegistry = getDefaultToolRegistry(),
     admitAgentFn = admitAgentRequest,
     reserveQuotaFn = QuotaSession.reserve,
+    consumeApprovalTokenFn = consumeApprovalToken,
     runAgentFn = runAgent,
     appendTurnFn = appendChannelConversationTurn,
+    recordPendingUserTurnFn = recordChannelPendingUserTurn,
   }: ExecuteFeishuAgentDeps = {}
 ): Promise<ReadableStream<Uint8Array>> {
   const admitFn = admitAgentFn;
   const reserveFn = reserveQuotaFn;
+  const consumeTokenFn = consumeApprovalTokenFn;
 
   const user = await db.user.findUnique({
     where: { id: payload.userId },
@@ -285,9 +383,42 @@ export async function startFeishuInternalExecute(
 
   const errorId = `feishu_err_${randomUUID().slice(0, 8)}`;
   const requestId = `feishu_req_${randomUUID()}`;
-  const priorHistory = await loadPriorChannelMessages(payload.conversationId, user.id, db);
-  const effectiveMessages = [...priorHistory, ...payload.messages];
+  const effectiveConversationId = payload.conversationId?.startsWith('conv-')
+    ? payload.conversationId
+    : `conv-${randomUUID()}`;
+  const effectiveApprovalScope =
+    payload.approvalScope?.trim() || `feishu:${effectiveConversationId}`;
+  const excludeExternalTools = payload.excludeExternalTools === true;
+
+  const priorContext = await loadPriorChannelContext(payload.conversationId, user.id, db);
+  let effectiveMessages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  if (payload.approvalResume) {
+    if (payload.messages.length === 0) {
+      effectiveMessages =
+        priorContext.messages.length > 0
+          ? [...priorContext.messages]
+          : [{ role: 'user', content: payload.userDisplayText || '执行已批准操作' }];
+    } else if (
+      priorContext.messages.length > 0 &&
+      priorContext.messages[priorContext.messages.length - 1]?.role === 'user'
+    ) {
+      // 审批恢复时用带媒体预处理/完整语境的本轮 user 消息替换数据库末条纯文本，避免重复喂给模型
+      effectiveMessages = [...priorContext.messages.slice(0, -1), ...payload.messages];
+    } else {
+      effectiveMessages = [...priorContext.messages, ...payload.messages];
+    }
+  } else {
+    effectiveMessages = [...priorContext.messages, ...payload.messages];
+  }
+
   const billingMessages = effectiveMessages.map((m) => ({ content: m.content }));
+  const feishuPushSource = excludeExternalTools
+    ? undefined
+    : buildChannelFeishuPushSource({
+        priorContext,
+        requestMessages: payload.messages,
+        userDisplayText: payload.userDisplayText,
+      });
 
   const capturedImages: FeishuImageMeta[] = [];
   const pendingImageEvents: FeishuInternalExecuteStreamEvent[] = [];
@@ -312,14 +443,22 @@ export async function startFeishuInternalExecute(
       requestId,
       billingMessages,
       conversationId: payload.conversationId ?? undefined,
-      approvalScope: 'feishu-phase1',
+      approvalScope: effectiveApprovalScope,
+      ...(payload.approvalResume ? { approvalResume: payload.approvalResume } : {}),
       runRegistry,
       runtimeOptions: {
-        excludeExternalTools: true,
+        excludeExternalTools,
         baseRegistry: wrappedRegistry,
       },
     });
   } catch (err) {
+    if (err instanceof ApprovalRejectedError) {
+      throw new FeishuExecutionRejectedError(
+        err.status,
+        `APPROVAL_${err.kind.toUpperCase()}`,
+        err.message
+      );
+    }
     if (err instanceof BillingError) {
       throw new FeishuExecutionRejectedError(402, err.code, err.message);
     }
@@ -374,6 +513,31 @@ export async function startFeishuInternalExecute(
     );
   }
 
+  // 一次性凭证消费放在预留与并发准入全部成功之后，确保余额不足或 429 并发满绝不误烧凭证（ADR-0041 §4）
+  if (agentAdmission.verifiedResume) {
+    try {
+      await consumeTokenFn(agentAdmission.verifiedResume.nonce);
+    } catch (err) {
+      run.finalize('failed');
+      await reservedSession
+        .release({ reason: '审批凭证一次性消费失败', meterType: 'tokens' })
+        .catch(() => undefined);
+      await agentAdmission.scope.release();
+      if (err instanceof ApprovalRejectedError) {
+        throw new FeishuExecutionRejectedError(
+          err.status,
+          `APPROVAL_${err.kind.toUpperCase()}`,
+          err.message
+        );
+      }
+      throw new FeishuExecutionRejectedError(
+        503,
+        'APPROVAL_UNAVAILABLE',
+        '审批服务暂时不可用，该操作未执行，请稍后重试'
+      );
+    }
+  }
+
   const encoder = new TextEncoder();
 
   return new ReadableStream<Uint8Array>({
@@ -386,7 +550,7 @@ export async function startFeishuInternalExecute(
         userId: user.id,
         requestId,
         errorId,
-        conversationId: payload.conversationId ?? null,
+        conversationId: effectiveConversationId,
         effectiveProvider: AGENT_PROVIDER,
         modelName: AGENT_MODEL,
         messages: effectiveMessages,
@@ -421,6 +585,19 @@ export async function startFeishuInternalExecute(
           errorId,
           runtime: agentAdmission.scope,
           thinking: Boolean(payload.thinking),
+          approvalScope: effectiveApprovalScope,
+          ...(feishuPushSource ? { feishuPushSource } : {}),
+          ...(payload.approvalResume && agentAdmission.verifiedResume
+            ? {
+                resume: {
+                  callId: payload.approvalResume.callId,
+                  toolName: payload.approvalResume.toolName,
+                  params: agentAdmission.verifiedResume.effectiveParams,
+                  hasPendingSteps: agentAdmission.verifiedResume.hasPendingSteps,
+                },
+                enablePlanning: false,
+              }
+            : {}),
           onFinish: async (fact: StreamCompletionFact) => {
             await lifecycle.complete(completionContext, fact);
             return lifecycle.terminalEvent()!;
@@ -430,6 +607,8 @@ export async function startFeishuInternalExecute(
         let textAccum = '';
         let copyEmitted = false;
         let expectedImagesCount = 0;
+        let capturedApproval: ChatStreamToolApproval | null = null;
+        let resumedToolResult: FeishuApprovalExecutionReceipt | null = null;
         const citationTitles = new Set<string>();
         const capturedArtifacts = new Map<string, Artifact>();
         const flushPendingImageEvents = () => {
@@ -444,6 +623,12 @@ export async function startFeishuInternalExecute(
 
           if (ev.type === 'text-delta' && typeof ev.text === 'string') {
             textAccum += ev.text;
+          } else if (
+            ev.type === 'tool_approval_request' &&
+            ev.approval &&
+            typeof ev.approval === 'object'
+          ) {
+            capturedApproval = ev.approval as ChatStreamToolApproval;
           } else if (ev.type === 'artifact_start' && ev.artifact && typeof ev.artifact === 'object') {
             const art = ev.artifact as {
               id?: unknown;
@@ -506,7 +691,7 @@ export async function startFeishuInternalExecute(
                 copyEmitted = true;
                 emit({
                   type: 'stage_copy_ready',
-                  conversationId: payload.conversationId ?? '',
+                  conversationId: effectiveConversationId,
                   copyText: textAccum.trim(),
                   expectedImageCount: expectedImagesCount,
                 });
@@ -514,6 +699,29 @@ export async function startFeishuInternalExecute(
             }
           } else if (ev.type === 'tool_result') {
             flushPendingImageEvents();
+            if (
+              payload.approvalResume &&
+              typeof ev.callId === 'string' &&
+              ev.callId === payload.approvalResume.callId
+            ) {
+              resumedToolResult = {
+                callId: ev.callId,
+                toolName:
+                  typeof ev.name === 'string' && ev.name.trim()
+                    ? ev.name
+                    : payload.approvalResume.toolName,
+                ...(typeof ev.displayName === 'string' && ev.displayName.trim()
+                  ? { toolDisplayName: ev.displayName.trim() }
+                  : {}),
+                ...(typeof ev.serverName === 'string' && ev.serverName.trim()
+                  ? { serverName: ev.serverName.trim() }
+                  : {}),
+                status: ev.status === 'success' ? 'success' : 'failed',
+                summary: typeof ev.summary === 'string' ? ev.summary : '',
+                ...(typeof ev.durationMs === 'number' ? { durationMs: ev.durationMs } : {}),
+                fastFinish: false,
+              };
+            }
             const rawCits = ev.citations;
             const citList = Array.isArray(rawCits)
               ? rawCits
@@ -543,6 +751,48 @@ export async function startFeishuInternalExecute(
 
         flushPendingImageEvents();
 
+        // 分支 1：触发了外部工具审批暂停（含首次暂停与多步恢复后的二次暂停）
+        if (capturedApproval !== null) {
+          const pendingApproval: ChatStreamToolApproval = capturedApproval;
+          let activeConversationId = effectiveConversationId;
+
+          if (!payload.approvalResume) {
+            const savedUserTurn = await recordPendingUserTurnFn(
+              {
+                userId: user.id,
+                channelType: 'feishu',
+                conversationId: effectiveConversationId,
+                externalChatId: payload.externalChatId,
+                chatType: payload.chatType,
+                userContent: payload.userDisplayText,
+              },
+              db
+            );
+            activeConversationId = savedUserTurn.conversation.id;
+          } else if (resumedToolResult !== null) {
+            const stepReceipt = resumedToolResult as FeishuApprovalExecutionReceipt;
+            await appendTurnFn(
+              {
+                userId: user.id,
+                channelType: 'feishu',
+                conversationId: activeConversationId,
+                externalChatId: payload.externalChatId,
+                chatType: payload.chatType,
+                assistantContent: buildFastFinishReceiptText(stepReceipt),
+              },
+              db
+            );
+          }
+
+          emit({
+            type: 'approval_required',
+            conversationId: activeConversationId,
+            approvalScope: effectiveApprovalScope,
+            approval: pendingApproval,
+          });
+          return;
+        }
+
         const finalText = stripLeakedDsmlMarkup(textAccum);
         const finalizedArtifacts: Artifact[] = Array.from(capturedArtifacts.values())
           .map((a) => ({
@@ -553,6 +803,47 @@ export async function startFeishuInternalExecute(
           .filter((a) => a.content.trim().length > 0);
         const hasSucceededImages = capturedImages.some((i) => i.status === 'succeeded');
         const hasFailedImages = capturedImages.some((i) => i.status === 'failed');
+
+        // 分支 2：ADR-0082 Fast Finish 单步写操作零模型直出（无 text-delta，基于 tool_result 产出确定性回执）
+        if (
+          payload.approvalResume &&
+          resumedToolResult !== null &&
+          !finalText &&
+          finalizedArtifacts.length === 0 &&
+          !hasSucceededImages
+        ) {
+          const baseReceipt = resumedToolResult as FeishuApprovalExecutionReceipt;
+          const fastReceipt: FeishuApprovalExecutionReceipt = {
+            ...baseReceipt,
+            fastFinish: true,
+          };
+          const receiptText = buildFastFinishReceiptText(fastReceipt);
+          const saved = await appendTurnFn(
+            {
+              userId: user.id,
+              channelType: 'feishu',
+              conversationId: effectiveConversationId,
+              externalChatId: payload.externalChatId,
+              chatType: payload.chatType,
+              assistantContent: receiptText,
+            },
+            db
+          );
+
+          emit({
+            type: 'completed',
+            conversationId: saved.conversation.id,
+            channelMessageId: saved.assistantMessage.id,
+            versionNumber: saved.versionNumber,
+            copyText: receiptText,
+            cleanBubbleText: buildCleanFeishuBubbleText(receiptText),
+            images: [],
+            citations: [],
+            outcome: fastReceipt.status === 'success' ? 'success' : 'partial',
+            approvalExecution: fastReceipt,
+          });
+          return;
+        }
 
         if (!finalText && finalizedArtifacts.length === 0 && !hasSucceededImages) {
           emit({
@@ -578,10 +869,13 @@ export async function startFeishuInternalExecute(
           {
             userId: user.id,
             channelType: 'feishu',
-            conversationId: payload.conversationId ?? undefined,
+            conversationId: payload.approvalResume
+              ? effectiveConversationId
+              : (payload.conversationId ?? undefined),
             externalChatId: payload.externalChatId,
             chatType: payload.chatType,
-            userContent: payload.userDisplayText,
+            // 审批恢复请求不再重复落库 user 消息，仅追加助手交付
+            ...(payload.approvalResume ? {} : { userContent: payload.userDisplayText }),
             assistantContent: dbAssistantContent,
             assistantAttachments: capturedImages as unknown as Prisma.InputJsonValue,
             assistantArtifacts: finalizedArtifacts as unknown as Prisma.InputJsonValue,
@@ -600,6 +894,9 @@ export async function startFeishuInternalExecute(
           images: capturedImages,
           citations: Array.from(citationTitles),
           outcome: resolvedOutcome,
+          ...(resumedToolResult !== null
+            ? { approvalExecution: resumedToolResult as FeishuApprovalExecutionReceipt }
+            : {}),
         });
       } catch (err) {
         emit({

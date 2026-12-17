@@ -1,8 +1,9 @@
 /**
- * Worker ↔ Web 内网受保护流式执行与局部补画协议定义 (PRD-06 / ADR-0093)
+ * Worker ↔ Web 内网受保护流式执行与局部补画协议定义 (PRD-06 / ADR-0093 / ADR-0094)
  */
 
-import type { WireMessage } from '../chat-wire-contract';
+import type { ChatStreamToolApproval } from '../chat-stream-contract';
+import type { ApprovalResumePayload, WireMessage } from '../chat-wire-contract';
 
 export interface FeishuImageMeta {
   index: number;
@@ -13,6 +14,19 @@ export interface FeishuImageMeta {
   feishuImgKey?: string;
   error?: string;
   retryCount: number;
+}
+
+/** 飞书审批恢复后的工具执行回执摘要 */
+export interface FeishuApprovalExecutionReceipt {
+  callId: string;
+  toolName: string;
+  toolDisplayName?: string;
+  serverName?: string;
+  host?: string;
+  status: 'success' | 'failed';
+  summary: string;
+  durationMs?: number;
+  fastFinish: boolean;
 }
 
 export interface FeishuInternalExecuteRequest {
@@ -27,6 +41,12 @@ export interface FeishuInternalExecuteRequest {
   userDisplayText: string;
   /** 是否要求深度思考 */
   thinking?: boolean;
+  /** 审批凭证绑定的作用域（默认绑定渠道会话） */
+  approvalScope?: string;
+  /** 飞书远程批准后回传的一次性恢复载荷（ADR-0041 / ADR-0094） */
+  approvalResume?: ApprovalResumePayload;
+  /** 显式屏蔽外部 Webhook / MCP 工具的调试开关（Phase 2A 默认放开） */
+  excludeExternalTools?: boolean;
 }
 
 export type FeishuInternalExecuteStreamEvent =
@@ -51,6 +71,12 @@ export type FeishuInternalExecuteStreamEvent =
       image: FeishuImageMeta;
     }
   | {
+      type: 'approval_required';
+      conversationId: string;
+      approvalScope: string;
+      approval: ChatStreamToolApproval;
+    }
+  | {
       type: 'completed';
       conversationId: string;
       channelMessageId: string;
@@ -60,6 +86,7 @@ export type FeishuInternalExecuteStreamEvent =
       images: FeishuImageMeta[];
       citations: string[];
       outcome: 'success' | 'partial';
+      approvalExecution?: FeishuApprovalExecutionReceipt;
     }
   | {
       type: 'failed';

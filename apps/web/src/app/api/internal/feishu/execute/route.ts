@@ -9,23 +9,41 @@ import {
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const executeRequestSchema = z.object({
-  userId: z.string().min(1),
-  conversationId: z.string().nullable().optional(),
-  externalChatId: z.string().min(1),
-  chatType: z.enum(['p2p', 'group', 'web']),
-  isImplicitRecentContinue: z.boolean().optional(),
-  userDisplayText: z.string(),
-  thinking: z.boolean().optional(),
-  messages: z
-    .array(
+const executeRequestSchema = z
+  .object({
+    userId: z.string().min(1),
+    conversationId: z.string().nullable().optional(),
+    externalChatId: z.string().min(1),
+    chatType: z.enum(['p2p', 'group', 'web']),
+    isImplicitRecentContinue: z.boolean().optional(),
+    userDisplayText: z.string(),
+    thinking: z.boolean().optional(),
+    approvalScope: z.string().trim().max(200).optional(),
+    excludeExternalTools: z.boolean().optional(),
+    approvalResume: z
+      .object({
+        token: z.string().min(1),
+        callId: z.string().min(1),
+        toolName: z.string().min(1),
+        params: z.record(z.unknown()),
+      })
+      .optional(),
+    messages: z.array(
       z.object({
         role: z.enum(['user', 'assistant', 'system']),
         content: z.string(),
       })
-    )
-    .min(1),
-});
+    ),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.approvalResume && data.messages.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messages'],
+        message: '非审批恢复请求必须提供至少一条消息',
+      });
+    }
+  });
 
 /** 内网受保护飞书 Agent 流式执行端点（NDJSON） */
 export async function POST(request: Request) {

@@ -396,11 +396,12 @@ export function FeishuConnectModal({
         </div>
 
         <div
+          data-testid="feishu-drawer-header"
           onPointerDown={handleDrawerPointerDown}
           onPointerMove={handleDrawerPointerMove}
           onPointerUp={handleDrawerPointerUp}
           onPointerCancel={handleDrawerPointerCancel}
-          className="px-6 pt-2 lg:px-7 lg:pt-6"
+          className="touch-none select-none px-6 pt-2 lg:px-7 lg:pt-6"
         >
           <DialogHeader className="text-left">
             <DialogTitle className="font-heading text-xl font-bold tracking-tight text-foreground">

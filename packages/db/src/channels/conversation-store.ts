@@ -52,7 +52,12 @@ export interface UpsertChannelSessionAnchorInput {
     | 'ingest_undone'
     | 'chat_result'
     | 'chat_partial'
-    | 'chat_failed';
+    | 'chat_failed'
+    | 'approval_pending'
+    | 'approval_executing'
+    | 'approval_executed'
+    | 'approval_rejected'
+    | 'approval_expired';
   conversationId?: string | null;
   channelMessageId?: string | null;
   kbId?: string | null;
@@ -321,4 +326,116 @@ export async function updateUserChannelMessageAttachments(
     data: { attachments },
   });
   return true;
+}
+
+export interface RecordPendingUserTurnInput {
+  userId: string;
+  channelType: ChannelType;
+  conversationId?: string | null;
+  externalChatId?: string | null;
+  chatType?: 'p2p' | 'group' | 'web';
+  title?: string;
+  userContent?: string;
+  userAttachments?: Prisma.InputJsonValue;
+}
+
+export interface RecordPendingUserTurnResult {
+  conversation: ChannelConversation;
+  userMessage: ChannelMessage | null;
+}
+
+/**
+ * 在工具触发审批暂停时仅落库会话与用户消息，避免提前写入假助手占位污染后续恢复上下文
+ */
+export async function recordChannelPendingUserTurn(
+  input: RecordPendingUserTurnInput,
+  db: ChannelDbClient = prisma
+): Promise<RecordPendingUserTurnResult> {
+  return db.$transaction(async (tx) => {
+    let existing: ChannelConversation | null = null;
+    if (input.conversationId) {
+      existing = await tx.channelConversation.findFirst({
+        where: { id: input.conversationId, userId: input.userId },
+      });
+    }
+
+    let conversation: ChannelConversation;
+    if (existing) {
+      conversation = await tx.channelConversation.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.externalChatId ? { externalChatId: input.externalChatId } : {}),
+        },
+      });
+    } else {
+      const newId = input.conversationId?.startsWith('conv-')
+        ? input.conversationId
+        : createChannelConversationId();
+      const safeTitle =
+        (input.title || input.userContent || '新对话').replace(/\s+/g, ' ').trim().slice(0, 40) ||
+        '新对话';
+      conversation = await tx.channelConversation.create({
+        data: {
+          id: newId,
+          userId: input.userId,
+          channelType: input.channelType,
+          externalChatId: input.externalChatId ?? null,
+          chatType: input.chatType ?? 'p2p',
+          title: safeTitle,
+          version: 1,
+        },
+      });
+    }
+
+    let userMessage: ChannelMessage | null = null;
+    if (input.userContent !== undefined && input.userContent.trim().length > 0) {
+      userMessage = await tx.channelMessage.create({
+        data: {
+          conversationId: conversation.id,
+          role: 'user',
+          content: input.userContent,
+          attachments: input.userAttachments ?? [],
+          artifacts: [],
+          citations: [],
+        },
+      });
+    }
+
+    return { conversation, userMessage };
+  });
+}
+
+export interface TransitionUserChannelAnchorInput {
+  userId: string;
+  channelType: ChannelType;
+  externalMessageId: string;
+  expectedAnchorTypes: Array<UpsertChannelSessionAnchorInput['anchorType']>;
+  nextAnchorType: UpsertChannelSessionAnchorInput['anchorType'];
+  payloadMeta?: Prisma.InputJsonValue;
+}
+
+/**
+ * 原子条件迁移渠道锚点状态（CAS），用于飞书审批防重与并发抢占控制
+ */
+export async function transitionUserChannelSessionAnchor(
+  input: TransitionUserChannelAnchorInput,
+  db: ChannelDbClient = prisma
+): Promise<{ updated: boolean; count: number }> {
+  const result = await db.channelSessionAnchor.updateMany({
+    where: {
+      userId: input.userId,
+      channelType: input.channelType,
+      externalMessageId: input.externalMessageId,
+      anchorType: { in: input.expectedAnchorTypes },
+    },
+    data: {
+      anchorType: input.nextAnchorType,
+      ...(input.payloadMeta !== undefined ? { payloadMeta: input.payloadMeta } : {}),
+    },
+  });
+
+  return {
+    updated: result.count > 0,
+    count: result.count,
+  };
 }

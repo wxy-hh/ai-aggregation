@@ -45,12 +45,22 @@ export const FEISHU_PERSONAL_TENANT_ERROR_MESSAGE =
 /** 默认懒创建知识库名称（DefaultKbSelfHealing） */
 export const DEFAULT_FEISHU_INBOX_KB_NAME = '飞书收件箱';
 
-/** Worker 与 Web 间 Redis 同步与健康心跳键契约 */
+/** Worker 与 Web 间 Redis 同步、健康心跳与审批防重锁键契约 */
 export const FEISHU_REDIS_KEYS = {
   bindingEvents: 'feishu:binding:events',
   healthKey: (bindingId: string) => `feishu:binding:health:${bindingId}`,
   welcomeKey: (bindingId: string, targetId: string) => `feishu:welcome:${bindingId}:${targetId}`,
+  approvalLockKey: (bindingId: string, externalMessageId: string) =>
+    `feishu:approval:lock:${bindingId}:${externalMessageId}`,
 } as const;
+
+/** 飞书卡片按钮回调载荷（严禁包含审批 HMAC token 等敏感凭据，ADR-0094） */
+export interface FeishuApprovalCardCallbackValue {
+  v: 1;
+  kind: 'approval';
+  decision: 'approve' | 'reject';
+  callId: string;
+}
 
 /** 飞书绑定事件类型 */
 export type FeishuBindingSyncAction = 'upsert' | 'delete';

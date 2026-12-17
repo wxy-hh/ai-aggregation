@@ -41,6 +41,7 @@ export type FeishuRouteCategory =
   | 'chat_natural'
   | 'correction_ingest'
   | 'shortcut_chat_result'
+  | 'approval_text_decision'
   | 'shortcut_system'
   | 'unsupported_voice';
 
@@ -52,7 +53,12 @@ export type FeishuReplyAnchorType =
   | 'ingest_undone'
   | 'chat_result'
   | 'chat_partial'
-  | 'chat_failed';
+  | 'chat_failed'
+  | 'approval_pending'
+  | 'approval_executing'
+  | 'approval_executed'
+  | 'approval_rejected'
+  | 'approval_expired';
 
 export interface FeishuRouteItem {
   kind: FeishuInboundMessageKind;
@@ -112,6 +118,8 @@ export interface FeishuRouteDecision {
   isInImageTextEditRequest: boolean;
   correctionAction?: IngestCorrectionAction;
   chatResultShortcut?: ChatResultShortcutAction;
+  /** 引用审批卡回复文字兜底的决策动作（批准 / 拒绝） */
+  approvalDecision?: 'approve' | 'reject';
   systemShortcut?: SystemShortcutAction;
   strippedText: string;
   urls: string[];
@@ -433,6 +441,33 @@ function parseChatResultShortcut(
   return null;
 }
 
+const APPROVAL_ANCHOR_TYPES = new Set<FeishuReplyAnchorType>([
+  'approval_pending',
+  'approval_executing',
+  'approval_executed',
+  'approval_rejected',
+  'approval_expired',
+]);
+
+/** 解析引用审批卡片的文字兜底指令（批准 / 拒绝），用于兼容未启用卡片按钮回调的旧应用 */
+export function parseApprovalTextDecision(
+  text: string,
+  anchorType: FeishuReplyAnchorType
+): 'approve' | 'reject' | null {
+  if (!APPROVAL_ANCHOR_TYPES.has(anchorType)) {
+    return null;
+  }
+  const normalized = text.trim().replace(/[。.!！?？\s]+$/gu, '');
+  if (!normalized) return null;
+  if (/^(?:批准|批准执行|确认|确认执行|同意|同意执行|通过|允许|执行)$/u.test(normalized)) {
+    return 'approve';
+  }
+  if (/^(?:拒绝|拒绝执行|取消|取消执行|不同意|不执行|驳回)$/u.test(normalized)) {
+    return 'reject';
+  }
+  return null;
+}
+
 /** 从带 URL 的消息中剥离 URL 后的其余提示语（兼容 HTML 实体版与已截断链接） */
 function stripUrlsFromText(text: string, urls: string[]): string {
   let result = text;
@@ -491,6 +526,21 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
 
   // R11 / R12：引用历史卡片时的确定性快捷指令优先
   if (input.replyToAnchorType) {
+    const approvalDecision = parseApprovalTextDecision(trimmedText, input.replyToAnchorType);
+    if (approvalDecision) {
+      return {
+        rule: 'R12',
+        category: 'approval_text_decision',
+        ownerGuard,
+        matchedKb: null,
+        alsoIngestInBackground: false,
+        isInImageTextEditRequest: false,
+        approvalDecision,
+        strippedText: trimmedText,
+        urls: input.urls,
+      };
+    }
+
     const correction = parseIngestCorrection(trimmedText, input.replyToAnchorType, knowledgeBases);
     if (correction) {
       return {

@@ -158,6 +158,8 @@ describe('/channels 工作台四态与扫码五态交互', () => {
     await waitFor(() => {
       expect(screen.getByTestId('feishu-status-badge')).toHaveTextContent('实时在线');
       expect(screen.getByText('cli_a1****7890', { exact: false })).toBeInTheDocument();
+      expect(screen.getByTestId('channels-remote-approval-banner')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: '管理外部工具' })).toHaveAttribute('href', '/tools');
     });
 
     // 实时切换默认知识库并在途禁用选择器

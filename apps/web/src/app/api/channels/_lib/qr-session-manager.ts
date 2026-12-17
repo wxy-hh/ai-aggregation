@@ -111,6 +111,9 @@ function buildFeishuAppRegistrationOptions(
           ],
         },
       },
+      callbacks: {
+        items: ['card.action.trigger'],
+      },
     },
     ...(existingAppId ? { appId: existingAppId } : {}),
     createOnly: false,

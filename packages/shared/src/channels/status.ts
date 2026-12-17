@@ -90,7 +90,6 @@ export function isFeishuPersonalTenantError(code: unknown): boolean {
 }
 
 const FEISHU_PENDING_APPROVAL_ERROR_CODES = new Set([
-  10002,
   10004,
   10013,
   220001,

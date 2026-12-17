@@ -4,8 +4,14 @@ import {
   FEISHU_CARD_SAFE_MAX_BYTES,
   FEISHU_CARD_SUMMARY_MAX_CHARS,
   buildCardImageElements,
+  buildFeishuApprovalExecutedCard,
+  buildFeishuApprovalExecutingCard,
+  buildFeishuApprovalExpiredCard,
+  buildFeishuApprovalPendingCard,
+  buildFeishuApprovalRejectedCard,
   buildFeishuChatPartialCard,
   buildFeishuChatSuccessCard,
+  buildFeishuHelpCard,
   buildFeishuIngestFailedCard,
   buildFeishuIngestSuccessCard,
   checkOwnerOnlyGroupGuard,
@@ -13,6 +19,7 @@ import {
   formatFeishuPlainCopyText,
   matchKnowledgeBaseByName,
   measureFeishuCardPayloadBytes,
+  parseApprovalTextDecision,
   resolveChannelSessionMount,
   routeFeishuInboundBundle,
   truncateCardSummary,
@@ -741,5 +748,115 @@ describe('飞书 Interactive Card JSON 2.0 渲染契约', () => {
     });
     expect(r8Save.rule).toBe('R8');
     expect(r8Save.alsoIngestInBackground).toBe(true);
+  });
+
+  it('Phase 2A 远程审批：五态审批卡 JSON 2.0 按钮回调结构、26KB 参数超限阻断及文字兜底路由', () => {
+    // 1. 待审批卡：含完整参数（绝不塞 token）、JSON 2.0 column_set 回调按钮与帮助卡文案
+    const expiresAt = Date.UTC(2026, 11, 17, 10, 30, 0);
+    const pendingRes = buildFeishuApprovalPendingCard({
+      callId: 'call_ok_1',
+      toolName: 'wh_notify',
+      toolDisplayName: '飞书群播报',
+      host: 'open.feishu.cn',
+      params: { text: '版本发布通知：今日 18:00 上线' },
+      expiresAt,
+      retryNotice: '账户余额不足，充值后可继续点击批准',
+    });
+    expect(pendingRes.ok).toBe(true);
+    if (pendingRes.ok) {
+      const jsonStr = JSON.stringify(pendingRes.card);
+      expect(pendingRes.card.schema).toBe('2.0');
+      expect(pendingRes.card.config.update_multi).toBe(true);
+      expect(pendingRes.card.header.template).toBe('yellow');
+      expect(jsonStr).toContain('approval_approve');
+      expect(jsonStr).toContain('approval_reject');
+      expect(jsonStr).toContain('"kind":"approval"');
+      expect(jsonStr).toContain('"callId":"call_ok_1"');
+      expect(jsonStr).toContain('账户余额不足');
+      expect(jsonStr).not.toContain('hmac_secret_token');
+    }
+
+    // 2. 长参数（>600 字）放入 collapsible_panel 保持完整展示；超 26 KB 返回 ok: false 绝不截断
+    const mediumParams = { body: 'A'.repeat(700) };
+    const mediumRes = buildFeishuApprovalPendingCard({
+      callId: 'call_med',
+      toolName: 'mcp_write_doc',
+      serverName: 'Notion Workspace',
+      host: 'api.notion.com',
+      params: mediumParams,
+      expiresAt,
+    });
+    expect(mediumRes.ok).toBe(true);
+    if (mediumRes.ok) {
+      expect(JSON.stringify(mediumRes.card)).toContain('collapsible_panel');
+      expect(JSON.stringify(mediumRes.card)).toContain('A'.repeat(700));
+    }
+
+    const hugeRes = buildFeishuApprovalPendingCard({
+      callId: 'call_huge',
+      toolName: 'wh_huge',
+      host: 'api.example.com',
+      params: { huge: 'X'.repeat(30 * 1024) },
+      expiresAt,
+    });
+    expect(hugeRes.ok).toBe(false);
+
+    // 3. 执行中 / 已执行 / 已拒绝 / 已失效四态卡片及帮助卡
+    const executingCard = buildFeishuApprovalExecutingCard({
+      toolDisplayName: '飞书群播报',
+      host: 'open.feishu.cn',
+    });
+    expect(executingCard.header.template).toBe('blue');
+
+    const executedCard = buildFeishuApprovalExecutedCard({
+      toolDisplayName: 'Notion 写入',
+      serverName: 'Notion Workspace',
+      host: 'api.notion.com',
+      status: 'success',
+      summary: '已创建周报页面',
+      durationMs: 1200,
+      conversationId: 'conv-exec-1',
+      publicBaseUrl: 'https://www.chunfen.ink',
+    });
+    expect(executedCard.header.template).toBe('green');
+    expect(JSON.stringify(executedCard)).toContain('/chat?historyId=conv-exec-1');
+
+    const rejectedCard = buildFeishuApprovalRejectedCard({
+      toolDisplayName: '飞书群播报',
+      host: 'open.feishu.cn',
+    });
+    expect(rejectedCard.header.template).toBe('grey');
+    expect(JSON.stringify(rejectedCard)).toContain('未产生任何外部写入');
+
+    const expiredCard = buildFeishuApprovalExpiredCard({
+      toolDisplayName: '飞书群播报',
+      host: 'open.feishu.cn',
+      reason: '超过 10 分钟有效期',
+    });
+    expect(expiredCard.header.template).toBe('grey');
+    expect(JSON.stringify(expiredCard)).toContain('超过 10 分钟有效期');
+
+    expect(JSON.stringify(buildFeishuHelpCard())).toContain('批准 / 拒绝');
+
+    // 4. 文字回复兜底路由与纯函数校验
+    expect(parseApprovalTextDecision('批准执行！', 'approval_pending')).toBe('approve');
+    expect(parseApprovalTextDecision('拒绝。', 'approval_executed')).toBe('reject');
+    expect(parseApprovalTextDecision('批准', 'chat_result')).toBeNull();
+
+    const textApproveRoute = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '同意' }],
+      combinedText: '同意',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'approval_pending',
+    });
+    expect(textApproveRoute.category).toBe('approval_text_decision');
+    expect(textApproveRoute.approvalDecision).toBe('approve');
   });
 });
