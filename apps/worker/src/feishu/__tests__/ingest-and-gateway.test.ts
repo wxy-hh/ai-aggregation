@@ -697,4 +697,101 @@ describe('FeishuGatewayManager 与入库/群聊守卫链路', () => {
       '@土豆姐Lauren的那些神级提示词 https://mp.weixin.qq.com/s/demo'
     );
   });
+
+  it('首次添加机器人进入私聊或新绑定完成时幂等发送 4 行帮助速查卡，二次进入不重复发送', async () => {
+    const redis = createMemoryRedis();
+    const binding = makeBinding();
+    const sentToChats: Array<{ chatId: string; card: unknown }> = [];
+    const sentToOpenIds: Array<{ openId: string; card: unknown }> = [];
+    const baseBot = createFakeBotApi().api;
+
+    const botApi: FeishuBotApi = {
+      ...baseBot,
+      async sendCardToChat(chatId, card) {
+        sentToChats.push({ chatId, card });
+        return { messageId: `om_welcome_chat_${sentToChats.length}` };
+      },
+      async sendCardToOpenId(openId, card) {
+        sentToOpenIds.push({ openId, card });
+        return { messageId: `om_welcome_open_${sentToOpenIds.length}` };
+      },
+    };
+
+    const manager = new FeishuGatewayManager({
+      redis,
+      loadConnectedBindings: async () => [binding],
+      findBindingById: async () => binding,
+      decryptSecretFn: () => 'plain-secret',
+      createWsClientFn: () => ({
+        start: vi.fn(async () => {}),
+        close: vi.fn(async () => {}),
+      }),
+      createBotApiFn: () => botApi,
+      dispatchBundleFn: vi.fn(async () => {}),
+      healthIntervalMs: 60_000,
+    });
+
+    await manager.start();
+
+    // 1. 已有历史消息（非首次进入）跳过
+    const revisit = await manager.handleBotP2pEnteredEvent('bind-1', {
+      chat_id: 'oc_p2p_1',
+      operator_id: { open_id: 'ou_owner' },
+      last_message_id: 'om_prev_1',
+    });
+    expect(revisit.sent).toBe(false);
+    expect(revisit.skippedReason).toBe('not_first_visit');
+
+    // 2. 非属主进入跳过
+    const stranger = await manager.handleBotP2pEnteredEvent('bind-1', {
+      chat_id: 'oc_p2p_stranger',
+      operator_id: { open_id: 'ou_other' },
+    });
+    expect(stranger.sent).toBe(false);
+    expect(stranger.skippedReason).toBe('non_owner');
+
+    // 3. 属主首次进入单聊（无 last_message_id）发送帮助卡并加锁
+    const firstEnter = await manager.handleBotP2pEnteredEvent('bind-1', {
+      chat_id: 'oc_p2p_1',
+      operator_id: { open_id: 'ou_owner' },
+    });
+    expect(firstEnter.sent).toBe(true);
+    expect(sentToChats).toHaveLength(1);
+    expect(JSON.stringify(sentToChats[0]?.card)).toContain('4 步速查');
+
+    // 4. 重复进入事件或随后新绑定同步事件均命中同一幂等键，不再重复发卡
+    const dupEnter = await manager.handleBotP2pEnteredEvent('bind-1', {
+      chat_id: 'oc_p2p_1',
+      operator_id: { open_id: 'ou_owner' },
+    });
+    expect(dupEnter.sent).toBe(false);
+    expect(dupEnter.skippedReason).toBe('already_sent');
+
+    await manager.handleSyncMessage(
+      JSON.stringify({
+        action: 'upsert',
+        bindingId: 'bind-1',
+        userId: 'user-owner',
+        at: Date.now(),
+        isNewBinding: true,
+      })
+    );
+    expect(sentToOpenIds).toHaveLength(0);
+
+    // 5. 若是全新绑定首次同步（尚未进入单聊），主动通过 openId 下发一次欢迎卡
+    await redis.del('feishu:welcome:bind-1:ou_owner');
+    await manager.handleSyncMessage(
+      JSON.stringify({
+        action: 'upsert',
+        bindingId: 'bind-1',
+        userId: 'user-owner',
+        at: Date.now(),
+        isNewBinding: true,
+      })
+    );
+    expect(sentToOpenIds).toHaveLength(1);
+    expect(sentToOpenIds[0]?.openId).toBe('ou_owner');
+
+    await manager.stop();
+  });
 });

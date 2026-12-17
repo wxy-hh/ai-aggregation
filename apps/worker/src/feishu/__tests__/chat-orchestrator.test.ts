@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChannelDbClient, UserChannelBinding } from '@repo/db';
 import type { FeishuInternalExecuteStreamEvent } from '@repo/shared';
+import type { StorageProvider } from '@repo/storage';
 import { dispatchFeishuBundle } from '../dispatcher';
 import type { FeishuBotApi, FeishuMessageBundle } from '../types';
 
@@ -468,5 +469,316 @@ describe('工单 04：飞书复合图文对话编排与半成功局部补画', (
     expect(bot.patchedCards).toHaveLength(1);
     expect(JSON.stringify(bot.patchedCards[0]?.card)).toContain('collapsible_panel');
     expect(bot.repliedTexts).toHaveLength(0);
+  });
+
+  it('R4/R6/R8 显式「并入库」触发后台入库且 R8 提取合并转发内嵌图片视觉描述（不重复扣 VLM 额度）', async () => {
+    const bot = createFakeBot();
+    const bgRoutes: string[] = [];
+    let capturedPrompt = '';
+
+    bot.api.getMergeForwardChildren = vi.fn(async () => [
+      { id: 'om_sub_1', senderName: '产品经理', msgType: 'text', content: JSON.stringify({ text: '看下这张原型图' }) },
+      { id: 'om_sub_2', senderName: '设计师', msgType: 'image', content: JSON.stringify({ image_key: 'img_sub_1' }) },
+    ]);
+
+    const fakeDb = {
+      knowledgeBase: { findMany: vi.fn(async () => []) },
+      channelConversation: { findFirst: vi.fn(async () => null) },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async () => null),
+        upsert: vi.fn(async () => ({})),
+      },
+    } as unknown as ChannelDbClient;
+
+    const mockFetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+      capturedPrompt = body.messages[0]!.content;
+      return makeNdjsonResponse([
+        {
+          type: 'completed',
+          conversationId: 'conv-r8-1',
+          channelMessageId: 'cm-r8-1',
+          versionNumber: 1,
+          copyText: '已整理含截图信息的会议纪要并同步存入知识库。',
+          cleanBubbleText: '已整理含截图信息的会议纪要并同步存入知识库。',
+          images: [],
+          citations: [],
+          outcome: 'success',
+        },
+      ]);
+    });
+
+    const analyzeVisionFn = vi.fn(async () => ({
+      summary: '蓝色渐变仪表盘设计草图',
+      styleTags: ['极简'],
+      ocrText: 'Q4 数据看板',
+      markdown: '蓝色渐变仪表盘设计草图，含 Q4 数据看板字样。',
+      provider: 'siliconflow' as const,
+      model: 'qwen-vl',
+    }));
+
+    // 1. R8 合并转发含图片 + 「并入库」
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-r8-vision-save',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '整理成会议纪要并入库',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: true,
+        mergeForwardMessageIds: ['om_mf_1'],
+        hasAudio: false,
+        primaryMessageId: 'om_r8_1',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        webInternalUrl: 'http://web:3000',
+        internalSecret: 'sec-test',
+        minPatchIntervalMs: 0,
+        analyzeVisionFn,
+        onBackgroundIngest: async (targetRoute) => {
+          if (targetRoute) bgRoutes.push(targetRoute.rule);
+        },
+      },
+    });
+
+    expect(analyzeVisionFn).toHaveBeenCalledTimes(1);
+    expect(capturedPrompt).toContain('蓝色渐变仪表盘设计草图');
+    expect(bgRoutes).toEqual(['R7']);
+
+    // 2. R4 图片 + 「并存进知识库」触发 R3 后台入库
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-r4-save',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '总结配色风格并存进知识库',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [{ messageId: 'om_img_in', imageKey: 'img_in_1' }],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_r4_save_1',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        webInternalUrl: 'http://web:3000',
+        internalSecret: 'sec-test',
+        minPatchIntervalMs: 0,
+        analyzeVisionFn,
+        onBackgroundIngest: async (targetRoute) => {
+          if (targetRoute) bgRoutes.push(targetRoute.rule);
+        },
+      },
+    });
+    expect(bgRoutes).toEqual(['R7', 'R3']);
+
+    // 3. R6 网页链接 + 「并入库」触发 R5 后台入库
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-r6-save',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: 'https://example.com/post 总结要点并入库',
+        urls: ['https://example.com/post'],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_r6_save_1',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        webInternalUrl: 'http://web:3000',
+        internalSecret: 'sec-test',
+        minPatchIntervalMs: 0,
+        guardedFetchFn: vi.fn(async (url: string) => ({
+          status: 200,
+          finalUrl: url,
+          contentType: 'text/html',
+          text: '<html><body><article><h1>测试文章</h1><p>正文核心结论。</p></article></body></html>',
+          buffer: Buffer.from(''),
+          isTruncated: false,
+        })) as never,
+        onBackgroundIngest: async (targetRoute) => {
+          if (targetRoute) bgRoutes.push(targetRoute.rule);
+        },
+      },
+    });
+    expect(bgRoutes).toEqual(['R7', 'R3', 'R5']);
+  });
+
+  it('F2 回归：R8 合并转发含图片 + 「并入库」走真实 executeFeishuIngestBundle 链路，只拉取 1 次子消息且仅扣 1 张 VLM 日配额', async () => {
+    const bot = createFakeBot();
+    const redisKv = new Map<string, string>();
+    const redis = {
+      async get(key: string) {
+        return redisKv.get(key) ?? null;
+      },
+      async set(key: string, value: string) {
+        redisKv.set(key, value);
+        return 'OK';
+      },
+      async del(key: string) {
+        redisKv.delete(key);
+        return 1;
+      },
+      async incrby(key: string, inc: number) {
+        const next = (Number(redisKv.get(key) ?? '0') || 0) + inc;
+        redisKv.set(key, String(next));
+        return next;
+      },
+      async expire() {
+        return 1;
+      },
+    };
+
+    const getChildrenMock = vi.fn(async () => [
+      { id: 'om_sub_1', senderName: '产品', msgType: 'text', content: JSON.stringify({ text: '方案对比' }) },
+      { id: 'om_sub_2', senderName: '设计', msgType: 'image', content: JSON.stringify({ image_key: 'img_sub_real' }) },
+    ]);
+    bot.api.getMergeForwardChildren = getChildrenMock;
+
+    const uploadedMarkdowns: string[] = [];
+    const storage: StorageProvider = {
+      upload: vi.fn(async (key: string, body: Buffer) => {
+        uploadedMarkdowns.push(body.toString('utf-8'));
+        return key;
+      }),
+      download: vi.fn(async () => Buffer.from('')),
+      delete: vi.fn(async () => {}),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+
+    const indexedJobs: Array<unknown> = [];
+    const processRagIndexFn = vi.fn(async (job: unknown) => {
+      indexedJobs.push(job);
+      return {
+        success: true,
+        documentId: 'doc-r8-real',
+        version: 1,
+        chunkCount: 3,
+      };
+    });
+
+    const txClient = {
+      knowledgeBase: {
+        findFirst: vi.fn(async () => ({ id: 'kb-1', name: '默认知识库' })),
+      },
+      userChannelBinding: { update: vi.fn() },
+    };
+
+    const fakeDb = {
+      $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+      knowledgeBase: {
+        findMany: vi.fn(async () => [{ id: 'kb-1', name: '默认知识库', _count: { documents: 1 } }]),
+      },
+      document: {
+        count: vi.fn(async () => 1),
+        findFirst: vi.fn(async () => null),
+        create: vi.fn(async () => ({ id: 'doc-r8-real' })),
+        update: vi.fn(async () => ({})),
+      },
+      channelConversation: { findFirst: vi.fn(async () => null) },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async () => null),
+        upsert: vi.fn(async () => ({})),
+      },
+      userChannelBinding: {
+        findUnique: vi.fn(async () => makeBinding()),
+        update: vi.fn(async () => makeBinding()),
+      },
+    } as unknown as ChannelDbClient;
+
+    const mockFetch = vi.fn(async () =>
+      makeNdjsonResponse([
+        {
+          type: 'completed',
+          conversationId: 'conv-r8-real',
+          channelMessageId: 'cm-r8-real',
+          versionNumber: 1,
+          copyText: '已完成合并转发纪要提炼并同步后台入库。',
+          cleanBubbleText: '已完成合并转发纪要提炼并同步后台入库。',
+          images: [],
+          citations: [],
+          outcome: 'success',
+        },
+      ])
+    );
+
+    const analyzeVisionFn = vi.fn(async () => ({
+      summary: '真实链路视觉摘要：Q4 发布路线图截图',
+      styleTags: ['路线图'],
+      ocrText: 'Q4 发布计划',
+      markdown: '真实链路视觉摘要：Q4 发布路线图截图',
+      provider: 'siliconflow' as const,
+      model: 'qwen-vl',
+    }));
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-r8-real-bg',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '整理成会议纪要并入库',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: true,
+        mergeForwardMessageIds: ['om_mf_real'],
+        hasAudio: false,
+        primaryMessageId: 'om_r8_real_1',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        redis,
+        storage,
+        processRagIndexFn,
+        analyzeVisionFn,
+        fetchFn: mockFetch as unknown as typeof fetch,
+        webInternalUrl: 'http://web:3000',
+        internalSecret: 'sec-test',
+        minPatchIntervalMs: 0,
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(indexedJobs).toHaveLength(1);
+    });
+
+    expect(getChildrenMock).toHaveBeenCalledTimes(1);
+    expect(analyzeVisionFn).toHaveBeenCalledTimes(1);
+    const expectedDailyKey = `feishu:vision:daily:user-owner:${new Date().toISOString().slice(0, 10)}`;
+    expect(redisKv.get(expectedDailyKey)).toBe('1');
+    expect(uploadedMarkdowns.some((md) => md.includes('真实链路视觉摘要：Q4 发布路线图截图'))).toBe(
+      true
+    );
   });
 });

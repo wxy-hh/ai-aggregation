@@ -6,6 +6,7 @@
 
 import {
   FEISHU_PERSONAL_TENANT_ERROR_MESSAGE,
+  isFeishuPendingApprovalError,
   isFeishuPersonalTenantError,
 } from '@repo/shared';
 
@@ -26,7 +27,11 @@ export type VerifyFeishuCredentialsResult =
       ok: false;
       code: number;
       error: string;
+      pendingApproval?: boolean;
     };
+
+const FEISHU_PENDING_APPROVAL_MESSAGE =
+  '应用已创建但正在等待企业管理员审批放行，审批通过后点击「刷新状态」即可自动激活连接。';
 
 export type SendFeishuCardResult =
   | {
@@ -74,14 +79,25 @@ export async function verifyFeishuAppCredentials(
       return {
         ok: false,
         code: 21001,
+        pendingApproval: false,
         error: FEISHU_PERSONAL_TENANT_ERROR_MESSAGE,
       };
     }
 
     if (!tokenRes.ok || tokenJson.code !== 0 || !tokenJson.tenant_access_token) {
+      const code = tokenJson.code ?? tokenRes.status;
+      if (isFeishuPendingApprovalError(code, tokenJson.msg)) {
+        return {
+          ok: false,
+          code,
+          pendingApproval: true,
+          error: FEISHU_PENDING_APPROVAL_MESSAGE,
+        };
+      }
       return {
         ok: false,
-        code: tokenJson.code ?? tokenRes.status,
+        code,
+        pendingApproval: false,
         error: tokenJson.msg || '飞书应用凭证校验失败，请确认 App ID 与 App Secret 是否正确',
       };
     }
@@ -102,14 +118,25 @@ export async function verifyFeishuAppCredentials(
       return {
         ok: false,
         code: 21001,
+        pendingApproval: false,
         error: FEISHU_PERSONAL_TENANT_ERROR_MESSAGE,
       };
     }
 
     if (!botRes.ok || botJson.code !== 0) {
+      const code = botJson.code ?? botRes.status;
+      if (isFeishuPendingApprovalError(code, botJson.msg)) {
+        return {
+          ok: false,
+          code,
+          pendingApproval: true,
+          error: FEISHU_PENDING_APPROVAL_MESSAGE,
+        };
+      }
       return {
         ok: false,
-        code: botJson.code ?? botRes.status,
+        code,
+        pendingApproval: false,
         error: botJson.msg || '机器人尚未开启「机器人能力」或未发布应用版本',
       };
     }

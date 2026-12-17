@@ -35,8 +35,13 @@ import {
   fetchAndExtractWebArticle,
   WebArticleHttpError,
 } from '../workers/rag-index/web-article-fetcher';
-import { executeFeishuIngestBundle, formatMergeForwardMarkdown, type FeishuIngestDeps } from './ingest-service';
-import type { FeishuBotApi, FeishuMessageBundle } from './types';
+import {
+  executeFeishuIngestBundle,
+  extractMergeForwardImageDescriptions,
+  formatMergeForwardMarkdown,
+  type FeishuIngestDeps,
+} from './ingest-service';
+import type { FeishuBotApi, FeishuMergedSubMessage, FeishuMessageBundle } from './types';
 
 const FEISHU_CARD_MIN_PATCH_INTERVAL_MS = 1500;
 const MAX_INLINE_CONTEXT_CHARS = 8000;
@@ -68,7 +73,7 @@ export interface FeishuChatOrchestratorDeps extends FeishuIngestDeps {
   internalSecret?: string;
   minPatchIntervalMs?: number;
   parseDocumentFn?: typeof parseDocument;
-  onBackgroundIngest?: () => Promise<void>;
+  onBackgroundIngest?: (targetRoute?: FeishuRouteDecision) => Promise<void>;
 }
 
 function deriveShortTitle(text: string): string {
@@ -166,6 +171,33 @@ async function buildPreprocessedContextPrompt(input: {
   const contextParts: string[] = [];
   let saveToKbHint = false;
 
+  const triggerBackgroundIngest = (
+    targetRoute: FeishuRouteDecision,
+    preExtractedMergeForward?: {
+      children: FeishuMergedSubMessage[];
+      visionDescMap: Map<string, string>;
+    }
+  ) => {
+    const bgIngest =
+      deps.onBackgroundIngest !== undefined
+        ? () => deps.onBackgroundIngest!(targetRoute)
+        : () =>
+            executeFeishuIngestBundle({
+              binding,
+              bundle,
+              route: targetRoute,
+              api,
+              deps,
+              preExtractedMergeForward,
+            });
+    void bgIngest().catch((err) => {
+      logger.warn('[feishu-chat] 复合对话后台同步入库失败', {
+        rule: targetRoute.rule,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  };
+
   // R2：文件 + 动作词（同步解析正文挂上下文，同时后台触发入默认库）
   if (route.rule === 'R2' && bundle.fileMessages.length > 0) {
     const fileMsg = bundle.fileMessages[0]!;
@@ -187,20 +219,10 @@ async function buildPreprocessedContextPrompt(input: {
     }
 
     // 异步不阻塞后台入库（不占用本轮回复延迟）
-    const bgIngest =
-      deps.onBackgroundIngest ??
-      (() =>
-        executeFeishuIngestBundle({
-          binding,
-          bundle,
-          route: { ...route, rule: 'R1', category: 'ingest_file' },
-          api,
-          deps,
-        }));
-    void bgIngest().catch(() => undefined);
+    triggerBackgroundIngest({ ...route, rule: 'R1', category: 'ingest_file' });
   }
 
-  // R4：图片 + 问答/风格参考重绘指令
+  // R4：图片 + 问答/风格参考重绘指令（显式「并存进知识库」时后台同步入库）
   if (route.rule === 'R4' && bundle.imageMessages.length > 0) {
     for (let idx = 0; idx < Math.min(bundle.imageMessages.length, 3); idx++) {
       const img = bundle.imageMessages[idx]!;
@@ -228,9 +250,13 @@ async function buildPreprocessedContextPrompt(input: {
         '【重要能力边界说明】：当前系统暂不支持在原图上像素级局部修改文字，仅支持基于上述视觉构图/风格特征重新绘制新参考图（如需修改原图文字，请诚实向用户说明该边界并给出风格重绘替代方案）。'
       );
     }
+
+    if (route.alsoIngestInBackground) {
+      triggerBackgroundIngest({ ...route, rule: 'R3', category: 'ingest_image' });
+    }
   }
 
-  // R6：网页链接 + 动作词（抓取正文注入上下文，默认不自动入库）
+  // R6：网页链接 + 动作词（抓取正文注入上下文，显式附带「并入库」时后台入库）
   if (route.rule === 'R6' && route.urls.length > 0) {
     saveToKbHint = !route.alsoIngestInBackground;
     for (const url of route.urls.slice(0, 2)) {
@@ -263,15 +289,34 @@ async function buildPreprocessedContextPrompt(input: {
         }
       }
     }
+
+    if (route.alsoIngestInBackground) {
+      triggerBackgroundIngest({ ...route, rule: 'R5', category: 'ingest_url' });
+    }
   }
 
-  // R8：合并转发 + 提炼指令（展开子消息树不自动入库）
+  // R8：合并转发 + 提炼指令（提取内嵌图片视觉描述注入上下文，显式附带「并入库」时复用结果后台入库）
   if (route.rule === 'R8' && bundle.mergeForwardMessageIds.length > 0) {
     saveToKbHint = !route.alsoIngestInBackground;
     const children = await api.getMergeForwardChildren(bundle.mergeForwardMessageIds[0]!);
     if (children.length > 0) {
-      const md = formatMergeForwardMarkdown(children, new Map());
+      const visionDescMap = await extractMergeForwardImageDescriptions({
+        children,
+        binding,
+        api,
+        redis: deps.redis,
+        analyzeVisionFn,
+        visionDailyLimit: deps.visionDailyLimit,
+      });
+      const md = formatMergeForwardMarkdown(children, visionDescMap);
       contextParts.push(`【合并转发聊天记录】：\n${md.slice(0, MAX_INLINE_CONTEXT_CHARS)}`);
+
+      if (route.alsoIngestInBackground) {
+        triggerBackgroundIngest(
+          { ...route, rule: 'R7', category: 'ingest_merge_forward' },
+          { children, visionDescMap }
+        );
+      }
     }
   }
 

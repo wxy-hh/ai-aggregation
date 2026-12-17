@@ -282,6 +282,7 @@ export async function dispatchFeishuBundle(input: {
       route,
       api,
       deps,
+      replyAnchor,
     });
     return;
   }

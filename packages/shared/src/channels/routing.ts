@@ -314,6 +314,19 @@ function hasRescueSlotChatDirective(text: string): boolean {
   return hasExplicitQuestionHead && /[?？]\s*$/u.test(text.trim()) && !text.includes('\n');
 }
 
+/** 判断引用入库失败红卡的文本是否属于短单行追问（如「为什么失败？」），避免误入补救入库 */
+function isShortSingleLineQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length <= 40 && /[?？]\s*$/u.test(trimmed) && !trimmed.includes('\n');
+}
+
+/** 判断复合对话/提炼请求中是否显式附带同步入库意图（R4/R6/R8） */
+function hasExplicitBackgroundIngestCue(text: string): boolean {
+  return /(?:并存进知识库|并存入知识库|并存进|并存入|并存到|并入库|同时入库|同步入库|顺便入库|顺便存(?:进|入|到|一下)?|存进知识库|存入知识库)/u.test(
+    text
+  );
+}
+
 /** OwnerOnlyGroupGuard：群聊严格仅绑定者本人可触发；未完成私聊激活绑定时拒绝放行（ADR-0093） */
 export function checkOwnerOnlyGroupGuard(
   chatType: FeishuChatKind,
@@ -525,6 +538,26 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
         urls: [],
       };
     }
+
+    // R10（显式引用「入库失败红卡」补救）：允许任意长度粘贴正文（排除短单行追问与句首对话指令）
+    if (
+      input.replyToAnchorType === 'ingest_failed' &&
+      trimmedText.length > 0 &&
+      !hasRescueSlotChatDirective(trimmedText) &&
+      !isShortSingleLineQuestion(trimmedText)
+    ) {
+      const explicitInReply = parseExplicitIngestCommand(trimmedText);
+      return {
+        rule: 'R10',
+        category: 'ingest_rescue_slot',
+        ownerGuard,
+        matchedKb: null,
+        alsoIngestInBackground: true,
+        isInImageTextEditRequest: false,
+        strippedText: explicitInReply.matched ? explicitInReply.stripped : trimmedText,
+        urls: [],
+      };
+    }
   }
 
   // R1 / R2：含文件
@@ -555,7 +588,9 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
 
   // R7 / R8：合并转发
   if (input.hasMergeForward) {
-    const explicitSaveWithChat = /(?:并入库|同步入库|顺便存|存到)/u.test(trimmedText);
+    const explicitSaveWithChat =
+      hasExplicitBackgroundIngestCue(trimmedText) ||
+      /(?:存到)《?[^\n，。！？,.!?《》]{1,24}》?/u.test(trimmedText);
     if (hasActionIntent(trimmedText) && !isPureIngestOrMetaNote(trimmedText, knowledgeBases)) {
       return {
         rule: 'R8',
@@ -583,13 +618,16 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
   // R3 / R4：含图片
   if (input.imageCount > 0) {
     const editTextBoundary = hasInImageTextEditRequest(trimmedText);
+    const explicitSaveImage =
+      hasExplicitBackgroundIngestCue(trimmedText) ||
+      /(?:存到)《?[^\n，。！？,.!?《》]{1,24}》?/u.test(trimmedText);
     if (hasActionIntent(trimmedText) && !isPureIngestOrMetaNote(trimmedText, knowledgeBases)) {
       return {
         rule: 'R4',
         category: 'chat_with_image',
         ownerGuard,
         matchedKb,
-        alsoIngestInBackground: false,
+        alsoIngestInBackground: explicitSaveImage,
         isInImageTextEditRequest: editTextBoundary,
         strippedText: trimmedText,
         urls: input.urls,
@@ -610,21 +648,29 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
   // R5 / R6：含网页链接（1~3 条为主）
   if (input.urls.length > 0) {
     const textWithoutUrls = stripUrlsFromText(trimmedText, input.urls);
-    const explicitAlsoSave = /(?:并入库|同时入库|顺便存)/u.test(textWithoutUrls);
-    if (textWithoutUrls && hasActionIntent(textWithoutUrls) && !isPureIngestOrMetaNote(textWithoutUrls, knowledgeBases)) {
+    const explicitAlsoSave =
+      hasExplicitBackgroundIngestCue(textWithoutUrls) ||
+      /(?:存到)《?[^\n，。！？,.!?《》]{1,24}》?/u.test(textWithoutUrls);
+    const hintAfterUrls = textWithoutUrls ? extractTargetKbHintFromText(textWithoutUrls) : null;
+    const kbFromUrlMsg = hintAfterUrls
+      ? matchKnowledgeBaseByName(hintAfterUrls, knowledgeBases, 0.8)
+      : matchedKb;
+    if (
+      textWithoutUrls &&
+      hasActionIntent(textWithoutUrls) &&
+      !isPureIngestOrMetaNote(textWithoutUrls, knowledgeBases)
+    ) {
       return {
         rule: 'R6',
         category: 'chat_with_url',
         ownerGuard,
-        matchedKb,
+        matchedKb: kbFromUrlMsg,
         alsoIngestInBackground: explicitAlsoSave,
         isInImageTextEditRequest: false,
         strippedText: textWithoutUrls,
         urls: input.urls,
       };
     }
-    const hintAfterUrls = textWithoutUrls ? extractTargetKbHintFromText(textWithoutUrls) : null;
-    const kbFromUrlMsg = hintAfterUrls ? matchKnowledgeBaseByName(hintAfterUrls, knowledgeBases, 0.8) : matchedKb;
     return {
       rule: 'R5',
       category: 'ingest_url',

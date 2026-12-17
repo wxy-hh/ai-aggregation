@@ -640,4 +640,235 @@ describe('工单 03：入库失败根因分级、5 分钟补救槽、防重覆�
       'docs/user-owner/url-500-xyz/v1/assets/img-1-deadbeef.png',
     ]);
   });
+
+  it('R10 超过 5 分钟补救槽失效后，引用「入库失败红卡」粘贴正文仍可继承原 URL 与目标库入库，并处理原库已删除回退', async () => {
+    const bot = createFakeBot();
+    const createdDocs: Array<Record<string, unknown>> = [];
+
+    const txClient = {
+      knowledgeBase: {
+        findFirst: vi.fn(async () => ({ id: 'kb-default', name: '默认库' })),
+      },
+      userChannelBinding: { update: vi.fn() },
+    };
+
+    const fakeDb = {
+      $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+      knowledgeBase: {
+        findMany: vi.fn(async () => [
+          { id: 'kb-default', name: '默认库', _count: { documents: 1 } },
+        ]),
+        findFirst: vi.fn(async (args: { where: { id: string } }) =>
+          args.where.id === 'kb-report' ? { id: 'kb-report', name: '行业报告库' } : null
+        ),
+      },
+      document: {
+        count: vi.fn(async () => 2),
+        findFirst: vi.fn(async () => null),
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          createdDocs.push(args.data);
+          return { id: `doc-ref-${createdDocs.length}` };
+        }),
+        update: vi.fn(async () => ({})),
+      },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async () => ({
+          id: 'anchor-fail-1',
+          userId: 'user-owner',
+          channelType: 'feishu',
+          externalMessageId: 'om_red_card_1',
+          anchorType: 'ingest_failed',
+          kbId: 'kb-report',
+          docId: null,
+          sourceUrl: 'https://mp.weixin.qq.com/s/expired-slot',
+          payloadMeta: { kbName: '行业报告库' },
+        })),
+        upsert: vi.fn(async () => ({})),
+      },
+      userChannelBinding: {
+        findUnique: vi.fn(async () => makeBinding()),
+        update: vi.fn(async () => makeBinding()),
+      },
+    } as unknown as ChannelDbClient;
+
+    // 1. Redis 补救槽已过期，但引用红卡粘贴正文
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-reply-red-1',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_red_card_1',
+        messages: [],
+        combinedText: '这是手动从微信浏览器复制过来的报告正文，补救槽已过仍靠引用红卡找回原链接。',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_reply_red_1',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        redis: createMemoryRedis(),
+        storage: makeStorage(),
+        processRagIndexFn: vi.fn(async () => ({
+          success: true,
+          documentId: 'doc-ref-1',
+          version: 1,
+          chunkCount: 4,
+        })),
+      },
+    });
+
+    expect(createdDocs[0]?.sourceUrl).toBe('https://mp.weixin.qq.com/s/expired-slot');
+    expect(createdDocs[0]?.knowledgeBaseId).toBe('kb-report');
+    expect(JSON.stringify(bot.patchedCards[0]?.card)).toContain('行业报告库');
+
+    // 2. 原目标库已被硬删时，优雅回退当前默认库并提示
+    (fakeDb.channelSessionAnchor.findFirst as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      id: 'anchor-fail-2',
+      userId: 'user-owner',
+      channelType: 'feishu',
+      externalMessageId: 'om_red_card_2',
+      anchorType: 'ingest_failed',
+      kbId: 'kb-deleted',
+      docId: null,
+      sourceUrl: 'https://mp.weixin.qq.com/s/deleted-kb',
+      payloadMeta: { kbName: '已删库' },
+    });
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-reply-red-2',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_red_card_2',
+        messages: [],
+        combinedText: '原库删掉后继续引用红卡补救的文本内容。',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_reply_red_2',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        redis: createMemoryRedis(),
+        storage: makeStorage(),
+        processRagIndexFn: vi.fn(async () => ({
+          success: true,
+          documentId: 'doc-ref-2',
+          version: 1,
+          chunkCount: 3,
+        })),
+      },
+    });
+
+    expect(createdDocs[1]?.knowledgeBaseId).toBe('kb-default');
+    expect(createdDocs[1]?.sourceUrl).toBe('https://mp.weixin.qq.com/s/deleted-kb');
+    expect(JSON.stringify(bot.patchedCards[1]?.card)).toContain('原目标知识库已不存在');
+
+    // 3. F1 回归：默认库已满 50 篇，但原失败锚点目标库《行业报告库》未满时，不被默认库满额误拦截
+    const savedAnchors: Array<Record<string, unknown>> = [];
+    (fakeDb.channelSessionAnchor.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: 'anchor-fail-3',
+      userId: 'user-owner',
+      channelType: 'feishu',
+      externalMessageId: 'om_red_card_3',
+      anchorType: 'ingest_failed',
+      kbId: 'kb-report',
+      docId: null,
+      sourceUrl: 'https://mp.weixin.qq.com/s/report-ok',
+      payloadMeta: { kbName: '行业报告库' },
+    });
+    (fakeDb.channelSessionAnchor.upsert as ReturnType<typeof vi.fn>).mockImplementation(
+      async (args: { create: Record<string, unknown> }) => {
+        savedAnchors.push(args.create);
+        return {};
+      }
+    );
+    (fakeDb.document.count as ReturnType<typeof vi.fn>).mockImplementation(
+      async (args: { where: { knowledgeBaseId: string } }) =>
+        args.where.knowledgeBaseId === 'kb-default' ? 50 : 2
+    );
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-reply-red-default-full',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_red_card_3',
+        messages: [],
+        combinedText: '默认库已满 50 篇时依然可以成功归入原目标库《行业报告库》。',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_reply_red_3',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        redis: createMemoryRedis(),
+        storage: makeStorage(),
+        processRagIndexFn: vi.fn(async () => ({
+          success: true,
+          documentId: 'doc-ref-3',
+          version: 1,
+          chunkCount: 3,
+        })),
+      },
+    });
+    expect(createdDocs[2]?.knowledgeBaseId).toBe('kb-report');
+    expect(createdDocs[2]?.sourceUrl).toBe('https://mp.weixin.qq.com/s/report-ok');
+
+    // 4. 若原目标库《行业报告库》自身已满 50 篇，红卡与锚点写回原目标库而非默认库
+    (fakeDb.document.count as ReturnType<typeof vi.fn>).mockImplementation(async () => 50);
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-reply-red-target-full',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_red_card_3',
+        messages: [],
+        combinedText: '原目标库也满 50 篇时应准确写回原目标库锚点。',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_reply_red_4',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        redis: createMemoryRedis(),
+        storage: makeStorage(),
+      },
+    });
+    const lastFailedAnchor = savedAnchors.at(-1);
+    expect(lastFailedAnchor?.kbId).toBe('kb-report');
+    expect(lastFailedAnchor?.sourceUrl).toBe('https://mp.weixin.qq.com/s/report-ok');
+    expect(JSON.stringify(bot.patchedCards.at(-1)?.card)).toContain('行业报告库');
+  });
 });

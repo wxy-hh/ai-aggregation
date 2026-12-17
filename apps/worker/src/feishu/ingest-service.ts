@@ -24,6 +24,7 @@ import {
 import { guardedFetch, SsrfSecurityError, validateUrlLiteral } from '@repo/shared/server';
 import {
   findDuplicateUserDocument,
+  getUserChannelSessionAnchor,
   prisma,
   resolveOrCreateDefaultKnowledgeBase,
   updateUserChannelBindingConfig,
@@ -237,6 +238,74 @@ export function classifyUrlFetchFailure(
   };
 }
 
+/** 提取合并转发消息树中的内嵌图片视觉描述（供 R7 入库与 R8 提炼复用，受日视觉频控约束） */
+export async function extractMergeForwardImageDescriptions(input: {
+  children: FeishuMergedSubMessage[];
+  binding: Pick<UserChannelBinding, 'userId'>;
+  api: FeishuBotApi;
+  redis?: FeishuRedisLike | null;
+  analyzeVisionFn?: typeof analyzeImageWithVision;
+  visionDailyLimit?: number;
+  maxImages?: number;
+}): Promise<Map<string, string>> {
+  const visionDescMap = new Map<string, string>();
+  const maxImages = input.maxImages ?? 5;
+  const analyzeVisionFn = input.analyzeVisionFn ?? analyzeImageWithVision;
+  const visionDailyLimit =
+    input.visionDailyLimit ??
+    (Number(process.env.FEISHU_VISION_DAILY_LIMIT) || DEFAULT_VISION_DAILY_LIMIT);
+
+  const imageTargets: Array<{ messageId: string; imageKey: string }> = [];
+  for (const child of input.children) {
+    if (child.msgType !== 'image' || !child.id) continue;
+    try {
+      const p = JSON.parse(child.content || '{}') as { image_key?: string };
+      if (p.image_key) {
+        imageTargets.push({ messageId: child.id, imageKey: p.image_key });
+      }
+    } catch {
+      // 忽略非法 JSON 子消息体
+    }
+    if (imageTargets.length >= maxImages) break;
+  }
+
+  if (imageTargets.length === 0) {
+    return visionDescMap;
+  }
+
+  const quota = await checkAndConsumeVisionQuota(
+    input.redis,
+    input.binding.userId,
+    imageTargets.length,
+    visionDailyLimit
+  );
+  if (!quota.allowed) {
+    return visionDescMap;
+  }
+
+  for (const target of imageTargets) {
+    try {
+      const dl = await input.api.downloadMessageResource(
+        target.messageId,
+        target.imageKey,
+        'image'
+      );
+      const vision = await analyzeVisionFn({
+        imageBuffer: dl.buffer,
+        mimeType: dl.contentType || 'image/png',
+      });
+      const desc = vision.summary || vision.markdown;
+      if (desc) {
+        visionDescMap.set(target.imageKey, desc);
+      }
+    } catch {
+      // 单张子图理解失败不阻断整体合并转发处理
+    }
+  }
+
+  return visionDescMap;
+}
+
 /** 将合并转发子消息树格式化为结构化 Markdown */
 export function formatMergeForwardMarkdown(
   items: FeishuMergedSubMessage[],
@@ -285,6 +354,11 @@ export async function executeFeishuIngestBundle(input: {
   route: FeishuRouteDecision;
   api: FeishuBotApi;
   deps?: FeishuIngestDeps;
+  replyAnchor?: Awaited<ReturnType<typeof getUserChannelSessionAnchor>> | null;
+  preExtractedMergeForward?: {
+    children: FeishuMergedSubMessage[];
+    visionDescMap: Map<string, string>;
+  };
 }): Promise<void> {
   const { binding, bundle, route, api } = input;
   const deps = input.deps ?? {};
@@ -297,8 +371,62 @@ export async function executeFeishuIngestBundle(input: {
     deps.visionDailyLimit ??
     (Number(process.env.FEISHU_VISION_DAILY_LIMIT) || DEFAULT_VISION_DAILY_LIMIT);
 
-  // 1. 解析目标知识库（模糊匹配 >=0.8 优先，否则 DefaultKbSelfHealing）
-  const kbRes = await resolveTargetKnowledgeBase(binding, route, db);
+  // 1. 解析目标知识库（R10 优先继承失败锚点或 5 分钟补救槽的目标库，避免被默认库满额误拦）
+  let kbRes = await resolveTargetKnowledgeBase(binding, route, db);
+  let rescueSourceUrl: string | undefined;
+
+  if (route.rule === 'R10') {
+    const resolveActiveRescuedKb = async (
+      candidateKbId?: string | null,
+      candidateKbName?: string | null
+    ): Promise<TargetKbResolution> => {
+      if (!candidateKbId) return kbRes;
+      const candidateDb = db as {
+        knowledgeBase?: {
+          findFirst?: (args: unknown) => Promise<{ id: string; name: string } | null>;
+        };
+      };
+      if (typeof candidateDb.knowledgeBase?.findFirst === 'function') {
+        const found = await candidateDb.knowledgeBase.findFirst({
+          where: { id: candidateKbId, userId: binding.userId, status: 'active' },
+          select: { id: true, name: true },
+        });
+        if (!found) {
+          return {
+            ...kbRes,
+            fallbackNotice: `原目标知识库已不存在，已自动归入《${kbRes.kbName}》。`,
+          };
+        }
+        return {
+          kbId: found.id,
+          kbName: found.name,
+          fallbackNotice: null,
+        };
+      }
+      return {
+        kbId: candidateKbId,
+        kbName: candidateKbName || kbRes.kbName,
+        fallbackNotice: null,
+      };
+    };
+
+    const anchor = input.replyAnchor;
+    if (anchor && anchor.anchorType === 'ingest_failed') {
+      rescueSourceUrl = anchor.sourceUrl ?? undefined;
+      const anchorMeta = (anchor.payloadMeta ?? {}) as { kbName?: string };
+      kbRes = await resolveActiveRescuedKb(anchor.kbId, anchorMeta.kbName);
+      const slot = await peekFeishuRescueSlot(deps.redis, binding.userId, bundle.chatId);
+      if (slot && (!rescueSourceUrl || slot.sourceUrl === rescueSourceUrl)) {
+        await consumeFeishuRescueSlot(deps.redis, binding.userId, bundle.chatId);
+      }
+    } else {
+      const slot = await consumeFeishuRescueSlot(deps.redis, binding.userId, bundle.chatId);
+      if (slot) {
+        rescueSourceUrl = slot.sourceUrl;
+        kbRes = await resolveActiveRescuedKb(slot.kbId, slot.kbName);
+      }
+    }
+  }
 
   // 2. 立即回复接单蓝卡（1 秒内）
   const objectLabel = resolvePendingObjectLabel(bundle, route);
@@ -340,7 +468,8 @@ export async function executeFeishuIngestBundle(input: {
   if (docCountInTarget >= RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase) {
     await failWithRedCard(
       'kb_capacity_exceeded',
-      `《${kbRes.kbName}》已达到单库 ${RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase} 篇文档上限`
+      `《${kbRes.kbName}》已达到单库 ${RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase} 篇文档上限`,
+      rescueSourceUrl ? { sourceUrl: rescueSourceUrl } : undefined
     );
     return;
   }
@@ -636,36 +765,25 @@ export async function executeFeishuIngestBundle(input: {
 
     // 分支 D：R7 合并转发消息入库
     if (route.rule === 'R7' && bundle.mergeForwardMessageIds.length > 0) {
-      const children = await api.getMergeForwardChildren(bundle.mergeForwardMessageIds[0]!);
+      const preExtracted = input.preExtractedMergeForward;
+      const children =
+        preExtracted?.children ??
+        (await api.getMergeForwardChildren(bundle.mergeForwardMessageIds[0]!));
       if (children.length === 0) {
         await failWithRedCard('empty_or_scanned', '未能拉取到合并转发中的有效子消息内容');
         return;
       }
 
-      const visionDescMap = new Map<string, string>();
-      const imageChildren = children.filter((c) => c.msgType === 'image').slice(0, 5);
-      if (imageChildren.length > 0) {
-        const quota = await checkAndConsumeVisionQuota(
-          deps.redis,
-          binding.userId,
-          imageChildren.length,
-          visionDailyLimit
-        );
-        if (quota.allowed) {
-          for (const imgChild of imageChildren) {
-            try {
-              const p = JSON.parse(imgChild.content || '{}') as { image_key?: string };
-              if (p.image_key && imgChild.id) {
-                const dl = await api.downloadMessageResource(imgChild.id, p.image_key, 'image');
-                const vision = await analyzeVisionFn({ imageBuffer: dl.buffer });
-                visionDescMap.set(p.image_key, vision.summary);
-              }
-            } catch {
-              // 单张子图理解失败不阻断整条合并转发入库
-            }
-          }
-        }
-      }
+      const visionDescMap =
+        preExtracted?.visionDescMap ??
+        (await extractMergeForwardImageDescriptions({
+          children,
+          binding,
+          api,
+          redis: deps.redis,
+          analyzeVisionFn,
+          visionDailyLimit,
+        }));
 
       const md = formatMergeForwardMarkdown(children, visionDescMap);
       const contentHash = sha256Hex(md);
@@ -711,26 +829,16 @@ export async function executeFeishuIngestBundle(input: {
       return;
     }
 
-    // 分支 E：R9 显式文本片段或 R10 5 分钟补救槽正文
+    // 分支 E：R9 显式文本片段或 R10 补救入库（已前置继承原目标库与 sourceUrl）
     if (route.rule === 'R9' || route.rule === 'R10') {
       const textBody = route.strippedText.trim();
       if (!textBody) {
-        await failWithRedCard('empty_or_scanned', '文本内容为空，未找到可入库的有效信息');
+        await failWithRedCard(
+          'empty_or_scanned',
+          '文本内容为空，未找到可入库的有效信息',
+          rescueSourceUrl ? { sourceUrl: rescueSourceUrl } : undefined
+        );
         return;
-      }
-
-      let rescueSourceUrl: string | undefined;
-      let effectiveKb = kbRes;
-      if (route.rule === 'R10') {
-        const slot = await consumeFeishuRescueSlot(deps.redis, binding.userId, bundle.chatId);
-        if (slot) {
-          rescueSourceUrl = slot.sourceUrl;
-          effectiveKb = {
-            kbId: slot.kbId,
-            kbName: slot.kbName,
-            fallbackNotice: null,
-          };
-        }
       }
 
       const firstLine = textBody.split(/\r?\n/)[0]?.trim() || '';
@@ -751,7 +859,7 @@ export async function executeFeishuIngestBundle(input: {
         binding,
         bundle,
         pendingMessageId: pendingReply.messageId,
-        kbRes: effectiveKb,
+        kbRes,
         title: `${safeTitle}.md`,
         markdown: md,
         sourceType: rescueSourceUrl ? 'url' : 'file',

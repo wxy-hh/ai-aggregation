@@ -129,6 +129,24 @@ export function createFeishuBotApi(options: CreateFeishuBotApiOptions): FeishuBo
       return { messageId: data.message_id };
     },
 
+    async sendCardToOpenId(openId, card) {
+      const data = await callJsonApi<{ message_id?: string }>(
+        '/im/v1/messages?receive_id_type=open_id',
+        {
+          method: 'POST',
+          body: {
+            receive_id: openId,
+            msg_type: 'interactive',
+            content: JSON.stringify(card),
+          },
+        }
+      );
+      if (!data.message_id) {
+        throw new Error('飞书向用户发送卡片未返回 message_id');
+      }
+      return { messageId: data.message_id };
+    },
+
     async patchCard(messageId, card) {
       await callJsonApi(`/im/v1/messages/${encodeURIComponent(messageId)}`, {
         method: 'PATCH',

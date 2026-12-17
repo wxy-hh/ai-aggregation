@@ -27,7 +27,13 @@ export type FeishuQrModalState =
   | 'manual';
 
 /** 飞书扫码会话轮询状态 */
-export type FeishuQrSessionStatus = 'ready' | 'scanned_waiting' | 'connected' | 'expired' | 'failed';
+export type FeishuQrSessionStatus =
+  | 'ready'
+  | 'scanned_waiting'
+  | 'connected'
+  | 'pending_approval'
+  | 'expired'
+  | 'failed';
 
 /** 飞书个人版 / 豆包账号租户拦截错误码（PRD-06 §6.1） */
 export const FEISHU_PERSONAL_TENANT_ERROR_CODE = 21001 as const;
@@ -43,6 +49,7 @@ export const DEFAULT_FEISHU_INBOX_KB_NAME = '飞书收件箱';
 export const FEISHU_REDIS_KEYS = {
   bindingEvents: 'feishu:binding:events',
   healthKey: (bindingId: string) => `feishu:binding:health:${bindingId}`,
+  welcomeKey: (bindingId: string, targetId: string) => `feishu:welcome:${bindingId}:${targetId}`,
 } as const;
 
 /** 飞书绑定事件类型 */
@@ -53,6 +60,8 @@ export interface FeishuBindingSyncEvent {
   bindingId: string;
   userId: string;
   at: number;
+  /** 仅首次绑定激活时标记为 true，用于触发单次欢迎速查卡 */
+  isNewBinding?: boolean;
 }
 
 /** Worker 上报给 Redis 的长连接健康快照 */

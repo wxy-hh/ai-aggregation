@@ -4,6 +4,7 @@ import {
   FEISHU_PERSONAL_TENANT_ERROR_CODE,
   FEISHU_REDIS_KEYS,
   deriveChannelViewStatus,
+  isFeishuPendingApprovalError,
   isFeishuPersonalTenantError,
   manualFeishuBindingSchema,
   maskAppId,
@@ -16,6 +17,7 @@ describe('多渠道状态推导、脱敏与校验契约', () => {
     expect(FEISHU_PERSONAL_TENANT_ERROR_CODE).toBe(21001);
     expect(FEISHU_REDIS_KEYS.bindingEvents).toBe('feishu:binding:events');
     expect(FEISHU_REDIS_KEYS.healthKey('bind_1')).toBe('feishu:binding:health:bind_1');
+    expect(FEISHU_REDIS_KEYS.welcomeKey('bind_1', 'ou_1')).toBe('feishu:welcome:bind_1:ou_1');
   });
 
   it('严格推导四态生命周期：unbound / connected / pending_approval / disconnected', () => {
@@ -82,6 +84,13 @@ describe('多渠道状态推导、脱敏与校验契约', () => {
     expect(isFeishuPersonalTenantError(21001)).toBe(true);
     expect(isFeishuPersonalTenantError('21001')).toBe(true);
     expect(isFeishuPersonalTenantError(0)).toBe(false);
+    expect(isFeishuPendingApprovalError(21001, '等待管理员审批')).toBe(false);
+    expect(isFeishuPendingApprovalError(99991672, null)).toBe(true);
+    expect(isFeishuPendingApprovalError(220001, null)).toBe(true);
+    expect(isFeishuPendingApprovalError(10004, 'app is pending approval')).toBe(true);
+    expect(isFeishuPendingApprovalError(500, '应用正在等待管理员审批放行')).toBe(true);
+    expect(isFeishuPendingApprovalError(500, 'app not published')).toBe(true);
+    expect(isFeishuPendingApprovalError(40001, 'invalid app_secret')).toBe(false);
     expect(maskAppId('cli_a1b2c3d4e5f67890')).toBe('cli_a1****7890');
     expect(maskAppId('short')).toBe('sh***');
   });

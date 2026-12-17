@@ -62,6 +62,7 @@ export interface FeishuBotApi {
   addReaction(messageId: string, emojiType?: string): Promise<void>;
   replyCard(messageId: string, card: FeishuCardJson): Promise<{ messageId: string }>;
   sendCardToChat(chatId: string, card: FeishuCardJson): Promise<{ messageId: string }>;
+  sendCardToOpenId?(openId: string, card: FeishuCardJson): Promise<{ messageId: string }>;
   patchCard(messageId: string, card: FeishuCardJson): Promise<void>;
   sendText(
     receiveIdType: 'chat_id' | 'open_id',

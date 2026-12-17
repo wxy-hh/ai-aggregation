@@ -105,7 +105,10 @@ function buildFeishuAppRegistrationOptions(
       },
       events: {
         items: {
-          tenant: ['im.message.receive_v1'],
+          tenant: [
+            'im.message.receive_v1',
+            'im.chat.access_event.bot_p2p_chat_entered_v1',
+          ],
         },
       },
     },
@@ -208,12 +211,13 @@ export async function startFeishuQrSession(
           appSecret: result.client_secret,
         });
 
-        if (!verifyRes.ok) {
+        if (!verifyRes.ok && !verifyRes.pendingApproval) {
           record.status = 'failed';
           record.errorMessage = verifyRes.error;
           return;
         }
 
+        const persistedStatus = verifyRes.ok ? 'connected' : 'pending_approval';
         const encryptedAppSecret = serverEncryptChannelSecret(result.client_secret);
         const saved = await upsertUserChannelBinding({
           userId,
@@ -222,8 +226,8 @@ export async function startFeishuQrSession(
           tenantBrand: result.user_info?.tenant_brand ?? 'feishu',
           appId: result.client_id,
           encryptedAppSecret,
-          status: 'connected',
-          disconnectReason: null,
+          status: persistedStatus,
+          disconnectReason: verifyRes.ok ? null : verifyRes.error,
           lastSyncAt: new Date(),
         });
 
@@ -232,11 +236,12 @@ export async function startFeishuQrSession(
           bindingId: saved.id,
           userId,
           at: Date.now(),
+          ...(persistedStatus === 'connected' && !existingBinding ? { isNewBinding: true } : {}),
         });
 
         const weeklyCount = await countWeeklyChannelIngestDocs(userId, 'feishu');
-        record.status = 'connected';
-        record.errorMessage = null;
+        record.status = persistedStatus;
+        record.errorMessage = verifyRes.ok ? null : verifyRes.error;
         record.binding = toFeishuChannelSummary(saved, null, weeklyCount);
       })
       .catch((error) => {

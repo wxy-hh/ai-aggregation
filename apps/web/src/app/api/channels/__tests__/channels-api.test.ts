@@ -74,6 +74,7 @@ describe('/api/channels 接口契约与权限守卫', () => {
     mockCountWeeklyChannelIngestDocs.mockResolvedValue(3);
     mockReadHealth.mockResolvedValue({ online: true, updatedAt: Date.now() });
     mockPublishSync.mockResolvedValue(undefined);
+    mockGetUserChannelBinding.mockResolvedValue(null);
   });
 
   it('未登录返回 401', async () => {
@@ -83,7 +84,7 @@ describe('/api/channels 接口契约与权限守卫', () => {
   });
 
   it('GET /api/channels 推导已连接状态并对 App ID 脱敏、绝不返回 Secret', async () => {
-    mockGetUserChannelBinding.mockResolvedValue({
+    mockGetUserChannelBinding.mockResolvedValueOnce({
       id: 'bind_1',
       userId: 'user_1',
       channelType: 'feishu',
@@ -163,9 +164,54 @@ describe('/api/channels 接口契约与权限守卫', () => {
     const savedArg = mockUpsertUserChannelBinding.mock.calls[0][0];
     expect(savedArg.encryptedAppSecret).not.toBe('plain_secret_value');
     expect(mockPublishSync).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'upsert', bindingId: 'bind_new', userId: 'user_1' })
+      expect.objectContaining({
+        action: 'upsert',
+        bindingId: 'bind_new',
+        userId: 'user_1',
+        isNewBinding: true,
+      })
     );
     expect(JSON.stringify(json)).not.toContain('plain_secret_value');
+  });
+
+  it('POST /api/channels/feishu/manual 校验返回 pendingApproval 时落库 pending_approval 状态', async () => {
+    mockGetUserChannelBinding.mockResolvedValueOnce(null);
+    mockVerifyFeishu.mockResolvedValueOnce({
+      ok: false,
+      code: 99991672,
+      pendingApproval: true,
+      error: '应用正在等待企业管理员审批放行',
+    });
+    mockUpsertUserChannelBinding.mockResolvedValueOnce({
+      id: 'bind_pend',
+      userId: 'user_1',
+      channelType: 'feishu',
+      externalUserId: 'ou_manual',
+      tenantBrand: 'feishu',
+      appId: 'cli_a1b2c3d4e5f67890',
+      encryptedAppSecret: 'encrypted',
+      status: 'pending_approval',
+      disconnectReason: '应用正在等待企业管理员审批放行',
+      defaultKbId: null,
+      p2pPlainTextBubble: false,
+      lastSyncAt: new Date(),
+    });
+
+    const req = new NextRequest('http://localhost:3030/api/channels/feishu/manual', {
+      method: 'POST',
+      body: JSON.stringify({
+        appId: 'cli_a1b2c3d4e5f67890',
+        appSecret: 'plain_secret_value',
+      }),
+    });
+    const res = await postManual(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.data.feishu.status).toBe('pending_approval');
+    expect(mockUpsertUserChannelBinding).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'pending_approval' })
+    );
   });
 
   it('PATCH /api/channels/feishu 阻止绑定他人知识库并返回 404，合法时实时更新', async () => {

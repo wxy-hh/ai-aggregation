@@ -39,8 +39,8 @@ describe('飞书扫码会话管理器 qr-session-manager', () => {
       tenantBrand: input.tenantBrand,
       appId: input.appId,
       encryptedAppSecret: input.encryptedAppSecret,
-      status: 'connected',
-      disconnectReason: null,
+      status: (input.status as string | undefined) ?? 'connected',
+      disconnectReason: (input.disconnectReason as string | null | undefined) ?? null,
       defaultKbId: null,
       p2pPlainTextBubble: true,
       lastSyncAt: new Date('2026-12-16T08:00:00Z'),
@@ -85,7 +85,17 @@ describe('飞书扫码会话管理器 qr-session-manager', () => {
     expect(registerAppFn).toHaveBeenCalledWith(
       expect.objectContaining({
         createOnly: false,
-        addons: expect.objectContaining({ preset: true }),
+        addons: expect.objectContaining({
+          preset: true,
+          events: expect.objectContaining({
+            items: expect.objectContaining({
+              tenant: expect.arrayContaining([
+                'im.message.receive_v1',
+                'im.chat.access_event.bot_p2p_chat_entered_v1',
+              ]),
+            }),
+          }),
+        }),
       })
     );
     expect(created.qrUrl).toBe('https://open.feishu.cn/qr/demo');
@@ -113,8 +123,65 @@ describe('飞书扫码会话管理器 qr-session-manager', () => {
       expect(done?.binding?.weeklyIngestCount).toBe(2);
     });
     expect(mockPublishSync).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'upsert', userId: 'user-qr-1' })
+      expect.objectContaining({ action: 'upsert', userId: 'user-qr-1', isNewBinding: true })
     );
+  });
+
+  it('校验返回 pendingApproval 时落库 pending_approval 并同步通知 Worker', async () => {
+    const pendingRegister = vi.fn((opts: {
+      onQRCodeReady?: (info: { url: string; expireIn: number }) => void;
+    }) => {
+      setTimeout(() => opts.onQRCodeReady?.({ url: 'https://qr/pend', expireIn: 300 }), 0);
+      return Promise.resolve({
+        client_id: 'cli_pend_123456',
+        client_secret: 'sec_pend',
+        user_info: { open_id: 'ou_pend', tenant_brand: 'feishu' },
+      });
+    });
+
+    const created = await startFeishuQrSession('user-qr-pend', {
+      registerAppFn: pendingRegister as never,
+      verifyCredentialsFn: vi.fn().mockResolvedValue({
+        ok: false,
+        code: 99991672,
+        pendingApproval: true,
+        error: '应用正在等待企业管理员审批放行',
+      }) as never,
+    });
+
+    await vi.waitFor(() => {
+      const res = getFeishuQrSession(created.sessionId, 'user-qr-pend');
+      expect(res?.status).toBe('pending_approval');
+      expect(res?.binding?.status).toBe('pending_approval');
+    });
+    expect(mockUpsertBinding).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'pending_approval', userId: 'user-qr-pend' })
+    );
+    expect(mockPublishSync.mock.calls[0]?.[0]).not.toHaveProperty('isNewBinding');
+
+    // 已有旧绑定重新扫码授权时，不标记 isNewBinding
+    mockPublishSync.mockClear();
+    mockGetBinding.mockResolvedValueOnce({ id: 'bind-old', appId: 'cli_old_123' });
+    const reauthRegister = vi.fn((opts: {
+      onQRCodeReady?: (info: { url: string; expireIn: number }) => void;
+    }) => {
+      setTimeout(() => opts.onQRCodeReady?.({ url: 'https://qr/reauth', expireIn: 300 }), 0);
+      return Promise.resolve({
+        client_id: 'cli_old_123',
+        client_secret: 'sec_new',
+        user_info: { open_id: 'ou_reauth', tenant_brand: 'feishu' },
+      });
+    });
+    const reauthCreated = await startFeishuQrSession('user-qr-reauth', {
+      registerAppFn: reauthRegister as never,
+      verifyCredentialsFn: vi.fn().mockResolvedValue({ ok: true, tenantAccessToken: 'tk' }) as never,
+    });
+    await vi.waitFor(() => {
+      expect(getFeishuQrSession(reauthCreated.sessionId, 'user-qr-reauth')?.status).toBe(
+        'connected'
+      );
+    });
+    expect(mockPublishSync.mock.calls[0]?.[0]).not.toHaveProperty('isNewBinding');
   });
 
   it('校验拦截个人版租户或注册前置失败时正确转入 failed 状态或 reject', async () => {

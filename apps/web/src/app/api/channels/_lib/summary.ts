@@ -6,17 +6,21 @@ import {
   countWeeklyChannelIngestDocs,
   getUserChannelBinding,
   prisma,
+  updateUserChannelBindingConfig,
   type UserChannelBinding,
 } from '@repo/db';
 import {
   deriveChannelViewStatus,
+  FEISHU_PERSONAL_TENANT_ERROR_CODE,
   maskAppId,
   type ChannelHealthHeartbeat,
   type ChannelKnowledgeBaseOption,
   type ChannelsOverviewResponse,
   type FeishuChannelSummary,
 } from '@repo/shared';
-import { readFeishuBindingHealth } from './binding-sync';
+import { decryptChannelSecret } from '@repo/shared/server';
+import { publishFeishuBindingEvent, readFeishuBindingHealth } from './binding-sync';
+import { verifyFeishuAppCredentials } from './feishu-client';
 
 /** 把绑定实体投影为对外安全的渠道摘要（严禁回传密文或明文 App Secret） */
 export function toFeishuChannelSummary(
@@ -65,13 +69,54 @@ async function loadChannelKnowledgeBases(
   }));
 }
 
-/** 聚合返回 `/api/channels` 所需的完整概览 */
+/** 聚合返回 `/api/channels` 所需的完整概览（若处于待审批态则按需探测是否已放行） */
 export async function buildChannelsOverview(userId: string): Promise<ChannelsOverviewResponse> {
-  const [binding, weeklyIngestCount, knowledgeBases] = await Promise.all([
+  const [initialBinding, weeklyIngestCount, knowledgeBases] = await Promise.all([
     getUserChannelBinding(userId, 'feishu'),
     countWeeklyChannelIngestDocs(userId, 'feishu'),
     loadChannelKnowledgeBases(userId),
   ]);
+
+  let binding = initialBinding;
+  if (binding && binding.status === 'pending_approval') {
+    try {
+      const appSecret = decryptChannelSecret(binding.encryptedAppSecret);
+      const verification = await verifyFeishuAppCredentials({
+        appId: binding.appId,
+        appSecret,
+      });
+      if (verification.ok) {
+        const activated = await updateUserChannelBindingConfig(userId, 'feishu', {
+          status: 'connected',
+          disconnectReason: null,
+          lastSyncAt: new Date(),
+        });
+        if (activated) {
+          binding = activated;
+          await publishFeishuBindingEvent({
+            action: 'upsert',
+            bindingId: activated.id,
+            userId,
+            at: Date.now(),
+            isNewBinding: true,
+          }).catch(() => undefined);
+        }
+      } else if (
+        !verification.pendingApproval &&
+        verification.code === FEISHU_PERSONAL_TENANT_ERROR_CODE
+      ) {
+        const rejected = await updateUserChannelBindingConfig(userId, 'feishu', {
+          status: 'disconnected',
+          disconnectReason: verification.error,
+        });
+        if (rejected) {
+          binding = rejected;
+        }
+      }
+    } catch {
+      // 密钥解密或瞬态网络异常时保持 pending_approval 态，避免阻塞概览页
+    }
+  }
 
   const heartbeat = binding ? await readFeishuBindingHealth(binding.id) : null;
 

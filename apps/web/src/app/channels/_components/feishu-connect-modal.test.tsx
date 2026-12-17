@@ -297,4 +297,215 @@ describe('FeishuConnectModal 扫码与首配弹层状态机', () => {
     await Promise.resolve();
     expect(onConnectedSpy).not.toHaveBeenCalled();
   });
+
+  it('移动端底部抽屉支持手势下拉关闭、短拉回弹、上拉忽略与减动效适配，桌面端不触发拖拽关闭', async () => {
+    const onOpenChange = vi.fn();
+    const prevWidth = window.innerWidth;
+    const prevMatchMedia = window.matchMedia;
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+      window.matchMedia = vi.fn().mockReturnValue({
+        matches: false,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }) as unknown as typeof window.matchMedia;
+
+      const { rerender } = render(
+        <FeishuConnectModal open onOpenChange={onOpenChange} knowledgeBases={KBS} />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('feishu-drawer-handle')).toBeInTheDocument();
+      });
+
+      const handle = screen.getByTestId('feishu-drawer-handle');
+      const modalEl = screen.getByTestId('feishu-qr-modal');
+
+      // 0. 初始非拖拽态，且未 pointerDown 直接 pointerMove 不会触发位移或关闭
+      expect(modalEl.className).not.toMatch(/(?:^|\s)transition-none(?:\s|$)/);
+      fireEvent.pointerMove(handle, { pointerId: 1, clientY: 260, pointerType: 'touch' });
+      expect(modalEl.style.transform).toBe('');
+      fireEvent.pointerUp(handle, { pointerId: 1, clientY: 260, pointerType: 'touch' });
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // 1. 向下短拉 20px 并松手：拖拽中带 transition-none，松手不关闭并复位
+      fireEvent.pointerDown(handle, { pointerId: 1, clientY: 100, pointerType: 'touch' });
+      expect(modalEl.className).toMatch(/(?:^|\s)transition-none(?:\s|$)/);
+      fireEvent.pointerMove(handle, { pointerId: 1, clientY: 120, pointerType: 'touch' });
+      expect(modalEl.style.transform).toBe('translateY(20px)');
+      fireEvent.pointerUp(handle, { pointerId: 1, clientY: 120, pointerType: 'touch' });
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(modalEl.style.transform).toBe('');
+      expect(modalEl.className).not.toMatch(/(?:^|\s)transition-none(?:\s|$)/);
+
+      // 1.5 拖拽中外部突然关闭弹层再重开，拖拽态被重置，直接 pointerMove 不残留关闭
+      fireEvent.pointerDown(handle, { pointerId: 9, clientY: 100, pointerType: 'touch' });
+      expect(modalEl.className).toMatch(/(?:^|\s)transition-none(?:\s|$)/);
+      rerender(<FeishuConnectModal open={false} onOpenChange={onOpenChange} knowledgeBases={KBS} />);
+      rerender(<FeishuConnectModal open onOpenChange={onOpenChange} knowledgeBases={KBS} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('feishu-drawer-handle')).toBeInTheDocument();
+      });
+      const currentHandle = screen.getByTestId('feishu-drawer-handle');
+      const currentModal = screen.getByTestId('feishu-qr-modal');
+      expect(currentModal.className).not.toMatch(/(?:^|\s)transition-none(?:\s|$)/);
+      fireEvent.pointerMove(currentHandle, { pointerId: 9, clientY: 280, pointerType: 'touch' });
+      expect(currentModal.style.transform).toBe('');
+      fireEvent.pointerUp(currentHandle, { pointerId: 9, clientY: 280, pointerType: 'touch' });
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // 2. 向上拖拽与 cancel 不关闭
+      fireEvent.pointerDown(currentHandle, { pointerId: 2, clientY: 200, pointerType: 'touch' });
+      fireEvent.pointerMove(currentHandle, { pointerId: 2, clientY: 150, pointerType: 'touch' });
+      expect(currentModal.style.transform).toBe('');
+      fireEvent.pointerCancel(currentHandle, { pointerId: 2, clientY: 150, pointerType: 'touch' });
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // 3. 向下拖拽 >= 80px 关闭抽屉
+      fireEvent.pointerDown(currentHandle, { pointerId: 3, clientY: 100, pointerType: 'touch' });
+      fireEvent.pointerMove(currentHandle, { pointerId: 3, clientY: 210, pointerType: 'touch' });
+      expect(currentModal.style.transform).toBe('translateY(110px)');
+      fireEvent.pointerUp(currentHandle, { pointerId: 3, clientY: 210, pointerType: 'touch' });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+
+      // 4. prefers-reduced-motion 下不设置 inline transform，仍支持下拉关闭
+      onOpenChange.mockClear();
+      window.matchMedia = vi.fn().mockReturnValue({
+        matches: true,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }) as unknown as typeof window.matchMedia;
+
+      rerender(<FeishuConnectModal open onOpenChange={onOpenChange} knowledgeBases={KBS} />);
+      const reducedHandle = screen.getByTestId('feishu-drawer-handle');
+      fireEvent.pointerDown(reducedHandle, { pointerId: 4, clientY: 100, pointerType: 'touch' });
+      fireEvent.pointerMove(reducedHandle, { pointerId: 4, clientY: 200, pointerType: 'touch' });
+      expect(screen.getByTestId('feishu-qr-modal').style.transform).toBe('');
+      fireEvent.pointerUp(reducedHandle, { pointerId: 4, clientY: 200, pointerType: 'touch' });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+
+      // 5. 桌面端（>=1024）不触发拖拽关闭
+      onOpenChange.mockClear();
+      Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+      fireEvent.pointerDown(reducedHandle, { pointerId: 5, clientY: 100, pointerType: 'mouse', button: 0 });
+      fireEvent.pointerMove(reducedHandle, { pointerId: 5, clientY: 260, pointerType: 'mouse', button: 0 });
+      fireEvent.pointerUp(reducedHandle, { pointerId: 5, clientY: 260, pointerType: 'mouse', button: 0 });
+      expect(onOpenChange).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: prevWidth, configurable: true });
+      window.matchMedia = prevMatchMedia;
+    }
+  });
+
+  it('扫码轮询与手动接入返回 pending_approval 时展示待审批首配说明并隐藏测试消息按钮；缺少 binding 时停留在扫码态', async () => {
+    vi.useFakeTimers();
+    const onConnected = vi.fn();
+
+    // 1. 扫码轮询：缺 binding 或非终态（如 ready）即使带 binding 也不误入首配态；pending_approval 带 binding 时展示等待管理员审批
+    mockPollQr
+      .mockResolvedValueOnce({ sessionId: 'sess-1', status: 'connected', binding: null })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-1',
+        status: 'ready',
+        binding: {
+          channelType: 'feishu',
+          status: 'connected',
+          connectionOnline: false,
+          disconnectReason: null,
+          appIdMasked: 'cli_noop',
+          externalUserId: null,
+          tenantBrand: 'feishu',
+          defaultKbId: 'kb-1',
+          p2pPlainTextBubble: false,
+          lastSyncAt: null,
+          weeklyIngestCount: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-1',
+        status: 'pending_approval',
+        binding: {
+          channelType: 'feishu',
+          status: 'pending_approval',
+          connectionOnline: false,
+          disconnectReason: '等待管理员审批',
+          appIdMasked: 'cli_qr****0001',
+          externalUserId: null,
+          tenantBrand: 'feishu',
+          defaultKbId: 'kb-1',
+          p2pPlainTextBubble: false,
+          lastSyncAt: null,
+          weeklyIngestCount: 0,
+        },
+      });
+
+    const qrView = render(<FeishuConnectModal open onOpenChange={vi.fn()} knowledgeBases={KBS} onConnected={onConnected} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.queryByText('已提交授权，等待管理员审批')).not.toBeInTheDocument();
+    expect(screen.queryByText('飞书已连接，完成首项配置')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.queryByText('已提交授权，等待管理员审批')).not.toBeInTheDocument();
+    expect(screen.queryByText('飞书已连接，完成首项配置')).not.toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(screen.getByText('已提交授权，等待管理员审批')).toBeInTheDocument();
+    expect(mockToastSuccess).toHaveBeenCalledWith('飞书应用已提交，等待企业管理员审批放行');
+    qrView.unmount();
+    vi.useRealTimers();
+    onConnected.mockClear();
+
+    // 2. 手动接入返回 pending_approval
+    mockBindManual.mockResolvedValueOnce({
+      feishu: {
+        channelType: 'feishu',
+        status: 'pending_approval',
+        connectionOnline: false,
+        disconnectReason: '等待管理员审批',
+        appIdMasked: 'cli_pa****0001',
+        externalUserId: 'ou_pa',
+        tenantBrand: 'feishu',
+        defaultKbId: 'kb-1',
+        p2pPlainTextBubble: false,
+        lastSyncAt: null,
+        weeklyIngestCount: 0,
+      },
+    });
+
+    render(
+      <FeishuConnectModal
+        open
+        onOpenChange={vi.fn()}
+        knowledgeBases={KBS}
+        initialMode="manual"
+        onConnected={onConnected}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('App ID'), { target: { value: 'cli_pa' } });
+    fireEvent.change(screen.getByLabelText('App Secret'), { target: { value: 'sec_pa' } });
+    fireEvent.click(screen.getByRole('button', { name: '校验并连接飞书' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('已提交授权，等待管理员审批')).toBeInTheDocument();
+    });
+    expect(screen.getByText('等待企业管理员审批')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '发一条测试消息' })).not.toBeInTheDocument();
+    expect(onConnected).toHaveBeenCalled();
+  });
 });

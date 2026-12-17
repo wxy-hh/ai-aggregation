@@ -16,6 +16,7 @@ import {
 } from '@repo/db';
 import { logger } from '@repo/logger';
 import {
+  buildFeishuHelpCard,
   FEISHU_REDIS_KEYS,
   type ChannelHealthHeartbeat,
   type FeishuBindingSyncEvent,
@@ -79,9 +80,23 @@ interface ManagedConnection {
 
 const HEARTBEAT_TTL_SECONDS = 90;
 const EVENT_DEDUP_TTL_SECONDS = 24 * 3600;
+const WELCOME_DEDUP_TTL_SECONDS = 365 * 24 * 3600;
+
+/** 飞书用户进入机器人单聊事件载荷（对应 im.chat.access_event.bot_p2p_chat_entered_v1） */
+export interface FeishuBotP2pEnteredEvent {
+  event_id?: string;
+  chat_id?: string;
+  operator_id?: {
+    open_id?: string;
+    union_id?: string;
+    user_id?: string;
+  };
+  last_message_id?: string;
+}
 
 export class FeishuGatewayManager {
   private readonly connections = new Map<string, ManagedConnection>();
+  private readonly sentWelcomeTargets = new Set<string>();
   private readonly options: FeishuGatewayManagerOptions;
   private subscriber: ReturnType<NonNullable<FeishuGatewayRedisLike['duplicate']>> | null = null;
   private healthTimer: ReturnType<typeof setInterval> | null = null;
@@ -215,6 +230,9 @@ export class FeishuGatewayManager {
         // 为满足飞书 3 秒内 ACK 要求，只做异步入队处理
         void this.handleIncomingRawEvent(binding.id, data as FeishuRawReceiveEvent);
       },
+      'im.chat.access_event.bot_p2p_chat_entered_v1': async (data: unknown) => {
+        void this.handleBotP2pEnteredEvent(binding.id, data as FeishuBotP2pEnteredEvent);
+      },
     });
 
     const managed: ManagedConnection = {
@@ -266,6 +284,91 @@ export class FeishuGatewayManager {
     return { deduplicated: false, accepted: true };
   }
 
+  /** 幂等下发首次添加机器人的 4 行速查欢迎卡（优先按 openId 去重，其次 chatId） */
+  private async sendFirstTimeWelcomeCard(
+    managed: ManagedConnection,
+    target: { chatId?: string | null; openId?: string | null }
+  ): Promise<{ sent: boolean; skippedReason?: string }> {
+    const chatId = target.chatId?.trim() || null;
+    const openId = target.openId?.trim() || null;
+    const dedupTarget = openId || chatId;
+    if (!dedupTarget) {
+      return { sent: false, skippedReason: 'missing_target' };
+    }
+
+    const canSendByChat = Boolean(chatId);
+    const canSendByOpenId = Boolean(openId && typeof managed.api.sendCardToOpenId === 'function');
+    if (!canSendByChat && !canSendByOpenId) {
+      return { sent: false, skippedReason: 'missing_sender' };
+    }
+
+    const welcomeKey = FEISHU_REDIS_KEYS.welcomeKey(managed.binding.id, dedupTarget);
+    const redis = this.getRedis();
+    if (redis) {
+      const locked = await redis
+        .set(welcomeKey, '1', 'EX', WELCOME_DEDUP_TTL_SECONDS, 'NX')
+        .catch(() => null);
+      if (locked !== 'OK' && locked !== true) {
+        return { sent: false, skippedReason: 'already_sent' };
+      }
+    } else {
+      if (this.sentWelcomeTargets.has(welcomeKey)) {
+        return { sent: false, skippedReason: 'already_sent' };
+      }
+      this.sentWelcomeTargets.add(welcomeKey);
+    }
+
+    try {
+      const card = buildFeishuHelpCard();
+      if (chatId) {
+        await managed.api.sendCardToChat(chatId, card);
+      } else if (openId && managed.api.sendCardToOpenId) {
+        await managed.api.sendCardToOpenId(openId, card);
+      }
+      return { sent: true };
+    } catch (err) {
+      logger.warn('[feishu-gateway] 发送首次欢迎速查卡失败', {
+        bindingId: managed.binding.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      if (redis) {
+        await redis.del(welcomeKey).catch(() => undefined);
+      } else {
+        this.sentWelcomeTargets.delete(welcomeKey);
+      }
+      return { sent: false, skippedReason: 'send_failed' };
+    }
+  }
+
+  /** 处理用户进入机器人单聊事件：仅在属主首次进入（无历史消息）时发送一次欢迎速查卡 */
+  async handleBotP2pEnteredEvent(
+    bindingId: string,
+    rawEvent: FeishuBotP2pEnteredEvent
+  ): Promise<{ sent: boolean; skippedReason?: string }> {
+    const managed = this.connections.get(bindingId);
+    if (!managed) {
+      return { sent: false, skippedReason: 'not_found' };
+    }
+
+    const operatorOpenId = rawEvent.operator_id?.open_id?.trim() || null;
+    if (
+      managed.binding.externalUserId &&
+      operatorOpenId &&
+      operatorOpenId !== managed.binding.externalUserId
+    ) {
+      return { sent: false, skippedReason: 'non_owner' };
+    }
+
+    if (rawEvent.last_message_id) {
+      return { sent: false, skippedReason: 'not_first_visit' };
+    }
+
+    return this.sendFirstTimeWelcomeCard(managed, {
+      chatId: rawEvent.chat_id,
+      openId: operatorOpenId,
+    });
+  }
+
   /** 停止并清理指定绑定的长连接 */
   async disconnectBinding(bindingId: string, clearHealth = true): Promise<void> {
     const existing = this.connections.get(bindingId);
@@ -309,6 +412,12 @@ export class FeishuGatewayManager {
         return;
       }
       await this.connectBinding(latest);
+      if (payload.isNewBinding && latest.externalUserId) {
+        const managed = this.connections.get(latest.id);
+        if (managed && managed.online) {
+          await this.sendFirstTimeWelcomeCard(managed, { openId: latest.externalUserId });
+        }
+      }
     }
   }
 

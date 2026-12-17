@@ -619,4 +619,127 @@ describe('飞书 Interactive Card JSON 2.0 渲染契约', () => {
     expect(plain).toContain('【榨干 Claude Code：日常编程技巧】');
     expect(plain).toContain('跳过权限 · --dangerously-skip-permissions');
   });
+
+  it('Phase 1 缺口补齐：R10 引用入库失败红卡补救（含短追问豁免）与 R4/R6/R8 显式并入库判定', () => {
+    const kbs = [{ id: 'kb-comp', name: '竞品库' }];
+
+    // 1. 引用入库失败红卡粘贴正文（无 5 分钟补救槽、即使短文本也直接走 R10）
+    const replyRedRescue = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '存：这是手动复制回来的核心数据摘要正文内容，至少两句话用于验证引用红卡补救。' }],
+      combinedText: '存：这是手动复制回来的核心数据摘要正文内容，至少两句话用于验证引用红卡补救。',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'ingest_failed',
+      rescueSlotActive: false,
+      knowledgeBases: kbs,
+    });
+    expect(replyRedRescue.rule).toBe('R10');
+    expect(replyRedRescue.strippedText).toBe('这是手动复制回来的核心数据摘要正文内容，至少两句话用于验证引用红卡补救。');
+
+    // 2. 引用红卡发短单行追问不误入库，走 R15 对话解释
+    const replyRedQuestion = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '为什么失败了？' }],
+      combinedText: '为什么失败了？',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'ingest_failed',
+      knowledgeBases: kbs,
+    });
+    expect(replyRedQuestion.rule).toBe('R15');
+
+    // 3. 引用红卡改发 PDF 走 R1
+    const replyRedPdf = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'file', fileName: '导出文章.pdf' }],
+      combinedText: '',
+      urls: [],
+      hasFile: true,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'ingest_failed',
+      knowledgeBases: kbs,
+    });
+    expect(replyRedPdf.rule).toBe('R1');
+
+    // 4. R4 / R6 / R8 显式附带「并存进知识库 / 并存到某库 / 并入库」识别，且默认不入库保持隔离
+    const r4Save = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'image', imageKeys: ['img_1'] }],
+      combinedText: '总结海报亮点并存进知识库',
+      urls: [],
+      hasFile: false,
+      imageCount: 1,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: kbs,
+    });
+    expect(r4Save.rule).toBe('R4');
+    expect(r4Save.alsoIngestInBackground).toBe(true);
+
+    const r4NoSave = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'image', imageKeys: ['img_2'] }],
+      combinedText: '总结海报亮点',
+      urls: [],
+      hasFile: false,
+      imageCount: 1,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: kbs,
+    });
+    expect(r4NoSave.rule).toBe('R4');
+    expect(r4NoSave.alsoIngestInBackground).toBe(false);
+
+    const r6Save = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: 'https://example.com/a 总结 3 点并存到竞品库' }],
+      combinedText: 'https://example.com/a 总结 3 点并存到竞品库',
+      urls: ['https://example.com/a'],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      knowledgeBases: kbs,
+    });
+    expect(r6Save.rule).toBe('R6');
+    expect(r6Save.alsoIngestInBackground).toBe(true);
+    expect(r6Save.matchedKb?.kbId).toBe('kb-comp');
+
+    const r8Save = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'merge_forward' }],
+      combinedText: '整理会议纪要并入库',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: true,
+      hasAudio: false,
+      knowledgeBases: kbs,
+    });
+    expect(r8Save.rule).toBe('R8');
+    expect(r8Save.alsoIngestInBackground).toBe(true);
+  });
 });

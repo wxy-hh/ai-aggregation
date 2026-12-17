@@ -6,6 +6,7 @@
 import { NextRequest } from 'next/server';
 import {
   countWeeklyChannelIngestDocs,
+  getUserChannelBinding,
   prisma,
   upsertUserChannelBinding,
 } from '@repo/db';
@@ -54,10 +55,12 @@ export async function POST(req: NextRequest) {
       appSecret: parsed.data.appSecret,
     });
 
-    if (!verification.ok) {
+    if (!verification.ok && !verification.pendingApproval) {
       return ApiError.badRequest(verification.error);
     }
 
+    const existingBinding = await getUserChannelBinding(user.id, 'feishu');
+    const persistedStatus = verification.ok ? 'connected' : 'pending_approval';
     const encryptedAppSecret = encryptChannelSecret(parsed.data.appSecret);
     const saved = await upsertUserChannelBinding({
       userId: user.id,
@@ -66,8 +69,8 @@ export async function POST(req: NextRequest) {
       tenantBrand: 'feishu',
       appId: parsed.data.appId,
       encryptedAppSecret,
-      status: 'connected',
-      disconnectReason: null,
+      status: persistedStatus,
+      disconnectReason: verification.ok ? null : verification.error,
       defaultKbId: parsed.data.defaultKbId ?? undefined,
       lastSyncAt: new Date(),
     });
@@ -77,12 +80,15 @@ export async function POST(req: NextRequest) {
       bindingId: saved.id,
       userId: user.id,
       at: Date.now(),
+      ...(persistedStatus === 'connected' && !existingBinding ? { isNewBinding: true } : {}),
     });
 
     const weeklyCount = await countWeeklyChannelIngestDocs(user.id, 'feishu');
     return createSuccessResponse(
       { feishu: toFeishuChannelSummary(saved, null, weeklyCount) },
-      '飞书自建应用接入成功'
+      persistedStatus === 'connected'
+        ? '飞书自建应用接入成功'
+        : '飞书应用已提交，等待企业管理员审批放行'
     );
   } catch (error) {
     if (error instanceof AuthError) {
