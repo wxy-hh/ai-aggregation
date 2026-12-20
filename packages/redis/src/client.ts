@@ -29,7 +29,7 @@ export function createRedisClient(): Redis {
 /**
  * 进程内唯一 Redis 连接。
  *
- * 生命周期仅由本模块治理：消费方（限流器 / 心跳 / 奇门存储）注入共享连接，
+ * 生命周期仅由本模块治理：消费方（限流器 / 心跳）注入共享连接，
  * 不自行创建、不自行关闭，避免连接泄漏与多份连接并存。Serverless 下复用
  * 进程内 keep-alive 连接，不主动 disconnect。
  */

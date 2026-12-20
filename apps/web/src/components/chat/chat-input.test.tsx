@@ -30,8 +30,26 @@ vi.mock('@/lib/api/agent-tools', () => ({
   fetchAgentTools: vi.fn(),
 }));
 
+vi.mock('@/lib/api/mcp-servers', () => ({
+  fetchEnabledMcpTools: vi.fn(async () => []),
+}));
+
 vi.mock('@/lib/events/tracker', () => ({
   trackEvent: vi.fn(),
+}));
+
+const mockFetchChannelsOverview = vi.fn();
+vi.mock('@/lib/api/channels', () => ({
+  fetchChannelsOverview: (...args: unknown[]) => mockFetchChannelsOverview(...args),
+}));
+
+const mockToastInfo = vi.fn();
+vi.mock('sonner', () => ({
+  toast: {
+    info: (...args: unknown[]) => mockToastInfo(...args),
+    success: vi.fn(),
+    error: vi.fn(),
+  },
 }));
 
 describe('ChatInput 主操作按钮（发送/停止切换）', () => {
@@ -114,27 +132,23 @@ describe('ChatInput agent 模式开关', () => {
     useSettingsStore.setState({ agentModeEnabled: false });
   });
 
-  it('默认关闭：开关可点开且无提示条', () => {
+  it('默认关闭：输入框不再渲染重复的 Agent 开关且无提示条（统一收口至顶栏三态切换）', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
-    const toggle = screen.getByRole('button', { name: '开启 Agent 工具调用' });
-    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: '开启 Agent 工具调用' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '关闭 Agent 工具调用' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('agent-mode-notice')).not.toBeInTheDocument();
   });
 
-  it('点击开启后：aria-pressed 为 true 并出现生效模型与额度提示', async () => {
+  it('顶栏切换开启 Agent 后：出现生效模型与额度提示', async () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(useSettingsStore.getState().agentModeEnabled).toBe(true);
-    const toggle = screen.getByRole('button', { name: '关闭 Agent 工具调用' });
-    expect(toggle).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('agent-mode-notice')).toHaveTextContent('已切换至 DeepSeek Flash');
-    expect(useChatStore.getState().provider).toBe('deepseek');
-    expect(useChatStore.getState().model).toBe('deepseek-flash');
 
     // 冲刷异步微任务，避免跨用例 act 警告
     await act(async () => {
@@ -233,7 +247,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     // 顶栏不再渲染旧的重复状态条
@@ -253,7 +267,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(screen.queryByTestId('agent-tools-status')).not.toBeInTheDocument();
@@ -267,7 +281,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     // 确认 Agent 模式基础提示正常展示
@@ -289,7 +303,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
 
     // 开启
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(await screen.findByTestId('session-tools-count')).toHaveTextContent('4');
@@ -297,7 +311,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
 
     // 关闭开关
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '关闭 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: false });
     });
 
     // 底部工具入口随之隐藏
@@ -312,7 +326,7 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
 
     // 再次开启
     act(() => {
-      fireEvent.click(screen.getByRole('button', { name: '开启 Agent 工具调用' }));
+      useSettingsStore.setState({ agentModeEnabled: true });
     });
 
     expect(await screen.findByTestId('session-tools-count')).toHaveTextContent('6');
@@ -651,21 +665,77 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
   });
 
   describe('ChatInput 上下分层复合架构 (方案 A)', () => {
-    it('文本框具有 200px 上限且独占全宽，长文本时显示字数辅助指示', () => {
+    it('文本框具备响应式自增高上限且独占全宽，超过 300 字符时显示字数辅助指示', () => {
       render(<ChatInput onSend={vi.fn()} isLoading={false} />);
 
       const textarea = screen.getByPlaceholderText('输入消息…');
-      expect(textarea).toHaveClass('max-h-[200px]');
+      expect(textarea).toHaveClass('max-h-[144px]');
+      expect(textarea).toHaveClass('sm:max-h-[240px]');
       expect(textarea).toHaveClass('w-full');
 
-      // 输入短文本时，不显示字数指示
+      // 输入短文本与 100 字以内常规消息时，不显示字数指示
       fireEvent.change(textarea, { target: { value: '短文本' } });
       expect(screen.queryByText('3')).not.toBeInTheDocument();
 
-      // 输入超过 80 字符时，显示字数统计
-      const longText = '这是一段超过80个字符的测试文本，用来验证当用户输入较长内容时，右下角能够正常展示字数统计指示器，给用户清晰的输入长度反馈，体验非常友好且优雅。';
+      const mediumText = '这是一段约九十个字符的常规周报模板文本，用来确认日常对话长度不会过早亮出字数统计造成视觉噪音。'.repeat(2);
+      fireEvent.change(textarea, { target: { value: mediumText } });
+      expect(screen.queryByText(String(mediumText.length))).not.toBeInTheDocument();
+
+      // 输入超过 300 字符时，显示字数统计
+      const longText = '这是一段超过三百个字符的长提示词测试文本，用来验证当用户输入较长内容时，右下角能够正常展示字数统计指示器，给用户清晰的输入长度反馈。'.repeat(6);
       fireEvent.change(textarea, { target: { value: longText } });
       expect(screen.getByText(String(longText.length))).toBeInTheDocument();
+    });
+
+    it('isEmptyCentered 默认关闭使用 820px/40px 常规底部骨架，开启后切为 740px/50px 空态居中骨架', () => {
+      const { container, rerender } = render(<ChatInput onSend={vi.fn()} isLoading={false} />);
+
+      expect(container.firstElementChild).toHaveClass('max-w-[820px]');
+      expect(screen.getByPlaceholderText('输入消息…')).toHaveClass('min-h-[40px]');
+
+      rerender(<ChatInput onSend={vi.fn()} isLoading={false} isEmptyCentered />);
+
+      expect(container.firstElementChild).toHaveClass('max-w-[740px]');
+      expect(screen.getByPlaceholderText('输入消息…')).toHaveClass('min-h-[50px]');
+    });
+  });
+
+  describe('ChatInput 完成后飞书通知开关', () => {
+    it('未绑定点击开关时优先回调 onRequireFeishuBind，缺回调时 toast 引导；已绑定时切换开/关状态', async () => {
+      useChatStore.setState({ notifyFeishuOnComplete: false });
+      const onRequireBind = vi.fn();
+
+      // 未绑定 + 提供 onRequireFeishuBind
+      mockFetchChannelsOverview.mockResolvedValueOnce({ feishu: { status: 'unbound' } });
+      const { rerender } = render(
+        <ChatInput onSend={vi.fn()} isLoading={false} onRequireFeishuBind={onRequireBind} />
+      );
+      const toggle = screen.getByTestId('chat-notify-feishu-toggle');
+      expect(toggle).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(toggle);
+      await waitFor(() => {
+        expect(onRequireBind).toHaveBeenCalledTimes(1);
+      });
+      expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
+
+      // 请求失败且无回调时走 toast 降级
+      mockFetchChannelsOverview.mockRejectedValueOnce(new Error('network fail'));
+      rerender(<ChatInput onSend={vi.fn()} isLoading={false} />);
+      fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+      await waitFor(() => {
+        expect(mockToastInfo).toHaveBeenCalledWith('请先绑定飞书机器人后再开启完成通知');
+      });
+
+      // 已连接时点击开启 -> 再点击关闭
+      mockFetchChannelsOverview.mockResolvedValueOnce({ feishu: { status: 'connected' } });
+      fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+      await waitFor(() => {
+        expect(useChatStore.getState().notifyFeishuOnComplete).toBe(true);
+      });
+      expect(screen.getByTestId('chat-notify-feishu-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+      fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
+      expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
     });
   });
 });

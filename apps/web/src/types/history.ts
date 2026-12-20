@@ -5,9 +5,7 @@
 import type { DerivationMetadata } from '@repo/shared';
 import type { ArchivedMessage } from '@/types/chat-message';
 
-export type HistoryType = 'chat' | 'voice' | 'image' | 'video' | 'destiny' | 'agent';
-
-export type DestinySubType = 'bazi' | 'ziwei' | 'qimen' | 'astrology' | 'bazi-compatibility';
+export type HistoryType = 'chat' | 'voice' | 'image' | 'video' | 'agent';
 
 export interface BaseHistoryItem extends DerivationMetadata {
   id: string;
@@ -56,21 +54,6 @@ export interface ImageHistoryItem extends BaseHistoryItem {
   parameters?: Record<string, any>;
 }
 
-export interface DestinyHistoryItem extends BaseHistoryItem {
-  type: 'destiny';
-  subType: DestinySubType;
-  preview: string;
-  model: string;
-  formData: Record<string, unknown>;
-  reportData: Record<string, unknown> | null;
-  profileSummary?: {
-    name: string;
-    gender: string;
-    birthDate: string;
-  };
-  coreTone: string;
-}
-
 export interface VideoHistoryItem extends BaseHistoryItem {
   type: 'video';
   preview: string;
@@ -99,7 +82,6 @@ export type HistoryItem =
   | VoiceHistoryItem
   | ImageHistoryItem
   | VideoHistoryItem
-  | DestinyHistoryItem
   | AgentHistoryItem;
 
 export interface HistoryFilter {
@@ -109,12 +91,24 @@ export interface HistoryFilter {
   dateTo?: string;
 }
 
+/**
+ * 批量选择态的统一入参：卡片与列表行共用。
+ * 选择态下整条记录的可点区域切换为「切换选中」而非「打开记录」。
+ */
+export interface HistorySelectionProps {
+  /** 是否处于批量选择态 */
+  selectionMode?: boolean;
+  /** 当前记录是否已选中 */
+  selected?: boolean;
+  /** 切换选中态 */
+  onToggleSelect?: (id: string) => void;
+}
+
 export interface HistoryStats {
   total: number;
   chat: number;
   voice: number;
   image: number;
   video: number;
-  destiny: number;
   agent?: number;
 }

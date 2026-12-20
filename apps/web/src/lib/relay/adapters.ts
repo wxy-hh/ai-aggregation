@@ -6,8 +6,6 @@
  * - 文本到图像：原文进入 Prompt，不自动添加风格、镜头或质量词。
  * - 文本到视频：原文进入视频描述，不自动添加时长、镜头运动和比例。
  * - 图片到视频：图片进入参考图字段，视频描述保持原状态。
- * - 文本到命理：标记为问题或背景，等待用户手动选择术数。
- * - 报告段落到命理：标记为命理追问上下文，绑定原报告标识。
  */
 
 import type { RelayReferenceItem } from '@repo/shared';
@@ -37,13 +35,8 @@ export function adaptForTarget(
     return { field, role: targetRole, draftText: item.snapshotText };
   }
 
-  // 文本/转写/报告段落 → Prompt/描述/上下文/待解读：带原文快照
-  if (
-    field === 'chat_context' ||
-    field === 'image_prompt' ||
-    field === 'video_description' ||
-    field === 'destiny_pending'
-  ) {
+  // 文本/转写 → Prompt/描述/上下文：带原文快照
+  if (field === 'chat_context' || field === 'image_prompt' || field === 'video_description') {
     return { field, role: targetRole, draftText: item.snapshotText };
   }
 

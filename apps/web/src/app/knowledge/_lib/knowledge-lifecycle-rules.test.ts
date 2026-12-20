@@ -179,5 +179,16 @@ describe('knowledge-lifecycle-rules (TC01)', () => {
         reloadDocuments: true,
       });
     });
+
+    it('删除知识库规划：只重载知识库列表，不重载已删库的文档并清空文档内存态', () => {
+      const plan = resolveRefreshScope('kb_delete_success', {
+        currentSelectedKbId: 'kb-1',
+      });
+      expect(plan).toEqual({
+        reloadKnowledgeBases: true,
+        reloadDocuments: false,
+        clearLocalDocuments: true,
+      });
+    });
   });
 });

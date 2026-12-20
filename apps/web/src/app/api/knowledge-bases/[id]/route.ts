@@ -10,6 +10,8 @@
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { prisma } from '@repo/db';
+import { collectDocumentStorageKeys } from '@repo/shared';
+import { createStorageProvider, type StorageProvider } from '@repo/storage';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
@@ -52,6 +54,28 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return ApiError.notFound('知识库不存在');
     }
 
+    // 删除影响面明细（ADR-0090 决策 3）：
+    // 切片数口径为「活跃」——与文档列表、左栏概览卡一致，排除已软删文档；
+    // 标准问答对数为该库全部问答对。
+    const [chunkDocs, faqCount] = await Promise.all([
+      prisma.document.findMany({
+        where: {
+          knowledgeBaseId: id,
+          userId: user.id,
+          deletedAt: null,
+        },
+        select: { chunkCount: true },
+      }),
+      prisma.knowledgeFaq.count({
+        where: {
+          knowledgeBaseId: id,
+          userId: user.id,
+        },
+      }),
+    ]);
+
+    const chunkCount = chunkDocs.reduce((sum, doc) => sum + doc.chunkCount, 0);
+
     return createSuccessResponse({
       knowledgeBase: {
         id: kb.id,
@@ -61,6 +85,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
         createdAt: kb.createdAt,
         updatedAt: kb.updatedAt,
         documentCount: kb._count.documents,
+        chunkCount,
+        faqCount,
       },
     });
   } catch (error) {
@@ -136,29 +162,124 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
 }
 
 /**
+ * 收集知识库全部文档（含已软删）在对象存储中的待回收键
+ *
+ * 复用 @repo/shared 的 collectDocumentStorageKeys 统一汇总源资产、衍生正文与转存配图资产。
+ */
+function collectStorageKeysToReclaim(
+  userId: string,
+  documents: Array<{ sourceType: string; storageKey: string; metadata?: unknown }>
+): string[] {
+  const keys = new Set<string>();
+  for (const doc of documents) {
+    for (const key of collectDocumentStorageKeys({ ...doc, userId })) {
+      keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
+/**
  * 删除指定知识库
+ *
+ * 在同一数据库事务内使用行锁（SELECT ... FOR UPDATE）并发互斥锁定目标知识库、
+ * 查询全部文档算出待回收键集并执行级联删库，避免并发上传漏算键或并发重复删除报错；
+ * 并发重复删除触发 Prisma P2025 时映射为 404，仅在删库事务提交成功后回收对象存储资产。
  */
 export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
     const user = await getCurrentUser(req);
     const { id } = await context.params;
 
-    const existing = await prisma.knowledgeBase.findUnique({
-      where: { id },
+    // 1. 同一事务内加锁核验归属、算出待回收存储键集并执行级联删库（失败或不存在均不破坏对象存储原件）
+    const txResult = await prisma.$transaction(async (tx) => {
+      const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "knowledge_bases" WHERE "id" = ${id} AND "user_id" = ${user.id} FOR UPDATE
+      `;
+      if (lockedRows.length === 0) {
+        return null;
+      }
+
+      const documents = await tx.document.findMany({
+        where: {
+          knowledgeBaseId: id,
+          userId: user.id,
+        },
+        select: {
+          sourceType: true,
+          storageKey: true,
+          metadata: true,
+        },
+      });
+
+      const keys = collectStorageKeysToReclaim(user.id, documents);
+
+      await tx.knowledgeBase.delete({
+        where: { id },
+      });
+
+      return { keys };
     });
 
-    if (!existing || existing.userId !== user.id) {
+    if (!txResult) {
       return ApiError.notFound('知识库不存在');
     }
 
-    await prisma.knowledgeBase.delete({
-      where: { id },
-    });
+    const { keys } = txResult;
 
-    return createSuccessResponse(null, '知识库删除成功');
+    // 2. 回收存储资产：失败降级为残留记录，不阻断库删除结果返回（对象存储是外部依赖）
+    let reclaimedObjects = 0;
+    let residualObjects = 0;
+    if (keys.length > 0) {
+      // 存储客户端初始化本身也可能失败（S3 缺凭据、本地目录不可写），
+      // 此时全部对象记为残留，库删除结果仍须正常返回。
+      let storage: StorageProvider | null = null;
+      try {
+        storage = createStorageProvider();
+      } catch (storageInitError) {
+        console.error(
+          '[knowledge-bases/[id]] 存储客户端初始化失败，存储资产无法回收:',
+          storageInitError
+        );
+      }
+
+      if (storage) {
+        const results = await Promise.allSettled(keys.map((key) => storage.delete(key)));
+        reclaimedObjects = results.filter((r) => r.status === 'fulfilled').length;
+        residualObjects = results.length - reclaimedObjects;
+        if (residualObjects > 0) {
+          console.error(
+            `[knowledge-bases/[id]] 删除知识库 ${id} 时有 ${residualObjects} 个存储对象未能回收:`,
+            results
+              .map((r, idx) => (r.status === 'rejected' ? { key: keys[idx], error: r.reason } : null))
+              .filter(Boolean)
+          );
+        }
+      } else {
+        residualObjects = keys.length;
+      }
+    }
+
+    return createSuccessResponse(
+      {
+        knowledgeBaseId: id,
+        reclaimedObjects,
+        residualObjects,
+      },
+      '知识库删除成功'
+    );
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);
+    }
+    // P2025：并发重复删除时库行已被清除，统一映射为 404
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      (error as { code?: unknown }).code === 'P2025'
+    ) {
+      return ApiError.notFound('知识库不存在');
     }
     console.error('[knowledge-bases/[id]] 删除知识库失败:', error);
     return ApiError.internalError('删除知识库失败，请稍后重试');

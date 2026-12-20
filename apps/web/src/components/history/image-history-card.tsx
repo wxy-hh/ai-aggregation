@@ -1,21 +1,35 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ImageHistoryItem } from '@/types/history';
+import { ImageHistoryItem, HistorySelectionProps } from '@/types/history';
 import { Trash2 } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { DerivationBadge } from './derivation-badge';
 
-interface ImageHistoryCardProps {
+interface ImageHistoryCardProps extends HistorySelectionProps {
   item: ImageHistoryItem;
   onPreview?: (item: ImageHistoryItem) => void;
   onDelete?: (id: string) => void;
+  /**
+   * 卡片形态：'masonry' 用比例容器（瀑布流视图），'card' 用固定预览高度（等高网格视图）。
+   * 等高网格里比例容器高度不可控，会在行内留下填不满的空档。
+   */
+  variant?: 'masonry' | 'card';
 }
 
 /**
  * 图片历史记录卡片组件
  * 支持预览、下载和删除功能
  */
-export function ImageHistoryCard({ item, onPreview, onDelete }: ImageHistoryCardProps) {
+export function ImageHistoryCard({
+  item,
+  onPreview,
+  onDelete,
+  selectionMode,
+  selected,
+  onToggleSelect,
+  variant = 'masonry',
+}: ImageHistoryCardProps) {
   const [imageError, setImageError] = useState(false);
 
   // 处理图片下载
@@ -51,17 +65,59 @@ export function ImageHistoryCard({ item, onPreview, onDelete }: ImageHistoryCard
   };
 
   return (
-    <div className="bg-white dark:bg-slate-800 rounded-2xl overflow-hidden border border-slate-100 dark:border-slate-700 hover:shadow-lg hover:border-blue-200 dark:hover:border-blue-900 transition-[border-color,box-shadow,background-color,transform] duration-200 ease-out active:scale-[0.99] cursor-pointer group flex flex-col relative">
+    <div
+      onClick={() => {
+        // 选择态下整卡点击只切换选中；日常态沿用原有行为（预览由卡片上的预览按钮触发）
+        if (selectionMode) {
+          onToggleSelect?.(item.id);
+        }
+      }}
+      data-selected={selectionMode && selected ? 'true' : 'false'}
+      className={cn(
+        'bg-white dark:bg-slate-800 rounded-2xl overflow-hidden border border-slate-100 dark:border-slate-700 hover:shadow-lg hover:border-blue-200 dark:hover:border-blue-900 transition-[border-color,box-shadow,background-color,transform] duration-200 ease-out active:scale-[0.985] cursor-pointer group flex flex-col relative',
+        selectionMode &&
+          selected &&
+          'border-[#5e84fb]/[0.45] ring-2 ring-[#5e84fb]/[0.30] dark:border-[#7d98ff]/[0.50] dark:ring-[#7d98ff]/[0.35]'
+      )}
+    >
       {/* 删除按钮 */}
       <button
         onClick={handleDelete}
-        className="absolute top-3 right-12 z-10 p-1.5 bg-black/40 backdrop-blur-md rounded-lg text-white/70 hover:text-red-400 hover:bg-red-500/30 transition-[color,background-color,opacity,transform] duration-150 ease-out active:scale-90 opacity-100 md:opacity-0 md:group-hover:opacity-100"
+        aria-label={`删除记录 ${item.title}`}
+        className={cn(
+          'absolute top-3 right-12 z-10 p-1.5 bg-black/40 backdrop-blur-md rounded-lg text-white/70 hover:text-red-400 hover:bg-red-500/30 transition-[color,background-color,opacity,transform] duration-150 ease-out active:scale-[0.97]',
+          selectionMode
+            ? 'opacity-100'
+            : 'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100'
+        )}
         title="删除"
       >
         <Trash2 className="w-3.5 h-3.5" />
       </button>
 
-      <div className="aspect-square relative overflow-hidden bg-slate-100 dark:bg-slate-900">
+      {selectionMode && (
+        // label 包裹：把 16px 复选框的有效命中区扩到 44×44（input 是替换元素，伪元素扩展无效）
+        <label
+          className="absolute left-1 top-1 z-10 flex cursor-pointer items-center justify-center p-3.5"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <input
+            type="checkbox"
+            checked={selected ?? false}
+            onChange={() => onToggleSelect?.(item.id)}
+            aria-label={`选择记录 ${item.title}`}
+            data-testid={`select-record-${item.id}`}
+            className="h-4 w-4 cursor-pointer accent-[#4a72f5]"
+          />
+        </label>
+      )}
+
+      <div
+        className={cn(
+          'relative overflow-hidden bg-slate-100 dark:bg-slate-900',
+          variant === 'card' ? 'h-44 flex-1' : 'aspect-square'
+        )}
+      >
         {/* 使用 img 标签显示图片，支持 base64 和 URL */}
         {!imageError && item.imageUrl ? (
           <img
@@ -109,6 +165,11 @@ export function ImageHistoryCard({ item, onPreview, onDelete }: ImageHistoryCard
             <button
               onClick={(e) => {
                 e.stopPropagation();
+                // 选择态下不打开图片预览，改为切换选中
+                if (selectionMode) {
+                  onToggleSelect?.(item.id);
+                  return;
+                }
                 onPreview?.(item);
               }}
               className="p-2 bg-white/20 backdrop-blur-md rounded-lg text-white hover:bg-white/30 transition-colors"

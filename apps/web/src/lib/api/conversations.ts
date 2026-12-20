@@ -10,7 +10,7 @@ export async function deleteConversations(ids: string[]): Promise<number> {
 
   const response = await authFetch(
     `/api/conversations?ids=${encodeURIComponent(uniqueIds.join(','))}`,
-    { method: 'DELETE' }
+    { method: 'DELETE', keepalive: true }
   );
 
   if (!response.ok) {

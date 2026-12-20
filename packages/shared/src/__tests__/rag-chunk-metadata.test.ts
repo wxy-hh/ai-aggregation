@@ -72,12 +72,21 @@ describe('rag-chunk-metadata 切片元数据键分层契约 (ADR-0032 修订)', 
   it('键分层枚举完整且守门正确', () => {
     expect(SYSTEM_DERIVED_KEYS).toEqual(['sourceType', 'fileName', 'storageKey', 'parsedContentKey']);
     expect(SYSTEM_PROVENANCE_KEYS).toEqual(['sourceSessionId', 'sourceArtifactId', 'depositedAt', 'artifactType']);
-    expect(EXCLUDED_CHUNK_METADATA_KEYS).toEqual(['outline']);
+    expect(EXCLUDED_CHUNK_METADATA_KEYS).toEqual(['outline', 'storedAssetKeys']);
     for (const key of [...SYSTEM_DERIVED_KEYS, ...SYSTEM_PROVENANCE_KEYS, ...EXCLUDED_CHUNK_METADATA_KEYS]) {
       expect(isProtectedMetadataKey(key)).toBe(true);
     }
     expect(isProtectedMetadataKey('department')).toBe(false);
     expect(isProtectedMetadataKey('year')).toBe(false);
+
+    const chunkMeta = buildChunkInheritedMetadata({
+      ...fileFacts,
+      metadata: {
+        storedAssetKeys: ['docs/u1/doc1/v1/assets/img-1-abc.png'],
+        department: 'rd',
+      },
+    });
+    expect(chunkMeta).not.toHaveProperty('storedAssetKeys');
   });
 
   it('deriveParsedContentKey 派生规则', () => {

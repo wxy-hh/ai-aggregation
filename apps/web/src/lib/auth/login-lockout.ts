@@ -19,6 +19,48 @@ export const LOCKOUT_MAX_SECONDS = 24 * 60 * 60;
 export const LOCKOUT_FAILURE_TTL_SECONDS = 24 * 60 * 60;
 
 /**
+ * 原子记录登录失败并执行防锁定 DoS 守卫的 Lua 脚本。
+ */
+const RECORD_FAILURE_LUA = `
+local raw = redis.call('GET', KEYS[1])
+local failures = 0
+local lockedUntil = nil
+if raw then
+  local ok, decoded = pcall(cjson.decode, raw)
+  if ok and type(decoded) == 'table' then
+    if type(decoded.failures) == 'number' then
+      failures = decoded.failures
+    end
+    if type(decoded.lockedUntil) == 'number' then
+      lockedUntil = decoded.lockedUntil
+    end
+  end
+end
+
+local now = tonumber(ARGV[1])
+if lockedUntil and lockedUntil > now then
+  return cjson.encode({ failures = failures, lockedUntil = lockedUntil, lockSeconds = 0 })
+end
+
+failures = failures + 1
+local threshold = tonumber(ARGV[2])
+local baseSec = tonumber(ARGV[3])
+local maxSec = tonumber(ARGV[4])
+local lockSeconds = 0
+if failures >= threshold then
+  lockSeconds = math.min(baseSec * (2 ^ (failures - threshold)), maxSec)
+end
+
+local nextLockedUntil = nil
+if lockSeconds > 0 then
+  nextLockedUntil = now + lockSeconds
+end
+
+redis.call('SET', KEYS[1], cjson.encode({ failures = failures, lockedUntil = nextLockedUntil }), 'EX', tonumber(ARGV[5]))
+return cjson.encode({ failures = failures, lockedUntil = nextLockedUntil, lockSeconds = lockSeconds })
+`;
+
+/**
  * 按「当前是第几次连续失败」推导锁定时长（秒）。
  * 未达阈值返回 0；达阈值后每多失败一次翻倍，封顶 24 小时。
  */
@@ -79,6 +121,7 @@ export interface LoginAttemptRedis {
   get(key: string): Promise<string | null>;
   set(key: string, value: string, mode: 'EX', ttl: number): Promise<unknown>;
   del(key: string): Promise<unknown>;
+  eval(script: string, numkeys: number, ...args: Array<string | number>): Promise<unknown>;
 }
 
 /**
@@ -115,34 +158,32 @@ export function createLoginAttemptStore(redis: LoginAttemptRedis): LoginAttemptS
     getLock,
 
     async recordFailure(key) {
-      const current = await getLock(key);
       const now = Math.floor(Date.now() / 1000);
 
-      // 锁定期内不喂养计数器：原样返回当前状态，不累计、不延长（防锁定 DoS）
-      if (current.lockedUntil && current.lockedUntil > now) {
-        return { ...current, lockSeconds: 0 };
-      }
-
-      const failures = current.failures + 1;
-      const lockSeconds = computeLockSeconds(failures);
-      const lockedUntil = lockSeconds > 0 ? now + lockSeconds : null;
-
       try {
-        await redis.set(
+        const raw = await redis.eval(
+          RECORD_FAILURE_LUA,
+          1,
           redisKey(key),
-          JSON.stringify({ failures, lockedUntil } satisfies LoginLockState),
-          'EX',
+          now,
+          LOCKOUT_FAILURE_THRESHOLD,
+          LOCKOUT_BASE_SECONDS,
+          LOCKOUT_MAX_SECONDS,
           LOCKOUT_FAILURE_TTL_SECONDS
         );
+        const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as Partial<LoginFailureState>;
+        return {
+          failures: typeof parsed?.failures === 'number' ? parsed.failures : 0,
+          lockedUntil: typeof parsed?.lockedUntil === 'number' ? parsed.lockedUntil : null,
+          lockSeconds: typeof parsed?.lockSeconds === 'number' ? parsed.lockSeconds : 0,
+        };
       } catch (error) {
-        logger.warn('写入登录失败计数失败', {
+        logger.warn('原子更新登录失败计数失败', {
           key,
           error: error instanceof Error ? error.message : String(error),
         });
         return { failures: 0, lockedUntil: null, lockSeconds: 0 };
       }
-
-      return { failures, lockedUntil, lockSeconds };
     },
 
     async clear(key) {

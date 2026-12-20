@@ -4,7 +4,7 @@
  * 接口契约：
  * - POST /api/agent-tools/[id]/test：对指定工具登记的 URL 进行握手级连通性探测
  * - 鉴权要求：必须登录，且仅允许探测属于自己的工具（越权或不存在返回 404）
- * - 限流控制：AUTH_RATE_LIMITS.agentToolsTest（每用户每分钟 10 次）
+ * - 限流控制：FEATURE_RATE_LIMITS.agentToolsTest（每用户每分钟 10 次）
  * - 连通性判据：
  *   - 任何 HTTP 响应（含 4xx/5xx）均判定为可达，返回 { reachable: true, statusCode, durationMs }
  *   - 网络层失败返回 { reachable: false, reason }（DNS 解析失败/连接超时/TLS 错误/命中黑名单/重定向被拒）
@@ -16,7 +16,7 @@ import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
+import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { probeWebhookConnection } from '@/lib/webhook/executor';
 
 interface RouteContext {
@@ -31,7 +31,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const user = await getCurrentUser(req);
 
     // 用户级限流（fail-closed：限流设施故障拒绝访问）
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.agentToolsTest, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.agentToolsTest, user.id);
     if (limited) {
       return limited;
     }

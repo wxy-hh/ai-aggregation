@@ -9,8 +9,15 @@ const mocks = vi.hoisted(() => {
     updateMetaInPlace: vi.fn(),
     segmentForIndex: vi.fn(),
     embedTexts: vi.fn(),
+    storageDelete: vi.fn(),
   };
 });
+
+vi.mock('@repo/storage', () => ({
+  createStorageProvider: vi.fn(() => ({
+    delete: mocks.storageDelete,
+  })),
+}));
 
 vi.mock('@repo/text', () => ({
   segmentForIndex: mocks.segmentForIndex,
@@ -161,6 +168,41 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
           deletedAt: expect.any(Date),
         },
       });
+    });
+
+    it('删除含存储资产与转存配图的文档时同步释放 @repo/storage 资源', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_wechat',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        deletedAt: null,
+        sourceType: 'url',
+        storageKey: 'docs/user_1/url-100-abc/v1/content.md',
+        metadata: {
+          storedAssetKeys: [
+            'docs/user_1/url-100-abc/v1/assets/img-1-aaaa1111.png',
+            'docs/user_1/url-100-abc/v1/assets/img-2-bbbb2222.jpg',
+          ],
+        },
+      });
+      mocks.docUpdate.mockResolvedValueOnce({ id: 'doc_wechat', deletedAt: new Date() });
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_wechat', {
+        method: 'DELETE',
+      });
+      const res = await DELETE(req, {
+        params: Promise.resolve({ id: 'kb_1', docId: 'doc_wechat' }),
+      });
+
+      expect(res.status).toBe(200);
+      expect(mocks.storageDelete).toHaveBeenCalledTimes(3);
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-100-abc/v1/content.md');
+      expect(mocks.storageDelete).toHaveBeenCalledWith(
+        'docs/user_1/url-100-abc/v1/assets/img-1-aaaa1111.png'
+      );
+      expect(mocks.storageDelete).toHaveBeenCalledWith(
+        'docs/user_1/url-100-abc/v1/assets/img-2-bbbb2222.jpg'
+      );
     });
   });
 

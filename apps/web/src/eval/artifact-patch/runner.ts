@@ -18,6 +18,7 @@ import {
 import { createToolRegistry } from '@/lib/agent/registry';
 import type { WireMessage } from '@repo/shared';
 import { runAgent } from '../../app/api/chat/_lib/agent/agent-runner';
+import { createAgentRuntimeScope } from '../../app/api/chat/_lib/agent/runtime-scope';
 import {
   AGENT_MAX_STEPS,
   AGENT_MODEL,
@@ -52,7 +53,7 @@ export async function collectChatEvents(stream: ReadableStream<Uint8Array>): Pro
     const line = frame.split('\n').find((l) => l.startsWith('data:'));
     if (!line) continue;
     const payload = line.slice('data:'.length).trim();
-    if (!payload || payload === '[DONE]') continue;
+    if (!payload) continue;
     try {
       const event = parseChatStreamEvent(JSON.parse(payload));
       if (event) events.push(event);
@@ -94,12 +95,18 @@ export async function runRealOnce(testCase: PatchEvalCase): Promise<ChatStreamEv
       maxSteps: AGENT_MAX_STEPS,
       signal: controller.signal,
       errorId: `artifact-patch-eval-${testCase.id}`,
-      runtime: {
+      // 运行时替身走 scope 形状（ADR-0073）：入口交接所有权，无 dispose 即天然无连接可释放
+      runtime: createAgentRuntimeScope({
         registry: createToolRegistry([]),
         finishMetadata: () => ({ webhookCalls: 0 }),
-      },
+      }),
       artifactContextPrompt: buildEvalArtifactPrompt(testCase),
-      onFinish: async () => {},
+      // 评测夹具必须如实反映被测运行的完成事实，否则真实失败会被记为成功。
+      onFinish: async (fact) => ({
+        type: 'stream_end',
+        outcome: fact.terminalOutcome ?? fact.outcome,
+        ...(fact.errorMessage ? { error: fact.errorMessage } : {}),
+      }),
     });
     return await collectChatEvents(stream);
   } finally {
@@ -114,7 +121,7 @@ export function simulateModelEvents(testCase: PatchEvalCase): ChatStreamEvent[] 
       { type: 'artifact_start', artifact: { id: 'summary-new', type: 'markdown', title: '独立摘要' } },
       { type: 'artifact_delta', id: 'summary-new', delta: '# 独立摘要\n\n模拟生成的独立文档。\n' },
       { type: 'artifact_end', id: 'summary-new', status: 'complete' },
-      { type: 'done' },
+      { type: 'stream_end', outcome: 'success' },
     ];
   }
   const events: ChatStreamEvent[] = [];
@@ -131,6 +138,6 @@ export function simulateModelEvents(testCase: PatchEvalCase): ChatStreamEvent[] 
       { type: 'artifact_end', id: testCase.artifactId, status: 'complete' }
     );
   }
-  events.push({ type: 'done' });
+  events.push({ type: 'stream_end', outcome: 'success' });
   return events;
 }

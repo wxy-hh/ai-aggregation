@@ -7,10 +7,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildArtifactStorageKey,
+  buildDocumentAssetApiUrl,
+  buildDocumentImageAssetKey,
+  buildFeishuMarkdownStorageKey,
   buildFileStorageKey,
   buildUrlStorageKey,
+  collectDocumentStorageKeys,
   deriveParsedContentKey,
   deriveSourceFormat,
+  parseOwnedDocumentAssetKey,
   requiresDerivedContent,
   SOURCE_FORMATS,
 } from '../document-storage-layout';
@@ -18,6 +23,25 @@ import { deriveParsedContentKey as deriveParsedContentKeyFromC1 } from '../rag-c
 import { deriveParsedContentKey as deriveParsedContentKeyFromRoot } from '../index';
 
 describe('document-storage-layout 文档存储布局纯契约 (C7 工单 01)', () => {
+  it('飞书产出 Markdown 存储键与配图资产键同目录派生', () => {
+    const storageKey = buildFeishuMarkdownStorageKey({
+      userId: 'user-1',
+      timestamp: 1700000000000,
+      randomToken: 'ab12cd34',
+    });
+
+    expect(storageKey).toBe('docs/user-1/feishu-md-1700000000000-ab12cd34/v1/content.md');
+    expect(deriveSourceFormat({ sourceType: 'file', storageKey })).toBe('md');
+
+    const assetKey = buildDocumentImageAssetKey(storageKey, 'img-1-a1b2c3d4.png');
+    expect(assetKey).toBe(
+      'docs/user-1/feishu-md-1700000000000-ab12cd34/v1/assets/img-1-a1b2c3d4.png'
+    );
+    // 配图资产键必须能通过归属校验，否则知识库预览取不到图
+    expect(parseOwnedDocumentAssetKey(assetKey, 'user-1').ok).toBe(true);
+    expect(parseOwnedDocumentAssetKey(assetKey, 'user-2').ok).toBe(false);
+  });
+
   it('TC01-1 file Markdown 构造与派生往返', () => {
     const storageKey = buildFileStorageKey({
       userId: 'user-1',
@@ -165,5 +189,45 @@ describe('document-storage-layout 文档存储布局纯契约 (C7 工单 01)', (
         deriveSourceFormat({ sourceType: 'url', storageKey: historicalUrlKey })
       )
     ).toBe(false);
+  });
+
+  it('TC01-9 转存配图 key 构造、属主隔离校验与删除回收全量键汇集', () => {
+    const docKey = 'docs/u-owner/url-1700-abcd/v1/content.md';
+    const assetKey = buildDocumentImageAssetKey(docKey, 'img-1-a1b2c3d4.png');
+    expect(assetKey).toBe('docs/u-owner/url-1700-abcd/v1/assets/img-1-a1b2c3d4.png');
+    expect(buildDocumentAssetApiUrl(assetKey)).toBe(
+      `/api/knowledge-bases/assets?key=${encodeURIComponent(assetKey)}`
+    );
+
+    expect(parseOwnedDocumentAssetKey(assetKey, 'u-owner')).toEqual({
+      ok: true,
+      key: assetKey,
+      ext: 'png',
+    });
+    expect(parseOwnedDocumentAssetKey(assetKey, 'u-other').ok).toBe(false);
+    expect(
+      parseOwnedDocumentAssetKey('docs/u-owner/../u-other/v1/assets/a.png', 'u-owner').ok
+    ).toBe(false);
+    expect(parseOwnedDocumentAssetKey(docKey, 'u-owner').ok).toBe(false);
+
+    const reclaim = collectDocumentStorageKeys({
+      userId: 'u-owner',
+      sourceType: 'url',
+      storageKey: docKey,
+      metadata: {
+        storedAssetKeys: [
+          assetKey,
+          assetKey,
+          'docs/u-other/evil/v1/assets/x.png',
+          '../escape.png',
+        ],
+        originalImageStorageKey: 'docs/u-owner/url-1700-abcd/v1/origin.jpg',
+      },
+    });
+    expect(reclaim).toEqual([
+      docKey,
+      assetKey,
+      'docs/u-owner/url-1700-abcd/v1/origin.jpg',
+    ]);
   });
 });

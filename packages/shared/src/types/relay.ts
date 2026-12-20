@@ -9,23 +9,13 @@
  */
 
 /** 引用内容类型 */
-export type RelayContentType =
-  | 'text'
-  | 'transcript'
-  | 'image'
-  | 'video'
-  | 'destiny_report_section';
+export type RelayContentType = 'text' | 'transcript' | 'image' | 'video';
 
 /** 参与接力的模块 */
-export type RelayModule = 'chat' | 'image' | 'voice' | 'video' | 'destiny';
+export type RelayModule = 'chat' | 'image' | 'voice' | 'video';
 
 /** 接力在目标模块扮演的角色 */
-export type RelayTargetRole =
-  | 'context'
-  | 'prompt'
-  | 'reference_image'
-  | 'question'
-  | 'background';
+export type RelayTargetRole = 'context' | 'prompt' | 'reference_image';
 
 /** 单条引用项（来源快照） */
 export interface RelayReferenceItem {
@@ -69,21 +59,3 @@ export interface DerivationMetadata {
   derivedFromRelayId?: string;
   derivedFromReferenceIds?: string[];
 }
-
-/** 命理必要输入 */
-export type DestinyRequiredInput = 'birth_profile' | 'question' | 'cast_time';
-
-/** 命理引用角色（文本只作问题/背景，绝不进出生字段） */
-export type DestinyReferenceRole = 'question' | 'background';
-
-/** 命理术数能力声明（只描述能力，不推荐/排序/自动路由） */
-export interface DestinyMethodCapability {
-  id: string;
-  label: string;
-  acceptedReferenceTypes: RelayContentType[];
-  requiredInputs: DestinyRequiredInput[];
-  referenceRole: DestinyReferenceRole;
-}
-
-/** 命理接力就绪状态 */
-export type DestinyReadiness = 'ready' | 'needs_input' | 'unsupported';

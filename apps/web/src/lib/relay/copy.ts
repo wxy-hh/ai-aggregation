@@ -39,12 +39,6 @@ export const RELAY_COPY = {
     fullTranscript: '完整转写',
     selectedSegment: '选中片段',
   },
-  /** 命理 */
-  destiny: {
-    pendingReference: '待解读引用',
-    pickMethod: '选择术数',
-    prefillNote: '命盘生成后预填至 AI 顾问，不会写入以下生辰字段',
-  },
   /** 历史 */
   history: {
     derivedFrom: '由某来源接力生成',

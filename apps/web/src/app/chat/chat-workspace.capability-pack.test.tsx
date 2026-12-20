@@ -91,17 +91,17 @@ describe('ChatWorkspace 场景能力包空态卡片交互 (ADR-0014 / 工单 01)
     const researchCard = screen.getByTestId('capability-pack-card-deep-research');
     expect(researchCard).toBeInTheDocument();
     expect(researchCard).toHaveTextContent('深度调研');
-    expect(researchCard).toHaveTextContent('8 步探索上限');
+    expect(researchCard).toHaveTextContent('8 步上限');
 
     const visualCard = screen.getByTestId('capability-pack-card-visual-report');
     expect(visualCard).toBeInTheDocument();
     expect(visualCard).toHaveTextContent('图文报告');
-    expect(visualCard).toHaveTextContent('5 步探索上限');
+    expect(visualCard).toHaveTextContent('5 步上限');
 
     const knowledgeCard = screen.getByTestId('capability-pack-card-knowledge-qa');
     expect(knowledgeCard).toBeInTheDocument();
     expect(knowledgeCard).toHaveTextContent('知识库问答');
-    expect(knowledgeCard).toHaveTextContent('5 步探索上限');
+    expect(knowledgeCard).toHaveTextContent('5 步上限');
   });
 
   it('点击「深度调研」卡片：自动设置能力包标记并预填调研模板到输入框', async () => {
@@ -164,5 +164,105 @@ describe('ChatWorkspace 场景能力包空态卡片交互 (ADR-0014 / 工单 01)
 
     // 3. 输入坞上方渲染出「知识库问答」能力包徽标
     expect(screen.getByTestId('capability-pack-badge')).toHaveTextContent('知识库问答');
+  });
+
+  it('顶栏三态切换（单聊 / 并行对比 / Agent）正确投影到双 store 并锁定 Agent 托管模型', async () => {
+    render(<ChatWorkspace />);
+
+    // 初始在单聊，居中空态输入坞已渲染
+    expect(screen.getByTestId('empty-centered-dock')).toBeInTheDocument();
+
+    // 切到 Agent：保持 mode=single，开启 agentModeEnabled 并切换至 DeepSeek Flash
+    const agentTabs = screen.getAllByTestId('mode-tab-agent');
+    await act(async () => {
+      fireEvent.click(agentTabs[0]);
+    });
+    expect(useConversationsStore.getState().mode).toBe('single');
+    expect(useSettingsStore.getState().agentModeEnabled).toBe(true);
+    expect(useChatStore.getState().provider).toBe('deepseek');
+    expect(useChatStore.getState().model).toBe('deepseek-flash');
+    expect(screen.getAllByTestId('agent-engine-pill').length).toBeGreaterThan(0);
+
+    // 切到并行对比：mode=compare
+    const compareTabs = screen.getAllByTestId('mode-tab-compare');
+    await act(async () => {
+      fireEvent.click(compareTabs[0]);
+    });
+    expect(useConversationsStore.getState().mode).toBe('compare');
+
+    // 切回单聊：mode=single 且 agentModeEnabled=false
+    const singleTabs = screen.getAllByTestId('mode-tab-single');
+    await act(async () => {
+      fireEvent.click(singleTabs[0]);
+    });
+    expect(useConversationsStore.getState().mode).toBe('single');
+    expect(useSettingsStore.getState().agentModeEnabled).toBe(false);
+  });
+
+  it('单聊顶部模型槽支持打开分组 Popover、搜索过滤与一键切换模型', async () => {
+    render(<ChatWorkspace />);
+
+    const trigger = screen.getByTestId('single-model-trigger');
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+
+    expect(screen.getByTestId('single-model-popover')).toBeInTheDocument();
+    const searchInput = screen.getByTestId('single-model-search-input');
+    await act(async () => {
+      fireEvent.change(searchInput, { target: { value: 'DeepSeek' } });
+    });
+
+    const dsOption = screen.getByTestId('single-model-option-deepseek-deepseek-flash');
+    expect(dsOption).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(dsOption);
+    });
+
+    expect(useChatStore.getState().provider).toBe('deepseek');
+    expect(useChatStore.getState().model).toBe('deepseek-flash');
+    expect(screen.queryByTestId('single-model-popover')).not.toBeInTheDocument();
+  });
+
+  it('桌面端与移动端分段器宽度、外部切入/退出 Agent 时的弹层自动收起均符合契约', async () => {
+    render(<ChatWorkspace />);
+
+    const tablists = screen.getAllByRole('tablist', { name: '对话模式切换' });
+    const desktopTablist = tablists.find((el) => el.id === 'desktop');
+    const mobileTablist = tablists.find((el) => el.id === 'mobile');
+    expect(desktopTablist).toHaveClass('min-w-[246px]');
+    expect(desktopTablist).not.toHaveClass('w-full');
+    expect(mobileTablist).toHaveClass('w-full');
+
+    // 打开单聊模型 Popover 后，外部开启 Agent 应立即收起单聊 Popover
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('single-model-trigger'));
+    });
+    expect(screen.getByTestId('single-model-popover')).toBeInTheDocument();
+
+    await act(async () => {
+      useSettingsStore.setState({ agentModeEnabled: true });
+    });
+    expect(screen.queryByTestId('single-model-popover')).not.toBeInTheDocument();
+
+    // 切回单聊后，先前被收起的单聊模型 Popover 不应残留重新弹开
+    await act(async () => {
+      useSettingsStore.setState({ agentModeEnabled: false });
+    });
+    expect(screen.queryByTestId('single-model-popover')).not.toBeInTheDocument();
+
+    // 再次切到 Agent 并打开托管说明 Popover，外部关闭 Agent 后再切回不应残留
+    await act(async () => {
+      useSettingsStore.setState({ agentModeEnabled: true });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('agent-engine-pill'));
+    });
+    expect(screen.getByRole('dialog', { name: 'Agent 引擎托管说明' })).toBeInTheDocument();
+
+    await act(async () => {
+      useSettingsStore.setState({ agentModeEnabled: false });
+    });
+    expect(screen.queryByRole('dialog', { name: 'Agent 引擎托管说明' })).not.toBeInTheDocument();
   });
 });

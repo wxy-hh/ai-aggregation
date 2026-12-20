@@ -1,7 +1,8 @@
 # 0008. 第三方 OAuth 授权：PC 弹窗与 postMessage 跨窗口通信流
 
-* **状态**：已接受
-* **日期**：2026-10-09
+* **状态**：已被 ADR-0091 取代（Superseded by [ADR-0091](./0091-auth-deep-modules-and-idempotent-session-lifecycle.md)）
+* **日期**：2026-10-09（取代于 2026-12-15）
+* **取代原因**：现代浏览器与上游授权页的 COOP 策略存在切断 `window.opener` 风险，且双端维护弹窗与 302 两条协议导致 QQ/微信流水线长期撕裂；经 ADR-0091 重新裁决，全端统一收敛为标准 HTTP 302 整页重定向。
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`apps/web/src/app/api/auth/oauth/**`、`apps/web/src/components/login/static-login-page.tsx`、`apps/web/src/lib/auth/oauth.ts`
 

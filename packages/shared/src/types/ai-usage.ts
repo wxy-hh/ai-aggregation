@@ -8,7 +8,6 @@ export type AiUsageFeature =
   | 'image'
   | 'video'
   | 'video_prompt'
-  | 'destiny'
   | 'resume';
 
 /**
@@ -24,21 +23,11 @@ export type AiUsageAction =
   | 'video-generate'
   | 'video-prompt-optimize'
   | 'resume-polish'
-  | 'resume-diagnose'
-  | 'destiny-report'
-  /** 八字合盘（含首开与补生成视角） */
-  | 'destiny-compatibility-report'
-  | 'destiny-ziwei-report'
-  | 'destiny-copilot'
-  | 'destiny-qimen-analyze'
-  | 'destiny-qimen-base'
-  | 'destiny-qimen-strategy-overview'
-  | 'destiny-qimen-timing-windows'
-  | 'destiny-qimen-chart-summary';
+  | 'resume-diagnose';
 
 export type UsageSourceKind = 'tokens' | 'tasks' | 'audio_seconds' | 'mixed';
 
-/** 功能桶展开后的分项（如 AI 命理大师 → 八字 / 合盘 / 紫微 / 奇门） */
+/** 功能桶展开后的分项（如智能对话 → 子能力明细） */
 export type ProfileUsageDetailItem = {
   key: string;
   label: string;

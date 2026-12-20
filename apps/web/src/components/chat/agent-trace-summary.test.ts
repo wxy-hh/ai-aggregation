@@ -25,11 +25,12 @@ function call(overrides: Partial<ToolCallRecord> = {}): ToolCallRecord {
 
 describe('agent-trace-summary 纯函数模块', () => {
   describe('getToolLabel', () => {
-    it('返回预设中文名或原名，wh_ 开头归为外部工具', () => {
+    it('返回预设中文名或原名，wh_ 优先用 displayName 否则回退外部工具', () => {
       expect(getToolLabel('web_fetch')).toBe('网页抓取');
       expect(getToolLabel('image_generate')).toBe('图像生成');
       expect(getToolLabel('web_search')).toBe('联网搜索');
       expect(getToolLabel('wh_weather')).toBe('外部工具');
+      expect(getToolLabel('wh_feishu_bot', undefined, '飞书群机器人')).toBe('飞书群机器人');
       expect(getToolLabel('custom_tool')).toBe('custom_tool');
     });
   });
@@ -52,8 +53,9 @@ describe('agent-trace-summary 纯函数模块', () => {
       expect(getRunningActionText('image_generate')).toBe('正在生成图像…');
     });
 
-    it('wh_ 前缀映射为「正在调用外部工具…」', () => {
+    it('wh_ 前缀映射为「正在调用外部工具…」，有 displayName 时展示友好名', () => {
       expect(getRunningActionText('wh_send_msg')).toBe('正在调用外部工具…');
+      expect(getRunningActionText('wh_feishu_bot', undefined, '飞书群机器人')).toBe('正在调用「飞书群机器人」…');
     });
 
     it('未知工具兜底为「正在调用工具…」', () => {
@@ -162,6 +164,20 @@ describe('agent-trace-summary 纯函数模块', () => {
         call({ name: 'custom_sql', status: 'success', durationMs: 150 }),
       ]);
       expect(res.text).toBe('调用了 1 个工具 · 耗时 0.2s');
+    });
+
+    it('远程 MCP 工具携带 serverName 时输出 [MCP: Server] 标签并聚合摘要', () => {
+      expect(getToolLabel('mcp_srv_1_read_value', '受控服务')).toBe('[MCP: 受控服务]');
+      expect(getRunningActionText('mcp_srv_1_read_value', '受控服务')).toContain('MCP');
+      const res = getCompleteSummary([
+        call({
+          name: 'mcp_srv_1_read_value',
+          serverName: '受控服务',
+          status: 'success',
+          durationMs: 42,
+        }),
+      ]);
+      expect(res.text).toBe('调用 1 次 MCP 工具 · 耗时 0.0s');
     });
   });
 });

@@ -110,12 +110,17 @@ const config: Config = {
           "0%, 100%": { opacity: "1", transform: "scale(1)" },
           "50%": { opacity: "0.4", transform: "scale(0.92)" },
         },
+        /** /chat 侧栏后台运行态原位细弧旋转 */
+        "chat-run-spin": {
+          to: { transform: "rotate(360deg)" },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
         "accordion-up": "accordion-up 0.2s ease-out",
         "avatar-glow-breathe": "avatar-glow-breathe 3.4s ease-in-out infinite",
         "agent-pulse": "agent-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite",
+        "chat-run-spin": "chat-run-spin 1.05s linear infinite",
       },
       transitionTimingFunction: {
         'out-expo': 'cubic-bezier(0.23, 1, 0.32, 1)',

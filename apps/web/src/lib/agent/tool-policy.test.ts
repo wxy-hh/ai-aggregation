@@ -262,4 +262,26 @@ describe('runToolWithPolicy — 结果按策略截断 + 超时/异常都收敛�
     const result = await runToolWithPolicy(spec, { url: 'https://example.com' }, ctx);
     expect(result.attachment).toEqual(attachment);
   });
+
+  it('citations 结构化引用映射原样透传不丢失', async () => {
+    const citations = {
+      1: {
+        documentId: 'doc-1',
+        documentName: '@土豆姐Lauren的那些神级提示词',
+        documentVersion: 1,
+        pageNumber: null,
+        headingPath: '切片 #1',
+        chunkIndex: 0,
+      },
+    };
+    const spec = makeSpec(async () => ({
+      ok: true,
+      contentForModel: 'done',
+      summaryForDisplay: 'done',
+      citations,
+    }));
+
+    const result = await runToolWithPolicy(spec, { url: 'https://example.com' }, ctx);
+    expect(result.citations).toEqual(citations);
+  });
 });

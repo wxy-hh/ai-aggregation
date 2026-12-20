@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { SidebarAppLogoMark } from '@/components/layout/sidebar-app-logo';
 import { ThemeToggle } from '@/components/theme/theme-toggle';
 import { useAuthStore } from '@/stores/auth-store';
+import { resolvePostAuthTarget, sanitizeRedirectPath } from '@/lib/auth/route-policy';
 import { toast } from 'sonner';
 
 /**
@@ -87,9 +88,31 @@ export function StaticLoginPage() {
         toast.error('第三方登录失败，请重试');
       } else if (error === 'no_code') {
         toast.error('授权已取消');
+      } else if (error === 'account_disabled') {
+        toast.error('该账号已被停用，请联系管理员');
+      } else {
+        toast.error('第三方登录失败，请重试');
       }
     }
   }, [searchParams]);
+
+  const startOAuthLogin = (provider: 'wechat' | 'qq', label: string) => {
+    if (provider === 'wechat' && !oauthConfig?.wechat) {
+      toast.error('微信登录未配置，请联系管理员');
+      return;
+    }
+    if (provider === 'qq' && !oauthConfig?.qq) {
+      toast.error('QQ 登录未配置，请联系管理员');
+      return;
+    }
+    setOauthRedirecting(provider);
+    toast.info(`正在跳转到 ${label} 登录...`);
+    const safeRedirect = sanitizeRedirectPath(searchParams.get('redirect'));
+    const entryUrl = safeRedirect
+      ? `/api/auth/oauth/${provider}?redirect=${encodeURIComponent(safeRedirect)}`
+      : `/api/auth/oauth/${provider}`;
+    window.location.href = entryUrl;
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -103,9 +126,8 @@ export function StaticLoginPage() {
     try {
       await login(username.trim(), password);
       toast.success('登录成功');
-      const redirect = searchParams.get('redirect');
-      const target = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/home';
-      router.push(target);
+      const target = resolvePostAuthTarget(searchParams.get('redirect'));
+      router.replace(target);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '登录失败，请重试');
     } finally {
@@ -351,15 +373,7 @@ export function StaticLoginPage() {
                 aria-label="使用微信登录"
                 disabled={oauthRedirecting !== null}
                 className="group flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200/90 bg-white/70 shadow-sm backdrop-blur-md transition-all hover:-translate-y-0.5 hover:border-emerald-300 hover:bg-emerald-50/50 hover:shadow-md disabled:opacity-50 dark:border-slate-700/80 dark:bg-slate-800/60 dark:hover:border-emerald-500/40 dark:hover:bg-emerald-950/20"
-                onClick={() => {
-                  if (!oauthConfig?.wechat) {
-                    toast.error('微信登录未配置，请联系管理员');
-                    return;
-                  }
-                  setOauthRedirecting('wechat');
-                  toast.info('正在跳转到微信登录...');
-                  window.location.href = '/api/auth/oauth/wechat';
-                }}
+                onClick={() => startOAuthLogin('wechat', '微信')}
               >
                 <img
                   src={typeof weixinIcon === 'string' ? weixinIcon : weixinIcon.src}
@@ -374,15 +388,7 @@ export function StaticLoginPage() {
                 aria-label="使用 QQ 登录"
                 disabled={oauthRedirecting !== null}
                 className="group flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200/90 bg-white/70 shadow-sm backdrop-blur-md transition-all hover:-translate-y-0.5 hover:border-sky-300 hover:bg-sky-50/50 hover:shadow-md disabled:opacity-50 dark:border-slate-700/80 dark:bg-slate-800/60 dark:hover:border-sky-500/40 dark:hover:bg-sky-950/20"
-                onClick={() => {
-                  if (!oauthConfig?.qq) {
-                    toast.error('QQ 登录未配置，请联系管理员');
-                    return;
-                  }
-                  setOauthRedirecting('qq');
-                  toast.info('正在跳转到 QQ 登录...');
-                  window.location.href = '/api/auth/oauth/qq';
-                }}
+                onClick={() => startOAuthLogin('qq', 'QQ')}
               >
                 <img
                   src={typeof qqIcon === 'string' ? qqIcon : qqIcon.src}

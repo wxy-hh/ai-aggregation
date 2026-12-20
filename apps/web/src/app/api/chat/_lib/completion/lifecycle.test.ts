@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ChatCompletionLifecycle } from './lifecycle';
-import type { ChatCompletionContext } from './types';
-import type { ChatStreamFinish } from '../types';
+import type { ChatCompletionContext, ChatCompletionDependencies } from './types';
+import type { StreamCompletionFact } from '../types';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 
 describe('ChatCompletionLifecycle 单元测试矩阵 (TC07 / ADR-0051)', () => {
@@ -70,7 +70,7 @@ describe('ChatCompletionLifecycle 单元测试矩阵 (TC07 / ADR-0051)', () => {
     return { context, fakeSession };
   }
 
-  function createTestFinish(overrides?: Partial<ChatStreamFinish>): ChatStreamFinish {
+  function createTestFinish(overrides?: Partial<StreamCompletionFact>): StreamCompletionFact {
     return {
       outcome: 'success',
       usage: { promptTokens: 100, completionTokens: 100, totalTokens: 200 },
@@ -287,6 +287,9 @@ describe('ChatCompletionLifecycle 单元测试矩阵 (TC07 / ADR-0051)', () => {
     // 记忆派发仍正常执行
     expect(mockMemoryQueue.add).toHaveBeenCalledTimes(1);
     expect(summary.sideEffects.memoryJobDispatched).toBe(true);
+
+    // complete() 返回后仍投影唯一终态对象（TC02-4：熔断不吞终态）
+    expect(lifecycle.terminalEvent()).toEqual({ type: 'stream_end', outcome: 'success' });
   });
 
   // ==========================================
@@ -606,5 +609,154 @@ describe('ChatCompletionLifecycle 单元测试矩阵 (TC07 / ADR-0051)', () => {
         }),
       })
     );
+  });
+
+  // ==========================================
+  // ADR-0074：完成事实唯一 owner 与唯一公共终止事件投影
+  // ==========================================
+  describe('ADR-0074 · 完成事实 owner 与唯一终止事件投影', () => {
+    function createLifecycle(overrides?: Partial<ChatCompletionDependencies>) {
+      return new ChatCompletionLifecycle({
+        prisma: mockPrisma,
+        logger: mockLogger,
+        flushObservability: mockFlushObservability,
+        memoryIndexQueue: mockMemoryQueue,
+        persistMemoryTurnFn: mockPersistMemoryTurn,
+        detectSensitiveTopic: mockDetectSensitiveTopic,
+        ...overrides,
+      });
+    }
+
+    it('成功完成事实：投影唯一终止事件 outcome=success 并携带展示用量', async () => {
+      const { context, fakeSession } = createTestContext();
+      const lifecycle = createLifecycle();
+
+      await lifecycle.complete(context, createTestFinish({
+        outcome: 'success',
+        displayUsage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          estimated: false,
+        },
+      }));
+
+      expect(lifecycle.terminalEvent()).toEqual({
+        type: 'stream_end',
+        outcome: 'success',
+        usage: {
+          inputTokens: 10,
+          outputTokens: 5,
+          totalTokens: 15,
+          estimated: false,
+        },
+      });
+      expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
+    });
+
+    it('失败完成事实：投影 outcome=failed 并携带用户可读错误文案', async () => {
+      const { context } = createTestContext();
+      const lifecycle = createLifecycle();
+
+      await lifecycle.complete(context, createTestFinish({
+        outcome: 'failed',
+        reason: '上游连接中断',
+        errorMessage: '模型连接异常中断，请重试',
+      }));
+
+      expect(lifecycle.terminalEvent()).toEqual({
+        type: 'stream_end',
+        outcome: 'failed',
+        error: '模型连接异常中断，请重试',
+      });
+    });
+
+    it('完成副作用未决：complete 不提前返回，resolve 后投影唯一终态对象 (TC02-2)', async () => {
+      const { context } = createTestContext();
+      const lifecycle = createLifecycle();
+      let releaseFlush!: () => void;
+      mockFlushObservability.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseFlush = resolve;
+          })
+      );
+
+      let settled = false;
+      const pending = lifecycle
+        .complete(context, createTestFinish({ outcome: 'success' }))
+        .then((summary) => {
+          settled = true;
+          return summary;
+        });
+
+      // 副作用未决：complete() 不得提前返回，终态不得提前投影
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+      expect(lifecycle.terminalEvent()).toBeNull();
+
+      releaseFlush();
+      const summary = await pending;
+      expect(summary.sideEffects.observabilityFlushed).toBe(true);
+      // resolve 后投影首次终态对象
+      expect(lifecycle.terminalEvent()).toEqual({ type: 'stream_end', outcome: 'success' });
+    });
+
+    it('主动停止：传输终态为 stopped，但计费三态不受影响', async () => {
+      const { context, fakeSession } = createTestContext();
+      const lifecycle = createLifecycle();
+
+      await lifecycle.complete(context, createTestFinish({
+        outcome: 'partial',
+        reason: '用户已停止本次运行',
+        terminalOutcome: 'stopped',
+      }));
+
+      // 传输层终态为 stopped
+      expect(lifecycle.terminalEvent()?.outcome).toBe('stopped');
+      // 计费三态仍按 partial 结算，不新增计费终态
+      expect(fakeSession.finalize).toHaveBeenCalledWith(
+        'partial',
+        expect.objectContaining({ requestId: 'req-001' })
+      );
+    });
+
+    it('无计费完成事实：不结算、不写运行记录，仍投影唯一终止事件', async () => {
+      const { context, fakeSession } = createTestContext();
+      const lifecycle = createLifecycle();
+
+      await lifecycle.complete(context, createTestFinish({
+        outcome: 'success',
+        billable: false,
+      }));
+
+      expect(fakeSession.finalize).toHaveBeenCalledTimes(0);
+      expect(mockPrisma.agentRun.create).toHaveBeenCalledTimes(0);
+      expect(lifecycle.terminalEvent()).toEqual({
+        type: 'stream_end',
+        outcome: 'success',
+      });
+    });
+
+    it('重复完成：返回首次投影的同一终态，终态事件仍只有一个', async () => {
+      const { context } = createTestContext();
+      const lifecycle = createLifecycle();
+
+      await lifecycle.complete(context, createTestFinish({ outcome: 'success' }));
+      const first = lifecycle.terminalEvent();
+      await lifecycle.complete(context, createTestFinish({ outcome: 'failed' }));
+
+      expect(lifecycle.terminalEvent()).toEqual(first);
+      expect(lifecycle.terminalEvent()?.outcome).toBe('success');
+    });
+
+    it('有计费完成事实但缺少配额会话：契约违例 fail-fast', async () => {
+      const { context } = createTestContext({ reservedSession: undefined });
+      const lifecycle = createLifecycle();
+
+      await expect(
+        lifecycle.complete(context, createTestFinish({ outcome: 'success', billable: true }))
+      ).rejects.toThrow(TypeError);
+    });
   });
 });

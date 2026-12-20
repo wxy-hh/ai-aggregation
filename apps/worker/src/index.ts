@@ -7,18 +7,26 @@ import {
 } from '@repo/db';
 import { getRedisConnectionSummary } from '@repo/shared/server';
 import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo/redis';
-import { sttWorker } from './workers/stt';
-import { pptWorker } from './workers/ppt';
-import { imageWorker } from './workers/image';
-import { qimenBaseWorker } from './workers/qimen-base';
-import { qimenSectionWorker } from './workers/qimen-section';
-import { ragIndexWorker } from './workers/rag-index.js';
-import { memoryIndexWorker } from './workers/memory-index.js';
+import { ragIndexWorker } from './workers/rag-index';
+import { memoryIndexWorker } from './workers/memory-index';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
+import {
+  channelBriefingWorker,
+  registerChannelBriefingSchedule,
+} from './workers/channel-briefing';
+import { FeishuGatewayManager } from './feishu/gateway-manager';
+
+export const activeWorkers = [
+  ragIndexWorker,
+  memoryIndexWorker,
+  maintenanceWorker,
+  channelBriefingWorker,
+];
 
 let isRunning = false;
 let heartbeatTimer: NodeJS.Timeout | null = null;
 let billingReconcileTimer: NodeJS.Timeout | null = null;
+let feishuGateway: FeishuGatewayManager | null = null;
 let isShuttingDown = false;
 
 function getBillingReconcileIntervalMs(): number {
@@ -75,16 +83,7 @@ async function main() {
   });
   isRunning = true;
   const heartbeatStore = new WorkerHeartbeatStore(getRedisClient());
-  const workers = [
-    sttWorker,
-    pptWorker,
-    imageWorker,
-    qimenBaseWorker,
-    qimenSectionWorker,
-    ragIndexWorker,
-    memoryIndexWorker,
-    maintenanceWorker,
-  ];
+  const workers = activeWorkers;
 
   const shutdown = async (exitCode = 0) => {
     if (isShuttingDown) {
@@ -103,7 +102,11 @@ async function main() {
       billingReconcileTimer = null;
     }
 
-    await Promise.allSettled(workers.map((worker) => worker.close()));
+    await Promise.allSettled([
+      ...workers.map((worker) => worker.close()),
+      ...(feishuGateway ? [feishuGateway.stop()] : []),
+    ]);
+    feishuGateway = null;
     await shutdownRedisClient();
     isRunning = false;
     isShuttingDown = false;
@@ -142,6 +145,16 @@ async function main() {
         error instanceof Error ? error : new Error(String(error))
       );
     }
+
+    try {
+      await registerChannelBriefingSchedule();
+    } catch (error) {
+      // 定时简报调度注册失败只告警不阻塞主进程启动
+      logger.error(
+        '注册定时简报巡检调度失败',
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
     await heartbeatStore.beat('apps-worker');
     heartbeatTimer = setInterval(() => {
       void heartbeatStore.beat('apps-worker');
@@ -150,6 +163,14 @@ async function main() {
     billingReconcileTimer = setInterval(() => {
       void reconcileBilling();
     }, getBillingReconcileIntervalMs());
+
+    // 启动多用户飞书长连接池（未配置密钥或无绑定时不阻断 Worker 主循环）
+    feishuGateway = new FeishuGatewayManager();
+    await feishuGateway.start().catch((err) => {
+      logger.warn('启动飞书长连接池失败，已降级跳过', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
   } catch (error) {
     isRunning = false;
     if (heartbeatTimer) {
@@ -169,8 +190,10 @@ async function main() {
   process.on('SIGINT', () => void shutdown(0));
 }
 
-main().catch((error) => {
-  logger.error('Worker 启动失败', error);
-  isRunning = false;
-  process.exit(1);
-});
+if (!process.env.VITEST && process.env.NODE_ENV !== 'test') {
+  main().catch((error) => {
+    logger.error('Worker 启动失败', error);
+    isRunning = false;
+    process.exit(1);
+  });
+}

@@ -5,6 +5,8 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MessageItem } from './message-item';
 import type { Message } from '@/stores/chat-store';
+import { useChatStore } from '@/stores/chat-store';
+import { useSettingsStore } from '@/stores/settings-store';
 import type { CitationAnchor } from '@repo/shared';
 
 vi.mock('next/navigation', () => ({
@@ -202,7 +204,7 @@ describe('MessageItem 引用角标与来源', () => {
     expect(screen.getByText('《珀金协议规范》')).toBeInTheDocument();
   });
 
-  it('用户消息正确渲染角色标识、完整人物轮廓头像与气泡内容', () => {
+  it('用户消息正确渲染角色标识、两级降级头像（无头像时兜底剪影）与气泡内容', () => {
     const message: Message = {
       id: 'msg-user-1',
       role: 'user',
@@ -217,9 +219,364 @@ describe('MessageItem 引用角标与来源', () => {
     // 2. 消息气泡正文正常呈现
     expect(screen.getByText('调研一下各个厂商的 token plan 的套餐用量')).toBeInTheDocument();
 
-    // 3. 用户头像包含完整的 SVG 人物轮廓（ChatUserMark）
-    const userAvatar = container.querySelector('div.rounded-2xl svg[viewBox="0 0 24 24"]');
-    expect(userAvatar).toBeInTheDocument();
-    expect(userAvatar).toHaveClass('h-[22px]', 'w-[22px]');
+    // 3. 无 avatar 时展示浅雾蓝双色剪影兜底头像（38×38 rounded-[13px]）
+    const userAvatar = screen.getByTestId('user-avatar');
+    expect(userAvatar).toHaveAttribute('data-user-mode', 'fallback');
+    const silhouetteSvg = container.querySelector('[data-testid="user-avatar"] svg[viewBox="0 0 24 24"]');
+    expect(silhouetteSvg).toBeInTheDocument();
+  });
+
+  it('AI 头像在流式/等待首字节期间激活 .is-busy 流光环，收敛态自动移除；思考块支持 CSS Grid 可打断折叠', () => {
+    const streamingMsg: Message = {
+      id: 'msg-ai-busy',
+      role: 'assistant',
+      content: '',
+      isStreaming: true,
+    };
+    const { rerender } = render(<MessageItem message={streamingMsg} />);
+    expect(screen.getByTestId('ai-avatar')).toHaveClass('is-busy');
+    expect(screen.getByTestId('thought-skeleton')).toBeInTheDocument();
+
+    const settledMsg: Message = {
+      id: 'msg-ai-busy',
+      role: 'assistant',
+      content: '已完成分析。',
+      reasoningContent: '第一步：整理要点',
+      reasoningDurationMs: 2000,
+      isStreaming: false,
+    };
+    rerender(<MessageItem message={settledMsg} />);
+    expect(screen.getByTestId('ai-avatar')).not.toHaveClass('is-busy');
+
+    const thinkingBtn = screen.getByRole('button', { name: '展开思考过程' });
+    expect(thinkingBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(thinkingBtn);
+    expect(screen.getByRole('button', { name: '收起思考过程' })).toHaveAttribute('aria-expanded', 'true');
+  });
+});
+
+describe('运行时状态入口（ADR-0061 / 工单 03-04）', () => {
+  it('任务不可用提示旁提供重新执行入口', () => {
+    const message: Message = {
+      id: 'msg-unavailable',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: false,
+      runUnavailable: true,
+    };
+    const onRegenerate = vi.fn();
+
+    render(<MessageItem message={message} onRegenerate={onRegenerate} />);
+
+    expect(screen.getByText('任务已不可用，可重新执行')).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: '重新执行' });
+    expect(retry).toBeInTheDocument();
+    fireEvent.click(retry);
+    expect(onRegenerate).toHaveBeenCalledWith('msg-unavailable');
+  });
+
+  it('重连放弃后提供重新连接与停止入口', () => {
+    const message: Message = {
+      id: 'msg-reconnect-failed',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: false,
+      runId: 'run-reconnect',
+      runPending: true,
+      runReconnectFailed: true,
+      failed: true,
+    };
+
+    render(<MessageItem message={message} />);
+
+    expect(screen.getByText('连接中断，任务可能仍在后台执行')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重新连接' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '停止' })).toBeInTheDocument();
+  });
+
+  it('流式重连期间显示正在重新连接文案', () => {
+    const message: Message = {
+      id: 'msg-reconnecting',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: true,
+      runId: 'run-reconnecting',
+      runPending: true,
+      reconnectingAttempt: 2,
+    };
+
+    render(<MessageItem message={message} />);
+
+    // 文案必须在流式期间可见（P-W01：不得挪回非流式分支）
+    expect(screen.getByText('正在重新连接（第 2 次）…')).toBeInTheDocument();
+  });
+
+  it('重连文案不依赖重连放弃态', () => {
+    const message: Message = {
+      id: 'msg-reconnecting-active',
+      role: 'assistant',
+      content: '半截内容',
+      isStreaming: true,
+      runId: 'run-reconnecting-active',
+      runPending: true,
+      runReconnectFailed: false,
+      reconnectingAttempt: 3,
+    };
+
+    render(<MessageItem message={message} />);
+
+    // runReconnectFailed 为 false 时仍应显示，证明文案绑定 reconnectingAttempt 而非放弃态
+    expect(message.isStreaming).toBe(true);
+    expect(message.runReconnectFailed).toBe(false);
+    expect(screen.getByText('正在重新连接（第 3 次）…')).toBeInTheDocument();
+  });
+
+  it('无 reconnectingAttempt 时不显示重连文案', () => {
+    const message: Message = {
+      id: 'msg-streaming-normal',
+      role: 'assistant',
+      content: '正常流式内容',
+      isStreaming: true,
+      runId: 'run-streaming-normal',
+    };
+
+    render(<MessageItem message={message} />);
+
+    expect(screen.queryByText(/正在重新连接（第/)).not.toBeInTheDocument();
+  });
+});
+
+
+describe('审批卡片与运行态入口（ADR-0041 / ADR-0061）', () => {
+  it('审批卡片显示且凭证随消息保留', () => {
+    const approval = {
+      callId: 'c1',
+      toolName: 'wh_notify',
+      host: 'hooks.example.com',
+      params: { message: '你好' },
+      token: 'tok-123',
+      expiresAt: Date.now() + 60_000,
+      status: 'pending' as const,
+    };
+    const message: Message = {
+      id: 'msg-approval',
+      role: 'assistant',
+      content: '',
+      isStreaming: false,
+      approval,
+    };
+
+    render(<MessageItem message={message} />);
+
+    expect(screen.getAllByTestId('approval-card')).toHaveLength(1);
+    expect(screen.getByText('wh_notify')).toBeInTheDocument();
+    expect(message.approval?.token).toHaveLength('tok-123'.length);
+  });
+
+  it('过滤同 callId 的冗余占位工具条，保留前置其他工具过程条，并复制飞书审批正文', () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const message: Message = {
+      id: 'msg-feishu-closure',
+      role: 'assistant',
+      content: '',
+      isStreaming: false,
+      toolCalls: [
+        {
+          id: 'call-search',
+          name: 'web_search',
+          argsSummary: '{"q":"大闹天宫"}',
+          status: 'success',
+          resultSummary: '找到 3 条来源',
+          durationMs: 300,
+        },
+        {
+          id: 'call-feishu',
+          name: 'wh_feishu_bot',
+          displayName: '飞书群机器人',
+          argsSummary: '{}',
+          status: 'success',
+          resultSummary: '等待用户确认',
+        },
+      ],
+      approval: {
+        callId: 'call-feishu',
+        toolName: 'wh_feishu_bot',
+        toolDisplayName: '飞书群机器人',
+        host: 'open.feishu.cn',
+        params: { msg_type: 'text', content: JSON.stringify({ text: '已整理摘要正文' }) },
+        token: 'tok-feishu',
+        expiresAt: Date.now() + 60_000,
+        status: 'confirmed',
+        execution: {
+          state: 'succeeded',
+          summary: '调用成功 (HTTP 200)',
+          durationMs: 400,
+          completedAt: Date.now(),
+          sentText: '已整理摘要正文',
+        },
+      },
+    };
+
+    render(<MessageItem message={message} />);
+
+    // 同 callId 的 wh_feishu_bot 占位条被过滤，过程条仅统计前置 web_search
+    const trace = screen.getByTestId('agent-trace');
+    expect(trace.textContent).toContain('引用 1 个来源');
+    expect(trace.textContent).not.toContain('外部工具');
+
+    // 若消息仅有同 callId 的工具调用而无前置其他工具，过程条完全隐藏
+    render(
+      <MessageItem
+        message={{
+          ...message,
+          id: 'msg-feishu-single',
+          toolCalls: [message.toolCalls![1]],
+        }}
+      />
+    );
+    expect(screen.getAllByTestId('agent-trace')).toHaveLength(1);
+
+    // 复制纯审批回执气泡时复制实际发送的飞书正文，而不是空字符串
+    fireEvent.click(screen.getAllByRole('button', { name: '复制消息内容' })[0]);
+    expect(writeText).toHaveBeenCalledWith('已整理摘要正文');
+
+    // 若同 callId 被过滤后可见工具数为 0、但仍有 agentNotes 旁白，过程卡片仍保留渲染
+    render(
+      <MessageItem
+        message={{
+          ...message,
+          id: 'msg-feishu-notes-only',
+          toolCalls: [message.toolCalls![1]],
+          agentNotes: [{ beforeCallIndex: 0, text: '正在准备飞书推送摘要…' }],
+        }}
+      />
+    );
+    expect(screen.getAllByTestId('agent-trace')).toHaveLength(2);
+
+    // 点击已确认审批卡的重发入口应按 toolDisplayName 写入 store.pendingDraft
+    render(
+      <MessageItem
+        message={{
+          ...message,
+          id: 'msg-feishu-confirmed-resend',
+          approval: {
+            callId: 'call-gen-1',
+            toolName: 'wh_notify',
+            toolDisplayName: '告警机器人',
+            host: 'hooks.example.com',
+            params: { msg: 'hi' },
+            token: 'tok-g',
+            expiresAt: Date.now() + 60_000,
+            status: 'confirmed',
+          },
+        }}
+      />
+    );
+    const resendBtns = screen.getAllByTestId('approval-edit-resend');
+    fireEvent.click(resendBtns[resendBtns.length - 1]);
+    expect(useChatStore.getState().pendingDraft?.text).toContain('告警机器人');
+  });
+});
+
+describe('模型品牌头像对齐回归（fix-1）', () => {
+  it('Agent 模式下即使 chatStore 仍为默认 xunfei，无显式 provider 的助手消息头像也应显示 DeepSeek', () => {
+    const prevProvider = useChatStore.getState().provider;
+    const prevModel = useChatStore.getState().model;
+    const prevAgent = useSettingsStore.getState().agentModeEnabled;
+
+    try {
+      useSettingsStore.setState({ agentModeEnabled: true });
+      useChatStore.setState({ provider: 'xunfei', model: undefined });
+
+      const message: Message = {
+        id: 'msg-agent-legacy',
+        role: 'assistant',
+        content: '已完成深度报告。',
+        isStreaming: false,
+      };
+
+      render(<MessageItem message={message} />);
+
+      const avatar = screen.getByTestId('ai-avatar');
+      const brandEl = avatar.querySelector('[data-lobe-id], [data-model-brand-fallback]');
+      expect(brandEl).toHaveAttribute('data-lobe-id', 'deepseek');
+      expect(avatar).toHaveAttribute('aria-label', 'DeepSeek Flash');
+    } finally {
+      useChatStore.setState({ provider: prevProvider, model: prevModel });
+      useSettingsStore.setState({ agentModeEnabled: prevAgent });
+    }
+  });
+
+  it('单聊切换当前模型后，已记录产出模型的历史消息保持原品牌头像不漂移', () => {
+    const prevProvider = useChatStore.getState().provider;
+    const prevModel = useChatStore.getState().model;
+    const prevAgent = useSettingsStore.getState().agentModeEnabled;
+
+    try {
+      useSettingsStore.setState({ agentModeEnabled: false });
+      useChatStore.setState({ provider: 'xunfei', model: 'lite' });
+
+      const deepseekMsg: Message = {
+        id: 'msg-ds-saved',
+        role: 'assistant',
+        content: '这是 DeepSeek 生成的历史回复。',
+        isStreaming: false,
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+      } as Message & { provider?: string; model?: string };
+
+      render(<MessageItem message={deepseekMsg} />);
+
+      const avatar = screen.getByTestId('ai-avatar');
+      const brandEl = avatar.querySelector('[data-lobe-id], [data-model-brand-fallback]');
+      expect(brandEl).toHaveAttribute('data-lobe-id', 'deepseek');
+      expect(avatar).toHaveAttribute('aria-label', 'DeepSeek Flash');
+    } finally {
+      useChatStore.setState({ provider: prevProvider, model: prevModel });
+      useSettingsStore.setState({ agentModeEnabled: prevAgent });
+    }
+  });
+
+  it('助手消息展示「推到飞书」按钮并响应点击回调（用户消息不显示）', () => {
+    const onPush = vi.fn();
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-ai-push',
+          role: 'assistant',
+          content: '可推送的成品方案。',
+          isStreaming: false,
+        }}
+        onPushToFeishu={onPush}
+      />
+    );
+
+    const pushBtn = screen.getByTestId('message-push-feishu-btn');
+    fireEvent.click(pushBtn);
+    expect(onPush).toHaveBeenCalledTimes(1);
+
+    // 用户消息不显示推到飞书按钮
+    const userView = render(
+      <MessageItem
+        message={{ id: 'msg-u-push', role: 'user', content: '用户提问' }}
+        onPushToFeishu={onPush}
+      />
+    );
+    expect(userView.container.querySelector('[data-testid="message-push-feishu-btn"]')).toBeNull();
+    userView.unmount();
+
+    // 空白内容助手消息不显示推到飞书按钮
+    const blankAiView = render(
+      <MessageItem
+        message={{ id: 'msg-ai-blank', role: 'assistant', content: '   ', isStreaming: false }}
+        onPushToFeishu={onPush}
+      />
+    );
+    expect(blankAiView.container.querySelector('[data-testid="message-push-feishu-btn"]')).toBeNull();
   });
 });

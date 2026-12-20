@@ -3,6 +3,7 @@ import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
   mockDeleteMany: vi.fn(),
+  mockDeleteChannelConversations: vi.fn(),
   mockRequireAuth: vi.fn(),
 }));
 
@@ -12,6 +13,7 @@ vi.mock('@repo/db', () => ({
       deleteMany: mocks.mockDeleteMany,
     },
   },
+  deleteUserChannelConversations: mocks.mockDeleteChannelConversations,
 }));
 
 vi.mock('@/lib/auth/require-auth', () => ({
@@ -32,6 +34,7 @@ describe('DELETE /api/conversations（ADR-0058 删除传播）', () => {
     vi.clearAllMocks();
     mocks.mockRequireAuth.mockResolvedValue('user-a');
     mocks.mockDeleteMany.mockResolvedValue({ count: 2 });
+    mocks.mockDeleteChannelConversations.mockResolvedValue(0);
   });
 
   it('未登录返回 401', async () => {
@@ -52,6 +55,7 @@ describe('DELETE /api/conversations（ADR-0058 删除传播）', () => {
         userId: 'user-a',
       },
     });
+    expect(mocks.mockDeleteChannelConversations).toHaveBeenCalledWith('user-a', ['conv-1', 'conv-2']);
   });
 
   it('空 ids 返回成功且不查询数据库', async () => {
@@ -60,6 +64,7 @@ describe('DELETE /api/conversations（ADR-0058 删除传播）', () => {
     const json = await res.json();
     expect(json).toEqual({ deleted: 0 });
     expect(mocks.mockDeleteMany).not.toHaveBeenCalled();
+    expect(mocks.mockDeleteChannelConversations).not.toHaveBeenCalled();
   });
 
   it('超过 100 个 ids 返回 400 与中文错误', async () => {
@@ -78,5 +83,20 @@ describe('DELETE /api/conversations（ADR-0058 删除传播）', () => {
     const res = await DELETE(request('?ids=conv-1'));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ deleted: 0 });
+  });
+
+  it('同步删除飞书渠道会话与混合会话并返回累计删除数', async () => {
+    mocks.mockDeleteMany.mockResolvedValueOnce({ count: 0 });
+    mocks.mockDeleteChannelConversations.mockResolvedValueOnce(1);
+    const onlyChannelRes = await DELETE(request('?ids=conv-feishu-1'));
+    expect(onlyChannelRes.status).toBe(200);
+    expect(await onlyChannelRes.json()).toEqual({ deleted: 1 });
+    expect(mocks.mockDeleteChannelConversations).toHaveBeenCalledWith('user-a', ['conv-feishu-1']);
+
+    mocks.mockDeleteMany.mockResolvedValueOnce({ count: 1 });
+    mocks.mockDeleteChannelConversations.mockResolvedValueOnce(2);
+    const mixedRes = await DELETE(request('?ids=conv-web-1,conv-feishu-2,conv-feishu-3'));
+    expect(mixedRes.status).toBe(200);
+    expect(await mixedRes.json()).toEqual({ deleted: 3 });
   });
 });

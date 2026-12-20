@@ -3,12 +3,23 @@ import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 
 const mocks = vi.hoisted(() => ({
+  cookieJar: new Map<string, string>(),
   refreshTokenFindUnique: vi.fn(),
   userUpdate: vi.fn(),
   refreshTokenDeleteMany: vi.fn(),
   transaction: vi.fn(),
   hashPassword: vi.fn(),
   check: vi.fn(),
+}));
+
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: (name: string) =>
+      mocks.cookieJar.has(name) ? { name, value: mocks.cookieJar.get(name) } : undefined,
+    set: (name: string, value: string) => {
+      mocks.cookieJar.set(name, value);
+    },
+  }),
 }));
 
 vi.mock('@repo/db', () => ({
@@ -53,6 +64,8 @@ function sha256(value: string) {
 
 describe('POST /api/auth/reset-password', () => {
   beforeEach(() => {
+    mocks.cookieJar.clear();
+    mocks.cookieJar.set('refresh_token', 'old-session-cookie');
     for (const mock of [
       mocks.refreshTokenFindUnique,
       mocks.userUpdate,
@@ -119,8 +132,9 @@ describe('POST /api/auth/reset-password', () => {
       where: { id: 'user_1' },
       data: { passwordHash: 'new-bcrypt-hash' },
     });
-    // 重置成功后失效该用户所有会话令牌
+    // 重置成功后失效该用户所有会话令牌，并清除当前浏览器的 refresh_token Cookie
     expect(mocks.refreshTokenDeleteMany).toHaveBeenCalledWith({ where: { userId: 'user_1' } });
+    expect(mocks.cookieJar.get('refresh_token')).toBe('');
   });
 
   it('令牌无效或过期时拒绝重置', async () => {

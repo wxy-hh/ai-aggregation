@@ -1,6 +1,15 @@
 import { z } from 'zod';
+import { ADMIN_BATCH_DELETE_MAX_IDS } from '@/lib/constants/admin-batch';
 
 export const USERNAME_REGEX = /^[a-z0-9_]+$/;
+
+/**
+ * 管理端单次批量删除的用户数上限（ADR-0079 决策 1）
+ *
+ * 定义处已搬到 `@/lib/constants/admin-batch`（无 zod 依赖，客户端也需要它来预测
+ * 本次请求的剩余量）；此处再导出以保持既有导入路径可用。
+ */
+export { ADMIN_BATCH_DELETE_MAX_IDS };
 
 /** 选填字段的空值归一化：空字符串（含纯空白）视为未填写 */
 function optionalField<T extends z.ZodTypeAny>(schema: T) {
@@ -139,6 +148,33 @@ export const adminUsersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(10),
 });
 
+/**
+ * 管理端批量删除用户请求体（ADR-0079 决策 1）
+ *
+ * 两种互斥模式：
+ * - `ids`：删除显式列出的用户；
+ * - `search`：删除全部仍匹配该搜索词的普通用户。
+ *
+ * 两者不得同时提供——并集语义会让「删了哪些」变得不可预期。
+ *
+ * 长度上限说明：`adminUsersQuerySchema` 的 `search` 无长度上限，而批量删除的
+ * 搜索词会进入 `contains` 查询，无上限字符串是实打实的校验缺口，故此处独立定义。
+ */
+export const adminBatchDeleteUsersSchema = z
+  .object({
+    ids: z
+      .array(z.string().min(1))
+      .min(1, '请至少选择一个用户')
+      .max(ADMIN_BATCH_DELETE_MAX_IDS, `单次最多删除 ${ADMIN_BATCH_DELETE_MAX_IDS} 个用户`)
+      .optional(),
+    search: z.string().trim().min(1).max(100, '搜索关键词不能超过 100 个字符').optional(),
+  })
+  .strict()
+  .refine((data) => Boolean(data.ids) !== Boolean(data.search), {
+    message: '请选择要删除的用户，或使用搜索条件批量删除（二者只能选其一）',
+  });
+
 export type AdminCreateUserInput = z.infer<typeof adminCreateUserSchema>;
 export type AdminUpdateUserInput = z.infer<typeof adminUpdateUserSchema>;
 export type AdminUsersQuery = z.infer<typeof adminUsersQuerySchema>;
+export type AdminBatchDeleteUsersInput = z.infer<typeof adminBatchDeleteUsersSchema>;

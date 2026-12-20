@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withAuth } from './with-auth';
 
 beforeAll(() => {
@@ -21,15 +21,17 @@ async function createTestToken(userId: string, role: string): Promise<string> {
 }
 
 describe('withAuth', () => {
-  it('认证成功时将用户上下文注入 handler', async () => {
-    vi.mocked(prisma.user.findUnique)
-      .mockResolvedValueOnce({ status: 'active' } as any)
-      .mockResolvedValueOnce({
-        id: 'user-1',
-        role: 'user',
-        status: 'active',
-        tokens: 100,
-      } as any);
+  beforeEach(() => {
+    vi.mocked(prisma.user.findUnique).mockReset();
+  });
+
+  it('认证成功时仅查库一次并将用户上下文注入 handler', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      id: 'user-1',
+      role: 'user',
+      status: 'active',
+      tokens: 100,
+    } as never);
 
     const token = await createTestToken('user-1', 'user');
     const req = new Request('http://localhost/api/test', {
@@ -43,6 +45,7 @@ describe('withAuth', () => {
     const res = await withAuth(req, handler);
     const data = await res.json();
 
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledTimes(1);
     expect(data).toEqual({ userId: 'user-1', role: 'user' });
   });
@@ -63,7 +66,7 @@ describe('withAuth', () => {
       role: 'user',
       status: 'disabled',
       tokens: 0,
-    } as any);
+    } as never);
 
     const token = await createTestToken('disabled-user', 'user');
     const req = new Request('http://localhost/api/test', {

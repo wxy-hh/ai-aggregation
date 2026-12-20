@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { AuthGuard } from '@/components/auth/auth-guard';
 import { useHistoryStore } from '@/stores/history-store';
 import { conversationOrchestrator } from '@/stores/conversation-orchestrator';
 import { Button } from '@/components/ui/button';
@@ -16,11 +17,16 @@ export default function DebugHistoryPage() {
   }, []);
 
   if (!mounted) {
-    return <div className="p-8">Loading...</div>;
+    return (
+      <AuthGuard>
+        <div className="p-8">加载中...</div>
+      </AuthGuard>
+    );
   }
 
   return (
-    <div className="p-8 max-w-4xl mx-auto">
+    <AuthGuard>
+      <div className="p-8 max-w-4xl mx-auto">
       <h1 className="text-2xl font-bold mb-4">历史记录调试工具</h1>
 
       <div className="mb-6 p-4 bg-slate-100 dark:bg-slate-800 rounded-lg">
@@ -119,5 +125,6 @@ export default function DebugHistoryPage() {
         </ul>
       </div>
     </div>
+    </AuthGuard>
   );
 }

@@ -37,6 +37,8 @@ export interface UseKnowledgeLifecycleOptions {
   activeTab: string;
   pollingIntervalMs?: number;
   client?: KnowledgeApiClient;
+  /** 可选首屏目标知识库 ID（如从飞书深链 ?kbId=&docId= 进入时优先选中） */
+  initialKbId?: string | null;
 }
 
 export interface UseKnowledgeLifecycleResult {
@@ -55,12 +57,14 @@ export interface UseKnowledgeLifecycleResult {
   handleUrlImportSuccess: () => Promise<void>;
   handleMetadataSuccess: (patch: { id: string; tags: string[] }) => void;
   handleCreateKbSuccess: (newKbId: string) => Promise<void>;
+  handleDocumentDeleteSuccess: () => Promise<void>;
+  handleKbDeleteSuccess: () => Promise<void>;
 }
 
 export function useKnowledgeLifecycle(
   options: UseKnowledgeLifecycleOptions
 ): UseKnowledgeLifecycleResult {
-  const { activeTab, pollingIntervalMs = 3000, client = defaultApiClient } = options;
+  const { activeTab, pollingIntervalMs = 3000, client = defaultApiClient, initialKbId } = options;
 
   const [knowledgeBases, setKnowledgeBases] = React.useState<KnowledgeBaseItem[]>([]);
   const [selectedKbId, setSelectedKbIdState] = React.useState<string | null>(null);
@@ -71,6 +75,9 @@ export function useKnowledgeLifecycle(
   // 竞态保护与同步引用
   const selectedKbIdRef = React.useRef<string | null>(selectedKbId);
   selectedKbIdRef.current = selectedKbId;
+
+  const activeTabRef = React.useRef(activeTab);
+  activeTabRef.current = activeTab;
 
   const docRequestIdRef = React.useRef(0);
 
@@ -123,6 +130,15 @@ export function useKnowledgeLifecycle(
           preferredSelectId ?? selectedKbIdRef.current,
           list
         );
+        // 切换/首屏选中有效库且处于文档视图时，提前将 docsLoading 置为 true，
+        // 避免 loading=false 与下一轮 useEffect 触发 loadDocuments 之间出现一帧无保护空窗导致深链提前消费。
+        if (
+          nextSelectedId &&
+          activeTabRef.current === 'documents' &&
+          nextSelectedId !== selectedKbIdRef.current
+        ) {
+          setDocsLoading(true);
+        }
         setSelectedKbId(nextSelectedId);
       } catch (err) {
         console.error('[knowledge-lifecycle] 加载知识库列表失败:', err);
@@ -135,8 +151,8 @@ export function useKnowledgeLifecycle(
 
   // 首屏自动加载知识库列表
   React.useEffect(() => {
-    loadKnowledgeBases();
-  }, [loadKnowledgeBases]);
+    loadKnowledgeBases(initialKbId ?? undefined);
+  }, [loadKnowledgeBases, initialKbId]);
 
   // 当选中知识库或活跃 Tab 变化时加载文档
   React.useEffect(() => {
@@ -178,6 +194,15 @@ export function useKnowledgeLifecycle(
       }
       if (plan.reloadDocuments && targetId) {
         promises.push(loadDocuments(targetId));
+      }
+      if (plan.clearLocalDocuments === true) {
+        // 知识库已被删除：递增请求序号作废所有在途文档请求，并立即抹掉内存文档与加载态，
+        // 避免已删库的在途响应回写 documents 或重启 3 秒轮询。
+        // 显式与 true 比较（而非真值判断）：让该分支可被变异门禁覆盖，
+        // 由「删除后立即清空文档」与「在途文档请求丢弃」回归测试承担击杀。
+        docRequestIdRef.current += 1;
+        setDocuments([]);
+        setDocsLoading(false);
       }
       if (plan.patchLocalDocument) {
         const { id, tags } = plan.patchLocalDocument;
@@ -232,6 +257,21 @@ export function useKnowledgeLifecycle(
     [applyRefreshPlan]
   );
 
+  const handleDocumentDeleteSuccess = React.useCallback(async () => {
+    const plan = resolveRefreshScope('doc_delete_success', {
+      currentSelectedKbId: selectedKbIdRef.current,
+    });
+    await applyRefreshPlan(plan);
+  }, [applyRefreshPlan]);
+
+  // 知识库删除成功：只重载知识库列表，选中项自愈由列表重载完成
+  const handleKbDeleteSuccess = React.useCallback(async () => {
+    const plan = resolveRefreshScope('kb_delete_success', {
+      currentSelectedKbId: selectedKbIdRef.current,
+    });
+    await applyRefreshPlan(plan);
+  }, [applyRefreshPlan]);
+
   const refreshAll = React.useCallback(async () => {
     const plan = resolveRefreshScope('top_refresh_click', {
       currentSelectedKbId: selectedKbIdRef.current,
@@ -266,5 +306,7 @@ export function useKnowledgeLifecycle(
     handleUrlImportSuccess,
     handleMetadataSuccess,
     handleCreateKbSuccess,
+    handleDocumentDeleteSuccess,
+    handleKbDeleteSuccess,
   };
 }

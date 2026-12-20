@@ -18,7 +18,15 @@ interface UsersListResponse {
   success: boolean;
   data?: {
     users: AdminUser[];
-    meta: { total: number; page: number; limit: number; adminCount: number; disabledCount: number };
+    meta: {
+      total: number;
+      page: number;
+      limit: number;
+      /** 可删除用户数：与列表同搜索条件 + 仅普通用户，界面承诺的删除量以此为准 */
+      deletableCount: number;
+      adminCount: number;
+      disabledCount: number;
+    };
   };
   error?: string;
 }
@@ -26,6 +34,18 @@ interface UsersListResponse {
 interface UserResponse {
   success: boolean;
   data?: { user: AdminUser };
+  error?: string;
+  message?: string;
+}
+
+/** 批量删除的响应：deleted 为实际删除数，remaining 为因单次上限而未删的数量 */
+interface BatchDeleteUsersResponse {
+  success: boolean;
+  data?: {
+    deleted: number;
+    remaining: number;
+    mode: 'ids' | 'search';
+  };
   error?: string;
   message?: string;
 }
@@ -71,5 +91,22 @@ export const adminApi = {
       method: 'DELETE',
     });
     return handleResponse<{ success: boolean; message?: string }>(res);
+  },
+
+  /**
+   * 批量删除用户（ADR-0079 决策 1）
+   *
+   * 两种互斥模式：
+   * - `ids`：删除显式列出的用户；
+   * - `search`：删除全部仍匹配该搜索词的普通用户。
+   *
+   * 服务端在超过单次上限时截断并回报 `remaining`，由调用方循环续删。
+   */
+  async batchDeleteUsers(params: { ids?: string[]; search?: string }) {
+    const res = await authFetch('/api/admin/users', {
+      method: 'DELETE',
+      body: JSON.stringify(params),
+    });
+    return handleResponse<BatchDeleteUsersResponse>(res);
   },
 };

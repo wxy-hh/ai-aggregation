@@ -41,7 +41,13 @@ export const knowledgeOutlineParametersSchema = z.object({
   knowledgeBaseId: z
     .string()
     .optional()
-    .describe('可选指定的知识库 ID；若未提供则检索当前用户所有可用知识库中的文档大纲'),
+    .describe('可选指定的知识库 ID（只接受 ID）；若未提供则检索当前用户所有可用知识库中的文档大纲'),
+  knowledgeBaseName: z
+    .string()
+    .optional()
+    .describe(
+      '可选指定的知识库名称（按名称模糊匹配定位到唯一知识库）。用户按名称提问时（如「飞书笔记里有哪些文档」）必须传本参数；库名不是知识库 ID，也不是检索关键词'
+    ),
   documentId: z
     .string()
     .optional()
@@ -74,9 +80,10 @@ export function formatOutlineTreeToMarkdown(
   }
 
   function renderNodes(nodes: DocumentOutlineNode[], currentDepth: number) {
+    // 统一按大纲树结构深度截断，确保跳级标题或非一级标题起头时不会误吞子节点
+    if (currentDepth > maxDepth) return;
     for (const node of nodes) {
-      if (node.level > maxDepth) continue;
-      const indent = '  '.repeat(Math.max(0, node.level - 1));
+      const indent = '  '.repeat(Math.max(0, currentDepth - 1));
       const chunkRangeText =
         node.chunkRange[0] === node.chunkRange[1]
           ? `切片 #${node.chunkRange[0]}`

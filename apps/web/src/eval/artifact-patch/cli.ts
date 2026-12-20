@@ -115,9 +115,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     for (let runIndex = 0; runIndex < options.runs; runIndex++) {
       try {
         const events = options.dryRun ? deps.simulate(testCase) : await deps.runReal(testCase);
-        const errorEvent = events.find((e) => e.type === 'error');
-        if (errorEvent && errorEvent.type === 'error') {
-          runs.push(failedRun(testCase, runIndex, errorEvent.error));
+        // ADR-0074：终态由唯一结构化终止事件承载（旧的 error 帧已移除）
+        const terminalEvent = events.find((e) => e.type === 'stream_end');
+        const terminalOutcome = terminalEvent?.outcome;
+        const terminalError = terminalEvent?.error;
+        if (terminalOutcome === 'failed') {
+          runs.push(failedRun(testCase, runIndex, terminalError ?? '生成失败'));
+        } else if (terminalOutcome === 'stopped' || terminalOutcome === 'partial') {
+          // stopped 是传输终态（本地超时中止或用户停止），partial 是异常中断且有产出：
+          // 两者都没有走到自然结束，产物与度量不完整。中断样本不得计入有效运行分母，
+          // 否则会被当作完整成功样本拉高补丁成功率。
+          runs.push(
+            failedRun(
+              testCase,
+              runIndex,
+              terminalOutcome === 'stopped'
+                ? '运行被中止（stopped 终态），本次运行作废'
+                : '运行异常中断（partial 终态），本次运行作废'
+            )
+          );
         } else {
           runs.push(analyzeRun(testCase, runIndex, events));
         }

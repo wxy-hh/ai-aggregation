@@ -1,9 +1,11 @@
+import { gzipSync } from 'node:zlib';
 import { describe, it, expect } from 'vitest';
 import {
   validateUrlLiteral,
-  isBlockedIp,
   guardResolvedAddresses,
   guardedFetch,
+  assertSafePublicUrl,
+  decompressHttpBody,
   SsrfSecurityError,
 } from './ssrf';
 
@@ -95,6 +97,24 @@ describe('SSRF 安全守卫 (TC01)', () => {
       await expect(
         guardedFetch('http://127.0.0.1:9999/admin')
       ).rejects.toThrow(SsrfSecurityError);
+    });
+
+    it('assertSafePublicUrl 拒绝私网/回环字面量，防止内网地址被转发至外部降级服务', async () => {
+      await expect(assertSafePublicUrl('http://127.0.0.1:8080/internal')).rejects.toThrow(
+        SsrfSecurityError
+      );
+      await expect(assertSafePublicUrl('http://192.168.1.1/router')).rejects.toThrow(
+        SsrfSecurityError
+      );
+    });
+
+    it('decompressHttpBody 支持 gzip 解压并在损坏数据下安全回退', () => {
+      const origin = '<html><title>微信文章</title><body>正文</body></html>';
+      const compressed = gzipSync(Buffer.from(origin, 'utf8'));
+      expect(decompressHttpBody(compressed, 'gzip').toString('utf8')).toBe(origin);
+
+      const invalid = Buffer.from('not-gzip-bytes');
+      expect(decompressHttpBody(invalid, 'gzip').toString('utf8')).toBe('not-gzip-bytes');
     });
   });
 });

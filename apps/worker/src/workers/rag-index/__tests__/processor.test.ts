@@ -223,6 +223,30 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
     expect(mockStorage.download).not.toHaveBeenCalled();
   });
 
+  it('知识库被硬删除后文档行已消失：索引任务直接跳过，不下载、不上传、不写切片', async () => {
+    // 知识库硬删除会物理级联清除文档行，此时 findUnique 返回 null
+    mockDoc = null;
+
+    const mockStorage = {
+      upload: vi.fn(),
+      download: vi.fn(),
+      delete: vi.fn(),
+      getUrl: vi.fn(),
+    };
+
+    const result = await processRagIndexJob(dummyJobData, {
+      prismaClient: createMockDb(),
+      storage: mockStorage as any,
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.errorMessage).toContain('文档不存在');
+    expect(mockStorage.download).not.toHaveBeenCalled();
+    expect(mockStorage.upload).not.toHaveBeenCalled();
+    // 不得落下任何切片
+    expect(replaceCalls).toHaveLength(0);
+  });
+
   it('外链与微信文章全流程：拉取 HTML → 提纯 Markdown → 上传 Storage → 切片入库', async () => {
     const urlJobData: RagIndexJobData = {
       ...dummyJobData,
@@ -1000,6 +1024,442 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
         expect.any(Buffer),
         'text/markdown'
       );
+    });
+  });
+
+  describe('并发删除知识库/文档时的孤儿存储防护 (ADR-0090 / R2)', () => {
+    it('URL 抓取期间文档被硬删除：上传前复查中止并阻止写入对象存储', async () => {
+      const sourceUrl = 'https://example.com/articles/race';
+      mockDoc = { ...mockDoc!, sourceType: 'url', sourceUrl };
+      const urlJobData: RagIndexJobData = {
+        ...dummyJobData,
+        sourceType: 'url',
+        sourceUrl,
+        storageKey: 'docs/user_test_789/url-race/v1/content.md',
+        fileName: 'example.com/race.md',
+      };
+
+      const mockStorage = {
+        upload: vi.fn(),
+        download: vi.fn(),
+        delete: vi.fn(),
+        getUrl: vi.fn(),
+      };
+      const mockGuardedFetch = vi.fn(async () => {
+        // 模拟抓取外链期间知识库被并发硬删除
+        mockDoc = null;
+        return {
+          status: 200,
+          finalUrl: sourceUrl,
+          contentType: 'text/html; charset=utf-8',
+          text: '<html><body><h1>竞态文章</h1><p>正文内容。</p></body></html>',
+          buffer: Buffer.from('test'),
+          isTruncated: false,
+        };
+      });
+      const mockExtractContent = vi.fn(() => ({
+        title: '竞态文章',
+        markdown: '# 竞态文章\n\n正文内容。',
+        contentLength: 20,
+      }));
+      const mockReplaceChunks = vi.fn();
+
+      const result = await processRagIndexJob(urlJobData, {
+        prismaClient: createMockDb(),
+        storage: mockStorage as any,
+        guardedFetchFn: mockGuardedFetch as any,
+        extractContentFn: mockExtractContent as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockStorage.upload).not.toHaveBeenCalled();
+      expect(mockReplaceChunks).not.toHaveBeenCalled();
+    });
+
+    it('结构化文档解析期间文档被硬删除：中止衍生 content.md 上传', async () => {
+      const csvJobData: RagIndexJobData = {
+        ...dummyJobData,
+        fileName: 'race.csv',
+        storageKey: 'docs/user_test_789/doc_race/v1/race.csv',
+      };
+      const mockStorage = {
+        upload: vi.fn(),
+        download: vi.fn(async () => {
+          // 模拟下载原件后解析阶段知识库被并发硬删除
+          mockDoc = null;
+          return Buffer.from('列A,列B\n1,2', 'utf-8');
+        }),
+        delete: vi.fn(),
+        getUrl: vi.fn(),
+      };
+      const mockReplaceChunks = vi.fn();
+
+      const result = await processRagIndexJob(csvJobData, {
+        prismaClient: createMockDb(),
+        storage: mockStorage as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockStorage.upload).not.toHaveBeenCalled();
+      expect(mockReplaceChunks).not.toHaveBeenCalled();
+    });
+
+    it('衍生 content.md 上传后向量化阶段文档被硬删除：立即回收刚上传的孤儿衍生对象', async () => {
+      const csvJobData: RagIndexJobData = {
+        ...dummyJobData,
+        fileName: 'orphan.csv',
+        storageKey: 'docs/user_test_789/doc_orphan/v1/orphan.csv',
+      };
+      const expectedDerivedKey = deriveParsedContentKey(csvJobData.storageKey);
+      const mockStorage = {
+        upload: vi.fn(),
+        download: vi.fn(async () => Buffer.from('列A,列B\n1,2', 'utf-8')),
+        delete: vi.fn(),
+        getUrl: vi.fn(),
+      };
+      const mockEmbedTexts = vi.fn(async () => {
+        // 衍生正文上传已完成，向量化期间知识库被并发硬删除
+        mockDoc = null;
+        return [[0.1, 0.2]];
+      });
+      const mockReplaceChunks = vi.fn();
+
+      const result = await processRagIndexJob(csvJobData, {
+        prismaClient: createMockDb(),
+        storage: mockStorage as any,
+        embedTextsFn: mockEmbedTexts as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockStorage.upload).toHaveBeenCalledWith(
+        expectedDerivedKey,
+        expect.any(Buffer),
+        'text/markdown'
+      );
+      expect(mockStorage.delete).toHaveBeenCalledTimes(1);
+      expect(mockStorage.delete).toHaveBeenCalledWith(expectedDerivedKey);
+      expect(mockReplaceChunks).not.toHaveBeenCalled();
+    });
+
+    it('URL 源资产上传后更新标题时文档已被并发硬删：回收刚上传的源资产并跳过索引', async () => {
+      const sourceUrl = 'https://example.com/articles/url-orphan';
+      mockDoc = { ...mockDoc!, sourceType: 'url', sourceUrl };
+      const urlJobData: RagIndexJobData = {
+        ...dummyJobData,
+        sourceType: 'url',
+        sourceUrl,
+        storageKey: 'docs/user_test_789/url-orphan/v1/content.md',
+        fileName: 'example.com/url-orphan.md',
+      };
+
+      const mockStorage = {
+        upload: vi.fn(async () => {
+          // 上传刚完成后文档被硬删
+          mockDoc = null;
+        }),
+        download: vi.fn(),
+        delete: vi.fn(),
+        getUrl: vi.fn(),
+      };
+      const mockGuardedFetch = vi.fn(async () => ({
+        status: 200,
+        finalUrl: sourceUrl,
+        contentType: 'text/html; charset=utf-8',
+        text: '<html><body><h1>孤儿防护</h1><p>正文。</p></body></html>',
+        buffer: Buffer.from('test'),
+        isTruncated: false,
+      }));
+      const mockExtractContent = vi.fn(() => ({
+        title: '孤儿防护',
+        markdown: '# 孤儿防护\n\n正文。',
+        contentLength: 18,
+      }));
+      const mockDb = {
+        document: {
+          findUnique: vi.fn(async () => mockDoc),
+          update: vi.fn(async (params: any) => {
+            if (params?.data?.name && !mockDoc) {
+              throw new Error('Record to update not found');
+            }
+            updateCalls.push(params);
+            return mockDoc;
+          }),
+        },
+      } as any;
+
+      const result = await processRagIndexJob(urlJobData, {
+        prismaClient: mockDb,
+        storage: mockStorage as any,
+        guardedFetchFn: mockGuardedFetch as any,
+        extractContentFn: mockExtractContent as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockStorage.delete).toHaveBeenCalledTimes(1);
+      expect(mockStorage.delete).toHaveBeenCalledWith(urlJobData.storageKey);
+    });
+
+    it('URL 源资产上传后遭遇致命解析错误且文档已被硬删：回收源资产且不抛 P2025', async () => {
+      const sourceUrl = 'https://example.com/articles/empty-fatal';
+      mockDoc = { ...mockDoc!, sourceType: 'url', sourceUrl };
+      const urlJobData: RagIndexJobData = {
+        ...dummyJobData,
+        sourceType: 'url',
+        sourceUrl,
+        storageKey: 'docs/user_test_789/url-fatal/v1/content.md',
+        fileName: 'example.com/empty-fatal.md',
+      };
+
+      const mockStorage = {
+        upload: vi.fn(),
+        download: vi.fn(),
+        delete: vi.fn(),
+        getUrl: vi.fn(),
+      };
+      const mockGuardedFetch = vi.fn(async () => ({
+        status: 200,
+        finalUrl: sourceUrl,
+        contentType: 'text/html; charset=utf-8',
+        text: '<html><body></body></html>',
+        buffer: Buffer.from('test'),
+        isTruncated: false,
+      }));
+      // 提取正文为空白，使后续 parseDocument 抛出 DocumentParseError(isFatal=true)
+      const mockExtractContent = vi.fn(() => ({
+        title: '空页',
+        markdown: '   ',
+        contentLength: 0,
+      }));
+      const mockDb = {
+        document: {
+          findUnique: vi.fn(async () => mockDoc),
+          update: vi.fn(async (params: any) => {
+            if (params?.data?.name) {
+              // 标题刚落库完成，文档随即被并发硬删
+              mockDoc = null;
+              return { id: dummyJobData.documentId };
+            }
+            if (!mockDoc) {
+              throw Object.assign(new Error('Record to update not found.'), { code: 'P2025' });
+            }
+            updateCalls.push(params);
+            return mockDoc;
+          }),
+        },
+      } as any;
+
+      const result = await processRagIndexJob(urlJobData, {
+        prismaClient: mockDb,
+        storage: mockStorage as any,
+        guardedFetchFn: mockGuardedFetch as any,
+        extractContentFn: mockExtractContent as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockStorage.upload).toHaveBeenCalledTimes(1);
+      expect(mockStorage.delete).toHaveBeenCalledTimes(1);
+      expect(mockStorage.delete).toHaveBeenCalledWith(urlJobData.storageKey);
+    });
+
+    it('向量化失败且数据库复查与回写均断连：必须抛出原始向量化异常而非吞错', async () => {
+      let findCalls = 0;
+      const mockDb = {
+        document: {
+          findUnique: vi.fn(async () => {
+            findCalls += 1;
+            if (findCalls === 1) return mockDoc;
+            throw new Error('ECONNREFUSED postgres');
+          }),
+          update: vi.fn(async (params: any) => {
+            if (params?.data?.status === 'failed') {
+              throw new Error('ECONNREFUSED postgres');
+            }
+            return mockDoc;
+          }),
+        },
+      } as any;
+      const { storage } = createDefaultDeps();
+      const mockEmbedTexts = vi.fn(async () => {
+        throw new Error('Embedding 503 Upstream Timeout');
+      });
+
+      await expect(
+        processRagIndexJob(dummyJobData, {
+          prismaClient: mockDb,
+          storage: storage as any,
+          embedTextsFn: mockEmbedTexts as any,
+        })
+      ).rejects.toThrow('Embedding 503 Upstream Timeout');
+    });
+
+    it('URL 文档向量化期间被文档级软删除：中止索引但不物理销毁源资产 (ADR-0090)', async () => {
+      const sourceUrl = 'https://example.com/articles/soft-delete';
+      mockDoc = { ...mockDoc!, sourceType: 'url', sourceUrl };
+      const urlJobData: RagIndexJobData = {
+        ...dummyJobData,
+        sourceType: 'url',
+        sourceUrl,
+        storageKey: 'docs/user_test_789/url-soft/v1/content.md',
+        fileName: 'example.com/soft.md',
+      };
+      const mockStorage = {
+        upload: vi.fn(),
+        download: vi.fn(),
+        delete: vi.fn(),
+        getUrl: vi.fn(),
+      };
+      const mockGuardedFetch = vi.fn(async () => ({
+        status: 200,
+        finalUrl: sourceUrl,
+        contentType: 'text/html; charset=utf-8',
+        text: '<html><body><h1>软删保留</h1><p>正文内容。</p></body></html>',
+        buffer: Buffer.from('test'),
+        isTruncated: false,
+      }));
+      const mockExtractContent = vi.fn(() => ({
+        title: '软删保留',
+        markdown: '# 软删保留\n\n正文内容。',
+        contentLength: 20,
+      }));
+      const mockEmbedTexts = vi.fn(async () => {
+        // 向量化期间发生文档级软删除（仅标记 deletedAt，保留对象存储原件）
+        mockDoc = { ...mockDoc!, deletedAt: new Date() };
+        return [[0.1, 0.2]];
+      });
+      const mockReplaceChunks = vi.fn();
+
+      const result = await processRagIndexJob(urlJobData, {
+        prismaClient: createMockDb(),
+        storage: mockStorage as any,
+        guardedFetchFn: mockGuardedFetch as any,
+        extractContentFn: mockExtractContent as any,
+        embedTextsFn: mockEmbedTexts as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockReplaceChunks).not.toHaveBeenCalled();
+      expect(mockStorage.delete).not.toHaveBeenCalled();
+    });
+
+    it('MD 文档（无新上传键）在向量化期间被软删除：落库前拦截，不得回写 ready 状态', async () => {
+      const { storage } = createDefaultDeps({
+        download: async () => Buffer.from('# 软删文档\n正文内容。', 'utf-8'),
+      });
+      const mockEmbedTexts = vi.fn(async () => {
+        mockDoc = { ...mockDoc!, deletedAt: new Date() };
+        return [[0.1, 0.2]];
+      });
+      const mockReplaceChunks = vi.fn();
+
+      const result = await processRagIndexJob(dummyJobData, {
+        prismaClient: createMockDb(),
+        storage: storage as any,
+        embedTextsFn: mockEmbedTexts as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockReplaceChunks).not.toHaveBeenCalled();
+    });
+
+    it('并发硬删回收孤儿对象时存储 delete 失败：记录警告并安全中止，不抛异常重试', async () => {
+      const csvJobData: RagIndexJobData = {
+        ...dummyJobData,
+        fileName: 'cleanup-fail.csv',
+        storageKey: 'docs/user_test_789/doc_cleanup_fail/v1/cleanup-fail.csv',
+      };
+      const expectedDerivedKey = deriveParsedContentKey(csvJobData.storageKey);
+      const mockStorage = {
+        upload: vi.fn(),
+        download: vi.fn(async () => Buffer.from('列A,列B\n1,2', 'utf-8')),
+        delete: vi.fn(async () => {
+          throw new Error('S3 503');
+        }),
+        getUrl: vi.fn(),
+      };
+      const mockEmbedTexts = vi.fn(async () => {
+        mockDoc = null;
+        return [[0.1, 0.2]];
+      });
+      const mockReplaceChunks = vi.fn();
+
+      const result = await processRagIndexJob(csvJobData, {
+        prismaClient: createMockDb(),
+        storage: mockStorage as any,
+        embedTextsFn: mockEmbedTexts as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(mockStorage.delete).toHaveBeenCalledTimes(1);
+      expect(mockStorage.delete).toHaveBeenCalledWith(expectedDerivedKey);
+    });
+
+    it('CSV 写入衍生正文后向量化抛错且并发硬删：向量化 catch 回收衍生对象并中止', async () => {
+      const csvJobData: RagIndexJobData = {
+        ...dummyJobData,
+        fileName: 'embed-race.csv',
+        storageKey: 'docs/user_test_789/doc_embed_race/v1/embed-race.csv',
+      };
+      const expectedDerivedKey = deriveParsedContentKey(csvJobData.storageKey);
+      const { storage } = createDefaultDeps({
+        download: async () => Buffer.from('列A,列B\n1,2', 'utf-8'),
+      });
+      const mockEmbedTexts = vi.fn(async () => {
+        mockDoc = null;
+        throw new Error('Embedding 接口失败');
+      });
+
+      const result = await processRagIndexJob(csvJobData, {
+        prismaClient: createMockDb(),
+        storage: storage as any,
+        embedTextsFn: mockEmbedTexts as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(storage.delete).toHaveBeenCalledTimes(1);
+      expect(storage.delete).toHaveBeenCalledWith(expectedDerivedKey);
+    });
+
+    it('CSV 写入衍生正文后切片事务抛 P2025 且并发硬删：落库 catch 回收衍生对象并中止', async () => {
+      const csvJobData: RagIndexJobData = {
+        ...dummyJobData,
+        fileName: 'replace-race.csv',
+        storageKey: 'docs/user_test_789/doc_replace_race/v1/replace-race.csv',
+      };
+      const expectedDerivedKey = deriveParsedContentKey(csvJobData.storageKey);
+      const { storage, embedTextsFn } = createDefaultDeps({
+        download: async () => Buffer.from('列A,列B\n1,2', 'utf-8'),
+      });
+      const mockReplaceChunks = vi.fn(async () => {
+        mockDoc = null;
+        throw Object.assign(new Error('Foreign key or record not found'), { code: 'P2025' });
+      });
+
+      const result = await processRagIndexJob(csvJobData, {
+        prismaClient: createMockDb(),
+        storage: storage as any,
+        embedTextsFn: embedTextsFn as any,
+        replaceChunksFn: mockReplaceChunks as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toBe('文档不存在或已删除');
+      expect(storage.delete).toHaveBeenCalledTimes(1);
+      expect(storage.delete).toHaveBeenCalledWith(expectedDerivedKey);
     });
   });
 });

@@ -2,48 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 
+import { createFakeAuthRedis } from '@/lib/auth/__tests__/fake-auth-redis';
+
 const mocks = vi.hoisted(() => {
   process.env.AUTH_SECRET = 'test-secret-key-for-profile-email-tests-32-characters!!';
 
-  /** 内存版 Redis 假实现：覆盖验证码读取/删除与限流计数用到的命令子集 */
-  function createFakeRedis() {
-    const entries = new Map<string, { value: string; expireAt: number | null }>();
-    const now = () => Date.now();
-    return {
-      entries,
-      unavailable: false,
-      async get(key: string) {
-        if (this.unavailable) throw new Error('connect ECONNREFUSED 10.0.0.5:6379');
-        const entry = entries.get(key);
-        if (!entry) return null;
-        if (entry.expireAt !== null && entry.expireAt <= now()) {
-          entries.delete(key);
-          return null;
-        }
-        return entry.value;
-      },
-      async del(key: string) {
-        if (this.unavailable) throw new Error('connect ECONNREFUSED 10.0.0.5:6379');
-        return entries.delete(key) ? 1 : 0;
-      },
-      async incr(key: string) {
-        const entry = entries.get(key);
-        const next = (entry ? Number(entry.value) : 0) + 1;
-        entries.set(key, { value: String(next), expireAt: entry?.expireAt ?? null });
-        return next;
-      },
-      async expire(key: string, seconds: number) {
-        const entry = entries.get(key);
-        if (!entry) return 0;
-        entry.expireAt = now() + seconds * 1000;
-        return 1;
-      },
-    };
-  }
-
   return {
-    createFakeRedis,
-    redis: null as unknown as ReturnType<typeof createFakeRedis>,
+    redis: null as unknown as ReturnType<typeof createFakeAuthRedis> & { unavailable?: boolean },
     userFindUnique: vi.fn(),
     userFindFirst: vi.fn(),
     userUpdate: vi.fn(),
@@ -102,7 +67,17 @@ function seedCode(purpose: string, email: string, code: string) {
 
 describe('POST /api/profile/email（绑定/更换邮箱）', () => {
   beforeEach(() => {
-    mocks.redis = mocks.createFakeRedis();
+    const baseRedis = createFakeAuthRedis();
+    const rawEval = baseRedis.eval.bind(baseRedis);
+    mocks.redis = Object.assign(baseRedis, {
+      unavailable: false,
+      async eval(script: string, numkeys: number, ...args: Array<string | number>) {
+        if (mocks.redis.unavailable) {
+          throw new Error('connect ECONNREFUSED 10.0.0.5:6379');
+        }
+        return rawEval(script, numkeys, ...args);
+      },
+    });
     for (const mock of [
       mocks.userFindUnique,
       mocks.userFindFirst,
@@ -181,7 +156,28 @@ describe('POST /api/profile/email（绑定/更换邮箱）', () => {
     expect(updateArgs.where).toEqual({ id: 'user_1' });
     expect(updateArgs.data.email).toBe('new@example.com');
     expect(updateArgs.data.emailVerified).toBeInstanceOf(Date);
+    expect(updateArgs.select).toEqual({
+      id: true,
+      username: true,
+      email: true,
+      emailVerified: true,
+    });
     expect(mocks.redis.entries.has('verify:bind:new@example.com')).toBe(false);
+  });
+
+  it('更新并发撞上数据库唯一索引 P2002 时返回 EMAIL_EXISTS，其余异常返回 500', async () => {
+    seedCode('bind', 'race@example.com', '123456');
+    mocks.userUpdate.mockRejectedValueOnce({ code: 'P2002' });
+
+    const conflictRes = await POST(bindEmailRequest({ email: 'race@example.com', code: '123456' }));
+    expect(conflictRes.status).toBe(400);
+    await expect(conflictRes.json()).resolves.toMatchObject({ errorCode: 'EMAIL_EXISTS' });
+
+    seedCode('bind', 'err@example.com', '123456');
+    mocks.userUpdate.mockRejectedValueOnce(new Error('db fail'));
+
+    const errRes = await POST(bindEmailRequest({ email: 'err@example.com', code: '123456' }));
+    expect(errRes.status).toBe(500);
   });
 
   it('支持换绑：已绑定 a@example.com 的账号可改绑 b@example.com', async () => {

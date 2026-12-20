@@ -13,9 +13,11 @@ const mocks = vi.hoisted(() => {
     docFindMany: vi.fn(),
     docCreate: vi.fn(),
     docUpdate: vi.fn(),
+    docUpdateMany: vi.fn(),
     taskFindUnique: vi.fn(),
     taskCreate: vi.fn(),
     storageUpload: vi.fn(),
+    storageDelete: vi.fn(),
   };
 });
 
@@ -41,6 +43,7 @@ vi.mock('@repo/db', () => ({
       findMany: mocks.docFindMany,
       create: mocks.docCreate,
       update: mocks.docUpdate,
+      updateMany: mocks.docUpdateMany,
     },
     documentChunk: {
       count: mocks.chunkCount,
@@ -69,11 +72,12 @@ vi.mock('@repo/db', () => ({
 vi.mock('@repo/storage', () => ({
   createStorageProvider: vi.fn(() => ({
     upload: mocks.storageUpload,
+    delete: mocks.storageDelete,
     getUrl: vi.fn(async (key: string) => `http://storage.local/${key}`),
   })),
 }));
 
-import { POST, GET } from './route';
+import { POST, GET, DELETE } from './route';
 
 describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上传与列表)', () => {
   const routeContext = { params: Promise.resolve({ id: 'kb_1' }) };
@@ -390,6 +394,98 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       // 上传对象与主表持久化使用同一 key，且与共享 file 构造器输出完全一致
       expect(uploadedKey).toBe(expectedKey);
       expect(persisted.storageKey).toBe(expectedKey);
+    });
+  });
+
+  describe('DELETE /api/knowledge-bases/[id]/documents (批量软删除)', () => {
+    function createDeleteRequest(body: unknown) {
+      return new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    }
+
+    it('未登录访问返回 401', async () => {
+      mocks.currentUser = null as any;
+
+      const res = await DELETE(createDeleteRequest({ documentIds: ['doc_1'] }), routeContext);
+      expect(res.status).toBe(401);
+    });
+
+    it('跨用户知识库返回 404 且不执行更新', async () => {
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_1',
+        userId: 'user_other',
+      });
+
+      const res = await DELETE(createDeleteRequest({ documentIds: ['doc_1'] }), routeContext);
+      expect(res.status).toBe(404);
+      expect(mocks.docUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('空列表或非法参数返回 400', async () => {
+      const resEmpty = await DELETE(createDeleteRequest({ documentIds: [] }), routeContext);
+      expect(resEmpty.status).toBe(400);
+
+      const resInvalid = await DELETE(createDeleteRequest({ documentIds: 'doc_1' }), routeContext);
+      expect(resInvalid.status).toBe(400);
+      expect(mocks.docUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('超过单次 100 篇上限返回 400', async () => {
+      const tooManyIds = Array.from({ length: 101 }, (_, i) => `doc_${i}`);
+      const res = await DELETE(createDeleteRequest({ documentIds: tooManyIds }), routeContext);
+
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error).toContain('100');
+      expect(mocks.docUpdateMany).not.toHaveBeenCalled();
+    });
+
+    it('原子批量软删除去重后的文档 ID 并返回 deletedCount', async () => {
+      mocks.docUpdateMany.mockResolvedValueOnce({ count: 2 });
+
+      const res = await DELETE(
+        createDeleteRequest({ documentIds: ['doc_1', 'doc_2', 'doc_1', '  '] }),
+        routeContext
+      );
+
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.success).toBe(true);
+      expect(body.data.deletedCount).toBe(2);
+      expect(mocks.docUpdateMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['doc_1', 'doc_2'] },
+          knowledgeBaseId: 'kb_1',
+          userId: 'user_1',
+          deletedAt: null,
+        },
+        data: {
+          deletedAt: expect.any(Date),
+        },
+      });
+    });
+
+    it('批量软删除时同步释放命中文档的原件与转存配图资源', async () => {
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          sourceType: 'url',
+          storageKey: 'docs/user_1/url-1/v1/content.md',
+          metadata: { storedAssetKeys: ['docs/user_1/url-1/v1/assets/img-1-a.png'] },
+        },
+      ]);
+      mocks.docUpdateMany.mockResolvedValueOnce({ count: 1 });
+
+      const res = await DELETE(
+        createDeleteRequest({ documentIds: ['doc_1'] }),
+        routeContext
+      );
+
+      expect(res.status).toBe(200);
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-1/v1/content.md');
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-1/v1/assets/img-1-a.png');
     });
   });
 });

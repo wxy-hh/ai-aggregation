@@ -11,21 +11,31 @@
 
 import { useEffect } from 'react';
 import { toast } from 'sonner';
-import { deleteConversations } from '@/lib/api/conversations';
-import { useConversationsStore } from './conversations-store';
+import { deleteConversations as deleteServerConversations } from '@/lib/api/conversations';
+import {
+  fetchChannelConversation,
+  fetchChannelConversations,
+  type ChannelConversationDetailDto,
+  type ChannelConversationSummaryDto,
+} from '@/lib/api/channels';
+import { abortAgentRun } from '@/lib/utils/chat-stream';
+import { useConversationsStore, type Conversation } from './conversations-store';
+import { conversationStorage } from '@/lib/storage/conversation-storage';
 import { useChatStore } from './chat-store';
 import { useComparisonStore } from './comparison-store';
 import { useHistoryStore } from './history-store';
+import { useAuthStore } from './auth-store';
 import { useSettingsStore } from './settings-store';
 import { useAudioHistoryStore } from './audio-history-store';
 import { markSourcesInvalidBySourceIds, useRelayStore } from './relay-store';
 import { hasRetainableContent } from './chat-projectors';
 import { fromArchivedMessages } from '@/lib/conversation/message-snapshots';
 import { resolveChatEntryIntent } from '@/lib/chat/chat-entry';
+import { AGENT_DEFAULT_MODEL, AGENT_DEFAULT_PROVIDER } from '@/lib/constants/chat-models';
 import { setConversationPort, type ConversationPort } from './conversation-port';
 import type { ChatHistoryItem, HistoryType } from '@/types/history';
 import type { Message } from '@/types/chat-message';
-import type { RelayBundle } from '@repo/shared';
+import type { Artifact, ArtifactType, RelayBundle } from '@repo/shared';
 
 export type SessionMode = 'single' | 'compare';
 
@@ -48,20 +58,81 @@ const defaultConversationPort: ConversationPort = {
 setConversationPort(defaultConversationPort);
 
 /**
- * 清理服务端记忆会话（ADR-0058）。本地删除保持即时；失败时提示用户重试，
- * 不静默吞掉「服务端仍有记忆」的隐私缺口。
+ * 服务端记忆清理的单批上限，与 DELETE /api/conversations 的 MAX_IDS 一致。
+ * 超过上限时由客户端分片并发发出，服务端契约不变。
+ */
+const SERVER_PURGE_BATCH_SIZE = 100;
+
+/**
+ * 会话删除代际与在途删除引用计数，防止同步拉取并发把已删会话重新写回本地列表
+ */
+const deleteEpochs = new Map<string, number>();
+const pendingDeleteCounts = new Map<string, number>();
+
+function markDeletesStarted(ids: string[]): void {
+  for (const id of ids) {
+    deleteEpochs.set(id, (deleteEpochs.get(id) ?? 0) + 1);
+    pendingDeleteCounts.set(id, (pendingDeleteCounts.get(id) ?? 0) + 1);
+  }
+}
+
+function markDeletesFinished(ids: string[]): void {
+  for (const id of ids) {
+    const next = (pendingDeleteCounts.get(id) ?? 0) - 1;
+    if (next <= 0) {
+      pendingDeleteCounts.delete(id);
+    } else {
+      pendingDeleteCounts.set(id, next);
+    }
+  }
+}
+
+/**
+ * 清理服务端记忆与渠道会话（ADR-0058 / PRD-06）。本地删除保持即时；失败时提示用户重试，
+ * 不静默吞掉「服务端仍有记忆/会话」的隐私或同步缺口。
+ *
+ * 超过单批上限时按上限分片并发清理；单片失败不影响其余分片完成，
+ * 只要有分片失败就提示用户重试。
  */
 async function purgeServerMemory(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
+  markDeletesStarted(ids);
   try {
-    await deleteConversations(ids);
-  } catch {
-    toast.error('服务端记忆清理失败，请重试');
+    const batches: string[][] = [];
+    for (let index = 0; index < ids.length; index += SERVER_PURGE_BATCH_SIZE) {
+      batches.push(ids.slice(index, index + SERVER_PURGE_BATCH_SIZE));
+    }
+    const results = await Promise.allSettled(
+      batches.map((batch) => deleteServerConversations(batch))
+    );
+    if (results.some((result) => result.status === 'rejected')) {
+      toast.error('服务端记忆清理失败，请重试');
+    }
+  } finally {
+    markDeletesFinished(ids);
   }
 }
 
 /** 刷新恢复是否已执行（应用生命周期内只恢复一次） */
 let hasInitialized = false;
+let resumeTriggersBound = false;
+
+/** 绑定网络恢复与回到前台时的待挂载运行重试（ADR-0061 / 工单 04） */
+const bindResumeTriggers = (): void => {
+  if (resumeTriggersBound || typeof window === 'undefined') return;
+  resumeTriggersBound = true;
+  const resume = () => {
+    try {
+      useChatStore.getState().resumePendingRuns();
+    } catch {
+      // 聊天 store 未初始化时忽略
+    }
+  };
+  window.addEventListener('online', resume);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') resume();
+  });
+};
 
 /** 对话页面入口参数：执行后统一清理，避免刷新重复触发 */
 const CHAT_ENTRY_PARAMS = [
@@ -70,6 +141,7 @@ const CHAT_ENTRY_PARAMS = [
   'pack',
   'agent',
   'historyId',
+  'artifactId',
   'comparisonId',
 ] as const;
 
@@ -89,28 +161,16 @@ function clearChatEntryParams(): void {
 }
 
 /**
- * 切换目标模式（或切到目标模式的会话）前，同步中断被离开模式的在途流：
- * - 目标为 compare：停掉单聊流式生成——stop() 同步收尾（按「有留空删」保留已流出内容并落会话快照），
- *   否则后台流与切回时的 loadConversation 快照覆盖竞态会丢掉该轮回复；
- * - 目标为 single：停掉对比页各模型的在途请求（同类竞态的对称防护）。
+ * 切换目标模式（或切到目标模式的会话）前，挂起被离开模式的在途流以便后台继续：
+ * - 目标为 compare：单聊与 Agent 均平稳退居后台流池继续输出/运行，不中止；
+ * - 目标为 single：对比会话同样保留在后台运行时池继续输出，切回直接重挂。
  */
 const abortCrossModeStreams = (targetMode: SessionMode) => {
   if (targetMode === 'compare') {
     try {
-      useChatStore.getState().stop();
+      useChatStore.getState().suspendForSwitch();
     } catch {
       // 单聊 store 未初始化时忽略
-    }
-  } else {
-    try {
-      const comparison = useComparisonStore.getState();
-      if (comparison) {
-        comparison.selectedModels.forEach((model) =>
-          comparison.stopModel(`${model.provider}:${model.model}`)
-        );
-      }
-    } catch {
-      // 对比 store 未初始化时忽略
     }
   }
 };
@@ -131,15 +191,44 @@ const loadSingleRuntime = (conversation: ReturnType<typeof useConversationsStore
   }
 };
 
-/** 删除正在该会话上生成的流：按「有留空删」收尾，避免已流出内容被删除竞态吞掉 */
+/** 删除正在该会话上生成的流（含后台单聊、后台并行对比与后台挂起的 Agent 运行） */
 const stopStreamIfGenerating = (id: string): void => {
+  let handledActiveChat = false;
   try {
     const chat = useChatStore.getState();
     if (chat.activeConversationId === id && chat.isLoading) {
       chat.stop();
+      handledActiveChat = true;
+    } else {
+      chat.abortConversationStream(id);
     }
   } catch {
     // 聊天 store 未初始化时忽略
+  }
+
+  try {
+    useComparisonStore.getState().abortComparison(id);
+  } catch {
+    // 对比 store 未初始化时忽略
+  }
+
+  if (handledActiveChat) return;
+
+  const target = useConversationsStore
+    .getState()
+    .conversations.find((conversation) => conversation.id === id);
+  if (!target) return;
+
+  for (const message of target.messages) {
+    if (
+      message.role === 'assistant' &&
+      message.runId &&
+      (message.runPending || message.isStreaming)
+    ) {
+      void abortAgentRun(message.runId).catch((error) => {
+        console.warn('[orchestrator] 删除后台会话时中止远端运行失败', error);
+      });
+    }
   }
 };
 
@@ -216,8 +305,51 @@ const removeConversationsAndRebind = (ids: string[]): void => {
 };
 
 /**
+ * 会话侧传播内核（ADR-0076）：停流 → 移除会话并重绑指针 → 删除历史归档 → 标记接力来源失效 → 清服务端记忆。
+ *
+ * 批量删除的两条命令（会话域与历史域）共用本内核，保证传播规则只有一份；
+ * 调用方必须在会话被移除前收集接力来源 id，否则接力包命中不到来源、不会显示「来源已删」。
+ *
+ * @param conversationIds 会话域 id：停流、移除重绑与服务端记忆清理的作用域
+ * @param historyIds 历史域 id：历史归档移除的作用域（历史域命令含语音/图片等非对话记录）
+ * @param sourceIds 接力来源 id（含会话内消息 id）
+ */
+const purgeChatConversations = async (
+  conversationIds: string[],
+  historyIds: string[],
+  sourceIds: string[]
+): Promise<void> => {
+  if (conversationIds.length === 0 && historyIds.length === 0) return;
+  conversationIds.forEach(stopStreamIfGenerating);
+  if (conversationIds.length > 0) {
+    removeConversationsAndRebind(conversationIds);
+  }
+  if (historyIds.length > 0) {
+    useHistoryStore.getState().deleteItems(historyIds);
+  }
+  markSourcesInvalidBySourceIds(sourceIds);
+  await purgeServerMemory(conversationIds);
+};
+
+/**
+ * 把待删 id 解析为会话域 id：只保留会话列表中真实存在的会话，
+ * 未知 id 不产生任何删除副作用与服务端请求。
+ */
+const resolveConversationIds = (ids: string[]): string[] => {
+  const existing = new Set(
+    useConversationsStore.getState().conversations.map((conversation) => conversation.id)
+  );
+  return ids.filter((id) => existing.has(id));
+};
+
+/**
  * 刷新恢复：残留流式消息收尾为「已停止」，无内容草稿直接过滤。
  * 未变化的消息保持原引用，便于调用方判断是否需要回写。
+ *
+ * 计划终态收敛不在此处完成：水合恢复若抢先置 isStreaming:false，
+ * 会让下游 loadConversation 按「是否残留流式态」判定的收敛分支不命中，
+ * 计划中的运行中阶段将永远停留在运行态（agent-plan-dag-fix-1 / TC01）。
+ * 此处只负责保留内容与待挂载标记，终态判定交由 loadConversation 统一负责。
  */
 const restoreHydratedMessages = (messages: Message[]): Message[] => {
   const restored: Message[] = [];
@@ -228,7 +360,12 @@ const restoreHydratedMessages = (messages: Message[]): Message[] => {
     }
     // 零产出的流式/停止草稿不保留
     if (!hasRetainableContent(message)) continue;
-    restored.push({ ...message, isStreaming: false, stopped: true });
+    restored.push({
+      ...message,
+      stopped: true,
+      // 有 runId 说明可能是仍在后台执行的 Agent 运行；保留待挂载标记，交给 loadConversation 自动 attach
+      ...(message.runId ? { runPending: true } : {}),
+    });
   }
   return restored;
 };
@@ -414,26 +551,28 @@ export const conversationOrchestrator = {
 
   /** 外部从历史记录唤起单聊会话（E-1 契约） */
   openHistorySession(historyItem: ChatHistoryItem): void {
-    const provider = (historyItem.provider || 'xunfei') as never;
-    const model = historyItem.model || 'lite';
-    const newId = useConversationsStore.getState().createConversation(provider, model);
-    // 历史归档 → 运行时：恢复正文、工具记录、计划、审批与工具产出附件；
-    // 引用与产物关联不恢复（归档不保存这两类字段，属已知语义）
-    const historyMessages = fromArchivedMessages(historyItem.messages, newId);
+    const targetId = historyConversationId(historyItem);
 
+    // 会话已在列表（回填或此前唤起过）：直接切换，避免每次点历史都复制一份。
+    // 复用 id 后，后续 appendHistory 按 id 覆写同一条历史记录。
+    const existing = useConversationsStore
+      .getState()
+      .conversations.find((conversation) => conversation.id === targetId);
+    if (existing) {
+      conversationOrchestrator.switchConversation(existing.id);
+      return;
+    }
+
+    // 历史归档 → 会话记录：恢复正文、工具记录、计划、审批与工具产出附件；
+    // 引用与产物关联不恢复（归档不保存这两类字段，属已知语义）
+    const conversation = archivedHistoryToConversation(historyItem);
+    useConversationsStore.getState().importConversations([conversation]);
     useConversationsStore.getState().setSessionState({
       mode: 'single',
-      currentConversationId: newId,
-      lastActiveSingleId: newId,
+      currentConversationId: conversation.id,
+      lastActiveSingleId: conversation.id,
     });
-    useConversationsStore.getState().updateMessages(newId, historyMessages);
-    try {
-      useChatStore
-        .getState()
-        .loadConversation(newId, historyMessages, provider, model);
-    } catch {
-      // 聊天 store 未初始化时忽略
-    }
+    loadSingleRuntime(conversation);
   },
 
   /**
@@ -462,13 +601,28 @@ export const conversationOrchestrator = {
           .getState()
           .conversations.find((conversation) => conversation.id === intent.historyId);
         if (existing) {
-          // 会话还在列表里时直接打开，避免按历史归档再复制一份
+          // 会话还在列表里时直接打开，同时异步检测服务端是否有更新版本
           conversationOrchestrator.switchConversation(existing.id);
-          break;
+          void conversationOrchestrator.syncRemoteChannelConversation(intent.historyId);
+        } else {
+          const historyItem = useHistoryStore.getState().getItemById(intent.historyId);
+          if (historyItem?.type === 'chat') {
+            conversationOrchestrator.openHistorySession(historyItem);
+          } else {
+            // 本地工作台与历史归档均未命中时，按需从服务端 ChannelConversation 导入
+            void conversationOrchestrator.syncRemoteChannelConversation(intent.historyId);
+          }
         }
-        const historyItem = useHistoryStore.getState().getItemById(intent.historyId);
-        if (historyItem?.type === 'chat') {
-          conversationOrchestrator.openHistorySession(historyItem);
+        // 跨端深链（工单 05）：artifactId 只作为 history 分支的附加定位信息，
+        // 打开会话后聚焦对应产物并展开工作台；无该参数时行为不变。
+        if (intent.artifactId) {
+          const chat = useChatStore.getState();
+          // 只在 artifactId 确实属于当前会话产物池时聚焦并展开：
+          // 避免伪造/失效的深链把用户带进空白工作台（也让深链行为可证伪）。
+          if (chat.artifacts.some((a) => a.id === intent.artifactId)) {
+            chat.setActiveArtifactId(intent.artifactId);
+            chat.setWorkspaceOpen(true);
+          }
         }
         break;
       }
@@ -476,6 +630,7 @@ export const conversationOrchestrator = {
         conversationOrchestrator.startNewSession();
         if (intent.enableAgent) {
           useSettingsStore.getState().setAgentMode(true);
+          conversationOrchestrator.updateSessionModel(AGENT_DEFAULT_PROVIDER, AGENT_DEFAULT_MODEL);
         }
         if (intent.capabilityPack) {
           conversationOrchestrator.updateSessionCapabilityPack(intent.capabilityPack);
@@ -491,6 +646,188 @@ export const conversationOrchestrator = {
 
     clearChatEntryParams();
     return { draftText };
+  },
+
+  /**
+   * 从服务端 ChannelConversation 按需拉取并导入/更新本地工作台（PRD-06 / ADR-0093）。
+   * 仅当本地缺失或服务端 version 更高时触发，失败/404 静默降级不阻塞主界面。
+   */
+  async syncRemoteChannelConversation(
+    historyId: string,
+    fetcher: (id: string) => Promise<ChannelConversationDetailDto> = fetchChannelConversation,
+    options?: { switchTo?: boolean }
+  ): Promise<boolean> {
+    if (!historyId || !historyId.startsWith('conv-')) {
+      return false;
+    }
+    if ((pendingDeleteCounts.get(historyId) ?? 0) > 0) {
+      return false;
+    }
+    const startDeleteEpoch = deleteEpochs.get(historyId) ?? 0;
+
+    try {
+      const detail = await fetcher(historyId);
+      if (
+        (pendingDeleteCounts.get(historyId) ?? 0) > 0 ||
+        (deleteEpochs.get(historyId) ?? 0) !== startDeleteEpoch
+      ) {
+        return false;
+      }
+      const localExisting = useConversationsStore
+        .getState()
+        .conversations.find((c) => c.id === detail.conversation.id);
+      const localVer =
+        typeof localExisting?.remoteVersion === 'number' ? localExisting.remoteVersion : 0;
+
+      if (localExisting && detail.conversation.version <= localVer && localExisting.messages.length > 0) {
+        return false;
+      }
+
+      const importedArtifacts: Artifact[] = [];
+      const seenArtifactIds = new Set<string>();
+
+      const mappedMessages = detail.messages.map((m) => {
+        const mappedImgs = Array.isArray(m.attachments)
+          ? m.attachments
+              .filter((att) => att && typeof att.url === 'string' && att.url.length > 0 && att.status !== 'failed')
+              .map((att, idx) => ({
+                id: `${m.id}-img-${idx}`,
+                type: 'image' as const,
+                imageUrl: att.url!,
+                name: `配图 ${idx + 1}.png`,
+                status: 'ready' as const,
+              }))
+          : [];
+
+        const msgArtifactIds: string[] = [];
+        if (Array.isArray(m.artifacts)) {
+          for (const rawArt of m.artifacts) {
+            if (!rawArt || typeof rawArt !== 'object') continue;
+            const art = rawArt as Record<string, unknown>;
+            const id = typeof art.id === 'string' ? art.id.trim() : '';
+            const content = typeof art.content === 'string' ? art.content : '';
+            if (!id || !content.trim()) continue;
+            const rawType = typeof art.type === 'string' ? art.type : 'markdown';
+            const type: ArtifactType =
+              rawType === 'table' || rawType === 'code' || rawType === 'image' ? rawType : 'markdown';
+            const title =
+              typeof art.title === 'string' && art.title.trim() ? art.title.trim() : '生成文档';
+            const artifactObj: Artifact = {
+              id,
+              type,
+              title,
+              ...(typeof art.language === 'string' && art.language.trim()
+                ? { language: art.language.trim() }
+                : {}),
+              content,
+              status: art.status === 'error' ? 'error' : 'complete',
+              createdAt:
+                typeof art.createdAt === 'number'
+                  ? art.createdAt
+                  : new Date(m.createdAt).getTime() || Date.now(),
+            };
+            msgArtifactIds.push(id);
+            const existingIdx = importedArtifacts.findIndex((item) => item.id === id);
+            if (existingIdx >= 0) {
+              importedArtifacts[existingIdx] = artifactObj;
+            } else if (!seenArtifactIds.has(id)) {
+              seenArtifactIds.add(id);
+              importedArtifacts.push(artifactObj);
+            }
+          }
+        }
+
+        return {
+          id: m.id,
+          role: (m.role === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+          content: m.content,
+          timestamp: new Date(m.createdAt).getTime() || Date.now(),
+          ...(mappedImgs.length > 0 ? { attachments: mappedImgs } : {}),
+          ...(msgArtifactIds.length > 0 ? { artifactIds: msgArtifactIds } : {}),
+        };
+      });
+
+      const imported: Conversation = {
+        id: detail.conversation.id,
+        title: detail.conversation.title || '飞书协作会话',
+        messages: mappedMessages,
+        provider: AGENT_DEFAULT_PROVIDER,
+        model: AGENT_DEFAULT_MODEL,
+        createdAt: new Date(detail.conversation.createdAt).getTime() || Date.now(),
+        updatedAt: new Date(detail.conversation.updatedAt).getTime() || Date.now(),
+        mode: 'single',
+        remoteVersion: detail.conversation.version,
+        ...(importedArtifacts.length > 0 ? { artifacts: importedArtifacts } : {}),
+      };
+
+      useConversationsStore.getState().upsertRemoteChannelConversation(imported);
+      const shouldSwitch = options?.switchTo !== false;
+      if (shouldSwitch) {
+        conversationOrchestrator.switchConversation(imported.id);
+      } else if (useConversationsStore.getState().currentConversationId === imported.id) {
+        let isBusy = false;
+        try {
+          isBusy = useChatStore.getState().isLoading;
+        } catch {
+          isBusy = false;
+        }
+        if (!isBusy) {
+          loadSingleRuntime(imported);
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * 静默同步近期飞书/渠道会话至 Web 本地列表（不抢占当前会话焦点）。
+   */
+  async syncRecentChannelConversations(
+    listFetcher?: () => Promise<{ conversations: ChannelConversationSummaryDto[] }>,
+    detailFetcher: (id: string) => Promise<ChannelConversationDetailDto> = fetchChannelConversation
+  ): Promise<number> {
+    if (!listFetcher && !useAuthStore.getState().isAuthenticated) {
+      return 0;
+    }
+
+    try {
+      const fetchList = listFetcher ?? fetchChannelConversations;
+      const { conversations } = await fetchList();
+      if (!Array.isArray(conversations) || conversations.length === 0) {
+        return 0;
+      }
+
+      const localList = useConversationsStore.getState().conversations;
+      const localMap = new Map(localList.map((c) => [c.id, c]));
+
+      // 筛选缺失或服务端版本更高的近期会话（最多 10 条），按从旧到新写入，使最新会话排在最前
+      const candidates = conversations
+        .slice(0, 10)
+        .filter((item) => {
+          if (!item?.id || !item.id.startsWith('conv-')) return false;
+          if ((pendingDeleteCounts.get(item.id) ?? 0) > 0) return false;
+          const local = localMap.get(item.id);
+          if (!local) return true;
+          const localVer = typeof local.remoteVersion === 'number' ? local.remoteVersion : 0;
+          return item.version > localVer || local.messages.length === 0;
+        })
+        .reverse();
+
+      let syncedCount = 0;
+      for (const item of candidates) {
+        const ok = await conversationOrchestrator.syncRemoteChannelConversation(
+          item.id,
+          detailFetcher,
+          { switchTo: false }
+        );
+        if (ok) syncedCount += 1;
+      }
+      return syncedCount;
+    } catch {
+      return 0;
+    }
   },
 
   /** 外部跨模态接力到达对话时的就绪保证（E-1 契约） */
@@ -639,6 +976,7 @@ export const conversationOrchestrator = {
    * 由应用初始化入口在水合完成后调用。
    */
   initialize(): void {
+    bindResumeTriggers();
     const state = useConversationsStore.getState();
     const { mode, currentConversationId, conversations } = state;
     if (!currentConversationId) return;
@@ -717,21 +1055,39 @@ export const conversationOrchestrator = {
   },
 
   /**
+   * 侧边栏批量删会话：会话移除 → 历史归档同步移除 → 接力来源失效 → 清服务端记忆。
+   * 与历史页批删共用会话侧传播内核，保证传播规则只有一份。
+   */
+  async deleteConversations(ids: string[]): Promise<void> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    const conversationIds = resolveConversationIds(unique);
+    if (conversationIds.length === 0) return;
+
+    // 会话移除前收集来源 id（含会话内消息 id），确保接力包能被标记失效
+    const sourceIds = collectRelaySourceIds(conversationIds);
+    await purgeChatConversations(conversationIds, conversationIds, sourceIds);
+  },
+
+  /**
    * 历史页批删：先按删除前的记录快照分类，再一次性移除历史并传播关联副作用。
+   * 投影会话（只存在于会话列表、尚未写入历史归档的对话）按对话范围一并处理。
    */
   async deleteHistoryItems(ids: string[]): Promise<void> {
     if (ids.length === 0) return;
 
-    const items = useHistoryStore.getState().items.filter((item) => ids.includes(item.id));
-    const chatIds = items.filter((item) => item.type === 'chat').map((item) => item.id);
+    const unique = [...new Set(ids.filter(Boolean))];
+    const items = useHistoryStore.getState().items.filter((item) => unique.includes(item.id));
     const voiceIds = items.filter((item) => item.type === 'voice').map((item) => item.id);
-    const sourceIds = collectRelaySourceIds(ids);
+    // 对话域 = 已归档的对话记录 + 命中会话列表的投影会话
+    const chatIds = [
+      ...new Set([
+        ...items.filter((item) => item.type === 'chat').map((item) => item.id),
+        ...resolveConversationIds(unique),
+      ]),
+    ];
+    const sourceIds = collectRelaySourceIds(unique);
 
-    useHistoryStore.getState().deleteItems(ids);
-    chatIds.forEach(stopStreamIfGenerating);
-    removeConversationsAndRebind(chatIds);
-
-    await purgeServerMemory(chatIds);
+    await purgeChatConversations(chatIds, unique, sourceIds);
 
     // 各语音记录相互独立，并发删除避免逐条等待 IndexedDB 事务
     await Promise.all(
@@ -739,8 +1095,6 @@ export const conversationOrchestrator = {
         useAudioHistoryStore.getState().deleteAudioItemOnly(voiceId)
       )
     );
-
-    markSourcesInvalidBySourceIds(sourceIds);
   },
 
   /**
@@ -785,8 +1139,126 @@ export const conversationOrchestrator = {
   },
 };
 
+// ==================== 历史回填（一次性迁移） ====================
+
+/** 回填标记键：写入会话库元数据区，避免每次启动重复扫描历史 */
+const HISTORY_RECOVERY_META_KEY = 'history-recovery-v1';
+
+/** 等待历史库水合的上限；超时放弃本轮（不写标记，下次启动重试） */
+const HISTORY_HYDRATION_TIMEOUT_MS = 5000;
+
+/** 同一会话的记录 id：比较归档自带 conversationId，单聊归档直接复用条目 id */
+const historyConversationId = (historyItem: ChatHistoryItem): string =>
+  historyItem.conversationId ?? historyItem.id;
+
 /**
- * 应用初始化入口：水合完成后执行一次刷新恢复。
+ * 历史归档 → 会话记录。回填与 openHistorySession 共用本映射，避免两处规则漂移；
+ * 映射出的会话 id 与历史条目 id 对齐，后续写入历史时按 id 覆写而不是新增副本。
+ */
+const archivedHistoryToConversation = (historyItem: ChatHistoryItem): Conversation => {
+  const id = historyConversationId(historyItem);
+  const createdAt = Date.parse(historyItem.createdAt);
+  const updatedAt = Date.parse(historyItem.updatedAt);
+  const fallbackTime = Date.now();
+
+  return {
+    id,
+    title: historyItem.title || '历史对话',
+    messages: fromArchivedMessages(historyItem.messages ?? [], id),
+    provider: historyItem.provider || 'xunfei',
+    model: historyItem.model || 'lite',
+    createdAt: Number.isFinite(createdAt) ? createdAt : fallbackTime,
+    updatedAt: Number.isFinite(updatedAt) ? updatedAt : fallbackTime,
+    mode: 'single',
+  };
+};
+
+/** 进行中的回填：并发调用共享同一次执行，避免重复扫描 */
+let historyRecoveryPromise: Promise<number> | null = null;
+
+/**
+ * 一次性历史回填：把旧版只存在于 history-store 的单聊归档补进会话库，
+ * 使用户升级后仍能在侧边栏看到过去的对话。
+ *
+ * - 只恢复列表，不切换当前会话；已存在的 id 不覆盖（importConversations 语义）；
+ * - 成功后才写标记；会话库读取失败时不写标记，下次启动重试；
+ * - 组件卸载不取消本回填（页面已加载 storage 模块，回填照常完成）。
+ */
+export function recoverConversationsFromHistory(): Promise<number> {
+  if (historyRecoveryPromise) return historyRecoveryPromise;
+
+  const run = async (): Promise<number> => {
+    const done = await conversationStorage.getMeta<{ doneAt: number }>(
+      HISTORY_RECOVERY_META_KEY
+    );
+    if (done) return 0;
+
+    // 历史库可能尚未水合完成：等一次水合再扫描，避免把空列表当成「无历史」。
+    // 先订阅再复查，消除「检查与订阅之间刚好水合完成」导致的永久等待。
+    // 超时未完成时放弃本轮且不写标记，宁可下次启动重试也不漏掉历史。
+    if (!useHistoryStore.persist.hasHydrated()) {
+      const hydrated = await new Promise<boolean>((resolve) => {
+        let unsubscribe: (() => void) | null = null;
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          unsubscribe?.();
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), HISTORY_HYDRATION_TIMEOUT_MS);
+        unsubscribe = useHistoryStore.persist.onFinishHydration(() => finish(true));
+        if (useHistoryStore.persist.hasHydrated()) finish(true);
+      });
+      if (!hydrated) {
+        console.warn('[conversation-orchestrator] 历史库水合超时，本轮跳过回填');
+        return 0;
+      }
+    }
+
+    const existing = new Set(
+      useConversationsStore.getState().conversations.map((conversation) => conversation.id)
+    );
+    const restored = useHistoryStore
+      .getState()
+      .items.filter(
+        (item): item is ChatHistoryItem =>
+          item?.type === 'chat' && !existing.has(historyConversationId(item))
+      )
+      .map(archivedHistoryToConversation);
+
+    if (restored.length > 0) {
+      useConversationsStore.getState().importConversations(restored);
+    }
+
+    // 先把导入结果冲刷进库，再写完成标记；否则标记可能先落盘、会话数据后落盘，
+    // 页面若在这两步之间被关闭，下次启动会因标记存在而永久跳过回填。
+    await conversationStorage.flushPending();
+
+    // 会话库读取失败时适配器会拒绝写入：内存导入保留供本次使用，但不写标记
+    if (!conversationStorage.didReadFail()) {
+      await conversationStorage.setMeta(HISTORY_RECOVERY_META_KEY, {
+        doneAt: Date.now(),
+        recovered: restored.length,
+      });
+    }
+
+    return restored.length;
+  };
+
+  historyRecoveryPromise = run().catch((error) => {
+    // 失败不写标记：允许下次启动重试
+    historyRecoveryPromise = null;
+    console.warn('[conversation-orchestrator] 历史回填失败，下次启动重试:', error);
+    return 0;
+  });
+
+  return historyRecoveryPromise;
+}
+
+/** 跨标签页再水合防抖：广播可能连发（流式结束、批量删除），合并成一次读库 */
+const REMOTE_REHYDRATE_DEBOUNCE_MS = 200;
+
+/**
+ * 应用初始化入口：水合完成后执行一次刷新恢复与历史回填。
  * 由 components/providers/conversation-orchestrator-mount.tsx 懒加载挂载。
  */
 export function OrchestratorEffect(): null {
@@ -794,11 +1266,82 @@ export function OrchestratorEffect(): null {
     // 水合完成后恢复上次会话运行时（应用生命周期内只执行一次）
     const unsubscribeHydration = useConversationsStore.persist.onFinishHydration(() => {
       conversationOrchestrator.initializeOnce();
+      void recoverConversationsFromHistory();
     });
     if (useConversationsStore.persist.hasHydrated()) {
       conversationOrchestrator.initializeOnce();
+      void recoverConversationsFromHistory();
     }
     return () => unsubscribeHydration();
+  }, []);
+
+  // 其他标签页写入会话库后，本页防抖再水合，避免长期持有过期快照。
+  // 后台页不读库（省电、避免与用户正在操作的页抢焦点状态）；
+  // 本页有流式生成时推迟到结束后再水合，防止覆盖正在流出的消息。
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    /** 有尚未处理的远端写入（后台/流式期间挂起） */
+    let pendingRemote = false;
+
+    const canRehydrateNow = (): boolean => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return false;
+      }
+      try {
+        return !useChatStore.getState().isLoading;
+      } catch {
+        return true;
+      }
+    };
+
+    /** 串行化再水合，避免连续广播并发读库互相覆盖 */
+    let rehydrateChain: Promise<void> = Promise.resolve();
+
+    const runRehydrate = () => {
+      timer = null;
+      if (!pendingRemote || !canRehydrateNow()) return;
+      pendingRemote = false;
+      rehydrateChain = rehydrateChain.then(async () => {
+        // 先落库本页待写数据：再水合会用库中快照合并内存态，
+        // 若本页还有未冲刷的改动，读到的旧库会把它们从内存里挤掉。
+        await conversationStorage.flushPending();
+        if (conversationStorage.didReadFail()) return;
+        await useConversationsStore.persist.rehydrate();
+      });
+    };
+
+    const scheduleRemoteRehydrate = () => {
+      pendingRemote = true;
+      if (!canRehydrateNow()) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(runRehydrate, REMOTE_REHYDRATE_DEBOUNCE_MS);
+    };
+
+    const unsubscribeStorage = conversationStorage.subscribe(scheduleRemoteRehydrate);
+
+    const unsubscribeChat = useChatStore.subscribe((state, previous) => {
+      if (pendingRemote && previous.isLoading && !state.isLoading) {
+        scheduleRemoteRehydrate();
+      }
+    });
+
+    const handleVisibility = () => {
+      if (pendingRemote && document.visibilityState === 'visible') {
+        scheduleRemoteRehydrate();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsubscribeStorage();
+      unsubscribeChat();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+    };
   }, []);
   return null;
 }

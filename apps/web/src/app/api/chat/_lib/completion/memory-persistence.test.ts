@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatCompletionLifecycle } from './lifecycle';
 import type { ChatCompletionContext } from './types';
-import type { ChatStreamFinish } from '../types';
+import type { StreamCompletionFact } from '../types';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 
 describe('ChatCompletionLifecycle 记忆输入持久化 (ADR-0058)', () => {
@@ -46,7 +46,7 @@ describe('ChatCompletionLifecycle 记忆输入持久化 (ADR-0058)', () => {
     };
   }
 
-  function createFinish(overrides: Partial<ChatStreamFinish> = {}): ChatStreamFinish {
+  function createFinish(overrides: Partial<StreamCompletionFact> = {}): StreamCompletionFact {
     return {
       outcome: 'success',
       usage: null,

@@ -2,8 +2,8 @@
 // 供应商用量归一化 — 全仓唯一实现
 // --------------------------------------------
 // 职责：把各供应商的原始 usage（snake_case / camelCase / 嵌套 details）
-// 归一化为统一结构 NormalizedAiUsage（评审 C3：原 db 版与 destiny 简版并存，
-// 本文件为唯一权威；db 包与 destiny-model-client 均复用）。
+// 归一化为统一结构 NormalizedAiUsage（评审 C3：原 db 版与简版并存，
+// 本文件为唯一权威；db 包等调用方均复用）。
 //
 // 行为约定：
 // - 空/非法输入：返回「全 null + taskCount=1」（不返回 null，字段面稳定）；

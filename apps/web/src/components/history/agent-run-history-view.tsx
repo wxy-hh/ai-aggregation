@@ -44,7 +44,7 @@ const PAGE_SIZE = 8;
 
 export function AgentRunHistoryView() {
   const router = useRouter();
-  const accessToken = useAuthStore((s) => s.accessToken);
+  const userId = useAuthStore((s) => (s.user ? s.user.id : null));
   const authStatus = useAuthStore((s) => s.status);
 
   const [runs, setRuns] = useState<AgentRunRecord[]>([]);
@@ -68,7 +68,7 @@ export function AgentRunHistoryView() {
 
   const loadRuns = useCallback(
     async (targetPage = page, targetOutcome = outcomeFilter) => {
-      if (!accessToken || authStatus !== 'ready') {
+      if (!userId || authStatus !== 'ready') {
         setLoading(false);
         return;
       }
@@ -90,7 +90,7 @@ export function AgentRunHistoryView() {
         setLoading(false);
       }
     },
-    [accessToken, authStatus, page, outcomeFilter]
+    [userId, authStatus, page, outcomeFilter]
   );
 
   useEffect(() => {

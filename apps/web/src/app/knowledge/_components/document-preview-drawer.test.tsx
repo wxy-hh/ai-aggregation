@@ -705,4 +705,49 @@ describe('DocumentPreviewDrawer 组件', () => {
       expect(mockFetchWithAuth).not.toHaveBeenCalledWith(originalUrl);
     }
   );
+
+  it('预览抽屉渲染微信老文章外链图片携带 no-referrer，渲染内部转存图片走认证拉取并释放 ObjectURL', async () => {
+    const createObjectUrlSpy = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:http://localhost/mock-img-1');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const internalUrl = `/api/knowledge-bases/assets?key=${encodeURIComponent(
+      'docs/user_1/url-1/v1/assets/img-1-aabbccdd.png'
+    )}`;
+
+    mockPreviewSuccess(
+      createPreviewData({
+        id: 'doc_img_preview',
+        name: '公众号图文.md',
+        sourceType: 'url',
+        content: [
+          '![历史微信图](https://mmbiz.qpic.cn/mmbiz_png/legacy/0)',
+          `![持久化图](${internalUrl})`,
+        ].join('\n\n'),
+      })
+    );
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      blob: async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }),
+    });
+
+    const { unmount } = renderDrawer({ documentId: 'doc_img_preview', documentName: '公众号图文.md' });
+
+    const legacyImg = (await screen.findByAltText('历史微信图')) as HTMLImageElement;
+    expect(legacyImg.getAttribute('referrerpolicy')).toBe('no-referrer');
+    expect(legacyImg.getAttribute('src')).toBe('https://mmbiz.qpic.cn/mmbiz_png/legacy/0');
+
+    const mirroredImg = (await screen.findByAltText('持久化图')) as HTMLImageElement;
+    expect(mirroredImg.getAttribute('src')).toBe('blob:http://localhost/mock-img-1');
+    expect(mockFetchWithAuth).toHaveBeenCalledWith(
+      internalUrl,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+
+    unmount();
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:http://localhost/mock-img-1');
+    createObjectUrlSpy.mockRestore();
+    revokeObjectUrlSpy.mockRestore();
+  });
 });

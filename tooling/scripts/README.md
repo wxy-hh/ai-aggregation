@@ -39,17 +39,6 @@ pnpm dev
 
 推荐只使用根目录 `pnpm dev` 启动本地联调，不要并行手工执行 `pnpm dev:web` 与 `pnpm dev:worker`。
 
-## qimen-check.mjs
-
-奇门链路本地自检脚本：
-- 先请求 `/api/destiny/qimen/analyze/start`
-- 再轮询 `/api/destiny/qimen/analyze/sections/baseResult`
-- 若失败，直接输出状态与错误信息
-
-```bash
-pnpm qimen:check
-```
-
 ## seed-docs-corpus.mts (RAG 首发语料导入种子脚本)
 
 将本仓库 `docs/` 目录下的核心技术 Markdown 文档（roadmap、19 份 ADR、project-guide、qa-workflow 系列等）通过正常上传管道（同用户界面上传同一入口）批量入库为一个「工程文档」知识库并索引至全部就绪：
@@ -75,35 +64,35 @@ pnpm infra:logs
 
 适合团队协作、联调和更贴近生产的本地环境。
 
-## QA 工作流脚本
+## QA 工作流脚本（vNext³ · Schema 7）
 
-### qa-check.mjs
+### tooling/scripts/qa/cli.mjs
 
-通过 `node tooling/scripts/qa-check.mjs <plan|acceptance|review> .scratch/<feature>`（或项目已有 `pnpm qa:check -- ...` 快捷方式）显式检查计划、验收或审查；`gate-plan-*` 与 `gate-acceptance-*` 门禁日志必须经 `qa-run` 直接调用 `node .../qa-check.mjs` 生成，快捷方式生成的 argv 不会被门禁识别。只接受 Schema 4：核对断言标记、用例绑定、全状态对账、确定性过程脚本引用闭包、审查来源与交付验证事件时间；有 challenge 的新轮次校验 `.source.json` 并输出「来源核验」强度行（转录（强）／自述凭据（弱）／未核验（人工）），无 challenge 的旧轮次沿用全等比对；以分流表与默认驳回清单共同构成缺陷清单、分流表为唯一流程状态源，按轮次轨迹核对复审与修复时间，不从正文自动发现缺陷；其他 Schema 报 `UNSUPPORTED_SCHEMA`。
+新一代极简 4 模块 / 4 原语项目无关核心 QA 引擎（`ADR-0089` / `ADR-0077` 演进体系，物理取代旧版 tag `0.1` 与 tag `0.2-vnext` 引擎）：
+- `core-git.mjs`：使用临时 `GIT_INDEX_FILE` 计算双树 OID（`codeTreeOid` 锚定审查与基线，`runtimeDepsOid` 排除文档并纳入作用域与 3 跳关联闭包，零污染 `.git/index`），提供 `git diff-tree -M -U8`、`-U0` 变更行号提取、`worktreeId`、`appendEvent`（写 `_qa/events.jsonl`）与 `withIsolatedWorktree` 隔离辅助。
+- `falsify.mjs`：自动探测宿主 `typescript`（非 TS 仓降级凭据检测），执行 Diff-Scoped AST 预检（凭据泄露、认证绕过、恒真/弱断言、孤立新增导出），按需加载项目插件 `qa-rules.mjs`，运行单包 TS AST 精准源码变异门禁与反 fail-open 路由（`MUTATION_OUT_OF_SCOPE` / `UNCOVERED_BY_MUTATION` / `MUTATION_SUPPRESSED(N)`）、结构化 `QA_PROBE` 浏览器守卫与引擎混改拦截，并维护 `_qa/state.json` 的 `firstFail` + `latest` 双槽缓存。
+- `review-once.mjs`：生成单一自适应无损审查包 `_qa/review-package.md`（去 ADR 正文内联、去测试/文档 diff、置顶 `suppressions[]` 豁免台账、AST 未覆盖调用点索引与无损折叠上下文，注入关联 ADR 引用与活跃 `evidenceLogs` 白名单），严格封顶单轮独立审查并经 `nonce` + `probeContract` 封存 `review.json`；`ship` 执行三态核验（反假修复、Post-Review 范围守卫、声明式 `probeContract` 校验、`MUTATION_SUPPRESSED` 强制人工签章 `Q1-A`、失败早退、同 `runtimeDepsOid` 交付命令与测试子集复用）、环境探活、并发交付命令，产出防篡改 `ship-receipt.json` 与 1 页 `report.md`。
+- `cli.mjs`：统一暴露 `init` / `check` / `review` / `ship` 四个正交原语（快捷脚本 `pnpm qa` / `pnpm qa:check`）。
 
-### review-package.mjs
+### qa-rules.mjs
 
-改代码前用 `node tooling/scripts/review-package.mjs init .scratch/<feature> -- <路径...>` 建立基线并冻结计划，需要扩大范围时用 `add`，审查时用 `collect` 生成 diff、v2 manifest 与 `_qa/review-challenge.json`（nonce、轮次、treeDigest、打包时间；`--round r<n>` 可显式指定轮次）；manifest 的 `packagedAt` 在 tree 未变时沿用首次打包时间，供 qa-check 与转录中的事件时间关联，不以文件 mtime 判断审查原文或修复证据新鲜度。审查子代理写完原文后用 `seal` 校验 challenge 并生成同名 `.source.json` 凭据，拒绝覆盖已有凭据。`digest` 输出当前范围 tree；这些命令均不改变 Git index，机器状态写入特性目录的 `_qa/`，禁止手改。
+AI-Aggregation 项目级 QA 规则插件（不计入核心引擎跨项目模板）：声明 `apps/web/src/` 单包变异作用域、`packages/` 工作区包标识、引擎路径 `qa_engine_tests` 自动路由、Diff-Scoped `<44px` 触控热区（`TOUCH_TARGET_LT_44`）与无守卫全局 `Escape`（`UNGUARDED_GLOBAL_ESC`）规则，以及 `postgres:5432` 与 `dev-port` 环境探活。
 
-### qa-run.mjs
+### qa-worktree.mjs
 
-使用 `node tooling/scripts/qa-run.mjs .scratch/<feature> <标签> -- <命令>` 真实执行并记录 argv、HEAD、tree、时间和退出码。日志位于特性 `evidence/` 且不可覆盖，失败或旧证据需换新标签。日志里的 `tree` 是**行为证据树**：只忽略根 `GLOSSARY.md`、`CONTEXT.md`、各目录 `README.md`、`docs/adr/` 与 `docs/features/` 中的 Markdown；其他 Markdown 默认计入，尤其保留源码旁由业务、构建或测试运行时读取的内容。豁免路径不得作为运行时内容源，且仍进入审查包 diff。
+Worktree-First 治理工具（`create <feature>` / `finish <feature> [--apply]`），对齐 Schema 7 `codeTreeOid` 与 `_qa/state.json` 口径执行只读预检、ff-only 合入与 `.scratch/<feature>/` 归档收口。
 
 ### dev-port.mjs 探活
 
 使用 `node tooling/scripts/dev-port.mjs --probe --wait 90` 按端口决议范围寻找标题为 AI 聚合平台的服务；标题匹配后再校验首页引用的首个 `/_next/static/` JS chunk 返回 200，拦截 HTML 200 但前端资源全 404 的半死 Next 服务。标题不匹配时不要关闭其他进程；未找到时按输出启动 `pnpm dev:web` 后重试。
 
-### qa-spec-review.mjs
-
-Schema 4 的 Spec 审查覆盖清单纯函数模块：`specReviewChecklistDocument()` 序列化与解析 `_qa/spec-review-checklist.json`，`parseSpecReviewCoverage()` 解析审查原文中的五列覆盖表；文件系统与 Git 核验留在 `qa-check.mjs`，由 `qa-check` 与 `review-package` 直接导入。
-
 ### qa-browser-helper.mjs
 
-阶段 5 浏览器验收的仓库级薄辅助模块：`resolveRepoRoot()` 从模块位置解析仓库根（不依赖 `cwd`），`acquireQaPage()` 按 TaskSpace ownership 接管或新建页面，`createMarker()` 统一断言标记与非零退出，`captureTargetGeometry()` 用同一 target 完成 probe、几何硬断言与矩形裁剪截图，`captureMobileGeometry()` 在其上增加移动视口设置并在 `finally` 复位视口。只封装通用机制，不绑定业务选择器。
+阶段 5 浏览器验收的仓库级薄辅助模块：`resolveRepoRoot()` 从模块位置解析仓库根，`resolveBaseUrl()` 优先读取 `QA_WEB_URL`、否则调用 `dev-port.mjs --probe`，`acquireQaPage()` 按 TaskSpace ownership 接管或新建页面，`withAnonymousContext()` 在 `try/finally` 中创建并回收 Playwright 隔离匿名浏览器上下文，`emitQaProbe()` 输出 `QA_PROBE <json>` 结构化探针记录，`createMarker().assertNoRateLimit()` 默认拦截 HTTP 429 与「请求过于频繁」页面并支持结构化探针输出。`captureTargetGeometry()` / `captureMobileGeometry()` 优先对显式 target 使用元素 `locator.screenshot()` 并做 PNG 校验；补充 `assertTouchTargets44()`、`assertMotionDefined()`、`assertMediaUrlsValid()` 探针与 `ego-browser nodejs` 内联脚本约束。
 
 ### 工具测试
 
-运行 `node --test 'tooling/scripts/__tests__/*.test.mjs'` 执行全部 Node 原生工具测试，运行 `pnpm exec eslint tooling/scripts` 检查脚本规范。修改工具或安装模板后同时检查四个工具与 `qa-browser-helper.mjs` 对应模板的逐字一致性。
+运行 `pnpm qa:test`（`node --test tooling/scripts/__tests__/qa-*.test.mjs tooling/scripts/__tests__/eval-blind-vnext2.test.mjs`）执行全部 QA 引擎、契约与盲注测试，运行 `pnpm exec eslint tooling/scripts` 检查脚本规范。
 
 ## 使用前
 

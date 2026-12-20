@@ -171,4 +171,123 @@ describe('knowledge_outline 只读大纲工具单元测试 (TC06 / ADR-0036)', (
     expect(result.contentForModel).toContain('系统设计');
     expect(result.contentForModel).toContain('无大纲文档');
   });
+
+  it('6. 按知识库名称寻址：只列该库文档并报出该库文档总数', async () => {
+    const tool = createKnowledgeOutlineTool({
+      findKnowledgeBasesFn: async () => [
+        { id: 'kb-feishu', name: '飞书笔记' },
+        { id: 'kb-eng', name: '工程文档' },
+      ],
+      findDocumentsWithOutlinesFn: async (_userId: string, kbId?: string) =>
+        kbId === 'kb-feishu'
+          ? [
+              {
+                id: 'doc-1',
+                name: '@土豆姐Lauren的那些神级提示词',
+                knowledgeBaseId: 'kb-feishu',
+                metadata: {},
+              },
+              {
+                id: 'doc-2',
+                name: '榨干 Claude Code 的 16 个实用小技巧',
+                knowledgeBaseId: 'kb-feishu',
+                metadata: {},
+              },
+            ]
+          : [],
+      countDocumentsFn: async () => 3,
+    });
+
+    const result = await tool.execute({ knowledgeBaseName: '飞书笔记' }, mockContext);
+
+    expect(result.contentForModel).toContain('@土豆姐Lauren的那些神级提示词');
+    expect(result.contentForModel).toContain('榨干 Claude Code 的 16 个实用小技巧');
+    expect(result.contentForModel).not.toContain('工程文档');
+    expect(result.contentForModel).toContain('共 3 篇');
+    // 清单被截断时必须明说只列了前 N 篇，不能让用户以为看到的是全部
+    expect(result.contentForModel).toContain('仅列出前 2 篇');
+  });
+
+  it('7. 库名不存在时提示并列出可用库名，不返回任何文档清单', async () => {
+    const tool = createKnowledgeOutlineTool({
+      findKnowledgeBasesFn: async () => [{ id: 'kb-feishu', name: '飞书笔记' }],
+      findDocumentsWithOutlinesFn: async () => [
+        { id: 'doc-1', name: '不该出现的文档', knowledgeBaseId: 'kb-feishu', metadata: {} },
+      ],
+    });
+
+    const result = await tool.execute({ knowledgeBaseName: '不存在的库' }, mockContext);
+
+    expect(result.ok).toBe(true);
+    expect(result.contentForModel).toContain('未找到');
+    expect(result.contentForModel).toContain('《飞书笔记》');
+    expect(result.contentForModel).not.toContain('不该出现的文档');
+  });
+
+  it('8. 库名与库 ID 同时传入时以 ID 为准，文档清单按 ID 取', async () => {
+    const mockFindDocs = vi.fn().mockResolvedValue([
+      { id: 'doc-1', name: '按 ID 取到的文档', knowledgeBaseId: 'kb-id', metadata: {} },
+    ]);
+    const tool = createKnowledgeOutlineTool({
+      findKnowledgeBasesFn: async () => [{ id: 'kb-name', name: '飞书笔记' }],
+      findDocumentsWithOutlinesFn: mockFindDocs,
+      countDocumentsFn: async () => 1,
+    });
+
+    const result = await tool.execute(
+      { knowledgeBaseId: 'kb-id', knowledgeBaseName: '飞书笔记' },
+      mockContext
+    );
+
+    expect(mockFindDocs.mock.calls[0]?.[1]).toBe('kb-id');
+    expect(result.contentForModel).toContain('按 ID 取到的文档');
+  });
+
+  it('9. 文档总数与列出篇数一致时不提示截断', async () => {
+    const tool = createKnowledgeOutlineTool({
+      findDocumentsWithOutlinesFn: async () => [
+        { id: 'doc-1', name: '文档一', knowledgeBaseId: 'kb-1', metadata: {} },
+        { id: 'doc-2', name: '文档二', knowledgeBaseId: 'kb-1', metadata: {} },
+      ],
+      countDocumentsFn: async () => 2,
+    });
+
+    const result = await tool.execute({ knowledgeBaseId: 'kb-1' }, mockContext);
+
+    expect(result.contentForModel).toContain('共 2 篇');
+    expect(result.contentForModel).not.toContain('仅列出前');
+  });
+
+  it('10. 文档总数统计失败时降级为不报总数，文档清单照常返回', async () => {
+    const tool = createKnowledgeOutlineTool({
+      findDocumentsWithOutlinesFn: async () => [
+        { id: 'doc-1', name: '文档一', knowledgeBaseId: 'kb-1', metadata: {} },
+      ],
+      countDocumentsFn: async () => {
+        throw new Error('统计失败');
+      },
+    });
+
+    const result = await tool.execute({ knowledgeBaseId: 'kb-1' }, mockContext);
+
+    expect(result.ok).toBe(true);
+    expect(result.contentForModel).toContain('文档一');
+    // 统计失败时不得谎报总数
+    expect(result.contentForModel).not.toContain('共 ');
+  });
+
+  it('11. 不传任何库参数时按用户域列出文档，不做库过滤', async () => {
+    const mockFindDocs = vi.fn().mockResolvedValue([
+      { id: 'doc-1', name: '任意库的文档', knowledgeBaseId: 'kb-任意', metadata: {} },
+    ]);
+    const tool = createKnowledgeOutlineTool({
+      findDocumentsWithOutlinesFn: mockFindDocs,
+      countDocumentsFn: async () => 1,
+    });
+
+    const result = await tool.execute({}, mockContext);
+
+    expect(mockFindDocs.mock.calls[0]?.[1]).toBeUndefined();
+    expect(result.contentForModel).toContain('任意库的文档');
+  });
 });

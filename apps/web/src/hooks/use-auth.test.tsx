@@ -2,7 +2,8 @@ import '@testing-library/jest-dom/vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { hydrateRoot } from 'react-dom/client';
 import { renderToString } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthApiError } from '@/lib/api/auth';
 
 const pushMock = vi.fn();
 const replaceMock = vi.fn();
@@ -11,17 +12,22 @@ vi.mock('next/navigation', () => ({
 }));
 
 const refreshMock = vi.fn();
-vi.mock('@/lib/api/auth', () => ({
-  authApi: {
-    refresh: (...args: unknown[]) => refreshMock(...args),
-    getMe: vi.fn(),
-    login: vi.fn(),
-    register: vi.fn(),
-    logout: vi.fn(),
-    forgotPassword: vi.fn(),
-    resetPassword: vi.fn(),
-  },
-}));
+const loginMock = vi.fn();
+vi.mock('@/lib/api/auth', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/auth')>();
+  return {
+    ...actual,
+    authApi: {
+      refresh: (...args: unknown[]) => refreshMock(...args),
+      getMe: vi.fn(),
+      login: (...args: unknown[]) => loginMock(...args),
+      register: vi.fn(),
+      logout: vi.fn(),
+      forgotPassword: vi.fn(),
+      resetPassword: vi.fn(),
+    },
+  };
+});
 
 import { useAuthStore } from '@/stores/auth-store';
 import { useRedirectRealUserToHome, useRequireAuth } from './use-auth';
@@ -32,50 +38,105 @@ function HydrationProbe() {
   return <div data-testid="auth-redirect-probe">{isRedirecting ? 'spinner' : 'form'}</div>;
 }
 
+const originalLocation = window.location;
+
+function setMockUrl(url: string) {
+  delete (window as unknown as { location?: unknown }).location;
+  window.location = new URL(url) as unknown as string & Location;
+}
+
+const pendingRefreshResolvers: Array<() => void> = [];
+
+function createPendingRefresh() {
+  return new Promise<{ success: boolean }>((resolve) => {
+    pendingRefreshResolvers.push(() => resolve({ success: false }));
+  });
+}
+
+async function flushPendingRefreshes() {
+  const resolvers = pendingRefreshResolvers.splice(0);
+  if (!resolvers.length) return;
+  await act(async () => {
+    for (const r of resolvers) r();
+  });
+}
+
 describe('useRequireAuth 的跳转时机', () => {
   beforeEach(() => {
     pushMock.mockReset();
+    replaceMock.mockReset();
     refreshMock.mockReset();
-    refreshMock.mockReturnValue(new Promise(() => {}));
+    refreshMock.mockImplementation(() => createPendingRefresh());
   });
 
-  it('引导进行中不跳转，迁移到 ready 且未认证后才 push /login', async () => {
-    useAuthStore.setState({ status: 'bootstrapping', isAuthenticated: false, user: null, accessToken: null });
+  afterEach(async () => {
+    await flushPendingRefreshes();
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+  });
+
+  it('引导进行中不跳转，迁移到 ready 且未认证后使用 replace 携来源路径跳 /login', async () => {
+    setMockUrl('http://localhost:3030/profile?tab=usage');
+    useAuthStore.setState({
+      status: 'bootstrapping',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+    });
 
     renderHook(() => useRequireAuth());
     await act(async () => {});
 
-    expect(pushMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
 
     act(() => {
       useAuthStore.setState({ status: 'ready' });
     });
 
-    await waitFor(() => expect(pushMock).toHaveBeenCalledWith('/login'));
+    await waitFor(() =>
+      expect(replaceMock).toHaveBeenCalledWith('/login?redirect=%2Fprofile%3Ftab%3Dusage')
+    );
   });
 
-  it('ready 且已认证时不跳转', async () => {
+  it('ready 且已认证时不跳转，且精确映射 isAdmin 布尔标志', async () => {
     useAuthStore.setState({
       status: 'ready',
       isAuthenticated: true,
-      user: { id: 'u1', username: 'test_user' } as never,
+      user: { id: 'u1', username: 'test_user', role: 'user' } as never,
       accessToken: 'token',
     });
 
-    renderHook(() => useRequireAuth());
+    const { result, rerender } = renderHook(() => useRequireAuth());
     await act(async () => {});
 
-    expect(pushMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(result.current.isAdmin).toBe(false);
+
+    act(() => {
+      useAuthStore.setState({
+        user: { id: 'u1', username: 'admin_user', role: 'admin' } as never,
+      });
+    });
+    rerender();
+    expect(result.current.isAdmin).toBe(true);
   });
 });
 
-describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向）', () => {
+describe('useRedirectRealUserToHome（登录页自动回跳与致命竞态回归保护）', () => {
   beforeEach(() => {
     pushMock.mockReset();
     replaceMock.mockReset();
+    refreshMock.mockReset();
+    loginMock.mockReset();
+    setMockUrl('http://localhost:3030/login');
+  });
+
+  afterEach(async () => {
+    await flushPendingRefreshes();
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
   });
 
   it('引导未结束时显示跳转占位但不发起 replace', async () => {
+    refreshMock.mockImplementation(() => createPendingRefresh());
     useAuthStore.setState({ status: 'bootstrapping', isAuthenticated: false, user: null });
 
     const { result } = renderHook(() => useRedirectRealUserToHome());
@@ -85,7 +146,7 @@ describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向
     expect(result.current).toBe(true);
   });
 
-  it('已登录用户：replace /home 且返回跳转中（登录页据此不渲染表单）', async () => {
+  it('挂载初始即已认证（无 redirect 参数）：默认 replace 至 /chat 并展示跳转占位', async () => {
     useAuthStore.setState({
       status: 'ready',
       isAuthenticated: true,
@@ -96,11 +157,11 @@ describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向
     const { result } = renderHook(() => useRedirectRealUserToHome());
     await act(async () => {});
 
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/home'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/chat'));
     expect(result.current).toBe(true);
   });
 
-  it('未登录用户允许停留在登录页：不跳转、直接渲染表单', async () => {
+  it('未登录用户停留在登录页：不跳转、直接渲染表单', async () => {
     useAuthStore.setState({
       status: 'ready',
       isAuthenticated: false,
@@ -115,59 +176,139 @@ describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向
     expect(result.current).toBe(false);
   });
 
-  it('带有 redirect 参数时（服务端中间件拦截回登录页）：即使客户端存在残留认证态，也不跳转 /home 并自愈清理', async () => {
-    delete (window as unknown as { location?: unknown }).location;
-    window.location = new URL('http://localhost:3030/login?redirect=%2Fhome') as unknown as string & Location;
-    localStorage.setItem('ai-app-auth', JSON.stringify({ state: { user: { id: 'u2' }, isAuthenticated: true } }));
+  it('回归锁死：带 ?redirect=%2Fprofile 进入登录页并完成真实 login() 后，绝不原地清空认证态', async () => {
+    setMockUrl('http://localhost:3030/login?redirect=%2Fprofile');
+    refreshMock.mockRejectedValueOnce(
+      new AuthApiError('缺少刷新令牌', { status: 401, kind: 'unauthorized' })
+    );
+    loginMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        user: { id: 'u3', username: 'alice', role: 'user', email: null, name: null, avatar: null, emailVerified: null },
+        accessToken: 'fresh-login-token',
+      },
+    });
 
+    // 模拟从未登录引导结束状态进入登录页
     useAuthStore.setState({
       status: 'ready',
-      isAuthenticated: true,
-      user: { id: 'u2', username: 'stale_user' } as never,
+      isAuthenticated: false,
+      user: null,
       accessToken: null,
     });
 
     const { result } = renderHook(() => useRedirectRealUserToHome());
     await act(async () => {});
-
-    // 严禁发起 replace /home（杜绝死循环）
-    expect(replaceMock).not.toHaveBeenCalled();
     expect(result.current).toBe(false);
 
-    // 验证自愈清理：客户端状态被重置，localStorage 残留被清除
-    await waitFor(() => {
-      expect(useAuthStore.getState().isAuthenticated).toBe(false);
-      expect(useAuthStore.getState().user).toBeNull();
-      expect(localStorage.getItem('ai-app-auth')).toBeNull();
+    // 用户在登录页提交账密并登录成功
+    await act(async () => {
+      await useAuthStore.getState().login('alice', 'password123');
     });
+
+    // 核心断言：刚登录成功的会话绝对不能被 Hook 反杀清空
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().accessToken).toBe('fresh-login-token');
+    expect(useAuthStore.getState().user?.username).toBe('alice');
+    expect(replaceMock).not.toHaveBeenCalled();
   });
 
-  it('带有 logout 参数时：不跳转 /home 并自愈清理残留', async () => {
-    delete (window as unknown as { location?: unknown }).location;
-    window.location = new URL('http://localhost:3030/login?logout=1') as unknown as string & Location;
-    localStorage.setItem('ai-app-auth', JSON.stringify({ state: { user: { id: 'u2' }, isAuthenticated: true } }));
+  it('回归锁死：带 ?logout=1 进入登录页后跳过远端刷新、显示表单，且立即重新 login() 不清空状态', async () => {
+    setMockUrl('http://localhost:3030/login?logout=1');
+    loginMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        user: { id: 'u3', username: 'alice', role: 'user', email: null, name: null, avatar: null, emailVerified: null },
+        accessToken: 'relogin-token',
+      },
+    });
 
     useAuthStore.setState({
-      status: 'ready',
-      isAuthenticated: true,
-      user: { id: 'u2', username: 'stale_user' } as never,
+      status: 'bootstrapping',
+      isAuthenticated: false,
+      user: null,
       accessToken: null,
     });
+
+    const initializeSpy = vi.spyOn(useAuthStore.getState(), 'initialize');
+    const { result } = renderHook(() => useRedirectRealUserToHome());
+    await act(async () => {});
+
+    expect(initializeSpy).toHaveBeenCalledWith({ skipRemoteCheck: true });
+    expect(refreshMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(result.current).toBe(false);
+    initializeSpy.mockRestore();
+
+    await act(async () => {
+      await useAuthStore.getState().login('alice', 'password123');
+    });
+
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().accessToken).toBe('relogin-token');
+  });
+
+  it('带 ?logout=0 时不作为登出流，正常执行远端认证引导', async () => {
+    setMockUrl('http://localhost:3030/login?logout=0');
+    refreshMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        user: { id: 'u9', username: 'bob', role: 'user' },
+        accessToken: 'still-active',
+      },
+    });
+
+    useAuthStore.setState({
+      status: 'bootstrapping',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+    });
+    const initializeSpy = vi.spyOn(useAuthStore.getState(), 'initialize');
 
     const { result } = renderHook(() => useRedirectRealUserToHome());
     await act(async () => {});
 
-    expect(replaceMock).not.toHaveBeenCalled();
-    expect(result.current).toBe(false);
+    expect(initializeSpy).toHaveBeenCalledWith();
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/chat'));
+    expect(result.current).toBe(true);
+    initializeSpy.mockRestore();
+  });
 
-    await waitFor(() => {
-      expect(useAuthStore.getState().isAuthenticated).toBe(false);
-      expect(localStorage.getItem('ai-app-auth')).toBeNull();
-    });
+  it('解析 URL 查询参数异常时回退为非登出流并正常执行认证引导', async () => {
+    const OriginalURLSearchParams = globalThis.URLSearchParams;
+    vi.stubGlobal(
+      'URLSearchParams',
+      class {
+        constructor() {
+          throw new Error('search parse failed');
+        }
+      }
+    );
+
+    try {
+      useAuthStore.setState({
+        status: 'bootstrapping',
+        isAuthenticated: false,
+        user: null,
+        accessToken: null,
+      });
+      refreshMock.mockImplementationOnce(() => createPendingRefresh());
+      const initializeSpy = vi.spyOn(useAuthStore.getState(), 'initialize');
+
+      const { result } = renderHook(() => useRedirectRealUserToHome());
+      await act(async () => {});
+
+      expect(initializeSpy).toHaveBeenCalledWith();
+      expect(result.current).toBe(true);
+      initializeSpy.mockRestore();
+    } finally {
+      vi.stubGlobal('URLSearchParams', OriginalURLSearchParams);
+    }
   });
 
   it('SSR 首帧与带 redirect 参数的客户端水合首帧一致，不产生 hydration 错误', async () => {
-    refreshMock.mockReturnValue(new Promise(() => {}));
+    refreshMock.mockImplementation(() => createPendingRefresh());
     useAuthStore.setState({
       status: 'bootstrapping',
       isAuthenticated: false,
@@ -182,10 +323,7 @@ describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向
 
     expect(serverHtml).toContain('spinner');
 
-    delete (window as unknown as { location?: unknown }).location;
-    window.location = new URL(
-      'http://localhost:3030/login?redirect=%2Fknowledge'
-    ) as unknown as string & Location;
+    setMockUrl('http://localhost:3030/login?redirect=%2Fknowledge');
 
     const container = document.createElement('div');
     container.innerHTML = serverHtml;

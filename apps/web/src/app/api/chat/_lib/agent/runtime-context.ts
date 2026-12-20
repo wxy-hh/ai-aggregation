@@ -7,7 +7,7 @@
  * 2. 装配快照：调用 createUserWebhookToolsSnapshot 合并内置工具与用户 Webhook 工具注册表，
  *    并持有每请求生命周期内的调次闭包计数器；
  * 3. 统一产出完成态观测元数据：finishMetadata() 在流完成时读取实际派发次数，
- *    由编排器随 ChatStreamFinish 一次性交付给结算侧，路由层不再触碰闭包 getter。
+ *    由编排器随 StreamCompletionFact 一次性交付给结算侧，路由层不再触碰闭包 getter。
  *
  * 接口即测试表面：loadUserTools 为可注入数据源（测试替身），baseRegistry 支持注入内存注册表，
  * 全流程可脱离数据库与网络进行确定性验证。
@@ -16,21 +16,34 @@
 import { prisma, type UserWebhookTool } from '@repo/db';
 import { getCapabilityPack } from '@repo/shared';
 import { createToolRegistry, type ToolRegistry } from '@/lib/agent/registry';
+import { createMcpClientManager } from '@/lib/agent/mcp/client';
 import { createUserWebhookToolsSnapshot } from './tools/user-webhook';
+import {
+  createUserMcpToolsSnapshot,
+  defaultLoadMcpServers,
+  type LoadedMcpServerBundle,
+  type McpAuditWriter,
+  type McpRunClient,
+  type McpRuntimeClientOptions,
+} from './tools/user-mcp';
 import { getDefaultToolRegistry } from './tools';
 
 /** 完成态观测元数据（仅观测，不影响计费口径） */
 export interface AgentRuntimeFinishMetadata {
   /** 本次请求用户 Webhook 工具实际派发次数（被每请求上限拦截的调用不计入） */
   webhookCalls: number;
+  /** 本次请求用户 MCP 工具实际派发次数（仅用于结算 metadata 留痕，不改变一口价） */
+  mcpCalls?: number;
 }
 
 /** Agent 运行时上下文：工具注册表与结算观测元数据的唯一来源 */
 export interface AgentRuntimeContext {
-  /** 合并后的工具注册表（内置工具 + 用户自定义 Webhook 工具），供编排器派发 */
+  /** 合并后的工具注册表（内置工具 + 用户自定义 Webhook 工具 + MCP 工具），供编排器派发 */
   readonly registry: ToolRegistry;
   /** 流完成时索取观测元数据（窄接口：读取运行时内部闭包计数） */
   finishMetadata(): AgentRuntimeFinishMetadata;
+  /** 幂等释放运行时持有的连接（如本次运行内的 MCP 会话）；异常只告警不抛出 */
+  dispose?(): Promise<void>;
 }
 
 export interface AgentRuntimeContextOptions {
@@ -40,6 +53,14 @@ export interface AgentRuntimeContextOptions {
   errorId?: string;
   /** 用户工具加载注入点（测试替身 / 自定义数据源），缺省走数据库查询 */
   loadUserTools?: (userId: string) => Promise<UserWebhookTool[]>;
+  /** 用户 MCP 配置与快照加载注入点，缺省走数据库查询 */
+  loadMcpServers?: (userId: string) => Promise<LoadedMcpServerBundle[]>;
+  /** 运行内 MCP 客户端创建注入点，缺省为受控 McpClientManager */
+  createMcpClient?: () => McpRunClient;
+  /** MCP 客户端调用额外选项（仅受控测试服务注入，生产不传） */
+  mcpClientOptions?: McpRuntimeClientOptions;
+  /** MCP 调用审计写入注入点 */
+  mcpCallAudit?: McpAuditWriter;
   /** 基础注册表（缺省为内置工具注册表单例），供测试注入内存注册表 */
   baseRegistry?: ToolRegistry;
   /** 可选场景能力包 key（ADR-0014 / 工单 01） */
@@ -50,6 +71,8 @@ export interface AgentRuntimeContextOptions {
   hasKnowledgeBases?: (userId: string) => Promise<boolean>;
   /** 用户会话记忆检索开关状态，缺省时自动查询数据库判断用户是否已开启 (工单 09) */
   memorySearchEnabled?: boolean;
+  /** 飞书闭环隔离开关：true 时屏蔽全部用户 Webhook 与 MCP 外部工具，仅挂载内置闭环白名单 */
+  excludeExternalTools?: boolean;
 }
 
 /**
@@ -88,11 +111,16 @@ export async function createAgentRuntimeContext(
   const {
     userId,
     errorId,
-    loadUserTools,
+    loadUserTools = defaultLoadUserTools,
+    loadMcpServers = defaultLoadMcpServers,
+    createMcpClient,
+    mcpClientOptions,
+    mcpCallAudit,
     baseRegistry,
     capabilityPack,
     disabledToolKeys,
     hasKnowledgeBases,
+    excludeExternalTools = false,
   } = options;
 
   // 0. 规范化临时停用键名集合（容错清洗非字符串项）
@@ -120,17 +148,20 @@ export async function createAgentRuntimeContext(
     disabledSet.add('memory_search');
   }
 
-  // 1. 加载用户工具：失败降级为无用户工具（沿用既有告警文案，测试接缝保持不变）
+  // 1. 加载用户工具：飞书等闭环入口指定 excludeExternalTools 时强制零挂载；其余失败降级为无用户工具
   let userTools: UserWebhookTool[] = [];
-  try {
-    userTools = (await (loadUserTools ?? defaultLoadUserTools)(userId)) ?? [];
-  } catch (error) {
-    console.warn('[chat] 加载用户自定义工具失败，按无用户工具继续', {
-      errorId,
-      userId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    userTools = [];
+  if (!excludeExternalTools) {
+    try {
+      const loadedUserTools = await loadUserTools(userId);
+      userTools = Array.isArray(loadedUserTools) ? loadedUserTools : [];
+    } catch (error) {
+      console.warn('[chat] 加载用户自定义工具失败，按无用户工具继续', {
+        errorId,
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      userTools = [];
+    }
   }
 
   // 二次过滤用户自定义 Webhook 工具：剔除被临时停用的工具（支持按 id、callName 或 wh_ 前缀）
@@ -179,9 +210,68 @@ export async function createAgentRuntimeContext(
   // 3. 装配快照：合并已收敛的内置工具与用户 Webhook 扩展插槽 + 每请求调次闭包计数器
   const snapshot = createUserWebhookToolsSnapshot(effectiveUserTools, effectiveBaseRegistry);
 
-  // 4. 窄接口暴露：注册表给编排器，观测元数据给完成态结算
+  // 3.1 加载并合并用户 MCP 工具（excludeExternalTools 时彻底跳过）
+  let mcpBundles: LoadedMcpServerBundle[] = [];
+  if (!excludeExternalTools) {
+    try {
+      const loadedMcp = await loadMcpServers(userId);
+      mcpBundles = Array.isArray(loadedMcp) ? loadedMcp : [];
+    } catch (error) {
+      console.warn('[chat] 加载用户 MCP 工具失败，按无 MCP 工具继续', {
+        errorId,
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      mcpBundles = [];
+    }
+  }
+
+  let activeMcpClient: McpRunClient | null =
+    !excludeExternalTools && (mcpBundles.length > 0 || Boolean(createMcpClient))
+      ? (createMcpClient ?? (() => createMcpClientManager()))()
+      : null;
+
+  const mcpSnapshot =
+    mcpBundles.length > 0 && activeMcpClient
+      ? createUserMcpToolsSnapshot(mcpBundles, snapshot.registry, {
+          disabledKeys: disabledSet,
+          mcpClient: activeMcpClient,
+          mcpClientOptions,
+          writeAudit: mcpCallAudit,
+        })
+      : {
+          registry: snapshot.registry,
+          getMcpCallsCount: () => 0,
+          hasMountedTools: false,
+        };
+
+  let disposePromise: Promise<void> | null = null;
+  const dispose = (): Promise<void> => {
+    if (disposePromise) return disposePromise;
+    const target = activeMcpClient;
+    activeMcpClient = null;
+    disposePromise = (async () => {
+      if (!target) return;
+      try {
+        await target.close();
+      } catch (error) {
+        console.warn('[runtime-context] 释放 MCP 客户端连接失败，已忽略:', {
+          errorId,
+          userId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    })();
+    return disposePromise;
+  };
+
+  // 4. 窄接口暴露：注册表给编排器，观测元数据给完成态结算，dispose 给运行结束与提前退出路径
   return {
-    registry: snapshot.registry,
-    finishMetadata: () => ({ webhookCalls: snapshot.getWebhookCallsCount() }),
+    registry: mcpSnapshot.registry,
+    finishMetadata: () => ({
+      webhookCalls: snapshot.getWebhookCallsCount(),
+      mcpCalls: mcpSnapshot.getMcpCallsCount(),
+    }),
+    dispose,
   };
 }

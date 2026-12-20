@@ -46,10 +46,20 @@ import type { DerivationMetadata } from '@repo/shared';
 
 // ==================== 模块级非响应式状态 ====================
 
-// 当前正在进行的请求：modelKey -> AbortController（key 用 modelKey，stopModel 只需模型维度）
-const abortControllers = new Map<string, AbortController>();
+/** 单个并行对比会话的后台运行期状态（与当前前台视图解耦） */
+interface ComparisonSessionRuntime {
+  comparisonId: string;
+  turns: ComparisonTurn[];
+  selectedModels: SelectedModel[];
+  abortControllers: Map<string, AbortController>;
+  lastPersistAt: number;
+  activeRunCount: number;
+}
 
-// 内容刷新节流：`${turnId}|${modelKey}` -> { content, raf }，每模型每帧最多一次 set，避免 4 并发抖动
+/** 正在运行或挂起的并行对比会话池：comparisonId -> ComparisonSessionRuntime */
+const activeComparisonRuntimes = new Map<string, ComparisonSessionRuntime>();
+
+// 内容刷新节流：`${comparisonId}|${turnId}|${modelKey}` -> { content, raf }，按会话与模型隔离每帧合帧
 const contentFlushState = new Map<string, { content: string; raf: number | null }>();
 
 // ==================== 工具函数 ====================
@@ -71,20 +81,111 @@ function defaultSelected(): SelectedModel[] {
   return result;
 }
 
-// 更新某轮某模型的运行状态（不可变更新）
-function updateRun(turnId: string, modelKey: string, updater: (run: ModelRun) => ModelRun) {
-  useComparisonStore.setState((state) => ({
-    turns: state.turns.map((t) =>
+// 确保返回指定对比会话的运行时条目，已有时更新最新回合与已选模型快照
+function ensureComparisonRuntime(
+  comparisonId: string,
+  turns: ComparisonTurn[],
+  selectedModels: SelectedModel[]
+): ComparisonSessionRuntime {
+  const existing = activeComparisonRuntimes.get(comparisonId);
+  if (existing) {
+    existing.turns = turns;
+    existing.selectedModels = selectedModels;
+    return existing;
+  }
+  const created: ComparisonSessionRuntime = {
+    comparisonId,
+    turns,
+    selectedModels,
+    abortControllers: new Map(),
+    lastPersistAt: 0,
+    activeRunCount: 0,
+  };
+  activeComparisonRuntimes.set(comparisonId, created);
+  return created;
+}
+
+// 同步当前存在在途模型请求的对比会话 ID 列表供侧边栏指示器订阅
+function syncRunningComparisonIds() {
+  useComparisonStore.setState({
+    runningComparisonIds: Array.from(activeComparisonRuntimes.keys()),
+  });
+}
+
+// 读取指定对比会话当前最新回合列表：处于前台时优先读 store 视图，否则读后台运行时
+function getSessionTurns(comparisonId: string): ComparisonTurn[] {
+  const state = useComparisonStore.getState();
+  if (state.activeComparisonId === comparisonId) {
+    return state.turns;
+  }
+  const runtime = activeComparisonRuntimes.get(comparisonId);
+  return runtime ? runtime.turns : [];
+}
+
+// 把 rAF 队列里暂存的正文合入对应回合（clear=true 时取消待执行帧并移除缓存条目）
+function mergeBufferedContentIntoTurns(
+  comparisonId: string,
+  baseTurns: ComparisonTurn[],
+  clear: boolean
+): ComparisonTurn[] {
+  const prefix = `${comparisonId}|`;
+  return baseTurns.map((turn) => {
+    const buffered = new Map<string, string>();
+    for (const [key, run] of Object.entries(turn.runs)) {
+      const flushKey = `${prefix}${turn.id}|${key}`;
+      const entry = contentFlushState.get(flushKey);
+      if (entry && entry.content !== run.content) {
+        buffered.set(key, entry.content);
+      }
+      if (clear && entry) {
+        if (typeof entry.raf === 'number') {
+          cancelAnimationFrame(entry.raf);
+        }
+        contentFlushState.delete(flushKey);
+      }
+    }
+    if (buffered.size === 0) return turn;
+
+    const runs: ComparisonTurn['runs'] = {};
+    for (const [key, run] of Object.entries(turn.runs)) {
+      const content = buffered.get(key);
+      runs[key] = content !== undefined ? { ...run, content } : run;
+    }
+    return { ...turn, runs };
+  });
+}
+
+// 按指定对比会话更新某轮某模型的运行状态（同步后台运行时与激活前台）
+function updateRunForSession(
+  comparisonId: string,
+  turnId: string,
+  modelKey: string,
+  updater: (run: ModelRun) => ModelRun
+) {
+  const mapTurns = (turns: ComparisonTurn[]) =>
+    turns.map((t) =>
       t.id === turnId && t.runs[modelKey]
         ? { ...t, runs: { ...t.runs, [modelKey]: updater(t.runs[modelKey]) } }
         : t
-    ),
-  }));
+    );
+
+  const runtime = activeComparisonRuntimes.get(comparisonId);
+  if (runtime) {
+    runtime.turns = mapTurns(runtime.turns);
+  }
+  if (useComparisonStore.getState().activeComparisonId === comparisonId) {
+    useComparisonStore.setState((state) => ({ turns: mapTurns(state.turns) }));
+  }
 }
 
-// 节流：调度某模型内容刷新（每帧最多一次）
-function scheduleContentFlush(turnId: string, modelKey: string, content: string) {
-  const key = `${turnId}|${modelKey}`;
+// 节流：调度指定对比会话内某模型内容刷新（每帧最多一次）
+function scheduleContentFlush(
+  comparisonId: string,
+  turnId: string,
+  modelKey: string,
+  content: string
+) {
+  const key = `${comparisonId}|${turnId}|${modelKey}`;
   let entry = contentFlushState.get(key);
   if (!entry) {
     entry = { content, raf: null };
@@ -94,13 +195,14 @@ function scheduleContentFlush(turnId: string, modelKey: string, content: string)
   if (entry.raf !== null) return;
   entry.raf = requestAnimationFrame(() => {
     entry!.raf = null;
-    updateRun(turnId, modelKey, (r) => ({ ...r, content: entry!.content }));
+    if (!activeComparisonRuntimes.has(comparisonId)) return;
+    updateRunForSession(comparisonId, turnId, modelKey, (r) => ({ ...r, content: entry!.content }));
   });
 }
 
-// 清理某模型的节流状态（完成/失败/停止时调用，并取消未执行的帧）
-function clearContentFlush(turnId: string, modelKey: string) {
-  const key = `${turnId}|${modelKey}`;
+// 清理指定对比会话内某模型的节流状态（完成/失败/停止时调用，并取消未执行的帧）
+function clearContentFlush(comparisonId: string, turnId: string, modelKey: string) {
+  const key = `${comparisonId}|${turnId}|${modelKey}`;
   const entry = contentFlushState.get(key);
   if (entry?.raf !== null && entry?.raf !== undefined) {
     cancelAnimationFrame(entry.raf);
@@ -133,57 +235,49 @@ function sanitizeLoadedTurns(turns: ComparisonTurn[]): { turns: ComparisonTurn[]
   return { turns: cleaned ? next : turns, cleaned };
 }
 
-// 流中落盘节流（全局共享）：N 模型并发任一 onChunk 触发检查，1s 内全店最多写一次
-let lastStreamPersistAt = 0;
-
-/** 重置流中落盘节流（供单元测试使用） */
+/** 重置所有在途对比会话的流中落盘节流（供单元测试使用） */
 export function resetStreamPersistThrottle(): void {
-  lastStreamPersistAt = 0;
+  for (const runtime of activeComparisonRuntimes.values()) {
+    runtime.lastPersistAt = 0;
+  }
 }
 
-// 流中节流落盘：用在途最新内容（contentFlushState）patch store 旧帧后写镜像。
-// 渲染走 rAF 合帧（后台停帧不跑），落盘留在 onChunk 同步路径——切后台期间落的也是
-// 最新内容，刷新/强杀丢失窗口 ≤1s。stale streaming 由 loadComparison 清洗兜底（G1a）。
-function throttledStreamPersist() {
+// 流中节流落盘：按对比会话独立 1s 窗口，在后台切走期间仍持续把最新正文写回 conversations-store
+function throttledStreamPersistForSession(comparisonId: string) {
+  const runtime = activeComparisonRuntimes.get(comparisonId);
+  if (!runtime) return;
   const now = Date.now();
-  if (now - lastStreamPersistAt < 1000) return;
-  lastStreamPersistAt = now;
-  const { activeComparisonId, turns } = useComparisonStore.getState();
-  if (!activeComparisonId) return;
-  // 用在途最新内容覆盖 store 旧帧（rAF 合帧未落 store / 后台停帧 content 停滞）
-  const patched = turns.map((turn) => {
-    let dirty = false;
-    const runs: ComparisonTurn['runs'] = {};
-    for (const [key, run] of Object.entries(turn.runs)) {
-      const entry = contentFlushState.get(`${turn.id}|${key}`);
-      if (entry && entry.content !== run.content) {
-        runs[key] = { ...run, content: entry.content };
-        dirty = true;
-      } else {
-        runs[key] = run;
-      }
-    }
-    return dirty ? { ...turn, runs } : turn;
-  });
-  useConversationsStore.getState().updateComparisonTurns(activeComparisonId, patched);
+  if (now - runtime.lastPersistAt < 1000) return;
+  runtime.lastPersistAt = now;
+  const patched = mergeBufferedContentIntoTurns(comparisonId, getSessionTurns(comparisonId), false);
+  useConversationsStore.getState().updateComparisonTurns(comparisonId, patched);
 }
 
-// 把 turns 镜像到 conversations-store（持久化）
-function syncTurnsToConversation() {
-  const { activeComparisonId, turns } = useComparisonStore.getState();
-  if (!activeComparisonId) return;
-  useConversationsStore.getState().updateComparisonTurns(activeComparisonId, turns);
+// 把指定对比会话 turns 镜像到 conversations-store（持久化）
+function syncTurnsToConversation(comparisonId: string) {
+  const turns = getSessionTurns(comparisonId);
+  useConversationsStore.getState().updateComparisonTurns(comparisonId, turns);
 }
 
-// 记录历史（addItem 按 id 去重覆盖，等同 upsert）
+// 按指定对比会话记录历史（addItem 按 id 去重覆盖，等同 upsert）
 // derivation：接力派生元数据（REQ-016），仅在发送成功路径透传
-function recordHistory(derivation?: DerivationMetadata) {
-  const { activeComparisonId, turns, selectedModels } = useComparisonStore.getState();
-  if (!activeComparisonId || turns.length === 0) return;
+function recordHistoryForSession(comparisonId: string, derivation?: DerivationMetadata) {
+  const conv = useConversationsStore
+    .getState()
+    .conversations.find((c) => c.id === comparisonId);
+  if (!conv || conv.mode !== 'compare') return;
+  const runtime = activeComparisonRuntimes.get(comparisonId);
+  const state = useComparisonStore.getState();
+  const turns =
+    runtime?.turns ??
+    (state.activeComparisonId === comparisonId ? state.turns : (conv.turns ?? []));
+  if (turns.length === 0) return;
+  const selectedModels =
+    runtime?.selectedModels ?? conv.selectedModels ?? state.selectedModels;
   const now = new Date().toISOString();
   const item = {
-    id: activeComparisonId,
-    ...createComparisonHistoryItem(activeComparisonId, turns, selectedModels),
+    id: comparisonId,
+    ...createComparisonHistoryItem(comparisonId, turns, selectedModels),
     ...(derivation ?? {}),
     createdAt: now,
     updatedAt: now,
@@ -194,19 +288,25 @@ function recordHistory(derivation?: DerivationMetadata) {
 // ==================== 核心：单模型流式运行（故障局部化） ====================
 
 async function runModel(
+  comparisonId: string,
   turnId: string,
   model: SelectedModel,
   prompt: string,
   appendToBranch: boolean,
   billingReservation?: { requestId: string; reservationId: string }
 ): Promise<void> {
+  const runtime = activeComparisonRuntimes.get(comparisonId);
+  if (!runtime) return;
+
   const modelKey = toModelKey(model.provider, model.model);
   const controller = new AbortController();
-  abortControllers.set(modelKey, controller);
+  runtime.abortControllers.set(modelKey, controller);
+  runtime.activeRunCount += 1;
+  syncRunningComparisonIds();
   const startedAt = Date.now();
 
   // 1) 置为 streaming，并把本轮 user prompt 写入该模型自己的分支
-  updateRun(turnId, modelKey, (run) => ({
+  updateRunForSession(comparisonId, turnId, modelKey, (run) => ({
     ...run,
     status: 'streaming',
     startedAt,
@@ -225,8 +325,7 @@ async function runModel(
   try {
     // 读取更新后的分支作为请求上下文（分支隔离：只发该模型自己的上下文）
     const branch =
-      useComparisonStore.getState().turns.find((t) => t.id === turnId)?.runs[modelKey]
-        ?.branchMessages ?? [];
+      getSessionTurns(comparisonId).find((t) => t.id === turnId)?.runs[modelKey]?.branchMessages ?? [];
 
     // fetch → !ok 抛错 → SSE 消费已抽离（streamChatResponse，评审 C4），
     // 本 store 只保留 RAF 节流与 stopped/failed 语义映射；请求体经唯一投影出口组装
@@ -247,23 +346,26 @@ async function runModel(
       {
         onChunk: (accumulatedText) => {
           accumulated = accumulatedText;
-          scheduleContentFlush(turnId, modelKey, accumulatedText);
-          throttledStreamPersist(); // 流中节流落盘（全局 1s）：缩小刷新/切后台丢失窗口
+          scheduleContentFlush(comparisonId, turnId, modelKey, accumulatedText);
+          throttledStreamPersistForSession(comparisonId); // 按会话 1s 节流落盘：切走后后台仍持续更新
         },
         onWarning: (warning) => {
-          updateRun(turnId, modelKey, (r) => ({ ...r, truncationWarning: warning }));
+          updateRunForSession(comparisonId, turnId, modelKey, (r) => ({
+            ...r,
+            truncationWarning: warning,
+          }));
         },
         onDone: (usage) => {
           if (usage) {
-            updateRun(turnId, modelKey, (r) => ({ ...r, usage }));
+            updateRunForSession(comparisonId, turnId, modelKey, (r) => ({ ...r, usage }));
           }
         },
       }
     );
 
     // 2) 完成：先取消未执行的节流帧，再写入最终内容与 assistant 分支
-    clearContentFlush(turnId, modelKey);
-    updateRun(turnId, modelKey, (r) => ({
+    clearContentFlush(comparisonId, turnId, modelKey);
+    updateRunForSession(comparisonId, turnId, modelKey, (r) => ({
       ...r,
       status: 'completed',
       content: accumulated,
@@ -271,10 +373,10 @@ async function runModel(
       branchMessages: [...r.branchMessages, { role: 'assistant', content: accumulated }],
     }));
   } catch (err) {
-    clearContentFlush(turnId, modelKey);
+    clearContentFlush(comparisonId, turnId, modelKey);
     if (err instanceof Error && err.name === 'AbortError') {
       // 用户主动停止：保留已生成内容，允许重试
-      updateRun(turnId, modelKey, (r) => ({
+      updateRunForSession(comparisonId, turnId, modelKey, (r) => ({
         ...r,
         status: 'stopped',
         content: accumulated,
@@ -282,7 +384,7 @@ async function runModel(
       }));
     } else {
       const message = err instanceof Error ? err.message : '未知错误';
-      updateRun(turnId, modelKey, (r) => ({
+      updateRunForSession(comparisonId, turnId, modelKey, (r) => ({
         ...r,
         status: 'failed',
         content: accumulated,
@@ -291,9 +393,18 @@ async function runModel(
       }));
     }
   } finally {
-    abortControllers.delete(modelKey);
-    // 终局全量兜底落盘：流中虽有 1s 节流落盘，但终局（完成/失败/停止）仍需同步最终状态与使用量
-    syncTurnsToConversation();
+    if (runtime.abortControllers.get(modelKey) === controller) {
+      runtime.abortControllers.delete(modelKey);
+    }
+    if (activeComparisonRuntimes.get(comparisonId) === runtime) {
+      runtime.activeRunCount = Math.max(0, runtime.activeRunCount - 1);
+      // 终局全量兜底落盘：流中虽有 1s 节流落盘，但终局（完成/失败/停止）仍需同步最终状态与使用量
+      syncTurnsToConversation(comparisonId);
+      if (runtime.activeRunCount === 0) {
+        activeComparisonRuntimes.delete(comparisonId);
+      }
+      syncRunningComparisonIds();
+    }
   }
 }
 
@@ -332,6 +443,8 @@ interface ComparisonState {
   selectedModels: SelectedModel[];
   turns: ComparisonTurn[];
   activeComparisonId: string | null;
+  /** 当前仍有模型在后台或前台流式输出中的对比会话 ID 列表 */
+  runningComparisonIds: string[];
   input: string;
   error: Error | null;
 
@@ -342,6 +455,8 @@ interface ComparisonState {
   sendComparison: (prompt?: string, derivation?: DerivationMetadata) => Promise<'sent' | 'skipped'>;
   continueComparison: (prompt?: string, derivation?: DerivationMetadata) => Promise<'sent' | 'skipped'>;
   stopModel: (modelKey: string) => void;
+  /** 按对比会话 ID 精准中止并清理后台运行时（删除会话或整体停流时避免误杀其他会话） */
+  abortComparison: (id: string) => void;
   retryModel: (turnId: string, modelKey: string) => Promise<void>;
   setFocus: (turnId: string, slot: 'left' | 'right', modelKey: string) => void;
   loadComparison: (id: string) => void;
@@ -358,6 +473,7 @@ export const useComparisonStore = create<ComparisonState>()(
       selectedModels: defaultSelected(),
       turns: [],
       activeComparisonId: null,
+      runningComparisonIds: [],
       input: '',
       error: null,
 
@@ -387,8 +503,10 @@ export const useComparisonStore = create<ComparisonState>()(
           ];
         }
         set({ selectedModels: next });
-        // 同步到持久化会话：避免刷新/重新加载后已选模型回退到创建时的组合
+        // 同步到持久化会话与在途后台运行时：避免刷新/重挂后已选模型回退
         if (activeComparisonId) {
+          const runtime = activeComparisonRuntimes.get(activeComparisonId);
+          if (runtime) runtime.selectedModels = next;
           useConversationsStore.getState().updateComparisonSelectedModels(activeComparisonId, next);
         }
       },
@@ -442,12 +560,15 @@ export const useComparisonStore = create<ComparisonState>()(
           set({ activeComparisonId: convId });
         }
 
-        set((s) => ({ turns: [...s.turns, turn], input: '', error: null }));
+        const nextTurns = [...get().turns, turn];
+        ensureComparisonRuntime(convId, nextTurns, selectedModels);
+        set({ turns: nextTurns, input: '', error: null });
 
         // 并发：各自独立，互不阻塞
         await Promise.allSettled(
           selectedModels.map((m) =>
             runModel(
+              convId,
               turnId,
               m,
               prompt,
@@ -457,17 +578,17 @@ export const useComparisonStore = create<ComparisonState>()(
           )
         );
 
-        recordHistory(derivation);
+        recordHistoryForSession(convId, derivation);
         void checkAndWarnLowBalance(convId);
         // 本轮已发出并记录（单模型失败局部化，不阻断整轮；REQ-016 语义：轮次发出即视为执行成功）
         return 'sent';
       },
 
       continueComparison: async (promptOverride, derivation) => {
-        const { turns, input, selectedModels } = get();
+        const { turns, input, selectedModels, activeComparisonId } = get();
         const prompt = (promptOverride ?? input).trim();
         const lastTurn = turns[turns.length - 1];
-        if (!prompt || !lastTurn) return 'skipped';
+        if (!prompt || !lastTurn || !activeComparisonId) return 'skipped';
         if (selectedModels.length < MIN_COMPARE_MODELS) {
           set({ error: new Error(`请至少选择 ${MIN_COMPARE_MODELS} 个模型进行对比`) });
           return 'skipped';
@@ -518,11 +639,15 @@ export const useComparisonStore = create<ComparisonState>()(
           focusSlots: { left, right },
         };
 
-        set((s) => ({ turns: [...s.turns, turn], input: '', error: null }));
+        const targetConvId = activeComparisonId;
+        const nextTurns = [...get().turns, turn];
+        ensureComparisonRuntime(targetConvId, nextTurns, selectedModels);
+        set({ turns: nextTurns, input: '', error: null });
 
         await Promise.allSettled(
           selectedModels.map((m) =>
             runModel(
+              targetConvId,
               turnId,
               m,
               prompt,
@@ -532,18 +657,46 @@ export const useComparisonStore = create<ComparisonState>()(
           )
         );
 
-        recordHistory(derivation);
-        void checkAndWarnLowBalance(get().activeComparisonId);
+        recordHistoryForSession(targetConvId, derivation);
+        void checkAndWarnLowBalance(targetConvId);
         // 追问轮次发出并记录即视为执行成功（REQ-016）
         return 'sent';
       },
 
       stopModel: (modelKey) => {
-        // 只终止该模型的请求，不影响其它模型
-        abortControllers.get(modelKey)?.abort();
+        const activeId = get().activeComparisonId;
+        if (!activeId) return;
+        // 只终止当前激活对比会话内该模型的请求，不影响同会话其余模型及其他后台会话
+        activeComparisonRuntimes.get(activeId)?.abortControllers.get(modelKey)?.abort();
+      },
+
+      abortComparison: (id) => {
+        const runtime = activeComparisonRuntimes.get(id);
+        if (!runtime) return;
+        const flushedTurns = mergeBufferedContentIntoTurns(
+          id,
+          get().activeComparisonId === id ? get().turns : runtime.turns,
+          true
+        );
+        const { turns: stoppedTurns } = sanitizeLoadedTurns(flushedTurns);
+
+        activeComparisonRuntimes.delete(id);
+        syncRunningComparisonIds();
+
+        if (get().activeComparisonId === id) {
+          set({ turns: stoppedTurns });
+        }
+        useConversationsStore.getState().updateComparisonTurns(id, stoppedTurns);
+
+        for (const controller of runtime.abortControllers.values()) {
+          controller.abort();
+        }
+        runtime.abortControllers.clear();
       },
 
       retryModel: async (turnId, modelKey) => {
+        const targetConvId = get().activeComparisonId;
+        if (!targetConvId) return;
         const turn = get().turns.find((t) => t.id === turnId);
         const run = turn?.runs[modelKey];
         if (!turn || !run) return;
@@ -556,8 +709,10 @@ export const useComparisonStore = create<ComparisonState>()(
         const lastUser = run.branchMessages[lastUserIndex];
         const prior = run.branchMessages.slice(0, lastUserIndex);
 
+        ensureComparisonRuntime(targetConvId, get().turns, get().selectedModels);
+
         // 回退到该轮之前的历史，重发当前轮
-        updateRun(turnId, modelKey, (r) => ({
+        updateRunForSession(targetConvId, turnId, modelKey, (r) => ({
           ...r,
           status: 'queued',
           content: '',
@@ -566,30 +721,59 @@ export const useComparisonStore = create<ComparisonState>()(
         }));
 
         await runModel(
+          targetConvId,
           turnId,
           { provider: run.provider, model: run.model, providerLabel: '', label: run.label },
           lastUser.content,
           true
         );
-        recordHistory();
-        void checkAndWarnLowBalance(get().activeComparisonId);
+        recordHistoryForSession(targetConvId);
+        void checkAndWarnLowBalance(targetConvId);
       },
 
       setFocus: (turnId, slot, modelKey) => {
-        // focusSlots 只影响 UI，不同步历史/持久化
-        set((s) => ({
-          turns: s.turns.map((t) =>
+        // focusSlots 只影响 UI，不同步历史/持久化，但需同步进在途运行时避免切回丢失槽位选择
+        const activeId = get().activeComparisonId;
+        const updateFocus = (turns: ComparisonTurn[]) =>
+          turns.map((t) =>
             t.id === turnId ? { ...t, focusSlots: { ...t.focusSlots, [slot]: modelKey } } : t
-          ),
-        }));
+          );
+        if (activeId) {
+          const runtime = activeComparisonRuntimes.get(activeId);
+          if (runtime) runtime.turns = updateFocus(runtime.turns);
+        }
+        set((s) => ({ turns: updateFocus(s.turns) }));
       },
 
       loadComparison: (id) => {
         const conv = useConversationsStore.getState().conversations.find((c) => c.id === id);
         if (!conv || conv.mode !== 'compare') return;
-        // 终止进行中的请求
-        for (const c of abortControllers.values()) c.abort();
-        abortControllers.clear();
+
+        // 离开旧对比会话时把未合帧增量落入后台运行时并继续后台输出，不中止任何旧请求
+        const prevId = get().activeComparisonId;
+        if (prevId && prevId !== id) {
+          const prevRuntime = activeComparisonRuntimes.get(prevId);
+          if (prevRuntime) {
+            prevRuntime.turns = mergeBufferedContentIntoTurns(prevId, get().turns, true);
+            useConversationsStore.getState().updateComparisonTurns(prevId, prevRuntime.turns);
+          }
+        }
+
+        // 目标会话仍有活流在后台运行时：直接挂载实时快照回前台并跳过中断清洗
+        const liveRuntime = activeComparisonRuntimes.get(id);
+        if (liveRuntime && liveRuntime.activeRunCount > 0) {
+          liveRuntime.turns = mergeBufferedContentIntoTurns(id, liveRuntime.turns, true);
+          set({
+            activeComparisonId: id,
+            turns: liveRuntime.turns,
+            selectedModels: liveRuntime.selectedModels,
+            mode: 'compare',
+            input: '',
+            error: null,
+          });
+          return;
+        }
+
         const { turns, cleaned } = sanitizeLoadedTurns(conv.turns ?? []);
         set({
           activeComparisonId: id,
@@ -601,22 +785,40 @@ export const useComparisonStore = create<ComparisonState>()(
         });
         // 有脏数据被清洗时立即写回镜像（见过即干净）；无脏数据不写盘
         if (cleaned) {
-          syncTurnsToConversation();
+          syncTurnsToConversation(id);
         }
       },
 
       startNewComparison: () => {
-        for (const c of abortControllers.values()) c.abort();
-        abortControllers.clear();
+        // 新建空白对比草稿：仅把当前在途会话未合帧增量同步进后台运行时并继续后台输出
+        const prevId = get().activeComparisonId;
+        if (prevId) {
+          const prevRuntime = activeComparisonRuntimes.get(prevId);
+          if (prevRuntime) {
+            prevRuntime.turns = mergeBufferedContentIntoTurns(prevId, get().turns, true);
+            useConversationsStore.getState().updateComparisonTurns(prevId, prevRuntime.turns);
+          }
+        }
         set({ turns: [], activeComparisonId: null, input: '', error: null });
       },
 
       reset: () => {
-        for (const c of abortControllers.values()) c.abort();
-        abortControllers.clear();
+        const runtimes = Array.from(activeComparisonRuntimes.values());
+        activeComparisonRuntimes.clear();
+        for (const entry of contentFlushState.values()) {
+          if (entry.raf !== null) cancelAnimationFrame(entry.raf);
+        }
+        contentFlushState.clear();
+        for (const runtime of runtimes) {
+          for (const controller of runtime.abortControllers.values()) {
+            controller.abort();
+          }
+          runtime.abortControllers.clear();
+        }
         set({
           turns: [],
           activeComparisonId: null,
+          runningComparisonIds: [],
           input: '',
           error: null,
           selectedModels: defaultSelected(),
@@ -642,6 +844,7 @@ export const useSelectedModels = () => useComparisonStore((s) => s.selectedModel
 export const useComparisonTurns = () => useComparisonStore((s) => s.turns);
 export const useComparisonInput = () => useComparisonStore((s) => s.input);
 export const useActiveComparisonId = () => useComparisonStore((s) => s.activeComparisonId);
+export const useRunningComparisonIds = () => useComparisonStore((s) => s.runningComparisonIds);
 
 export const useComparisonActions = () =>
   useComparisonStore(
@@ -652,6 +855,7 @@ export const useComparisonActions = () =>
       sendComparison: s.sendComparison,
       continueComparison: s.continueComparison,
       stopModel: s.stopModel,
+      abortComparison: s.abortComparison,
       retryModel: s.retryModel,
       setFocus: s.setFocus,
       loadComparison: s.loadComparison,

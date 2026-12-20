@@ -74,11 +74,15 @@ function sha256(value: string) {
 const activeUser = {
   id: 'user_1',
   username: 'alice',
+  email: 'alice@example.com',
   name: '爱丽丝',
   avatar: null,
   role: 'user',
   status: 'active',
   tokens: 20000,
+  memorySearchEnabled: false,
+  emailVerified: new Date('2026-10-01T00:00:00.000Z'),
+  createdAt: new Date('2026-10-01T00:00:00.000Z'),
   passwordHash: 'bcrypt-hash',
 };
 
@@ -141,6 +145,7 @@ describe('POST /api/auth/login', () => {
     const response = await POST(loginRequest());
 
     expect(response.status).toBe(200);
+    expect(mocks.verifyPassword).toHaveBeenCalledWith('password123', 'bcrypt-hash');
     const plainToken = mocks.cookieJar.get('refresh_token');
     expect(plainToken).toBeTruthy();
 
@@ -150,13 +155,23 @@ describe('POST /api/auth/login', () => {
     expect(mocks.clear).toHaveBeenCalledWith('alice:203.0.113.7');
   });
 
-  it('用户不存在也计入失败次数', async () => {
+  it('用户不存在也执行密码比对并计入失败次数（消除时间侧信道）', async () => {
     mocks.findUnique.mockResolvedValue(null);
 
     const response = await POST(loginRequest());
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toMatchObject({ error: '用户名或密码错误' });
+    expect(mocks.findUnique).toHaveBeenCalledWith({
+      where: { username: 'alice' },
+      select: expect.objectContaining({
+        passwordHash: true,
+        status: true,
+      }),
+    });
+    expect(mocks.verifyPassword).toHaveBeenCalledTimes(1);
+    const [, passedHash] = mocks.verifyPassword.mock.calls[0] as [string, string];
+    expect(passedHash).toMatch(/^\$2[ab]\$/);
     expect(mocks.recordFailure).toHaveBeenCalledWith('alice:203.0.113.7');
     expect(mocks.refreshTokenCreate).not.toHaveBeenCalled();
   });

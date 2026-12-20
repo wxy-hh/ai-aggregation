@@ -39,7 +39,7 @@
   - [ ] 1.1 文档事实全量纠偏（消除通义千问/NestJS 等不实描述，如实写明 Next.js 15 Monorepo）
   - [ ] 1.2 清理 `apps-modal.tsx` 中 PPT/法律/代码等禁用占位卡片
   - [ ] 1.3 `agentModeEnabled` 设为默认开启，优化 `/chat` 工作台首屏引导与 Artifacts 感知
-  - [ ] 1.4 收敛命理与多模态生成为次级「实验室 (Labs)」入口
+  - [x] 1.4 收敛命理与多模态生成为次级「实验室 (Labs)」入口（命理已于 2026-12-08 物理删除，多模态保留于 `/labs`）
 - [ ] **Stage 02**：Agent 执行运行时持久化与断点续跑
   - [ ] 2.1 Prisma Schema 扩充 `AgentRun` 与事件流结构
   - [ ] 2.2 服务端 `agent-runner.ts` 接入 Redis Stream 写入与 Checkpoint 存储

@@ -11,23 +11,30 @@ import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
+import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { encryptWebhookSecret } from '@/lib/crypto';
 import { createAgentToolSchema } from '@/schemas/agent-tool.schema';
+import type { AgentToolStats } from '@/schemas/agent-tool.schema';
 import { sanitizeAgentTool } from './_lib/serializer';
+import { aggregateToolMetrics } from './_lib/tool-metrics';
 
 /** 单个用户最多允许登记的自定义工具数上限 */
 const MAX_TOOLS_PER_USER = 10;
 
 /**
  * 获取当前登录用户的 Webhook 工具列表。
+ *
+ * 契约（ADR-0080）：
+ * - 不带参数：响应与既有行为完全一致（仅 `data.tools`），不触发任何指标聚合查询；
+ * - 带 `?includeStats=1`：额外返回 `data.stats`（toolId → 调用指标），
+ *   使前端单次加载只需一个请求，消除「列表 + 每张卡片各拉一次 stats」的读路径扇出。
  */
 export async function GET(req: NextRequest) {
   try {
     const user = await getCurrentUser(req);
 
     // 用户级限流（fail-closed：限流设施故障拒绝访问）
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.agentToolsCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.agentToolsCrud, user.id);
     if (limited) {
       return limited;
     }
@@ -39,7 +46,26 @@ export async function GET(req: NextRequest) {
 
     const sanitizedTools = tools.map(sanitizeAgentTool);
 
-    return createSuccessResponse({ tools: sanitizedTools });
+    // 不带 includeStats：保持既有响应形状，且完全不触发指标聚合
+    if (req.nextUrl?.searchParams?.get('includeStats') !== '1') {
+      return createSuccessResponse({ tools: sanitizedTools });
+    }
+
+    // 指标聚合失败**不阻断工具列表**：配置管理是主功能，调用观测是附属能力，
+    // 观测故障不应让用户看不到自己的工具。此时以 stats=null 表示指标不可得。
+    let stats: Record<string, AgentToolStats> | null = null;
+    try {
+      const aggregated = await aggregateToolMetrics(
+        user.id,
+        sanitizedTools.map((tool) => tool.id)
+      );
+      stats = Object.fromEntries(aggregated);
+    } catch (error) {
+      console.error('聚合工具调用指标失败:', error);
+      stats = null;
+    }
+
+    return createSuccessResponse({ tools: sanitizedTools, stats });
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);
@@ -57,7 +83,7 @@ export async function POST(req: NextRequest) {
     const user = await getCurrentUser(req);
 
     // 用户级限流（fail-closed：限流设施故障拒绝访问）
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.agentToolsCrud, user.id);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.agentToolsCrud, user.id);
     if (limited) {
       return limited;
     }

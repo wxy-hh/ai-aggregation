@@ -10,28 +10,50 @@
 import { generateText, type ModelMessage } from 'ai';
 import { agentPlanSchema, type AgentPlan } from '@repo/shared';
 
+export interface PlannerToolHint {
+  name: string;
+  description?: string;
+}
+
 export interface PlannerOptions {
   model: any;
   messages: ModelMessage[];
   system?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** 本次运行允许的常规工具决策轮数，用于约束计划步数上限 */
+  maxToolRounds?: number;
+  /** 当前会话可用工具清单，避免规划出纯脑内空步或不可执行步骤 */
+  availableTools?: PlannerToolHint[];
 }
 
-const PLANNER_SYSTEM_PROMPT = `你是一个专业的任务规划专家。你的任务是根据用户的提问与诉求，将任务目标拆解为 3~5 个清晰、有序、递进的阶段检查点（Checkpoints）。
+function buildPlannerSystemPrompt(
+  maxToolRounds?: number,
+  availableTools?: PlannerToolHint[]
+): string {
+  const maxPlannedSteps =
+    typeof maxToolRounds === 'number' ? Math.max(2, Math.min(5, maxToolRounds + 1)) : 4;
+  const toolNames = availableTools ? availableTools.map((t) => t.name).filter(Boolean) : [];
+  const toolsHint =
+    toolNames.length > 0
+      ? `\n当前可用工具：${toolNames.join('、')}。前序步骤应尽量对应真实需要调用上述工具的检索或素材生成阶段，严禁把“规划章节结构/构思大纲”等纯脑内思考单独拆成执行步骤。`
+      : '';
+
+  return `你是一个专业的任务规划专家。你的任务是根据用户的提问与诉求，将任务目标拆解为 2~${maxPlannedSteps} 个清晰、有序、递进的阶段检查点（Checkpoints）。${toolsHint}
+最后 1 个步骤固定为唯一的“整合信息并输出最终交付内容”步骤，严禁把“撰写正文”与“校对排版/输出说明”拆分成多个步骤，确保步骤精简且可执行完毕。
 必须以纯 JSON 格式输出，不要包含任何 markdown 代码块（如 \`\`\`json）或任何额外文字。
 JSON 格式要求如下：
 {
   "title": "任务全局目标简短描述（15字以内）",
   "steps": [
     { "id": "step-1", "title": "阶段一动作描述", "status": "pending" },
-    { "id": "step-2", "title": "阶段二动作描述", "status": "pending" },
-    { "id": "step-3", "title": "阶段三动作描述", "status": "pending" }
+    { "id": "step-2", "title": "阶段二动作描述", "status": "pending" }
   ]
 }`;
+}
 
 export async function generateAgentPlan(options: PlannerOptions): Promise<AgentPlan | null> {
-  const { model, messages, system, signal, timeoutMs = 6000 } = options;
+  const { model, messages, system, signal, timeoutMs = 6000, maxToolRounds, availableTools } = options;
 
   // 提取最后一条用户输入
   const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user');
@@ -69,7 +91,9 @@ export async function generateAgentPlan(options: PlannerOptions): Promise<AgentP
   try {
     const result = await generateText({
       model,
-      system: [system, PLANNER_SYSTEM_PROMPT].filter(Boolean).join('\n\n'),
+      system: [system, buildPlannerSystemPrompt(maxToolRounds, availableTools)]
+        .filter(Boolean)
+        .join('\n\n'),
       messages: [{ role: 'user', content: `请针对以下用户请求制定阶段执行计划：\n${userText}` }],
       maxOutputTokens: 512,
       abortSignal: abortController.signal,

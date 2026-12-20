@@ -10,6 +10,10 @@ import type { ModelCatalogItem } from '@/types/comparison';
 export const MIN_COMPARE_MODELS = 2;
 export const MAX_COMPARE_MODELS = 4;
 
+// Agent 模式默认托管模型常量（与服务端 agent-config 保持一致）
+export const AGENT_DEFAULT_PROVIDER = 'deepseek' as const;
+export const AGENT_DEFAULT_MODEL = 'deepseek-flash' as const;
+
 // 全部可选模型变体：讯飞星火 3 个 + 豆包 2 个
 // supportsReasoning：豆包两项为推理模型（产出 reasoning-delta），讯飞三项缺省（无推理流）
 export const CHAT_MODEL_CATALOG: ModelCatalogItem[] = [

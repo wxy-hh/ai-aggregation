@@ -2,12 +2,11 @@
  * 跨模态单引用接力 — 目标能力注册表
  *
  * 设计 §10 内容与目标映射：
- * | 来源类型     | 对话     | 图像             | 语音   | 视频       | 命理         |
- * | 对话文本     | 上下文   | Prompt           | 不支持 | 视频描述   | 问题或背景   |
- * | 语音转写     | 上下文   | Prompt           | 不支持 | 视频描述   | 问题或背景   |
- * | 生成图片     | 图片附件 | 再次绘图         | 不支持 | 参考图     | 首版不支持   |
- * | 生成视频     | 视频附件 | 首版不支持       | 不支持 | 再次创作   | 首版不支持   |
- * | 命理报告段落 | 上下文   | Prompt           | 不支持 | 视频描述   | 命理追问     |
+ * | 来源类型     | 对话     | 图像             | 语音   | 视频       |
+ * | 对话文本     | 上下文   | Prompt           | 不支持 | 视频描述   |
+ * | 语音转写     | 上下文   | Prompt           | 不支持 | 视频描述   |
+ * | 生成图片     | 图片附件 | 再次绘图         | 不支持 | 参考图     |
+ * | 生成视频     | 视频附件 | 首版不支持       | 不支持 | 再次创作   |
  *
  * 语音模块首版仅作为来源，不作为目标。本表只描述能力，不推荐/排序由 UI 层处理。
  */
@@ -21,13 +20,11 @@ const SOURCE_CAPABILITY: RelaySourceCapability = {
     { targetModule: 'chat', targetRole: 'context', field: 'chat_context', label: '在对话中继续' },
     { targetModule: 'image', targetRole: 'prompt', field: 'image_prompt', label: '作为图像 Prompt' },
     { targetModule: 'video', targetRole: 'prompt', field: 'video_description', label: '作为视频描述' },
-    { targetModule: 'destiny', targetRole: 'question', field: 'destiny_pending', label: '请命理解读' },
   ],
   transcript: [
     { targetModule: 'chat', targetRole: 'context', field: 'chat_context', label: '在对话中继续' },
     { targetModule: 'image', targetRole: 'prompt', field: 'image_prompt', label: '作为图像 Prompt' },
     { targetModule: 'video', targetRole: 'prompt', field: 'video_description', label: '作为视频描述' },
-    { targetModule: 'destiny', targetRole: 'question', field: 'destiny_pending', label: '请命理解读' },
   ],
   image: [
     { targetModule: 'chat', targetRole: 'context', field: 'chat_context', label: '在对话中分析' },
@@ -37,12 +34,6 @@ const SOURCE_CAPABILITY: RelaySourceCapability = {
   video: [
     { targetModule: 'chat', targetRole: 'context', field: 'chat_context', label: '在对话中分析' },
     { targetModule: 'video', targetRole: 'prompt', field: 'video_description', label: '再次创作' },
-  ],
-  destiny_report_section: [
-    { targetModule: 'chat', targetRole: 'context', field: 'chat_context', label: '在对话中继续' },
-    { targetModule: 'image', targetRole: 'prompt', field: 'image_prompt', label: '作为图像 Prompt' },
-    { targetModule: 'video', targetRole: 'prompt', field: 'video_description', label: '作为视频描述' },
-    { targetModule: 'destiny', targetRole: 'background', field: 'destiny_pending', label: '命理追问' },
   ],
 };
 

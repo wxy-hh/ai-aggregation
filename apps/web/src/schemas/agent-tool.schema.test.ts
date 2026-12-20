@@ -10,7 +10,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { createAgentToolSchema, updateAgentToolSchema } from './agent-tool.schema';
+import {
+  createAgentToolSchema,
+  updateAgentToolSchema,
+  type AgentToolStats,
+} from './agent-tool.schema';
 
 describe('createAgentToolSchema', () => {
   const validPayload = {
@@ -191,5 +195,34 @@ describe('requiresApproval 审批字段（AGENT-HITL-ACTION / ADR-0041）', () =
   it('6. 更新 Schema 接受审批字段，缺省时保持不变 (TC09-3)', () => {
     expect(updateAgentToolSchema.parse({ requiresApproval: false }).requiresApproval).toBe(false);
     expect(updateAgentToolSchema.parse({ name: '改名' }).requiresApproval).toBeUndefined();
+  });
+});
+
+describe('AgentToolStats 指标契约（ADR-0080）', () => {
+  it('指标类型定义在 schema 层（服务端聚合与客户端消费共用同一份）', () => {
+    const stats: AgentToolStats = {
+      totalCalls: 3,
+      successRate: 66.7,
+      avgDurationMs: 120,
+      lastCalledAt: '2026-10-10T12:00:00.000Z',
+      lastErrorSummary: '连接超时',
+    };
+
+    expect(stats.totalCalls).toBe(3);
+    expect(stats.successRate).toBe(66.7);
+  });
+
+  it('零调用工具的指标各字段为 null（与「指标不可得」是不同的两种事实）', () => {
+    const stats: AgentToolStats = {
+      totalCalls: 0,
+      successRate: null,
+      avgDurationMs: null,
+      lastCalledAt: null,
+      lastErrorSummary: null,
+    };
+
+    expect(stats.totalCalls).toBe(0);
+    expect(stats.successRate).toBeNull();
+    expect(stats.avgDurationMs).toBeNull();
   });
 });

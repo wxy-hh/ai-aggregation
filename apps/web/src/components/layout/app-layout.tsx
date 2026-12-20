@@ -1,25 +1,25 @@
-// 核心布局组件
+// 核心布局组件（统一承载受保护工作台的认证门禁 AuthGate）
 'use client';
 
-import React, { ReactNode, useEffect, useState } from 'react';
+import React, { ReactNode, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { GlobalSidebar } from './global-sidebar';
 import { MobileHeader } from './mobile-header';
 import { MobileBottomNav } from './mobile-bottom-nav';
 import { MobileAppDrawer } from './mobile-app-drawer';
-import { useAuth } from '@/hooks/use-auth';
+import { useRequireAuth } from '@/hooks/use-auth';
 
 interface AppLayoutProps {
   children: ReactNode;
 }
 
 export function AppLayout({ children }: AppLayoutProps) {
-  const { status } = useAuth();
+  const { status, isAuthenticated } = useRequireAuth();
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // 认证引导未结束：先显示加载态，避免用过期身份渲染工作台
-  if (status !== 'ready') {
+  // 统一工作台门禁：引导未结束或未认证时阻塞渲染，杜绝无效会话渲染出“幽灵工作台”
+  if (status !== 'ready' || !isAuthenticated) {
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-[#f8faff] dark:bg-[#0A0B10]">
         <div className="text-center">
@@ -34,7 +34,7 @@ export function AppLayout({ children }: AppLayoutProps) {
     <div
       className="flex min-h-screen flex-col bg-[#F5F7FA] dark:bg-[#0A0B10] transition-colors duration-500 lg:flex-row"
       style={{
-        ['--app-global-nav-w' as string]: '100px',
+        ['--app-global-nav-w' as string]: '102px',
         // 移动端固定顶栏/底栏的让位尺寸：main 内边距与需确定视口高度的页面（chat/video 应用壳）共用同一来源
         ['--app-mobile-chrome-top' as string]: 'calc(env(safe-area-inset-top) + 4.5rem)',
         ['--app-mobile-chrome-bottom' as string]: 'calc(env(safe-area-inset-bottom) + 5.5rem)',

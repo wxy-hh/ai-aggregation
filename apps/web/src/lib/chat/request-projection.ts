@@ -46,6 +46,8 @@ export interface BuildChatRequestInput {
   approvalResume?: ApprovalResumePayload;
   requestId?: string;
   reservationId?: string;
+  /** 是否在本次回答完成后显式通知飞书（仅主动开启时透传 true） */
+  notifyFeishuOnComplete?: boolean;
 }
 
 /** 经投影产出的聊天请求体（fetch body；字段名与聊天请求传输契约一致） */
@@ -65,6 +67,7 @@ export interface ChatTransportBody {
   approvalResume?: ApprovalResumePayload;
   requestId?: string;
   reservationId?: string;
+  notifyFeishuOnComplete?: boolean;
 }
 
 /** 当前发送轮次附件校验：任何附件投影失败即硬阻断，绝不静默吞图 */
@@ -95,6 +98,7 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     approvalResume,
     requestId,
     reservationId,
+    notifyFeishuOnComplete,
   } = input;
 
   let wireMessages: WireMessage[];
@@ -138,6 +142,9 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
   if (mode === 'approval_resume' && approvalResume) body.approvalResume = approvalResume;
   if (requestId) body.requestId = requestId;
   if (reservationId) body.reservationId = reservationId;
+  if (notifyFeishuOnComplete === true && mode === 'send') {
+    body.notifyFeishuOnComplete = true;
+  }
   return body;
 }
 

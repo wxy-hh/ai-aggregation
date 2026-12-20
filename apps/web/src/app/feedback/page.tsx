@@ -2,7 +2,6 @@
 
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { AppLayout } from '@/components/layout/app-layout';
-import { AuthGuard } from '@/components/auth/auth-guard';
 import { FeedbackList } from './_components/feedback-list';
 import { FeedbackForm } from './_components/feedback-form';
 import { FeedbackDetail } from './_components/feedback-detail';
@@ -117,9 +116,8 @@ export default function FeedbackPage() {
   const isAdmin = user?.role === 'admin';
 
   return (
-    <AuthGuard>
-      <AppLayout>
-        <div className="min-h-screen w-full bg-[#F5F7FA] dark:bg-[#0A0E27] flex flex-col">
+    <AppLayout>
+      <div className="min-h-screen w-full bg-[#F5F7FA] dark:bg-[#0A0E27] flex flex-col">
           {/* 顶部玻璃拟态标题栏 */}
           <div className="sticky top-0 z-30 bg-white/70 dark:bg-[#1a1f3a]/70 backdrop-blur-2xl border-b border-white/40 dark:border-white/10">
             <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-4 sm:py-5">
@@ -319,7 +317,6 @@ export default function FeedbackPage() {
             currentUserId={user?.id}
           />
         )}
-      </AppLayout>
-    </AuthGuard>
+    </AppLayout>
   );
 }

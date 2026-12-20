@@ -1007,9 +1007,10 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
 
       const approvalIndex = events.findIndex((e) => e.type === 'tool_approval_request');
       expect(approvalIndex).toBeGreaterThanOrEqual(0);
-      expect(events[events.length - 1].type).toBe('done');
+      expect(events[events.length - 1].type).toBe('stream_end');
       expect(events.some((e) => e.type === 'error')).toBe(false);
-      expect(events.findIndex((e) => e.type === 'done')).toBeGreaterThan(approvalIndex);
+      expect(events.findIndex((e) => e.type === 'stream_end')).toBeGreaterThan(approvalIndex);
+      expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
     });
 
     it('3. 暂停的调用不产生任何出站请求 (TC03-3)', async () => {
@@ -1220,28 +1221,17 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       expect(networkState.lastReq?.writtenData.join('')).toBe(JSON.stringify({ message: '你好' }));
     });
 
-    it('3. 模型收到合成的「调用 + 结果」工具消息对并继续作答，以 done 结束 (TC04-3)', async () => {
+    it('3. 终态单步写操作恢复后零模型调用，以 tool_result + stream_end 直出回执（Fast Finish，ADR-0082）', async () => {
       const approval = await obtainApproval();
-      mockResumeModel('通知已发送。');
+      mockResumeModel('不应被模型复述');
       const response = await makeHandler()(resumeRequest(approval));
       const events = await readSseEvents(response);
 
-      const sent = streamTextMock.mock.calls[0][0].messages as Array<{
-        role: string;
-        content: unknown;
-      }>;
-      const assistantCall = sent.find(
-        (m) =>
-          m.role === 'assistant' &&
-          Array.isArray(m.content) &&
-          (m.content as Array<{ type: string }>).some((c) => c.type === 'tool-call')
-      );
-      const toolResult = sent.find((m) => m.role === 'tool');
-      expect(assistantCall).toBeDefined();
-      expect(toolResult).toBeDefined();
-      expect(JSON.stringify(toolResult?.content)).toContain('call_n1');
-      expect(events.map((e) => e.type)).toContain('text-delta');
-      expect(events[events.length - 1].type).toBe('done');
+      // Fast Finish：恢复请求不调用模型，工具结果直接作为回执
+      expect(streamTextMock).not.toHaveBeenCalled();
+      expect(events.some((e) => e.type === 'tool_result')).toBe(true);
+      expect(events.some((e) => e.type === 'text-delta')).toBe(false);
+      expect(events[events.length - 1].type).toBe('stream_end');
     });
 
     it('4. 恢复请求不调用 Planner，流中没有 plan_created (TC04-4)', async () => {
@@ -1268,58 +1258,42 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       expect(outcomes).toEqual(['success']);
     });
 
-    it('6. 下游返回 500 时，工具结果含失败原因，并写入 failed 审计记录 (TC04-6)', async () => {
+    it('6. 下游返回 500 时，tool_result 携带失败原因、写入 failed 审计，且不经模型复述 (TC04-6)', async () => {
       const approval = await obtainApproval();
       networkState.responseConfig = {
         statusCode: 500,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ error: '下游故障' }),
       };
-      mockResumeModel('通知发送失败。');
-      await readSseEvents(await makeHandler()(resumeRequest(approval)));
+      mockResumeModel('不应被模型复述');
+      const events = await readSseEvents(await makeHandler()(resumeRequest(approval)));
 
-      const sent = streamTextMock.mock.calls[0][0].messages as Array<{ role: string; content: unknown }>;
-      const toolMsg = sent.find((m) => m.role === 'tool');
-      expect(JSON.stringify(toolMsg?.content)).toContain('HTTP 500');
+      // Fast Finish：失败原因由 tool_result 事件承载，不注入模型上下文
+      expect(streamTextMock).not.toHaveBeenCalled();
+      const toolResult = events.find((e) => e.type === 'tool_result') as
+        | { status?: string; summary?: string }
+        | undefined;
+      expect(toolResult?.status).toBe('failed');
+      expect(toolResult?.summary ?? '').toContain('HTTP 500');
       const outcomes = prismaAuditCreateMock.mock.calls.map(
         (c) => (c[0] as { data: { outcome: string } }).data.outcome
       );
       expect(outcomes).toEqual(['failed']);
     });
 
-    it('7. 恢复执行计入新请求的 Webhook 派发次数：随后第 3 次调用被 skipped (TC04-7)', async () => {
+    it('7. 终态恢复不产生模型驱动的额外出站：仅被批准的那一次调用出网 (TC04-7)', async () => {
       const approval = await obtainApproval();
-      // 恢复后模型连发 3 次 wh_notify：恢复占 1 次，第 2、3 次出站，第 4 次（本请求第 3 次决策调用）被拦
-      let n = 0;
-      streamTextMock.mockImplementation(() => {
-        n++;
-        if (n === 1) {
-          return makeFakeResult({
-            toolCalls: [
-              { toolCallId: 'c2', toolName: 'wh_lookup', input: { q: '1' } },
-              { toolCallId: 'c3', toolName: 'wh_lookup', input: { q: '2' } },
-              { toolCallId: 'c4', toolName: 'wh_lookup', input: { q: '3' } },
-            ],
-          });
-        }
-        return makeFakeResult({ textParts: ['完毕'] });
-      });
-      const lookup = makeNotifyTool({
-        id: 'tool-lookup',
-        callName: 'lookup',
-        method: 'GET',
-        url: 'https://api.merchant.com/lookup',
-        params: [{ name: 'q', type: 'string', required: true }],
-        requiresApproval: false,
-      });
-      await readSseEvents(await makeHandler([makeNotifyTool(), lookup])(resumeRequest(approval)));
+      // Fast Finish 下模型零调用，因此不会有「恢复后再连发 lookup」的行为；
+      // 每请求 webhook 调用上限由 user-webhook 单测独立覆盖，此处只验证终态恢复的出站单一性。
+      mockResumeModel('不应被调用');
+      await readSseEvents(await makeHandler()(resumeRequest(approval)));
 
-      // 恢复 1 次 + lookup 2 次出站；第 3 次 lookup 被 skipped
-      expect(networkState.requestCount).toBe(3);
+      expect(networkState.requestCount).toBe(1);
+      expect(streamTextMock).not.toHaveBeenCalled();
       const outcomes = prismaAuditCreateMock.mock.calls.map(
         (c) => (c[0] as { data: { outcome: string } }).data.outcome
       );
-      expect(outcomes).toContain('skipped');
+      expect(outcomes).toEqual(['success']);
     });
 
     // ---------- TC05 ----------
@@ -1516,6 +1490,320 @@ describe('agent 模式 · 用户自定义 Webhook 工具（主接缝闭环）', 
       const text = await res.text();
       expect(res.status).toBe(402);
       expect(text).toContain('额度不足');
+      expect(networkState.requestCount).toBe(0);
+    });
+  });
+
+  describe('飞书收件人正文渲染源（ADR-0088）', () => {
+    /** 需审批的飞书群机器人工具（参数与线上模板一致：msg_type + content） */
+    function makeFeishuTool(): UserWebhookTool {
+      return {
+        id: 'tool-feishu-bot',
+        userId: 'user-001',
+        name: '飞书群机器人',
+        callName: 'feishu_bot',
+        description: '推送消息到飞书群',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/1a47edf9-0000-0000-0000-000000000000',
+        method: 'POST',
+        authHeaderName: null,
+        authHeaderValueEnc: null,
+        params: [
+          { name: 'msg_type', type: 'string', required: true, description: '消息类型' },
+          { name: 'content', type: 'string', required: true, description: '消息内容' },
+        ],
+        enabled: true,
+        requiresApproval: true,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+    }
+
+    const feishuCall = {
+      toolCallId: 'call_feishu_1',
+      toolName: 'wh_feishu_bot',
+      input: { msg_type: 'text', content: '{"text":"报告已在右侧工作台生成"}' },
+    };
+
+    /** 摘要模型默认 reject → 走确定性提取，正文要点直接来自渲染源，便于断言源选择 */
+    async function runFeishuPush(bodyOverrides: Record<string, unknown>) {
+      streamTextMock.mockImplementation(() => makeFakeResult({ toolCalls: [feishuCall] }));
+      const handler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [makeFeishuTool()],
+      });
+      const response = await handler(makeAgentRequest({ approvalScope: 'conv-1', ...bodyOverrides }));
+      return readSseEvents(response);
+    }
+
+    function approvalContent(events: Array<Record<string, unknown>>): string {
+      const approval = events.find((e) => e.type === 'tool_approval_request') as
+        | { approval?: { params?: Record<string, unknown> } }
+        | undefined;
+      return String(approval?.approval?.params?.content ?? '');
+    }
+
+    it('工作台关闭时仍生成收件人正文：标题取产物目录，要点源取最近一条助手回复', async () => {
+      const events = await runFeishuPush({
+        messages: [
+          { role: 'user', content: '请针对国内大模型编程领域展开深度调研' },
+          {
+            role: 'assistant',
+            content:
+              '## 单题编程能力已追平\n国产模型在 SWE-bench 类任务上与全球旗舰差距 ≤1pp。\n## 真正短板在长程任务\nTerminal-Bench 类任务落后 8–13pp。',
+          },
+          { role: 'user', content: '把这次回答推送到飞书' },
+        ],
+        artifactContext: {
+          directory: [
+            {
+              id: 'cn-llm-coding-research-2026',
+              type: 'markdown',
+              title: '国内大模型编程领域深度调研报告（2026）',
+            },
+          ],
+          workspaceOpen: false,
+        },
+      });
+
+      const content = approvalContent(events);
+      // 标题来自产物目录（工作台关闭也拿得到）
+      expect(content).toContain('【国内大模型编程领域深度调研报告（2026）】');
+      // 要点来自最近一条助手回复，而不是模型原文
+      expect(content).toContain('单题编程能力已追平');
+      expect(content).toContain('以上为要点摘要，完整内容未随本消息发送。');
+      // 反态：正文不含回跳链接，也不含模型原文里的内部说法
+      expect(content).not.toContain('/chat?historyId=');
+      expect(content).not.toContain('右侧工作台');
+      expect(content).not.toContain('identifier');
+    });
+
+    it('工作台展开时优先用聚焦产物全文作为要点源', async () => {
+      const events = await runFeishuPush({
+        messages: [
+          {
+            role: 'assistant',
+            content: '## 助手回复标题\n助手回复正文足够长的一段话。',
+          },
+          { role: 'user', content: '把这次回答推送到飞书' },
+        ],
+        artifactContext: {
+          directory: [{ id: 'art-1', type: 'markdown', title: '目录标题' }],
+          workspaceOpen: true,
+          focus: {
+            id: 'art-1',
+            type: 'markdown',
+            title: '聚焦产物标题',
+            // 正文刻意不写「产物」等发送方内部词：命中内部词的要点会被契约闸整行丢弃，
+            // 那样测的就成了「阻止推送」而不是「渲染源优先级」
+            content: '## 国产模型单题能力已追平\n与全球旗舰的差距收敛到 1pp 以内。',
+          },
+        },
+      });
+
+      const content = approvalContent(events);
+      expect(content).toContain('【聚焦产物标题】');
+      expect(content).toContain('国产模型单题能力已追平');
+      // 反态：不应回退到助手回复
+      expect(content).not.toContain('助手回复标题');
+    });
+
+    it('既无产物也无助手回复时阻止推送：不下发审批卡', async () => {
+      const events = await runFeishuPush({
+        messages: [{ role: 'user', content: '把这次回答推送到飞书' }],
+      });
+
+      expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const answer = events
+        .filter((e) => e.type === 'text-delta')
+        .map((e) => String(e.text))
+        .join('');
+      expect(answer).toContain('推送已取消');
+    });
+
+    it('8,000 字长报告聚焦 + 模型传 {} 调用 wh_feishu_bot → 工具校验放行且审批卡只包含 < 2 KB 要点摘要', async () => {
+      const longReport = `# 齐天之上深度报告\n${'第一段深入考据与产业观察内容非常充实。'.repeat(420)}`;
+      expect(longReport.length).toBeGreaterThan(7800);
+
+      streamTextMock.mockImplementation(() =>
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_feishu_empty', toolName: 'wh_feishu_bot', input: {} }],
+        })
+      );
+      const handler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [makeFeishuTool()],
+      });
+
+      const response = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-long-1',
+          messages: [{ role: 'user', content: '把工作台里的报告推送到飞书' }],
+          artifactContext: {
+            directory: [{ id: 'wukong-report', type: 'markdown', title: '《大闹天宫》图文深度报告' }],
+            workspaceOpen: true,
+            focus: {
+              id: 'wukong-report',
+              type: 'markdown',
+              title: '《大闹天宫》图文深度报告',
+              content: longReport,
+            },
+          },
+        })
+      );
+      const events = await readSseEvents(response);
+      expect(events.some((e) => e.type === 'warning')).toBe(false);
+
+      const approval = events.find((e) => e.type === 'tool_approval_request') as
+        | { approval?: { params?: Record<string, unknown>; toolDisplayName?: string } }
+        | undefined;
+      expect(approval?.approval?.toolDisplayName).toBe('飞书群机器人');
+      const approvalParams = approval?.approval?.params ?? {};
+      const serializedBytes = Buffer.byteLength(JSON.stringify(approvalParams), 'utf8');
+      expect(serializedBytes).toBeGreaterThan(0);
+      expect(serializedBytes).toBeLessThan(2048);
+      const content = String(approvalParams.content ?? '');
+      expect(content).toContain('【《大闹天宫》图文深度报告】');
+      expect(content).toContain('以上为要点摘要，完整内容未随本消息发送。');
+    });
+
+    it('飞书发前就地编辑正文：原参 HMAC 验签通过后按 editedText 重装出站；非飞书工具或超 20 KB 一律拒绝 (ADR-0092)', async () => {
+      // 1. 合法飞书工具携带 editedText 确认恢复 → 实际出站正文为改后版本，且 Fast Finish 不下发假 usage
+      streamTextMock.mockImplementation(() =>
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_feishu_edit', toolName: 'wh_feishu_bot', input: {} }],
+        })
+      );
+      const handler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [makeFeishuTool()],
+      });
+
+      const pauseRes = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-1',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          artifactContext: {
+            workspaceOpen: true,
+            focus: { id: 'a1', type: 'markdown', title: '发布摘要', content: '核心上线结论已经验收完成。' },
+          },
+        })
+      );
+      const pauseEvents = await readSseEvents(pauseRes);
+      const feishuApproval = (pauseEvents.find((e) => e.type === 'tool_approval_request') as {
+        approval: { callId: string; toolName: string; params: Record<string, unknown>; token: string };
+      }).approval;
+
+      networkState.requestCount = 0;
+      networkState.lastReq = null;
+      const resumeRes = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-1',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          approvalResume: {
+            token: feishuApproval.token,
+            callId: feishuApproval.callId,
+            toolName: feishuApproval.toolName,
+            params: feishuApproval.params,
+            editedText: '人工微调后的终版飞书公告',
+          },
+        })
+      );
+      expect(resumeRes.status).toBe(200);
+      const resumeEvents = await readSseEvents(resumeRes);
+      expect(networkState.requestCount).toBe(1);
+      const lastReq = networkState.lastReq as MockClientRequest | null;
+      expect(lastReq?.writtenData.join('')).toBe(
+        JSON.stringify({
+          msg_type: 'text',
+          content: JSON.stringify({ text: '人工微调后的终版飞书公告' }),
+        })
+      );
+      const endEv = resumeEvents.find((e) => e.type === 'stream_end') as { usage?: unknown };
+      expect(endEv?.usage).toBeUndefined();
+
+      // 2. 超过 20 KB 的 editedText 拒绝 (400) 且不出站
+      const pauseRes2 = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-2',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          artifactContext: {
+            workspaceOpen: true,
+            focus: { id: 'a2', type: 'markdown', title: '发布摘要', content: '核心上线结论已经验收完成。' },
+          },
+        })
+      );
+      const approval2 = ((await readSseEvents(pauseRes2)).find((e) => e.type === 'tool_approval_request') as {
+        approval: { callId: string; toolName: string; params: Record<string, unknown>; token: string };
+      }).approval;
+      networkState.requestCount = 0;
+      const overRes = await handler(
+        makeAgentRequest({
+          approvalScope: 'conv-edit-2',
+          messages: [{ role: 'user', content: '发送飞书通知' }],
+          approvalResume: {
+            token: approval2.token,
+            callId: approval2.callId,
+            toolName: approval2.toolName,
+            params: approval2.params,
+            editedText: '超'.repeat(7000),
+          },
+        })
+      );
+      expect(overRes.status).toBe(400);
+      expect(networkState.requestCount).toBe(0);
+
+      // 3. 非飞书工具禁止携带 editedText（403）
+      const generalTool: UserWebhookTool = {
+        ...makeFeishuTool(),
+        id: 'tool-general-1',
+        name: '通用通知',
+        callName: 'notify',
+        url: 'https://hooks.example.com/notify',
+        params: [{ name: 'message', type: 'string', required: true, description: '消息内容' }],
+      };
+      streamTextMock.mockImplementation(() =>
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_general', toolName: 'wh_notify', input: { message: '你好' } }],
+        })
+      );
+      const generalHandler = createChatHandler({
+        getAdapter: () => {
+          throw new Error('不应调用 adapter');
+        },
+        getUserTools: async () => [generalTool],
+      });
+      const generalPauseRes = await generalHandler(
+        makeAgentRequest({
+          approvalScope: 'conv-general-1',
+          messages: [{ role: 'user', content: '发送通知' }],
+        })
+      );
+      const generalApproval = ((await readSseEvents(generalPauseRes)).find(
+        (e) => e.type === 'tool_approval_request'
+      ) as {
+        approval: { callId: string; toolName: string; params: Record<string, unknown>; token: string };
+      }).approval;
+      networkState.requestCount = 0;
+      const nonFeishuEditRes = await generalHandler(
+        makeAgentRequest({
+          approvalScope: 'conv-general-1',
+          messages: [{ role: 'user', content: '发送通知' }],
+          approvalResume: {
+            token: generalApproval.token,
+            callId: generalApproval.callId,
+            toolName: generalApproval.toolName,
+            params: generalApproval.params,
+            editedText: '试图篡改通用 Webhook',
+          },
+        })
+      );
+      expect(nonFeishuEditRes.status).toBe(403);
       expect(networkState.requestCount).toBe(0);
     });
   });

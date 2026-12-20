@@ -2,7 +2,8 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { createQuotaFallbackStorage } from '@/lib/storage/quota-fallback-storage';
+import { conversationStorage } from '@/lib/storage/conversation-storage';
+import { dedupeConversations } from '@/lib/storage/conversation-state-merge';
 import type { SelectedModel, ComparisonTurn } from '@/types/comparison';
 import type { Message } from '@/types/chat-message';
 import type { Artifact } from '@repo/shared';
@@ -30,6 +31,8 @@ export interface Conversation {
     toolOverrides?: Record<string, boolean>;
     // P1 会话级产物集合池（ADR-0015）
     artifacts?: Artifact[];
+    /** 服务端 ChannelConversation 版本号，用于跨端按需导入增量判新 */
+    remoteVersion?: number;
 }
 
 // 按日期分组的对话
@@ -44,6 +47,10 @@ export interface ConversationGroup {
 function generateId(): string {
     return `conv-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 }
+
+// 按会话 ID 去重规则已抽到 conversation-state-merge，与存储层写前合并共用同一实现。
+// 这里保留同名导出，避免既有导入路径与测试断裂。
+export { dedupeConversations };
 
 // 根据时间戳获取日期分组标题
 function getDateGroup(timestamp: number): string {
@@ -103,6 +110,10 @@ interface ConversationsState {
     // 原子操作：跨 store 编排由 conversation-orchestrator 负责
     setIsLoaded: (loaded: boolean) => void;
     setSessionState: (patch: SessionStatePatch) => void;
+    // 历史回填：按 id 去重插入，已存在的会话保持现有版本
+    importConversations: (conversations: Conversation[]) => void;
+    // 跨端深链按需导入/增量刷新远端渠道会话
+    upsertRemoteChannelConversation: (conversation: Conversation) => void;
     createConversation: (provider?: string, model?: string, capabilityPack?: string) => string;
     updateMessages: (id: string, messages: ChatMessage[], artifacts?: Artifact[]) => void;
     updateConversationSettings: (id: string, provider: string, model: string) => void;
@@ -138,15 +149,53 @@ export const useConversationsStore = create<ConversationsState>()(
             // 原子更新会话指针、模式与双模式记忆
             setSessionState: (patch) => set(patch),
 
+            // 历史回填：只补充缺失的 id，已存在的会话不覆盖（历史卡片可能与当前库冲突）
+            importConversations: (conversations) => {
+                set(state => {
+                    const existing = new Set(state.conversations.map(conv => conv.id));
+                    const additions = conversations.filter(
+                        conv => conv?.id && !existing.has(conv.id)
+                    );
+                    if (additions.length === 0) return state;
+                    return { conversations: [...additions, ...state.conversations] };
+                });
+            },
+
+            upsertRemoteChannelConversation: (incoming) => {
+                set(state => {
+                    const existingIdx = state.conversations.findIndex(c => c.id === incoming.id);
+                    if (existingIdx === -1) {
+                        return { conversations: [incoming, ...state.conversations] };
+                    }
+                    const existing = state.conversations[existingIdx]!;
+                    const existingVer =
+                      typeof existing.remoteVersion === 'number' ? existing.remoteVersion : 0;
+                    const incomingVer = incoming.remoteVersion ?? 1;
+                    if (incomingVer <= existingVer) {
+                        return state;
+                    }
+                    const nextList = [...state.conversations];
+                    nextList[existingIdx] = {
+                        ...existing,
+                        title: incoming.title || existing.title,
+                        messages: incoming.messages,
+                        ...(incoming.artifacts ? { artifacts: incoming.artifacts } : {}),
+                        remoteVersion: incomingVer,
+                        updatedAt: incoming.updatedAt,
+                    };
+                    return { conversations: nextList };
+                });
+            },
+
             // 获取当前对话
             getCurrentConversation: () => {
                 const { conversations, currentConversationId } = get();
                 return conversations.find(c => c.id === currentConversationId) || null;
             },
 
-            // 获取分组对话
+            // 获取分组对话（先按 ID 去重，防止历史脏数据导致 React 列表 key 冲突）
             getGroupedConversations: () => {
-                const { conversations } = get();
+                const conversations = dedupeConversations(get().conversations);
                 return conversations.reduce((groups, conv) => {
                     const groupTitle = getDateGroup(conv.updatedAt);
                     const existingGroup = groups.find(g => g.title === groupTitle);
@@ -314,9 +363,9 @@ export const useConversationsStore = create<ConversationsState>()(
 
         }),
         {
-            name: 'ai-chat-conversations', // 本地存储键名
-            // 超配额时淘汰最旧产物版本后重试，保证会话列表整体写入不失败（ADR-0037）
-            storage: createJSONStorage(() => createQuotaFallbackStorage(localStorage)),
+            name: 'ai-chat-conversations', // IndexedDB kv 键名（旧 localStorage 键作为只读备份参与首次合并）
+            // IndexedDB 后端 + 写前合并 + 墓碑 + 跨标签页广播 + 配额降级（ADR-0078）
+            storage: createJSONStorage(() => conversationStorage),
             // 持久化会话列表、全局活动模式、当前会话指针及双模式记忆
             partialize: (state) => ({
                 conversations: state.conversations,
@@ -325,10 +374,65 @@ export const useConversationsStore = create<ConversationsState>()(
                 lastActiveSingleId: state.lastActiveSingleId,
                 lastActiveCompareId: state.lastActiveCompareId,
             }),
-            onRehydrateStorage: () => (state) => {
+            merge: (persistedState, currentState) => {
+                const persisted = (persistedState ?? {}) as Partial<ConversationsState>;
+                const conversations = Array.isArray(persisted.conversations)
+                    ? dedupeConversations(persisted.conversations)
+                    : currentState.conversations;
+
+                const ids = new Set(conversations.map(conv => conv.id));
+                const isValid = (id: string | null | undefined): id is string =>
+                    typeof id === 'string' && ids.has(id);
+                // 首次水合采用持久化指针；远端触发的再水合保留仍然有效的本地指针，
+                // 避免本页正在看的会话被其他标签页「传送」。
+                const firstHydration = !currentState.isLoaded;
+                const pick = (
+                    local: string | null,
+                    remote: string | null | undefined
+                ): string | null => {
+                    if (!firstHydration && isValid(local)) return local;
+                    if (isValid(remote)) return remote;
+                    if (isValid(local)) return local;
+                    return null;
+                };
+
+                const firstSingle = conversations.find(conv => conv.mode !== 'compare');
+                const firstCompare = conversations.find(conv => conv.mode === 'compare');
+                const currentConversationId =
+                    pick(currentState.currentConversationId, persisted.currentConversationId) ??
+                    firstSingle?.id ??
+                    conversations[0]?.id ??
+                    null;
+
+                return {
+                    ...currentState,
+                    ...persisted,
+                    conversations,
+                    mode: firstHydration
+                        ? (persisted.mode ?? currentState.mode)
+                        : currentState.mode,
+                    currentConversationId,
+                    lastActiveSingleId:
+                        pick(currentState.lastActiveSingleId, persisted.lastActiveSingleId) ??
+                        currentConversationId ??
+                        firstSingle?.id ??
+                        null,
+                    lastActiveCompareId:
+                        pick(currentState.lastActiveCompareId, persisted.lastActiveCompareId) ??
+                        firstCompare?.id ??
+                        null,
+                };
+            },
+            onRehydrateStorage: () => (_state, error) => {
                 // 水合只标记加载完成；刷新恢复规则由 conversationOrchestrator.initialize 统一执行，
                 // 避免水合回调与页面初始化各走一套恢复路径
-                state?.setIsLoaded(true);
+                if (error || conversationStorage.didReadFail()) {
+                    console.error(
+                        '[conversations-store] 会话库读取失败，已保留内存态并拒绝覆盖写入，等待下次启动重试:',
+                        error
+                    );
+                }
+                useConversationsStore.setState({ isLoaded: true });
             },
         }
     )

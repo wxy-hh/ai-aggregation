@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useComparisonStore, resetStreamPersistThrottle } from './comparison-store';
 import { useConversationsStore, type Conversation } from './conversations-store';
+import { useHistoryStore } from './history-store';
 import type { ModelRun } from '@/types/comparison';
 import { authFetch } from '@/lib/api/client';
 import { checkAndWarnLowBalance } from '@/lib/billing/balance-warning';
@@ -55,8 +56,23 @@ function createControlledStream() {
       );
     },
     pushDone() {
-      controllerRef.enqueue(encoder.encode('data: {"type":"done"}\n\n'));
+      controllerRef.enqueue(encoder.encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
       controllerRef.close();
+    },
+    abort() {
+      try {
+        controllerRef.error(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      } catch {
+        // 忽略重复关闭
+      }
+    },
+    bindSignal(signal?: AbortSignal | null) {
+      if (signal?.aborted) {
+        this.abort();
+      } else {
+        signal?.addEventListener('abort', () => this.abort(), { once: true });
+      }
+      return this.response;
     },
   };
 }
@@ -123,7 +139,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (body.model === 'lite') {
         return sseResponse([
           'data: {"type":"text-delta","text":"我是讯飞"}\n\n',
-          'data: {"type":"done"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
         ]);
       }
       // doubao 模型失败：HTTP 500
@@ -181,12 +197,12 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (body.model === 'lite') {
         return sseResponse([
           'data: {"type":"text-delta","text":"讯飞内容"}\n\n',
-          `data: ${JSON.stringify({ type: 'done', usage: xunfeiUsage })}\n\n`,
+          `data: ${JSON.stringify({ type: 'stream_end', outcome: 'success', usage: xunfeiUsage })}\n\n`,
         ]);
       }
       return sseResponse([
         'data: {"type":"text-delta","text":"豆包内容"}\n\n',
-        `data: ${JSON.stringify({ type: 'done', usage: doubaoUsage })}\n\n`,
+        `data: ${JSON.stringify({ type: 'stream_end', outcome: 'success', usage: doubaoUsage })}\n\n`,
       ]);
     });
 
@@ -229,7 +245,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       }
       return sseResponse([
         'data: {"type":"text-delta","text":"回答内容"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ]);
     });
 
@@ -304,7 +320,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (url === '/api/chat') {
         return sseResponse([
           'data: {"type":"text-delta","text":"追问回答"}\n\n',
-          'data: {"type":"done"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
         ]);
       }
       return new Response(JSON.stringify({ error: '404' }), { status: 404 });
@@ -364,7 +380,7 @@ describe('useComparisonStore.sendComparison（评审 C4：故障局部化）', (
       if (url === '/api/chat') {
         return sseResponse([
           'data: {"type":"text-delta","text":"重试后的新回答"}\n\n',
-          'data: {"type":"done"}\n\n',
+          'data: {"type":"stream_end","outcome":"success"}\n\n',
         ]);
       }
       return new Response(JSON.stringify({ error: '404' }), { status: 404 });
@@ -839,7 +855,7 @@ describe('useComparisonStore 流中节流落盘（G1b）', () => {
     updateSpy.mockRestore();
   });
 
-  it('1s 窗口内 activeComparisonId 为 null 时不炸且不触发落盘（防御分支）', async () => {
+  it('startNewComparison 置空 activeComparisonId 后仍向原会话后台落盘；abortComparison 后停止落盘', async () => {
     useComparisonStore.setState({
       selectedModels: [
         {
@@ -866,31 +882,225 @@ describe('useComparisonStore 流中节流落盘（G1b）', () => {
       }
       const body = JSON.parse((init as RequestInit).body as string);
       if (body.model === 'lite') {
-        return streamXunfei.response;
+        return streamXunfei.bindSignal(init?.signal);
       }
-      return streamDoubao.response;
+      return streamDoubao.bindSignal(init?.signal);
     });
 
-    vi.spyOn(Date, 'now').mockReturnValue(30000);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(30000);
     const updateSpy = vi.spyOn(useConversationsStore.getState(), 'updateComparisonTurns');
 
     const sendPromise = useComparisonStore.getState().sendComparison();
     await new Promise((r) => setTimeout(r, 10));
+    const convAId = useComparisonStore.getState().activeComparisonId!;
 
-    // 模拟在流式过程中 activeComparisonId 变为 null（例如会话被重置或关闭）
-    useComparisonStore.setState({ activeComparisonId: null });
+    // 切到新建对比草稿（activeComparisonId 置为 null）：旧会话不中断、取消未执行帧且继续向 convAId 落盘
+    const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockReturnValue(999);
+    const cancelRafSpy = vi.spyOn(globalThis, 'cancelAnimationFrame');
+    streamXunfei.pushChunk('切走前缓冲');
+    await vi.waitFor(() => {
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+    });
+    useComparisonStore.getState().startNewComparison();
+    expect(cancelRafSpy).toHaveBeenCalledWith(999);
+    rafSpy.mockRestore();
+    cancelRafSpy.mockRestore();
+    expect(useComparisonStore.getState().activeComparisonId).toBeNull();
+    expect(useComparisonStore.getState().runningComparisonIds).toEqual([convAId]);
 
-    // 推送 chunk，验证不抛错且 updateComparisonTurns 不被调用
-    expect(() => {
-      streamXunfei.pushChunk('测试内容');
-    }).not.toThrow();
-
+    nowSpy.mockReturnValue(32000);
+    streamXunfei.pushChunk('后台内容');
     await new Promise((r) => setTimeout(r, 10));
-    expect(updateSpy).not.toHaveBeenCalled();
+    expect(updateSpy).toHaveBeenCalledWith(
+      convAId,
+      expect.arrayContaining([
+        expect.objectContaining({
+          runs: expect.objectContaining({
+            'xunfei:lite': expect.objectContaining({ content: '切走前缓冲后台内容' }),
+          }),
+        }),
+      ])
+    );
 
-    streamXunfei.pushDone();
-    streamDoubao.pushDone();
+    // 精准中止该对比会话后，不再继续触发后台节流落盘
+    updateSpy.mockClear();
+    useComparisonStore.getState().abortComparison(convAId);
+    expect(useComparisonStore.getState().runningComparisonIds).toEqual([]);
     await sendPromise;
+    expect(useComparisonStore.getState().activeComparisonId).toBeNull();
+    nowSpy.mockRestore();
     updateSpy.mockRestore();
+  });
+});
+
+describe('并行对比多会话并发与切回重挂（Route 1）', () => {
+  const MODELS_TWO = [
+    {
+      provider: 'xunfei' as const,
+      model: 'lite',
+      providerLabel: '讯飞星火',
+      label: '讯飞星火 · Spark Lite（免费）',
+    },
+    {
+      provider: 'doubao' as const,
+      model: 'doubao-seed-evolving',
+      providerLabel: '豆包',
+      label: '豆包 · Doubao Seed',
+    },
+  ];
+
+  const RESERVATIONS = {
+    reservations: [
+      { provider: 'xunfei', model: 'lite', requestId: 'r-x', reservationId: 'res-x' },
+      { provider: 'doubao', model: 'doubao-seed-evolving', requestId: 'r-d', reservationId: 'res-d' },
+    ],
+  };
+
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    mockedCheckAndWarnLowBalance.mockReset();
+    useComparisonStore.getState().reset();
+    useHistoryStore.setState({ items: [] });
+    useConversationsStore.setState({
+      conversations: [],
+      currentConversationId: null,
+      isLoaded: true,
+      mode: 'compare',
+      lastActiveSingleId: null,
+      lastActiveCompareId: null,
+    });
+    useComparisonStore.setState({ selectedModels: MODELS_TWO, input: '多会话测试' });
+  });
+
+  afterEach(() => {
+    useComparisonStore.getState().reset();
+  });
+
+  it('对比 A 与对比 B 并行运行，A 在后台完成后持久化并归档历史，切回活流跳过清洗', async () => {
+    const aStream1 = createControlledStream();
+    const aStream2 = createControlledStream();
+    const bStream1 = createControlledStream();
+    const bStream2 = createControlledStream();
+
+    let callIdx = 0;
+    mockedAuthFetch.mockImplementation(async (url, init) => {
+      if (url === '/api/chat/batch-reserve') {
+        return new Response(JSON.stringify(RESERVATIONS), { status: 200 });
+      }
+      const body = JSON.parse((init as RequestInit).body as string);
+      const isSecondConv = callIdx >= 2;
+      callIdx += 1;
+      if (!isSecondConv) {
+        return body.model === 'lite'
+          ? aStream1.bindSignal(init?.signal)
+          : aStream2.bindSignal(init?.signal);
+      }
+      return body.model === 'lite'
+        ? bStream1.bindSignal(init?.signal)
+        : bStream2.bindSignal(init?.signal);
+    });
+
+    const pA = useComparisonStore.getState().sendComparison('问题A');
+    await vi.waitFor(() => {
+      expect(useComparisonStore.getState().runningComparisonIds).toHaveLength(1);
+    });
+    const convA = useComparisonStore.getState().activeComparisonId!;
+    aStream1.pushChunk('A-模型1前缀');
+    await new Promise((r) => setTimeout(r, 15));
+
+    // 新建并开启对比 B
+    useComparisonStore.getState().startNewComparison();
+    const pB = useComparisonStore.getState().sendComparison('问题B');
+    await vi.waitFor(() => {
+      expect(useComparisonStore.getState().runningComparisonIds).toEqual(
+        expect.arrayContaining([convA])
+      );
+      expect(useComparisonStore.getState().runningComparisonIds).toHaveLength(2);
+    });
+    const convB = useComparisonStore.getState().activeComparisonId!;
+
+    // 切回运行中的 A：直接重挂活流，不把 streaming 洗成 stopped
+    useComparisonStore.getState().loadComparison(convA);
+    expect(useComparisonStore.getState().activeComparisonId).toBe(convA);
+    const liveRunA = useComparisonStore.getState().turns[0].runs['xunfei:lite'];
+    expect(liveRunA.status).toBe('streaming');
+    expect(liveRunA.content).toBe('A-模型1前缀');
+
+    // 在 B 前台下让 A 跑完并验证后台归档至 history-store
+    useComparisonStore.getState().loadComparison(convB);
+    aStream1.pushChunk('A-模型1完整');
+    aStream1.pushDone();
+    aStream2.pushChunk('A-模型2完整');
+    aStream2.pushDone();
+    await pA;
+
+    expect(useComparisonStore.getState().runningComparisonIds).toEqual([convB]);
+    const savedConvA = useConversationsStore
+      .getState()
+      .conversations.find((c) => c.id === convA);
+    expect(savedConvA?.turns?.[0].runs['xunfei:lite'].status).toBe('completed');
+    expect(savedConvA?.turns?.[0].runs['xunfei:lite'].content).toBe('A-模型1前缀A-模型1完整');
+    expect(useHistoryStore.getState().items.some((i) => i.id === convA)).toBe(true);
+
+    // 清理 B
+    bStream1.pushChunk('B-1');
+    bStream1.pushDone();
+    bStream2.pushChunk('B-2');
+    bStream2.pushDone();
+    await pB;
+    expect(useComparisonStore.getState().runningComparisonIds).toEqual([]);
+  });
+
+  it('stopModel 仅停止当前激活对比会话下的对应模型，不中断后台对比会话', async () => {
+    const aStream1 = createControlledStream();
+    const aStream2 = createControlledStream();
+    const bStream1 = createControlledStream();
+    const bStream2 = createControlledStream();
+
+    let callIdx = 0;
+    mockedAuthFetch.mockImplementation(async (url, init) => {
+      if (url === '/api/chat/batch-reserve') {
+        return new Response(JSON.stringify(RESERVATIONS), { status: 200 });
+      }
+      const body = JSON.parse((init as RequestInit).body as string);
+      const isSecondConv = callIdx >= 2;
+      callIdx += 1;
+      if (!isSecondConv) {
+        return body.model === 'lite'
+          ? aStream1.bindSignal(init?.signal)
+          : aStream2.bindSignal(init?.signal);
+      }
+      return body.model === 'lite'
+        ? bStream1.bindSignal(init?.signal)
+        : bStream2.bindSignal(init?.signal);
+    });
+
+    const pA = useComparisonStore.getState().sendComparison('问题A');
+    await vi.waitFor(() => {
+      expect(useComparisonStore.getState().runningComparisonIds).toHaveLength(1);
+    });
+    const convA = useComparisonStore.getState().activeComparisonId!;
+
+    useComparisonStore.getState().startNewComparison();
+    const pB = useComparisonStore.getState().sendComparison('问题B');
+    await vi.waitFor(() => {
+      expect(useComparisonStore.getState().runningComparisonIds).toHaveLength(2);
+    });
+
+    // 在 B 前台只停 B 的 xunfei:lite，A 的两个模型必须继续保持在途
+    useComparisonStore.getState().stopModel('xunfei:lite');
+    await vi.waitFor(() => {
+      const bRun = useComparisonStore.getState().turns[0].runs['xunfei:lite'];
+      expect(bRun.status).toBe('stopped');
+    });
+
+    // 切回 A 时，A 的模型依然保持 streaming，不会随 B 被中止
+    useComparisonStore.getState().loadComparison(convA);
+    expect(useComparisonStore.getState().turns[0].runs['xunfei:lite'].status).toBe('streaming');
+
+    aStream1.pushDone();
+    aStream2.pushDone();
+    bStream2.pushDone();
+    await Promise.all([pA, pB]);
   });
 });

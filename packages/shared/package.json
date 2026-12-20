@@ -23,9 +23,6 @@
   },
   "dependencies": {
     "@repo/logger": "workspace:*",
-    "lunar-javascript": "^1.7.7",
-    "qimen-dunjia": "^2.1.0",
-    "tyme4ts": "1.4.6",
     "zod": "^3.24.1"
   },
   "devDependencies": {

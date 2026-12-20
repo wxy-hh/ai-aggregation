@@ -452,3 +452,23 @@ describe('parseBatchReserveBody', () => {
     expect(ok.ok).toBe(true);
   });
 });
+
+describe('approvalResume.editedText 契约校验 (ADR-0092)', () => {
+  it('携带非空字符串 editedText 时保留；空串/纯空白/非字符串拒绝 (400)', () => {
+    const baseResume = { token: 't', callId: 'c', toolName: 'wh_feishu_bot', params: { msg_type: 'text' } };
+    const valid = parseChatRequestBody(
+      minimalBody({ agent: true, approvalResume: { ...baseResume, editedText: '改后正文' } })
+    );
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      expect(valid.body.approvalResume?.editedText).toBe('改后正文');
+    }
+
+    for (const bad of ['', '   ', 123, null]) {
+      const res = parseChatRequestBody(
+        minimalBody({ agent: true, approvalResume: { ...baseResume, editedText: bad } })
+      );
+      expect(res.ok).toBe(false);
+    }
+  });
+});

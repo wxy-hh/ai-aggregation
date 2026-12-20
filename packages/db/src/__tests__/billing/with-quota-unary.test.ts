@@ -29,33 +29,33 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-1',
-        feature: 'destiny',
+        feature: 'chat',
         provider: 'doubao',
         model: 'seed',
         messages: [{ content: 'prompt' }],
       },
       finalize: {
         requestId: 'req-1',
-        action: 'destiny-qimen-chart-summary',
-        endpoint: 'worker:qimen-section',
+        action: 'chat-stream',
+        endpoint: 'worker:chat',
         userId: 'user-1',
-        feature: 'destiny',
+        feature: 'chat',
       },
       run: async () => ({
-        value: { chartSummary: '盘面总结' },
+        value: { summary: '摘要' },
         usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
         outputText: '',
       }),
     });
 
-    expect(result).toEqual({ chartSummary: '盘面总结' });
+    expect(result).toEqual({ summary: '摘要' });
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
     expect(fakeSession.finalize).toHaveBeenCalledWith('success', {
       requestId: 'req-1',
-      action: 'destiny-qimen-chart-summary',
-      endpoint: 'worker:qimen-section',
+      action: 'chat-stream',
+      endpoint: 'worker:chat',
       userId: 'user-1',
-      feature: 'destiny',
+      feature: 'chat',
       usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
       outputText: '',
     });
@@ -72,12 +72,12 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-2',
-        feature: 'destiny',
+        feature: 'chat',
         provider: 'doubao',
         model: 'seed',
         messages: [{ content: 'text' }],
       },
-      finalize: { requestId: 'req-2', action: 'destiny-qimen-chart-summary' },
+      finalize: { requestId: 'req-2', action: 'chat-stream' },
       run: async () => ({ value: 'ok' }),
     });
 
@@ -94,18 +94,18 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
     };
     vi.spyOn(QuotaSession, 'reserve').mockResolvedValue(fakeSession as unknown as QuotaSession);
 
-    const errorToThrow = new Error('奇门分块存储写入失败');
+    const errorToThrow = new Error('流式写入失败');
     await expect(
       withQuotaUnary({
         reserve: {
           userId: 'user-1',
           requestId: 'req-3',
-          feature: 'destiny',
+          feature: 'chat',
           provider: 'doubao',
           model: 'seed',
           messages: [{ content: 'text' }],
         },
-        finalize: { requestId: 'req-3', action: 'destiny-qimen-chart-summary' },
+        finalize: { requestId: 'req-3', action: 'chat-stream' },
         run: async () => {
           throw errorToThrow;
         },
@@ -115,7 +115,7 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
     expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
     expect(fakeSession.finalize).toHaveBeenCalledWith(
       'failed',
-      expect.objectContaining({ reason: '奇门分块存储写入失败' })
+      expect.objectContaining({ reason: '流式写入失败' })
     );
   });
 
@@ -131,12 +131,12 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-5',
-        feature: 'destiny',
+        feature: 'chat',
         provider: 'doubao',
         model: 'seed',
         messages: [{ content: 'prompt' }],
       },
-      finalize: { requestId: 'req-5', action: 'destiny-qimen-chart-summary' },
+      finalize: { requestId: 'req-5', action: 'chat-stream' },
       run: async () => ({ value: 'ok', usage: null }),
     });
 
@@ -156,12 +156,12 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
         reserve: {
           userId: 'user-1',
           requestId: 'req-4',
-          feature: 'destiny',
+          feature: 'chat',
           provider: 'doubao',
           model: 'seed',
           messages: [{ content: 'text' }],
         },
-        finalize: { requestId: 'req-4', action: 'destiny-qimen-chart-summary' },
+        finalize: { requestId: 'req-4', action: 'chat-stream' },
         run: mockRun,
       })
     ).rejects.toBe(billingError);
@@ -176,7 +176,7 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
       reserve: {
         userId: 'admin-1',
         requestId: 'req-6',
-        feature: 'destiny',
+        feature: 'chat',
         provider: 'doubao',
         model: 'seed',
         messages: [{ content: 'prompt' }],
@@ -185,10 +185,10 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
       userRole: 'admin',
       finalize: {
         requestId: 'req-6',
-        action: 'destiny-qimen-strategy-overview',
-        endpoint: 'worker:qimen-section',
+        action: 'chat-stream',
+        endpoint: 'worker:chat',
         userId: 'admin-1',
-        feature: 'destiny',
+        feature: 'chat',
         provider: 'doubao',
         model: 'seed',
       },
@@ -203,7 +203,7 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
     expect(mocks.safeRecordAiUsage).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'admin-1',
-        action: 'destiny-qimen-strategy-overview',
+        action: 'chat-stream',
         provider: 'doubao',
         model: 'seed',
       })
@@ -221,12 +221,12 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-7',
-        feature: 'destiny',
+        feature: 'chat',
         provider: 'doubao',
         model: 'seed',
         messages: [{ content: 'text' }],
       },
-      finalize: { requestId: 'req-7', action: 'destiny-qimen-chart-summary' },
+      finalize: { requestId: 'req-7', action: 'chat-stream' },
       run: async () => ({ value: 'ok', usage: undefined }),
     });
 
@@ -243,7 +243,7 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
         reserve: {
           userId: 'admin-1',
           requestId: 'req-8',
-          feature: 'destiny',
+          feature: 'chat',
           provider: 'doubao',
           model: 'seed',
           messages: [{ content: 'text' }],
@@ -251,9 +251,9 @@ describe('withQuotaUnary（一元配额托管管道 @repo/db 实现）', () => {
         userRole: 'admin',
         finalize: {
           requestId: 'req-8',
-          action: 'destiny-qimen-timing-windows',
+          action: 'chat-stream',
           userId: 'admin-1',
-          feature: 'destiny',
+          feature: 'chat',
         },
         run: async () => {
           throw new Error('Redis 写入失败');

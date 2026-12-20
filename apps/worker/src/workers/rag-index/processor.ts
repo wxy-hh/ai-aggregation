@@ -21,9 +21,15 @@ import {
   requiresDerivedContent,
 } from '@repo/shared';
 import { guardedFetch, SsrfSecurityError } from '@repo/shared/server';
+import type { analyzeImageWithVision } from '@repo/providers';
 import type { RagIndexJobData } from '@repo/queue';
 import { parseDocument, DocumentParseError, ParsedDocumentChunks } from './parser';
 import { extractContentFromHtml } from './html-extractor';
+import {
+  fetchAndExtractWebArticle,
+  WebArticleHttpError,
+} from './web-article-fetcher';
+import { mirrorArticleImagesToStorage } from './article-image-mirror';
 
 export interface ProcessRagIndexDependencies {
   storage?: StorageProvider;
@@ -32,6 +38,13 @@ export interface ProcessRagIndexDependencies {
   prismaClient?: typeof prisma;
   guardedFetchFn?: typeof guardedFetch;
   extractContentFn?: typeof extractContentFromHtml;
+  fallbackFetchFn?: typeof fetch;
+  enableUrlFallback?: boolean;
+  analyzeVisionFn?: typeof analyzeImageWithVision;
+  /** 飞书入库等上游已抓取并转存完成时为 true，直接读 storageKey 跳过二次抓网页 */
+  useStoredMarkdown?: boolean;
+  /** 是否在 Worker 抓取 URL 时顺带转存高防盗链配图；注入自定义 guardedFetchFn 时默认关闭以保护离线单测 */
+  enableImageMirror?: boolean;
 }
 
 export interface ProcessRagIndexResult {
@@ -41,6 +54,128 @@ export interface ProcessRagIndexResult {
   chunkCount: number;
   errorMessage?: string;
   isFatal?: boolean;
+}
+
+type DocumentLiveness = 'alive' | 'soft_deleted' | 'hard_deleted' | 'unknown';
+
+/**
+ * 探测文档存活状态（区分存活、软删、硬删与数据库瞬断，防止异常兜底覆盖原始主错）
+ */
+async function checkDocumentLiveness(
+  db: typeof prisma,
+  documentId: string,
+  { swallowDbError = false }: { swallowDbError?: boolean } = {}
+): Promise<DocumentLiveness> {
+  try {
+    const current = await db.document.findUnique({
+      where: { id: documentId },
+      select: { id: true, deletedAt: true },
+    });
+    if (!current) return 'hard_deleted';
+    return current.deletedAt === null ? 'alive' : 'soft_deleted';
+  } catch (err) {
+    if (swallowDbError) {
+      logger.warn('复查文档存活状态时数据库不可达，保留原始异常路径', {
+        documentId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return 'unknown';
+    }
+    throw err;
+  }
+}
+
+/**
+ * 若文档已硬删或软删则中止索引；仅硬删时回收本次新上传对象，软删保留原件 (ADR-0090)
+ */
+async function abortIfDocumentDeleted(
+  db: typeof prisma,
+  storage: StorageProvider,
+  uploadedKeys: string[],
+  documentId: string,
+  version: number,
+  reason: string,
+  swallowDbError = false
+): Promise<ProcessRagIndexResult | null> {
+  const liveness = await checkDocumentLiveness(db, documentId, { swallowDbError });
+  if (liveness === 'alive' || liveness === 'unknown') return null;
+  logger.warn(reason, { documentId, liveness });
+  if (liveness === 'hard_deleted') {
+    await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+  }
+  return buildDeletedDocumentResult(documentId, version);
+}
+
+/**
+ * 尽最大努力将文档状态标记为 failed；若数据库本身不可达仅记录警告，绝不掩盖原始主异常
+ */
+async function safeMarkDocumentFailed(
+  db: typeof prisma,
+  documentId: string,
+  errorMessage: string
+): Promise<void> {
+  try {
+    await db.document.update({
+      where: { id: documentId },
+      data: {
+        status: 'failed',
+        errorMessage,
+      },
+    });
+  } catch (updateErr) {
+    logger.warn('更新文档失败状态时数据库写入异常，保留原始异常路径', {
+      documentId,
+      error: updateErr instanceof Error ? updateErr.message : String(updateErr),
+    });
+  }
+}
+
+/**
+ * 构造已删除文档的统一跳过返回结果
+ */
+function buildDeletedDocumentResult(
+  documentId: string,
+  version: number
+): ProcessRagIndexResult {
+  return {
+    success: false,
+    documentId,
+    version,
+    chunkCount: 0,
+    errorMessage: '文档不存在或已删除',
+  };
+}
+
+/**
+ * 尽最大努力回收本次任务新上传但因文档已被并发删除而变成孤儿的对象存储资产
+ */
+async function reclaimUploadedKeys(
+  storage: StorageProvider,
+  uploadedKeys: string[],
+  documentId: string
+): Promise<void> {
+  if (uploadedKeys.length === 0 || typeof storage.delete !== 'function') {
+    return;
+  }
+  const results = await Promise.allSettled(
+    uploadedKeys.map((key) => storage.delete(key))
+  );
+  const failed = results
+    .map((r, idx) =>
+      r.status === 'rejected'
+        ? {
+            key: uploadedKeys[idx],
+            error: r.reason instanceof Error ? r.reason.message : String(r.reason),
+          }
+        : null
+    )
+    .filter(Boolean);
+  if (failed.length > 0) {
+    logger.warn('回收并发已删文档的孤儿存储对象部分失败', {
+      documentId,
+      failed,
+    });
+  }
 }
 
 /**
@@ -95,18 +230,26 @@ export async function processRagIndexJob(
   });
 
   let parsedChunks: ParsedDocumentChunks;
+  // 记录本次索引过程中新写入对象存储的键，便于并发删库/删文档时回收孤儿对象
+  const uploadedKeys: string[] = [];
   try {
     let fileBuffer: Buffer;
     const isUrlDoc = sourceType === 'url' && Boolean(jobData.sourceUrl || doc.sourceUrl);
     const targetUrl = jobData.sourceUrl || doc.sourceUrl || '';
 
-    if (isUrlDoc) {
-      const fetchFn = deps.guardedFetchFn || guardedFetch;
-      const extractFn = deps.extractContentFn || extractContentFromHtml;
-
-      let htmlResponse;
+    if (isUrlDoc && deps.useStoredMarkdown) {
+      // 上游（如飞书入库/覆盖）已完成抓取、配图转存与 Markdown 上传，直接读取源文件切片
+      fileBuffer = await storage.download(storageKey);
+    } else if (isUrlDoc) {
+      let extracted;
       try {
-        htmlResponse = await fetchFn(targetUrl);
+        extracted = await fetchAndExtractWebArticle(targetUrl, {
+          guardedFetchFn: deps.guardedFetchFn,
+          extractHtmlFn: deps.extractContentFn,
+          fallbackFetchFn: deps.fallbackFetchFn,
+          enableFallback: deps.enableUrlFallback,
+          analyzeVisionFn: deps.analyzeVisionFn,
+        });
       } catch (err) {
         if (err instanceof SsrfSecurityError) {
           logger.error('RAG 外链抓取触发 SSRF 防御拦截', err, { documentId, targetUrl });
@@ -126,41 +269,96 @@ export async function processRagIndexJob(
             isFatal: true,
           };
         }
+        if (err instanceof WebArticleHttpError) {
+          const isFatalStatus =
+            err.status === 404 || err.status === 403 || err.status === 410;
+          const errorMsg = err.message;
+          logger.error(errorMsg, undefined, { documentId, targetUrl, status: err.status });
+          await db.document.update({
+            where: { id: documentId },
+            data: {
+              status: 'failed',
+              errorMessage: errorMsg,
+            },
+          });
+          return {
+            success: false,
+            documentId,
+            version,
+            chunkCount: 0,
+            errorMessage: errorMsg,
+            isFatal: isFatalStatus,
+          };
+        }
         throw err;
       }
 
-      if (htmlResponse.status >= 400) {
-        const isFatalStatus = htmlResponse.status === 404 || htmlResponse.status === 403 || htmlResponse.status === 410;
-        const errorMsg = `抓取目标页面失败（HTTP ${htmlResponse.status}）`;
-        logger.error(errorMsg, undefined, { documentId, targetUrl, status: htmlResponse.status });
-        await db.document.update({
-          where: { id: documentId },
-          data: {
-            status: 'failed',
-            errorMessage: errorMsg,
-          },
+      // 方案 3：转存高防盗链/易过期平台配图到对象存储（提前复查文档存活状态，避免并发删库写入孤儿图片）
+      const abortedBeforeMirror = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档在抓取后已被删除，中止配图转存与上传并跳过索引'
+      );
+      if (abortedBeforeMirror) return abortedBeforeMirror;
+
+      const shouldMirrorImages = deps.enableImageMirror ?? !deps.guardedFetchFn;
+      let finalMarkdown = extracted.markdown;
+      let mirroredAssetKeys: string[] = [];
+      if (shouldMirrorImages) {
+        const mirrored = await mirrorArticleImagesToStorage({
+          markdown: extracted.markdown,
+          storageKey,
+          storage,
+          platform: extracted.platform,
+          guardedFetchFn: deps.guardedFetchFn,
         });
-        return {
-          success: false,
-          documentId,
-          version,
-          chunkCount: 0,
-          errorMessage: errorMsg,
-          isFatal: isFatalStatus,
-        };
+        finalMarkdown = mirrored.markdown;
+        mirroredAssetKeys = mirrored.storedAssetKeys;
+        if (mirroredAssetKeys.length > 0) {
+          uploadedKeys.push(...mirroredAssetKeys);
+        }
       }
 
-      const extracted = extractFn(htmlResponse.text, targetUrl);
       // URL 源资产固定为归一化 Markdown，真实标题只用于文档名称与上下文，不再为解析合成后缀
-      fileBuffer = Buffer.from(extracted.markdown, 'utf8');
+      fileBuffer = Buffer.from(finalMarkdown, 'utf8');
+
+      // URL 上传前复查文档存活状态，防止并发删库/软删后向对象存储写入无效文件
+      const abortedBeforeUrlUpload = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档在抓取后已被删除，中止上传并跳过索引'
+      );
+      if (abortedBeforeUrlUpload) return abortedBeforeUrlUpload;
 
       // 存储提纯后的 Markdown，保持存储与切片体系一致
       await storage.upload(storageKey, fileBuffer, 'text/markdown');
+      uploadedKeys.push(storageKey);
 
-      // 更新真实文档标题
+      // 更新真实文档标题与转存图片索引键；若期间被并发硬删，由外层 catch 统一按删除状态处理并回收
+      const existingMetadata =
+        (doc as { metadata?: unknown }).metadata &&
+        typeof (doc as { metadata?: unknown }).metadata === 'object' &&
+        !Array.isArray((doc as { metadata?: unknown }).metadata)
+          ? ((doc as { metadata?: Record<string, unknown> }).metadata as Record<string, unknown>)
+          : {};
       await db.document.update({
         where: { id: documentId },
-        data: { name: extracted.title },
+        data:
+          mirroredAssetKeys.length > 0
+            ? {
+                name: extracted.title,
+                metadata: {
+                  ...existingMetadata,
+                  storedAssetKeys: mirroredAssetKeys,
+                },
+              }
+            : { name: extracted.title },
       });
     } else {
       // 4. 从对象存储下载任务指定版本的文件
@@ -174,6 +372,16 @@ export async function processRagIndexJob(
     // 6. 仅 DOCX/XLSX/CSV 通过共享布局规则写入衍生 Markdown 缓存；
     //    MD/TXT 的 fullMarkdown 只用于解析与大纲，URL 只保留自身源资产 (ADR-0053)
     if (requiresDerivedContent(sourceFormat) && parseResult.fullMarkdown) {
+      // 衍生正文上传前复查文档存活状态，避免并发删库/软删后产生多余 content.md
+      const abortedBeforeDerived = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档在解析后已被删除，中止衍生缓存写入并跳过索引'
+      );
+      if (abortedBeforeDerived) return abortedBeforeDerived;
       const parsedContentKey = deriveParsedContentKey(storageKey);
       try {
         await storage.upload(
@@ -181,6 +389,7 @@ export async function processRagIndexJob(
           Buffer.from(parseResult.fullMarkdown, 'utf8'),
           'text/markdown'
         );
+        uploadedKeys.push(parsedContentKey);
       } catch (uploadErr) {
         logger.warn('提纯 Markdown 缓存写入对象存储失败（不阻断主索引流程）', {
           documentId,
@@ -189,6 +398,18 @@ export async function processRagIndexJob(
       }
     }
   } catch (error) {
+    // 优先复查文档是否已并发删除：防止 URL 上传后遭遇致命解析错误时 db.document.update 抛 P2025 且泄漏存储键
+    const abortedInParse = await abortIfDocumentDeleted(
+      db,
+      storage,
+      uploadedKeys,
+      documentId,
+      version,
+      'RAG 文档处理期间已被删除，终止重试并按删除类型处理对象',
+      true
+    );
+    if (abortedInParse) return abortedInParse;
+
     if (error instanceof DocumentParseError && error.isFatal) {
       // 永久性致命格式错误（损坏 PDF、空文件、不支持类型）：立即置 failed 并记录中文原因，不向外抛错以避免死循环重试
       logger.error('RAG 文档解析失败（致命错误，终止重试）', error, {
@@ -196,13 +417,7 @@ export async function processRagIndexJob(
         fileName,
       });
 
-      await db.document.update({
-        where: { id: documentId },
-        data: {
-          status: 'failed',
-          errorMessage: error.message,
-        },
-      });
+      await safeMarkDocumentFailed(db, documentId, error.message);
 
       return {
         success: false,
@@ -218,13 +433,7 @@ export async function processRagIndexJob(
     const errorMsg = error instanceof Error ? error.message : '文档下载或解析异常';
     logger.error('RAG 文档处理阶段出现异常', error as Error, { documentId });
 
-    await db.document.update({
-      where: { id: documentId },
-      data: {
-        status: 'failed',
-        errorMessage: `处理异常: ${errorMsg}`,
-      },
-    });
+    await safeMarkDocumentFailed(db, documentId, `处理异常: ${errorMsg}`);
 
     throw error;
   }
@@ -241,16 +450,21 @@ export async function processRagIndexJob(
       }
     );
   } catch (error) {
+    const abortedInEmbed = await abortIfDocumentDeleted(
+      db,
+      storage,
+      uploadedKeys,
+      documentId,
+      version,
+      'RAG 文档向量化期间已被删除，终止重试并按删除类型处理对象',
+      true
+    );
+    if (abortedInEmbed) return abortedInEmbed;
+
     const errorMsg = error instanceof Error ? error.message : 'Embedding 接口调用失败';
     logger.error('RAG 文档向量化失败', error as Error, { documentId });
 
-    await db.document.update({
-      where: { id: documentId },
-      data: {
-        status: 'failed',
-        errorMessage: `向量化失败: ${errorMsg}`,
-      },
-    });
+    await safeMarkDocumentFailed(db, documentId, `向量化失败: ${errorMsg}`);
 
     throw error;
   }
@@ -286,6 +500,16 @@ export async function processRagIndexJob(
   }));
 
   // 9. 事务内原子删旧版本切片 + 插入新切片 + 更新 Document 状态为 ready 与 chunkCount，并持久化大纲元数据 (ADR-0036)
+  // 落库前无条件复查文档存活状态：避免并发硬删残留孤儿对象，也防止 MD/TXT/PDF 软删后被错误回写为 ready
+  const abortedBeforeReplace = await abortIfDocumentDeleted(
+    db,
+    storage,
+    uploadedKeys,
+    documentId,
+    version,
+    'RAG 文档在切片落库前已被删除，跳过入库并按删除类型处理对象'
+  );
+  if (abortedBeforeReplace) return abortedBeforeReplace;
   try {
     await replaceChunks({
       documentId,
@@ -314,16 +538,21 @@ export async function processRagIndexJob(
       chunkCount: chunksToInsert.length,
     };
   } catch (error) {
+    const abortedInReplace = await abortIfDocumentDeleted(
+      db,
+      storage,
+      uploadedKeys,
+      documentId,
+      version,
+      'RAG 文档切片落库期间已被删除，跳过入库并按删除类型处理对象',
+      true
+    );
+    if (abortedInReplace) return abortedInReplace;
+
     const errorMsg = error instanceof Error ? error.message : '数据库事务提交失败';
     logger.error('RAG 文档切片事务落库失败', error as Error, { documentId });
 
-    await db.document.update({
-      where: { id: documentId },
-      data: {
-        status: 'failed',
-        errorMessage: `切片落库失败: ${errorMsg}`,
-      },
-    });
+    await safeMarkDocumentFailed(db, documentId, `切片落库失败: ${errorMsg}`);
 
     throw error;
   }

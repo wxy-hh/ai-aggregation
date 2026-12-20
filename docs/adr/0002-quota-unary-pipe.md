@@ -94,6 +94,8 @@ try {
 
 ---
 
-## 修订附录（2026-11-10，评审 C3 / ADR-0049）
+## 修订附录（2026-11-10，评审 C3）
 
-`withQuotaUnary` 的实现位置自 `apps/web/src/lib/billing/with-quota-unary.ts` 下沉至 `packages/db/src/billing/with-quota-unary.ts`，Web 端原路径保留 re-export shim（与 `quota-session.ts` 下沉时同模式），`apps/worker` 直接依赖 `@repo/db` 使用。动机与完整取舍见 ADR-0049。本修订只改位置条款，上文第 1～5 条结算语义不变。
+`withQuotaUnary` 的实现位置自 `apps/web/src/lib/billing/with-quota-unary.ts` 下沉至 `packages/db/src/billing/with-quota-unary.ts`，Web 端原路径保留 re-export shim（与 `quota-session.ts` 下沉时同模式），`apps/worker` 直接依赖 `@repo/db` 使用。
+
+下沉动机：①原实现位于 `apps/web` 且引用 Web 别名，`apps/worker` 无法复用；②一元管道需与同处 `packages/db` 的 `QuotaSession` 并列，以避免包级循环依赖；③「结算边界 = 交付边界」的语义需要 Worker 侧原子复用。本修订只改位置条款，上文第 1～5 条结算语义不变。

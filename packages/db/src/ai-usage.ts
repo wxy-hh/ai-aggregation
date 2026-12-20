@@ -4,7 +4,6 @@ import type {
   AiUsageFeature,
   AiUsageRecordInput,
   NormalizedAiUsage,
-  ProfileUsageDetailItem,
   ProfileUsageItem,
   ProfileUsageSummary,
   UsageSourceKind,
@@ -17,20 +16,8 @@ const FEATURE_LABEL_MAP: Record<AiUsageFeature, string> = {
   image: '图片生成',
   video: '视频生成',
   video_prompt: '视频提示词优化',
-  destiny: 'AI 命理大师',
   resume: '简历制作',
 };
-
-/** AI 命理大师展开明细固定顺序；「其他」兜底保证加总对齐 */
-const DESTINY_DETAIL_ORDER = [
-  { key: 'bazi', label: '八字' },
-  { key: 'bazi-compatibility', label: '八字合盘' },
-  { key: 'ziwei', label: '紫微斗数' },
-  { key: 'qimen', label: '奇门遁甲' },
-  { key: 'other', label: '其他' },
-] as const;
-
-type DetailBucketKey = (typeof DESTINY_DETAIL_ORDER)[number]['key'];
 
 type UsageBucket = {
   totalTokens: number;
@@ -89,31 +76,6 @@ function accumulateRecord(
   }
   bucket.billableUnits += record.billableUnits ?? 0;
   bucket.billingStatus = record.billingStatus ?? bucket.billingStatus;
-}
-
-/**
- * 将 destiny 用量归入五档明细。
- * 合盘优先 action；历史记录用 metadata.reportType 回退。
- */
-function resolveDestinyDetailKey(
-  action: string | null | undefined,
-  metadata: unknown
-): DetailBucketKey {
-  const reportType =
-    metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-      ? (metadata as Record<string, unknown>).reportType
-      : undefined;
-
-  if (
-    action === 'destiny-compatibility-report' ||
-    reportType === 'bazi-compatibility'
-  ) {
-    return 'bazi-compatibility';
-  }
-  if (action === 'destiny-ziwei-report') return 'ziwei';
-  if (action?.startsWith('destiny-qimen')) return 'qimen';
-  if (action === 'destiny-report') return 'bazi';
-  return 'other';
 }
 
 // normalizeUsage 全仓唯一实现已迁移至 @repo/shared（评审 C3），此处 re-export
@@ -195,41 +157,27 @@ export async function getProfileUsageSummary(
     },
     select: {
       feature: true,
-      action: true,
       totalTokens: true,
       taskCount: true,
       meterType: true,
       billableUnits: true,
       billingStatus: true,
-      metadata: true,
     },
   });
 
   const grouped = new Map<AiUsageFeature, UsageBucket>();
-  const destinyDetails = new Map<DetailBucketKey, UsageBucket>();
-  for (const item of DESTINY_DETAIL_ORDER) {
-    destinyDetails.set(item.key, emptyBucket());
-  }
-
   for (const record of records) {
     const feature = record.feature as AiUsageFeature;
     const current = grouped.get(feature) ?? emptyBucket();
     accumulateRecord(current, record);
     grouped.set(feature, current);
-
-    if (feature === 'destiny') {
-      const detailKey = resolveDestinyDetailKey(record.action, record.metadata);
-      const detailBucket = destinyDetails.get(detailKey) ?? emptyBucket();
-      accumulateRecord(detailBucket, record);
-      destinyDetails.set(detailKey, detailBucket);
-    }
   }
 
   const items: ProfileUsageItem[] = (Object.keys(FEATURE_LABEL_MAP) as AiUsageFeature[]).map(
     (feature) => {
       const current = grouped.get(feature) ?? emptyBucket();
 
-      const item: ProfileUsageItem = {
+      return {
         feature,
         label: FEATURE_LABEL_MAP[feature],
         totalTokens: current.totalTokens,
@@ -240,28 +188,6 @@ export async function getProfileUsageSummary(
         billableUnits: current.billableUnits,
         billingStatus: current.billingStatus as ProfileUsageItem['billingStatus'],
       };
-
-      if (feature === 'destiny') {
-        const details: ProfileUsageDetailItem[] = DESTINY_DETAIL_ORDER.map((def) => {
-          const bucket = destinyDetails.get(def.key) ?? emptyBucket();
-          return {
-            key: def.key,
-            label: def.label,
-            totalTokens: bucket.totalTokens,
-            audioSeconds: bucket.audioSeconds,
-            taskCount: bucket.taskCount,
-            sourceKind: resolveSourceKind(bucket),
-          };
-        }).filter(
-          (detail) =>
-            detail.totalTokens > 0 || detail.audioSeconds > 0 || detail.taskCount > 0
-        );
-        if (details.length > 0) {
-          item.details = details;
-        }
-      }
-
-      return item;
     }
   );
 

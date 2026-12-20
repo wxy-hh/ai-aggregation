@@ -553,5 +553,296 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       expect((client.fetchKnowledgeBases as ReturnType<typeof vi.fn>).mock.calls.length).toBe(kbCallsBefore);
       expect(client.fetchDocuments).toHaveBeenCalledWith('kb-1');
     });
+
+    it('文档删除成功触发知识库列表与文档列表双重刷新', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([{ ...mockKb1, documentCount: 1 }]);
+      client.fetchDocuments = vi.fn().mockResolvedValue([]);
+
+      await act(async () => {
+        await result.current.handleDocumentDeleteSuccess();
+      });
+
+      expect(client.fetchKnowledgeBases).toHaveBeenCalledTimes(1);
+      expect(client.fetchDocuments).toHaveBeenCalledWith('kb-1');
+      expect(result.current.selectedKb?.documentCount).toBe(1);
+      expect(result.current.documents).toEqual([]);
+    });
+
+    it('删除知识库成功：重载列表、不重载已删库文档并清空文档内存态', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.selectedKbId).toBe('kb-1');
+
+      // 删除 kb-1 后列表只剩 kb-2
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([mockKb2]);
+      client.fetchDocuments = vi.fn().mockResolvedValue([mockDocProcessing]);
+
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+
+      expect(client.fetchKnowledgeBases).toHaveBeenCalledTimes(1);
+      // 不得再拉取已删库的文档
+      expect(client.fetchDocuments).not.toHaveBeenCalledWith('kb-1');
+      // 选中项自愈到仍存在的知识库，并加载它的文档
+      expect(result.current.selectedKbId).toBe('kb-2');
+      expect(result.current.documents).toEqual([mockDocProcessing]);
+    });
+
+    it('删除知识库后立即清空已删库的文档（不等新库文档加载完成）', async () => {
+      // 新知识库的文档请求保持 pending，用于观察「删除完成到新库文档到达」之间的中间态
+      let resolveNewDocs: (docs: DocumentItem[]) => void = () => {};
+      const pendingDocs = new Promise<DocumentItem[]>((resolve) => {
+        resolveNewDocs = resolve;
+      });
+
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation((kbId: string) =>
+          kbId === 'kb-1' ? Promise.resolve([mockDocReady]) : pendingDocs
+        ),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.documents).toEqual([mockDocReady]);
+
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([mockKb2]);
+
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+
+      // 已删库的文档必须立即消失，不得在新库文档到达前继续显示
+      expect(result.current.documents).toEqual([]);
+      expect(result.current.selectedKbId).toBe('kb-2');
+
+      resolveNewDocs([mockDocProcessing]);
+    });
+
+    it('删除最后一个知识库后回到空态且不再持有任何文档', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.documents).toEqual([mockDocReady]);
+
+      client.fetchKnowledgeBases = vi.fn().mockResolvedValue([]);
+      client.fetchDocuments = vi.fn().mockResolvedValue([]);
+
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+
+      expect(result.current.selectedKbId).toBeNull();
+      expect(result.current.documents).toEqual([]);
+      expect(client.fetchDocuments).not.toHaveBeenCalledWith('kb-1');
+    });
+
+    it('删除知识库时作废在途文档请求，迟到响应不会回写已删库文档或重启轮询且清除加载态', async () => {
+      let resolveStaleDocs: (docs: DocumentItem[]) => void = () => {};
+      const pendingStaleDocs = new Promise<DocumentItem[]>((resolve) => {
+        resolveStaleDocs = resolve;
+      });
+      let docCallIndex = 0;
+
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockImplementation((kbId: string) => {
+          docCallIndex += 1;
+          // 首次挂载返回正常文档；第二次 refreshCurrentDocs 挂起模拟在途请求
+          if (kbId === 'kb-1' && docCallIndex === 1) {
+            return Promise.resolve([mockDocReady]);
+          }
+          if (kbId === 'kb-1') {
+            return pendingStaleDocs;
+          }
+          return Promise.resolve([]);
+        }),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.documents).toEqual([mockDocReady]);
+
+      // 发起刷新 kb-1 文档请求并使其保持在途状态（docsLoading === true）
+      let refreshPromise!: Promise<void>;
+      await act(async () => {
+        refreshPromise = result.current.refreshCurrentDocs();
+        await Promise.resolve();
+      });
+      expect(result.current.docsLoading).toBe(true);
+
+      // 删除 kb-1：令列表重载暂时挂起，以构造删除后尚未切换 selectedKbId 的竞态窗口
+      let resolveKbReload: (kbs: KnowledgeBaseItem[]) => void = () => {};
+      const pendingKbReload = new Promise<KnowledgeBaseItem[]>((resolve) => {
+        resolveKbReload = resolve;
+      });
+      client.fetchKnowledgeBases = vi.fn().mockReturnValue(pendingKbReload);
+
+      let deletePromise!: Promise<void>;
+      await act(async () => {
+        deletePromise = result.current.handleKbDeleteSuccess();
+        await Promise.resolve();
+      });
+
+      // 删除 plan 生效瞬间：已删库文档清空且加载态立即复位为 false
+      expect(result.current.documents).toEqual([]);
+      expect(result.current.docsLoading).toBe(false);
+
+      // 在途的旧库文档（含 processing）迟到返回：必须被递增后的请求序号丢弃，不回写也不重启轮询
+      await act(async () => {
+        resolveStaleDocs([mockDocProcessing]);
+        await refreshPromise;
+        await Promise.resolve();
+      });
+      expect(result.current.documents).toEqual([]);
+      expect(result.current.isPolling).toBe(false);
+
+      // 最后列表重载完成，正常切换到 kb-2
+      await act(async () => {
+        resolveKbReload([mockKb2]);
+        await deletePromise;
+      });
+      expect(result.current.selectedKbId).toBe('kb-2');
+    });
+
+    it('传入 initialKbId 时首屏优先选中指定目标知识库（跨端深链），切为空字符串时回退首项', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result, rerender } = renderHook(
+        ({ initialKbId }: { initialKbId?: string | null }) =>
+          useKnowledgeLifecycle({ activeTab: 'documents', initialKbId, client }),
+        { initialProps: { initialKbId: 'kb-2' as string | null } }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.selectedKbId).toBe('kb-2');
+
+      // 从 kb-2 切为空字符串 '' 时应传 '' 而非 undefined，从而触发 resolveSelectedKbId 回落至第一项 kb-1
+      rerender({ initialKbId: '' });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.selectedKbId).toBe('kb-1');
+    });
+
+    it('首屏选库与加载文档之间不存在 loading=false 且 docsLoading=false 的空窗帧（防止深链提前消费），非文档页签及同库刷新不误设', async () => {
+      let resolveDocs!: (docs: DocumentItem[]) => void;
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation(
+          () =>
+            new Promise<DocumentItem[]>((resolve) => {
+              resolveDocs = resolve;
+            })
+        ),
+      };
+
+      const snapshots: Array<{
+        loading: boolean;
+        docsLoading: boolean;
+        selectedKbId: string | null;
+      }> = [];
+
+      const { result } = renderHook(() => {
+        const res = useKnowledgeLifecycle({ activeTab: 'documents', client });
+        snapshots.push({
+          loading: res.loading,
+          docsLoading: res.docsLoading,
+          selectedKbId: res.selectedKbId,
+        });
+        return res;
+      });
+
+      // 等待 fetchKnowledgeBases resolve，此时 fetchDocuments 尚未 resolve
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 不应出现 selectedKbId='kb-1' 且 loading=false 但 docsLoading=false 的空窗帧
+      const gapFrame = snapshots.find(
+        (s) => s.selectedKbId === 'kb-1' && !s.loading && !s.docsLoading
+      );
+      expect(gapFrame).toBeUndefined();
+      expect(result.current.docsLoading).toBe(true);
+
+      // 解决文档请求后正确落位为 docsLoading=false
+      await act(async () => {
+        resolveDocs([mockDocReady]);
+        await Promise.resolve();
+      });
+      expect(result.current.docsLoading).toBe(false);
+
+      // 同一知识库刷新列表时（nextSelectedId === selectedKbId，如 kb_delete_success 仅重载库列表），不误置 docsLoading=true 卡死
+      await act(async () => {
+        await result.current.handleKbDeleteSuccess();
+      });
+      expect(result.current.docsLoading).toBe(false);
+
+      // activeTab='retrieval' 时，选中知识库后不会将 docsLoading 误置为 true
+      const retrievalClient: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([]),
+      };
+      const { result: retrievalResult } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'retrieval', client: retrievalClient })
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(retrievalResult.current.selectedKbId).toBe('kb-1');
+      expect(retrievalResult.current.docsLoading).toBe(false);
+    });
   });
 });

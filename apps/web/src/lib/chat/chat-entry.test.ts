@@ -94,4 +94,14 @@ describe('resolveChatEntryIntent', () => {
       )
     ).toEqual({ kind: 'keep-current' });
   });
+
+  it('artifactId 作为 history 意图的附加定位信息，不改变互斥优先级', () => {
+    expect(resolveChatEntryIntent('?historyId=h-1&artifactId=a-1', createSnapshot())).toEqual({
+      kind: 'history',
+      historyId: 'h-1',
+      artifactId: 'a-1',
+    });
+    // artifactId 单独出现（无 historyId）不会凭空产生 history 意图
+    expect(resolveChatEntryIntent('?artifactId=a-1', createSnapshot()).kind).not.toBe('history');
+  });
 });

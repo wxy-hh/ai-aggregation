@@ -43,6 +43,8 @@ export interface Message {
   id: string; // 消息唯一标识
   role: 'user' | 'assistant' | 'system'; // 消息角色：用户 | AI助手 | 系统
   content: string; // 消息文本内容
+  provider?: ProviderName; // 产出本条消息的模型提供商（用于跨模式/切模型后头像对齐）
+  model?: string; // 产出本条消息的模型名称
   isStreaming?: boolean; // 是否正在流式传输（AI回复时为 true）
   stopped?: boolean; // 是否被用户/隐式中止（保留部分内容时标记）
   failed?: boolean; // 生成失败但保留了部分内容（流中途错误）
@@ -68,6 +70,18 @@ export interface Message {
   plan?: AgentPlan;
   // 写操作审批请求卡片 (AGENT-HITL-ACTION / ADR-0041)：一等字段随消息落盘，不进正文
   approval?: MessageApproval;
+  // 本次回答所属的 Agent 运行标识 (ADR-0061)：随本地快照落盘，供断线重连时挂载
+  runId?: string;
+  // 运行是否仍待挂载：刷新恢复时保留；挂载结束或确认不可用后置为 false
+  runPending?: boolean;
+  // 运行已不可用（进程重启或日志过期）：半截内容保留，界面提示可重新执行
+  runUnavailable?: boolean;
+  // 当前重连尝试次数（运行态字段，不参与历史归档）
+  reconnectingAttempt?: number;
+  // 自动重连已放弃：保留待挂载标记，等待网络恢复或用户手动重新连接
+  runReconnectFailed?: boolean;
+  // 已发出停止请求但未在 5s 内收到服务端终态：界面诚实提示「已请求停止」
+  stopUnconfirmed?: boolean;
 }
 
 /**
@@ -80,6 +94,8 @@ export interface Message {
 export interface ArchivedMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
+  provider?: ProviderName;
+  model?: string;
   toolCalls?: ToolCallRecord[];
   plan?: AgentPlan;
   approval?: MessageApproval;

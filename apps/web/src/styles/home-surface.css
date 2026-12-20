@@ -1,0 +1,424 @@
+/* ═══════════════════════════════════════════════════════════════
+   /home 首页单一视觉系统（ADR-0084 + ADR-0087 液态玻璃卡配方）
+   - 四层表面 Token：画布 Canvas / 内容表面 Card / 交互强调 Interactive Accent
+   - 画布采用「天光微融 + 光学微噪点」（方案 C · 明显档）：顶部空气白高光 + 低饱和多极弥散，洗掉灰蒙感且不抢 5 张业务卡
+   - 功能卡为提亮液态玻璃：基色 #F3F5F9 + 色场（收在卡内）+ 玻璃层（左上 88% 白 → 右下渐隐 42%）+ 135° 高光描边
+   - 过渡属性白名单仅 transform + opacity；描边 / 阴影 / 颜色变化瞬时生效
+   - 深浅模式全覆盖（.dark 类级联）
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ============ 画布（Canvas Token：天光微融 + 光学微噪点 · 明显档） ============ */
+.home-surface-shell {
+  isolation: isolate;
+  --home-canvas: #f8fafe;
+  background-color: var(--home-canvas);
+  background-image:
+    radial-gradient(62% 44% at 50% 0%, rgba(255, 255, 255, 0.96) 0%, transparent 72%),
+    radial-gradient(
+      52% 46% at 16% 6%,
+      rgba(94, 132, 251, 0.181) 0%,
+      rgba(125, 211, 252, 0.051) 48%,
+      transparent 76%
+    ),
+    radial-gradient(48% 42% at 86% 8%, rgba(167, 139, 250, 0.138) 0%, transparent 74%),
+    radial-gradient(46% 40% at 82% 86%, rgba(244, 114, 182, 0.08) 0%, transparent 72%);
+}
+.dark .home-surface-shell {
+  --home-canvas: #0b0c10;
+  background-color: var(--home-canvas);
+  background-image:
+    radial-gradient(52% 42% at 16% 2%, rgba(94, 132, 251, 0.232) 0%, transparent 72%),
+    radial-gradient(46% 40% at 86% 8%, rgba(167, 139, 250, 0.174) 0%, transparent 72%),
+    radial-gradient(44% 38% at 80% 88%, rgba(244, 114, 182, 0.102) 0%, transparent 72%);
+}
+
+/* 静态 SVG 光学微噪点层：消除浅色大面积渐变色带，赋予磨砂玻璃质感 */
+.home-surface-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.04;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+  mix-blend-mode: overlay;
+}
+.dark .home-surface-shell::before {
+  opacity: 0.055;
+}
+/* 移动端/触屏设备关闭全屏 mix-blend-mode 微噪点，避免 iOS Safari 滚动与地址栏伸缩触发整屏混合重绘 */
+@media (max-width: 639px), (pointer: coarse) {
+  .home-surface-shell::before {
+    display: none;
+  }
+}
+
+/* ============ 命令坞：提亮中性液态玻璃（#F3F5F9 净底 + 冷蓝空气柔影） ============ */
+.home-command-dock {
+  position: relative;
+  overflow: hidden;
+  border: 2px solid #ffffff;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(255, 255, 255, 0.82) 100%),
+    #f3f5f9;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.04),
+    0 18px 42px -8px rgba(74, 114, 245, 0.07),
+    0 4px 12px rgba(15, 23, 42, 0.03);
+}
+.dark .home-command-dock {
+  border-color: rgba(255, 255, 255, 0.14);
+  background:
+    linear-gradient(55deg, rgba(30, 34, 46, 0.84) 0%, rgba(18, 21, 28, 0.76) 100%),
+    #12151c;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 20px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* ============ 五大模块内容卡：业务色相来源（封顶 5 个，不新增） ============
+   --tint 为该色相的浅色调，与参考配方的 #A7E9F0 同档（HSL 饱和度 72% / 亮度 80%），
+   保证五张卡是同一家族、又能一眼分清。 */
+.home-card-mist-blue {
+  --glow-primary: 94, 132, 251;
+  --tint: #a7b8f1;
+  --accent-fg: #4a72f5;
+  --accent-bg: rgba(94, 132, 251, 0.12);
+}
+.home-card-quiet-green {
+  --glow-primary: 52, 125, 91;
+  --tint: #a7f1ce;
+  --accent-fg: #2f7a59;
+  --accent-bg: rgba(52, 125, 91, 0.12);
+}
+.home-card-soft-peach {
+  --glow-primary: 216, 82, 137;
+  --tint: #f1a7c6;
+  --accent-fg: #c83e77;
+  --accent-bg: rgba(216, 82, 137, 0.12);
+}
+.home-card-dusk-violet {
+  --glow-primary: 115, 96, 238;
+  --tint: #b2a7f1;
+  --accent-fg: #6d5ce7;
+  --accent-bg: rgba(115, 96, 238, 0.12);
+}
+.home-card-quiet-amber {
+  --glow-primary: 204, 94, 40;
+  --tint: #f1c1a7;
+  --accent-fg: #cc5e28;
+  --accent-bg: rgba(204, 94, 40, 0.12);
+}
+.dark .home-card-mist-blue {
+  --accent-fg: #7d98ff;
+  --accent-bg: rgba(125, 152, 255, 0.16);
+}
+.dark .home-card-quiet-green {
+  --accent-fg: #6ee7b7;
+  --accent-bg: rgba(52, 211, 153, 0.15);
+}
+.dark .home-card-soft-peach {
+  --accent-fg: #f48bb6;
+  --accent-bg: rgba(244, 139, 182, 0.16);
+}
+.dark .home-card-dusk-violet {
+  --accent-fg: #b8a5ff;
+  --accent-bg: rgba(139, 92, 246, 0.17);
+}
+.dark .home-card-quiet-amber {
+  --accent-fg: #fbb582;
+  --accent-bg: rgba(245, 158, 11, 0.16);
+}
+
+/* ============ 液态玻璃卡（ADR-0087 · 参考图配方） ============
+   配方：圆角 40 / 基色 #E6E6E6 / 色场模糊 55（收在卡内）/ 白描边 2px /
+        阴影 0·20·40 同色相 5% / 玻璃 55°·80%。
+   分层：自身 = 基色 + 白描边 + 阴影；::before = 色场（z-index:-1，blur 55，越界部分由 overflow 裁掉）；
+        ::after = 玻璃层（z-index:0，55° 白 80%）；内容节点 z-10 位于玻璃之上。
+   色场静止态 opacity 0.75、Hover 1 + scale 1.06 —— 只动 transform / opacity。
+
+   描边环（2026-12-10 改跟光向）：原先是均匀 2px #ffffff，与卡内 CTA 胶囊的描边叠成「两道白环」，
+   在近白卡面上读成两个独立亮圈，而不是一整块玻璃的边缘。改为与 CTA 同光向的半透明高光：
+   左上亮、右下淡出，两道环方向一致、层级仍可区分（卡片外环更宽更淡）。
+   实现用「双层 background + 各自 clip」：上层不透明基色限 padding-box，
+   下层 135deg 渐变限 border-box —— 只有 2px 边框环露出渐变。
+   这里能用双层 background（而 CTA 不能），是因为卡片自身填充是**不透明** #E6E6E6：
+   CTA 的 0.14 半透明填充会被下层渐变透出提亮（实测 ΔRGB 8–10，区分度从 18 掉到 8）。
+   不能用 border-image：它与 border-radius 不兼容，40px 圆角会被裁成方角。 */
+.home-gradient-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 28px;
+  border: 2px solid transparent;
+  background:
+    linear-gradient(#f3f5f9, #f3f5f9) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0.28) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.05),
+    0 18px 38px rgba(var(--glow-primary, 94, 132, 251), 0.06);
+  transition: transform 200ms var(--ease-out);
+}
+
+.dark .home-gradient-card {
+  border-color: transparent;
+  background:
+    linear-gradient(#12151c, #12151c) padding-box,
+    linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%) border-box;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06),
+    0 20px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* 色场：双层径向渐变替代大半径 blur(55px)，零模糊重绘开销 */
+.home-gradient-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(
+      120% 90% at 88% 108%,
+      var(--tint, #a7b8f1) 0%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.18) 46%,
+      transparent 78%
+    ),
+    radial-gradient(
+      90% 70% at 15% 110%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.22) 0%,
+      transparent 72%
+    );
+  opacity: 0.78;
+  transform: scale(1);
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+}
+.dark .home-gradient-card::before {
+  background:
+    radial-gradient(
+      120% 90% at 88% 108%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.42) 0%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.14) 48%,
+      transparent 78%
+    ),
+    radial-gradient(
+      90% 70% at 15% 110%,
+      rgba(var(--glow-primary, 94, 132, 251), 0.24) 0%,
+      transparent 72%
+    );
+  opacity: 0.72;
+}
+
+/* 玻璃层：左上 88% 白 → 右下渐隐到 42%（CSS 135°），配合 #F3F5F9 提亮基色洗掉灰蒙感。 */
+.home-gradient-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(255, 255, 255, 0.42) 100%
+  );
+}
+.dark .home-gradient-card::after {
+  background: linear-gradient(
+    135deg,
+    rgba(30, 34, 46, 0.84) 0%,
+    rgba(18, 21, 28, 0.45) 100%
+  );
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* 抬升 2px + 色场变浓（200ms 同步）；阴影升一档与圆形按钮填充 */
+  .home-gradient-card:hover {
+    transform: translateY(-2px);
+    box-shadow:
+      0 0 0 1px rgba(15, 23, 42, 0.08),
+      0 26px 52px rgba(var(--glow-primary, 94, 132, 251), 0.1);
+  }
+  .dark .home-gradient-card:hover {
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.08),
+      0 26px 52px rgba(0, 0, 0, 0.62);
+  }
+  .home-gradient-card:hover::before {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  .home-gradient-card:hover .home-card-arrow {
+    background: rgb(var(--glow-primary, 94, 132, 251));
+    color: #ffffff;
+  }
+}
+
+.home-gradient-card:active {
+  transform: translateY(-1px) scale(0.985);
+  transition-duration: 140ms;
+}
+
+/* ============ 卡片内部元素 ============ */
+/* 统一头部图标容器（36×36 浅底色相圆角方图标，与 /chat 卡片同源） */
+.home-card-icon {
+  background: var(--accent-bg, rgba(94, 132, 251, 0.12));
+  color: var(--accent-fg, #4a72f5);
+  border: 1px solid rgba(var(--glow-primary, 94, 132, 251), 0.14);
+}
+.dark .home-card-icon {
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+/* 卡片标签胶囊：中性浅底 + 白色描边 */
+.home-card-pill {
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  color: #334155;
+}
+.dark .home-card-pill {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: none;
+  color: #f1f5f9;
+}
+
+/* 卡片标题与描述 */
+.home-card-title {
+  color: #0f172a;
+}
+.home-card-desc {
+  color: rgba(15, 23, 42, 0.72);
+}
+.dark .home-card-title {
+  color: #f8fafc;
+}
+.dark .home-card-desc {
+  color: #a6aed2;
+}
+
+/* 卡片指标 */
+.home-card-metrics {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+.home-metric-val {
+  color: #0f172a;
+}
+/* 次要文字 #5B677D：指标行落在色场内，按图层 alpha 合成估算 4.80–5.14:1，过 AA（非像素采样）；
+   色场最深处只承载 CTA 胶囊与圆形按钮，其文字 #0F172A 为 10.0–13.1:1。 */
+.home-metric-key {
+  color: #5b677d;
+}
+.dark .home-card-metrics {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+.dark .home-metric-val {
+  color: #f1f5f9;
+}
+.dark .home-metric-key {
+  color: #a6aed2;
+}
+
+/* CTA 胶囊：200 × 64，填充取色场色（卡片色相 14%）。
+   描边是跟随卡片 135° 玻璃光向的半透明高光（左上亮、右下淡出），不是均匀白环。
+   依据（1811px 桌面 / 浅色 / DPR 1.8 逐像素采样）：纯白 #ffffff 描边在近白卡面 #f0f0f6 上形成
+   亮度尖峰——描边(1.000) 比卡表面(0.875) 与填充 #dcdef6(0.741) 都亮，且「描边→填充」落差
+   ΔRGB 35 是「卡表面→描边」ΔRGB 15 的 2.3 倍，视觉上描边归到卡片一侧、读成「卡片上套了个白环」。
+
+   实现：::before 铺满 border box，padding 划出 2px 环宽，mask 排除 content-box 只留环。
+   不能用「双层 background + background-clip: border-box」——填充是 0.14 半透明，border-box 那层
+   白色渐变会从填充下面透出来把填充整体提亮（实测 ΔRGB 8–10，按钮与卡表面的区分度从 18 掉到 8）。
+   border 保留 2px 透明占位，内容盒尺寸与改前完全一致，文字排版不受影响。 */
+.home-card-cta {
+  position: relative;
+  width: auto;
+  height: 42px;
+  padding-inline: 16px;
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background: rgba(var(--glow-primary, 94, 132, 251), 0.14);
+  background-clip: padding-box;
+  color: #0f172a;
+  box-shadow: 0 8px 18px -10px rgba(var(--glow-primary, 94, 132, 251), 0.4);
+}
+.home-card-cta::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.18) 100%);
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+/* 深色档同步：原 0.16 均匀半透明白读成玻璃边、无割裂感，这里改成同光向的渐变并保持整体强度
+   （实测原描边有效不透明度约 0.22，取 0.34→0.08 的均值与之同档）。
+   用 background-color 而非 background 简写——简写会把 base 的 background-clip: padding-box 重置回
+   border-box，深色下描边环就会叠在填充上、与浅色不一致。 */
+.dark .home-card-cta {
+  background-color: rgba(var(--glow-primary, 94, 132, 251), 0.2);
+  color: #f1f5f9;
+  box-shadow: none;
+}
+.dark .home-card-cta::before {
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.08) 100%);
+}
+
+/* 圆形箭头按钮：42 × 42 白底，图标取卡片色相（不随全站蓝色强调） */
+.home-card-arrow {
+  width: 42px;
+  height: 42px;
+  border-radius: 9999px;
+  background: #ffffff;
+  color: rgb(var(--glow-primary, 94, 132, 251));
+  box-shadow: 0 8px 18px -10px rgba(var(--glow-primary, 94, 132, 251), 0.5);
+  transition:
+    transform 200ms var(--ease-out),
+    background-color 160ms ease,
+    color 160ms ease;
+}
+.dark .home-card-arrow {
+  background: rgba(255, 255, 255, 0.1);
+  /* 深色下同色相图标压同色相半透圆不足 3:1，色相提亮 40% 白（按图层合成 4.4–4.8:1） */
+  color: color-mix(in srgb, rgb(var(--glow-primary, 94, 132, 251)) 60%, #ffffff);
+  box-shadow: none;
+}
+
+/* ============ 窄屏灵感胶囊横向滚动：右缘渐隐提示可滑动 ============
+   窄屏下胶囊行是横向滚动（flex-nowrap + overflow-x-auto + 隐藏滚动条），被容器右缘裁切的半截胶囊
+   容易被读成「文字被裁断」；右缘渐隐让它读成「右侧还有内容，可横向滑动」。
+   ≥sm 时胶囊换行展示、不再滚动，渐隐关闭。
+   配套要求：胶囊行必须带 pr-8（32px）内边距，否则滚到末尾时最后一个胶囊的右缘正好落在 28px 渐隐区内，
+   会在「已经没有更多内容」时被淡出。 */
+.home-quick-tips-fade {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+@media (min-width: 640px) {
+  .home-quick-tips-fade {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* ============ 减动效：过渡与按压反馈全部静止 ============ */
+@media (prefers-reduced-motion: reduce) {
+  .home-gradient-card,
+  .home-gradient-card::before,
+  .home-card-arrow {
+    transition: none !important;
+  }
+  .home-gradient-card:active {
+    transform: none;
+  }
+}

@@ -8,7 +8,7 @@
  * 草稿可编辑、快照不可改；到达不自动执行。
  */
 
-import { FileText, Image as ImageIcon, Mic, Video, Sparkles, Eye, X } from 'lucide-react';
+import { FileText, Image as ImageIcon, Mic, Video, Eye, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { RELAY_COPY } from '@/lib/relay/copy';
 import type { RelayBundle } from '@repo/shared';
@@ -18,7 +18,6 @@ const TYPE_ICON = {
   transcript: Mic,
   image: ImageIcon,
   video: Video,
-  destiny_report_section: Sparkles,
 } as const;
 
 const TYPE_LABEL = {
@@ -26,7 +25,6 @@ const TYPE_LABEL = {
   transcript: '转写',
   image: '图片',
   video: '视频',
-  destiny_report_section: '命理段落',
 } as const;
 
 export interface ReferenceBarProps {

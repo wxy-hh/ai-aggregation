@@ -4,7 +4,7 @@ import { hashPassword } from '@/lib/auth/password';
 import { resetPasswordSchema } from '@/schemas/auth.schema';
 import { ApiError, createSuccessResponse } from '@/lib/api/responses';
 import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
-import { hashResetToken } from '@/lib/auth/jwt';
+import { clearRefreshTokenCookie, hashResetToken } from '@/lib/auth/jwt';
 
 export async function POST(req: NextRequest) {
   try {
@@ -41,9 +41,16 @@ export async function POST(req: NextRequest) {
         where: { id: record.userId },
         data: { passwordHash },
       }),
-      // 失效该用户的所有 Refresh Token
+      // 失效该用户的所有刷新令牌与重置令牌
       prisma.refreshToken.deleteMany({ where: { userId: record.userId } }),
     ]);
+
+    // 同步清理当前浏览器的会话 Cookie，防止旧 Cookie 残留造成状态撕裂
+    try {
+      await clearRefreshTokenCookie();
+    } catch {
+      // Cookie 清除失败不影响重置成功结论
+    }
 
     return createSuccessResponse(null, '密码已重置，请使用新密码登录');
   } catch (error) {

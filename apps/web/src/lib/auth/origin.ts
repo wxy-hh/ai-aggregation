@@ -1,54 +1,77 @@
-import { NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+
+const PRIVATE_OR_LOCAL_HOST_REGEX =
+  /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/i;
+
+const UNSPECIFIED_LISTEN_HOST_REGEX = /^(0\.0\.0\.0|\[::\]|::)(:\d+)?$/;
+
+function firstHeaderToken(value: string | null): string | null {
+  if (!value) return null;
+  const first = value.split(',')[0]?.trim();
+  return first || null;
+}
+
+function normalizeOrigin(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+function resolveProtoForHost(req: NextRequest, host: string): 'http' | 'https' {
+  const forwardedProto = firstHeaderToken(req.headers.get('x-forwarded-proto'))?.toLowerCase();
+  if (forwardedProto === 'http' || forwardedProto === 'https') {
+    return forwardedProto;
+  }
+
+  // 本地与内网地址在缺少显式协议头时默认 http，公网域名默认 https
+  return PRIVATE_OR_LOCAL_HOST_REGEX.test(host) ? 'http' : 'https';
+}
 
 /**
- * 从请求中获取正确的 origin，用于构建重定向 URL
+ * 从请求上下文安全推导外部可访问的 Origin。
  *
  * 优先级：
- * 1. 请求头中的 Origin（浏览器发送的真实来源）
- * 2. 请求头中的 Host（回退方案）
- * 3. 环境变量 NEXT_PUBLIC_APP_URL（最后手段）
- *
- * 问题背景：在 Docker 环境中，req.nextUrl.origin 可能返回 http://0.0.0.0:3000
- * 导致用户被重定向到错误的地址。使用请求头可以确保使用浏览器实际访问的地址。
+ * 1. `x-forwarded-host` / `host` 请求头（结合 `x-forwarded-proto` 与本地主机识别，避免本地 HTTP 被强拼为 https://）
+ * 2. `origin` 请求头（浏览器跨源或表单请求会携带）
+ * 3. `NEXT_PUBLIC_APP_URL` 环境变量
+ * 4. `req.nextUrl.origin`（屏蔽 Docker 内部监听地址 0.0.0.0 / [::]）
  */
 export function getOriginFromRequest(req: NextRequest): string {
-  // 优先使用 Origin 头（浏览器发送的真实来源）
-  const origin = req.headers.get('origin');
-  if (origin) {
-    return origin;
+  const forwardedHost = firstHeaderToken(req.headers.get('x-forwarded-host'));
+  const rawHost = forwardedHost || firstHeaderToken(req.headers.get('host'));
+
+  if (rawHost && !UNSPECIFIED_LISTEN_HOST_REGEX.test(rawHost)) {
+    if (rawHost.startsWith('http://') || rawHost.startsWith('https://')) {
+      return normalizeOrigin(rawHost);
+    }
+    const proto = resolveProtoForHost(req, rawHost);
+    return `${proto}://${rawHost}`;
   }
 
-  // 回退到 Host 头
-  const host = req.headers.get('host');
-  if (host) {
-    // Host 头不包含协议，需要添加
-    return host.startsWith('http') ? host : `https://${host}`;
+  const originHeader = firstHeaderToken(req.headers.get('origin'));
+  if (originHeader && originHeader !== 'null') {
+    return normalizeOrigin(originHeader);
   }
 
-  // 最后使用环境变量
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL;
-  if (appUrl) {
-    return appUrl;
+  const envUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (envUrl) {
+    return normalizeOrigin(envUrl);
   }
 
-  // 默认回退到相对路径（由浏览器处理）
+  const nextUrlOrigin = req.nextUrl?.origin;
+  const nextUrlHost = req.nextUrl?.host;
+  if (nextUrlOrigin && nextUrlOrigin !== 'null' && (!nextUrlHost || !UNSPECIFIED_LISTEN_HOST_REGEX.test(nextUrlHost))) {
+    return normalizeOrigin(nextUrlOrigin);
+  }
+
   return '';
 }
 
 /**
- * 构建完整的重定向 URL
- * @param req - NextRequest 对象
- * @param path - 重定向路径，如 '/login?logout=1'
- * @returns 完整的 URL 或相对路径
+ * 构建完整重定向 URL；无法推导有效 Origin 时回退为相对路径。
  */
 export function buildRedirectUrl(req: NextRequest, path: string): string {
   const origin = getOriginFromRequest(req);
-
   if (origin) {
-    // 有 origin 时构建完整 URL
     return `${origin}${path}`;
   }
-
-  // 没有 origin 时使用相对路径
   return path;
 }

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'fs';
 import path from 'path';
 import { StorageProvider } from './index';
 
@@ -10,7 +18,7 @@ export class LocalStorageProvider implements StorageProvider {
   private baseDir: string;
 
   constructor(baseDir: string) {
-    this.baseDir = baseDir;
+    this.baseDir = path.resolve(baseDir);
     if (!existsSync(this.baseDir)) {
       mkdirSync(this.baseDir, { recursive: true });
     }
@@ -36,8 +44,24 @@ export class LocalStorageProvider implements StorageProvider {
 
   async delete(key: string): Promise<void> {
     const filePath = this.getFilePath(key);
+    if (filePath !== this.baseDir && !filePath.startsWith(`${this.baseDir}${path.sep}`)) {
+      return;
+    }
     if (existsSync(filePath)) {
       unlinkSync(filePath);
+    }
+
+    // 删除文件后向上逐层清理已变空的子目录（严格限定在 baseDir 内部，节省服务器 inode）
+    let currentDir = path.dirname(filePath);
+    while (currentDir !== this.baseDir && currentDir.startsWith(`${this.baseDir}${path.sep}`)) {
+      try {
+        if (!existsSync(currentDir)) break;
+        if (readdirSync(currentDir).length > 0) break;
+        rmdirSync(currentDir);
+        currentDir = path.dirname(currentDir);
+      } catch {
+        break;
+      }
     }
   }
 
@@ -46,6 +70,6 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   private getFilePath(key: string): string {
-    return path.join(this.baseDir, key);
+    return path.resolve(this.baseDir, key);
   }
 }

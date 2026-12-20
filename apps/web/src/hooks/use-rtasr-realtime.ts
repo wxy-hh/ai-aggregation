@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TranscriptSegment } from '@/components/voice/transcript-list';
-import { getAccessToken } from '@/lib/api/client';
+import { ensureValidAccessToken } from '@/stores/auth-store';
 import { generateUUID } from '@/lib/utils/uuid';
 
 export type RtasrStatus =
@@ -427,7 +427,7 @@ export function useRtasrRealtime(): UseRtasrRealtimeResult {
               );
             }
 
-            const accessToken = getAccessToken();
+            const accessToken = await ensureValidAccessToken();
             if (!accessToken) {
               throw new Error('登录状态已失效，请重新登录后再使用实时转写');
             }

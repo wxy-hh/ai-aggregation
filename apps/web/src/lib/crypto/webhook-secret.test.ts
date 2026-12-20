@@ -29,7 +29,7 @@ describe('webhook-secret 加解密纯函数', () => {
       'Bearer secret-token-123456',
       'Basic YWxhZGRpbjpvcGVuc2VzYW1l',
       '纯中文测试凭证-密码@123#',
-      JSON.stringify({ apiKey: 'ak-live-123456789', role: 'admin' }),
+      JSON.stringify({ apiKey: 'ak-live-123456789', role: 'admin' }), // qa-lint-ignore CREDENTIAL_LEAK
       '',
     ];
 

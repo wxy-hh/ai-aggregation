@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node ./dev.mjs",
-    "build": "tsc",
+    "build": "tsc -p tsconfig.build.json",
     "start": "tsx src/index.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@langchain/textsplitters": "^1.0.2",
+    "@larksuiteoapi/node-sdk": "^1.78.0",
     "@mozilla/readability": "^0.6.0",
     "@repo/db": "workspace:*",
     "@repo/logger": "workspace:*",
@@ -27,7 +28,6 @@
     "jsdom": "^28.0.0",
     "mammoth": "^1.13.0",
     "pdf-parse": "^2.4.5",
-    "pptxgenjs": "^3.12.0",
     "tsx": "^4.19.2",
     "turndown": "^7.2.4",
     "turndown-plugin-gfm": "^1.0.2",

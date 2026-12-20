@@ -45,10 +45,10 @@ describe('useChatStore.sendMessage - 豆包空流处理', () => {
     resetState();
   });
 
-  it('收到 error 事件时返回 failed 并移除空的 assistant 消息', async () => {
+  it('收到失败终态事件时返回 failed 并移除空的 assistant 消息（ADR-0074）', async () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
-        'data: {"type":"error","error":"模型未返回任何内容，请重试"}\n\n',
+        'data: {"type":"stream_end","outcome":"failed","error":"模型未返回任何内容，请重试"}\n\n',
       ])
     );
 
@@ -67,7 +67,7 @@ describe('useChatStore.sendMessage - 豆包空流处理', () => {
       sseResponse([
         'data: {"type":"text-delta","text":"你好"}\n\n',
         'data: {"type":"text-delta","text":"世界"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
       ])
     );
 
@@ -82,8 +82,7 @@ describe('useChatStore.sendMessage - 豆包空流处理', () => {
   it('收到网络连接错误时返回 failed 并正确设置中文友好错误信息', async () => {
     mockedAuthFetch.mockResolvedValue(
       sseResponse([
-        'data: {"type":"error","error":"连接讯飞星火服务失败，请检查网络连接或代理分流设置"}\n\n',
-        'data: {"type":"done"}\n\n',
+        'data: {"type":"stream_end","outcome":"failed","error":"连接讯飞星火服务失败，请检查网络连接或代理分流设置"}\n\n',
       ])
     );
 

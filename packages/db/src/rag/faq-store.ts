@@ -70,7 +70,7 @@ function formatVector(embedding: number[]): string {
  * 默认分词降级（若未注入分词器）
  */
 function defaultTokenize(text: string): string {
-  const tokens = text.match(/[一-龥]+|[a-zA-Z0-9_\-\.]+/g);
+  const tokens = text.match(/[一-龥]+|[a-zA-Z0-9_\-.]+/g);
   return tokens ? tokens.join(' ') : text.trim();
 }
 

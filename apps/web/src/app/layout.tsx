@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import '@/styles/scrollbar.css';
-import '@/styles/ziwei-theme.css';
 import 'highlight.js/styles/github-dark.css';
 import { ThemeInitializer } from '@/components/theme/theme-initializer';
 import { QueryProvider } from '@/components/providers/query-provider';
@@ -27,12 +26,9 @@ export const metadata: Metadata = {
   title: 'AI 聚合平台',
   description: '多模型 AI 聚合服务平台',
   icons: {
-    icon: [
-      { url: '/favicon.svg', type: 'image/svg+xml' },
-      { url: '/xingpan.svg', type: 'image/svg+xml' },
-    ],
+    icon: [{ url: '/favicon.svg', type: 'image/svg+xml' }],
     shortcut: '/favicon.svg',
-    apple: '/xingpan.svg',
+    apple: '/favicon.svg',
   },
 };
 

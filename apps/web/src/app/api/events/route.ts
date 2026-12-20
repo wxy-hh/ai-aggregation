@@ -4,7 +4,7 @@
  * 接口契约：
  * - POST /api/events：上报单个合法埋点事件
  * - 鉴权：requireAuth 提取 userId（未登录 401，被封禁 403）
- * - 节流：AUTH_RATE_LIMITS.productEvents 针对 userId 限流（超限 429，故障 503）
+ * - 节流：FEATURE_RATE_LIMITS.productEvents 针对 userId 限流（超限 429，故障 503）
  * - 校验：trackProductEventSchema 严格校验白名单与 props 字段（多余字段拒绝 400）
  * - 落库：写入 product_events 表
  */
@@ -14,7 +14,7 @@ import { prisma } from '@repo/db';
 import { requireAuth } from '@/lib/auth/require-auth';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { AUTH_RATE_LIMITS, enforceAuthRateLimit } from '@/lib/auth/rate-limit';
+import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { trackProductEventSchema } from '@/schemas/product-event.schema';
 
 export async function POST(req: NextRequest) {
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
     const userId = await requireAuth(req);
 
     // 用户级限流（fail-closed：限流设施故障拒绝访问）
-    const limited = await enforceAuthRateLimit(req, AUTH_RATE_LIMITS.productEvents, userId);
+    const limited = await enforceFeatureRateLimit(req, FEATURE_RATE_LIMITS.productEvents, userId);
     if (limited) {
       return limited;
     }

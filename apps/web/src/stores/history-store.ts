@@ -265,7 +265,6 @@ export const useHistoryStore = create<HistoryState>()(
           voice: items.filter((item) => item.type === 'voice').length,
           image: items.filter((item) => item.type === 'image').length,
           video: items.filter((item) => item.type === 'video').length,
-          destiny: items.filter((item) => item.type === 'destiny').length,
         };
       },
 

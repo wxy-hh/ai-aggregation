@@ -111,7 +111,6 @@ export function countHistoryStats(items: HistoryItem[]): HistoryStats {
     voice: items.filter((item) => item.type === 'voice').length,
     image: items.filter((item) => item.type === 'image').length,
     video: items.filter((item) => item.type === 'video').length,
-    destiny: items.filter((item) => item.type === 'destiny').length,
     agent: items.filter((item) => item.type === 'agent').length,
   };
 }

@@ -12,7 +12,7 @@ datasource db {
 model User {
   id            String   @id @default(cuid())
   username      String   @unique
-  email         String?
+  email         String?  @unique
   name          String?
   passwordHash  String?
   role          String   @default("user")   // 用户角色："user"（普通用户）| "admin"（管理员）
@@ -40,14 +40,22 @@ model User {
   quotaLedgerEntries  QuotaLedgerEntry[]
   webhookTools        UserWebhookTool[]
   webhookToolCalls    WebhookToolCall[]
+  mcpServerConfigs    McpServerConfig[]
+  mcpToolSnapshots   McpToolSnapshot[]
+  mcpToolPolicies    McpToolPolicy[]
+  mcpAuditRecords    McpAuditRecord[]
   productEvents       ProductEvent[]
   agentRuns           AgentRun[]
   knowledgeBases      KnowledgeBase[]
   documents           Document[]
   documentChunks      DocumentChunk[]
   conversationMemoryChunks ConversationMemoryChunk[]
-  knowledgeFaqs       KnowledgeFaq[]
-  knowledgeFaqQuestions KnowledgeFaqQuestion[]
+  knowledgeFaqs            KnowledgeFaq[]
+  knowledgeFaqQuestions    KnowledgeFaqQuestion[]
+  channelBindings          UserChannelBinding[]
+  channelConversations     ChannelConversation[]
+  channelSessionAnchors    ChannelSessionAnchor[]
+  channelSubscriptions     ChannelSubscription[]
   @@map("users")
 }
 
@@ -78,7 +86,7 @@ model RefreshToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([token])
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }
 
@@ -481,6 +489,118 @@ model WebhookToolCall {
   @@map("webhook_tool_calls")
 }
 
+// MCP 服务器配置（个人私有；ADR-0064）
+model McpServerConfig {
+  id                 String   @id @default(cuid())
+  userId             String
+  name               String
+  // Streamable HTTP 端点地址（HTTPS-only，登记时零 I/O 校验）
+  url                String   @db.Text
+  // 静态鉴权头名（可空表示无鉴权）
+  authHeaderName     String?
+  // 静态鉴权头取值密文（AES-256-GCM；复用 WEBHOOK_SECRET_KEY，永不回显）
+  authHeaderValueEnc String?  @db.Text
+  // 是否启用（停用即不向 Agent 提供工具）
+  isActive           Boolean  @default(true) @map("is_active")
+  // 最近一次发现状态：never / succeeded / failed
+  discoveryStatus    String   @default("never") @map("discovery_status")
+  // 最近一次发现失败的中文原因（不含密钥）
+  discoveryError     String?  @map("discovery_error") @db.Text
+  // 当前有效快照版本号（无快照为 null）
+  snapshotVersion    Int?     @map("snapshot_version")
+  // 安全配置指纹（服务端推导；配置变更即变化，令旧审批失效）
+  configFingerprint  String?  @map("config_fingerprint")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user     User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  snapshots McpToolSnapshot[]
+  policies  McpToolPolicy[]
+  audits    McpAuditRecord[]
+
+  @@index([userId])
+  @@index([userId, isActive])
+  @@map("mcp_server_configs")
+}
+
+// MCP 工具定义快照（用户手动刷新时原子写入；ADR-0064）
+model McpToolSnapshot {
+  id                String   @id @default(cuid())
+  serverId          String
+  userId            String
+  version           Int
+  // 快照总字节数（上限 256KB）
+  totalBytes        Int      @default(0) @map("total_bytes")
+  // 工具定义列表（JSON：工具名、描述、inputSchema、注解、模型侧名）
+  tools             Json     @default("[]")
+  // 该快照对应的安全配置指纹
+  configFingerprint String   @map("config_fingerprint")
+  createdAt         DateTime @default(now())
+
+  server McpServerConfig @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([serverId, version])
+  @@index([userId])
+  @@index([serverId, version])
+  @@map("mcp_tool_snapshots")
+}
+
+// MCP 工具策略（白名单与审批策略；ADR-0064）
+model McpToolPolicy {
+  id               String   @id @default(cuid())
+  serverId         String
+  userId           String
+  // 上游原始工具名
+  toolName         String   @map("tool_name")
+  // 是否加入白名单（进入 Agent 上下文）
+  enabled          Boolean  @default(false)
+  // 是否允许自动执行；false 表示必须经用户审批
+  allowAutoExecute Boolean  @default(false) @map("allow_auto_execute")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  server McpServerConfig @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([serverId, toolName])
+  @@index([userId])
+  @@index([userId, enabled])
+  @@map("mcp_tool_policies")
+}
+
+// MCP 元数据审计（不落原始参数、返回正文、鉴权信息与 URL 查询串；ADR-0064）
+model McpAuditRecord {
+  id             String   @id @default(cuid())
+  userId         String
+  serverId       String?
+  // 来源服务器名称（冗余留痕，便于按名称检索）
+  serverName     String?  @map("server_name")
+  // 工具名；服务器级事件为空
+  toolName       String?  @map("tool_name")
+  // 目标域名（不含路径与查询串）
+  hostname       String
+  // 事件类型：discover / refresh / call / pending_approval / blocked
+  eventType      String   @map("event_type")
+  // 结果状态：success / failed / skipped / blocked / pending_approval
+  outcome        String
+  snapshotVersion Int?    @map("snapshot_version")
+  statusCode     Int?     @map("status_code")
+  durationMs     Int      @default(0) @map("duration_ms")
+  responseBytes  Int      @default(0) @map("response_bytes")
+  // 错误类别（不含原始错误细节与密钥）
+  errorKind       String?  @map("error_kind")
+  createdAt      DateTime @default(now())
+
+  server McpServerConfig? @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([serverId])
+  @@index([createdAt])
+  @@map("mcp_audit_records")
+}
+
 // 前端行为埋点事件记录（ADR-0013 / P0a 工单 03）
 model ProductEvent {
   id        String   @id @default(cuid())
@@ -534,8 +654,9 @@ model KnowledgeBase {
   documents   Document[]
   evalCases   RagEvalCase[]
   chunks      DocumentChunk[]
-  faqs        KnowledgeFaq[]
-  faqQuestions KnowledgeFaqQuestion[]
+  faqs                      KnowledgeFaq[]
+  faqQuestions              KnowledgeFaqQuestion[]
+  defaultForChannelBindings UserChannelBinding[]
 
   @@index([userId])
   @@map("knowledge_bases")
@@ -554,6 +675,7 @@ model Document {
   errorMessage    String?   @map("error_message") @db.Text
   sourceType      String    @default("file") @map("source_type") // "file" | "url"
   sourceUrl       String?   @map("source_url") @db.Text
+  contentHash     String?   @map("content_hash") // 内容指纹（SHA-256），用于飞书等渠道入库防重
   tags            String[]  @default([])
   metadata        Json      @default("{}")
   deletedAt       DateTime? @map("deleted_at")
@@ -567,6 +689,8 @@ model Document {
   @@index([knowledgeBaseId])
   @@index([userId])
   @@index([status])
+  @@index([userId, contentHash])
+  @@index([userId, sourceUrl])
   @@map("documents")
 }
 
@@ -688,6 +812,189 @@ model KnowledgeFaqQuestion {
   @@index([knowledgeBaseId, userId])
   @@map("knowledge_faq_questions")
 }
+
+// ============================================
+// Agent 端到端评测基准与消融观测模型
+// ============================================
+
+model AgentEvalRun {
+  id               String                @id @default(uuid())
+  suiteId          String?               @map("suite_id")
+  runType          String                @default("standalone") @map("run_type") // "standalone" | "ablation" | "cross_model"
+  experimentLabel  String?               @map("experiment_label") // "基准全量组" | "混合检索无Rerank" | "无质检反思"
+  datasetVersion   String                @map("dataset_version")  // "agent-benchmark-v1"
+  modelProvider    String                @map("model_provider")   // "deepseek" | "doubao" | "xunfei"
+  modelId          String                @map("model_id")
+  commitHash       String?               @map("commit_hash")
+  isDirty          Boolean               @default(false) @map("is_dirty")
+  isBenchmark      Boolean               @default(true) @map("is_benchmark") // smoke 运行时为 false，不计入正式横评大盘
+  configSnapshot   Json                  @map("config_snapshot")  // 记录 Rerank、EvaluatorNode、MaxSteps 等开关
+  totalCases       Int                   @map("total_cases")
+  passedCases      Int                   @map("passed_cases")
+  passRate         Float                 @map("pass_rate")
+  avgLatencyMs     Float                 @map("avg_latency_ms")
+  totalTokens      Int                   @default(0) @map("total_tokens")
+  usageEstimated   Boolean               @default(false) @map("usage_estimated")
+  estimatedCostRmb Float                 @default(0) @map("estimated_cost_rmb")
+  judgeModel       String?               @map("judge_model")
+  avgJudgeScore    Float?                @map("avg_judge_score")
+  caseResults      AgentEvalCaseResult[]
+  createdAt        DateTime              @default(now()) @map("created_at")
+
+  @@index([suiteId])
+  @@index([modelProvider, modelId])
+  @@index([isBenchmark, createdAt])
+  @@map("agent_eval_runs")
+}
+
+model AgentEvalCaseResult {
+  id           String       @id @default(uuid())
+  evalRunId    String       @map("eval_run_id")
+  caseId       String       @map("case_id")
+  category     String       // "planning" | "tools" | "security" | "rag"
+  passed       Boolean
+  score        Float        @default(0) // 客观确定性得分：1.0 (通过) / 0.0 (未通过)
+  judgeScore   Float?       @map("judge_score") // 仅在启用裁判模型时记录 1.0~5.0 主观打分
+  latencyMs    Int          @map("latency_ms")
+  tokensUsed   Int          @map("tokens_used")
+  errorDetail  String?      @map("error_detail")
+  traceData    Json?        @map("trace_data") // 记录脱敏后的输入、AgentPlan、召回 chunk、工具调用与响应结果（上限 32KB）
+
+  evalRun      AgentEvalRun @relation(fields: [evalRunId], references: [id], onDelete: Cascade)
+
+  @@index([evalRunId, category])
+  @@index([caseId])
+  @@map("agent_eval_case_results")
+}
+
+// ============================================
+// 多渠道接入与飞书高频闭环模型 (PRD-06 / ADR-0093)
+// ============================================
+
+// 用户与外部双向 IM 渠道的授权绑定表（单用户单渠道唯一）
+model UserChannelBinding {
+  id                 String    @id @default(cuid())
+  userId             String    @map("user_id")
+  channelType        String    @map("channel_type") // "feishu" | "dingtalk" | "wecom" | "wechat"
+  externalUserId     String?   @map("external_user_id") // 外部平台用户标识（如飞书 open_id）
+  tenantBrand        String?   @map("tenant_brand") // 租户品牌（如 "feishu" | "lark"）
+  appId              String    @map("app_id")
+  encryptedAppSecret String    @map("encrypted_app_secret") @db.Text // AES-256-GCM 密文，永不回显
+  status             String    @default("connected") // "connected" | "pending_approval" | "disconnected"
+  disconnectReason   String?   @map("disconnect_reason") @db.Text
+  defaultKbId        String?   @map("default_kb_id")
+  p2pPlainTextBubble Boolean   @default(false) @map("p2p_plain_text_bubble") // 私聊短文案交付时是否自动附带无格式纯文本气泡（长文默认单卡折叠）
+  lastSyncAt         DateTime? @map("last_sync_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  defaultKb KnowledgeBase? @relation(fields: [defaultKbId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, channelType])
+  @@unique([channelType, appId])
+  @@index([status])
+  @@map("user_channel_bindings")
+}
+
+// 渠道独立会话载体（与浏览器本地会话及 ADR-0058 opt-in 记忆缓冲物理隔离）
+model ChannelConversation {
+  id              String    @id // 统一采用 conv-* 前缀，便于 Web 按需导入本地工作台
+  userId          String    @map("user_id")
+  channelType     String    @map("channel_type")
+  externalChatId  String?   @map("external_chat_id")
+  chatType        String    @default("p2p") @map("chat_type") // "p2p" | "group" | "web"
+  title           String    @default("新对话")
+  version         Int       @default(1) // 单调递增版本号，供 Web 深链按需导入判新
+  lastCompletedAt DateTime? @map("last_completed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  user     User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages ChannelMessage[]
+  anchors  ChannelSessionAnchor[]
+
+  @@index([userId, channelType, updatedAt])
+  @@index([userId, externalChatId, lastCompletedAt])
+  @@map("channel_conversations")
+}
+
+// 渠道会话消息明细（承载图文交付正文、配图元数据、产物快照与引用）
+model ChannelMessage {
+  id             String   @id @default(cuid())
+  conversationId String   @map("conversation_id")
+  role           String   // "user" | "assistant"
+  content        String   @db.Text
+  versionNumber  Int?     @map("version_number") // 如 1 / 2 对应飞书卡片 v1 / v2
+  attachments    Json     @default("[]")
+  artifacts      Json     @default("[]")
+  citations      Json     @default("[]")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversation ChannelConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("channel_messages")
+}
+
+// 渠道消息卡片与系统实体的持久化寻址锚点
+model ChannelSessionAnchor {
+  id                String   @id @default(cuid())
+  userId            String   @map("user_id")
+  channelType       String   @map("channel_type")
+  externalMessageId String   @map("external_message_id")
+  externalChatId    String   @map("external_chat_id")
+  anchorType        String   @map("anchor_type") // "ingest_pending" | "ingest_success" | "ingest_failed" | "ingest_dedup" | "ingest_undone" | "chat_result" | "chat_partial" | "chat_failed" | "approval_pending" | "approval_executing" | "approval_executed" | "approval_rejected" | "approval_expired" | "briefing_delivered" | "briefing_feedback_done"
+  conversationId    String?  @map("conversation_id")
+  channelMessageId  String?  @map("channel_message_id")
+  kbId              String?  @map("kb_id")
+  docId             String?  @map("doc_id")
+  sourceUrl         String?  @map("source_url") @db.Text
+  payloadMeta       Json     @default("{}") @map("payload_meta")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  conversation ChannelConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@unique([channelType, externalMessageId])
+  @@index([userId, channelType, externalChatId])
+  @@index([conversationId])
+  @@map("channel_session_anchors")
+}
+
+// 渠道订阅式定时简报与主动触达配置表 (PRD-06 Phase 2B / ADR-0095)
+model ChannelSubscription {
+  id                  String    @id @default(cuid())
+  userId              String    @map("user_id")
+  channelType         String    @default("feishu") @map("channel_type")
+  title               String
+  prompt              String    @db.Text
+  frequency           String    // "daily" | "weekdays" | "weekly"
+  dayOfWeek           Int?      @map("day_of_week") // weekly 时有效：0(周日)..6(周六)
+  hour                Int
+  minute              Int       @default(0)
+  timezone            String    @default("Asia/Shanghai")
+  targetChatId        String?   @map("target_chat_id") // 可选指定群聊/私聊，空则发用户本人私聊
+  status              String    @default("active") // "active" | "paused"
+  pauseReason         String?   @map("pause_reason") @db.Text
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  helpfulCount        Int       @default(0) @map("helpful_count")
+  noiseCount          Int       @default(0) @map("noise_count")
+  lastRunAt           DateTime? @map("last_run_at")
+  lastRunStatus       String?   @map("last_run_status") // "success" | "partial" | "approval_pending" | "failed"
+  lastError           String?   @map("last_error") @db.Text
+  nextRunAt           DateTime  @map("next_run_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, channelType, createdAt])
+  @@index([status, nextRunAt])
+  @@map("channel_subscriptions")
+}
+
 
 
 

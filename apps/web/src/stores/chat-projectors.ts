@@ -197,14 +197,18 @@ export function projectFinalizeStreamingMessage(
 export interface ToolCallInput {
   id: string;
   name: string;
+  displayName?: string;
   argsSummary?: string;
+  serverName?: string;
 }
 
 export interface ToolResultInput {
   callId: string;
   name: string;
+  displayName?: string;
   status: ChatStreamToolStatus;
   summary: string;
+  serverName?: string;
   durationMs?: number;
   attachment?: ChatStreamToolAttachment;
   citations?: Message['citations'];
@@ -231,7 +235,9 @@ export function projectToolCall(
         {
           id: call.id,
           name: call.name,
+          ...(call.displayName ? { displayName: call.displayName } : {}),
           argsSummary: call.argsSummary ?? '',
+          ...(call.serverName ? { serverName: call.serverName } : {}),
           status: 'running' as const,
           resultSummary: '',
         },
@@ -259,8 +265,10 @@ export function projectToolResult(
           c.id === result.callId
             ? {
                 ...c,
+                ...(result.displayName && !c.displayName ? { displayName: result.displayName } : {}),
                 status: result.status,
                 resultSummary: result.summary,
+                ...(result.serverName && !c.serverName ? { serverName: result.serverName } : {}),
                 ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
               }
             : c
@@ -270,7 +278,9 @@ export function projectToolResult(
           {
             id: result.callId,
             name: result.name,
+            ...(result.displayName ? { displayName: result.displayName } : {}),
             argsSummary: '',
+            ...(result.serverName ? { serverName: result.serverName } : {}),
             status: result.status,
             resultSummary: result.summary,
             ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
@@ -305,6 +315,44 @@ export function projectToolResult(
     };
   });
   return { messages: next, changed };
+}
+
+/**
+ * 写操作成功时把 running 步骤同步为 completed（ADR-0083 终态锁定）。
+ *
+ * 审批恢复请求的 assistantId 是新建消息、没有 plan，plan 挂在原审批消息上：
+ * 优先当前消息上的 running 步骤，没有则回溯最近一条含 running 步骤的 plan 消息。
+ * 返回 changed=false 表示无任何更新（失败工具、无 plan、无 running 步骤）。
+ */
+export function syncPlanStepOnToolSuccess(
+  messages: readonly Message[],
+  assistantId: string,
+  result: ToolResultInput
+): { messages: Message[]; changed: boolean } {
+  if (result.status !== 'success') return { messages: [...messages], changed: false };
+  const target = (() => {
+    const current = messages.find((m) => m.id === assistantId);
+    if (current?.plan?.steps.some((s) => s.status === 'running')) return current;
+    return [...messages].reverse().find((m) => m.plan?.steps.some((s) => s.status === 'running'));
+  })();
+  const runningStep = target?.plan?.steps.find((s) => s.status === 'running');
+  if (!target || !runningStep) return { messages: [...messages], changed: false };
+  return {
+    messages: messages.map((m) =>
+      m.id === target.id && m.plan
+        ? {
+            ...m,
+            plan: updatePlanStepStatus(
+              m.plan,
+              runningStep.id,
+              'completed' as const,
+              `已完成：${result.summary}`
+            ),
+          }
+        : m
+    ),
+    changed: true,
+  };
 }
 
 /**

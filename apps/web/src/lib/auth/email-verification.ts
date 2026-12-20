@@ -4,7 +4,7 @@ import { getRedisClient } from '@repo/redis';
 import { hashToken } from '@/lib/auth/jwt';
 
 /**
- * 邮箱验证码的生成、存储与一次性校验。
+ * 邮箱验证码的生成、存储与原子化一次性校验。
  *
  * 用途只有注册验证与绑定邮箱两条：忘记密码走重置链接（`reset:` 前缀的重置令牌，
  * 复用 RefreshToken 表），不发验证码。
@@ -31,6 +31,34 @@ const EMAIL_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
 
 /** Redis 操作等待上限：超时按设施故障处置，避免请求永久挂起 */
 const REDIS_TIMEOUT_MS = 1000;
+
+/** 原子比对并删除验证码的 Lua 脚本（防并发重放同一验证码） */
+const CONSUME_CODE_LUA = `
+local stored = redis.call('GET', KEYS[1])
+if not stored then
+  return 0
+end
+if stored ~= ARGV[1] then
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`;
+
+/** 原子累加单邮箱日发码配额并确保 TTL 的 Lua 脚本 */
+const CONSUME_DAILY_QUOTA_LUA = `
+local window = tonumber(ARGV[1])
+local count = redis.call('INCR', KEYS[1])
+if count == 1 then
+  redis.call('EXPIRE', KEYS[1], window)
+end
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < 0 then
+  redis.call('EXPIRE', KEYS[1], window)
+  ttl = window
+end
+return { count, ttl }
+`;
 
 /** 验证码存储/读取设施不可用（路由层按 503 处理） */
 export class EmailVerificationUnavailableError extends Error {
@@ -100,7 +128,7 @@ export async function storeEmailCode(
 }
 
 /**
- * 校验验证码并在验证通过时一次性作废。
+ * 原子校验验证码并在验证通过时一次性作废。
  * 返回 false 表示验证码不存在、已过期或不匹配（验证码保留，允许用户重试）。
  */
 export async function consumeEmailCode(
@@ -109,21 +137,13 @@ export async function consumeEmailCode(
   code: string
 ): Promise<boolean> {
   const key = codeKey(purpose, email);
-  const expected = Buffer.from(hashEmailCode(code), 'hex');
+  const expectedHash = hashEmailCode(code);
 
   try {
-    const stored = await withRedisTimeout(getRedisClient().get(key));
-    if (!stored) {
-      return false;
-    }
-
-    const actual = Buffer.from(stored, 'hex');
-    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) {
-      return false;
-    }
-
-    await withRedisTimeout(getRedisClient().del(key));
-    return true;
+    const result = await withRedisTimeout(
+      getRedisClient().eval(CONSUME_CODE_LUA, 1, key, expectedHash)
+    );
+    return Number(result) === 1;
   } catch (error) {
     throw asUnavailable(error);
   }
@@ -135,34 +155,32 @@ export type EmailDailyQuotaResult =
   | { status: 'unavailable' };
 
 /**
- * 单邮箱日发码配额：每次调用都计数（与邮箱是否已注册无关），
- * 这样「第 11 次返回 429」对存在与不存在的账号完全一致，不会成为账号枚举旁路。
+ * 单邮箱日发码配额：每次调用都原子计数（先于邮箱存在性校验），
+ * 保证「第 11 次返回 429」对存在与不存在的邮箱表现一致。
  */
 export async function consumeEmailDailyQuota(email: string): Promise<EmailDailyQuotaResult> {
   const key = dailyCountKey(email);
 
   try {
-    const redis = getRedisClient();
-    const count = await withRedisTimeout(redis.incr(key));
-    if (count === 1) {
-      await withRedisTimeout(redis.expire(key, EMAIL_DAILY_WINDOW_SECONDS));
+    const raw = (await withRedisTimeout(
+      getRedisClient().eval(CONSUME_DAILY_QUOTA_LUA, 1, key, EMAIL_DAILY_WINDOW_SECONDS)
+    )) as [number | string, number | string];
+
+    const count = Number(raw?.[0]);
+    const ttl = Number(raw?.[1]);
+
+    if (!Number.isFinite(count)) {
+      return { status: 'unavailable' };
     }
 
     if (count <= EMAIL_DAILY_SEND_LIMIT) {
       return { status: 'allowed' };
     }
 
-    let retryAfter = EMAIL_DAILY_WINDOW_SECONDS;
-    try {
-      const ttl = await withRedisTimeout(redis.ttl(key));
-      if (ttl > 0) {
-        retryAfter = ttl;
-      }
-    } catch {
-      // TTL 读取失败不影响拒绝结论，退回整窗口等待时间
-    }
-
-    return { status: 'exceeded', retryAfter };
+    return {
+      status: 'exceeded',
+      retryAfter: Number.isFinite(ttl) && ttl > 0 ? ttl : EMAIL_DAILY_WINDOW_SECONDS,
+    };
   } catch (error) {
     logger.warn('邮箱日发送配额检查失败（Redis 不可用）', {
       error: error instanceof Error ? error.message : String(error),

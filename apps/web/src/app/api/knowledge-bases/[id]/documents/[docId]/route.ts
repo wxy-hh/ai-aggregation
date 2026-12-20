@@ -12,6 +12,7 @@ import { isProtectedMetadataKey } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
+import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
 
 interface RouteContext {
   params: Promise<{ id: string; docId: string }>;
@@ -77,6 +78,19 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
         deletedAt: new Date(),
       },
     });
+
+    // 软删除文档同时释放其在 @repo/storage 中的文件与转存配图资源，缓解服务器存储压力
+    await reclaimDocumentStorageAssets(
+      [
+        {
+          userId: user.id,
+          sourceType: (existing as { sourceType?: string }).sourceType ?? 'file',
+          storageKey: (existing as { storageKey?: string }).storageKey ?? '',
+          metadata: (existing as { metadata?: unknown }).metadata,
+        },
+      ],
+      { logTag: 'knowledge-bases/documents/[docId]' }
+    );
 
     return createSuccessResponse(null, '文档已删除');
   } catch (error) {

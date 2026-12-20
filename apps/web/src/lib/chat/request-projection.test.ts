@@ -197,4 +197,36 @@ describe('buildChatRequestBody 请求投影（评审 C4）', () => {
       { role: 'system', content: '此前已完成的计划步骤' },
     ]);
   });
+
+  it('notifyFeishuOnComplete 仅在 mode==="send" 且显式开启为 true 时透传给后端', () => {
+    const enabledSend = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '生成海报' }],
+      provider: 'xunfei',
+      thinking: false,
+      agentMode: false,
+      notifyFeishuOnComplete: true,
+    });
+    expect(enabledSend.notifyFeishuOnComplete).toBe(true);
+
+    const enabledReload = buildChatRequestBody({
+      mode: 'reload',
+      messages: [{ role: 'user', content: '生成海报' }],
+      provider: 'xunfei',
+      thinking: false,
+      agentMode: false,
+      notifyFeishuOnComplete: true,
+    });
+    expect(enabledReload.notifyFeishuOnComplete).toBeUndefined();
+
+    const disabledSend = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '生成海报' }],
+      provider: 'xunfei',
+      thinking: false,
+      agentMode: false,
+      notifyFeishuOnComplete: false,
+    });
+    expect(disabledSend.notifyFeishuOnComplete).toBeUndefined();
+  });
 });

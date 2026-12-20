@@ -20,8 +20,8 @@ export const SYSTEM_DERIVED_KEYS = ['sourceType', 'fileName', 'storageKey', 'par
 /** C 层：文档溯源键（BidirectionalProvenance，继承自主表，只读） */
 export const SYSTEM_PROVENANCE_KEYS = ['sourceSessionId', 'sourceArtifactId', 'depositedAt', 'artifactType'] as const;
 
-/** D 层：显式剔除键（ADR-0036 大纲树只存主表，严禁流入切片） */
-export const EXCLUDED_CHUNK_METADATA_KEYS = ['outline'] as const;
+/** D 层：显式剔除键（ADR-0036 大纲树与转存图片资产索引键只留主表，严禁流入切片） */
+export const EXCLUDED_CHUNK_METADATA_KEYS = ['outline', 'storedAssetKeys'] as const;
 
 /**
  * 判断键名是否为系统保护键（B/C/D 层），PATCH 等编辑入口据此拒绝写入
@@ -85,7 +85,7 @@ export function buildChunkInheritedMetadata(facts: ChunkInheritanceFacts): Recor
 export function estimateTokenCount(text: string): number {
   if (!text) return 0;
   // 匹配中文字符及全角标点
-  const chineseChars = text.match(/[一-龥　-〿！-～]/g)?.length || 0;
+  const chineseChars = text.match(/[一-龥\u3000-〿！-～]/g)?.length || 0;
   // 剩余其他字符（英文/数字/空格）
   const otherChars = Math.max(0, text.length - chineseChars);
   return Math.ceil(chineseChars + otherChars / 4);

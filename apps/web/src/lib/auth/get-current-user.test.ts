@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getCurrentUser } from './get-current-user';
 
 beforeAll(() => {
@@ -20,16 +20,18 @@ async function createTestToken(userId: string, role: string): Promise<string> {
   return signAccessToken(userId, role);
 }
 
-describe('getCurrentUser', () => {
-  it('返回包含默认字段的用户上下文', async () => {
-    vi.mocked(prisma.user.findUnique)
-      .mockResolvedValueOnce({ status: 'active' } as any)
-      .mockResolvedValueOnce({
-        id: 'user-1',
-        role: 'user',
-        status: 'active',
-        tokens: 100,
-      } as any);
+describe('getCurrentUser（单次查库鉴权深模块）', () => {
+  beforeEach(() => {
+    vi.mocked(prisma.user.findUnique).mockReset();
+  });
+
+  it('仅查询一次 users 表即返回包含默认字段的用户上下文', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValueOnce({
+      id: 'user-1',
+      role: 'user',
+      status: 'active',
+      tokens: 100,
+    } as never);
 
     const token = await createTestToken('user-1', 'user');
     const req = new Request('http://localhost/api/test', {
@@ -38,6 +40,7 @@ describe('getCurrentUser', () => {
 
     const user = await getCurrentUser(req);
 
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(1);
     expect(user).toEqual({
       id: 'user-1',
       role: 'user',

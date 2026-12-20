@@ -270,7 +270,7 @@ export class QuotaSession {
       const usage = normalizeUsage(ctx.usage);
       await safeRecordAiUsage({
         userId: ctx.userId,
-        feature: ctx.feature ?? 'destiny',
+        feature: ctx.feature ?? 'chat',
         action: ctx.action,
         provider: ctx.provider,
         model: ctx.model,
@@ -318,7 +318,7 @@ export class QuotaSession {
       status: outcome === 'partial' ? 'partial' : 'success',
       metadata: ctx.metadata,
     }, {
-      feature: ctx.feature ?? 'destiny',
+      feature: ctx.feature ?? 'chat',
       provider: ctx.provider,
       model: ctx.model,
       requestId: ctx.requestId,

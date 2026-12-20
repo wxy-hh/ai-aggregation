@@ -29,7 +29,7 @@ export interface SettingsState {
      */
     thinkingModeEnabled: boolean;
 
-    // Actions
+    // 操作方法
     setTheme: (theme: Theme) => void;
     toggleTheme: () => void;
     setLanguage: (language: 'zh-CN' | 'en-US') => void;
@@ -59,21 +59,6 @@ function resolveTheme(theme: Theme): 'light' | 'dark' {
     return theme;
 }
 
-/**
- * 全局明暗切换时释放紫微结果页的手动偏好。
- * 动态 import 避免 settings ↔ ziwei-theme 循环依赖；失败静默（SSR / 未挂载时无副作用）。
- */
-function clearZiweiThemePrefOnSystemChange() {
-    if (typeof window === 'undefined') return;
-    void import('@/stores/ziwei-theme-store')
-        .then(({ useZiweiThemeStore }) => {
-            useZiweiThemeStore.getState().clearPref();
-        })
-        .catch(() => {
-            /* 忽略：开发热更瞬间或包未就绪 */
-        });
-}
-
 // ==================== Store 实现 ====================
 
 export const useSettingsStore = create<SettingsState>()(
@@ -84,19 +69,14 @@ export const useSettingsStore = create<SettingsState>()(
             resolvedTheme: 'light',
             language: 'zh-CN',
             fontSize: 'medium',
-            agentModeEnabled: false,
+            agentModeEnabled: true,
             thinkingModeEnabled: false,
 
             // 设置主题
             setTheme: (theme) => {
-                const prevResolved = get().resolvedTheme;
                 const resolvedTheme = resolveTheme(theme);
                 set({ theme, resolvedTheme });
                 get()._applyTheme(resolvedTheme);
-                // 全局明暗变化时释放紫微结果页手动锁定，重新跟随（暗→夜幕 / 亮→白昼）
-                if (prevResolved !== resolvedTheme) {
-                    clearZiweiThemePrefOnSystemChange();
-                }
             },
 
             // 切换主题（light <-> dark，跳过 system）
@@ -105,7 +85,6 @@ export const useSettingsStore = create<SettingsState>()(
                 const newTheme = resolvedTheme === 'light' ? 'dark' : 'light';
                 set({ theme: newTheme, resolvedTheme: newTheme });
                 get()._applyTheme(newTheme);
-                clearZiweiThemePrefOnSystemChange();
             },
 
             // 设置语言
@@ -145,12 +124,8 @@ export const useSettingsStore = create<SettingsState>()(
                     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
                     const handleChange = (e: MediaQueryListEvent) => {
                         const newResolvedTheme = e.matches ? 'dark' : 'light';
-                        const prevResolved = get().resolvedTheme;
                         set({ resolvedTheme: newResolvedTheme });
                         _applyTheme(newResolvedTheme);
-                        if (prevResolved !== newResolvedTheme) {
-                            clearZiweiThemePrefOnSystemChange();
-                        }
                     };
                     mediaQuery.addEventListener('change', handleChange);
                 }
@@ -170,20 +145,16 @@ export const useSettingsStore = create<SettingsState>()(
         {
             name: 'ai-app-settings', // 本地存储键名
             storage: createJSONStorage(() => localStorage),
-            // 只持久化用户设置，不持久化 resolvedTheme
-            // 只持久化零代价的用户偏好。
-            // agentModeEnabled 刻意不持久化：它一次同时改变模型（更贵）、计费口径与响应延迟，
-            // 属于「有代价的模式」，默认必须回到安全态；且持久化会让第二次起的「开启」不再是
-            // 用户显式动作（与「输入区显式开关」的约定冲突）。
+            // 渐进式工作台规范（ADR-0060）：
+            // agentModeEnabled 默认开启并持久化记忆用户自主切换状态；
+            // 只持久化用户偏好，不持久化 resolvedTheme。
             partialize: (state) => ({
                 theme: state.theme,
                 language: state.language,
                 fontSize: state.fontSize,
+                agentModeEnabled: state.agentModeEnabled,
             }),
             onRehydrateStorage: () => (state) => {
-                // 旧版本可能把 agentModeEnabled: true 写进过 localStorage，
-                // 而 zustand persist 的浅合并会把该值再带进来一次；显式归零保证每次进站都是「关」。
-                state?.setAgentMode(false);
                 // 数据恢复完成后，初始化主题
                 if (state) {
                     // 延迟到下一个 tick，确保 DOM 已准备好

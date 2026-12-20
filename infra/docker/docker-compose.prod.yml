@@ -43,21 +43,54 @@ services:
       timeout: 10s
       retries: 3
 
-  # ---------- Worker（BullMQ）----------
+  # ---------- Worker（BullMQ + 飞书长连接网关）----------
   worker:
     build:
       context: ../../
       dockerfile: apps/worker/Dockerfile
     container_name: ai-worker
     env_file: .env.prod
+    # 本地存储模式（STORAGE_PROVIDER=local）必须与 web 共享此卷；生产多节点推荐启用 STORAGE_PROVIDER=s3。
+    # Worker 通过 Docker 内网调用 Web 执行端点：请在 .env.prod 中设置 WEB_INTERNAL_URL=http://web:3000 与 INTERNAL_CHANNEL_SECRET。
+    # 如需自托管小红书/高防站点抓取 Sidecar（代替或补充 Jina Reader），可使用 `docker compose --profile scraper up -d` 启动下方可选服务，并在 .env.prod 配置：
+    # XHS_DOWNLOADER_API_URL=http://xhs-downloader:5556 与 WEB_SCRAPER_SIDECAR_URL=http://crawl4ai:11235/crawl
+    volumes:
+      - web_public:/app/apps/web/public
     expose:
       - "3001"
     restart: unless-stopped
     networks:
       - ai-net
 
+  # ---------- 可选 Sidecar：小红书解析服务（JoeanAmier/XHS-Downloader）----------
+  xhs-downloader:
+    profiles: ["scraper"]
+    image: joeanamier/xhs-downloader:latest
+    container_name: ai-xhs-downloader
+    command: ["python", "main.py", "api"]
+    volumes:
+      - xhs_downloader_data:/app/Volume
+    expose:
+      - "5556"
+    restart: unless-stopped
+    networks:
+      - ai-net
+
+  # ---------- 可选 Sidecar：通用无头浏览器反爬渲染服务（Crawl4AI）----------
+  crawl4ai:
+    profiles: ["scraper"]
+    image: unclecode/crawl4ai:latest
+    container_name: ai-crawl4ai
+    shm_size: 1g
+    expose:
+      - "11235"
+    restart: unless-stopped
+    networks:
+      - ai-net
+
 volumes:
   web_public:
+  xhs_downloader_data:
 
 networks:
   ai-net:
