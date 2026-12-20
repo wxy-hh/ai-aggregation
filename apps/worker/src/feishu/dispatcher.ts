@@ -44,6 +44,11 @@ import {
   handleFeishuChatResultShortcut,
   type FeishuResultShortcutDeps,
 } from './result-shortcut-service';
+import {
+  handleFeishuBriefingTextFeedback,
+  handleFeishuSubscriptionCommand,
+  type FeishuBriefingServiceDeps,
+} from './subscription-service';
 import type { FeishuBotApi, FeishuMessageBundle } from './types';
 
 export interface FeishuBundleDispatcherDeps
@@ -51,7 +56,8 @@ export interface FeishuBundleDispatcherDeps
     FeishuCorrectionDeps,
     FeishuChatOrchestratorDeps,
     FeishuResultShortcutDeps,
-    FeishuApprovalServiceDeps {
+    FeishuApprovalServiceDeps,
+    FeishuBriefingServiceDeps {
   db?: ChannelDbClient;
   redis?: FeishuRedisLike | null;
   activeRunTracker?: ActiveRunTracker;
@@ -197,6 +203,17 @@ export async function dispatchFeishuBundle(input: {
     return;
   }
 
+  if (route.category === 'subscription_command' && route.subscriptionCommand) {
+    await handleFeishuSubscriptionCommand({
+      binding,
+      bundle,
+      api,
+      command: route.subscriptionCommand,
+      deps,
+    });
+    return;
+  }
+
   if (route.rule === 'R13') {
     if (route.systemShortcut === 'help') {
       await api.replyCard(bundle.primaryMessageId, buildFeishuHelpCard());
@@ -249,6 +266,18 @@ export async function dispatchFeishuBundle(input: {
       binding,
       bundle,
       decision: route.approvalDecision,
+      anchorExternalMessageId: bundle.parentId,
+      api,
+      deps,
+    });
+    return;
+  }
+
+  if (route.category === 'briefing_text_feedback' && route.briefingFeedback && bundle.parentId) {
+    await handleFeishuBriefingTextFeedback({
+      binding,
+      bundle,
+      action: route.briefingFeedback,
       anchorExternalMessageId: bundle.parentId,
       api,
       deps,

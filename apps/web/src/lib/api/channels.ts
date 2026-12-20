@@ -4,10 +4,13 @@
 
 import type {
   ChannelsOverviewResponse,
+  ChannelSubscriptionSummary,
+  CreateChannelSubscriptionInput,
   FeishuChannelSummary,
   FeishuQrSessionCreated,
   FeishuQrSessionPollResult,
   ManualFeishuBindingInput,
+  UpdateChannelSubscriptionInput,
   UpdateFeishuChannelConfigInput,
 } from '@repo/shared';
 import { authFetch } from './client';
@@ -172,4 +175,57 @@ export async function pushMessageToFeishu(
     channelMessageId: string;
     feishuMessageId: string;
   }>(res, '推送到飞书失败');
+}
+
+/** 创建飞书定时简报订阅（支持自然语言一句话或结构化表单） */
+export async function createFeishuSubscription(
+  input: CreateChannelSubscriptionInput
+): Promise<{ subscription: ChannelSubscriptionSummary }> {
+  const res = await authFetch('/api/channels/feishu/subscriptions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return parseChannelResponse<{ subscription: ChannelSubscriptionSummary }>(
+    res,
+    '创建定时简报失败'
+  );
+}
+
+/** 更新飞书定时简报（暂停 / 恢复 / 修改周期或指令） */
+export async function updateFeishuSubscription(
+  id: string,
+  patch: UpdateChannelSubscriptionInput
+): Promise<{ subscription: ChannelSubscriptionSummary }> {
+  const res = await authFetch(`/api/channels/feishu/subscriptions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  return parseChannelResponse<{ subscription: ChannelSubscriptionSummary }>(
+    res,
+    '更新定时简报失败'
+  );
+}
+
+/** 删除飞书定时简报订阅 */
+export async function deleteFeishuSubscription(id: string): Promise<{ deleted: boolean }> {
+  const res = await authFetch(`/api/channels/feishu/subscriptions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return parseChannelResponse<{ deleted: boolean }>(res, '删除定时简报失败');
+}
+
+/** 立即试跑一次飞书定时简报并推送至飞书 */
+export async function runFeishuSubscriptionNow(id: string): Promise<{
+  ok: true;
+  status: 'success' | 'partial' | 'approval_pending';
+  feishuMessageId: string;
+  conversationId: string;
+}> {
+  const res = await authFetch(
+    `/api/channels/feishu/subscriptions/${encodeURIComponent(id)}/run`,
+    { method: 'POST' }
+  );
+  return parseChannelResponse(res, '立即试跑简报失败');
 }

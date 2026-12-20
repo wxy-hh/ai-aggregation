@@ -30,6 +30,7 @@ import {
 import { toast } from 'sonner';
 import type {
   ChannelKnowledgeBaseOption,
+  ChannelSubscriptionSummary,
   FeishuChannelSummary,
 } from '@repo/shared';
 import { Button } from '@/components/ui/button';
@@ -55,6 +56,7 @@ import {
   updateFeishuChannelConfig,
 } from '@/lib/api/channels';
 import { FeishuConnectModal } from './feishu-connect-modal';
+import { ChannelSubscriptionsPanel } from './channel-subscriptions-panel';
 
 const PLANNED_CHANNELS = [
   {
@@ -92,6 +94,7 @@ export function ChannelsWorkspace() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [feishu, setFeishu] = useState<FeishuChannelSummary | null>(null);
   const [knowledgeBases, setKnowledgeBases] = useState<ChannelKnowledgeBaseOption[]>([]);
+  const [subscriptions, setSubscriptions] = useState<ChannelSubscriptionSummary[]>([]);
 
   const [connectOpen, setConnectOpen] = useState(false);
   const [connectMode, setConnectMode] = useState<'qr' | 'manual'>('qr');
@@ -106,6 +109,7 @@ export function ChannelsWorkspace() {
       const data = await fetchChannelsOverview();
       setFeishu(data.feishu);
       setKnowledgeBases(data.knowledgeBases);
+      setSubscriptions(Array.isArray(data.subscriptions) ? data.subscriptions : []);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : '加载消息渠道失败');
     } finally {
@@ -480,6 +484,14 @@ export function ChannelsWorkspace() {
                 </div>
               </div>
             </section>
+          )}
+
+          {feishu && status === 'connected' && (
+            <ChannelSubscriptionsPanel
+              subscriptions={subscriptions}
+              onSubscriptionsChange={setSubscriptions}
+              onRefreshOverview={loadOverview}
+            />
           )}
 
           {/* 可接入渠道区域：未连接时飞书作为主卡入口，多渠道矩阵预留规划中占位 */}

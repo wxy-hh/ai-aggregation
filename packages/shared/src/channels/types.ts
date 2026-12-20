@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ChannelSubscriptionSummary } from './subscriptions';
 
 /** 平台支持的双向消息渠道类型清单（Phase 1 优先落地飞书，预留其余三端） */
 export const CHANNEL_TYPES = ['feishu', 'dingtalk', 'wecom', 'wechat'] as const;
@@ -105,6 +106,7 @@ export interface ChannelKnowledgeBaseOption {
 export interface ChannelsOverviewResponse {
   feishu: FeishuChannelSummary;
   knowledgeBases: ChannelKnowledgeBaseOption[];
+  subscriptions?: ChannelSubscriptionSummary[];
 }
 
 export interface FeishuQrSessionCreated {

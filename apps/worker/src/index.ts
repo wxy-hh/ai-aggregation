@@ -10,9 +10,18 @@ import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo
 import { ragIndexWorker } from './workers/rag-index';
 import { memoryIndexWorker } from './workers/memory-index';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
+import {
+  channelBriefingWorker,
+  registerChannelBriefingSchedule,
+} from './workers/channel-briefing';
 import { FeishuGatewayManager } from './feishu/gateway-manager';
 
-export const activeWorkers = [ragIndexWorker, memoryIndexWorker, maintenanceWorker];
+export const activeWorkers = [
+  ragIndexWorker,
+  memoryIndexWorker,
+  maintenanceWorker,
+  channelBriefingWorker,
+];
 
 let isRunning = false;
 let heartbeatTimer: NodeJS.Timeout | null = null;
@@ -133,6 +142,16 @@ async function main() {
       // 定时清理属维护动作，注册失败只告警不拖垮 Worker；下次重启会重新 upsert 调度
       logger.error(
         '注册维护任务调度失败',
+        error instanceof Error ? error : new Error(String(error))
+      );
+    }
+
+    try {
+      await registerChannelBriefingSchedule();
+    } catch (error) {
+      // 定时简报调度注册失败只告警不阻塞主进程启动
+      logger.error(
+        '注册定时简报巡检调度失败',
         error instanceof Error ? error : new Error(String(error))
       );
     }

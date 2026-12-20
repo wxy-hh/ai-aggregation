@@ -9,6 +9,11 @@
  */
 
 import type { FeishuApprovalCardCallbackValue } from './types';
+import type {
+  ChannelSubscriptionFeedbackAction,
+  ChannelSubscriptionSummary,
+  FeishuBriefingCardCallbackValue,
+} from './subscriptions';
 
 export const FEISHU_CARD_SUMMARY_MAX_CHARS = 180 as const;
 export const FEISHU_CARD_INLINE_MAX_CHARS = 350 as const;
@@ -365,7 +370,7 @@ function makeCallbackButton(input: {
   elementId: string;
   text: string;
   type: 'primary' | 'danger' | 'default';
-  value: FeishuApprovalCardCallbackValue;
+  value: FeishuApprovalCardCallbackValue | FeishuBriefingCardCallbackValue;
 }): Record<string, unknown> {
   return {
     tag: 'button',
@@ -705,7 +710,7 @@ export function buildFeishuHelpCard(): FeishuCardJson {
       '1. **随手入库**：直接转发文件、图片截图、链接或合并转发（3.5s 内多图自动合并）即可存入默认知识库；\n' +
         '2. **图文与外部工具**：直接提需求，或调用你在工作台配置并启用的 Webhook / MCP 工具，外部写操作会弹出审批卡片等你拍板；\n' +
         '3. **聊天流轻改与回执**：引用卡片回复修改意见产出 `v2` 新卡，也可回复「发纯文本 / 发原图 / 存一下 / 移到某库 / 撤回」或对审批卡回复「批准 / 拒绝」；\n' +
-        '4. **速查指令**：发送「知识库」查看名下全部库名与文档数量，点击卡片按钮直达 Web 工作台精修。'
+        '4. **速查与定时订阅**：发送「知识库」查看库列表，「我的订阅」管理简报；也可直接说「每周五 17:00 汇总本周资料推给我」创建周期简报。'
     ),
   ]);
 }
@@ -971,3 +976,212 @@ export function buildFeishuKbListCard(input: {
 
 export const FEISHU_VOICE_FALLBACK_TEXT =
   '暂不支持直接处理语音消息，请使用飞书自带的「语音转文字」发送，我就能立刻为你入库或生成图文啦。';
+
+// ==================== 场景 4：订阅式定时简报卡片（ADR-0095） ====================
+
+/** 格式化东八区简报时间展示（MM-DD HH:mm） */
+function formatBriefingTimeLabel(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '待调度';
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+/** 构造定时简报交付卡片（含「有帮助 / 噪音 / 暂停订阅」三按钮回调与反馈完成态替换） */
+export function buildFeishuBriefingCard(input: {
+  subscriptionId: string;
+  subscriptionTitle: string;
+  scheduleLabel: string;
+  copyText: string;
+  images: FeishuCardImageItem[];
+  citations?: string[];
+  conversationId?: string | null;
+  publicBaseUrl?: string | null;
+  outcome?: 'success' | 'partial';
+  feedbackState?: 'helpful' | 'noise' | 'paused' | null;
+}): FeishuCardJson {
+  const section = buildChatContentSection({
+    copyText: input.copyText,
+    images: input.images,
+  });
+
+  const elements: Array<Record<string, unknown>> = [
+    makeGreyNoteElement(`⏰ 定时简报 · ${input.scheduleLabel}`),
+    ...section.elements,
+  ];
+
+  if (input.citations && input.citations.length > 0) {
+    elements.push(makeGreyNoteElement(`引用来源：${input.citations.slice(0, 3).join(' · ')}`));
+  }
+
+  if (input.feedbackState === 'helpful') {
+    elements.push(makeGreyNoteElement('👍 已记录反馈：有帮助，后续将继续按你的偏好为你精炼。'));
+  } else if (input.feedbackState === 'noise') {
+    elements.push(
+      makeGreyNoteElement('👎 已记录反馈：偏向噪音，可在「我的订阅」或 Web 渠道页调整简报要求。')
+    );
+  } else if (input.feedbackState === 'paused') {
+    elements.push(
+      makeGreyNoteElement('⏸️ 已暂停该定时订阅，发送「恢复订阅」或前往 Web「消息渠道」可随时重启。')
+    );
+  } else {
+    elements.push({
+      tag: 'column_set',
+      flex_mode: 'none',
+      horizontal_spacing: '8px',
+      columns: [
+        {
+          tag: 'column',
+          width: 'weighted',
+          weight: 1,
+          elements: [
+            makeCallbackButton({
+              elementId: 'briefing_helpful',
+              text: '👍 有帮助',
+              type: 'primary',
+              value: {
+                v: 1,
+                kind: 'briefing',
+                action: 'helpful',
+                subscriptionId: input.subscriptionId,
+              },
+            }),
+          ],
+        },
+        {
+          tag: 'column',
+          width: 'weighted',
+          weight: 1,
+          elements: [
+            makeCallbackButton({
+              elementId: 'briefing_noise',
+              text: '👎 噪音',
+              type: 'default',
+              value: {
+                v: 1,
+                kind: 'briefing',
+                action: 'noise',
+                subscriptionId: input.subscriptionId,
+              },
+            }),
+          ],
+        },
+        {
+          tag: 'column',
+          width: 'weighted',
+          weight: 1,
+          elements: [
+            makeCallbackButton({
+              elementId: 'briefing_pause',
+              text: '⏸️ 暂停订阅',
+              type: 'danger',
+              value: {
+                v: 1,
+                kind: 'briefing',
+                action: 'pause',
+                subscriptionId: input.subscriptionId,
+              },
+            }),
+          ],
+        },
+      ],
+    });
+    elements.push(
+      makeGreyNoteElement('如按钮未响应，可引用本卡回复「有帮助」「噪音」或「暂停订阅」。')
+    );
+  }
+
+  if (input.conversationId) {
+    elements.push(
+      makeActionLinkButton(
+        '去工作台精修',
+        buildCrossEndChatUrl(input.conversationId, input.publicBaseUrl)
+      )
+    );
+  }
+
+  const card = createCard(
+    input.outcome === 'partial' ? 'orange' : 'green',
+    `📬 定时简报 · ${input.subscriptionTitle}`,
+    elements
+  );
+  return fitCardWithinByteBudget(
+    card,
+    section.panelMarkdownNode,
+    section.fullMarkdown,
+    section.charCount
+  );
+}
+
+/** 构造我的定时订阅列表卡片 */
+export function buildFeishuSubscriptionListCard(input: {
+  subscriptions: ChannelSubscriptionSummary[];
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  const manageUrl = joinPublicUrl('/channels', input.publicBaseUrl);
+  if (input.subscriptions.length === 0) {
+    return createCard('blue', '⏰ 我的定时简报（暂无）', [
+      makeMarkdownElement(
+        '当前还没有配置定时简报。\n\n你可以直接在聊天发一句话创建，例如：\n• `每周五 17:00 汇总我本周入库的资料和工作台产出推给我`\n• `每天 09:00 结合知识库追踪竞品动态并给 3 条判断`'
+      ),
+      makeActionLinkButton('去消息渠道配置', manageUrl),
+    ]);
+  }
+
+  const lines = input.subscriptions.map((sub, idx) => {
+    const statusLabel = sub.status === 'active' ? '运行中' : '已暂停';
+    const nextLabel =
+      sub.status === 'active' ? ` · 下次 ${formatBriefingTimeLabel(sub.nextRunAt)}` : '';
+    const feedbackNote =
+      sub.helpfulCount + sub.noiseCount > 0
+        ? ` · 👍${sub.helpfulCount}/👎${sub.noiseCount}`
+        : '';
+    return `${idx + 1}. **${sub.title}**（${sub.scheduleLabel} · ${statusLabel}${nextLabel}${feedbackNote}）`;
+  });
+
+  return createCard('blue', `⏰ 我的定时简报（${input.subscriptions.length}/5）`, [
+    makeMarkdownElement(lines.join('\n')),
+    makeGreyNoteElement(
+      '快捷指令：发送「暂停订阅 第1个」「恢复订阅 第1个」「立即执行订阅 第1个」或「删除订阅 第1个」。'
+    ),
+    makeActionLinkButton('去消息渠道管理', manageUrl),
+  ]);
+}
+
+/** 构造新订阅创建成功确认卡片 */
+export function buildFeishuSubscriptionCreatedCard(input: {
+  subscription: ChannelSubscriptionSummary;
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  const manageUrl = joinPublicUrl('/channels', input.publicBaseUrl);
+  return createCard('green', `✅ 已开启定时简报 · ${input.subscription.title}`, [
+    makeMarkdownElement(
+      `**推送周期**：${input.subscription.scheduleLabel}（东八区）\n` +
+        `**下次触达**：${formatBriefingTimeLabel(input.subscription.nextRunAt)}\n` +
+        `**任务指令**：${truncateCardSummary(input.subscription.prompt, 120)}`
+    ),
+    makeGreyNoteElement('发送「我的订阅」可随时查看列表、暂停或立即试跑。'),
+    makeActionLinkButton('去消息渠道管理', manageUrl),
+  ]);
+}
+
+/** 构造连续失败 3 次自动暂停告警橙卡 */
+export function buildFeishuSubscriptionAutoPausedCard(input: {
+  title: string;
+  reason: string;
+  publicBaseUrl?: string | null;
+}): FeishuCardJson {
+  const manageUrl = joinPublicUrl('/channels', input.publicBaseUrl);
+  return createCard('orange', `⏸️ 定时简报已自动暂停 · ${input.title}`, [
+    makeMarkdownElement(
+      `该订阅已连续 **3 次** 执行失败，为避免重复消耗额度或打扰，系统已自动暂停推送。\n\n**最近原因**：${input.reason}\n\n确认问题解决后，可在飞书发送「恢复订阅 ${input.title}」或前往 Web「消息渠道」重新开启。`
+    ),
+    makeActionLinkButton('前往消息渠道恢复', manageUrl),
+  ]);
+}

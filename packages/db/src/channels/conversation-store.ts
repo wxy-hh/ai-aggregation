@@ -57,7 +57,9 @@ export interface UpsertChannelSessionAnchorInput {
     | 'approval_executing'
     | 'approval_executed'
     | 'approval_rejected'
-    | 'approval_expired';
+    | 'approval_expired'
+    | 'briefing_delivered'
+    | 'briefing_feedback_done';
   conversationId?: string | null;
   channelMessageId?: string | null;
   kbId?: string | null;

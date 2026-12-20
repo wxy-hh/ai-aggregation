@@ -55,6 +55,7 @@ model User {
   channelBindings          UserChannelBinding[]
   channelConversations     ChannelConversation[]
   channelSessionAnchors    ChannelSessionAnchor[]
+  channelSubscriptions     ChannelSubscription[]
   @@map("users")
 }
 
@@ -943,7 +944,7 @@ model ChannelSessionAnchor {
   channelType       String   @map("channel_type")
   externalMessageId String   @map("external_message_id")
   externalChatId    String   @map("external_chat_id")
-  anchorType        String   @map("anchor_type") // "ingest_pending" | "ingest_success" | "ingest_failed" | "ingest_dedup" | "ingest_undone" | "chat_result" | "chat_partial" | "chat_failed" | "approval_pending" | "approval_executing" | "approval_executed" | "approval_rejected" | "approval_expired"
+  anchorType        String   @map("anchor_type") // "ingest_pending" | "ingest_success" | "ingest_failed" | "ingest_dedup" | "ingest_undone" | "chat_result" | "chat_partial" | "chat_failed" | "approval_pending" | "approval_executing" | "approval_executed" | "approval_rejected" | "approval_expired" | "briefing_delivered" | "briefing_feedback_done"
   conversationId    String?  @map("conversation_id")
   channelMessageId  String?  @map("channel_message_id")
   kbId              String?  @map("kb_id")
@@ -960,6 +961,38 @@ model ChannelSessionAnchor {
   @@index([userId, channelType, externalChatId])
   @@index([conversationId])
   @@map("channel_session_anchors")
+}
+
+// 渠道订阅式定时简报与主动触达配置表 (PRD-06 Phase 2B / ADR-0095)
+model ChannelSubscription {
+  id                  String    @id @default(cuid())
+  userId              String    @map("user_id")
+  channelType         String    @default("feishu") @map("channel_type")
+  title               String
+  prompt              String    @db.Text
+  frequency           String    // "daily" | "weekdays" | "weekly"
+  dayOfWeek           Int?      @map("day_of_week") // weekly 时有效：0(周日)..6(周六)
+  hour                Int
+  minute              Int       @default(0)
+  timezone            String    @default("Asia/Shanghai")
+  targetChatId        String?   @map("target_chat_id") // 可选指定群聊/私聊，空则发用户本人私聊
+  status              String    @default("active") // "active" | "paused"
+  pauseReason         String?   @map("pause_reason") @db.Text
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  helpfulCount        Int       @default(0) @map("helpful_count")
+  noiseCount          Int       @default(0) @map("noise_count")
+  lastRunAt           DateTime? @map("last_run_at")
+  lastRunStatus       String?   @map("last_run_status") // "success" | "partial" | "approval_pending" | "failed"
+  lastError           String?   @map("last_error") @db.Text
+  nextRunAt           DateTime  @map("next_run_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, channelType, createdAt])
+  @@index([status, nextRunAt])
+  @@map("channel_subscriptions")
 }
 
 

@@ -29,6 +29,10 @@ import {
   type FeishuApprovalServiceDeps,
   type FeishuRawCardActionEvent,
 } from './approval-service';
+import {
+  handleFeishuBriefingCardCallback,
+  type FeishuBriefingServiceDeps,
+} from './subscription-service';
 import { createFeishuBotApi } from './feishu-api';
 import { FeishuDebounceBundler } from './debounce-bundler';
 import { dispatchFeishuBundle, type FeishuBundleDispatcherDeps } from './dispatcher';
@@ -79,6 +83,7 @@ export interface FeishuGatewayManagerOptions {
   healthIntervalMs?: number;
   dispatcherDeps?: FeishuBundleDispatcherDeps;
   approvalDeps?: FeishuApprovalServiceDeps;
+  briefingDeps?: FeishuBriefingServiceDeps;
 }
 
 interface ManagedConnection {
@@ -323,16 +328,26 @@ export class FeishuGatewayManager {
     }
 
     const redis = this.getRedis();
+    const actionKind = (rawEvent?.action?.value as { kind?: unknown } | undefined)?.kind;
     const handleFn =
       this.options.handleCardActionFn ??
-      ((params) =>
-        handleFeishuApprovalCardCallback({
+      ((params) => {
+        if (actionKind === 'briefing') {
+          return handleFeishuBriefingCardCallback({
+            ...params,
+            deps: {
+              ...(this.options.briefingDeps ?? {}),
+            },
+          });
+        }
+        return handleFeishuApprovalCardCallback({
           ...params,
           deps: {
             redis,
             ...(this.options.approvalDeps ?? {}),
           },
-        }));
+        });
+      });
 
     try {
       return await handleFn({

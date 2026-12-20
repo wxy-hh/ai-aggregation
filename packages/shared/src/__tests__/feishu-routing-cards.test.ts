@@ -9,17 +9,22 @@ import {
   buildFeishuApprovalExpiredCard,
   buildFeishuApprovalPendingCard,
   buildFeishuApprovalRejectedCard,
+  buildFeishuBriefingCard,
   buildFeishuChatPartialCard,
   buildFeishuChatSuccessCard,
   buildFeishuHelpCard,
   buildFeishuIngestFailedCard,
   buildFeishuIngestSuccessCard,
+  buildFeishuSubscriptionAutoPausedCard,
+  buildFeishuSubscriptionCreatedCard,
+  buildFeishuSubscriptionListCard,
   checkOwnerOnlyGroupGuard,
   extractUrlsFromText,
   formatFeishuPlainCopyText,
   matchKnowledgeBaseByName,
   measureFeishuCardPayloadBytes,
   parseApprovalTextDecision,
+  parseBriefingTextFeedback,
   resolveChannelSessionMount,
   routeFeishuInboundBundle,
   truncateCardSummary,
@@ -858,5 +863,171 @@ describe('飞书 Interactive Card JSON 2.0 渲染契约', () => {
     });
     expect(textApproveRoute.category).toBe('approval_text_decision');
     expect(textApproveRoute.approvalDecision).toBe('approve');
+  });
+});
+
+describe('飞书 Phase 2B 定时简报卡片、列表卡与文字兜底路由', () => {
+  it('简报卡片包含三按钮回调载荷，并在反馈/暂停后切换为只读确认态', () => {
+    const initial = buildFeishuBriefingCard({
+      subscriptionId: 'sub_1',
+      subscriptionTitle: '每周AI产品复盘',
+      scheduleLabel: '每周五 17:00',
+      copyText: '本周共新增 4 篇资料并生成 2 份分析文案。',
+      images: [{ feishuImgKey: 'img_b1' }],
+      citations: ['竞品观察.md'],
+      conversationId: 'conv-brief-1',
+      publicBaseUrl: 'https://www.chunfen.ink',
+      outcome: 'success',
+    });
+
+    const initialJson = JSON.stringify(initial);
+    expect(initial.header.template).toBe('green');
+    expect(initialJson).toContain('"kind":"briefing"');
+    expect(initialJson).toContain('"action":"helpful"');
+    expect(initialJson).toContain('"action":"noise"');
+    expect(initialJson).toContain('"action":"pause"');
+    expect(initialJson).toContain('"subscriptionId":"sub_1"');
+    expect(initialJson).toContain('/chat?historyId=conv-brief-1');
+
+    const helpfulDone = buildFeishuBriefingCard({
+      subscriptionId: 'sub_1',
+      subscriptionTitle: '每周AI产品复盘',
+      scheduleLabel: '每周五 17:00',
+      copyText: '正文回顾',
+      images: [],
+      feedbackState: 'helpful',
+    });
+    expect(JSON.stringify(helpfulDone)).toContain('已记录反馈：有帮助');
+    expect(JSON.stringify(helpfulDone)).not.toContain('briefing_helpful');
+
+    const partialPaused = buildFeishuBriefingCard({
+      subscriptionId: 'sub_1',
+      subscriptionTitle: '每周AI产品复盘',
+      scheduleLabel: '每周五 17:00',
+      copyText: '部分完成正文',
+      images: [],
+      outcome: 'partial',
+      feedbackState: 'paused',
+    });
+    expect(partialPaused.header.template).toBe('orange');
+    expect(JSON.stringify(partialPaused)).toContain('已暂停该定时订阅');
+  });
+
+  it('列表卡、创建确认卡、连续失败自动暂停橙卡与帮助卡格式正确', () => {
+    const emptyList = buildFeishuSubscriptionListCard({
+      subscriptions: [],
+      publicBaseUrl: 'https://www.chunfen.ink',
+    });
+    expect(JSON.stringify(emptyList)).toContain('暂无');
+
+    const filledList = buildFeishuSubscriptionListCard({
+      subscriptions: [
+        {
+          id: 'sub_1',
+          channelType: 'feishu',
+          title: '行业早报',
+          prompt: '每日行业总结',
+          frequency: 'daily',
+          dayOfWeek: null,
+          hour: 9,
+          minute: 0,
+          timezone: 'Asia/Shanghai',
+          scheduleLabel: '每天 09:00',
+          status: 'active',
+          pauseReason: null,
+          consecutiveFailures: 0,
+          helpfulCount: 2,
+          noiseCount: 1,
+          lastRunAt: null,
+          lastRunStatus: null,
+          lastError: null,
+          nextRunAt: '2026-12-18T01:00:00.000Z',
+          createdAt: '2026-12-17T00:00:00.000Z',
+          updatedAt: '2026-12-17T00:00:00.000Z',
+        },
+      ],
+      publicBaseUrl: 'https://www.chunfen.ink',
+    });
+    expect(JSON.stringify(filledList)).toContain('1/5');
+    expect(JSON.stringify(filledList)).toContain('行业早报');
+    expect(JSON.stringify(filledList)).toContain('👍2/👎1');
+
+    const createdCard = buildFeishuSubscriptionCreatedCard({
+      subscription: {
+        id: 'sub_1',
+        channelType: 'feishu',
+        title: '行业早报',
+        prompt: '每日行业总结',
+        frequency: 'daily',
+        dayOfWeek: null,
+        hour: 9,
+        minute: 0,
+        timezone: 'Asia/Shanghai',
+        scheduleLabel: '每天 09:00',
+        status: 'active',
+        pauseReason: null,
+        consecutiveFailures: 0,
+        helpfulCount: 0,
+        noiseCount: 0,
+        lastRunAt: null,
+        lastRunStatus: null,
+        lastError: null,
+        nextRunAt: '2026-12-18T01:00:00.000Z',
+        createdAt: '2026-12-17T00:00:00.000Z',
+        updatedAt: '2026-12-17T00:00:00.000Z',
+      },
+    });
+    expect(createdCard.header.template).toBe('green');
+
+    const autoPaused = buildFeishuSubscriptionAutoPausedCard({
+      title: '行业早报',
+      reason: '飞书渠道已断开',
+    });
+    expect(autoPaused.header.template).toBe('orange');
+    expect(JSON.stringify(autoPaused)).toContain('连续 **3 次** 执行失败');
+
+    expect(JSON.stringify(buildFeishuHelpCard())).toContain('我的订阅');
+  });
+
+  it('引用简报卡片文字兜底路由与非引用态自然语言订阅路由精准分发', () => {
+    expect(parseBriefingTextFeedback('有帮助', 'briefing_delivered')).toBe('helpful');
+    expect(parseBriefingTextFeedback('噪音', 'briefing_delivered')).toBe('noise');
+    expect(parseBriefingTextFeedback('暂停订阅', 'briefing_delivered')).toBe('pause');
+    // 已反馈态仍命中兜底分流以触发幂等提示，避免落入常规对话；非简报锚点严格返回 null
+    expect(parseBriefingTextFeedback('有帮助', 'briefing_feedback_done')).toBe('helpful');
+    expect(parseBriefingTextFeedback('有帮助', 'chat_result')).toBeNull();
+
+    const feedbackRoute = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '有帮助' }],
+      combinedText: '有帮助',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+      replyToAnchorType: 'briefing_delivered',
+    });
+    expect(feedbackRoute.rule).toBe('R12');
+    expect(feedbackRoute.category).toBe('briefing_text_feedback');
+    expect(feedbackRoute.briefingFeedback).toBe('helpful');
+
+    const cmdRoute = routeFeishuInboundBundle({
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      bindingExternalUserId: 'ou_owner',
+      items: [{ kind: 'text', text: '我的订阅' }],
+      combinedText: '我的订阅',
+      urls: [],
+      hasFile: false,
+      imageCount: 0,
+      hasMergeForward: false,
+      hasAudio: false,
+    });
+    expect(cmdRoute.rule).toBe('R13');
+    expect(cmdRoute.category).toBe('subscription_command');
+    expect(cmdRoute.subscriptionCommand).toEqual({ kind: 'list' });
   });
 });

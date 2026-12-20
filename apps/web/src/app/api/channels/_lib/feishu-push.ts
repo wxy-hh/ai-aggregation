@@ -65,7 +65,7 @@ export type PushWebMessageResult =
 const FEISHU_OPEN_API_BASE = 'https://open.feishu.cn/open-apis';
 
 /** 默认远程图片下载器：强制走 SSRF 防护客户端 guardedFetch */
-async function defaultDownloadImage(
+export async function defaultDownloadImage(
   url: string
 ): Promise<{ buffer: Uint8Array; contentType?: string } | null> {
   const res = await guardedFetch(url);
@@ -77,7 +77,7 @@ async function defaultDownloadImage(
 }
 
 /** 尝试校验证明非内网后下载远程生图并上传至飞书换取 image_key */
-async function uploadRemoteImageToFeishu(
+export async function uploadRemoteImageToFeishu(
   url: string,
   tenantAccessToken: string,
   fetchFn: typeof fetch,

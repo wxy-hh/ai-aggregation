@@ -5,6 +5,11 @@
  */
 
 import type { ChannelKnowledgeBaseOption } from './types';
+import {
+  parseNaturalSubscriptionCommand,
+  type ChannelSubscriptionFeedbackAction,
+  type ParsedSubscriptionCommand,
+} from './subscriptions';
 
 export type FeishuInboundMessageKind = 'text' | 'post' | 'image' | 'file' | 'merge_forward' | 'audio';
 
@@ -42,6 +47,8 @@ export type FeishuRouteCategory =
   | 'correction_ingest'
   | 'shortcut_chat_result'
   | 'approval_text_decision'
+  | 'briefing_text_feedback'
+  | 'subscription_command'
   | 'shortcut_system'
   | 'unsupported_voice';
 
@@ -58,7 +65,9 @@ export type FeishuReplyAnchorType =
   | 'approval_executing'
   | 'approval_executed'
   | 'approval_rejected'
-  | 'approval_expired';
+  | 'approval_expired'
+  | 'briefing_delivered'
+  | 'briefing_feedback_done';
 
 export interface FeishuRouteItem {
   kind: FeishuInboundMessageKind;
@@ -120,6 +129,10 @@ export interface FeishuRouteDecision {
   chatResultShortcut?: ChatResultShortcutAction;
   /** 引用审批卡回复文字兜底的决策动作（批准 / 拒绝） */
   approvalDecision?: 'approve' | 'reject';
+  /** 引用简报卡回复文字兜底的反馈动作（有帮助 / 噪音 / 暂停订阅） */
+  briefingFeedback?: ChannelSubscriptionFeedbackAction;
+  /** 飞书聊天流自然语言定时简报订阅指令 */
+  subscriptionCommand?: ParsedSubscriptionCommand;
   systemShortcut?: SystemShortcutAction;
   strippedText: string;
   urls: string[];
@@ -468,6 +481,33 @@ export function parseApprovalTextDecision(
   return null;
 }
 
+const BRIEFING_ANCHOR_TYPES = new Set<FeishuReplyAnchorType>([
+  'briefing_delivered',
+  'briefing_feedback_done',
+]);
+
+/** 解析引用定时简报卡片的文字兜底反馈动作（有帮助 / 噪音 / 暂停订阅） */
+export function parseBriefingTextFeedback(
+  text: string,
+  anchorType: FeishuReplyAnchorType
+): ChannelSubscriptionFeedbackAction | null {
+  if (!BRIEFING_ANCHOR_TYPES.has(anchorType)) {
+    return null;
+  }
+  const normalized = text.trim().replace(/[。.!！?？\s]+$/gu, '');
+  if (!normalized) return null;
+  if (/^(?:有帮助|有用|不错|挺好|好|赞|👍)$/u.test(normalized)) {
+    return 'helpful';
+  }
+  if (/^(?:噪音|没用|无用|不需要|打扰|👎)$/u.test(normalized)) {
+    return 'noise';
+  }
+  if (/^(?:暂停订阅|停止订阅|取消订阅|别发了|停发|暂停)$/u.test(normalized)) {
+    return 'pause';
+  }
+  return null;
+}
+
 /** 从带 URL 的消息中剥离 URL 后的其余提示语（兼容 HTML 实体版与已截断链接） */
 function stripUrlsFromText(text: string, urls: string[]): string {
   let result = text;
@@ -570,9 +610,24 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
         urls: input.urls,
       };
     }
+
+    const briefingFeedback = parseBriefingTextFeedback(trimmedText, input.replyToAnchorType);
+    if (briefingFeedback) {
+      return {
+        rule: 'R12',
+        category: 'briefing_text_feedback',
+        ownerGuard,
+        matchedKb: null,
+        alsoIngestInBackground: false,
+        isInImageTextEditRequest: false,
+        briefingFeedback,
+        strippedText: trimmedText,
+        urls: input.urls,
+      };
+    }
   }
 
-  // R13：无媒体纯文本系统速查
+  // R13：无媒体纯文本系统速查与自然语言定时简报订阅指令
   if (!input.hasFile && input.imageCount === 0 && !input.hasMergeForward && input.urls.length === 0) {
     const sysShortcut = parseSystemShortcut(trimmedText);
     if (sysShortcut) {
@@ -587,6 +642,23 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
         strippedText: trimmedText,
         urls: [],
       };
+    }
+
+    if (!input.replyToAnchorType) {
+      const subscriptionCommand = parseNaturalSubscriptionCommand(trimmedText);
+      if (subscriptionCommand) {
+        return {
+          rule: 'R13',
+          category: 'subscription_command',
+          ownerGuard,
+          matchedKb: null,
+          alsoIngestInBackground: false,
+          isInImageTextEditRequest: false,
+          subscriptionCommand,
+          strippedText: trimmedText,
+          urls: [],
+        };
+      }
     }
 
     // R10（显式引用「入库失败红卡」补救）：允许任意长度粘贴正文（排除短单行追问与句首对话指令）

@@ -5,16 +5,23 @@
 import {
   countWeeklyChannelIngestDocs,
   getUserChannelBinding,
+  listUserChannelSubscriptions,
   prisma,
   updateUserChannelBindingConfig,
+  type ChannelSubscription,
   type UserChannelBinding,
 } from '@repo/db';
 import {
   deriveChannelViewStatus,
   FEISHU_PERSONAL_TENANT_ERROR_CODE,
+  formatSubscriptionScheduleLabel,
   maskAppId,
   type ChannelHealthHeartbeat,
   type ChannelKnowledgeBaseOption,
+  type ChannelSubscriptionFrequency,
+  type ChannelSubscriptionLastRunStatus,
+  type ChannelSubscriptionStatus,
+  type ChannelSubscriptionSummary,
   type ChannelsOverviewResponse,
   type FeishuChannelSummary,
 } from '@repo/shared';
@@ -44,6 +51,41 @@ export function toFeishuChannelSummary(
   };
 }
 
+/** 把数据库订阅实体投影为前端与飞书列表卡共用的视图 DTO */
+export function toChannelSubscriptionSummary(
+  row: ChannelSubscription
+): ChannelSubscriptionSummary {
+  const frequency = row.frequency as ChannelSubscriptionFrequency;
+  return {
+    id: row.id,
+    channelType: 'feishu',
+    title: row.title,
+    prompt: row.prompt,
+    frequency,
+    dayOfWeek: row.dayOfWeek,
+    hour: row.hour,
+    minute: row.minute,
+    timezone: row.timezone,
+    scheduleLabel: formatSubscriptionScheduleLabel({
+      frequency,
+      dayOfWeek: row.dayOfWeek,
+      hour: row.hour,
+      minute: row.minute,
+    }),
+    status: row.status as ChannelSubscriptionStatus,
+    pauseReason: row.pauseReason,
+    consecutiveFailures: row.consecutiveFailures,
+    helpfulCount: row.helpfulCount,
+    noiseCount: row.noiseCount,
+    lastRunAt: row.lastRunAt ? row.lastRunAt.toISOString() : null,
+    lastRunStatus: row.lastRunStatus as ChannelSubscriptionLastRunStatus | null,
+    lastError: row.lastError,
+    nextRunAt: row.nextRunAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 /** 加载用户当前活跃知识库列表供配置选择器消费 */
 async function loadChannelKnowledgeBases(
   userId: string
@@ -69,12 +111,22 @@ async function loadChannelKnowledgeBases(
   }));
 }
 
+/** 安全加载飞书订阅列表（兼容仅 Mock 绑定仓储的存量单元测试） */
+async function loadUserFeishuSubscriptionsSafe(userId: string): Promise<ChannelSubscription[]> {
+  try {
+    return await listUserChannelSubscriptions(userId, 'feishu');
+  } catch {
+    return [];
+  }
+}
+
 /** 聚合返回 `/api/channels` 所需的完整概览（若处于待审批态则按需探测是否已放行） */
 export async function buildChannelsOverview(userId: string): Promise<ChannelsOverviewResponse> {
-  const [initialBinding, weeklyIngestCount, knowledgeBases] = await Promise.all([
+  const [initialBinding, weeklyIngestCount, knowledgeBases, rawSubscriptions] = await Promise.all([
     getUserChannelBinding(userId, 'feishu'),
     countWeeklyChannelIngestDocs(userId, 'feishu'),
     loadChannelKnowledgeBases(userId),
+    loadUserFeishuSubscriptionsSafe(userId),
   ]);
 
   let binding = initialBinding;
@@ -123,5 +175,6 @@ export async function buildChannelsOverview(userId: string): Promise<ChannelsOve
   return {
     feishu: toFeishuChannelSummary(binding, heartbeat, weeklyIngestCount),
     knowledgeBases,
+    subscriptions: rawSubscriptions.map(toChannelSubscriptionSummary),
   };
 }

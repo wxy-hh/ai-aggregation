@@ -12,6 +12,10 @@ const mockBindManual = vi.fn();
 const mockUpdateConfig = vi.fn();
 const mockSendTest = vi.fn();
 const mockUnbind = vi.fn();
+const mockCreateSub = vi.fn();
+const mockUpdateSub = vi.fn();
+const mockDeleteSub = vi.fn();
+const mockRunSub = vi.fn();
 
 vi.mock('@/lib/api/channels', () => ({
   fetchChannelsOverview: (...args: unknown[]) => mockFetchOverview(...args),
@@ -21,6 +25,10 @@ vi.mock('@/lib/api/channels', () => ({
   updateFeishuChannelConfig: (...args: unknown[]) => mockUpdateConfig(...args),
   sendFeishuTestMessage: (...args: unknown[]) => mockSendTest(...args),
   unbindFeishuChannel: (...args: unknown[]) => mockUnbind(...args),
+  createFeishuSubscription: (...args: unknown[]) => mockCreateSub(...args),
+  updateFeishuSubscription: (...args: unknown[]) => mockUpdateSub(...args),
+  deleteFeishuSubscription: (...args: unknown[]) => mockDeleteSub(...args),
+  runFeishuSubscriptionNow: (...args: unknown[]) => mockRunSub(...args),
 }));
 
 vi.mock('qrcode', () => ({
@@ -87,6 +95,8 @@ describe('/channels 工作台四态与扫码五态交互', () => {
     expect(screen.getByText('个人微信')).toBeInTheDocument();
     // 绝不渲染原型预览用的手动状态切换器
     expect(screen.queryByText(/演示状态切换|切换状态/i)).not.toBeInTheDocument();
+    // 未连接时不渲染定时简报管理区
+    expect(screen.queryByTestId('channel-subscriptions-panel')).not.toBeInTheDocument();
   });
 
   it('打开扫码弹窗后展示二维码、倒计时与配对码，并支持折叠手动接入及 21001 拦截提示', async () => {
@@ -146,6 +156,31 @@ describe('/channels 工作台四态与扫码五态交互', () => {
     mockFetchOverview.mockResolvedValue({
       feishu: connectedSummary,
       knowledgeBases: BASE_KBS,
+      subscriptions: [
+        {
+          id: 'sub_ws_1',
+          channelType: 'feishu',
+          title: '每周竞品复盘',
+          prompt: '汇总本周资料与竞品变化',
+          frequency: 'weekly',
+          dayOfWeek: 5,
+          hour: 17,
+          minute: 0,
+          timezone: 'Asia/Shanghai',
+          scheduleLabel: '每周五 17:00',
+          status: 'active',
+          pauseReason: null,
+          consecutiveFailures: 0,
+          helpfulCount: 1,
+          noiseCount: 0,
+          lastRunAt: null,
+          lastRunStatus: null,
+          lastError: null,
+          nextRunAt: '2026-12-18T09:00:00.000Z',
+          createdAt: '2026-12-17T00:00:00.000Z',
+          updatedAt: '2026-12-17T00:00:00.000Z',
+        },
+      ],
     });
     mockUpdateConfig.mockResolvedValueOnce({
       feishu: { ...connectedSummary, defaultKbId: 'kb_2' },
@@ -160,6 +195,9 @@ describe('/channels 工作台四态与扫码五态交互', () => {
       expect(screen.getByText('cli_a1****7890', { exact: false })).toBeInTheDocument();
       expect(screen.getByTestId('channels-remote-approval-banner')).toBeInTheDocument();
       expect(screen.getByRole('link', { name: '管理外部工具' })).toHaveAttribute('href', '/tools');
+      expect(screen.getByTestId('channel-subscriptions-panel')).toBeInTheDocument();
+      expect(screen.getByTestId('subscriptions-count-badge')).toHaveTextContent('1 / 5');
+      expect(screen.getByText('每周竞品复盘')).toBeInTheDocument();
     });
 
     // 实时切换默认知识库并在途禁用选择器
