@@ -200,6 +200,9 @@ describe('/channels 工作台四态与扫码五态交互', () => {
       expect(screen.getByText('每周竞品复盘')).toBeInTheDocument();
     });
 
+    // 长连接在线时不得显示「当前不可用」提示条
+    expect(screen.queryByTestId('feishu-unavailable-notice')).not.toBeInTheDocument();
+
     // 实时切换默认知识库并在途禁用选择器
     let resolveKbPatch!: (v: unknown) => void;
     mockUpdateConfig.mockReturnValueOnce(new Promise((r) => (resolveKbPatch = r)));
@@ -250,6 +253,8 @@ describe('/channels 工作台四态与扫码五态交互', () => {
     await waitFor(() => {
       expect(screen.getByTestId('feishu-status-badge')).toHaveTextContent('待管理员审批');
     });
+    // 待审批态不得渲染「当前不可用」提示条（该提示条仅属于已授权但长连接未就绪）
+    expect(screen.queryByTestId('feishu-unavailable-notice')).not.toBeInTheDocument();
     unmount();
 
     mockFetchOverview.mockResolvedValueOnce({
@@ -274,6 +279,8 @@ describe('/channels 工作台四态与扫码五态交互', () => {
       expect(screen.getByTestId('feishu-status-badge')).toHaveTextContent('已断开');
       expect(screen.getByText(/应用凭据已重置，请重新扫码/)).toBeInTheDocument();
     });
+    // 已断开态不得渲染「当前不可用」提示条（该提示条仅属于已授权但长连接未就绪）
+    expect(screen.queryByTestId('feishu-unavailable-notice')).not.toBeInTheDocument();
   });
 
   it('首屏加载提示、加载失败重试恢复与非法同步时间兜底显示', async () => {
@@ -302,9 +309,16 @@ describe('/channels 工作台四态与扫码五态交互', () => {
       knowledgeBases: BASE_KBS,
     });
     await waitFor(() => {
-      expect(screen.getByTestId('feishu-status-badge')).toHaveTextContent('已授权 · 等待长连接就绪');
+      expect(screen.getByTestId('feishu-status-badge')).toHaveTextContent('已授权 · 长连接未就绪');
+      expect(screen.getByTestId('feishu-status-badge')).toHaveTextContent('当前不可用');
       expect(screen.getByText(/最近同步：尚未同步/)).toBeInTheDocument();
     });
+
+    // 长连接未就绪时必须明示当前不可用并给出排查方向
+    expect(screen.getByTestId('feishu-unavailable-notice')).toHaveTextContent('当前不可用');
+    expect(screen.getByTestId('feishu-unavailable-notice')).toHaveTextContent(
+      '请确认 Worker 服务已启动'
+    );
 
     // 有效 ISO 时间在 24 小时制下不含 上午/下午
     mockFetchOverview.mockResolvedValueOnce({

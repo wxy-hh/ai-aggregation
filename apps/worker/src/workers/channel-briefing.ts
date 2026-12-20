@@ -133,6 +133,10 @@ export const channelBriefingWorker = new Worker(
     return processChannelBriefingTick();
   },
   {
+    // 必须关闭 autorun：构造期自动 run 会让 isRunning() 恒为 true，
+    // 从而命中 index.ts 的「先关闭再 run」分支并在已关闭连接上二次 run，
+    // 抛出未监听的 error 事件导致 Worker 进程崩溃、飞书长连接无从建立。
+    autorun: false,
     connection: resolveBullMQConnectionOptions(process.env),
     concurrency: 1,
   }

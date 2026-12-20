@@ -174,7 +174,7 @@ export function ChannelsWorkspace() {
   return (
     <div
       data-testid="channels-workspace"
-      className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+      className="mx-auto min-h-full w-full max-w-5xl overflow-y-auto overflow-x-hidden custom-scrollbar px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
     >
       {/* 页头：无 eyebrow 标签，标题独立承担视觉层级 */}
       <header className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -245,16 +245,23 @@ export function ChannelsWorkspace() {
                       {status === 'connected' && (
                         <span
                           data-testid="feishu-status-badge"
-                          className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300"
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold',
+                            feishu.connectionOnline
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'
+                              : 'bg-amber-500/10 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'
+                          )}
                         >
                           <span
                             aria-hidden="true"
                             className={cn(
                               'h-2 w-2 rounded-full',
-                              feishu.connectionOnline ? 'bg-emerald-500' : 'bg-emerald-400'
+                              feishu.connectionOnline ? 'bg-emerald-500' : 'bg-amber-500'
                             )}
                           />
-                          {feishu.connectionOnline ? '实时在线' : '已授权 · 等待长连接就绪'}
+                          {feishu.connectionOnline
+                            ? '实时在线'
+                            : '已授权 · 长连接未就绪（当前不可用）'}
                         </span>
                       )}
 
@@ -371,6 +378,17 @@ export function ChannelsWorkspace() {
               {status === 'disconnected' && (
                 <div className="mt-4 rounded-2xl border border-rose-500/25 bg-rose-500/10 p-4 text-sm text-rose-700 dark:text-rose-200">
                   断连原因：{feishu.disconnectReason || '长连接异常中断或应用凭证已失效，请重新连接授权。'}
+                </div>
+              )}
+
+              {/* 已授权但长连接未就绪：当前收不到飞书消息，需说明排查方向 */}
+              {status === 'connected' && !feishu.connectionOnline && (
+                <div
+                  data-testid="feishu-unavailable-notice"
+                  className="mt-4 rounded-2xl border border-amber-500/25 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200"
+                >
+                  当前不可用：飞书长连接尚未就绪，机器人暂时收不到你发来的消息。请确认 Worker 服务已启动（本地执行
+                  pnpm dev），稍后点击「刷新状态」复查。
                 </div>
               )}
 
