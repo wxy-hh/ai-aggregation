@@ -1,0 +1,19 @@
+# Docker 构建上下文排除规则
+#
+# 与 .gitignore 的关键项保持一致：这些目录既不该进镜像，也会让构建上下文膨胀数 GB。
+# 2026-12-20 发布事故：仓库缺少本文件，`COPY . .` 把宿主机 1.8GB 的 node_modules
+# 整份拷进镜像层，构建在服务器上耗尽磁盘（no space left on device）而失败。
+
+node_modules
+**/node_modules
+
+.next/
+.next-qa-build/
+.turbo/
+.codegraph*
+.scratch/
+tmp-arch/
+worktrees/
+coverage/
+*.log
+.DS_Store
