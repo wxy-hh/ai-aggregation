@@ -17,3 +17,9 @@ worktrees/
 coverage/
 *.log
 .DS_Store
+# 构建产物与增量编译状态：宿主机上的陈旧 dist 会被 COPY . . 带进镜像，
+# 且对应的 tsbuildinfo 会让镜像内的 tsc 认为已是最新而跳过编译，
+# 结果镜像里的 dist 缺文件、worker 启动即崩（ERR_MODULE_NOT_FOUND）。
+dist/
+**/dist/
+*.tsbuildinfo
