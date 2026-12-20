@@ -24,7 +24,12 @@ import type {
   KnowledgeFaqMatchDecision,
 } from '../../faq-match-policy';
 import type { RerankProvider } from '@repo/providers';
-import { RAG_RERANK_CONFIG, type RetrievedChunk, type CitationAnchor } from '@repo/shared';
+import {
+  RAG_RERANK_CONFIG,
+  matchKnowledgeBaseByName,
+  type RetrievedChunk,
+  type CitationAnchor,
+} from '@repo/shared';
 import { applyCrossEncoderRerank } from '@/lib/rag/rerank-policy';
 
 export const knowledgeSearchParametersSchema = z.object({
@@ -36,7 +41,13 @@ export const knowledgeSearchParametersSchema = z.object({
   knowledgeBaseId: z
     .string()
     .optional()
-    .describe('可选指定的知识库 ID；若未指定则自动在当前用户的所有可用知识库中检索'),
+    .describe('可选指定的知识库 ID（只接受 ID）；若未指定则自动在当前用户的所有可用知识库中检索'),
+  knowledgeBaseName: z
+    .string()
+    .optional()
+    .describe(
+      '可选指定的知识库名称（按名称模糊匹配定位到唯一知识库）。用户按名称提问时（如「飞书笔记里有什么」「工程文档有哪些文档」）必须传本参数；库名不是检索关键词，库里正文通常根本不出现库名'
+    ),
   headingPath: z
     .string()
     .max(300, '章节路径最多 300 字符')
@@ -81,7 +92,7 @@ export interface KnowledgeSearchDeps {
 }
 
 /** 默认查询用户可用知识库列表 */
-async function defaultFindKnowledgeBases(
+export async function defaultFindKnowledgeBases(
   userId: string
 ): Promise<Array<{ id: string; name: string }>> {
   return prisma.knowledgeBase.findMany({
@@ -95,8 +106,7 @@ async function defaultFindKnowledgeBases(
 async function defaultVerifyKnowledgeBase(
   userId: string,
   knowledgeBaseId: string
-): Promise<{ id: string; name: string } | null> {
-  const kb = await prisma.knowledgeBase.findUnique({
+): Promise<{ id: string; name: string } | null> {  const kb = await prisma.knowledgeBase.findUnique({
     where: { id: knowledgeBaseId },
     select: { id: true, name: true, userId: true, status: true },
   });
@@ -123,13 +133,22 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
       '在知识库私有文档中检索最相关的切片内容以辅助回答事实性问题。',
       '注意：此工具为只读检索工具，不会修改任何知识库数据。',
       '当问题涉及特定专业领域、企业制度、历史知识或私有文档事实时，应优先调用此工具。',
+      '用户按知识库名称提问时（如「飞书笔记里有什么」「工程文档有哪些文档」），必须传 knowledgeBaseName=库名；knowledgeBaseId 只接受 ID。库名不是检索关键词：库里正文通常根本不出现库名，拿库名当 query 检索必然零命中。',
       '支持指定 headingPath 章节路径进行精准定向检索或章节连续通读；支持传入 filter 进行标签与年份前置收敛。',
     ].join(''),
     parameters: knowledgeSearchParametersSchema,
     execute: async (params: Record<string, unknown>, context) => {
       const { userId } = context;
       const parsed = knowledgeSearchParametersSchema.parse(params);
-      const { query = '', knowledgeBaseId, headingPath, documentId, topK: inputTopK, filter } = parsed;
+      const {
+        query = '',
+        knowledgeBaseId,
+        knowledgeBaseName,
+        headingPath,
+        documentId,
+        topK: inputTopK,
+        filter,
+      } = parsed;
 
       const trimmedQuery = query.trim();
       const isSequentialChapterMode = Boolean(headingPath && (trimmedQuery === '' || trimmedQuery === '*'));
@@ -146,6 +165,9 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
 
       // 2. 确定检索知识库目标范围
       let targetKnowledgeBaseIds: Array<{ id: string; name: string }> = [];
+      // 用户显式限定了范围（按 ID 或按名称）时记下解析后的库 id：FAQ 口径必须与之一致，
+      // 否则 FAQ 政策会退回「用户最近 3 个库」，把别的库的权威问答注入本轮回答
+      let scopedKnowledgeBaseId: string | undefined;
 
       if (knowledgeBaseId) {
         // 用户显式指定了知识库：执行强越权校验 (QA-010)
@@ -158,6 +180,34 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           };
         }
         targetKnowledgeBaseIds = [verified];
+        scopedKnowledgeBaseId = verified.id;
+      } else if (knowledgeBaseName && knowledgeBaseName.trim()) {
+        // 按名称寻址：库名不在索引正文里，只能由名称解析到库。命中后再走一次归属校验 (QA-010)
+        const trimmedName = knowledgeBaseName.trim();
+        const userKbs = await findKbsFn(userId);
+        const matched = matchKnowledgeBaseByName(trimmedName, userKbs, 0.8);
+        if (!matched) {
+          const available = userKbs.map((kb) => `《${kb.name}》`).join('、');
+          return {
+            ok: true,
+            contentForModel:
+              `未找到名为《${trimmedName}》的知识库。` +
+              (available
+                ? `当前可用的知识库有：${available}。请改用以上库名重新调用本工具。`
+                : '当前您名下没有任何可用知识库。'),
+            summaryForDisplay: '未找到该知识库',
+          };
+        }
+        const verified = await verifyKbFn(userId, matched.kbId);
+        if (!verified) {
+          return {
+            ok: false,
+            contentForModel: `指定的知识库不存在或您无权访问（knowledgeBaseName: ${trimmedName}）。请勿继续重试此库。`,
+            summaryForDisplay: '指定的知识库不存在或无权访问',
+          };
+        }
+        targetKnowledgeBaseIds = [verified];
+        scopedKnowledgeBaseId = verified.id;
       } else {
         // 未指定知识库：检索当前用户名下所有可用库（最多 3 库并发，防过度扩散）
         const userKbs = await findKbsFn(userId);
@@ -207,7 +257,7 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                 form: 'context-injection',
                 userId,
                 query: trimmedQuery,
-                ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+                ...(scopedKnowledgeBaseId ? { knowledgeBaseId: scopedKnowledgeBaseId } : {}),
               })
             : Promise.resolve(null),
         ]);

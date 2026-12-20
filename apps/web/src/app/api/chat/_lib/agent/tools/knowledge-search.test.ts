@@ -863,6 +863,200 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     expect(result.contentForModel).toContain('1–3 个工作日。');
   });
 
+  it('20. 按知识库名称寻址：传 knowledgeBaseName 只检索该库，不混入其它库', async () => {
+    const kbs = [
+      { id: 'kb-feishu', name: '飞书笔记' },
+      { id: 'kb-eng', name: '工程文档' },
+    ];
+    const mockRetrieval = vi.fn().mockImplementation(async ({ knowledgeBaseId }) => ({
+      query: '技巧',
+      preparedLexicalQuery: '技巧',
+      topK: 5,
+      chunks: [
+        createMockChunk({ chunkId: `chunk-${knowledgeBaseId}`, content: `切片-${knowledgeBaseId}` }),
+      ],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 5,
+      stats: {
+        embeddingDurationMs: 1,
+        denseDurationMs: 1,
+        lexicalDurationMs: 1,
+        fusionDurationMs: 1,
+        totalDurationMs: 5,
+      },
+    }));
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue(kbs),
+      verifyKnowledgeBaseFn: vi.fn(async (_userId: string, id: string) => {
+        const hit = kbs.find((kb) => kb.id === id);
+        return hit ?? null;
+      }),
+    });
+
+    const result = await tool.execute(
+      { query: '技巧', knowledgeBaseName: '飞书笔记' },
+      mockContext
+    );
+
+    expect(mockRetrieval).toHaveBeenCalledTimes(1);
+    expect((mockRetrieval.mock.calls[0][0] as { knowledgeBaseId: string }).knowledgeBaseId).toBe(
+      'kb-feishu'
+    );
+    expect(result.contentForModel).toContain('切片-kb-feishu');
+    expect(result.contentForModel).not.toContain('切片-kb-eng');
+  });
+
+  it('21. 库名对不上时明确提示并列出可用库名，且不检索任何库', async () => {
+    const mockRetrieval = vi.fn();
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-feishu', name: '飞书笔记' }]),
+    });
+
+    const result = await tool.execute(
+      { query: '技巧', knowledgeBaseName: '不存在的库' },
+      mockContext
+    );
+
+    expect(mockRetrieval).not.toHaveBeenCalled();
+    expect(result.ok).toBe(true);
+    expect(result.contentForModel).toContain('未找到');
+    expect(result.contentForModel).toContain('《飞书笔记》');
+  });
+
+  it('22. 库名命中但归属校验不通过时拒绝访问，且不检索任何库', async () => {
+    const mockRetrieval = vi.fn();
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-feishu', name: '飞书笔记' }]),
+      verifyKnowledgeBaseFn: vi.fn().mockResolvedValue(null),
+    });
+
+    const result = await tool.execute(
+      { query: '技巧', knowledgeBaseName: '飞书笔记' },
+      mockContext
+    );
+
+    expect(mockRetrieval).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    expect(result.contentForModel).toContain('无权访问');
+  });
+
+  it('23. 库名与库 ID 同时传入时以 ID 为准，名称不参与解析', async () => {
+    const mockRetrieval = vi.fn().mockImplementation(async ({ knowledgeBaseId }) => ({
+      query: '技巧',
+      preparedLexicalQuery: '技巧',
+      topK: 5,
+      chunks: [
+        createMockChunk({ chunkId: `chunk-${knowledgeBaseId}`, content: `切片-${knowledgeBaseId}` }),
+      ],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 5,
+      stats: {
+        embeddingDurationMs: 1,
+        denseDurationMs: 1,
+        lexicalDurationMs: 1,
+        fusionDurationMs: 1,
+        totalDurationMs: 5,
+      },
+    }));
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-feishu', name: '飞书笔记' }]),
+      verifyKnowledgeBaseFn: vi.fn(async (_userId: string, id: string) =>
+        id === 'kb-explicit' ? { id: 'kb-explicit', name: '工程文档' } : null
+      ),
+    });
+
+    const result = await tool.execute(
+      { query: '技巧', knowledgeBaseId: 'kb-explicit', knowledgeBaseName: '飞书笔记' },
+      mockContext
+    );
+
+    expect(mockRetrieval).toHaveBeenCalledTimes(1);
+    expect((mockRetrieval.mock.calls[0][0] as { knowledgeBaseId: string }).knowledgeBaseId).toBe(
+      'kb-explicit'
+    );
+    expect(result.contentForModel).toContain('切片-kb-explicit');
+    expect(result.contentForModel).not.toContain('切片-kb-feishu');
+  });
+
+  it('24. 按库名寻址时 FAQ 口径也限定在该库，不得注入别的库的权威问答', async () => {
+    const mockMatchFaq = vi.fn().mockResolvedValue({
+      kind: 'no-match',
+      reason: 'below-threshold',
+    });
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '技巧',
+      preparedLexicalQuery: '技巧',
+      topK: 5,
+      chunks: [],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 5,
+      stats: {
+        embeddingDurationMs: 1,
+        denseDurationMs: 1,
+        lexicalDurationMs: 1,
+        fusionDurationMs: 1,
+        totalDurationMs: 5,
+      },
+    });
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-feishu', name: '飞书笔记' }]),
+      verifyKnowledgeBaseFn: vi.fn(async (_userId: string, id: string) =>
+        id === 'kb-feishu' ? { id: 'kb-feishu', name: '飞书笔记' } : null
+      ),
+      matchFaqFn: mockMatchFaq,
+    });
+
+    await tool.execute({ query: '技巧', knowledgeBaseName: '飞书笔记' }, mockContext);
+
+    expect(mockMatchFaq).toHaveBeenCalledTimes(1);
+    const policyInput = mockMatchFaq.mock.calls[0]?.[0] as { knowledgeBaseId?: string };
+    // 必须带上解析后的库 id：否则 FAQ 政策会退回「用户最近 3 个库」，把别的库的权威问答注入本轮
+    expect(policyInput.knowledgeBaseId).toBe('kb-feishu');
+  });
+
+  it('25. 未限定知识库时 FAQ 口径不携带库 id，维持「FAQ 可独立命中另一库」的既有语义', async () => {
+    const mockMatchFaq = vi.fn().mockResolvedValue({
+      kind: 'no-match',
+      reason: 'below-threshold',
+    });
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '技巧',
+      preparedLexicalQuery: '技巧',
+      topK: 5,
+      chunks: [],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 5,
+      stats: {
+        embeddingDurationMs: 1,
+        denseDurationMs: 1,
+        lexicalDurationMs: 1,
+        fusionDurationMs: 1,
+        totalDurationMs: 5,
+      },
+    });
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '飞书笔记' }]),
+      matchFaqFn: mockMatchFaq,
+    });
+
+    await tool.execute({ query: '技巧' }, mockContext);
+
+    expect(mockMatchFaq).toHaveBeenCalledTimes(1);
+    const policyInput = mockMatchFaq.mock.calls[0]?.[0] as { knowledgeBaseId?: string };
+    // 未限定范围时不得夹带库 id，否则会悄悄把 FAQ 口径收窄到某一个库
+    expect(policyInput.knowledgeBaseId).toBeUndefined();
+  });
+
   it('19. FAQ 政策异常时普通文档切片仍返回', async () => {
     const mockRetrieval = vi.fn().mockResolvedValue({
       query: '制度',

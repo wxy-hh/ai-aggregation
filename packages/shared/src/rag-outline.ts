@@ -41,7 +41,13 @@ export const knowledgeOutlineParametersSchema = z.object({
   knowledgeBaseId: z
     .string()
     .optional()
-    .describe('可选指定的知识库 ID；若未提供则检索当前用户所有可用知识库中的文档大纲'),
+    .describe('可选指定的知识库 ID（只接受 ID）；若未提供则检索当前用户所有可用知识库中的文档大纲'),
+  knowledgeBaseName: z
+    .string()
+    .optional()
+    .describe(
+      '可选指定的知识库名称（按名称模糊匹配定位到唯一知识库）。用户按名称提问时（如「飞书笔记里有哪些文档」）必须传本参数；库名不是知识库 ID，也不是检索关键词'
+    ),
   documentId: z
     .string()
     .optional()
