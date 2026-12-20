@@ -8,6 +8,7 @@ import type { UserChannelBinding } from '@repo/db';
 import {
   buildFeishuHelpCard,
   buildFeishuKbListCard,
+  FEISHU_SESSION_CONTINUE_WINDOW_MS,
   FEISHU_VOICE_FALLBACK_TEXT,
   routeFeishuInboundBundle,
   type FeishuReplyAnchorType,
@@ -327,6 +328,39 @@ export async function dispatchFeishuBundle(input: {
           });
         },
       },
+    });
+    return;
+  }
+
+  if (route.rule === 'R16') {
+    // 「最近一条产出」按完成时间取最近 10 分钟内的那张卡（chat_result / chat_partial）
+    const latestOutput = await db.channelSessionAnchor.findFirst({
+      where: {
+        userId: binding.userId,
+        channelType: 'feishu',
+        externalChatId: bundle.chatId,
+        anchorType: { in: ['chat_result', 'chat_partial'] },
+        createdAt: { gte: new Date(Date.now() - FEISHU_SESSION_CONTINUE_WINDOW_MS) },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { externalMessageId: true },
+    });
+
+    // 超窗（10 分钟内无产出）：给引导提示，不写入任何内容，也不进入对话编排
+    if (!latestOutput) {
+      await api.replyText(
+        bundle.primaryMessageId,
+        '最近 10 分钟没有可存的内容。长按要存的那张卡片 → 回复「存一下」即可存入知识库。'
+      );
+      return;
+    }
+    await handleFeishuChatResultShortcut({
+      binding,
+      bundle,
+      route,
+      anchorExternalMessageId: latestOutput.externalMessageId,
+      api,
+      deps,
     });
     return;
   }

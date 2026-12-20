@@ -15,6 +15,7 @@ import {
   buildFileStorageKey,
   buildUrlStorageKey,
   collectDocumentStorageKeys,
+  type FeishuCardCallbackResponse,
   type FeishuRouteDecision,
 } from '@repo/shared';
 import { guardedFetch, validateUrlLiteral } from '@repo/shared/server';
@@ -23,6 +24,7 @@ import {
   moveDocumentToKnowledgeBase,
   prisma,
   softDeleteUserDocument,
+  transitionUserChannelSessionAnchor,
   updateUserChannelSessionAnchor,
   type ChannelDbClient,
   type UserChannelBinding,
@@ -39,6 +41,7 @@ import {
 } from '../workers/rag-index/web-article-fetcher';
 import { mirrorArticleImagesToStorage } from '../workers/rag-index/article-image-mirror';
 import type { FeishuBotApi, FeishuMessageBundle } from './types';
+import type { FeishuRawCardActionEvent } from './approval-service';
 
 export interface FeishuCorrectionDeps {
   db?: ChannelDbClient;
@@ -64,6 +67,200 @@ interface PendingReplacePayload {
 
 function sha256Hex(buf: Buffer | string): string {
   return createHash('sha256').update(buf).digest('hex');
+}
+
+/** 撤回软删结果：供慢步骤（存储回收与卡片改灰）复用 */
+interface IngestWithdrawalDeletion {
+  documentName: string;
+  knowledgeBaseName: string;
+  storageKey?: string | null;
+  sourceType?: string | null;
+  metadata?: unknown;
+}
+
+/**
+ * 撤回第一步：软删入库文档（幂等 —— 重复撤回会命中「已删除」并返回失败）
+ */
+async function softDeleteIngestedDocument(
+  binding: UserChannelBinding,
+  anchor: { id: string; docId: string | null },
+  db: ChannelDbClient
+): Promise<
+  { ok: true; deleted: IngestWithdrawalDeletion } | { ok: false; message: string }
+> {
+  if (!anchor.docId) {
+    return {
+      ok: false,
+      message: '未找到该卡片对应的有效入库文档记录，请确认引用的卡片尚未被清理。',
+    };
+  }
+
+  const delRes = await softDeleteUserDocument(
+    { userId: binding.userId, documentId: anchor.docId },
+    db
+  );
+  if (!delRes.ok) {
+    return { ok: false, message: delRes.message };
+  }
+
+  return {
+    ok: true,
+    deleted: {
+      documentName: delRes.documentName,
+      knowledgeBaseName: delRes.knowledgeBaseName,
+      storageKey: delRes.storageKey,
+      sourceType: delRes.sourceType,
+      metadata: delRes.metadata,
+    },
+  };
+}
+
+/**
+ * 撤回第二步：回收对象存储资源 + 原卡改灰
+ *
+ * 含对象存储删除等慢步骤：卡片按钮通道（3 秒同步约束）把它放后台执行。
+ * 锚点迁移由调用方负责（文字通道用无条件更新，按钮通道用 CAS），避免此处与调用方语义打架。
+ */
+async function finalizeIngestedWithdrawal(input: {
+  binding: UserChannelBinding;
+  anchor: { id: string; externalMessageId: string };
+  api: FeishuBotApi;
+  db: ChannelDbClient;
+  storage?: StorageProvider;
+  deleted: IngestWithdrawalDeletion;
+}): Promise<void> {
+  const { binding, anchor, api, db, deleted } = input;
+
+  // 撤回即释放该文档在对象存储中的源正文、衍生正文与转存配图资源
+  if (deleted.storageKey) {
+    const keysToReclaim = collectDocumentStorageKeys({
+      userId: binding.userId,
+      sourceType: deleted.sourceType || 'file',
+      storageKey: deleted.storageKey,
+      metadata: deleted.metadata,
+    });
+    if (keysToReclaim.length > 0) {
+      try {
+        const storage = input.storage ?? createStorageProvider();
+        if (typeof storage.delete === 'function') {
+          await Promise.allSettled(keysToReclaim.map((key) => storage.delete(key)));
+        }
+      } catch {
+        // 存储清理失败不阻断撤回回执
+      }
+    }
+  }
+
+  await api.patchCard(
+    anchor.externalMessageId,
+    buildFeishuIngestUndoneCard({
+      title: deleted.documentName.replace(/\.md$/, ''),
+      kbName: deleted.knowledgeBaseName,
+    })
+  );
+}
+
+/**
+ * 处理飞书入库绿卡「撤回」按钮回调（`card.action.trigger`，3 秒内同步返回 Toast）
+ *
+ * 回调载荷无参数：以卡片消息 ID 反查锚点取文档 ID，属主强校验 Fail-Closed。
+ */
+export async function handleFeishuIngestUndoCardCallback(input: {
+  binding: UserChannelBinding;
+  rawEvent: FeishuRawCardActionEvent;
+  api: FeishuBotApi;
+  deps?: FeishuCorrectionDeps;
+}): Promise<FeishuCardCallbackResponse> {
+  const { binding, rawEvent, api } = input;
+  const deps = input.deps ?? {};
+  const db = deps.db ?? prisma;
+
+  // 属主强校验 Fail-Closed：仅绑定账号本人可撤回自己的入库内容
+  const ownerOpenId = binding.externalUserId?.trim() ?? '';
+  const operatorOpenId = rawEvent.operator?.open_id?.trim() ?? '';
+  if (!ownerOpenId || !operatorOpenId || operatorOpenId !== ownerOpenId) {
+    return {
+      toast: { type: 'warning', content: '仅绑定账号本人可撤回入库内容。' },
+    };
+  }
+
+  const externalMessageId =
+    rawEvent.context?.open_message_id?.trim() || rawEvent.open_message_id?.trim() || '';
+  if (!externalMessageId) {
+    return { toast: { type: 'error', content: '缺少卡片消息标识，无法撤回。' } };
+  }
+
+  const anchor = await getUserChannelSessionAnchor(
+    binding.userId,
+    'feishu',
+    externalMessageId,
+    db
+  );
+  if (!anchor) {
+    return { toast: { type: 'warning', content: '未找到对应的入库记录。' } };
+  }
+  if (anchor.anchorType === 'ingest_undone') {
+    return { toast: { type: 'info', content: '这条已经撤回过了。' } };
+  }
+  if (anchor.anchorType !== 'ingest_success' || !anchor.docId) {
+    return { toast: { type: 'warning', content: '该卡片不是入库成功记录，无法撤回。' } };
+  }
+
+  // 先软删文档、再迁锚点：与 R11 文字撤回保持同一失败语义 —— 软删阶段失败时锚点不变，用户仍可重试
+  const softDeleted = await softDeleteIngestedDocument(binding, anchor, db);
+  if (!softDeleted.ok) {
+    // 文档已不存在：若锚点已是已撤回态则按幂等回执，否则如实报告失败
+    const latest = await getUserChannelSessionAnchor(
+      binding.userId,
+      'feishu',
+      externalMessageId,
+      db
+    );
+    if (latest?.anchorType === 'ingest_undone') {
+      return { toast: { type: 'info', content: '这条已经撤回过了。' } };
+    }
+    return { toast: { type: 'error', content: softDeleted.message } };
+  }
+
+  // CAS 迁移锚点：并发点击时只有一方能把锚点推进到已撤回态
+  let alreadyUndone = false;
+  try {
+    const cas = await transitionUserChannelSessionAnchor(
+      {
+        userId: binding.userId,
+        channelType: 'feishu',
+        externalMessageId,
+        expectedAnchorTypes: ['ingest_success'],
+        nextAnchorType: 'ingest_undone',
+      },
+      db
+    );
+    alreadyUndone = !cas.updated;
+  } catch {
+    // 锚点迁移失败不阻断撤回：文档已软删，卡片仍需改灰
+    alreadyUndone = false;
+  }
+
+  // 慢步骤（存储回收与卡片改灰）放后台，保证 3 秒内同步返回 Toast
+  void finalizeIngestedWithdrawal({
+    binding,
+    anchor,
+    api,
+    db,
+    storage: deps.storage,
+    deleted: softDeleted.deleted,
+  }).catch(() => undefined);
+
+  if (alreadyUndone) {
+    return { toast: { type: 'info', content: '这条已经撤回过了。' } };
+  }
+
+  return {
+    toast: {
+      type: 'success',
+      content: `已从《${softDeleted.deleted.knowledgeBaseName}》撤回《${softDeleted.deleted.documentName}》。`,
+    },
+  };
 }
 
 /** 处理引用入库卡片的 R11 纠错与覆盖更新动作 */
@@ -100,50 +297,31 @@ export async function handleFeishuIngestCorrection(input: {
 
   // 1. 撤回 / 删除入库
   if (action.type === 'withdraw') {
-    const delRes = await softDeleteUserDocument(
-      { userId: binding.userId, documentId: anchor.docId },
-      db
-    );
-    if (!delRes.ok) {
-      await api.replyText(bundle.primaryMessageId, delRes.message);
+    const softDeleted = await softDeleteIngestedDocument(binding, anchor, db);
+    if (!softDeleted.ok) {
+      await api.replyText(bundle.primaryMessageId, softDeleted.message);
       return;
     }
 
-    // 撤回即释放该文档在对象存储中的源正文、衍生正文与转存配图资源
-    if (delRes.storageKey) {
-      const keysToReclaim = collectDocumentStorageKeys({
-        userId: binding.userId,
-        sourceType: delRes.sourceType || 'file',
-        storageKey: delRes.storageKey,
-        metadata: delRes.metadata,
-      });
-      if (keysToReclaim.length > 0) {
-        try {
-          const storage = deps.storage ?? createStorageProvider();
-          if (typeof storage.delete === 'function') {
-            await Promise.allSettled(keysToReclaim.map((key) => storage.delete(key)));
-          }
-        } catch {
-          // 存储清理失败不阻断撤回回执
-        }
-      }
-    }
-
-    await api.patchCard(
-      anchor.externalMessageId,
-      buildFeishuIngestUndoneCard({
-        title: delRes.documentName.replace(/\.md$/, ''),
-        kbName: delRes.knowledgeBaseName,
-      })
+    await updateUserChannelSessionAnchor(
+      binding.userId,
+      anchor.id,
+      { anchorType: 'ingest_undone' },
+      db
     );
 
-    await updateUserChannelSessionAnchor(binding.userId, anchor.id, {
-      anchorType: 'ingest_undone',
-    }, db);
+    await finalizeIngestedWithdrawal({
+      binding,
+      anchor,
+      api,
+      db,
+      storage: deps.storage,
+      deleted: softDeleted.deleted,
+    });
 
     await api.replyText(
       bundle.primaryMessageId,
-      `已从《${delRes.knowledgeBaseName}》撤回《${delRes.documentName}》，原卡片已同步更新。`
+      `已从《${softDeleted.deleted.knowledgeBaseName}》撤回《${softDeleted.deleted.documentName}》，原卡片已同步更新。`
     );
     return;
   }

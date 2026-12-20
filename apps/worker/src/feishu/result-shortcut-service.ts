@@ -75,6 +75,25 @@ async function resolveAnchorFullCopyText(
   return dbArtifactBody || dbContent || trimmedMeta;
 }
 
+/**
+ * 列出可用知识库（默认库置顶，最多 8 个），用于显式目的地未匹配时引导用户重打
+ */
+async function listSelectableKnowledgeBases(
+  userId: string,
+  defaultKbId: string | null,
+  db: ChannelDbClient
+): Promise<Array<{ id: string; name: string }>> {
+  const rows = await db.knowledgeBase.findMany({
+    where: { userId, status: 'active' },
+    orderBy: { updatedAt: 'desc' },
+    take: 20,
+    select: { id: true, name: true },
+  });
+  const defaultKb = defaultKbId ? rows.find((kb) => kb.id === defaultKbId) : undefined;
+  const others = rows.filter((kb) => kb.id !== defaultKbId);
+  return (defaultKb ? [defaultKb, ...others] : others).slice(0, 8);
+}
+
 /** 处理引用图文结果卡或失败卡的快捷动作 */
 export async function handleFeishuChatResultShortcut(input: {
   binding: UserChannelBinding;
@@ -138,6 +157,21 @@ export async function handleFeishuChatResultShortcut(input: {
 
   // 3. 存一下 / 存到 X 库：直接将该版定稿正文切片入库
   if (shortcut.type === 'save_to_kb') {
+    // 3.1 显式目的地未匹配：不写入任何内容，明说并列出可用库名（静默落默认库会让用户事后才发现存错地方）
+    if (shortcut.targetKbName && !shortcut.matchedKb) {
+      const selectableKbs = await listSelectableKnowledgeBases(
+        binding.userId,
+        binding.defaultKbId,
+        db
+      );
+      const kbLines = selectableKbs.map((kb, idx) => `${idx + 1}. 《${kb.name}》`).join('  ');
+      await api.replyText(
+        bundle.primaryMessageId,
+        `没找到《${shortcut.targetKbName}》，未入库。\n你的知识库：${kbLines}\n回复「存到 + 库名」重新存。`
+      );
+      return;
+    }
+
     const copyContent = await resolveAnchorFullCopyText(db, binding.userId, anchor, meta.copyText);
 
     if (!copyContent.trim()) {
@@ -147,29 +181,48 @@ export async function handleFeishuChatResultShortcut(input: {
 
     let kbId = shortcut.matchedKb?.kbId ?? null;
     let kbName = shortcut.matchedKb?.kbName ?? '';
-    let fallbackNotice: string | null = null;
 
     if (!kbId) {
       const resolved = await resolveOrCreateDefaultKnowledgeBase(binding.userId, binding, db);
       kbId = resolved.id;
       kbName = resolved.name;
-      if (shortcut.targetKbName) {
-        fallbackNotice = `未匹配到《${shortcut.targetKbName}》，已存入默认库《${kbName}》。`;
-      }
+    }
+
+    const title = meta.shortTitle || `飞书定稿-${new Date().toISOString().slice(11, 16)}`;
+    const markdown = `# ${title}\n\n${copyContent}`;
+    const contentHash = createHash('sha256').update(markdown).digest('hex');
+
+    // 3.2 同一份内容已在目标库 → 不重复入库，避免检索召回两份相同内容
+    const existingDoc = await db.document.findFirst({
+      where: {
+        userId: binding.userId,
+        knowledgeBaseId: kbId,
+        contentHash,
+        deletedAt: null,
+      },
+      select: { id: true, name: true },
+    });
+    if (existingDoc) {
+      await api.replyText(
+        bundle.primaryMessageId,
+        `这条已经存进《${kbName}》了，不重复存。`
+      );
+      return;
     }
 
     const storage = deps.storage ?? createStorageProvider();
     const processRagFn = deps.processRagIndexFn ?? processRagIndexJob;
     const publicBaseUrl = deps.publicBaseUrl ?? process.env.NEXT_PUBLIC_APP_URL ?? null;
 
-    const title = meta.shortTitle || `飞书定稿-${new Date().toISOString().slice(11, 16)}`;
     const pendingReply = await api.replyCard(
       bundle.primaryMessageId,
       buildFeishuIngestPendingCard({ kbName, objectLabel: `定稿《${title}》` })
     );
 
-    const markdown = `# ${title}\n\n${copyContent}`;
-    const contentHash = createHash('sha256').update(markdown).digest('hex');
+    // 3.3 配图本轮不入库，绿卡须明示张数，不得静默丢弃
+    const omittedImageCount = (meta.generatedImages ?? []).filter(
+      (img) => img.status === 'succeeded'
+    ).length;
 
     await indexMarkdownToKnowledgeBase({
       db,
@@ -180,12 +233,13 @@ export async function handleFeishuChatResultShortcut(input: {
       binding,
       bundle,
       pendingMessageId: pendingReply.messageId,
-      kbRes: { kbId, kbName, fallbackNotice },
+      kbRes: { kbId, kbName, fallbackNotice: null },
       title: `${title}.md`,
       markdown,
       sourceType: 'file',
       contentHash,
       summaryHint: copyContent.slice(0, 110),
+      omittedImageCount,
       publicBaseUrl,
     });
     return;

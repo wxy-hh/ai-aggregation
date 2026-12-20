@@ -310,6 +310,7 @@ describe('工单 05：轻度迭代、运行中追发合并、群聊属主与快�
         upsert: vi.fn(async () => ({})),
       },
       document: {
+        findFirst: vi.fn(async () => null),
         create: vi.fn(async () => ({ id: 'doc-saved-1' })),
       },
       userChannelBinding: {
@@ -388,5 +389,246 @@ describe('工单 05：轻度迭代、运行中追发合并、群聊属主与快�
     expect(plainReply).not.toContain('[1]');
     expect(plainReply).not.toContain('两张配图已生成');
     expect(plainReply).not.toContain('参考来源');
+  });
+});
+
+describe('R16 私聊裸指令：存最近一条产出', () => {
+  const LATEST_OUTPUT_ANCHOR = {
+    id: 'anc-latest',
+    userId: 'user-owner',
+    channelType: 'feishu',
+    externalMessageId: 'om_latest_output',
+    externalChatId: 'oc_p2p_1',
+    anchorType: 'chat_result',
+    conversationId: 'conv-latest',
+    channelMessageId: null,
+    kbId: null,
+    docId: null,
+    sourceUrl: null,
+    payloadMeta: {
+      shortTitle: '上一条产出',
+      copyText: '这是上一条产出的完整正文内容。',
+      generatedImages: [
+        { index: 1, prompt: 'p1', size: '1024x1024', status: 'succeeded', feishuImgKey: 'fk_1', retryCount: 0 },
+        { index: 2, prompt: 'p2', size: '1024x1024', status: 'succeeded', feishuImgKey: 'fk_2', retryCount: 0 },
+      ],
+    },
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  function makeSaveFakeDb(
+    options: {
+      hasOutput?: boolean;
+      staleOnly?: boolean;
+      existingDoc?: boolean;
+      existingDocInOtherKb?: boolean;
+    } = {}
+  ) {
+    const createdDocs: Array<Record<string, unknown>> = [];
+    const freshOutputAnchor = { ...LATEST_OUTPUT_ANCHOR, createdAt: new Date() };
+    const staleOutputAnchor = {
+      ...LATEST_OUTPUT_ANCHOR,
+      id: 'anc-stale',
+      externalMessageId: 'om_stale_output',
+      createdAt: new Date(Date.now() - 30 * 60 * 1000),
+    };
+    // 锚点候选按查询条件真实过滤（会话 + 时间窗），删除时间窗过滤时该 mock 会暴露差异
+    const outputAnchors = options.staleOnly
+      ? [staleOutputAnchor]
+      : options.hasOutput === false
+        ? []
+        : [freshOutputAnchor, staleOutputAnchor];
+
+    const fakeDb: Record<string, unknown> = {
+      knowledgeBase: {
+        findMany: vi.fn(async () => [
+          { id: 'kb-default', name: '默认库', _count: { documents: 2 } },
+          { id: 'kb-comp', name: '竞品库', _count: { documents: 5 } },
+        ]),
+        findFirst: vi.fn(async () => ({ id: 'kb-default', name: '默认库' })),
+      },
+      channelMessage: { findFirst: vi.fn(async () => null) },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async (args: { where?: Record<string, any> }) => {
+          const where = args?.where ?? {};
+          if (where.anchorType?.in) {
+            const min = where.createdAt?.gte ? new Date(where.createdAt.gte).getTime() : 0;
+            return (
+              outputAnchors.find(
+                (anchor) =>
+                  (!where.externalChatId || anchor.externalChatId === where.externalChatId) &&
+                  anchor.createdAt.getTime() >= min
+              ) ?? null
+            );
+          }
+          if (where.externalMessageId) {
+            return (
+              outputAnchors.find((anchor) => anchor.externalMessageId === where.externalMessageId) ?? null
+            );
+          }
+          return null;
+        }),
+        upsert: vi.fn(async () => ({})),
+      },
+      document: {
+        findFirst: vi.fn(async (args: { where?: Record<string, any> }) => {
+          const kbId = args?.where?.knowledgeBaseId;
+          if (options.existingDocInOtherKb && kbId === 'kb-comp') {
+            return { id: 'doc-other-kb', name: '别的库的同名文档' };
+          }
+          if (options.existingDoc && kbId === 'kb-default') {
+            return { id: 'doc-existing', name: '已有文档' };
+          }
+          return null;
+        }),
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          createdDocs.push(args.data);
+          return { id: 'doc-new-1' };
+        }),
+      },
+      userChannelBinding: {
+        findUnique: vi.fn(async () => makeBinding()),
+        update: vi.fn(async () => makeBinding()),
+      },
+    };
+    fakeDb.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(fakeDb));
+    return { fakeDb: fakeDb as unknown as ChannelDbClient, createdDocs };
+  }
+
+  function makeFakeStorage(): StorageProvider {
+    return {
+      upload: vi.fn(async (key: string) => key),
+      download: vi.fn(async () => Buffer.from('md')),
+      delete: vi.fn(async () => {}),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+  }
+
+  const ragIndexer = vi.fn(async () => ({
+    success: true,
+    documentId: 'doc-new-1',
+    version: 1,
+    chunkCount: 2,
+  }));
+
+  it('「存一下」把最近一条产出存入默认库，绿卡带撤回按钮并注明配图未入库', async () => {
+    const bot = createFakeBot();
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_r16' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage: makeFakeStorage(), processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(createdDocs[0]).toMatchObject({ knowledgeBaseId: 'kb-default' });
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('已入库');
+    expect(card).toContain('默认库');
+    expect(card).toContain('ingest_undo');
+    expect(card).toContain('2 张配图未入库');
+  });
+
+  it('点名库名直存该库；库名匹配不上时不写入并列出可用库名', async () => {
+    const bot = createFakeBot();
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存到竞品库', primaryMessageId: 'om_r16_named' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage: makeFakeStorage(), processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(createdDocs[0]).toMatchObject({ knowledgeBaseId: 'kb-comp' });
+
+    const bot2 = createFakeBot();
+    const unmatched = makeSaveFakeDb();
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存到根本不存在库', primaryMessageId: 'om_r16_miss' }),
+      api: bot2.api,
+      deps: {
+        db: unmatched.fakeDb,
+        storage: makeFakeStorage(),
+        processRagIndexFn: ragIndexer,
+      },
+    });
+
+    expect(unmatched.createdDocs).toHaveLength(0);
+    const reply = bot2.repliedTexts[0]?.text ?? '';
+    expect(reply).toContain('没找到《根本不存在库》');
+    expect(reply).toContain('《竞品库》');
+    expect(reply).toContain('存到');
+  });
+
+  it('同一份内容已在目标库时不重复入库；超窗时给引导提示且不写入', async () => {
+    const bot = createFakeBot();
+    const duplicated = makeSaveFakeDb({ existingDoc: true });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_r16_dup' }),
+      api: bot.api,
+      deps: {
+        db: duplicated.fakeDb,
+        storage: makeFakeStorage(),
+        processRagIndexFn: ragIndexer,
+      },
+    });
+    expect(duplicated.createdDocs).toHaveLength(0);
+    expect(bot.repliedTexts[0]?.text ?? '').toContain('已经存进《默认库》');
+
+    const bot2 = createFakeBot();
+    const expired = makeSaveFakeDb({ staleOnly: true });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_r16_expired' }),
+      api: bot2.api,
+      deps: {
+        db: expired.fakeDb,
+        storage: makeFakeStorage(),
+        processRagIndexFn: ragIndexer,
+      },
+    });
+    expect(expired.createdDocs).toHaveLength(0);
+    const expiredReply = bot2.repliedTexts[0]?.text ?? '';
+    expect(expiredReply).toContain('长按');
+    expect(expiredReply).toContain('存一下');
+  });
+
+  it('同一份内容已在别的库时仍照存到目标库：只有同库才拦', async () => {
+    const bot = createFakeBot();
+    const crossKb = makeSaveFakeDb({ existingDocInOtherKb: true });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_r16_cross' }),
+      api: bot.api,
+      deps: {
+        db: crossKb.fakeDb,
+        storage: makeFakeStorage(),
+        processRagIndexFn: ragIndexer,
+      },
+    });
+    expect(crossKb.createdDocs).toHaveLength(1);
+    expect(crossKb.createdDocs[0]).toMatchObject({ knowledgeBaseId: 'kb-default' });
+
+    const bot2 = createFakeBot();
+    const sameKb = makeSaveFakeDb({ existingDocInOtherKb: true });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存到竞品库', primaryMessageId: 'om_r16_same' }),
+      api: bot2.api,
+      deps: {
+        db: sameKb.fakeDb,
+        storage: makeFakeStorage(),
+        processRagIndexFn: ragIndexer,
+      },
+    });
+    expect(sameKb.createdDocs).toHaveLength(0);
+    expect(bot2.repliedTexts[0]?.text ?? '').toContain('已经存进《竞品库》');
   });
 });

@@ -1139,6 +1139,8 @@ export async function indexMarkdownToKnowledgeBase(params: {
   guardedFetchFn?: typeof guardedFetch;
   extraMetadata?: Record<string, unknown>;
   summaryHint: string;
+  /** 配图未入库时的张数；大于 0 时绿卡明示「仅存入文字」，避免静默丢内容 */
+  omittedImageCount?: number;
   publicBaseUrl: string | null;
 }) {
   const {
@@ -1161,6 +1163,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
     guardedFetchFn,
     extraMetadata,
     summaryHint,
+    omittedImageCount,
     publicBaseUrl,
   } = params;
 
@@ -1301,6 +1304,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
       chunkCount: indexResult.chunkCount,
       summary: summaryHint,
       kbFallbackNotice: kbRes.fallbackNotice,
+      omittedImageCount,
       publicBaseUrl,
     })
   );

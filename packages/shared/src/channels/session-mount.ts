@@ -5,7 +5,7 @@
 import { checkOwnerOnlyGroupGuard, type FeishuChatKind } from './routing';
 
 /** 私聊短窗自动续接时长阈值：10 分钟 */
-const FEISHU_SESSION_CONTINUE_WINDOW_MS = 10 * 60 * 1000;
+export const FEISHU_SESSION_CONTINUE_WINDOW_MS = 10 * 60 * 1000;
 
 export type ChannelSessionMountMode =
   | 'rejected_non_owner'

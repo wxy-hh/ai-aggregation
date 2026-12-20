@@ -63,6 +63,16 @@ export interface FeishuApprovalCardCallbackValue {
   callId: string;
 }
 
+/**
+ * 飞书入库绿卡撤回按钮回调载荷（无参数，ADR-0094）
+ *
+ * 回调时以卡片消息 ID 反查渠道会话锚点取文档 ID，按钮载荷不携带任何标识或凭据。
+ */
+export interface FeishuIngestUndoCardCallbackValue {
+  v: 1;
+  kind: 'ingest_undo';
+}
+
 /** 飞书绑定事件类型 */
 export type FeishuBindingSyncAction = 'upsert' | 'delete';
 

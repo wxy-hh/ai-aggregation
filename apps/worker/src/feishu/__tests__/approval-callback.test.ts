@@ -86,23 +86,50 @@ function createMemoryAnchorDb(initialAnchor: {
   externalChatId: string;
   anchorType: string;
   conversationId: string | null;
+  docId?: string | null;
   payloadMeta: Record<string, unknown>;
 }) {
   const anchors = new Map<string, typeof initialAnchor>([
     [initialAnchor.externalMessageId, initialAnchor],
   ]);
   const appendedTurns: Array<Record<string, unknown>> = [];
+  const softDeletedDocs: Array<{ id: string; deletedAt: unknown }> = [];
 
   const db = {
     knowledgeBase: { findMany: vi.fn(async () => []) },
+    document: {
+      findFirst: vi.fn(async (args: { where?: { id?: string } }) => {
+        // 软删后 deletedAt 非空，按未删除条件查不到
+        if (softDeletedDocs.length > 0) return null;
+        if (args?.where?.id !== 'doc-undo-1') return null;
+        return {
+          id: 'doc-undo-1',
+          name: '定稿.md',
+          knowledgeBaseId: 'kb-1',
+          sourceType: 'file',
+          storageKey: 'docs/user-owner/feishu-md-1/v1/content.md',
+          metadata: {},
+          knowledgeBase: { name: '默认库' },
+        };
+      }),
+      update: vi.fn(async (args: { where: { id: string }; data: { deletedAt?: unknown } }) => {
+        softDeletedDocs.push({ id: args.where.id, deletedAt: args.data.deletedAt });
+        return { id: args.where.id };
+      }),
+    },
     channelSessionAnchor: {
-      findFirst: vi.fn(
-        async (args: { where: { userId: string; channelType: string; externalMessageId: string } }) => {
-          const item = anchors.get(args.where.externalMessageId);
-          if (!item || item.userId !== args.where.userId) return null;
-          return item;
-        }
-      ),
+      findFirst: vi.fn(async (args: { where: Record<string, any> }) => {
+        const item = args.where.externalMessageId
+          ? anchors.get(args.where.externalMessageId)
+          : [...anchors.values()].find((anchor) => anchor.id === args.where.id);
+        if (!item || item.userId !== args.where.userId) return null;
+        return item;
+      }),
+      update: vi.fn(async (args: { where: { id: string }; data: { anchorType?: string } }) => {
+        const item = [...anchors.values()].find((anchor) => anchor.id === args.where.id);
+        if (item && args.data.anchorType) item.anchorType = args.data.anchorType;
+        return item ?? {};
+      }),
       updateMany: vi.fn(
         async (args: {
           where: {
@@ -156,7 +183,7 @@ function createMemoryAnchorDb(initialAnchor: {
     ),
   } as unknown as ChannelDbClient;
 
-  return { db, anchors, appendedTurns };
+  return { db, anchors, appendedTurns, softDeletedDocs };
 }
 
 function makePendingMeta(expiresOffsetMs = 600_000) {
@@ -617,6 +644,122 @@ describe('Phase 2A：飞书卡片回调底座（card.action.trigger）与远程�
     // 502 瞬态错误未过期时退回 approval_pending 保留按钮与凭证
     expect(anchors.get('om_lazy_owner')?.anchorType).toBe('approval_pending');
     expect(JSON.stringify(bot.patchedCards[0]?.card)).toContain('HTTP 502');
+    await manager.stop();
+  });
+
+  it('入库绿卡「撤回」按钮回调：拦截非属主，属主撤回软删文档并翻锚点改灰原卡，连点幂等', async () => {
+    const bot = createFakeBot();
+    const { db, anchors, softDeletedDocs } = createMemoryAnchorDb({
+      id: 'anc-undo-1',
+      userId: 'user-owner',
+      channelType: 'feishu',
+      externalMessageId: 'om_undo_card',
+      externalChatId: 'oc_p2p_1',
+      anchorType: 'ingest_success',
+      conversationId: null,
+      docId: 'doc-undo-1',
+      payloadMeta: { kbName: '默认库', documentName: '定稿.md', chunkCount: 2 },
+    });
+
+    const storage = {
+      upload: vi.fn(async (key: string) => key),
+      download: vi.fn(async () => Buffer.from('md')),
+      delete: vi.fn(async () => {}),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+
+    const manager = new FeishuGatewayManager({
+      loadConnectedBindings: async () => [makeBinding()],
+      decryptSecretFn: (s) => s,
+      createBotApiFn: () => bot.api,
+      createWsClientFn: () => ({
+        start: async () => {},
+        close: async () => {},
+      }),
+      correctionDeps: { db, storage },
+    });
+    await manager.start();
+
+    // 1. 非属主点击 → 拒绝，不动文档
+    const denied = await manager.handleCardActionEvent('bind-apv-1', {
+      context: { open_message_id: 'om_undo_card', open_chat_id: 'oc_p2p_1' },
+      operator: { open_id: 'ou_other' },
+      action: { value: { v: 1, kind: 'ingest_undo' } },
+    });
+    expect(denied.toast?.type).toBe('warning');
+    expect(denied.toast?.content).toContain('仅绑定账号本人');
+    expect(softDeletedDocs).toHaveLength(0);
+
+    // 2. 属主点击 → 撤回成功，文档软删、锚点翻已撤回、原卡改灰
+    const ok = await manager.handleCardActionEvent('bind-apv-1', {
+      context: { open_message_id: 'om_undo_card', open_chat_id: 'oc_p2p_1' },
+      operator: { open_id: 'ou_owner' },
+      action: { value: { v: 1, kind: 'ingest_undo' } },
+    });
+    expect(ok.toast?.type).toBe('success');
+    expect(softDeletedDocs).toHaveLength(1);
+    expect(anchors.get('om_undo_card')?.anchorType).toBe('ingest_undone');
+    await vi.waitFor(() =>
+      expect(JSON.stringify(bot.patchedCards[0]?.card)).toContain('已撤回入库')
+    );
+
+    // 3. 连点 → 幂等，不重复软删
+    const again = await manager.handleCardActionEvent('bind-apv-1', {
+      context: { open_message_id: 'om_undo_card', open_chat_id: 'oc_p2p_1' },
+      operator: { open_id: 'ou_owner' },
+      action: { value: { v: 1, kind: 'ingest_undo' } },
+    });
+    expect(again.toast?.content).toContain('已经撤回过');
+    expect(softDeletedDocs).toHaveLength(1);
+
+    await manager.stop();
+  });
+
+  it('撤回失败（文档已不存在）时锚点保持入库成功态，用户仍可重试，不得先落终态', async () => {
+    const bot = createFakeBot();
+    const { db, anchors, softDeletedDocs } = createMemoryAnchorDb({
+      id: 'anc-undo-2',
+      userId: 'user-owner',
+      channelType: 'feishu',
+      externalMessageId: 'om_undo_missing',
+      externalChatId: 'oc_p2p_1',
+      anchorType: 'ingest_success',
+      conversationId: null,
+      docId: 'doc-already-gone',
+      payloadMeta: { kbName: '默认库', documentName: '缺失文档.md', chunkCount: 2 },
+    });
+
+    const manager = new FeishuGatewayManager({
+      loadConnectedBindings: async () => [makeBinding()],
+      decryptSecretFn: (s) => s,
+      createBotApiFn: () => bot.api,
+      createWsClientFn: () => ({
+        start: async () => {},
+        close: async () => {},
+      }),
+      correctionDeps: {
+        db,
+        storage: {
+          upload: vi.fn(async (key: string) => key),
+          download: vi.fn(async () => Buffer.from('md')),
+          delete: vi.fn(async () => {}),
+          getUrl: vi.fn(async (key: string) => key),
+        },
+      },
+    });
+    await manager.start();
+
+    const res = await manager.handleCardActionEvent('bind-apv-1', {
+      context: { open_message_id: 'om_undo_missing', open_chat_id: 'oc_p2p_1' },
+      operator: { open_id: 'ou_owner' },
+      action: { value: { v: 1, kind: 'ingest_undo' } },
+    });
+
+    expect(res.toast?.type).toBe('error');
+    expect(softDeletedDocs).toHaveLength(0);
+    // 关键不变量：软删失败时锚点不得被推进到终态，否则用户无法重试
+    expect(anchors.get('om_undo_missing')?.anchorType).toBe('ingest_success');
+
     await manager.stop();
   });
 });

@@ -30,7 +30,8 @@ export type FeishuRoutingRuleId =
   | 'R12'
   | 'R13'
   | 'R14'
-  | 'R15';
+  | 'R15'
+  | 'R16';
 
 export type FeishuRouteCategory =
   | 'ingest_file'
@@ -50,6 +51,7 @@ export type FeishuRouteCategory =
   | 'briefing_text_feedback'
   | 'subscription_command'
   | 'shortcut_system'
+  | 'save_recent_output'
   | 'unsupported_voice';
 
 export type FeishuReplyAnchorType =
@@ -187,12 +189,13 @@ function hasInImageTextEditRequest(text: string): boolean {
   );
 }
 
-/** 规范化库名，去掉常见的「库 / 知识库 / 《》」包装 */
+/** 规范化库名，去掉常见的「库 / 知识库 / 《》」包装与全部空白字符 */
 function normalizeKbToken(raw: string): string {
   return raw
     .trim()
     .replace(/[《》「」"'`]/gu, '')
     .replace(/(?:知识库|资料库|库)$/u, '')
+    .replace(/\s+/gu, '')
     .trim()
     .toLowerCase();
 }
@@ -407,6 +410,89 @@ function parseIngestCorrection(
     }
   }
   return null;
+}
+
+/** 存库裸指令的填充词：指代、礼貌与语气修饰，均不含实质内容 */
+const BARE_SAVE_FILLERS = [
+  '麻烦', '帮我', '它们', '刚才', '刚刚', '上面', '上一条', '上一版',
+  '这条', '那条', '这篇', '那篇', '这个', '那个', '结果', '内容', '正文', '产出',
+  '一下', '下来', '起来', '进去', '把', '将', '给', '请', '它', '的', '了', '下',
+  '吧', '呢', '啊', '呗', '哦', '呀',
+];
+
+/** 存库动词（按最长优先匹配，「保存」不得被拆成「存」） */
+const BARE_SAVE_VERBS = ['保存', '入库', '归档', '存'];
+
+/** 泛指目的地：未点名具体知识库，走默认库 */
+const BARE_SAVE_GENERIC_KB = new Set(['知识', '资料', '默认', '我的']);
+
+const BARE_SAVE_FILLER_RE = new RegExp(
+  BARE_SAVE_FILLERS.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'),
+  'gu'
+);
+
+/** 判断一段文本是否完全由填充词构成（剥离后无残留） */
+function isOnlyBareSaveFillers(text: string): boolean {
+  return text.replace(BARE_SAVE_FILLER_RE, '').trim() === '';
+}
+
+export interface BareSaveCommand {
+  /** 用户点名的目标库名；null 表示未点名目的地（走默认库） */
+  targetKbName: string | null;
+}
+
+/**
+ * 解析「存上一条产出」裸指令：只认由存库动词 + 填充词 + 可选目的地构成、不含实质内容的句子。
+ * 带实质内容的句子（如「存 这个需求文档：……」）一律不认，仍由 R9 把用户原话入库。
+ */
+function parseBareSaveCommand(rawText: string): BareSaveCommand | null {
+  const raw = rawText.trim();
+  if (!raw || raw.length > 20) return null;
+  // 疑问句不是存库指令：必须在剥句末标点之前判定，否则「存一下？」会被当成肯定句而真的写库
+  if (hasActionIntent(raw)) return null;
+
+  // 只剥句末句号与语气标点，问号一律保留在上面已被判定为疑问句
+  const trimmed = raw.replace(/[。.!！~～]+$/u, '');
+  if (!trimmed) return null;
+
+  // 取最靠前的存库动词；同等位置取更长动词
+  let verbIndex = -1;
+  let verbLength = 0;
+  for (const verb of BARE_SAVE_VERBS) {
+    const index = trimmed.indexOf(verb);
+    if (index >= 0 && verbIndex < 0) {
+      verbIndex = index;
+      verbLength = verb.length;
+    } else if (index >= 0 && index === verbIndex && verb.length > verbLength) {
+      verbLength = verb.length;
+    }
+  }
+  if (verbIndex < 0) return null;
+
+  if (!isOnlyBareSaveFillers(trimmed.slice(0, verbIndex))) return null;
+
+  // 去掉句尾语气词后解析「可选补语 + 可选目的地」
+  const suffix = trimmed
+    .slice(verbIndex + verbLength)
+    .replace(/(?:吧|呢|啊|呗|哦|呀|了|的)+$/u, '');
+  let targetKbName: string | null = null;
+  const destinationMatch = suffix.match(
+    /^(?:到|进|入|至)\s*《?([^《》\n，。！？,.!?]{1,30})》?/u
+  );
+  if (destinationMatch?.[1]) {
+    targetKbName = destinationMatch[1].trim();
+    if (!isOnlyBareSaveFillers(suffix.slice(destinationMatch[0].length))) return null;
+  } else if (!isOnlyBareSaveFillers(suffix)) {
+    return null;
+  }
+
+  // 泛指目的地（「存入知识库」「存到默认库」）视为未点名，走默认库
+  if (targetKbName) {
+    const token = normalizeKbToken(targetKbName);
+    if (!token || BARE_SAVE_GENERIC_KB.has(token)) targetKbName = null;
+  }
+
+  return { targetKbName };
 }
 
 /** 解析引用图文结果卡或半成功橙卡的快捷动作 R12 / 局部补画 / 重试 */
@@ -803,6 +889,40 @@ export function routeFeishuInboundBundle(input: FeishuRoutingInput): FeishuRoute
       strippedText: textWithoutUrls,
       urls: input.urls,
     };
+  }
+
+  // R16：私聊纯文本裸指令 → 存最近一条产出（不回复卡片也能存）
+  // 必须排在 R9 之前，否则「存 一下」（带空格）会被 R9 当正文入库成一篇垃圾文档
+  if (
+    input.chatType === 'p2p' &&
+    !input.replyToAnchorType &&
+    !input.hasFile &&
+    input.imageCount === 0 &&
+    !input.hasMergeForward &&
+    input.urls.length === 0 &&
+    !input.hasAudio
+  ) {
+    const bareSave = parseBareSaveCommand(trimmedText);
+    if (bareSave) {
+      const matchedKb = bareSave.targetKbName
+        ? matchKnowledgeBaseByName(bareSave.targetKbName, knowledgeBases, 0.8)
+        : null;
+      return {
+        rule: 'R16',
+        category: 'save_recent_output',
+        ownerGuard,
+        matchedKb,
+        alsoIngestInBackground: false,
+        isInImageTextEditRequest: false,
+        chatResultShortcut: {
+          type: 'save_to_kb',
+          targetKbName: bareSave.targetKbName,
+          matchedKb,
+        },
+        strippedText: trimmedText,
+        urls: [],
+      };
+    }
   }
 
   // R9：纯文本显式入库指令

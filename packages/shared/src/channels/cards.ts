@@ -8,7 +8,10 @@
  * - 单次配图上限 3 张（1 图横铺 / 2 图 2 列 / 3 图上 1 横幅下 2 列）。
  */
 
-import type { FeishuApprovalCardCallbackValue } from './types';
+import type {
+  FeishuApprovalCardCallbackValue,
+  FeishuIngestUndoCardCallbackValue,
+} from './types';
 import type {
   ChannelSubscriptionFeedbackAction,
   ChannelSubscriptionSummary,
@@ -370,7 +373,10 @@ function makeCallbackButton(input: {
   elementId: string;
   text: string;
   type: 'primary' | 'danger' | 'default';
-  value: FeishuApprovalCardCallbackValue | FeishuBriefingCardCallbackValue;
+  value:
+    | FeishuApprovalCardCallbackValue
+    | FeishuBriefingCardCallbackValue
+    | FeishuIngestUndoCardCallbackValue;
 }): Record<string, unknown> {
   return {
     tag: 'button',
@@ -485,16 +491,28 @@ export function buildFeishuIngestSuccessCard(input: {
   chunkCount: number;
   summary: string;
   kbFallbackNotice?: string | null;
+  /** 配图未入库时的张数；大于 0 时在卡片上明示「仅存入文字」，不得静默丢内容 */
+  omittedImageCount?: number;
   publicBaseUrl?: string | null;
 }): FeishuCardJson {
   const shortTitle = input.title.length > 24 ? `${input.title.slice(0, 23)}…` : input.title;
+  const omittedImages =
+    typeof input.omittedImageCount === 'number' && input.omittedImageCount > 0
+      ? `\n⚠️ 本次仅存入文字（${input.omittedImageCount} 张配图未入库）`
+      : '';
   const elements: Array<Record<string, unknown>> = [
     makeMarkdownElement(
       `**归属库**：《${input.kbName}》 · **有效切片**：${input.chunkCount} 条${
         input.kbFallbackNotice ? `\n${input.kbFallbackNotice}` : ''
-      }\n\n${truncateCardSummary(input.summary, 100)}`
+      }${omittedImages}\n\n${truncateCardSummary(input.summary, 100)}`
     ),
-    makeGreyNoteElement('引用本卡回复「撤回」或「移到某库」可立即调整。'),
+    makeGreyNoteElement('长按本卡 → 回复「撤回」或「移到某库」可立即调整。'),
+    makeCallbackButton({
+      elementId: 'ingest_undo',
+      text: '撤回',
+      type: 'danger',
+      value: { v: 1, kind: 'ingest_undo' },
+    }),
     makeActionLinkButton('去知识库查看', buildCrossEndKnowledgeUrl(input.kbId, input.docId, input.publicBaseUrl)),
   ];
   return createCard('green', `✅ 已入库 · ${shortTitle}`, elements);
@@ -550,7 +568,7 @@ export function buildFeishuIngestDedupCard(input: {
     makeMarkdownElement(
       `《${input.title}》已于 **${input.daysAgoLabel}** 存入《${input.kbName}》，已跳过重复切片避免污染召回。`
     ),
-    makeGreyNoteElement('引用本卡回复「覆盖更新」即可按当前版本替换旧版索引。'),
+    makeGreyNoteElement('长按本卡 → 回复「覆盖更新」即可按当前版本替换旧版索引。'),
     makeActionLinkButton('去知识库查看', buildCrossEndKnowledgeUrl(input.kbId, input.docId, input.publicBaseUrl)),
   ]);
 }

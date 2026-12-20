@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { ChatResultShortcutAction } from '../channels';
 import {
   FEISHU_CARD_MAX_IMAGES,
   FEISHU_CARD_SAFE_MAX_BYTES,
@@ -13,6 +14,7 @@ import {
   buildFeishuChatPartialCard,
   buildFeishuChatSuccessCard,
   buildFeishuHelpCard,
+  buildFeishuIngestDedupCard,
   buildFeishuIngestFailedCard,
   buildFeishuIngestSuccessCard,
   buildFeishuSubscriptionAutoPausedCard,
@@ -1029,5 +1031,164 @@ describe('飞书 Phase 2B 定时简报卡片、列表卡与文字兜底路由', 
     expect(cmdRoute.rule).toBe('R13');
     expect(cmdRoute.category).toBe('subscription_command');
     expect(cmdRoute.subscriptionCommand).toEqual({ kind: 'list' });
+  });
+});
+
+describe('飞书私聊自然语言存库（R16 裸指令）', () => {
+  type SaveShortcut = Extract<
+    ChatResultShortcutAction,
+    { type: 'save_to_kb' }
+  >;
+
+  const baseInput = {
+    chatType: 'p2p' as const,
+    senderOpenId: 'ou_owner',
+    bindingExternalUserId: 'ou_owner',
+    items: [],
+    urls: [],
+    hasFile: false,
+    imageCount: 0,
+    hasMergeForward: false,
+    hasAudio: false,
+    knowledgeBases: SAMPLE_KBS,
+  };
+
+  it('裸指令在私聊纯文本无回复锚点时判为存最近一条产出', () => {
+    const r = routeFeishuInboundBundle({ ...baseInput, combinedText: '存一下' });
+    expect(r.rule).toBe('R16');
+    expect(r.category).toBe('save_recent_output');
+    expect(r.chatResultShortcut).toEqual({
+      type: 'save_to_kb',
+      targetKbName: null,
+      matchedKb: null,
+    });
+  });
+
+  it('认得带填充词的自然句式，并带出点名库名与匹配结果', () => {
+    const natural = routeFeishuInboundBundle({
+      ...baseInput,
+      combinedText: '帮我把刚才那篇存一下',
+    });
+    expect(natural.rule).toBe('R16');
+    expect((natural.chatResultShortcut as SaveShortcut | undefined)?.targetKbName).toBeNull();
+
+    const named = routeFeishuInboundBundle({
+      ...baseInput,
+      combinedText: '存到行业报告库',
+    });
+    expect(named.rule).toBe('R16');
+    const namedShortcut = named.chatResultShortcut as SaveShortcut | undefined;
+    expect(namedShortcut?.targetKbName).toBe('行业报告库');
+    expect(namedShortcut?.matchedKb?.kbId).toBe('kb-industry');
+  });
+
+  it('「存入知识库」等泛指目的地视为未指定目的地，走默认库', () => {
+    const generic = routeFeishuInboundBundle({ ...baseInput, combinedText: '存入知识库' });
+    expect(generic.rule).toBe('R16');
+    const genericShortcut = generic.chatResultShortcut as SaveShortcut | undefined;
+    expect(genericShortcut?.targetKbName).toBeNull();
+    expect(genericShortcut?.matchedKb).toBeNull();
+  });
+
+  it('含实质内容或量词结构的句子不判存库；「存 一下」不被 R9 吞掉', () => {
+    expect(routeFeishuInboundBundle({ ...baseInput, combinedText: '存个草稿' }).rule).not.toBe('R16');
+    expect(routeFeishuInboundBundle({ ...baseInput, combinedText: '记一下这个思路' }).rule).not.toBe('R16');
+
+    const withContent = routeFeishuInboundBundle({
+      ...baseInput,
+      combinedText: '存 这个需求文档：明天要上线',
+    });
+    expect(withContent.rule).toBe('R9');
+    expect(withContent.strippedText).toBe('这个需求文档：明天要上线');
+
+    const spaced = routeFeishuInboundBundle({ ...baseInput, combinedText: '存 一下' });
+    expect(spaced.rule).toBe('R16');
+  });
+
+  it('疑问句不是存库指令：不得因剥掉句末问号而把「存一下？」当成肯定句', () => {
+    for (const text of ['存一下？', '存到竞品库？', '帮我把刚才那篇存一下？']) {
+      const route = routeFeishuInboundBundle({ ...baseInput, combinedText: text });
+      expect(route.rule).not.toBe('R16');
+    }
+    // 句号收尾的肯定指令仍然认
+    expect(routeFeishuInboundBundle({ ...baseInput, combinedText: '存一下。' }).rule).toBe('R16');
+  });
+
+  it('群聊、带媒体、带链接、带回复锚点均不判存库', () => {
+    expect(
+      routeFeishuInboundBundle({ ...baseInput, chatType: 'group', combinedText: '存一下' }).rule,
+    ).not.toBe('R16');
+    expect(
+      routeFeishuInboundBundle({ ...baseInput, imageCount: 1, combinedText: '存一下' }).rule,
+    ).not.toBe('R16');
+    expect(
+      routeFeishuInboundBundle({
+        ...baseInput,
+        urls: ['https://example.com/a'],
+        combinedText: '存一下',
+      }).rule,
+    ).not.toBe('R16');
+    expect(
+      routeFeishuInboundBundle({
+        ...baseInput,
+        replyToAnchorType: 'chat_result',
+        combinedText: '存一下',
+      }).rule,
+    ).toBe('R12');
+  });
+
+  it('库名匹配忽略中间空白', () => {
+    expect(matchKnowledgeBaseByName('存到行业 报告库', SAMPLE_KBS)?.kbId).toBe('kb-industry');
+  });
+});
+
+describe('入库绿卡：撤回按钮、措辞与配图注记', () => {
+  it('绿卡带无参数撤回回调按钮，措辞改为「长按本卡 → 回复」', () => {
+    const card = buildFeishuIngestSuccessCard({
+      title: '测试产出',
+      kbId: 'kb-1',
+      kbName: '飞书收件箱',
+      docId: 'doc-1',
+      chunkCount: 3,
+      summary: '这是一段摘要。',
+    });
+    const json = JSON.stringify(card);
+    expect(json).toContain('长按本卡 → 回复');
+    expect(json).not.toContain('引用本卡回复');
+
+    const callbackValues = card.body.elements
+      .filter((el) => el.tag === 'button' && Array.isArray(el.behaviors))
+      .flatMap((el) => el.behaviors as Array<{ type?: string; value?: unknown }>)
+      .filter((behavior) => behavior.type === 'callback')
+      .map((behavior) => behavior.value);
+    expect(callbackValues).toContainEqual({ v: 1, kind: 'ingest_undo' });
+  });
+
+  it('配图未入库时绿卡注明仅存入文字与张数', () => {
+    const card = buildFeishuIngestSuccessCard({
+      title: '带图产出',
+      kbId: 'kb-1',
+      kbName: '飞书收件箱',
+      docId: 'doc-1',
+      chunkCount: 3,
+      summary: '这是一段摘要。',
+      omittedImageCount: 2,
+    });
+    const json = JSON.stringify(card);
+    expect(json).toContain('仅存入文字');
+    expect(json).toContain('2 张配图未入库');
+  });
+
+  it('防重卡措辞同样改为「长按本卡 → 回复」', () => {
+    const card = buildFeishuIngestDedupCard({
+      title: '重复资料',
+      kbId: 'kb-1',
+      kbName: '飞书收件箱',
+      docId: 'doc-1',
+      daysAgoLabel: '3 天前',
+    });
+    const json = JSON.stringify(card);
+    expect(json).toContain('长按本卡 → 回复');
+    expect(json).not.toContain('引用本卡回复');
   });
 });

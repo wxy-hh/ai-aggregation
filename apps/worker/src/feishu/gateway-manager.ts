@@ -37,6 +37,10 @@ import { createFeishuBotApi } from './feishu-api';
 import { FeishuDebounceBundler } from './debounce-bundler';
 import { dispatchFeishuBundle, type FeishuBundleDispatcherDeps } from './dispatcher';
 import {
+  handleFeishuIngestUndoCardCallback,
+  type FeishuCorrectionDeps,
+} from './correction-service';
+import {
   normalizeFeishuReceiveEvent,
   type FeishuRawReceiveEvent,
 } from './message-normalizer';
@@ -84,6 +88,7 @@ export interface FeishuGatewayManagerOptions {
   dispatcherDeps?: FeishuBundleDispatcherDeps;
   approvalDeps?: FeishuApprovalServiceDeps;
   briefingDeps?: FeishuBriefingServiceDeps;
+  correctionDeps?: FeishuCorrectionDeps;
 }
 
 interface ManagedConnection {
@@ -337,6 +342,14 @@ export class FeishuGatewayManager {
             ...params,
             deps: {
               ...(this.options.briefingDeps ?? {}),
+            },
+          });
+        }
+        if (actionKind === 'ingest_undo') {
+          return handleFeishuIngestUndoCardCallback({
+            ...params,
+            deps: {
+              ...(this.options.correctionDeps ?? {}),
             },
           });
         }
