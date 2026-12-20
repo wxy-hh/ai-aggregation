@@ -350,7 +350,11 @@ export async function handleFeishuIngestCorrection(input: {
       return;
     }
 
-    const meta = (anchor.payloadMeta ?? {}) as { chunkCount?: number };
+    const meta = (anchor.payloadMeta ?? {}) as {
+      chunkCount?: number;
+      storedImageCount?: number;
+      omittedImageCount?: number;
+    };
     const chunkCount = typeof meta.chunkCount === 'number' ? meta.chunkCount : 1;
 
     await api.patchCard(
@@ -362,6 +366,8 @@ export async function handleFeishuIngestCorrection(input: {
         docId: moveRes.documentId,
         chunkCount,
         summary: `已跨库迁移至《${moveRes.targetKbName}》（共更新 ${moveRes.movedChunkCount} 条检索切片）。`,
+        storedImageCount: meta.storedImageCount,
+        omittedImageCount: meta.omittedImageCount,
         publicBaseUrl,
       })
     );

@@ -24,7 +24,7 @@ function makeBinding(): UserChannelBinding {
   };
 }
 
-function createFakeBot() {
+function createFakeBot(options: { imageResources?: Record<string, Buffer | 'error'> } = {}) {
   const repliedCards: Array<{ messageId: string; card: unknown }> = [];
   const patchedCards: Array<{ messageId: string; card: unknown }> = [];
   const repliedTexts: Array<{ messageId: string; text: string }> = [];
@@ -54,7 +54,14 @@ function createFakeBot() {
       sentImages.push({ receiveId, imageKey });
       return { messageId: `om_img_${sentImages.length}` };
     },
-    async downloadMessageResource() {
+    async downloadMessageResource(_messageId: string, fileKey: string) {
+      const resource = options.imageResources?.[fileKey];
+      if (resource === 'error') {
+        throw new Error('飞书消息资源读取失败');
+      }
+      if (resource) {
+        return { buffer: resource, contentType: 'image/png' };
+      }
       return { buffer: Buffer.from('bytes'), contentType: 'image/png' };
     },
     async uploadImage() {
@@ -66,6 +73,19 @@ function createFakeBot() {
   };
 
   return { api, repliedCards, patchedCards, repliedTexts, sentImages };
+}
+
+/** 最小合法 PNG 字节：只需文件头与 IHDR，够识别真实图片格式 */
+function makePngBytes(size = 320): Buffer {
+  const buf = Buffer.alloc(size);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.write('IHDR', 12, 'ascii');
+  return buf;
+}
+
+/** 假存储：记录仍在库里的键，用于断言「不留孤儿资产」 */
+interface FakeStorage extends StorageProvider {
+  liveKeys: Set<string>;
 }
 
 function makeBundle(overrides: Partial<FeishuMessageBundle>): FeishuMessageBundle {
@@ -423,22 +443,67 @@ describe('R16 私聊裸指令：存最近一条产出', () => {
       staleOnly?: boolean;
       existingDoc?: boolean;
       existingDocInOtherKb?: boolean;
+      /** 覆盖产出锚点里的配图列表 */
+      images?: Array<{
+        index: number;
+        prompt: string;
+        size: string;
+        status: 'succeeded' | 'failed';
+        feishuImgKey?: string;
+        retryCount: number;
+      }>;
+      /** 追加一条入库成功锚点（供「移到某库」路径引用） */
+      ingestAnchor?: {
+        externalMessageId: string;
+        docId: string;
+        payloadMeta: Record<string, unknown>;
+      };
     } = {}
   ) {
     const createdDocs: Array<Record<string, unknown>> = [];
-    const freshOutputAnchor = { ...LATEST_OUTPUT_ANCHOR, createdAt: new Date() };
+    const freshOutputAnchor = {
+      ...LATEST_OUTPUT_ANCHOR,
+      createdAt: new Date(),
+      ...(options.images
+        ? {
+            payloadMeta: {
+              ...LATEST_OUTPUT_ANCHOR.payloadMeta,
+              generatedImages: options.images,
+            },
+          }
+        : {}),
+    };
     const staleOutputAnchor = {
       ...LATEST_OUTPUT_ANCHOR,
       id: 'anc-stale',
       externalMessageId: 'om_stale_output',
       createdAt: new Date(Date.now() - 30 * 60 * 1000),
     };
+    const ingestAnchor = options.ingestAnchor
+      ? {
+          id: 'anc-ingest',
+          userId: 'user-owner',
+          channelType: 'feishu',
+          externalMessageId: options.ingestAnchor.externalMessageId,
+          externalChatId: 'oc_p2p_1',
+          anchorType: 'ingest_success',
+          conversationId: null,
+          channelMessageId: null,
+          kbId: 'kb-default',
+          docId: options.ingestAnchor.docId,
+          sourceUrl: null,
+          payloadMeta: options.ingestAnchor.payloadMeta,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }
+      : null;
     // 锚点候选按查询条件真实过滤（会话 + 时间窗），删除时间窗过滤时该 mock 会暴露差异
     const outputAnchors = options.staleOnly
       ? [staleOutputAnchor]
       : options.hasOutput === false
         ? []
         : [freshOutputAnchor, staleOutputAnchor];
+    const allAnchors = ingestAnchor ? [...outputAnchors, ingestAnchor] : outputAnchors;
 
     const fakeDb: Record<string, unknown> = {
       knowledgeBase: {
@@ -446,7 +511,11 @@ describe('R16 私聊裸指令：存最近一条产出', () => {
           { id: 'kb-default', name: '默认库', _count: { documents: 2 } },
           { id: 'kb-comp', name: '竞品库', _count: { documents: 5 } },
         ]),
-        findFirst: vi.fn(async () => ({ id: 'kb-default', name: '默认库' })),
+        findFirst: vi.fn(async (args: { where?: { id?: string } }) => {
+          const id = args?.where?.id;
+          if (id === 'kb-comp') return { id: 'kb-comp', name: '竞品库' };
+          return { id: 'kb-default', name: '默认库' };
+        }),
       },
       channelMessage: { findFirst: vi.fn(async () => null) },
       channelSessionAnchor: {
@@ -464,43 +533,80 @@ describe('R16 私聊裸指令：存最近一条产出', () => {
           }
           if (where.externalMessageId) {
             return (
-              outputAnchors.find((anchor) => anchor.externalMessageId === where.externalMessageId) ?? null
+              allAnchors.find((anchor) => anchor.externalMessageId === where.externalMessageId) ??
+              null
             );
           }
           return null;
         }),
         upsert: vi.fn(async () => ({})),
+        update: vi.fn(async (args: { where: { id: string }; data: { anchorType?: string } }) => {
+          const item = allAnchors.find((anchor) => anchor.id === args.where.id);
+          if (item && args.data.anchorType) item.anchorType = args.data.anchorType;
+          return item ?? {};
+        }),
       },
       document: {
         findFirst: vi.fn(async (args: { where?: Record<string, any> }) => {
-          const kbId = args?.where?.knowledgeBaseId;
+          const where = args?.where ?? {};
+          const kbId = where.knowledgeBaseId;
           if (options.existingDocInOtherKb && kbId === 'kb-comp') {
             return { id: 'doc-other-kb', name: '别的库的同名文档' };
           }
           if (options.existingDoc && kbId === 'kb-default') {
             return { id: 'doc-existing', name: '已有文档' };
           }
+          // 真实按内容指纹匹配已建文档：命中才算「已经存过」
+          const hash = where.contentHash;
+          if (typeof hash === 'string') {
+            const hit = createdDocs.find(
+              (doc) => doc.contentHash === hash && doc.knowledgeBaseId === kbId
+            );
+            if (hit) {
+              return { id: String(hit.id), name: String(hit.name) };
+            }
+          }
+          if (where.id) {
+            return {
+              id: where.id,
+              name: '定稿.md',
+              knowledgeBaseId: 'kb-default',
+              userId: 'user-owner',
+              deletedAt: null,
+            };
+          }
           return null;
         }),
+        count: vi.fn(async () => 0),
+        update: vi.fn(async (args: { where: { id: string } }) => ({ id: args.where.id })),
         create: vi.fn(async (args: { data: Record<string, unknown> }) => {
-          createdDocs.push(args.data);
-          return { id: 'doc-new-1' };
+          const data = { ...args.data, id: `doc-new-${createdDocs.length + 1}` };
+          createdDocs.push(data);
+          return { id: data.id as string };
         }),
       },
       userChannelBinding: {
         findUnique: vi.fn(async () => makeBinding()),
         update: vi.fn(async () => makeBinding()),
       },
+      $executeRaw: vi.fn(async () => 0),
     };
     fakeDb.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(fakeDb));
     return { fakeDb: fakeDb as unknown as ChannelDbClient, createdDocs };
   }
 
-  function makeFakeStorage(): StorageProvider {
+  function makeFakeStorage(): FakeStorage {
+    const liveKeys = new Set<string>();
     return {
-      upload: vi.fn(async (key: string) => key),
+      liveKeys,
+      upload: vi.fn(async (key: string, _data?: Buffer) => {
+        liveKeys.add(key);
+        return key;
+      }),
       download: vi.fn(async () => Buffer.from('md')),
-      delete: vi.fn(async () => {}),
+      delete: vi.fn(async (key: string) => {
+        liveKeys.delete(key);
+      }),
       getUrl: vi.fn(async (key: string) => key),
     };
   }
@@ -630,5 +736,361 @@ describe('R16 私聊裸指令：存最近一条产出', () => {
     });
     expect(sameKb.createdDocs).toHaveLength(0);
     expect(bot2.repliedTexts[0]?.text ?? '').toContain('已经存进《竞品库》');
+  });
+
+  it('带配图的产出存库时配图随正文入库，文档含配图小节与图注，绿卡写明配图张数', async () => {
+    const bot = createFakeBot({
+      imageResources: { fk_1: makePngBytes(), fk_2: makePngBytes() },
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_save' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    const metadata = createdDocs[0].metadata as { storedAssetKeys?: string[] };
+    expect(metadata.storedAssetKeys).toHaveLength(2);
+    expect(metadata.storedAssetKeys?.[0]).toContain('/v1/assets/');
+
+    const uploadCalls = (storage.upload as unknown as { mock: { calls: unknown[][] } }).mock
+      .calls;
+    const markdown = uploadCalls
+      .map((call) => call[1])
+      .filter((data): data is Buffer => Buffer.isBuffer(data))
+      .map((data) => data.toString('utf8'))
+      .find((text) => text.includes('## 配图'));
+    expect(markdown).toContain('生图提示词：p1');
+    expect(markdown).toContain('生图提示词：p2');
+
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('**配图**：2 张');
+  });
+
+  it('单张配图取回失败时其余照常入库，绿卡注明未入库张数', async () => {
+    const bot = createFakeBot({
+      imageResources: { fk_1: 'error', fk_2: makePngBytes() },
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_partial' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    const metadata = createdDocs[0].metadata as { storedAssetKeys?: string[] };
+    expect(metadata.storedAssetKeys).toHaveLength(1);
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('**配图**：1 张');
+    expect(card).toContain('另有 1 张配图未入库');
+  });
+
+  it('库里已有只入部分图的同正文文档时不再写第二份，待处理卡改灰并告知已存过', async () => {
+    const imageResources = { fk_1: 'error' as const, fk_2: makePngBytes() };
+    const bot = createFakeBot({ imageResources });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    // 第一次存：fk_1 取回失败，只有 fk_2 入库
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_first' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+    expect(createdDocs).toHaveLength(1);
+    const assetsAfterFirst = [...storage.liveKeys].filter((key) => key.includes('/assets/'));
+    expect(assetsAfterFirst).toHaveLength(1);
+
+    // 第二次存同一条产出：正文与入库的那张图都相同，必须被判重拦下
+    const bot2 = createFakeBot({ imageResources });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_second' }),
+      api: bot2.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(bot2.repliedTexts[0]?.text ?? '').toContain('已经存进《默认库》');
+    const patched = JSON.stringify(bot2.patchedCards[0]?.card ?? '');
+    expect(patched).not.toContain('已入库');
+    // 判重拦下时不得留下孤儿资产：对象存储里的配图数量与第一次存完时一致
+    const assetsAfterSecond = [...storage.liveKeys].filter((key) => key.includes('/assets/'));
+    expect(assetsAfterSecond).toHaveLength(assetsAfterFirst.length);
+  });
+
+  it('上次缺图、这次取到了：再存作为新的一篇入库，不被旧文档拦下', async () => {
+    const bot = createFakeBot({ imageResources: { fk_1: 'error', fk_2: makePngBytes() } });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_gap_first' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+    expect(createdDocs).toHaveLength(1);
+    expect((createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys).toHaveLength(1);
+
+    // 这次 fk_1 取回成功 → 实际入库的图变了 → 指纹随之变化 → 允许再存
+    const bot2 = createFakeBot({
+      imageResources: { fk_1: makePngBytes(), fk_2: makePngBytes() },
+    });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_gap_second' }),
+      api: bot2.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(2);
+    expect((createdDocs[1].metadata as { storedAssetKeys?: string[] }).storedAssetKeys).toHaveLength(2);
+  });
+
+  it('单张配图超出体积上限时跳过该张，其余照常入库并注明未入库张数', async () => {
+    const bot = createFakeBot({
+      imageResources: { fk_1: makePngBytes(3 * 1024 * 1024), fk_2: makePngBytes() },
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_oversize' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(
+      (createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys
+    ).toHaveLength(1);
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('**配图**：1 张');
+    expect(card).toContain('另有 1 张配图未入库');
+  });
+
+  it('取回的字节不是图片时跳过该张，其余照常入库并注明未入库张数', async () => {
+    const bot = createFakeBot({
+      imageResources: { fk_1: Buffer.from('这不是图片'), fk_2: makePngBytes() },
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_notimage' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(
+      (createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys
+    ).toHaveLength(1);
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('**配图**：1 张');
+    expect(card).toContain('另有 1 张配图未入库');
+  });
+
+  it('配图张数超上限时只入库前若干张，其余计入未入库张数', async () => {
+    const manyImages = Array.from({ length: 14 }, (_, i) => ({
+      index: i + 1,
+      prompt: `p${i + 1}`,
+      size: '1024x1024',
+      status: 'succeeded' as const,
+      feishuImgKey: `fk_many_${i + 1}`,
+      retryCount: 0,
+    }));
+    const bot = createFakeBot({
+      imageResources: Object.fromEntries(
+        manyImages.map((img) => [img.feishuImgKey!, makePngBytes()])
+      ),
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb({ images: manyImages });
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_many' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(
+      (createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys
+    ).toHaveLength(12);
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('**配图**：12 张');
+    expect(card).toContain('另有 2 张配图未入库');
+  });
+
+  it('配图总体积超上限时跳过超出的那张，其余照常入库', async () => {
+    const nearLimit = makePngBytes(1900 * 1024);
+    const fiveImages = Array.from({ length: 5 }, (_, i) => ({
+      index: i + 1,
+      prompt: `p${i + 1}`,
+      size: '1024x1024',
+      status: 'succeeded' as const,
+      feishuImgKey: `fk_vol_${i + 1}`,
+      retryCount: 0,
+    }));
+    const bot = createFakeBot({
+      imageResources: Object.fromEntries(
+        fiveImages.map((img) => [img.feishuImgKey!, nearLimit])
+      ),
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb({ images: fiveImages });
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_volume' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    // 单张 1.9MB：前 4 张共 7.6MB 仍在 8MB 内，第 5 张超出总量上限被跳过
+    expect(
+      (createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys
+    ).toHaveLength(4);
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('**配图**：4 张');
+    expect(card).toContain('另有 1 张配图未入库');
+  });
+
+  it('一张配图都没入库时绿卡写明「仅存入文字」，不谎报有图', async () => {
+    const bot = createFakeBot({
+      imageResources: { fk_1: Buffer.from('x'), fk_2: Buffer.from('y') },
+    });
+    const { fakeDb, createdDocs } = makeSaveFakeDb();
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_none' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(
+      (createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys
+    ).toBeUndefined();
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).toContain('仅存入文字');
+    expect(card).toContain('2 张配图未入库');
+    expect(card).not.toContain('**配图**：');
+  });
+
+  it('产出没有配图时按纯文字入库，绿卡不出现配图行', async () => {
+    const bot = createFakeBot();
+    const { fakeDb, createdDocs } = makeSaveFakeDb({ images: [] });
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_textonly' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    expect(createdDocs).toHaveLength(1);
+    expect(
+      (createdDocs[0].metadata as { storedAssetKeys?: string[] }).storedAssetKeys
+    ).toBeUndefined();
+    const card = JSON.stringify(bot.patchedCards[0]?.card);
+    expect(card).not.toContain('配图');
+  });
+
+  it('图注保留生图提示词，超长时截断', async () => {
+    const longPrompt = '长'.repeat(260);
+    const bot = createFakeBot({
+      imageResources: { fk_1: makePngBytes(), fk_2: makePngBytes() },
+    });
+    const { fakeDb } = makeSaveFakeDb({
+      images: [
+        {
+          index: 1,
+          prompt: longPrompt,
+          size: '1024x1024',
+          status: 'succeeded',
+          feishuImgKey: 'fk_1',
+          retryCount: 0,
+        },
+        {
+          index: 2,
+          prompt: '短提示词',
+          size: '1024x1024',
+          status: 'succeeded',
+          feishuImgKey: 'fk_2',
+          retryCount: 0,
+        },
+      ],
+    });
+    const storage = makeFakeStorage();
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({ combinedText: '存一下', primaryMessageId: 'om_img_caption' }),
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: ragIndexer },
+    });
+
+    const uploadCalls = (storage.upload as unknown as { mock: { calls: unknown[][] } }).mock
+      .calls;
+    const markdown = uploadCalls
+      .map((call) => call[1])
+      .filter((data): data is Buffer => Buffer.isBuffer(data))
+      .map((data) => data.toString('utf8'))
+      .find((text) => text.includes('## 配图'));
+    expect(markdown).toContain('生图提示词：短提示词');
+    // 超长提示词被截断到 200 字并以省略号收尾
+    expect(markdown).toContain(`生图提示词：${'长'.repeat(199)}…`);
+  });
+
+  it('跨库迁移后绿卡仍写明配图张数', async () => {
+    const bot = createFakeBot();
+    const { fakeDb } = makeSaveFakeDb({
+      ingestAnchor: {
+        externalMessageId: 'om_ingest_card',
+        docId: 'doc-move-1',
+        payloadMeta: {
+          kbName: '默认库',
+          documentName: '带图产出.md',
+          chunkCount: 2,
+          storedImageCount: 2,
+          omittedImageCount: 1,
+        },
+      },
+    });
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: makeBundle({
+        parentId: 'om_ingest_card',
+        combinedText: '移到竞品库',
+        primaryMessageId: 'om_move',
+      }),
+      api: bot.api,
+      deps: { db: fakeDb, storage: makeFakeStorage(), processRagIndexFn: ragIndexer },
+    });
+
+    const card = JSON.stringify(bot.patchedCards[0]?.card ?? '');
+    expect(card).toContain('**配图**：2 张');
+    expect(card).toContain('另有 1 张配图未入库');
+    expect(bot.repliedTexts[0]?.text ?? '').toContain('迁移到《竞品库》');
   });
 });

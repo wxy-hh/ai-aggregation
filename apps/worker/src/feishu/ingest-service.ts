@@ -14,6 +14,7 @@ import {
   buildFeishuIngestFailedCard,
   buildFeishuIngestPendingCard,
   buildFeishuIngestSuccessCard,
+  buildFeishuMarkdownStorageKey,
   buildFileStorageKey,
   buildUrlStorageKey,
   RAG_CAPACITY_LIMITS,
@@ -1134,12 +1135,18 @@ export async function indexMarkdownToKnowledgeBase(params: {
   sourceType: 'file' | 'url';
   sourceUrl?: string;
   contentHash: string;
+  /** 由调用方预先确定的主键（配图资产键需由它派生）；缺省时本函数自行生成 */
+  storageKey?: string;
+  /** 调用方已转存到对象存储的配图资产键（写库失败时随主键一并回收） */
+  preStoredAssetKeys?: string[];
   platform?: WebArticlePlatform;
   enableImageMirror?: boolean;
   guardedFetchFn?: typeof guardedFetch;
   extraMetadata?: Record<string, unknown>;
   summaryHint: string;
-  /** 配图未入库时的张数；大于 0 时绿卡明示「仅存入文字」，避免静默丢内容 */
+  /** 已随正文入库的配图张数；绿卡据此写明「配图 N 张」 */
+  storedImageCount?: number;
+  /** 本应入库但没入库的配图张数；大于 0 时绿卡明示，不得静默丢内容 */
   omittedImageCount?: number;
   publicBaseUrl: string | null;
 }) {
@@ -1158,11 +1165,13 @@ export async function indexMarkdownToKnowledgeBase(params: {
     sourceType,
     sourceUrl,
     contentHash,
+    preStoredAssetKeys,
     platform,
     enableImageMirror = false,
     guardedFetchFn,
     extraMetadata,
     summaryHint,
+    storedImageCount,
     omittedImageCount,
     publicBaseUrl,
   } = params;
@@ -1174,12 +1183,17 @@ export async function indexMarkdownToKnowledgeBase(params: {
           timestamp: Date.now(),
           randomToken: randomUUID().slice(0, 8),
         })
-      : `docs/${binding.userId}/feishu-md-${Date.now()}-${randomUUID().slice(0, 8)}/v1/content.md`;
+      : (params.storageKey ??
+        buildFeishuMarkdownStorageKey({
+          userId: binding.userId,
+          timestamp: Date.now(),
+          randomToken: randomUUID().slice(0, 8),
+        }));
 
   const normalizedName = title.endsWith('.md') ? title : `${title}.md`;
 
   let effectiveMarkdown = markdown;
-  let storedAssetKeys: string[] = [];
+  let storedAssetKeys: string[] = [...(preStoredAssetKeys ?? [])];
   if (sourceType === 'url' && enableImageMirror) {
     const mirrored = await mirrorArticleImagesToStorage({
       markdown,
@@ -1189,7 +1203,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
       guardedFetchFn,
     });
     effectiveMarkdown = mirrored.markdown;
-    storedAssetKeys = mirrored.storedAssetKeys;
+    storedAssetKeys = [...storedAssetKeys, ...mirrored.storedAssetKeys];
   }
 
   const uploadedNow = [storageKey, ...storedAssetKeys];
@@ -1304,6 +1318,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
       chunkCount: indexResult.chunkCount,
       summary: summaryHint,
       kbFallbackNotice: kbRes.fallbackNotice,
+      storedImageCount,
       omittedImageCount,
       publicBaseUrl,
     })
@@ -1323,6 +1338,8 @@ export async function indexMarkdownToKnowledgeBase(params: {
         kbName: kbRes.kbName,
         documentName: normalizedName,
         chunkCount: indexResult.chunkCount,
+        ...(storedImageCount !== undefined ? { storedImageCount } : {}),
+        ...(omittedImageCount !== undefined ? { omittedImageCount } : {}),
       },
     },
     db

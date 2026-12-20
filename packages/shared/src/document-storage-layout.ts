@@ -1,7 +1,7 @@
 /**
  * 文档存储布局纯契约 (ADR-0053, C7)
  *
- * 唯一拥有三类现有物理 key 构造、SourceFormat 派生、parsedContentKey 派生
+ * 唯一拥有四类现有物理 key 构造、SourceFormat 派生、parsedContentKey 派生
  * 与“是否需要衍生正文”的共享规则。本模块不得依赖数据库、对象存储、
  * Node SDK、Buffer 或环境变量；时间戳与随机 token 一律由调用方传入。
  */
@@ -98,6 +98,11 @@ export function buildUrlStorageKey(facts: TimestampedStorageKeyFacts): string {
 /** 构造 Artifact 源资产 key：docs/{userId}/artifact-{timestamp}-{random}/v1/content.md */
 export function buildArtifactStorageKey(facts: TimestampedStorageKeyFacts): string {
   return `docs/${facts.userId}/artifact-${facts.timestamp}-${facts.randomToken}/v1/content.md`;
+}
+
+/** 构造飞书产出 Markdown 源资产 key：docs/{userId}/feishu-md-{timestamp}-{random}/v1/content.md */
+export function buildFeishuMarkdownStorageKey(facts: TimestampedStorageKeyFacts): string {
+  return `docs/${facts.userId}/feishu-md-${facts.timestamp}-${facts.randomToken}/v1/content.md`;
 }
 
 /**

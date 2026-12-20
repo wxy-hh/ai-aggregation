@@ -78,17 +78,20 @@ function createFakeBot() {
   return { api, sentCards, patchedCards, repliedTexts, sentTexts };
 }
 
-function createMemoryAnchorDb(initialAnchor: {
-  id: string;
-  userId: string;
-  channelType: string;
-  externalMessageId: string;
-  externalChatId: string;
-  anchorType: string;
-  conversationId: string | null;
-  docId?: string | null;
-  payloadMeta: Record<string, unknown>;
-}) {
+function createMemoryAnchorDb(
+  initialAnchor: {
+    id: string;
+    userId: string;
+    channelType: string;
+    externalMessageId: string;
+    externalChatId: string;
+    anchorType: string;
+    conversationId: string | null;
+    docId?: string | null;
+    payloadMeta: Record<string, unknown>;
+  },
+  options: { docMetadata?: Record<string, unknown> } = {}
+) {
   const anchors = new Map<string, typeof initialAnchor>([
     [initialAnchor.externalMessageId, initialAnchor],
   ]);
@@ -108,7 +111,7 @@ function createMemoryAnchorDb(initialAnchor: {
           knowledgeBaseId: 'kb-1',
           sourceType: 'file',
           storageKey: 'docs/user-owner/feishu-md-1/v1/content.md',
-          metadata: {},
+          metadata: options.docMetadata ?? {},
           knowledgeBase: { name: '默认库' },
         };
       }),
@@ -711,6 +714,67 @@ describe('Phase 2A：飞书卡片回调底座（card.action.trigger）与远程�
     });
     expect(again.toast?.content).toContain('已经撤回过');
     expect(softDeletedDocs).toHaveLength(1);
+
+    await manager.stop();
+  });
+
+  it('撤回带配图的入库内容时，正文与配图资产一并从对象存储回收', async () => {
+    const bot = createFakeBot();
+    const assetKey = 'docs/user-owner/feishu-md-1/v1/assets/img-1-abcdef12.png';
+    const { db, softDeletedDocs } = createMemoryAnchorDb(
+      {
+        id: 'anc-undo-img',
+        userId: 'user-owner',
+        channelType: 'feishu',
+        externalMessageId: 'om_undo_img',
+        externalChatId: 'oc_p2p_1',
+        anchorType: 'ingest_success',
+        conversationId: null,
+        docId: 'doc-undo-1',
+        payloadMeta: {
+          kbName: '默认库',
+          documentName: '定稿.md',
+          chunkCount: 2,
+          storedImageCount: 1,
+        },
+      },
+      { docMetadata: { storedAssetKeys: [assetKey] } }
+    );
+
+    const storage = {
+      upload: vi.fn(async (key: string) => key),
+      download: vi.fn(async () => Buffer.from('md')),
+      delete: vi.fn(async () => {}),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+
+    const manager = new FeishuGatewayManager({
+      loadConnectedBindings: async () => [makeBinding()],
+      decryptSecretFn: (s) => s,
+      createBotApiFn: () => bot.api,
+      createWsClientFn: () => ({
+        start: async () => {},
+        close: async () => {},
+      }),
+      correctionDeps: { db, storage },
+    });
+    await manager.start();
+
+    const res = await manager.handleCardActionEvent('bind-apv-1', {
+      context: { open_message_id: 'om_undo_img', open_chat_id: 'oc_p2p_1' },
+      operator: { open_id: 'ou_owner' },
+      action: { value: { v: 1, kind: 'ingest_undo' } },
+    });
+
+    expect(res.toast?.type).toBe('success');
+    expect(softDeletedDocs).toHaveLength(1);
+    await vi.waitFor(() => {
+      const deleted = (storage.delete as unknown as { mock: { calls: unknown[][] } }).mock.calls.map(
+        (call) => call[0]
+      );
+      expect(deleted).toContain('docs/user-owner/feishu-md-1/v1/content.md');
+      expect(deleted).toContain(assetKey);
+    });
 
     await manager.stop();
   });

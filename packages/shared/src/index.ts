@@ -23,6 +23,7 @@ export {
   buildArtifactStorageKey,
   buildDocumentAssetApiUrl,
   buildDocumentImageAssetKey,
+  buildFeishuMarkdownStorageKey,
   buildFileStorageKey,
   buildUrlStorageKey,
   collectDocumentStorageKeys,

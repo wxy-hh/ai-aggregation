@@ -2,9 +2,11 @@
  * 飞书结果卡快捷收尾处理器（R12「存一下 / 存到 X 库」「发原图」与失败卡「重试」，PRD-06）
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
+  buildFeishuIngestDuplicateSkippedCard,
   buildFeishuIngestPendingCard,
+  buildFeishuMarkdownStorageKey,
   formatFeishuPlainCopyText,
   type FeishuImageMeta,
   type FeishuRouteDecision,
@@ -19,6 +21,7 @@ import {
 import { createStorageProvider } from '@repo/storage';
 import { processRagIndexJob } from '../workers/rag-index/processor';
 import { indexMarkdownToKnowledgeBase, type FeishuIngestDeps } from './ingest-service';
+import { fetchOutputImages, storeOutputImages } from './output-image-ingest';
 import type { FeishuBotApi, FeishuMessageBundle } from './types';
 
 export interface FeishuResultShortcutDeps extends FeishuIngestDeps {
@@ -92,6 +95,34 @@ async function listSelectableKnowledgeBases(
   const defaultKb = defaultKbId ? rows.find((kb) => kb.id === defaultKbId) : undefined;
   const others = rows.filter((kb) => kb.id !== defaultKbId);
   return (defaultKb ? [defaultKb, ...others] : others).slice(0, 8);
+}
+
+/**
+ * 判重身份：正文 + 本次实际入库的配图（ADR-0097 决策 4）
+ *
+ * 无配图时不拼图键，指纹与上一轮逐字节一致；带配图时补画或补齐后存的是新的一篇。
+ */
+function computeOutputContentHash(bodyMarkdown: string, imageKeys: string[]): string {
+  const payload = imageKeys.length > 0 ? `${bodyMarkdown}\n${imageKeys.join(',')}` : bodyMarkdown;
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+/** 同库同指纹是否已入库 */
+async function findExistingOutputDocument(
+  db: ChannelDbClient,
+  userId: string,
+  kbId: string,
+  contentHash: string
+): Promise<{ id: string; name: string } | null> {
+  return db.document.findFirst({
+    where: {
+      userId,
+      knowledgeBaseId: kbId,
+      contentHash,
+      deletedAt: null,
+    },
+    select: { id: true, name: true },
+  });
 }
 
 /** 处理引用图文结果卡或失败卡的快捷动作 */
@@ -189,20 +220,25 @@ export async function handleFeishuChatResultShortcut(input: {
     }
 
     const title = meta.shortTitle || `飞书定稿-${new Date().toISOString().slice(11, 16)}`;
-    const markdown = `# ${title}\n\n${copyContent}`;
-    const contentHash = createHash('sha256').update(markdown).digest('hex');
+    const bodyMarkdown = `# ${title}\n\n${copyContent}`;
 
-    // 3.2 同一份内容已在目标库 → 不重复入库，避免检索召回两份相同内容
-    const existingDoc = await db.document.findFirst({
-      where: {
-        userId: binding.userId,
-        knowledgeBaseId: kbId,
-        contentHash,
-        deletedAt: null,
-      },
-      select: { id: true, name: true },
-    });
-    if (existingDoc) {
+    // 候选配图：状态成功的图算「本应入库」，其中带飞书 image_key 的才取得到
+    const generatedImages = Array.isArray(meta.generatedImages) ? meta.generatedImages : [];
+    const succeededImages = generatedImages.filter((img) => img.status === 'succeeded');
+    const fetchableImages = succeededImages.filter((img) => Boolean(img.feishuImgKey));
+
+    // 3.2 预判判重：按「正文 + 全部候选图」查一次，命中即回文字、不发卡（覆盖绝大多数真重复）
+    const precheckHash = computeOutputContentHash(
+      bodyMarkdown,
+      fetchableImages.map((img) => img.feishuImgKey!)
+    );
+    const precheckDoc = await findExistingOutputDocument(
+      db,
+      binding.userId,
+      kbId,
+      precheckHash
+    );
+    if (precheckDoc) {
       await api.replyText(
         bundle.primaryMessageId,
         `这条已经存进《${kbName}》了，不重复存。`
@@ -214,34 +250,119 @@ export async function handleFeishuChatResultShortcut(input: {
     const processRagFn = deps.processRagIndexFn ?? processRagIndexJob;
     const publicBaseUrl = deps.publicBaseUrl ?? process.env.NEXT_PUBLIC_APP_URL ?? null;
 
+    // 主键先定，配图资产键由它派生（须在取图前拿到）
+    const storageKey = buildFeishuMarkdownStorageKey({
+      userId: binding.userId,
+      timestamp: Date.now(),
+      randomToken: randomUUID().slice(0, 8),
+    });
+
     const pendingReply = await api.replyCard(
       bundle.primaryMessageId,
-      buildFeishuIngestPendingCard({ kbName, objectLabel: `定稿《${title}》` })
+      buildFeishuIngestPendingCard({
+        kbName,
+        objectLabel: `定稿《${title}》`,
+        hasImages: fetchableImages.length > 0,
+      })
     );
 
-    // 3.3 配图本轮不入库，绿卡须明示张数，不得静默丢弃
-    const omittedImageCount = (meta.generatedImages ?? []).filter(
-      (img) => img.status === 'succeeded'
-    ).length;
-
-    await indexMarkdownToKnowledgeBase({
-      db,
-      storage,
-      processRagFn,
-      ragProcessorDeps: deps.ragProcessorDeps,
+    // 3.3 取图（只落内存，不上传）：取图放在发卡之后，手机端不出现十几秒无反馈
+    const fetched = await fetchOutputImages({
+      images: fetchableImages,
+      cardMessageId: anchor.externalMessageId,
       api,
-      binding,
-      bundle,
-      pendingMessageId: pendingReply.messageId,
-      kbRes: { kbId, kbName, fallbackNotice: null },
-      title: `${title}.md`,
-      markdown,
-      sourceType: 'file',
-      contentHash,
-      summaryHint: copyContent.slice(0, 110),
-      omittedImageCount,
-      publicBaseUrl,
     });
+
+    // 3.4 转存配图：包一层存储记住哪些图真的写进去了
+    //     最终判重身份必须与「实际入库的图」一致 —— 上传失败或超总体积上限被跳过的图不在身份里，
+    //     否则文档指纹会高于实际内容，且「补齐后重存」会被预判指纹永久拦下（ADR-0097 决策 4）
+    const uploadedBuffers = new Set<Buffer>();
+    const trackingStorage = {
+      upload: async (key: string, data: Buffer, contentType?: string): Promise<string> => {
+        const result = await storage.upload(key, data, contentType);
+        uploadedBuffers.add(data);
+        return result;
+      },
+    };
+    const stored = await storeOutputImages({
+      fetched,
+      storageKey,
+      storage: trackingStorage,
+    });
+    const storedImageKeys = fetched
+      .filter((item) => uploadedBuffers.has(item.buffer))
+      .map((item) => item.image.feishuImgKey!);
+
+    // 3.5 最终判重：以实际入库的图算身份
+    const contentHash = computeOutputContentHash(bodyMarkdown, storedImageKeys);
+    const existingDoc = await findExistingOutputDocument(
+      db,
+      binding.userId,
+      kbId,
+      contentHash
+    );
+    if (existingDoc) {
+      // 命中重复：回收刚上传的配图资产，不在对象存储里留孤儿文件
+      if (typeof storage.delete === 'function') {
+        await Promise.allSettled(stored.storedAssetKeys.map((key) => storage.delete(key)));
+      }
+      await api.patchCard(
+        pendingReply.messageId,
+        buildFeishuIngestDuplicateSkippedCard({ kbName })
+      );
+      await api.replyText(
+        bundle.primaryMessageId,
+        `这条已经存进《${kbName}》了，不重复存。`
+      );
+      return;
+    }
+
+    // 3.6 拼出配图小节；单张失败已被取图环节跳过，未入库张数如实记账
+    const markdown = stored.markdownSection
+      ? `${bodyMarkdown}\n\n${stored.markdownSection}`
+      : bodyMarkdown;
+    const omittedImageCount = succeededImages.length - stored.storedAssetKeys.length;
+
+    try {
+      await indexMarkdownToKnowledgeBase({
+        db,
+        storage,
+        processRagFn,
+        ragProcessorDeps: deps.ragProcessorDeps,
+        api,
+        binding,
+        bundle,
+        pendingMessageId: pendingReply.messageId,
+        kbRes: { kbId, kbName, fallbackNotice: null },
+        title: `${title}.md`,
+        markdown,
+        sourceType: 'file',
+        contentHash,
+        storageKey,
+        preStoredAssetKeys: stored.storedAssetKeys,
+        summaryHint: copyContent.slice(0, 110),
+        storedImageCount: stored.storedAssetKeys.length,
+        omittedImageCount,
+        publicBaseUrl,
+      });
+    } catch (err) {
+      // 入库主流程抛错且文档行尚未建立时，收回刚上传的配图资产，避免孤儿文件；
+      // 文档已建立则保留资产（文档仍引用它们，后续撤回可正常回收）
+      let docExists = true;
+      try {
+        const created = await db.document.findFirst({
+          where: { userId: binding.userId, storageKey },
+          select: { id: true },
+        });
+        docExists = Boolean(created);
+      } catch {
+        docExists = true;
+      }
+      if (!docExists && typeof storage.delete === 'function') {
+        await Promise.allSettled(stored.storedAssetKeys.map((key) => storage.delete(key)));
+      }
+      throw err;
+    }
     return;
   }
 

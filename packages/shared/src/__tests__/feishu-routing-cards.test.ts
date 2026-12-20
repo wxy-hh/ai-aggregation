@@ -15,7 +15,9 @@ import {
   buildFeishuChatSuccessCard,
   buildFeishuHelpCard,
   buildFeishuIngestDedupCard,
+  buildFeishuIngestDuplicateSkippedCard,
   buildFeishuIngestFailedCard,
+  buildFeishuIngestPendingCard,
   buildFeishuIngestSuccessCard,
   buildFeishuSubscriptionAutoPausedCard,
   buildFeishuSubscriptionCreatedCard,
@@ -1190,5 +1192,64 @@ describe('入库绿卡：撤回按钮、措辞与配图注记', () => {
     const json = JSON.stringify(card);
     expect(json).toContain('长按本卡 → 回复');
     expect(json).not.toContain('引用本卡回复');
+  });
+
+  it('绿卡写明已入库配图张数，另有未入库时如实注明', () => {
+    const card = buildFeishuIngestSuccessCard({
+      title: '带图产出',
+      kbId: 'kb-1',
+      kbName: '飞书收件箱',
+      docId: 'doc-1',
+      chunkCount: 3,
+      summary: '这是一段摘要。',
+      storedImageCount: 2,
+      omittedImageCount: 1,
+    });
+    const json = JSON.stringify(card);
+    expect(json).toContain('**配图**：2 张');
+    expect(json).toContain('另有 1 张配图未入库');
+    // 已入库 ≥1 张时不得再出现「仅存入文字」
+    expect(json).not.toContain('仅存入文字');
+  });
+
+  it('一张配图都没入库时绿卡写明「仅存入文字」，不谎报有图', () => {
+    const card = buildFeishuIngestSuccessCard({
+      title: '带图产出',
+      kbId: 'kb-1',
+      kbName: '飞书收件箱',
+      docId: 'doc-1',
+      chunkCount: 3,
+      summary: '这是一段摘要。',
+      storedImageCount: 0,
+      omittedImageCount: 2,
+    });
+    const json = JSON.stringify(card);
+    expect(json).toContain('仅存入文字');
+    expect(json).toContain('2 张配图未入库');
+    expect(json).not.toContain('**配图**：');
+  });
+
+  it('判重拦下时改灰卡，如实告知已存过而非入库成功', () => {
+    const card = buildFeishuIngestDuplicateSkippedCard({ kbName: '飞书收件箱' });
+    const json = JSON.stringify(card);
+    expect(json).toContain('已经存进《飞书收件箱》');
+    expect(json).toContain('不重复存');
+    expect(json).not.toContain('已入库');
+    expect(json).not.toContain('ingest_undo');
+  });
+
+  it('待处理卡在带配图时改用更长的耗时预估', () => {
+    const withImages = buildFeishuIngestPendingCard({
+      kbName: '飞书收件箱',
+      objectLabel: '定稿《测试产出》',
+      hasImages: true,
+    });
+    expect(JSON.stringify(withImages)).toContain('10～30 秒');
+
+    const withoutImages = buildFeishuIngestPendingCard({
+      kbName: '飞书收件箱',
+      objectLabel: '定稿《测试产出》',
+    });
+    expect(JSON.stringify(withoutImages)).toContain('3～10 秒');
   });
 });

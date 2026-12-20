@@ -475,10 +475,13 @@ function createCard(
 export function buildFeishuIngestPendingCard(input: {
   kbName: string;
   objectLabel: string;
+  /** 本次入库会带上配图；取图与上传耗时更长，预估耗时随之放宽 */
+  hasImages?: boolean;
 }): FeishuCardJson {
+  const estimate = input.hasImages ? '10～30' : '3～10';
   return createCard('blue', `⏳ 正在入库 · ${input.kbName}`, [
     makeMarkdownElement(
-      `正在处理 **${input.objectLabel}**，预计耗时 3～10 秒，完成后将在此卡片原位更新结果。`
+      `正在处理 **${input.objectLabel}**，预计耗时 ${estimate} 秒，完成后将在此卡片原位更新结果。`
     ),
   ]);
 }
@@ -491,18 +494,28 @@ export function buildFeishuIngestSuccessCard(input: {
   chunkCount: number;
   summary: string;
   kbFallbackNotice?: string | null;
-  /** 配图未入库时的张数；大于 0 时在卡片上明示「仅存入文字」，不得静默丢内容 */
+  /** 已随正文入库的配图张数；大于 0 时在卡片上写明「配图 N 张」 */
+  storedImageCount?: number;
+  /** 本应入库但没入库的配图张数；大于 0 时在卡片上明示，不得静默丢内容 */
   omittedImageCount?: number;
   publicBaseUrl?: string | null;
 }): FeishuCardJson {
   const shortTitle = input.title.length > 24 ? `${input.title.slice(0, 23)}…` : input.title;
+  const storedImages =
+    typeof input.storedImageCount === 'number' && input.storedImageCount > 0
+      ? ` · **配图**：${input.storedImageCount} 张`
+      : '';
+  const hasStoredImages =
+    typeof input.storedImageCount === 'number' && input.storedImageCount > 0;
   const omittedImages =
     typeof input.omittedImageCount === 'number' && input.omittedImageCount > 0
-      ? `\n⚠️ 本次仅存入文字（${input.omittedImageCount} 张配图未入库）`
+      ? hasStoredImages
+        ? `\n⚠️ 另有 ${input.omittedImageCount} 张配图未入库`
+        : `\n⚠️ 本次仅存入文字（${input.omittedImageCount} 张配图未入库）`
       : '';
   const elements: Array<Record<string, unknown>> = [
     makeMarkdownElement(
-      `**归属库**：《${input.kbName}》 · **有效切片**：${input.chunkCount} 条${
+      `**归属库**：《${input.kbName}》 · **有效切片**：${input.chunkCount} 条${storedImages}${
         input.kbFallbackNotice ? `\n${input.kbFallbackNotice}` : ''
       }${omittedImages}\n\n${truncateCardSummary(input.summary, 100)}`
     ),
@@ -576,6 +589,13 @@ export function buildFeishuIngestDedupCard(input: {
 export function buildFeishuIngestUndoneCard(input: { title: string; kbName: string }): FeishuCardJson {
   return createCard('grey', `↩️ 已撤回入库 · ${input.title}`, [
     makeMarkdownElement(`已从《${input.kbName}》移除《${input.title}》，后续检索将不再召回该内容。`),
+  ]);
+}
+
+/** 判重拦下时的收尾卡：待处理卡原位改灰，如实告知已存过（不谎报成入库成功） */
+export function buildFeishuIngestDuplicateSkippedCard(input: { kbName: string }): FeishuCardJson {
+  return createCard('grey', 'ℹ️ 已存过 · 未重复入库', [
+    makeMarkdownElement(`这条已经存进《${input.kbName}》了，不重复存。`),
   ]);
 }
 
