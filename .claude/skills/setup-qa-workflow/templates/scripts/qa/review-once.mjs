@@ -476,7 +476,7 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
       fixVerifications.push({ id: f.id, mode: 'browser-probe', status: probeRes.ok ? 'VERIFIED' : 'FAILED', detail: probeRes.detail });
       continue;
     }
-    if (!hasDelta) { fixVerifications.push({ id: f.id, mode: f.verificationMode, status: 'FAILED', detail: 'FAKE_FIX_COMMENT_ONLY：目标文件缺少有效代码 delta hunk' }); continue; }
+    if ((f.verificationMode === 'mutation' || inScopes) && !hasDelta) { fixVerifications.push({ id: f.id, mode: f.verificationMode, status: 'FAILED', detail: 'FAKE_FIX_COMMENT_ONLY：目标文件缺少有效代码 delta hunk' }); continue; }
     if (f.verificationMode === 'mutation') {
       const mut = state.lastCheck.mutationSummary ?? {};
       const fileMut = (mut.details ?? []).find((d) => d.file === f.path);

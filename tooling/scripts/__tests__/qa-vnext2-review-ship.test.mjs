@@ -641,3 +641,81 @@ test('ReviewShip-14(B2+H2 组合): check 之后改弱测试的传递依赖并提
   const recheck = await runCheck(root, featureDir, state, { plugin });
   assert.equal(recheck.passed, false, '重跑 check 必须检出因第 2 跳依赖改弱导致的变异逃逸');
 });
+
+test('ReviewShip-15: 非作用域路径上的 human-verify 发现不误报 FAKE_FIX_COMMENT_ONLY，直接进入人工终审签章', async (t) => {
+  const root = await setupReviewRepo(t);
+  const featureDir = path.join(root, '.scratch', 'human-non-scope');
+  const state = await initFeatureState(root, featureDir, ['src']);
+  await fs.writeFile(path.join(featureDir, 'spec.md'), '# Spec\n## 交付命令\n构建豁免：沙箱单测无编译产物\n```bash\nnode -e "console.log(\'delivered\')"\n```\n');
+  await fs.writeFile(path.join(root, 'src/core.ts'), 'export function calc(n: number) {\n  if (n > 10) return n * 3;\n  return n;\n}\n');
+  await runCheck(root, featureDir, state, { plugin: null, skipMutation: true });
+
+  const { nonce, codeTreeOid } = await prepareReview(root, featureDir);
+  await fs.writeFile(path.join(featureDir, 'review.json'), JSON.stringify({
+    schemaVersion: 7,
+    codeTreeOid,
+    checkedScope: ['src/core.ts'],
+    adrChecks: [],
+    findings: [
+      {
+        id: 'F-LOG',
+        severity: 'high-risk',
+        verificationMode: 'human-verify',
+        category: 'probe-cleanup',
+        path: '.scratch/human-non-scope/_qa/logs/browser-demo.log',
+        invariant: '探测结束后须清理残留测试数据',
+        evidence: '日志提示自动化清理被弹层遮挡，需人工复核清理结果',
+      },
+    ],
+  }));
+  await sealReview(root, featureDir, { nonce, host: 'reviewer' });
+
+  // 未改动非作用域日志路径时，human-verify 不应误报 FAKE_FIX_COMMENT_ONLY，应进入人工终审
+  const pending = await shipFeature(root, featureDir, { skipEnvProbe: true, plugin: null });
+  assert.equal(pending.status, 'NEEDS_HUMAN_DECISION');
+  assert.equal(pending.receipt.fixVerifications[0].status, 'UNRESOLVED');
+  assert.equal(pending.receipt.unresolvedForHuman[0].id, 'F-LOG');
+  assert.equal(pending.receipt.deliveries.length, 1);
+  assert.equal(pending.receipt.deliveries[0].exitCode, 0);
+
+  const accepted = await recordHumanDecision(featureDir, {
+    id: 'F-LOG',
+    decision: 'accept',
+    reason: '已人工核实清理残留数据',
+  });
+  assert.equal(accepted.verdict, 'READY');
+  assert.equal(verifyReceiptIntegrity(accepted), true);
+
+  // 反态证伪：mutation 模式下非作用域路径缺少有效代码 delta 仍必须被 FAKE_FIX_COMMENT_ONLY 拦截
+  runGit(root, ['add', 'src/core.ts']);
+  runGit(root, ['commit', '-m', 'clean before mut-non-scope']);
+  const mutDir = path.join(root, '.scratch', 'mut-non-scope');
+  const mutState = await initFeatureState(root, mutDir, ['src']);
+  await fs.writeFile(path.join(mutDir, 'spec.md'), '# Spec\n## 交付命令\n构建豁免：沙箱单测无编译产物\n```bash\nnode -e "console.log(\'delivered\')"\n```\n');
+  await runCheck(root, mutDir, mutState, { plugin: null, skipMutation: true });
+
+  const mutRev = await prepareReview(root, mutDir);
+  await fs.writeFile(path.join(mutDir, 'review.json'), JSON.stringify({
+    schemaVersion: 7,
+    codeTreeOid: mutRev.codeTreeOid,
+    checkedScope: ['src/core.ts'],
+    adrChecks: [],
+    findings: [
+      {
+        id: 'F-MUT',
+        severity: 'blocking',
+        verificationMode: 'mutation',
+        category: 'logic-bug',
+        path: 'docs/outside-scope.md',
+        invariant: 'mutation 发现须存在有效代码修复 delta',
+        evidence: '非作用域路径无 delta 仍需阻断',
+      },
+    ],
+  }));
+  await sealReview(root, mutDir, { nonce: mutRev.nonce, host: 'reviewer' });
+
+  const blocked = await shipFeature(root, mutDir, { skipEnvProbe: true, plugin: null });
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.equal(blocked.receipt.fixVerifications[0].status, 'FAILED');
+  assert.match(blocked.receipt.fixVerifications[0].detail, /FAKE_FIX_COMMENT_ONLY/);
+});
