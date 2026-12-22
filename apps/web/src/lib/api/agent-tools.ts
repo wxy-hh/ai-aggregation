@@ -10,9 +10,14 @@
  */
 
 import { authFetch } from './client';
-import type { SanitizedAgentTool, WebhookParamItem, AgentToolStats } from '@/schemas/agent-tool.schema';
+import type {
+  SanitizedAgentTool,
+  WebhookParamItem,
+  AgentToolStats,
+  WebhookSigningMode,
+} from '@/schemas/agent-tool.schema';
 
-export type { SanitizedAgentTool, WebhookParamItem, AgentToolStats };
+export type { SanitizedAgentTool, WebhookParamItem, AgentToolStats, WebhookSigningMode };
 export type AgentToolParamItem = WebhookParamItem;
 
 export interface CreateAgentToolDto {
@@ -27,6 +32,14 @@ export interface CreateAgentToolDto {
   enabled?: boolean;
   /** 调用前需用户确认；省略时服务端按 method 推导（POST 开、GET 关） */
   requiresApproval?: boolean;
+  /** 可选 JSON 对象请求体模板（T1 / ADR-0100） */
+  bodyTemplate?: string | null;
+  /** 加签模式（T1 / ADR-0100） */
+  signingMode?: WebhookSigningMode | null;
+  /** 加签密钥明文入参（仅提交，服务端加密后永不回显） */
+  signingSecret?: string | null;
+  /** 自定义安全关键词（T1 / ADR-0100） */
+  requiredKeyword?: string | null;
 }
 
 export interface UpdateAgentToolDto {
@@ -40,6 +53,10 @@ export interface UpdateAgentToolDto {
   params?: WebhookParamItem[];
   enabled?: boolean;
   requiresApproval?: boolean;
+  bodyTemplate?: string | null;
+  signingMode?: WebhookSigningMode | null;
+  signingSecret?: string | null;
+  requiredKeyword?: string | null;
 }
 
 export interface ProbeConnectionResult {

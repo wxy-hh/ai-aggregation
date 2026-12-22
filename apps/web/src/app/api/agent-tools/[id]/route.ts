@@ -13,7 +13,8 @@ import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
 import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { encryptWebhookSecret } from '@/lib/crypto';
-import { updateAgentToolSchema } from '@/schemas/agent-tool.schema';
+import { validateBodyTemplate } from '@/lib/webhook/body-template';
+import { updateAgentToolSchema, type WebhookSigningMode } from '@/schemas/agent-tool.schema';
 import { sanitizeAgentTool } from '../_lib/serializer';
 
 interface RouteContext {
@@ -121,6 +122,68 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       nextAuthHeaderValueEnc = null;
     }
 
+    // 合并校验协议与加签字段（T1 / ADR-0100）：防止 PATCH 产生 GET+模板/加签 或 加签无密钥 脏状态
+    const effectiveMethod = parsed.data.method || existing.method;
+    const effectiveBodyTemplate =
+      parsed.data.bodyTemplate !== undefined ? parsed.data.bodyTemplate : existing.bodyTemplate;
+    const effectiveSigningMode: WebhookSigningMode =
+      parsed.data.signingMode !== undefined
+        ? (parsed.data.signingMode || 'none')
+        : ((existing.signingMode as WebhookSigningMode | null) || 'none');
+
+    if (effectiveBodyTemplate) {
+      if (effectiveMethod === 'GET') {
+        return ApiError.badRequest('GET 请求不支持配置请求体模板', 'INVALID_REQUEST', {
+          errors: { bodyTemplate: ['GET 请求不支持配置请求体模板'] },
+        });
+      }
+      const templateCheck = validateBodyTemplate(effectiveBodyTemplate);
+      if (!templateCheck.ok) {
+        return ApiError.badRequest(templateCheck.reason, 'INVALID_REQUEST', {
+          errors: { bodyTemplate: [templateCheck.reason] },
+        });
+      }
+    }
+
+    if (effectiveSigningMode !== 'none' && effectiveMethod === 'GET') {
+      return ApiError.badRequest('GET 请求不支持配置平台加签', 'INVALID_REQUEST', {
+        errors: { signingMode: ['GET 请求不支持配置平台加签'] },
+      });
+    }
+
+    // 加签密钥更新语义与鉴权头一致：undefined 保持、空白/null 清除、非空加密覆盖
+    let nextSigningSecretEnc: string | null | undefined = undefined;
+    if (parsed.data.signingSecret !== undefined) {
+      const trimmedSecret =
+        typeof parsed.data.signingSecret === 'string' ? parsed.data.signingSecret.trim() : '';
+      if (parsed.data.signingSecret === null || trimmedSecret === '') {
+        nextSigningSecretEnc = null;
+      } else {
+        try {
+          nextSigningSecretEnc = encryptWebhookSecret(trimmedSecret);
+        } catch (error) {
+          console.error('加密 Webhook 加签密钥失败:', error);
+          return ApiError.internalError('加密加签密钥失败，请稍后重试');
+        }
+      }
+    }
+
+    // 切回 none 时连带清除已存加签密钥密文
+    if (parsed.data.signingMode === 'none') {
+      nextSigningSecretEnc = null;
+    }
+
+    const effectiveHasSigningSecret =
+      nextSigningSecretEnc !== undefined
+        ? Boolean(nextSigningSecretEnc)
+        : Boolean(existing.signingSecretEnc);
+
+    if (effectiveSigningMode !== 'none' && !effectiveHasSigningSecret) {
+      return ApiError.badRequest('启用平台加签时必须填写加签密钥', 'INVALID_REQUEST', {
+        errors: { signingSecret: ['启用平台加签时必须填写加签密钥'] },
+      });
+    }
+
     const updated = await prisma.userWebhookTool.update({
       where: { id },
       data: {
@@ -139,6 +202,18 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
         ...(parsed.data.enabled !== undefined ? { enabled: parsed.data.enabled } : {}),
         ...(parsed.data.requiresApproval !== undefined
           ? { requiresApproval: parsed.data.requiresApproval }
+          : {}),
+        ...(parsed.data.bodyTemplate !== undefined
+          ? { bodyTemplate: parsed.data.bodyTemplate }
+          : {}),
+        ...(parsed.data.signingMode !== undefined
+          ? { signingMode: parsed.data.signingMode ?? 'none' }
+          : {}),
+        ...(nextSigningSecretEnc !== undefined
+          ? { signingSecretEnc: nextSigningSecretEnc }
+          : {}),
+        ...(parsed.data.requiredKeyword !== undefined
+          ? { requiredKeyword: parsed.data.requiredKeyword }
           : {}),
       },
     });

@@ -388,4 +388,55 @@ describe('ToolLogsDrawer 调用记录抽屉', () => {
       expect(screen.queryByText('旧工具的统计请求失败')).not.toBeInTheDocument();
     });
   });
+
+  it('准确渲染 business_error / keyword_missing / template_error 中文错误明细', async () => {
+    mockFetchStats.mockResolvedValueOnce({
+      totalCalls: 3,
+      successRate: 0,
+      avgDurationMs: 20,
+      lastCalledAt: '2026-10-10T15:30:00.000Z',
+      lastErrorSummary: '上游业务报错',
+    });
+    mockFetchLogs.mockResolvedValueOnce({
+      logs: [
+        {
+          id: 'log_biz',
+          method: 'POST',
+          statusCode: 200,
+          durationMs: 30,
+          outcome: 'failed',
+          errorKind: 'business_error',
+          createdAt: '2026-10-10T15:30:00.000Z',
+        },
+        {
+          id: 'log_kw',
+          method: 'POST',
+          statusCode: null,
+          durationMs: 2,
+          outcome: 'failed',
+          errorKind: 'keyword_missing',
+          createdAt: '2026-10-10T15:29:00.000Z',
+        },
+        {
+          id: 'log_tpl',
+          method: 'POST',
+          statusCode: null,
+          durationMs: 1,
+          outcome: 'failed',
+          errorKind: 'template_error',
+          createdAt: '2026-10-10T15:28:00.000Z',
+        },
+      ],
+      total: 3,
+      hasMore: false,
+    });
+
+    render(<ToolLogsDrawer open={true} onOpenChange={onOpenChange} tool={mockTool} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/失败（上游业务报错）/)).toBeInTheDocument();
+      expect(screen.getByText(/失败（未包含必填关键词）/)).toBeInTheDocument();
+      expect(screen.getByText(/失败（请求体模板渲染失败）/)).toBeInTheDocument();
+    });
+  });
 });

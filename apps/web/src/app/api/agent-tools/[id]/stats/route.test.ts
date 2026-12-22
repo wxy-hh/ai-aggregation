@@ -354,4 +354,28 @@ describe('GET /api/agent-tools/[id]/stats', () => {
     expect(json.data.successRate).toBe(0);
     expect(json.data.lastErrorSummary).toBe('HTTP 500 错误');
   });
+
+  it('新增 errorKind（business_error / keyword_missing / template_error）正确投影为中文摘要', async () => {
+    const cases: Array<[string, string]> = [
+      ['business_error', '上游业务报错'],
+      ['keyword_missing', '未包含必填关键词'],
+      ['template_error', '请求体模板渲染失败'],
+    ];
+    for (const [errorKind, expected] of cases) {
+      mockCallRecords([
+        {
+          id: `call_${errorKind}`,
+          outcome: 'failed',
+          durationMs: 10,
+          statusCode: errorKind === 'business_error' ? 200 : null,
+          errorKind,
+          createdAt: new Date('2026-10-10T12:00:00.000Z'),
+        },
+      ]);
+      const token = signAccessToken(CURRENT_USER_ID, 'user');
+      const res = await GET(makeGetRequest(token), { params: Promise.resolve({ id: TOOL_ID }) });
+      const json = await res.json();
+      expect(json.data.lastErrorSummary).toBe(expected);
+    }
+  });
 });

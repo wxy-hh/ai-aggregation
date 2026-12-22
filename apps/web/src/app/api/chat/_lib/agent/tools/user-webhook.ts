@@ -150,11 +150,15 @@ function createWebhookToolSpec(
   const schema = buildZodSchemaFromParams(adapted.params);
 
   const cleanDisplayName = record.name.trim();
+  const cleanKeyword = record.requiredKeyword?.trim();
+  const finalDescription = cleanKeyword
+    ? `${adapted.description}\n【安全要求：消息内容必须包含关键词「${cleanKeyword}」，否则将被本地拦截无法发送】`
+    : adapted.description;
 
   return {
     name: `wh_${record.callName}`,
     ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
-    description: adapted.description,
+    description: finalDescription,
     parameters: schema,
     // 写操作审批（ADR-0041）：标记需审批的工具由管道拦截，暂停时只写 pending_approval 审计、不出站
     ...(record.requiresApproval

@@ -249,7 +249,10 @@ export function resolveFeishuPushTitle(params: {
   return '消息推送';
 }
 
+/** 飞书自定义机器人业务错误码中文映射 */
 const FEISHU_BUSINESS_ERROR_MAP: Record<number, string> = {
+  19001: '飞书机器人请求参数或消息格式不合法，请检查请求体模板与参数值',
+  19002: '飞书机器人缺少必填消息字段（如 msg_type 或 content）',
   19024: '飞书机器人安全设置「自定义关键词」未命中，请确保推送内容包含群机器人关键词',
   19021: '飞书机器人签名校验失败，请检查机器人安全配置',
   19022: '服务器出口 IP 不在飞书机器人白名单中',

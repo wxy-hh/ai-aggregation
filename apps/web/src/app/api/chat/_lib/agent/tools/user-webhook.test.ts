@@ -159,4 +159,12 @@ describe('飞书 Webhook 工具模型侧适配 (adaptFeishuWebhookTool / user-we
       args: { text: '摘要' },
     });
   });
+
+  it('配置 requiredKeyword 时，模型侧描述追加明确关键词要求提示', () => {
+    const tool = makeFeishuTool({ requiredKeyword: '告警' });
+    const snapshot = createUserWebhookToolsSnapshot([tool]);
+    const spec = snapshot.registry.get('wh_feishu_bot')!;
+    expect(spec.description).toContain('必须包含关键词');
+    expect(spec.description).toContain('告警');
+  });
 });

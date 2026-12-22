@@ -38,6 +38,10 @@ function makeFeishuTool(overrides: Partial<UserWebhookTool> = {}): UserWebhookTo
     authHeaderValueEnc: null,
     requiresApproval: true,
     enabled: true,
+    bodyTemplate: null,
+    signingMode: null,
+    signingSecretEnc: null,
+    requiredKeyword: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -256,5 +260,41 @@ describe('POST /api/chat/feishu-resend (ADR-0092)', () => {
     expect(findFirstMock).toHaveBeenCalledWith({
       where: { userId: 'user-prisma-1', callName: 'feishu_bot', enabled: true },
     });
+  });
+
+  it('T1 飞书新卡片模板（title 可选 + text 必填 + bodyTemplate）在直发补发链路仍正常兼容', async () => {
+    const executeWebhook = vi.fn(async () => ({
+      ok: true,
+      contentForModel: '{"code":0}',
+      summaryForDisplay: '调用成功 (HTTP 200)',
+    }));
+    const handler = createFeishuResendHandler({
+      getCurrentUser: async () => ({ id: 'user-1' }),
+      checkRateLimit: async () => ({ allowed: true, remaining: 10, reset: 60 }),
+      findEnabledWebhookTool: async () =>
+        makeFeishuTool({
+          params: [
+            { name: 'title', type: 'string', required: false, description: '可选标题' },
+            { name: 'text', type: 'string', required: true, description: 'Markdown 正文' },
+          ],
+          bodyTemplate: JSON.stringify({
+            msg_type: 'interactive',
+            card: {
+              config: { wide_screen_mode: true },
+              header: { title: { tag: 'plain_text', content: '{{title}}' } },
+              elements: [{ tag: 'markdown', content: '{{text}}' }],
+            },
+          }),
+        }),
+      executeWebhook,
+    });
+
+    const res = await handler(makeRequest({ toolName: 'wh_feishu_bot', text: '补发新卡片消息' }));
+    expect(res.status).toBe(200);
+    expect(executeWebhook).toHaveBeenCalledWith(
+      expect.objectContaining({ bodyTemplate: expect.stringContaining('interactive') }),
+      { text: '补发新卡片消息' },
+      expect.anything()
+    );
   });
 });

@@ -454,6 +454,14 @@ model UserWebhookTool {
   enabled            Boolean           @default(true)
   // 调用前是否需要用户确认（AGENT-HITL-ACTION / ADR-0041）：新建时 POST 默认 true、GET 默认 false，由 API 层按 method 填入
   requiresApproval   Boolean           @default(true)
+  // 可选 JSON 对象请求体模板（T1 / ADR-0100）：支持 {{param}} 安全插值
+  bodyTemplate       String?           @db.Text
+  // 可选平台加签模式（T1 / ADR-0100）：none / feishu_hmac / dingtalk_hmac
+  signingMode        String?
+  // 可选平台加签密钥密文（AES-256-GCM，永不回显）
+  signingSecretEnc   String?           @db.Text
+  // 可选自定义安全关键词（出站前本地校验阻断，不静默篡改正文）
+  requiredKeyword    String?
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
 

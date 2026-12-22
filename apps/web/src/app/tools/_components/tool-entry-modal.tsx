@@ -21,6 +21,9 @@ import {
   ArrowLeft,
   X,
   Bot,
+  Send,
+  BellRing,
+  MessageSquareText,
   CheckCircle2,
   AlertTriangle,
   AlertCircle,
@@ -433,48 +436,82 @@ export function ToolEntryModal({
           {/* 状态 2：模板选择 */}
           {step === 'template_selection' && (
             <div className="space-y-3.5">
-              {TOOL_TEMPLATE_LIST.map((tpl) => (
-                <button
-                  key={tpl.id}
-                  type="button"
-                  onClick={() => onSelectTemplate(tpl)}
-                  className={cn(
-                    'group flex w-full items-start gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 text-left shadow-sm transition-all',
-                    'hover:border-blue-500/50 hover:bg-blue-50/20 hover:shadow-md',
-                    'active:scale-[0.99]',
-                    'dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-blue-400/40 dark:hover:bg-blue-500/[0.06]'
-                  )}
-                >
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300">
-                    <Bot className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <h4 className="text-sm font-bold text-[#0F172A] group-hover:text-blue-600 dark:text-white dark:group-hover:text-blue-400">
-                        {tpl.title}
-                      </h4>
-                      <span className="inline-flex items-center rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
-                        POST
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-                      {tpl.subtitle}
-                    </p>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#94A3B8] dark:text-slate-500">
-                      <span>预置参数：</span>
-                      {tpl.params.map((p) => (
-                        <span
-                          key={p.name}
-                          className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-white/10 dark:text-slate-300"
-                        >
-                          {p.name} (string/必填)
+              {TOOL_TEMPLATE_LIST.map((tpl) => {
+                // 按平台查表渲染差异化图标徽章（遵循 ADR-0084 内容层允许业务色相，容器层保持中性）
+                const iconMetaMap: Record<
+                  ToolTemplate['icon'],
+                  { className: string; Icon: typeof Send }
+                > = {
+                  feishu: {
+                    className: 'bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-300',
+                    Icon: Send,
+                  },
+                  dingtalk: {
+                    className:
+                      'bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-300',
+                    Icon: BellRing,
+                  },
+                  wecom: {
+                    className:
+                      'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300',
+                    Icon: MessageSquareText,
+                  },
+                };
+                const { className: iconStyle, Icon: PlatformIcon } = iconMetaMap[tpl.icon];
+
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`tool-template-${tpl.id}`}
+                    onClick={() => onSelectTemplate(tpl)}
+                    className={cn(
+                      'group flex w-full min-h-[44px] items-start gap-4 rounded-2xl border border-slate-200/90 bg-white p-4 text-left shadow-sm transition-all',
+                      'hover:border-blue-500/50 hover:bg-blue-50/20 hover:shadow-md',
+                      'active:scale-[0.99]',
+                      'dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-blue-400/40 dark:hover:bg-blue-500/[0.06]'
+                    )}
+                  >
+                    <span
+                      data-testid={`tool-template-icon-${tpl.icon}`}
+                      className={cn(
+                        'flex h-11 w-11 shrink-0 items-center justify-center rounded-xl',
+                        iconStyle
+                      )}
+                    >
+                      <PlatformIcon className="h-5 w-5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <h4 className="text-sm font-bold text-[#0F172A] group-hover:text-blue-600 dark:text-white dark:group-hover:text-blue-400">
+                          {tpl.title}
+                        </h4>
+                        <span className="inline-flex items-center rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-600 dark:bg-white/10 dark:text-slate-300">
+                          {tpl.method}
                         </span>
-                      ))}
+                      </div>
+                      <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
+                        {tpl.subtitle}
+                      </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#94A3B8] dark:text-slate-500">
+                        <span>预置参数：</span>
+                        {tpl.params.map((p) => (
+                          <span
+                            key={p.name}
+                            className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-white/10 dark:text-slate-300"
+                          >
+                            {p.name} ({p.type}/{p.required ? '必填' : '可选'})
+                          </span>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-300">
+                        {tpl.securityHint}
+                      </p>
                     </div>
-                  </div>
-                  <ChevronRight className="mt-2.5 h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-500" />
-                </button>
-              ))}
+                    <ChevronRight className="mt-2.5 h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-blue-500" />
+                  </button>
+                );
+              })}
             </div>
           )}
 

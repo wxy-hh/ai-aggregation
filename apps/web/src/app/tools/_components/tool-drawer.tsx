@@ -51,8 +51,10 @@ import {
   AgentToolApiError,
   type SanitizedAgentTool,
   type ProbeConnectionResult,
+  type WebhookSigningMode,
 } from '@/lib/api/agent-tools';
 import type { WebhookParamItem } from '@/schemas/agent-tool.schema';
+import { validateBodyTemplate } from '@/lib/webhook/body-template';
 import type { ToolTemplate } from './tool-templates';
 import type { ParsedCurlDto } from '@/lib/agent/parse-curl';
 import {
@@ -97,6 +99,13 @@ export function ToolDrawer({
   const [requiresApproval, setRequiresApproval] = useState(true);
   const [isManualApproval, setIsManualApproval] = useState(false);
 
+  // 高级协议与安全设置（T1 / ADR-0100）：请求体模板、平台加签与自定义关键词
+  const [bodyTemplate, setBodyTemplate] = useState('');
+  const [signingMode, setSigningMode] = useState<WebhookSigningMode>('none');
+  const [signingSecret, setSigningSecret] = useState('');
+  const [clearSigningSecret, setClearSigningSecret] = useState(false); // qa-mutate-ignore: useState 初值在抽屉打开时由下方 useEffect 统一重置
+  const [requiredKeyword, setRequiredKeyword] = useState('');
+
   // 用户是否手动编辑过调用名（手动编辑后不再随工具名自动变更）
   const [isManualCallName, setIsManualCallName] = useState(false);
 
@@ -115,6 +124,9 @@ export function ToolDrawer({
     if (!open) {
       return;
     }
+    // 打开或切换表单来源时统一重置加签密钥输入与清除态
+    setSigningSecret('');
+    setClearSigningSecret(false);
     if (tool) {
       setName(tool.name);
       setCallName(tool.callName);
@@ -138,6 +150,9 @@ export function ToolDrawer({
       setRequiresApproval(tool.requiresApproval);
       setIsManualApproval(true);
       setIsManualCallName(true);
+      setBodyTemplate(tool.bodyTemplate || '');
+      setSigningMode(tool.signingMode || 'none');
+      setRequiredKeyword(tool.requiredKeyword || '');
     } else if (initialTemplate) {
       // 从模板创建：预填模板常量数据，URL 留待用户填写真实 Webhook 链接
       setName(initialTemplate.defaultName);
@@ -163,6 +178,9 @@ export function ToolDrawer({
       setIsManualApproval(false);
       // 模板已预置合法英文调用名，标记为已确认，避免中文工具名自动转换为随机 tool_xxxx
       setIsManualCallName(true);
+      setBodyTemplate(initialTemplate.bodyTemplate || '');
+      setSigningMode(initialTemplate.signingMode);
+      setRequiredKeyword('');
     } else if (initialPrefill) {
       // 从 cURL 导入：预填解析出的名称、调用名、描述、URL、方法、鉴权头明文及请求体参数
       setName(initialPrefill.name || 'cURL 导入工具');
@@ -187,6 +205,9 @@ export function ToolDrawer({
       setRequiresApproval(initialPrefill.method === 'POST');
       setIsManualApproval(false);
       setIsManualCallName(Boolean(initialPrefill.callName));
+      setBodyTemplate('');
+      setSigningMode('none');
+      setRequiredKeyword('');
     } else {
       setName('');
       setCallName('');
@@ -201,6 +222,9 @@ export function ToolDrawer({
       setRequiresApproval(true);
       setIsManualApproval(false);
       setIsManualCallName(false);
+      setBodyTemplate('');
+      setSigningMode('none');
+      setRequiredKeyword('');
     }
     setErrors({});
     setTestingStatus('idle');
@@ -355,6 +379,23 @@ export function ToolDrawer({
       }
     }
 
+    // POST 高级协议与加签校验
+    if (method === 'POST') {
+      const trimmedTemplate = bodyTemplate.trim();
+      if (trimmedTemplate) {
+        const tplCheck = validateBodyTemplate(trimmedTemplate);
+        if (!tplCheck.ok) {
+          nextErrors.bodyTemplate = tplCheck.reason;
+        }
+      }
+      if (signingMode !== 'none') {
+        const hasExistingSecret = Boolean(isEditing && tool?.hasSigningSecret && !clearSigningSecret);
+        if (!hasExistingSecret && !signingSecret.trim()) {
+          nextErrors.signingSecret = '启用平台加签时必须填写加签密钥';
+        }
+      }
+    }
+
     setErrors(nextErrors);
     return Object.keys(nextErrors).length === 0;
   };
@@ -384,6 +425,14 @@ export function ToolDrawer({
           valueToSend = authHeaderValue.trim();
         }
 
+        // 加签密钥更新语义：缺省保持不变，空串清除，非空加密覆盖
+        let signingSecretToSend: string | undefined = undefined;
+        if (method === 'GET' || signingMode === 'none' || clearSigningSecret) {
+          signingSecretToSend = '';
+        } else if (signingSecret.trim()) {
+          signingSecretToSend = signingSecret.trim();
+        }
+
         const updated = await updateAgentTool(tool.id, {
           name: name.trim(),
           callName: callName.trim(),
@@ -395,6 +444,10 @@ export function ToolDrawer({
           params: sanitizedParams,
           enabled,
           requiresApproval,
+          bodyTemplate: method === 'POST' ? bodyTemplate.trim() || null : null,
+          signingMode: method === 'POST' ? signingMode : 'none',
+          signingSecret: signingSecretToSend,
+          requiredKeyword: requiredKeyword.trim() || null,
         });
 
         toast.success('工具更新成功');
@@ -413,6 +466,13 @@ export function ToolDrawer({
           params: sanitizedParams,
           enabled,
           requiresApproval,
+          bodyTemplate: method === 'POST' ? bodyTemplate.trim() || null : null,
+          signingMode: method === 'POST' ? signingMode : 'none',
+          signingSecret:
+            method === 'POST' && signingMode !== 'none'
+              ? signingSecret.trim() || null
+              : null,
+          requiredKeyword: requiredKeyword.trim() || null,
         });
 
         toast.success('工具创建成功');
@@ -901,6 +961,210 @@ export function ToolDrawer({
                   })}
                 </div>
               )}
+            </div>
+
+            {/* 高级协议与安全设置（T1 / ADR-0100） */}
+            <div className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/10 dark:bg-white/[0.02]">
+              <div>
+                <h4 className="text-xs font-bold text-[#0F172A] dark:text-white">
+                  高级协议与安全设置（选填）
+                </h4>
+                <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
+                  {initialTemplate?.securityHint ||
+                    '支持配置 JSON 请求体模板、飞书/钉钉 HMAC 加签与自定义关键词校验'}
+                </p>
+              </div>
+
+              {method === 'GET' ? (
+                <p className="rounded-xl border border-dashed border-slate-300/80 px-3 py-2 text-[11px] text-[#64748B] dark:border-white/10 dark:text-slate-400">
+                  请求体模板与平台加签仅适用于 POST 请求；切换为 GET 保存时将自动清空模板与加签配置。
+                </p>
+              ) : (
+                <>
+                  {/* JSON 请求体模板 */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="tool-body-template"
+                      className="text-xs font-medium text-[#475569] dark:text-slate-300"
+                    >
+                      请求体模板（JSON 对象）
+                    </label>
+                    <Textarea
+                      id="tool-body-template"
+                      rows={5}
+                      value={bodyTemplate}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setBodyTemplate(nextVal);
+                        setErrors((prev) => {
+                          const next = { ...prev };
+                          const trimmed = nextVal.trim();
+                          if (!trimmed) {
+                            delete next.bodyTemplate;
+                          } else {
+                            const check = validateBodyTemplate(trimmed);
+                            if (check.ok) delete next.bodyTemplate;
+                            else next.bodyTemplate = check.reason;
+                          }
+                          return next;
+                        });
+                      }}
+                      placeholder='{"msgtype":"markdown","markdown":{"title":"{{title}}","text":"{{text}}"}}'
+                      className={cn(
+                        'font-mono text-xs leading-relaxed rounded-xl border-slate-200/90 bg-white dark:border-white/10 dark:bg-white/[0.06]',
+                        errors.bodyTemplate && 'border-rose-500/80 focus-visible:ring-rose-500'
+                      )}
+                    />
+                    {errors.bodyTemplate ? (
+                      <p className="text-xs text-rose-500">{errors.bodyTemplate}</p>
+                    ) : (
+                      <p className="text-[11px] text-[#94A3B8] dark:text-slate-500">
+                        支持使用 {'{{参数名}}'} 安全插值；留空时直接以扁平 JSON 发送参数
+                      </p>
+                    )}
+                  </div>
+
+                  {/* 平台加签配置 */}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-[#475569] dark:text-slate-300">
+                        平台加签模式
+                      </label>
+                      <Select
+                        value={signingMode}
+                        onValueChange={(val) => {
+                          const nextMode = val as WebhookSigningMode;
+                          setSigningMode(nextMode);
+                          if (nextMode === 'none') {
+                            setSigningSecret('');
+                            setClearSigningSecret(false);
+                            setErrors((prev) => {
+                              const next = { ...prev };
+                              delete next.signingSecret;
+                              delete next.signingMode;
+                              return next;
+                            });
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          aria-label="平台加签模式"
+                          className="h-11 w-full rounded-xl border-slate-200/90 bg-white text-xs shadow-sm dark:border-white/10 dark:bg-slate-800 dark:text-slate-100"
+                        >
+                          <SelectValue placeholder="选择加签模式" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">不启用加签</SelectItem>
+                          <SelectItem value="feishu_hmac">飞书签名校验（HMAC-SHA256）</SelectItem>
+                          <SelectItem value="dingtalk_hmac">钉钉加签（HMAC-SHA256）</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      {errors.signingMode && (
+                        <p className="text-xs text-rose-500">{errors.signingMode}</p>
+                      )}
+                    </div>
+
+                    {signingMode !== 'none' && (
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="tool-signing-secret"
+                          className="text-xs font-medium text-[#475569] dark:text-slate-300"
+                        >
+                          加签密钥（Secret）
+                        </label>
+                        {isEditing && tool?.hasSigningSecret && !clearSigningSecret ? (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-2">
+                              <Input
+                                id="tool-signing-secret"
+                                type="password"
+                                value={signingSecret}
+                                autoComplete="new-password"
+                                onChange={(e) => setSigningSecret(e.target.value)}
+                                placeholder="已配置，输入新值可覆盖"
+                                className="h-11 rounded-xl border-slate-200/90 bg-white text-xs dark:border-white/10 dark:bg-white/[0.06]"
+                              />
+                              <Button
+                                type="button"
+                                variant="outline"
+                                onClick={() => {
+                                  setClearSigningSecret(true);
+                                  setSigningSecret('');
+                                }}
+                                className="h-11 min-h-[44px] shrink-0 rounded-xl px-3 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/20"
+                              >
+                                清除密钥
+                              </Button>
+                            </div>
+                            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                              ✓ 已配置加密密钥，留空保持不变
+                            </p>
+                          </div>
+                        ) : clearSigningSecret ? (
+                          <div className="flex min-h-[44px] items-center justify-between rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900/40 dark:bg-amber-950/20 dark:text-amber-300">
+                            <span>保存后将清除已存密钥</span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              onClick={() => setClearSigningSecret(false)}
+                              className="h-11 min-h-[44px] px-2 text-xs text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/30"
+                            >
+                              <RotateCcw className="mr-1 h-3 w-3" />
+                              撤销
+                            </Button>
+                          </div>
+                        ) : (
+                          <Input
+                            id="tool-signing-secret"
+                            type="password"
+                            value={signingSecret}
+                            autoComplete="new-password"
+                            onChange={(e) => {
+                              setSigningSecret(e.target.value);
+                              if (errors.signingSecret) {
+                                setErrors((prev) => {
+                                  const next = { ...prev };
+                                  delete next.signingSecret;
+                                  return next;
+                                });
+                              }
+                            }}
+                            placeholder="粘贴机器人签名密钥（加密保存）"
+                            className={cn(
+                              'h-11 rounded-xl border-slate-200/90 bg-white text-xs dark:border-white/10 dark:bg-white/[0.06]',
+                              errors.signingSecret && 'border-rose-500/80 focus-visible:ring-rose-500'
+                            )}
+                          />
+                        )}
+                        {errors.signingSecret && (
+                          <p className="text-xs text-rose-500">{errors.signingSecret}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {/* 自定义关键词 */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="tool-required-keyword"
+                  className="text-xs font-medium text-[#475569] dark:text-slate-300"
+                >
+                  自定义安全关键词（选填）
+                </label>
+                <Input
+                  id="tool-required-keyword"
+                  value={requiredKeyword}
+                  maxLength={64}
+                  onChange={(e) => setRequiredKeyword(e.target.value)}
+                  placeholder="如：告警、日报"
+                  className="h-11 rounded-xl border-slate-200/90 bg-white text-xs dark:border-white/10 dark:bg-white/[0.06]"
+                />
+                <p className="text-[11px] text-[#94A3B8] dark:text-slate-500">
+                  未包含该关键词时将在本地直接拦截不出站（不自动篡改正文），并提示模型主动带入
+                </p>
+              </div>
             </div>
 
             {/* 启用状态开关 */}

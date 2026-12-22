@@ -56,6 +56,9 @@ function formatErrorDetail(log: AgentToolLogItem): string {
   if (log.errorKind === 'dns') return '域名无法解析';
   if (log.errorKind === 'blocked') return '安全策略拦截';
   if (log.errorKind === 'auth_error') return '鉴权凭证错误';
+  if (log.errorKind === 'business_error') return '上游业务报错';
+  if (log.errorKind === 'keyword_missing') return '未包含必填关键词';
+  if (log.errorKind === 'template_error') return '请求体模板渲染失败';
   if (log.statusCode && log.statusCode >= 400) return `HTTP ${log.statusCode} 错误`;
   if (log.errorKind === 'http_error') return '接口响应异常';
   return '调用失败';

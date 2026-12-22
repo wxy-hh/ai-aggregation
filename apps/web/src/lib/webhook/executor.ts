@@ -22,8 +22,17 @@ import { truncate, DEFAULT_TOOL_POLICY } from '@/lib/agent/tool-policy';
 import {
   checkFeishuPayloadByteLimit,
   isFeishuWebhookHost,
-  parseFeishuWebhookBusinessError,
 } from '@/lib/webhook/feishu-digest';
+import {
+  normalizeLegacyFeishuBody,
+  renderBodyTemplate,
+} from '@/lib/webhook/body-template';
+import {
+  buildDingtalkHmacSignature,
+  buildFeishuHmacSignature,
+  checkRequiredKeyword,
+  parseWebhookBusinessError,
+} from '@/lib/webhook/webhook-provider-guard';
 
 /** Webhook 工具执行上下文（与既有 ToolExecutionContext 契约对齐） */
 export interface WebhookExecutionContext {
@@ -393,7 +402,7 @@ export async function executeWebhookTool(
       }
     }
 
-    // 3. 请求构造：GET 拼 query，POST 作 JSON body
+    // 3. 请求构造：GET 拼 query；POST 支持 JSON AST 模板渲染、存量飞书归一化、关键词前置校验与平台 HMAC 加签
     const targetUrl = new URL(urlValidation.url.toString());
     let body: string | undefined = undefined;
 
@@ -408,10 +417,154 @@ export async function executeWebhookTool(
           }
         }
       }
+
+      // 对解码后的查询键值做关键词校验，避免中文等非 ASCII 字符被 URL percent-encoding 误拦
+      const decodedQuery = Array.from(targetUrl.searchParams.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&');
+      const keywordCheck = checkRequiredKeyword(tool.requiredKeyword, decodedQuery);
+      if (!keywordCheck.ok) {
+        const durationMs = Date.now() - startTime;
+        await writeAuditRecord({
+          userId,
+          toolId: tool.id,
+          hostname,
+          method: tool.method,
+          statusCode: null,
+          durationMs,
+          responseBytes: 0,
+          outcome: 'failed',
+          errorKind: 'keyword_missing',
+        });
+        return {
+          ok: false,
+          contentForModel: keywordCheck.reason,
+          summaryForDisplay: `未发送：缺少关键词「${keywordCheck.keyword}」`,
+        };
+      }
     } else {
       headers['Content-Type'] = 'application/json';
+      const argsObj =
+        args && typeof args === 'object' && !Array.isArray(args)
+          ? (args as Record<string, unknown>)
+          : {};
+
+      let payloadObj: Record<string, unknown>;
+      if (tool.bodyTemplate && tool.bodyTemplate.trim() !== '') {
+        try {
+          payloadObj = renderBodyTemplate(tool.bodyTemplate, argsObj);
+        } catch (templateErr) {
+          const durationMs = Date.now() - startTime;
+          const reason =
+            templateErr instanceof Error ? templateErr.message : '请求体模板渲染失败';
+          await writeAuditRecord({
+            userId,
+            toolId: tool.id,
+            hostname,
+            method: tool.method,
+            statusCode: null,
+            durationMs,
+            responseBytes: 0,
+            outcome: 'failed',
+            errorKind: 'template_error',
+          });
+          return {
+            ok: false,
+            contentForModel: `工具「${tool.name}」未发送：${reason}`,
+            summaryForDisplay: `未发送：${reason}`,
+          };
+        }
+      } else if (isFeishuWebhookHost(hostname)) {
+        payloadObj = normalizeLegacyFeishuBody(args);
+      } else {
+        payloadObj = { ...argsObj };
+      }
+
+      // 3.2 自定义关键词本地前置阻断：在加签注入前检查，避免签名 Base64 巧合命中且绝不静默篡改正文
+      let payloadForKeywordCheck: string;
       try {
-        body = JSON.stringify(args ?? {});
+        payloadForKeywordCheck = JSON.stringify(payloadObj);
+      } catch {
+        payloadForKeywordCheck = '{}';
+      }
+      const keywordCheck = checkRequiredKeyword(tool.requiredKeyword, payloadForKeywordCheck);
+      if (!keywordCheck.ok) {
+        const durationMs = Date.now() - startTime;
+        await writeAuditRecord({
+          userId,
+          toolId: tool.id,
+          hostname,
+          method: tool.method,
+          statusCode: null,
+          durationMs,
+          responseBytes: 0,
+          outcome: 'failed',
+          errorKind: 'keyword_missing',
+        });
+        return {
+          ok: false,
+          contentForModel: keywordCheck.reason,
+          summaryForDisplay: `未发送：缺少关键词「${keywordCheck.keyword}」`,
+        };
+      }
+
+      // 3.3 平台加签（解密失败显式报错不出站）
+      if (tool.signingMode === 'feishu_hmac' || tool.signingMode === 'dingtalk_hmac') {
+        if (!tool.signingSecretEnc) {
+          const durationMs = Date.now() - startTime;
+          await writeAuditRecord({
+            userId,
+            toolId: tool.id,
+            hostname,
+            method: tool.method,
+            statusCode: null,
+            durationMs,
+            responseBytes: 0,
+            outcome: 'failed',
+            errorKind: 'auth_error',
+          });
+          return {
+            ok: false,
+            contentForModel: `Webhook 工具「${tool.name}」已启用平台加签但未配置密钥，请在我的工具页面重新配置。`,
+            summaryForDisplay: '未配置加签密钥',
+          };
+        }
+        let signingSecret: string;
+        try {
+          signingSecret = decryptWebhookSecret(tool.signingSecretEnc);
+        } catch (error) {
+          const durationMs = Date.now() - startTime;
+          console.warn(`[webhook] 工具 ${tool.name} 加签密钥解密失败:`, error);
+          await writeAuditRecord({
+            userId,
+            toolId: tool.id,
+            hostname,
+            method: tool.method,
+            statusCode: null,
+            durationMs,
+            responseBytes: 0,
+            outcome: 'failed',
+            errorKind: 'auth_error',
+          });
+          return {
+            ok: false,
+            contentForModel: `Webhook 工具「${tool.name}」的加签密钥解密失败，请在我的工具页面重新配置。`,
+            summaryForDisplay: '加签密钥解密失败',
+          };
+        }
+
+        if (tool.signingMode === 'feishu_hmac') {
+          const { timestamp, sign } = buildFeishuHmacSignature(signingSecret);
+          payloadObj = { ...payloadObj, timestamp, sign };
+        } else {
+          const { timestamp, sign } = buildDingtalkHmacSignature(signingSecret);
+          targetUrl.searchParams.set('timestamp', timestamp);
+          targetUrl.searchParams.set('sign', sign);
+        }
+      }
+
+      try {
+        body = JSON.stringify(payloadObj);
       } catch {
         body = '{}';
       }
@@ -613,12 +766,12 @@ export async function executeWebhookTool(
 
     const truncatedContent = truncate(formattedContent, MAX_CONTENT_CHARS);
 
-    // 9. 判定成功或失败（HTTP 2xx 且未命中飞书业务错误码才视为成功；否则记为失败）
+    // 9. 判定成功或失败（HTTP 2xx 且未命中三平台业务错误码才视为成功；业务错记为 business_error）
     const isHttp2xx = status >= 200 && status <= 299;
-    const feishuBizError = isHttp2xx ? parseFeishuWebhookBusinessError(hostname, rawText) : null;
-    const isSuccess = isHttp2xx && feishuBizError === null;
+    const bizError = isHttp2xx ? parseWebhookBusinessError(hostname, rawText) : null;
+    const isSuccess = isHttp2xx && bizError === null;
     const outcome = isSuccess ? 'success' : 'failed';
-    const errorKind = isSuccess ? null : 'http_error';
+    const errorKind = isSuccess ? null : bizError ? 'business_error' : 'http_error';
 
     await writeAuditRecord({
       userId,
@@ -640,11 +793,11 @@ export async function executeWebhookTool(
       };
     }
 
-    if (feishuBizError) {
+    if (bizError) {
       return {
         ok: false,
-        contentForModel: `${feishuBizError.friendlyReason}\n响应内容：\n${truncatedContent || '（无响应体）'}`,
-        summaryForDisplay: truncate(feishuBizError.friendlyReason, MAX_SUMMARY_CHARS),
+        contentForModel: `${bizError.friendlyReason}\n响应内容：\n${truncatedContent || '（无响应体）'}`,
+        summaryForDisplay: truncate(bizError.friendlyReason, MAX_SUMMARY_CHARS),
       };
     }
 

@@ -27,6 +27,15 @@ export function formatToolCallErrorSummary(input: ErrorSummaryInput): string {
   if (input.errorKind === 'auth_error') {
     return '鉴权凭证错误';
   }
+  if (input.errorKind === 'business_error') {
+    return '上游业务报错';
+  }
+  if (input.errorKind === 'keyword_missing') {
+    return '未包含必填关键词';
+  }
+  if (input.errorKind === 'template_error') {
+    return '请求体模板渲染失败';
+  }
   if (input.statusCode && input.statusCode >= 400) {
     return `HTTP ${input.statusCode} 错误`;
   }

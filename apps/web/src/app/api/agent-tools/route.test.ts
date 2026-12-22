@@ -488,5 +488,69 @@ describe('/api/agent-tools 路由测试', () => {
       expect(json.error).toContain('最多只能创建 10 个');
       expect(mocks.toolCreate).not.toHaveBeenCalled();
     });
+
+    it('POST 协议字段：合法模板与加签密钥加密落库且永不回显；GET 配模板/加签或加签缺密钥均 400', async () => {
+      const badGetTpl = await POST(
+        createAuthedRequest('POST', {
+          ...sampleValidToolInput,
+          method: 'GET',
+          bodyTemplate: JSON.stringify({ a: '{{x}}' }),
+        })
+      );
+      expect(badGetTpl.status).toBe(400);
+
+      const badGetSign = await POST(
+        createAuthedRequest('POST', {
+          ...sampleValidToolInput,
+          method: 'GET',
+          signingMode: 'feishu_hmac',
+          signingSecret: 'sec-1',
+        })
+      );
+      expect(badGetSign.status).toBe(400);
+
+      const missingSecret = await POST(
+        createAuthedRequest('POST', {
+          ...sampleValidToolInput,
+          method: 'POST',
+          signingMode: 'dingtalk_hmac',
+        })
+      );
+      expect(missingSecret.status).toBe(400);
+
+      mocks.toolCreate.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: 'tool_proto_1',
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+
+      const okRes = await POST(
+        createAuthedRequest('POST', {
+          ...sampleValidToolInput,
+          method: 'POST',
+          bodyTemplate: JSON.stringify({ msgtype: 'markdown', markdown: { content: '{{text}}' } }),
+          signingMode: 'feishu_hmac',
+          signingSecret: 'plain-signing-secret',
+          requiredKeyword: '  告警  ',
+        })
+      );
+      expect(okRes.status).toBe(201);
+      const createData = mocks.toolCreate.mock.calls[0][0].data;
+      expect(createData.signingSecretEnc).not.toBe('plain-signing-secret');
+      expect(decryptWebhookSecret(createData.signingSecretEnc, process.env.WEBHOOK_SECRET_KEY!)).toBe(
+        'plain-signing-secret'
+      );
+      expect(createData.bodyTemplate).toBe(
+        JSON.stringify({ msgtype: 'markdown', markdown: { content: '{{text}}' } })
+      );
+      expect(createData.requiredKeyword).toBe('告警');
+
+      const json = await okRes.json();
+      expect(json.data.tool.hasSigningSecret).toBe(true);
+      expect(json.data.tool.signingMode).toBe('feishu_hmac');
+      expect(json.data.tool.signingSecretEnc).toBeUndefined();
+      expect(json.data.tool.signingSecret).toBeUndefined();
+    });
   });
 });

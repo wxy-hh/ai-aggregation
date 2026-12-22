@@ -430,5 +430,129 @@ describe('/api/agent-tools/[id] 路由测试', () => {
       expect(json.message).toBe('工具已删除');
       expect(mocks.toolDelete).toHaveBeenCalledWith({ where: { id: 'tool_1' } });
     });
+
+    it('PATCH 协议字段：切 GET 残留模板拒绝 400；切 none 连带清除加签密钥；响应不泄露密文', async () => {
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: JSON.stringify({ text: '{{text}}' }),
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: 'enc-old-secret',
+        requiredKeyword: '告警',
+      });
+      const badSwitch = createRequest('PATCH', 'tool_1', { method: 'GET' });
+      expect((await PATCH(badSwitch.req, badSwitch.context)).status).toBe(400);
+
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: null,
+        signingMode: 'none',
+        signingSecretEnc: null,
+        requiredKeyword: null,
+      });
+      const missingKey = createRequest('PATCH', 'tool_1', { signingMode: 'dingtalk_hmac' });
+      expect((await PATCH(missingKey.req, missingKey.context)).status).toBe(400);
+
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: null,
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: 'enc-old-secret',
+        requiredKeyword: '告警',
+      });
+      mocks.toolUpdate.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...existingTool,
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      const clearRes = createRequest('PATCH', 'tool_1', {
+        signingMode: 'none',
+        requiredKeyword: '   ',
+      });
+      const res = await PATCH(clearRes.req, clearRes.context);
+      expect(res.status).toBe(200);
+      expect(mocks.toolUpdate.mock.calls[0][0].data).toMatchObject({
+        signingMode: 'none',
+        signingSecretEnc: null,
+        requiredKeyword: null,
+      });
+      const json = await res.json();
+      expect(json.data.tool.hasSigningSecret).toBe(false);
+      expect(json.data.tool.signingSecretEnc).toBeUndefined();
+    });
+
+    it('PATCH 协议字段补全边界：仅改名保留旧模板、非法 JSON 拒 400、无模板但已加签切 GET 拒 400、新密钥加密覆盖', async () => {
+      // 1. 仅改名保留旧模板
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: JSON.stringify({ msgtype: 'text', text: { content: '{{text}}' } }),
+        signingMode: 'none',
+        signingSecretEnc: null,
+        requiredKeyword: null,
+      });
+      mocks.toolUpdate.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...existingTool,
+        bodyTemplate: JSON.stringify({ msgtype: 'text', text: { content: '{{text}}' } }),
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      const renameRes = createRequest('PATCH', 'tool_1', { name: '改名后工具' });
+      expect((await PATCH(renameRes.req, renameRes.context)).status).toBe(200);
+      expect(mocks.toolUpdate.mock.calls[0][0].data.bodyTemplate).toBeUndefined();
+
+      // 2. PATCH 非法 JSON bodyTemplate 拒 400
+      mocks.toolFindUnique.mockResolvedValueOnce({ ...existingTool, method: 'POST' });
+      const badJsonRes = createRequest('PATCH', 'tool_1', { bodyTemplate: '{bad' });
+      expect((await PATCH(badJsonRes.req, badJsonRes.context)).status).toBe(400);
+
+      // 3. 无模板但已启用加签切 GET 拒 400
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: null,
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: 'enc-existing',
+      });
+      const signToGetRes = createRequest('PATCH', 'tool_1', { method: 'GET' });
+      expect((await PATCH(signToGetRes.req, signToGetRes.context)).status).toBe(400);
+
+      // 4. 传入新 signingSecret 加密覆盖
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: null,
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: 'enc-existing',
+      });
+      mocks.toolUpdate.mockImplementationOnce(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...existingTool,
+        ...data,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      const rotateRes = createRequest('PATCH', 'tool_1', { signingSecret: 'new-hmac-value' });
+      const res = await PATCH(rotateRes.req, rotateRes.context);
+      expect(res.status).toBe(200);
+      const savedEnc = mocks.toolUpdate.mock.calls[1][0].data.signingSecretEnc as string;
+      expect(decryptWebhookSecret(savedEnc, process.env.WEBHOOK_SECRET_KEY!)).toBe('new-hmac-value');
+
+      // 5. 传入纯空白 signingSecret 视为空值清除，启用加签时必须返回 400 且不写库
+      mocks.toolUpdate.mockClear();
+      mocks.toolFindUnique.mockResolvedValueOnce({
+        ...existingTool,
+        method: 'POST',
+        bodyTemplate: null,
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: 'enc-existing',
+      });
+      const blankSecretRes = createRequest('PATCH', 'tool_1', { signingSecret: '   ' });
+      expect((await PATCH(blankSecretRes.req, blankSecretRes.context)).status).toBe(400);
+      expect(mocks.toolUpdate).not.toHaveBeenCalled();
+    });
   });
 });

@@ -23,51 +23,65 @@ import {
 } from './tool-templates';
 
 describe('工具配置模板（tool-templates）', () => {
-  it('模板列表包含飞书群机器人与钉钉群机器人两款模板', () => {
-    expect(TOOL_TEMPLATE_LIST).toHaveLength(2);
-    expect(TOOL_TEMPLATE_LIST.map((t) => t.id)).toEqual(['feishu_bot', 'dingtalk_bot']);
-    expect(TOOL_TEMPLATES.feishu_bot).toBeDefined();
-    expect(TOOL_TEMPLATES.dingtalk_bot).toBeDefined();
+  it('模板列表包含飞书、钉钉、企业微信三款 Markdown 卡片模板', () => {
+    expect(TOOL_TEMPLATE_LIST).toHaveLength(3);
+    expect(TOOL_TEMPLATE_LIST.map((t) => t.id)).toEqual([
+      'feishu_bot',
+      'dingtalk_bot',
+      'wecom_bot',
+    ]);
+    expect(TOOL_TEMPLATES.feishu_bot.id).toBe('feishu_bot');
+    expect(TOOL_TEMPLATES.dingtalk_bot.id).toBe('dingtalk_bot');
+    expect(TOOL_TEMPLATES.wecom_bot.id).toBe('wecom_bot');
   });
 
   it('客户端安全性：模板中无任何敏感密钥、Token 或真实出站 Webhook URL', () => {
     for (const tpl of TOOL_TEMPLATE_LIST) {
-      // 不得含有真实密钥或 token
       const json = JSON.stringify(tpl);
       expect(json).not.toMatch(/sk-[a-zA-Z0-9]+/);
       expect(json).not.toMatch(/Bearer\s+[a-zA-Z0-9_-]+/);
       expect(tpl.authHeaderName ?? '').toBe('');
-      // 模板的真实 url 字段预置为空，由用户后续填写
+      expect(tpl.requiresApproval).toBe(true);
+      expect(tpl.securityHint.length).toBeGreaterThan(0);
       const dto = templateToToolInput(tpl);
       expect(dto.url).toBe('');
+      expect(dto.signingSecret).toBeNull();
     }
   });
 
-  it('固定 POST 方法、中文描述指导模型何时调用', () => {
-    // 飞书群机器人
-    const feishu = TOOL_TEMPLATES.feishu_bot;
-    expect(feishu.method).toBe('POST');
-    expect(feishu.title).toContain('飞书');
-    expect(feishu.description).toMatch(/飞书群/);
-    expect(feishu.description).toMatch(/调用/);
+  it('固定 POST 方法、中文描述指导模型何时调用且预置合法 JSON bodyTemplate', () => {
+    expect(TOOL_TEMPLATES.feishu_bot.method).toBe('POST');
+    expect(TOOL_TEMPLATES.feishu_bot.description).toMatch(/飞书群/);
+    expect(JSON.parse(TOOL_TEMPLATES.feishu_bot.bodyTemplate)).toMatchObject({
+      msg_type: 'interactive',
+      card: { config: { wide_screen_mode: true } },
+    });
 
-    // 钉钉群机器人
-    const dingtalk = TOOL_TEMPLATES.dingtalk_bot;
-    expect(dingtalk.method).toBe('POST');
-    expect(dingtalk.title).toContain('钉钉');
-    expect(dingtalk.description).toMatch(/钉钉群/);
-    expect(dingtalk.description).toMatch(/调用/);
+    expect(TOOL_TEMPLATES.dingtalk_bot.method).toBe('POST');
+    expect(TOOL_TEMPLATES.dingtalk_bot.description).toMatch(/钉钉群/);
+    expect(JSON.parse(TOOL_TEMPLATES.dingtalk_bot.bodyTemplate)).toMatchObject({
+      msgtype: 'markdown',
+    });
+
+    expect(TOOL_TEMPLATES.wecom_bot.method).toBe('POST');
+    expect(TOOL_TEMPLATES.wecom_bot.description).toMatch(/企业微信群/);
+    expect(JSON.parse(TOOL_TEMPLATES.wecom_bot.bodyTemplate)).toMatchObject({
+      msgtype: 'markdown',
+    });
   });
 
-  it('消息文本参数规格：string 类型且为必填（required: true）', () => {
-    for (const tpl of TOOL_TEMPLATE_LIST) {
-      expect(tpl.params).toHaveLength(1);
-      const textParam = tpl.params[0];
-      expect(textParam.name).toBe('text');
-      expect(textParam.type).toBe('string');
-      expect(textParam.required).toBe(true);
-      expect(textParam.description).toBeTruthy();
-    }
+  it('三平台参数规格：飞书 title 可选+text 必填，钉钉 title+text 必填，企微 content 必填', () => {
+    expect(TOOL_TEMPLATES.feishu_bot.params.map((p) => [p.name, p.type, p.required])).toEqual([
+      ['title', 'string', false],
+      ['text', 'string', true],
+    ]);
+    expect(TOOL_TEMPLATES.dingtalk_bot.params.map((p) => [p.name, p.type, p.required])).toEqual([
+      ['title', 'string', true],
+      ['text', 'string', true],
+    ]);
+    expect(TOOL_TEMPLATES.wecom_bot.params.map((p) => [p.name, p.type, p.required])).toEqual([
+      ['content', 'string', true],
+    ]);
   });
 
   it('调用名接入合法规范，符合 CALL_NAME_REGEX 约束', () => {
@@ -82,36 +96,36 @@ describe('工具配置模板（tool-templates）', () => {
 
     for (const tpl of TOOL_TEMPLATE_LIST) {
       const partialDto = templateToPartialDto(tpl);
-      // 模板 DTO 不含 url，在 partialSchema 下应当是严格合法的
       const parseResult = partialSchema.safeParse(partialDto);
-      expect(parseResult.success, `模板 ${tpl.id} 未通过 partial 校验: ${JSON.stringify(parseResult)}`).toBe(true);
+      expect(
+        parseResult.success,
+        `模板 ${tpl.id} 未通过 partial 校验: ${JSON.stringify(parseResult)}`
+      ).toBe(true);
 
       if (parseResult.success) {
         expect(parseResult.data.name).toBe(tpl.defaultName);
         expect(parseResult.data.callName).toBe(tpl.defaultCallName);
         expect(parseResult.data.method).toBe('POST');
-        expect(parseResult.data.params).toHaveLength(1);
+        expect(parseResult.data.requiresApproval).toBe(true);
+        expect(parseResult.data.bodyTemplate).toBe(tpl.bodyTemplate.trim());
       }
     }
   });
 
-  it('用户补填合法 Webhook 链接后，完整通过 createAgentToolSchema 严格校验', () => {
-    const feishuValidUrl = 'https://open.feishu.cn/open-apis/bot/v2/hook/test-p0a-token-123456';
-    const feishuDto = {
-      ...templateToToolInput(TOOL_TEMPLATES.feishu_bot),
-      url: feishuValidUrl,
-    };
-    const feishuParsed = createAgentToolSchema.safeParse(feishuDto);
-    expect(feishuParsed.success).toBe(true);
+  it('用户补填合法 Webhook 链接后，三平台模板全部通过 createAgentToolSchema 严格校验', () => {
+    const samples: Array<[keyof typeof TOOL_TEMPLATES, string]> = [
+      ['feishu_bot', 'https://open.feishu.cn/open-apis/bot/v2/hook/test-p0a-token-123456'],
+      ['dingtalk_bot', 'https://oapi.dingtalk.com/robot/send?access_token=test-p0a-token-abcdef123'],
+      ['wecom_bot', 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=test-wecom-key-123'],
+    ];
 
-    const dingtalkValidUrl =
-      'https://oapi.dingtalk.com/robot/send?access_token=test-p0a-token-abcdef123';
-    const dingtalkDto = {
-      ...templateToToolInput(TOOL_TEMPLATES.dingtalk_bot),
-      url: dingtalkValidUrl,
-    };
-    const dingtalkParsed = createAgentToolSchema.safeParse(dingtalkDto);
-    expect(dingtalkParsed.success).toBe(true);
+    for (const [id, url] of samples) {
+      const parsed = createAgentToolSchema.safeParse({
+        ...templateToToolInput(TOOL_TEMPLATES[id]),
+        url,
+      });
+      expect(parsed.success, `模板 ${id} 校验失败`).toBe(true);
+    }
   });
 
   it('安全闸门：模板若被填入非法协议或内网 URL，被安全校验严格拦截', () => {
@@ -133,5 +147,47 @@ describe('工具配置模板（tool-templates）', () => {
       const result = createAgentToolSchema.safeParse(dto);
       expect(result.success, `非法 URL 未被拦截: ${unsafeUrl}`).toBe(false);
     }
+  });
+
+  it('createAgentToolSchema 拒绝 GET 配置 bodyTemplate 或平台加签，且拒绝非法 JSON 模板', () => {
+    const baseGet = {
+      name: '查询工具',
+      callName: 'query_tool',
+      description: '只读查询',
+      url: 'https://api.example.com/query',
+      method: 'GET' as const,
+      params: [],
+    };
+    expect(
+      createAgentToolSchema.safeParse({ ...baseGet, bodyTemplate: '{"a":1}' }).success
+    ).toBe(false);
+    expect(
+      createAgentToolSchema.safeParse({
+        ...baseGet,
+        signingMode: 'feishu_hmac',
+        signingSecret: 'unit-key',
+      }).success
+    ).toBe(false);
+    expect(
+      createAgentToolSchema.safeParse({
+        ...baseGet,
+        method: 'POST',
+        bodyTemplate: '{bad-json',
+      }).success
+    ).toBe(false);
+
+    // requiredKeyword 空白串归一化为 null，非空则去首尾空白
+    const emptyKw = createAgentToolSchema.safeParse({
+      ...baseGet,
+      method: 'POST',
+      requiredKeyword: '   ',
+    });
+    expect(emptyKw.success && emptyKw.data.requiredKeyword).toBeNull();
+    const trimKw = createAgentToolSchema.safeParse({
+      ...baseGet,
+      method: 'POST',
+      requiredKeyword: '  告警  ',
+    });
+    expect(trimKw.success && trimKw.data.requiredKeyword).toBe('告警');
   });
 });

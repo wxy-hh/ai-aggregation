@@ -8,7 +8,11 @@
  */
 
 import type { UserWebhookTool } from '@repo/db';
-import type { SanitizedAgentTool, WebhookParamItem } from '@/schemas/agent-tool.schema';
+import type {
+  SanitizedAgentTool,
+  WebhookParamItem,
+  WebhookSigningMode,
+} from '@/schemas/agent-tool.schema';
 
 export type { SanitizedAgentTool };
 
@@ -32,6 +36,10 @@ export function sanitizeAgentTool(tool: UserWebhookTool): SanitizedAgentTool {
     params: (tool.params ?? []) as WebhookParamItem[],
     enabled: tool.enabled,
     requiresApproval: tool.requiresApproval,
+    bodyTemplate: tool.bodyTemplate ?? null,
+    signingMode: (tool.signingMode as WebhookSigningMode | null) ?? 'none',
+    hasSigningSecret: Boolean(tool.signingSecretEnc),
+    requiredKeyword: tool.requiredKeyword ?? null,
     createdAt: tool.createdAt,
     updatedAt: tool.updatedAt,
   };

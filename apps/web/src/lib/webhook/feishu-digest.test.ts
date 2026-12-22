@@ -360,6 +360,20 @@ describe('飞书收件人正文渲染器（RecipientBody）', () => {
     expect(err11232?.code).toBe(11232);
     expect(err11232?.friendlyReason).toContain('频率限制');
 
+    const err19001 = parseFeishuWebhookBusinessError(
+      'open.feishu.cn',
+      JSON.stringify({ code: 19001, msg: 'param invalid' })
+    );
+    expect(err19001?.code).toBe(19001);
+    expect(err19001?.friendlyReason).toContain('参数');
+
+    const err19002 = parseFeishuWebhookBusinessError(
+      'open.feishu.cn',
+      JSON.stringify({ code: 19002, msg: 'missing field' })
+    );
+    expect(err19002?.code).toBe(19002);
+    expect(err19002?.friendlyReason).toContain('必填');
+
     const errUnknown = parseFeishuWebhookBusinessError(
       'open.feishu.cn',
       JSON.stringify({ code: 99999, msg: 'custom fail' })

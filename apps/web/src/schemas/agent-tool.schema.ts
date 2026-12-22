@@ -10,7 +10,16 @@
 
 import { z } from 'zod';
 import { validateWebhookUrl } from '@/lib/webhook/validation';
+import { validateBodyTemplate } from '@/lib/webhook/body-template';
+import type { WebhookSigningMode } from '@/lib/webhook/webhook-provider-guard';
 import { CALL_NAME_REGEX } from './agent-tool-constants';
+
+export type { WebhookSigningMode };
+
+/** Webhook 平台加签模式枚举（T1 / ADR-0100） */
+const WebhookSigningModeEnum = z.enum(['none', 'feishu_hmac', 'dingtalk_hmac'], {
+  errorMap: () => ({ message: '加签模式仅支持 none、feishu_hmac 或 dingtalk_hmac' }),
+});
 
 /** Webhook 参数类型枚举 */
 export const WebhookParamTypeEnum = z.enum(['string', 'number', 'boolean'], {
@@ -91,6 +100,37 @@ export const baseCreateAgentToolSchema = z.object({
   enabled: z.boolean().default(true),
   /** 调用前需要用户确认（ADR-0041）；缺省时按 method 推导：POST 为 true，GET 为 false */
   requiresApproval: z.boolean({ invalid_type_error: '确认开关必须为布尔值' }).optional(),
+  /** 可选 JSON 对象请求体模板（T1 / ADR-0100）：空白串归一化为 null */
+  bodyTemplate: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      const trimmed = val.trim();
+      return trimmed === '' ? null : trimmed;
+    }),
+  /** 平台加签模式（T1 / ADR-0100） */
+  signingMode: WebhookSigningModeEnum.optional().nullable().default('none'),
+  /** 平台加签密钥明文入参（服务端 AES-256-GCM 加密，永不回显） */
+  signingSecret: z
+    .string()
+    .max(512, '加签密钥长度不能超过 512 个字符')
+    .optional()
+    .nullable(),
+  /** 自定义安全关键词（出站前本地校验阻断，不静默篡改正文） */
+  requiredKeyword: z
+    .string()
+    .max(64, '自定义关键词长度不能超过 64 个字符')
+    .optional()
+    .nullable()
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      const trimmed = val.trim();
+      return trimmed === '' ? null : trimmed;
+    }),
 });
 
 /** 鉴权头成对逻辑校验守卫 */
@@ -111,16 +151,75 @@ function refineAuthPairing(
   }
 }
 
+/** 协议字段校验守卫（请求体模板、GET 方法限制与加签密钥配对） */
+function refineWebhookProtocol(
+  val: {
+    method?: 'GET' | 'POST';
+    bodyTemplate?: string | null;
+    signingMode?: WebhookSigningMode | null;
+    signingSecret?: string | null;
+  },
+  ctx: z.RefinementCtx,
+  options: { requireSecretOnCreate: boolean }
+) {
+  if (val.bodyTemplate) {
+    if (val.method === 'GET') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['bodyTemplate'],
+        message: 'GET 请求不支持配置请求体模板',
+      });
+    } else {
+      const check = validateBodyTemplate(val.bodyTemplate);
+      if (!check.ok) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['bodyTemplate'],
+          message: check.reason,
+        });
+      }
+    }
+  }
+
+  const effectiveSigningMode = val.signingMode || 'none';
+  if (effectiveSigningMode !== 'none') {
+    if (val.method === 'GET') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['signingMode'],
+        message: 'GET 请求不支持配置平台加签',
+      });
+    } else if (
+      options.requireSecretOnCreate &&
+      (!val.signingSecret || val.signingSecret.trim() === '')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['signingSecret'],
+        message: '启用平台加签时必须填写加签密钥',
+      });
+    }
+  }
+}
+
 /** 创建 Webhook 工具请求 Schema（附带 .partial() 能力以供模板及局部场景校验） */
 export const createAgentToolSchema = Object.assign(
   baseCreateAgentToolSchema
-    .superRefine(refineAuthPairing)
+    .superRefine((val, ctx) => {
+      refineAuthPairing(val, ctx);
+      refineWebhookProtocol(val, ctx, { requireSecretOnCreate: true });
+    })
     .transform((val) => ({
       ...val,
+      signingMode: (val.signingMode || 'none') as WebhookSigningMode,
       requiresApproval: val.requiresApproval ?? val.method === 'POST',
     })),
   {
-    partial: () => baseCreateAgentToolSchema.partial().superRefine(refineAuthPairing),
+    partial: () =>
+      baseCreateAgentToolSchema.partial().superRefine((val, ctx) => {
+        refineAuthPairing(val, ctx);
+        refineWebhookProtocol(val, ctx, { requireSecretOnCreate: false });
+      }),
   }
 );
 
@@ -176,6 +275,42 @@ export const updateAgentToolSchema = z.object({
   enabled: z.boolean().optional(),
   /** 调用前需要用户确认；缺省保持不变 */
   requiresApproval: z.boolean({ invalid_type_error: '确认开关必须为布尔值' }).optional(),
+  /** 可选 JSON 对象请求体模板；空白串或 null 清除 */
+  bodyTemplate: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      const trimmed = val.trim();
+      return trimmed === '' ? null : trimmed;
+    }),
+  /** 加签模式；切回 none 时服务端连带清除密钥密文 */
+  signingMode: WebhookSigningModeEnum.optional().nullable(),
+  /**
+   * signingSecret 更新语义：
+   * - undefined（缺省）：保持不变
+   * - ""（显式空串）或 null：清除密钥密文
+   * - 非空字符串：加密后覆盖更新
+   */
+  signingSecret: z
+    .string()
+    .max(512, '加签密钥长度不能超过 512 个字符')
+    .optional()
+    .nullable(),
+  /** 自定义安全关键词；空白串或 null 清除 */
+  requiredKeyword: z
+    .string()
+    .max(64, '自定义关键词长度不能超过 64 个字符')
+    .optional()
+    .nullable()
+    .transform((val) => {
+      if (val === undefined) return undefined;
+      if (val === null) return null;
+      const trimmed = val.trim();
+      return trimmed === '' ? null : trimmed;
+    }),
 });
 
 export type UpdateAgentToolInput = z.infer<typeof updateAgentToolSchema>;
@@ -195,6 +330,14 @@ export interface SanitizedAgentTool {
   enabled: boolean;
   /** 调用前是否需要用户确认（ADR-0041） */
   requiresApproval: boolean;
+  /** 可选 JSON 对象请求体模板（T1 / ADR-0100） */
+  bodyTemplate?: string | null;
+  /** 平台加签模式（T1 / ADR-0100） */
+  signingMode?: WebhookSigningMode;
+  /** 是否已配置平台加签密钥（永不返回密文） */
+  hasSigningSecret?: boolean;
+  /** 可选自定义安全关键词（T1 / ADR-0100） */
+  requiredKeyword?: string | null;
   createdAt: string | Date;
   updatedAt: string | Date;
 }

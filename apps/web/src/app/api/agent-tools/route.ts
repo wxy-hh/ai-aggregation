@@ -139,6 +139,21 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // 平台加签密钥加密：启用加签且提供非空密钥时以 AES-256-GCM 密文落库
+    let signingSecretEnc: string | null = null;
+    if (
+      parsed.data.signingMode !== 'none' &&
+      parsed.data.signingSecret &&
+      parsed.data.signingSecret.trim() !== ''
+    ) {
+      try {
+        signingSecretEnc = encryptWebhookSecret(parsed.data.signingSecret.trim());
+      } catch (error) {
+        console.error('加密 Webhook 加签密钥失败:', error);
+        return ApiError.internalError('加密加签密钥失败，请稍后重试');
+      }
+    }
+
     const createdTool = await prisma.userWebhookTool.create({
       data: {
         userId: user.id,
@@ -152,6 +167,10 @@ export async function POST(req: NextRequest) {
         params: parsed.data.params,
         enabled: parsed.data.enabled,
         requiresApproval: parsed.data.requiresApproval,
+        bodyTemplate: parsed.data.bodyTemplate || null,
+        signingMode: parsed.data.signingMode,
+        signingSecretEnc,
+        requiredKeyword: parsed.data.requiredKeyword || null,
       },
     });
 

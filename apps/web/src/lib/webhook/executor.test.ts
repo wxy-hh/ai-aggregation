@@ -291,6 +291,10 @@ function createTestTool(overrides?: Partial<UserWebhookTool>): UserWebhookTool {
     params: [],
     enabled: true,
     requiresApproval: true,
+    bodyTemplate: null,
+    signingMode: null,
+    signingSecretEnc: null,
+    requiredKeyword: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -521,7 +525,10 @@ describe('Webhook 执行器与探测测试', () => {
         url: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-hook-id',
         method: 'POST',
       });
-      const prefixLen = Buffer.byteLength(JSON.stringify({ text: '' }), 'utf8');
+      const prefixLen = Buffer.byteLength(
+        JSON.stringify({ msg_type: 'text', content: { text: '' } }),
+        'utf8'
+      );
       const exactResult = await executeWebhookTool(feishuTool, {
         text: 'x'.repeat(20 * 1024 - prefixLen),
       });
@@ -559,7 +566,7 @@ describe('Webhook 执行器与探测测试', () => {
             hostname: 'open.feishu.cn',
             statusCode: 200,
             outcome: 'failed',
-            errorKind: 'http_error',
+            errorKind: 'business_error',
           }),
         })
       );
@@ -593,6 +600,207 @@ describe('Webhook 执行器与探测测试', () => {
       });
       const res299 = await executeWebhookTool(feishuTool, { text: '你好' });
       expect(res299.ok).toBe(true);
+    });
+
+    it('T1 协议引擎：bodyTemplate 渲染快照、存量飞书归一化、加签与关键词阻断、三平台业务错误码', async () => {
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ errcode: 0, errmsg: 'ok' }),
+      });
+
+      // 1. 存量飞书纯 text 与双序列化 content 自动归一化为标准 v2 对象
+      const legacyFeishu = createTestTool({
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/legacy',
+      });
+      await executeWebhookTool(legacyFeishu, { text: '旧工具消息' });
+      expect(JSON.parse(mocks.getLastReq()!.writtenData.join(''))).toEqual({
+        msg_type: 'text',
+        content: { text: '旧工具消息' },
+      });
+
+      await executeWebhookTool(legacyFeishu, {
+        msg_type: 'text',
+        content: JSON.stringify({ text: '双序列化' }),
+      });
+      expect(JSON.parse(mocks.getLastReq()!.writtenData.join(''))).toEqual({
+        msg_type: 'text',
+        content: { text: '双序列化' },
+      });
+
+      // 2. 模板异常记 template_error 且不出站
+      mocks.httpsRequestMock.mockClear();
+      const badTplTool = createTestTool({
+        bodyTemplate: '{bad-json',
+      });
+      const tplFail = await executeWebhookTool(badTplTool, { text: 'x' });
+      expect(tplFail.ok).toBe(false);
+      expect(mocks.httpsRequestMock).not.toHaveBeenCalled();
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ outcome: 'failed', errorKind: 'template_error' }),
+        })
+      );
+
+      // 3. requiredKeyword 缺失本地阻断不出站且记 keyword_missing
+      const kwTool = createTestTool({
+        url: 'https://oapi.dingtalk.com/robot/send?access_token=abc',
+        bodyTemplate: JSON.stringify({
+          msgtype: 'markdown',
+          markdown: { title: '{{title}}', text: '{{text}}' },
+        }),
+        requiredKeyword: '告警',
+      });
+      const kwBlocked = await executeWebhookTool(kwTool, { title: '通知', text: '普通消息' });
+      expect(kwBlocked.ok).toBe(false);
+      expect(kwBlocked.contentForModel).toContain('告警');
+      expect(mocks.httpsRequestMock).not.toHaveBeenCalled();
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ outcome: 'failed', errorKind: 'keyword_missing' }),
+        })
+      );
+
+      // 4. 钉钉模板 + 钉钉加签发包快照与 Query 签名注入
+      const encryptedDingSecret = encryptWebhookSecret('SEC-ding-test', TEST_SECRET_KEY);
+      const dingSignedTool = createTestTool({
+        url: 'https://oapi.dingtalk.com/robot/send?access_token=abc',
+        bodyTemplate: JSON.stringify({
+          msgtype: 'markdown',
+          markdown: { title: '{{title}}', text: '{{text}}' },
+        }),
+        signingMode: 'dingtalk_hmac',
+        signingSecretEnc: encryptedDingSecret,
+        requiredKeyword: '告警',
+      });
+      const dingOk = await executeWebhookTool(dingSignedTool, {
+        title: '线上告警',
+        text: 'CPU "99%"\n请排查',
+      });
+      expect(dingOk.ok).toBe(true);
+      expect(JSON.parse(mocks.getLastReq()!.writtenData.join(''))).toEqual({
+        msgtype: 'markdown',
+        markdown: { title: '线上告警', text: 'CPU "99%"\n请排查' },
+      });
+      const dingQuery = new URL(
+        `https://oapi.dingtalk.com${mocks.getLastOptions()!.path}`
+      ).searchParams;
+      expect(dingQuery.get('access_token')).toBe('abc');
+      expect(dingQuery.get('timestamp')).toMatch(/^\d{13}$/);
+      expect(dingQuery.get('sign')).toMatch(/^[A-Za-z0-9+/]+=*$/);
+
+      // 5. 飞书模板 + 飞书加签 + 缺失密钥/解密失败记 auth_error
+      const encryptedFeishuSecret = encryptWebhookSecret('feishu-sec-test', TEST_SECRET_KEY);
+      const feishuSignedTool = createTestTool({
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/card',
+        bodyTemplate: JSON.stringify({
+          msg_type: 'interactive',
+          card: {
+            config: { wide_screen_mode: true },
+            header: { title: { tag: 'plain_text', content: '{{title}}' } },
+            elements: [{ tag: 'markdown', content: '{{text}}' }],
+          },
+        }),
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: encryptedFeishuSecret,
+      });
+      const feishuOk = await executeWebhookTool(feishuSignedTool, { text: '**发布完成**' });
+      expect(feishuOk.ok).toBe(true);
+      const feishuBody = JSON.parse(mocks.getLastReq()!.writtenData.join(''));
+      expect(feishuBody.timestamp).toMatch(/^\d{10}$/);
+      expect(typeof feishuBody.sign).toBe('string');
+      expect(feishuBody.card.header.title.content).toBe('消息通知');
+      expect(feishuBody.card.elements).toEqual([{ tag: 'markdown', content: '**发布完成**' }]);
+
+      mocks.httpsRequestMock.mockClear();
+      const missingKeyTool = createTestTool({
+        signingMode: 'feishu_hmac',
+        signingSecretEnc: null,
+      });
+      const missingKeyRes = await executeWebhookTool(missingKeyTool, { text: 'test' });
+      expect(missingKeyRes.ok).toBe(false);
+      expect(mocks.httpsRequestMock).not.toHaveBeenCalled();
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ outcome: 'failed', errorKind: 'auth_error' }),
+        })
+      );
+
+      // 6. HTTP 200 下钉钉 310000 与企微 93000 均判 business_error
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ errcode: 310000, errmsg: 'keywords not in content' }),
+      });
+      const dingBizErr = await executeWebhookTool(
+        createTestTool({ url: 'https://oapi.dingtalk.com/robot/send?access_token=abc' }),
+        { msgtype: 'text', text: { content: 'hi' } }
+      );
+      expect(dingBizErr.ok).toBe(false);
+      expect(dingBizErr.summaryForDisplay).toContain('钉钉');
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ outcome: 'failed', errorKind: 'business_error' }),
+        })
+      );
+
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ errcode: 93000, errmsg: 'invalid webhook url' }),
+      });
+      const wecomBizErr = await executeWebhookTool(
+        createTestTool({ url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=bad' }),
+        { msgtype: 'markdown', markdown: { content: 'hi' } }
+      );
+      expect(wecomBizErr.ok).toBe(false);
+      expect(wecomBizErr.summaryForDisplay).toContain('企业微信');
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ outcome: 'failed', errorKind: 'business_error' }),
+        })
+      );
+
+      // 7. GET 工具缺少 requiredKeyword 时本地阻断不出站并记 keyword_missing
+      mocks.httpsRequestMock.mockClear();
+      const getKwTool = createTestTool({
+        url: 'https://api.example.com/query',
+        method: 'GET',
+        requiredKeyword: '密钥标签',
+      });
+      const getKwRes = await executeWebhookTool(getKwTool, { q: 'hello' });
+      expect(getKwRes.ok).toBe(false);
+      expect(mocks.httpsRequestMock).not.toHaveBeenCalled();
+      expect(mocks.auditCreate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ outcome: 'failed', errorKind: 'keyword_missing' }),
+        })
+      );
+
+      // 7b. GET 工具包含中文 requiredKeyword 时不应被 URL 编码误拦，正常出站
+      mocks.httpsRequestMock.mockClear();
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ok: true }),
+      });
+      const getKwPassRes = await executeWebhookTool(getKwTool, { q: '这是密钥标签内容' });
+      expect(getKwPassRes.ok).toBe(true);
+      expect(mocks.httpsRequestMock).toHaveBeenCalledTimes(1);
+
+      // 8. POST bodyTemplate 传入非普通对象参数（如数组）安全回退空对象不崩溃
+      mocks.setResponseConfig({
+        statusCode: 200,
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ok: true }),
+      });
+      const arrArgsTool = createTestTool({
+        url: 'https://hooks.example.com/custom',
+        bodyTemplate: JSON.stringify({ msg: 'prefix-{{0}}-{{text}}' }),
+      });
+      const arrArgsRes = await executeWebhookTool(arrArgsTool, ['bad']);
+      expect(arrArgsRes.ok).toBe(true);
+      expect(JSON.parse(mocks.getLastReq()!.writtenData.join(''))).toEqual({ msg: 'prefix--' });
     });
   });
 

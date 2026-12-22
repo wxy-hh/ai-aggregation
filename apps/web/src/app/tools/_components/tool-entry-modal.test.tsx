@@ -278,5 +278,35 @@ describe('ToolEntryModal 创建工具三入口', () => {
       expect(handleSelectDraft).toHaveBeenCalledWith(mockDraft);
     });
   });
+
+  it('模板选择态展示飞书、钉钉、企业微信三平台图标、真实可选/必填徽章与安全提示', () => {
+    const onSelectTemplate = vi.fn();
+    render(
+      <ToolEntryModal
+        open={true}
+        onOpenChange={vi.fn()}
+        onSelectManual={vi.fn()}
+        onSelectTemplate={onSelectTemplate}
+      />
+    );
+
+    fireEvent.click(screen.getByText('从模板创建'));
+
+    expect(screen.getByTestId('tool-template-feishu_bot')).toBeInTheDocument();
+    expect(screen.getByTestId('tool-template-dingtalk_bot')).toBeInTheDocument();
+    expect(screen.getByTestId('tool-template-wecom_bot')).toBeInTheDocument();
+
+    expect(screen.getByTestId('tool-template-icon-feishu')).toHaveClass('text-blue-600');
+    expect(screen.getByTestId('tool-template-icon-dingtalk')).toHaveClass('text-amber-600');
+    expect(screen.getByTestId('tool-template-icon-wecom')).toHaveClass('text-emerald-600');
+
+    expect(screen.getByText('title (string/可选)')).toBeInTheDocument();
+    expect(screen.getByText('content (string/必填)')).toBeInTheDocument();
+    expect(screen.getByText(/310000/)).toBeInTheDocument();
+    expect(screen.getByText(/4096 字节/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('tool-template-wecom_bot'));
+    expect(onSelectTemplate).toHaveBeenCalledWith(TOOL_TEMPLATES.wecom_bot);
+  });
 });
 
