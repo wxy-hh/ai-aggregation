@@ -1,7 +1,7 @@
 # `/tools`（「我的工具」）最终优化清单与分窗口开发路线图
 
 > **文档状态**：已确认最终方案（2026-12-22）
-> **当前进度（2026-12-22 核查）**：**T1** 已完成本地编码、DB 迁移、单测（219/219）、`qa check`（63/63 变异击杀）、阶段 5 浏览器探针（`B1`）、独立审查与 `F1`/`F2` 修复及全量交付构建，但因 QA 引擎 `tooling/scripts/qa/review-once.mjs:479` 对只读日志 `human-verify` 项 `F3` 误判导致 `ship-receipt.json` `verdict` 为 `BLOCKED`，且改动尚未提交；**T0**（3 个 QA 测试桩仍在库中启用）与 **T2–T10** 均尚未开始。
+> **当前进度（2026-12-22 核查）**：**T0**（3 个 QA 遗留死桩已删除并复核归零）与 **T1**（已提交本地 `master_agent` `9bb4ac35`，`ship-receipt.json` `verdict: READY`）已完成；**T2–T10** 均尚未开始。
 > **架构基准**：已通过 `/grill-with-docs` 10 轮拷问对齐，跨任务硬边界以 [ADR-0100](../adr/0100-tools-workbench-evolution-and-boundary-alignment.md) 为准。
 > **数据来源**：基于 `/swarm` 对 `http://localhost:3030/tools` 全部 5 项存量工具（4 个 Webhook + 1 个 MCP）、创建四入口及 `/chat` 可用工具面板的只读代码审计与 `ego-browser` 真实界面实测。
 > **使用方式**：单独开开发窗口时，直接引用本文件 `@docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md` 并粘贴文末对应任务的「启动 Prompt」。
@@ -67,8 +67,8 @@ flowchart TD
 
 | 顺位 | 任务 | 当前状态 | 阶段 | 优先级 | QA 车道 | Migration | 阶段 5 浏览器验收 | 前置依赖 | 可并行项 |
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **T0** | 清理 3 个 QA 遗留死桩 | ⏳ 未清理 | 前置 | **P0** | 零代码人工 | 否 | 否 | 无 | — |
-| **T1** | Webhook 协议引擎修复、业务错误守卫与三平台卡片/加签 | 🟡 已实现待收口 | Phase 1 | **P0** | 标准车道 | **是** | **是** | T0 | 可与 T3 并行 |
+| **T0** | 清理 3 个 QA 遗留死桩 | ✅ 已完成 | 前置 | **P0** | 零代码人工 | 否 | 否 | 无 | — |
+| **T1** | Webhook 协议引擎修复、业务错误守卫与三平台卡片/加签 | ✅ 已完成 | Phase 1 | **P0** | 标准车道 | **是** | **是** | T0 | 可与 T3 并行 |
 | **T2** | 带参试运行（Dry-Run）+ 永久红标修复 + 日志统计口径统一 | ⬜ 未开始 | Phase 1 | **P0** | 标准车道 | 否 | **是** | T1 | 可与 T3 并行 |
 | **T3** | 解除飞书短消息摘要劫持 + MCP 假在线治理与死代码/日志抽屉 | ⬜ 未开始 | Phase 1 | **P0+P1** | 标准车道 | 否 | **是** | T0 | 可与 T1/T2 并行 |
 | **T4** | Artifact 工作台右上角「一键发送到我的工具」动作栏 | ⬜ 未开始 | Phase 1 | **P1（提前）** | 标准车道 | 否 | **是** | T1 | 可与 T2/T3 并行 |
@@ -94,7 +94,7 @@ flowchart TD
   2. `cURL 导入工具`（`wh_repos`，`cmv248hff0023zixokp1ri72t`）
   3. `MCP · 受控测试服务`（`127.0.0.1:53918`，`cmwvtbr1700091yq85aexpvy1`）
 - **价值**：立刻净化 `/tools` 页面与 `/chat` Agent 上下文中的无效噪声，避免测试桩抢占每轮 `AGENT_MAX_WEBHOOK_CALLS = 3` 配额。
-- **当前状态（2026-12-22 核查）**：未清理，本地数据库核查上述 3 个测试桩仍处于启用态（Webhook `enabled: true` / MCP `isActive: true`）。
+- **当前状态（2026-12-22 已完成）**：已直接从本地数据库删除上述 3 个 QA 遗留测试桩（`WEBHOOK_DELETED: 2`、`MCP_DELETED: 1`），二次复核剩余数为 `0`。
 
 ---
 
@@ -117,9 +117,10 @@ flowchart TD
   - `bodyTemplate` 绝不可裸拼字符串（防止引号/换行破坏 JSON 或注入字段），须先校验为合法 JSON 对象并在 AST 上做值级替换；
   - `signingSecretEnc` 复用现有 `encryptWebhookSecret` / `decryptWebhookSecret`，永不回显；
   - 必须在 `tool-templates.test.ts` 与 `executor.test.ts` 增加真实发包 Body 快照、`requiredKeyword` 缺失阻断与 `HTTP 200 + errcode: 310000` 判失败回归测试。
-- **当前状态（2026-12-22 核查）**：
-  - 已落地并通过本地验证：Prisma 迁移 `20261222120000_add_webhook_protocol_fields`（已同步本地库）、纯模块 `body-template.ts` / `webhook-provider-guard.ts`、协议 Schema / API / 执行器 / 三平台模板与抽屉 UI、14 组单测（219/219 PASS）、`qa check`（63/63 变异击杀、AST 0 问题）、阶段 5 `ego-browser` `B1`（5/5 核心探针通过）、单轮独立审查与 `F1`/`F2` 修复、以及全量交付命令（含 `.next-qa-build` 隔离构建 PASS）；
-  - 待收口阻塞项：① `.scratch/tools-t1-webhook-protocol/ship-receipt.json` 当前 `verdict: "BLOCKED"`（系 QA 引擎 `tooling/scripts/qa/review-once.mjs:479` 将只读日志上的 `human-verify` 项 `F3` 误报 `FAKE_FIX_COMMENT_ONLY` 所致；`F3` 涉及的 `qa_t1_probe_feishu` 探测记录已通过 Prisma 清理完毕 `CLEANED: 1`）；② T1 改动尚在本地 `master_agent` 工作区未提交，且本地长驻 `localhost:3030` dev 进程需重启后才能加载新版 Prisma Client。
+- **当前状态（2026-12-22 已完成）**：
+  - 已提交本地 `master_agent`（`9bb4ac35`，未 push）：含 Prisma 迁移 `20261222120000_add_webhook_protocol_fields`（已同步本地库）、纯模块 `body-template.ts` / `webhook-provider-guard.ts`、协议 Schema / API / 执行器 / 三平台模板与抽屉 UI、14 组单测（219/219 PASS）、`qa check`（63/63 变异击杀、AST 0 问题）、阶段 5 `ego-browser` `B1`（5/5 核心探针通过）、单轮独立审查与 `F1`/`F2` 修复及全量交付构建；
+  - 独立修复 QA 引擎 `review-once.mjs:479`（`7cf62ed8`）后，已重跑 `qa ship`（6/6 交付命令 PASS）并完成 `F3` 人工终审签章，`.scratch/tools-t1-webhook-protocol/ship-receipt.json` `verdict: "READY"`（`receiptSha256: e9e28b7c04dc066a51cf1ffb85386e5de4a9e2ad154ded26e33be487b8a0a6ac`）；
+  - 提示：本地长驻 `localhost:3030` dev 进程需重启后才能加载新版 Prisma Client。
 
 ---
 
