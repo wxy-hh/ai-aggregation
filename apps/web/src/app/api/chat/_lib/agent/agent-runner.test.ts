@@ -2825,7 +2825,7 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
         .mockReturnValueOnce(
           makeFakeResult({
             toolCalls: [
-              { toolCallId: 'c1', toolName: 'test_tool', input: {} },
+              { toolCallId: 'c1', toolName: 'search_tool', input: {} },
               { toolCallId: 'c2', toolName: 'image_generate', input: { prompt: '封面图' } },
             ],
             response: { id: 'resp_1' },
@@ -4402,5 +4402,615 @@ describe('官方连接器建文档审批正文取源 (ADR-0101 决策 4)', () =>
     const fact = onFinishMock.mock.calls[0][0];
     expect(fact.toolCalls!.some((t: { id: string; status: string }) => t.id === 'c-ok' && t.status === 'success')).toBe(true);
     expect(fact.toolCalls!.some((t: { id: string; status: string }) => t.id === 'c-doc3' && t.status === 'failed')).toBe(true);
+  });
+});
+
+describe('计划步骤预算耗尽与连败熔断的诚实收敛（ADR-0102）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+  });
+
+  const makeSearchRegistry = (execute?: AgentToolSpec['execute']) =>
+    createToolRegistry([
+      {
+        name: 'web_search',
+        description: '测试搜索工具',
+        parameters: z.object({ query: z.string() }),
+        execute:
+          execute ??
+          (vi.fn(async ({ query }: { query: string }) => ({
+            ok: true,
+            contentForModel: `结果:${query}`,
+            summaryForDisplay: `已搜索“${query}”`,
+          }))),
+      } as AgentToolSpec,
+    ]);
+
+  const lastStatusByStep = (events: Array<Record<string, unknown>>) => {
+    const map = new Map<string, { status: string; summary?: string }>();
+    for (const e of events) {
+      if (e.type === 'plan_step_update') {
+        map.set(String(e.stepId), {
+          status: String(e.status),
+          ...(typeof e.summary === 'string' ? { summary: e.summary } : {}),
+        });
+      }
+    }
+    return map;
+  };
+
+  it('1. 全局工具上限耗尽（第 10 次成功 + 第 11 次 skip）：交付步不误报连败失败，正常完成报告交付', async () => {
+    vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+      id: 'plan-budget',
+      title: '深度调研',
+      steps: [
+        { id: 's1', title: '检索清单', status: 'pending' },
+        { id: 's2', title: '深度精读', status: 'pending' },
+        { id: 's3', title: '行业背景', status: 'pending' },
+        { id: 's4', title: '整合输出报告', status: 'pending' },
+      ],
+    });
+    const execute = vi.fn(async ({ query }: { query: string }) => ({
+      ok: true,
+      contentForModel: `结果:${query}`,
+      summaryForDisplay: `已搜索“${query}”`,
+    }));
+    const call = (id: string, q: string) => ({ toolCallId: id, toolName: 'web_search', input: { query: q } });
+
+    streamTextMock
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [call('c1', 'q1'), call('c2', 'q2')] }))
+      .mockReturnValueOnce(
+        makeFakeResult({ toolCalls: [call('c3', 'q3'), call('c4', 'q4'), call('c5', 'q5'), call('c6', 'q6')] })
+      )
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [call('c7', 'q7'), call('c8', 'q8'), call('c9', 'q9')] }))
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [call('c10', 'q10'), call('c11', 'q11')] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['最终完整调研报告正文'] }));
+
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-1-6-flash',
+        messages: [{ role: 'user', content: '深度调研国内编程模型' }],
+        stepOutputLimit: 4096,
+        maxSteps: 8,
+        enablePlanning: true,
+        disableEvaluator: false,
+        signal: new AbortController().signal,
+        errorId: 'test-total-budget-honest',
+        runtime: await testRuntime(makeSearchRegistry(execute)),
+        onFinish: onFinishMock,
+      })
+    );
+
+    const serializedUpdates = JSON.stringify(events.filter((e) => e.type === 'plan_step_update'));
+    expect(serializedUpdates).not.toContain('连续工具执行失败');
+    const statusMap = lastStatusByStep(events);
+    expect(statusMap.get('s1')?.status).toBe('completed');
+    expect(statusMap.get('s2')?.status).toBe('completed');
+    // s2 摘要必须诚实反映有 1 项未执行，且不以「已完成：」误导
+    expect(statusMap.get('s2')?.summary).toContain('部分完成');
+    expect(statusMap.get('s2')?.summary).not.toContain('已完成：');
+    expect(statusMap.get('s4')?.status).toBe('completed');
+    expect(statusMap.get('s4')?.summary).toContain('上限');
+    // 预算耗尽后不进入质检自愈重试，直接生成完整报告
+    expect(evaluateAgentProgressMock).not.toHaveBeenCalled();
+    expect(JSON.stringify(events)).toContain('最终完整调研报告正文');
+    // 11 次发起中 1 次超单轮 skip、1 次超全局 skip，真实执行 9 次
+    expect(execute).toHaveBeenCalledTimes(9);
+    // 注入收尾步的局限性提示须如实写明「工具调用次数已达上限」
+    const summaryCall = streamTextMock.mock.calls[streamTextMock.mock.calls.length - 1][0];
+    expect(JSON.stringify(summaryCall.messages)).toContain('本次工具调用次数已达上限');
+  });
+
+  it('2. 时间预算耗尽：不伪称连续失败，收尾交付步骤仍诚实收敛完成', async () => {
+    vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+      id: 'plan-time',
+      title: '时间预算调研',
+      steps: [
+        { id: 's1', title: '第一轮检索', status: 'pending' },
+        { id: 's2', title: '第二轮检索', status: 'pending' },
+        { id: 's3', title: '整合输出', status: 'pending' },
+      ],
+    });
+    const execute = vi.fn(async ({ query }: { query: string }) => ({
+      ok: true,
+      contentForModel: `结果:${query}`,
+      summaryForDisplay: `已搜索“${query}”`,
+    }));
+    let nowValue = 1_000_000;
+    // 第 1 次检索真实执行耗时 5000ms，执行完毕后超出整请求 1000ms 时间预算
+    execute.mockImplementation(async ({ query }: { query: string }) => {
+      nowValue += 5000;
+      return { ok: true, contentForModel: `结果:${query}`, summaryForDisplay: `已搜索“${query}”` };
+    });
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowValue);
+    try {
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: 'c1', toolName: 'web_search', input: { query: 'q1' } }],
+          })
+        )
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['时间预算耗尽后的收尾报告'] }));
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'doubao',
+          model: 'doubao-seed-1-6-flash',
+          messages: [{ role: 'user', content: '查资料' }],
+          stepOutputLimit: 4096,
+          maxSteps: 6,
+          runTimeBudgetMs: 1000,
+          enablePlanning: true,
+          disableEvaluator: false,
+          signal: new AbortController().signal,
+          errorId: 'test-time-budget-honest',
+          runtime: await testRuntime(makeSearchRegistry(execute)),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+
+      const serializedUpdates = JSON.stringify(events.filter((e) => e.type === 'plan_step_update'));
+      expect(serializedUpdates).not.toContain('连续工具执行失败');
+      const statusMap = lastStatusByStep(events);
+      expect(statusMap.get('s1')?.status).toBe('completed');
+      expect(statusMap.get('s2')?.status).toBe('skipped');
+      expect(statusMap.get('s3')?.status).toBe('completed');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(events)).toContain('时间预算耗尽后的收尾报告');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('3. 真实连败熔断（连续 3 次抛错）：只标真正失败的当前步骤，不误伤下一步、不放绿当前步', async () => {
+    vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+      id: 'plan-fail',
+      title: '失败归因测试',
+      steps: [
+        { id: 's1', title: '正常检索', status: 'pending' },
+        { id: 's2', title: '故障检索', status: 'pending' },
+        { id: 's3', title: '未执行步骤', status: 'pending' },
+        { id: 's4', title: '最终整合报告', status: 'pending' },
+      ],
+    });
+    const execute = vi
+      .fn()
+      .mockImplementationOnce(async ({ query }: { query: string }) => ({
+        ok: true,
+        contentForModel: `结果:${query}`,
+        summaryForDisplay: `已搜索“${query}”`,
+      }))
+      .mockRejectedValue(new Error('上游服务不可用'));
+    const call = (id: string, q: string) => ({ toolCallId: id, toolName: 'web_search', input: { query: q } });
+
+    streamTextMock
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [call('ok1', 'good')] }))
+      .mockReturnValueOnce(
+        makeFakeResult({ toolCalls: [call('bad1', 'b1'), call('bad2', 'b2'), call('bad3', 'b3')] })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['基于已有信息的降级总结'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-1-6-flash',
+        messages: [{ role: 'user', content: '查资料' }],
+        stepOutputLimit: 4096,
+        maxSteps: 8,
+        enablePlanning: true,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'test-consecutive-failure-attribution',
+        runtime: await testRuntime(makeSearchRegistry(execute)),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    expect(execute).toHaveBeenCalledTimes(4);
+    const statusMap = lastStatusByStep(events);
+    expect(statusMap.get('s1')?.status).toBe('completed');
+    expect(statusMap.get('s2')?.status).toBe('failed');
+    expect(statusMap.get('s2')?.summary).toContain('连续 3 次工具执行失败');
+    expect(statusMap.get('s3')?.status).toBe('skipped');
+    expect(statusMap.get('s4')?.status).toBe('skipped');
+    // 摘要不得把 3 连败轮次伪装成「已完成：…」
+    expect(statusMap.get('s2')?.summary).not.toContain('已完成：');
+  });
+
+  it('4. 反态：模型主动结束工具调用（未达预算）时保持既有 summary 收敛文案（不误用预算文案）', async () => {
+    vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+      id: 'plan-normal-end',
+      title: '正常收敛',
+      steps: [
+        { id: 's1', title: '检索', status: 'pending' },
+        { id: 's2', title: '撰写报告', status: 'pending' },
+      ],
+    });
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c1', toolName: 'web_search', input: { query: '正常' } }],
+        })
+      )
+      // 模型主动输出文本不再调工具 → shouldSummarize 优雅进入收尾
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['信息已足够，准备写报告'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['正常交付报告全文'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-1-6-flash',
+        messages: [{ role: 'user', content: '查资料写报告' }],
+        stepOutputLimit: 4096,
+        maxSteps: 6,
+        enablePlanning: true,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'test-normal-summary-entry',
+        runtime: await testRuntime(makeSearchRegistry()),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    const statusMap = lastStatusByStep(events);
+    expect(statusMap.get('s2')?.status).toBe('completed');
+    expect(statusMap.get('s2')?.summary).toBe('任务交付完成');
+    expect(JSON.stringify(events)).not.toContain('检索预算已达上限');
+  });
+});
+
+describe('计划预算收敛补充路径（变异覆盖）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    generateAgentPlanMock.mockResolvedValue(null);
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+  });
+
+  it('5. 普通轮次含超限 skip 但未触发全局 halt：摘要如实标未执行而非普通失败或已完成', async () => {
+    vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+      id: 'p-normal-skip',
+      title: '普通检索',
+      steps: [
+        { id: 's1', title: '首轮检索', status: 'pending' },
+        { id: 's2', title: '补充检索', status: 'pending' },
+        { id: 's3', title: '汇总交付', status: 'pending' },
+      ],
+    });
+    const execute = vi.fn(async ({ query }: { query: string }) => ({
+      ok: true,
+      contentForModel: `ok:${query}`,
+      summaryForDisplay: `已搜索“${query}”`,
+    }));
+    const registry = createToolRegistry([
+      {
+        name: 'web_search',
+        description: '搜索',
+        parameters: z.object({ query: z.string() }),
+        execute,
+      } as AgentToolSpec,
+    ]);
+    const call = (id: string, q: string) => ({ toolCallId: id, toolName: 'web_search', input: { query: q } });
+
+    streamTextMock
+      // 第 1 轮发起 4 个，第 4 个超单轮 skip；累计 5 < 10 不触发全局 halt，推进到 s2
+      .mockReturnValueOnce(
+        makeFakeResult({ toolCalls: [call('a1', '1'), call('a2', '2'), call('a3', '3'), call('a4', '4')] })
+      )
+      // 第 2 轮正常 1 个成功，推进到 s3
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [call('b1', '5')] }))
+      // 第 3 轮模型停止调工具 → shouldSummarize 转收尾；第 4 次为独立收尾模型调用
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['信息已足够'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['最终总结报告全文内容完整交付'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-1-6-flash',
+        messages: [{ role: 'user', content: '检索对比' }],
+        stepOutputLimit: 4096,
+        maxSteps: 6,
+        enablePlanning: true,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'test-normal-round-skip',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    // F1 反假绿：确认编排全程正常结束、未走异常 catch 兜底，且模型调用次数与预期严格一致
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(events)).toContain('最终总结报告全文内容完整交付');
+    const s1Done = [...events].reverse().find((e) => e.type === 'plan_step_update' && e.stepId === 's1' && e.status === 'completed');
+    expect(String(s1Done?.summary)).toContain('部分完成：');
+    expect(String(s1Done?.summary)).toContain('1 项未执行（本轮工具调用数量超过上限（3 次））');
+    expect(String(s1Done?.summary)).not.toContain('项失败');
+    expect(String(s1Done?.summary)).not.toContain('已完成：');
+  });
+
+  it('6. 循环顶部命中时间预算耗尽（前一轮 nudge_continue 未推进 halted）：顶部路径归因预算且不伪报连败', async () => {
+    vi.mocked(generateAgentPlan).mockResolvedValueOnce({
+      id: 'p-top-halt',
+      title: '顶部预算耗尽',
+      steps: [
+        { id: 's1', title: '首轮搜索', status: 'pending' },
+        { id: 's2', title: '二轮搜索', status: 'pending' },
+        { id: 's3', title: '整合报告', status: 'pending' },
+      ],
+    });
+    let nowValue = 2_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowValue);
+    try {
+      streamTextMock
+        .mockImplementationOnce(() => {
+          nowValue += 8000; // 第 1 轮模型思考就消耗了 8s > runTimeBudgetMs(2s)，且无本地工具返回 nudge_continue
+          return {
+            fullStream: (async function* () {
+              yield {
+                type: 'tool-call',
+                toolCallId: 'srv-1',
+                toolName: 'web_search',
+                input: { query: 'ark' },
+                providerExecuted: true,
+              };
+              yield {
+                type: 'tool-result',
+                toolCallId: 'srv-1',
+                toolName: 'web_search',
+                output: { type: 'text', value: '搜索结果' },
+                providerExecuted: true,
+              };
+            })(),
+            toolCalls: Promise.resolve([
+              { toolCallId: 'srv-1', toolName: 'web_search', input: { query: 'ark' }, providerExecuted: true },
+            ]),
+            usage: Promise.resolve(DEFAULT_USAGE),
+            finishReason: Promise.resolve('stop'),
+            response: Promise.resolve({ id: 'resp_srv_1', messages: [{ role: 'assistant', content: '' }] }),
+          };
+        })
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['基于首轮搜索结果的报告'] }));
+
+      const events = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'doubao',
+          model: 'doubao-seed-1-6-flash',
+          messages: [{ role: 'user', content: '搜索一下' }],
+          stepOutputLimit: 4096,
+          maxSteps: 6,
+          runTimeBudgetMs: 2000,
+          enablePlanning: true,
+          disableEvaluator: false,
+          signal: new AbortController().signal,
+          errorId: 'test-top-loop-budget-halt',
+          runtime: await testRuntime(createToolRegistry([])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+
+      const updateJson = JSON.stringify(events.filter((e) => e.type === 'plan_step_update'));
+      expect(updateJson).not.toContain('连续工具执行失败');
+      expect(updateJson).not.toContain('"status":"failed"');
+      // 只调用了 2 次模型：第 1 轮决策 + 循环顶拦截后直接进收尾，不再发起第 2 轮决策
+      expect(streamTextMock).toHaveBeenCalledTimes(2);
+      expect(evaluateAgentProgressMock).not.toHaveBeenCalled();
+      const summaryCall = streamTextMock.mock.calls[streamTextMock.mock.calls.length - 1][0];
+      expect(JSON.stringify(summaryCall.messages)).toContain('执行时间已达本次预算上限');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+});
+
+it('7. 用户主动中断（非治理 halt）时走循环顶 abort：计划步骤绝不误标「连续工具执行失败」', async () => {
+  vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+  vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+  generateAgentPlanMock.mockReset();
+  generateAgentPlanMock.mockResolvedValueOnce({
+    id: 'p-user-abort',
+    title: '用户中断计划',
+    steps: [
+      { id: 's1', title: '首轮检索', status: 'pending' },
+      { id: 's2', title: '二轮检索', status: 'pending' },
+    ],
+  });
+  evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+  const ac = new AbortController();
+  const execute = vi.fn(async () => {
+    ac.abort(); // 第 1 轮工具执行完成后用户主动中断
+    return { ok: true, contentForModel: 'ok', summaryForDisplay: '完成' };
+  });
+  const registry = createToolRegistry([
+    {
+      name: 'test_abort_tool',
+      description: '测试中断工具',
+      parameters: z.object({ q: z.string() }),
+      execute,
+    } as AgentToolSpec,
+  ]);
+  streamTextMock
+    .mockReturnValueOnce(
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c1', toolName: 'test_abort_tool', input: { q: '1' } }],
+      })
+    )
+    .mockReturnValueOnce(makeFakeResult({ textParts: ['已停止的用户中断收尾'] }));
+
+  const events = await readSseEvents(
+    runAgent({
+      userId: 'u1',
+      provider: 'doubao',
+      model: 'doubao-seed-1-6-flash',
+      messages: [{ role: 'user', content: '查资料' }],
+      stepOutputLimit: 4096,
+      maxSteps: 5,
+      enablePlanning: true,
+      disableEvaluator: true,
+      signal: ac.signal,
+      errorId: 'test-user-abort-not-failure',
+      runtime: await testRuntime(registry),
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+    })
+  );
+
+  const updatesJson = JSON.stringify(events.filter((e) => e.type === 'plan_step_update'));
+  expect(updatesJson).not.toContain('连续');
+  expect(updatesJson).not.toContain('"status":"failed"');
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+describe('审查修复补充：中止 skip 与末轮预算归因（F1/F2）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    generateAgentPlanMock.mockReset();
+    generateAgentPlanMock.mockResolvedValue(null);
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+  });
+
+  it('8. 同轮内用户中止：第 1 个工具执行时 abort，后续 3 个被跳过（已取消 skip）不计连败、不误报失败', async () => {
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-abort-skip',
+      title: '中止保护计划',
+      steps: [
+        { id: 's1', title: '首轮检索', status: 'pending' },
+        { id: 's2', title: '二轮检索', status: 'pending' },
+      ],
+    });
+    const ac = new AbortController();
+    const execute = vi.fn(async () => {
+      ac.abort(); // 第 1 个工具执行时用户按下停止
+      return { ok: true, contentForModel: 'ok', summaryForDisplay: '已完成第一次检索' };
+    });
+    const registry = createToolRegistry([
+      {
+        name: 'abort_skip_tool',
+        description: '中止 skip 测试工具',
+        parameters: z.object({ q: z.string() }),
+        execute,
+      } as AgentToolSpec,
+    ]);
+    const call = (id: string, q: string) => ({ toolCallId: id, toolName: 'abort_skip_tool', input: { q } });
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({ toolCalls: [call('c1', 'q1'), call('c2', 'q2'), call('c3', 'q3'), call('c4', 'q4')] })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['用户中止后仅基于已完成信息总结'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-1-6-flash',
+        messages: [{ role: 'user', content: '查资料' }],
+        stepOutputLimit: 4096,
+        maxSteps: 6,
+        enablePlanning: true,
+        disableEvaluator: true,
+        signal: ac.signal,
+        errorId: 'test-same-round-abort-skip',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    // 只有第 1 个工具真实执行，后 3 个被管道以「已取消」skip 拦截（各产生 tool_result）
+    expect(execute).toHaveBeenCalledTimes(1);
+    const results = events.filter((e) => e.type === 'tool_result');
+    expect(results.length).toBe(4);
+    expect(results.slice(1).every((r) => String(r.summary).includes('已取消'))).toBe(true);
+    const updatesJson = JSON.stringify(events.filter((e) => e.type === 'plan_step_update'));
+    expect(updatesJson).not.toContain('连续');
+    expect(updatesJson).not.toContain('"status":"failed"');
+  });
+
+  it('9. F2 反态：预算恰在最后一轮常规决策步耗尽（maxSteps=4，regularLimit=2）时仍准确归因预算而非「提前交付」', async () => {
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-last-regular-budget',
+      title: '末轮常规预算测试',
+      steps: [
+        { id: 's1', title: '检索步骤1', status: 'pending' },
+        { id: 's2', title: '检索步骤2', status: 'pending' },
+        { id: 's3', title: '检索步骤3', status: 'pending' },
+        { id: 's4', title: '最终交付步', status: 'pending' },
+      ],
+    });
+    const execute = vi.fn(async ({ query }: { query: string }) => ({
+      ok: true,
+      contentForModel: `ok:${query}`,
+      summaryForDisplay: `已搜索“${query}”`,
+    }));
+    const registry = createToolRegistry([
+      {
+        name: 'web_search',
+        description: '搜索',
+        parameters: z.object({ query: z.string() }),
+        execute,
+      } as AgentToolSpec,
+    ]);
+    const call = (id: string, q: string) => ({ toolCallId: id, toolName: 'web_search', input: { query: q } });
+
+    streamTextMock
+      // 第 1 轮：3 个成功（total=3），推进 s1→completed、s2→running
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [call('r1a', '1'), call('r1b', '2'), call('r1c', '3')] }))
+      // 第 2 轮（恰为 regularDecisionStepsLimit = 2）：10 个调用使 totalCalls 达到 11（第 11 个 skip）
+      // 轮末触发 total_calls halt：必须立即设置 budgetHaltReason 并退出，绝不能再进 evaluator 首检
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: Array.from({ length: 10 }, (_, i) => call(`r2_${i}`, `q2_${i}`)),
+        })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['最后一轮常规预算耗尽后的诚实报告'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-1-6-flash',
+        messages: [{ role: 'user', content: '深度检索' }],
+        stepOutputLimit: 4096,
+        maxSteps: 4,
+        enablePlanning: true,
+        disableEvaluator: false,
+        signal: new AbortController().signal,
+        errorId: 'test-last-regular-step-budget',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    // 断言 1：预算耗尽后立即退出，未进入质检首检，总模型调用严格为 2 次决策 + 1 次收尾 = 3 次
+    expect(evaluateAgentProgressMock).not.toHaveBeenCalled();
+    expect(streamTextMock).toHaveBeenCalledTimes(3);
+
+    const updatesJson = JSON.stringify(events.filter((e) => e.type === 'plan_step_update'));
+    // 断言 2：未执行步骤绝不能被误写为「提前交付，步骤已略过」，必须注明预算上限原因
+    expect(updatesJson).not.toContain('提前交付');
+    expect(updatesJson).toContain('检索预算已达上限');
+    expect(updatesJson).not.toContain('连续工具执行失败');
+    expect(JSON.stringify(events)).toContain('最后一轮常规预算耗尽后的诚实报告');
+
+    const finalMap = new Map<string, { status: string; summary?: string }>();
+    for (const e of events) {
+      if (e.type === 'plan_step_update') {
+        finalMap.set(String(e.stepId), { status: String(e.status), summary: e.summary as string | undefined });
+      }
+    }
+    expect(finalMap.get('s4')?.status).toBe('completed');
+    expect(String(finalMap.get('s4')?.summary)).toContain('已基于已收集资料完成报告交付');
   });
 });

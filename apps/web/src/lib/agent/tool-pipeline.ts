@@ -8,8 +8,8 @@
  * 合规二道检查与重试引导文案组装；单次调用的超时/截断/错误规范化复用
  * tool-policy 的低阶机制。编排器（agent-runner）只负责循环、事件与消息回注。
  *
- * 严格行为保持（重构自 agent-runner 内联治理，逐字等价）；9 条已知不对称见 ADR-0008：
- * - skip 也计入连败熔断；
+ * 行为基线见 ADR-0008；其中「skip 计入连败熔断」已由 ADR-0102 修订（skip 不累积连败且清零连败序列）。
+ * 其余已知不对称见 ADR-0008：
  * - 工具不存在 / 参数校验失败的结果也过合规并写入去重缓存；
  * - skip 路径不过合规、不进缓存；
  * - 重复调用不重发 attachment、不重复过检；
@@ -43,6 +43,11 @@ export interface ToolCallOutcome {
   durationMs?: number;
   /** 结构化切片引用字典（仅知识库检索等工具携带） */
   citations?: ToolExecutionResult['citations'];
+  /**
+   * 是否被治理规则主动跳过（未真实执行）：仅上限拦截 / 取消 / 时间预算 / 出图额度 skip 为 true。
+   * 真实执行失败、参数不合法、工具不存在与审批阻断均不设此字段（ADR-0102）。
+   */
+  skipped?: boolean;
   /**
    * 写操作待审批标记（ADR-0041）：存在即表示该调用**未执行**，编排器应下发审批请求并结束本次流。
    * params 为经 schema 校验后的参数，凭证将绑定它。
@@ -80,7 +85,7 @@ export interface ToolExecutionLimits {
   maxCallsPerRound: number;
   /** image_generate 每请求硬上限 */
   maxImageGenerates: number;
-  /** 连败熔断阈值（skip 同样计入） */
+  /** 连败熔断阈值（仅统计真实执行失败；skip 不计入，见 ADR-0102） */
   maxConsecutiveFailures: number;
 }
 
@@ -100,6 +105,9 @@ export interface ToolExecutionPipelineDeps {
   trace?: ObservabilityTrace;
 }
 
+/** 循环停止的具体原因（ADR-0102）：时间预算 / 真实连败熔断 / 全局调用上限 */
+export type ToolHaltReason = 'time' | 'consecutive_failures' | 'total_calls';
+
 export interface ToolExecutionPipeline {
   /** 决策轮边界：重置轮内计数（每轮决策开始处调用一次） */
   beginRound(): void;
@@ -107,6 +115,8 @@ export interface ToolExecutionPipeline {
   executeCall(call: ToolCall): Promise<ToolCallOutcome>;
   /** 循环停止判定：时间预算 ∪ 连败熔断 ∪ 全局上限（循环顶与轮末共用） */
   shouldHalt(): boolean;
+  /** 循环停止的具体原因（供编排器区分「预算耗尽降级收尾」与「真实连败失败」）；未停止为 null */
+  haltReason(): ToolHaltReason | null;
 }
 
 /** 去重缓存条目：存储**过检后**内容（重复调用不重复过检） */
@@ -152,21 +162,21 @@ export function createToolExecutionPipeline(
   let roundCalls = 0;
   /** 出图专项计数（仅在前四类检查全过后自增，见 ADR-0008 已知不对称 #8） */
   let imageGenerates = 0;
-  /** 全局连续失败计数（任一成功清零；skip 同样计入，见 ADR-0008 已知不对称 #1） */
+  /** 全局连续真实失败计数（成功或被 skip 均清零；skip 不计连败，见 ADR-0102） */
   let consecutiveFailures = 0;
 
   const timeBudgetExhausted = () => now() - startedAt > runTimeBudgetMs;
 
   /**
    * 教学重点：连败熔断器（Circuit Breaker）计数器与结算
-   * 维护连续失败次数：任何工具成功，连败计数归零；连续失败则自增。
-   * 当连败次数达到 maxConsecutiveFailures（默认 3 次）时，shouldHalt 会立即跳闸切断循环。
+   * 维护连续真实失败次数：工具成功或命中治理 skip（未执行）时连败计数归零；
+   * 只有真实执行失败才自增。连败次数达到 maxConsecutiveFailures（默认 3 次）时触发熔断。
    */
   const settle = (
     outcome: Omit<ToolCallOutcome, 'durationMs'>,
     startTime?: number
   ): ToolCallOutcome => {
-    if (outcome.ok) {
+    if (outcome.ok || outcome.skipped) {
       consecutiveFailures = 0;
     } else {
       consecutiveFailures++;
@@ -210,19 +220,26 @@ export function createToolExecutionPipeline(
     return null;
   };
 
+  const getHaltReason = (): ToolHaltReason | null => {
+    // 循环顶与轮末共用；优先级：时间预算 → 真实连败熔断 → 全局调用上限
+    if (timeBudgetExhausted()) return 'time';
+    if (consecutiveFailures >= limits.maxConsecutiveFailures) return 'consecutive_failures';
+    if (totalCalls >= limits.maxTotalCalls) return 'total_calls';
+    return null;
+  };
+
   return {
     beginRound() {
       roundCalls = 0;
     },
 
     shouldHalt() {
-      // 循环顶与轮末共用（等价性论证见 ADR-0008）：时间 ∪ 连败熔断 ∪ 全局上限。
-      // 中断不在其中，由编排器在循环顶单独检查。
-      return (
-        timeBudgetExhausted() ||
-        consecutiveFailures >= limits.maxConsecutiveFailures ||
-        totalCalls >= limits.maxTotalCalls
-      );
+      // 中断不在其中，由编排器在循环顶单独检查
+      return getHaltReason() !== null;
+    },
+
+    haltReason() {
+      return getHaltReason();
     },
 
     async executeCall(call: ToolCall): Promise<ToolCallOutcome> {
@@ -252,12 +269,14 @@ export function createToolExecutionPipeline(
         if (skip.imageCapExceeded) {
           return settle({
             ok: false,
+            skipped: true,
             contentForModel: `本次对话的出图次数已用完（${limits.maxImageGenerates} 次），请基于已有内容作答`,
             summaryForDisplay: skipSummary,
           });
         }
         return settle({
           ok: false,
+          skipped: true,
           contentForModel: `工具「${call.toolName}」未执行：${skip.reason}。请在回答中如实告知用户这次调用未执行。`,
           summaryForDisplay: skipSummary,
         });

@@ -296,6 +296,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       };
       /** 质检反思注入的回答局限性说明约束 */
       let evaluationLimitationPrompt: string | null = null;
+      // 停止原因分类（ADR-0102）：预算耗尽（时间/全局上限）走降级正常收敛，绝不标步骤 failed；
+      // 仅真实连败熔断才标当前真实执行步骤 failed。
+      let budgetHaltReason: 'time' | 'total_calls' | null = null;
       /** 整请求起始时刻：运行时间预算（AGENT_RUN_TIME_BUDGET_MS）的判定基准 */
       const startedAt = Date.now();
       // 高精度起始刻度：完成上报的耗时用它计算（Date.now 毫秒精度会把亚毫秒瞬时崩溃记成 0，
@@ -1094,6 +1097,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 name,
                 summary: outcome.summaryForDisplay,
                 ok: outcome.ok,
+                ...(outcome.skipped ? { skipped: true } : {}),
               });
 
               // 回注给模型的内容：软提示 / 未执行 / 过检后内容均由管道组装完毕
@@ -1112,22 +1116,31 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             const toolMessage: ModelMessage = { role: 'tool', content: toolResultParts };
             session.appendToolResult(toolMessage);
 
-            // 步骤流转 (AGENT-PLAN-DAG / ADR-0038)：本轮全部工具执行完成后汇总摘要并推进至下一步
-            if (currentPlan) {
-              for (const transition of computeToolRoundStepTransitions(currentPlan, roundToolCalls)) {
-                emitStepUpdate(transition.stepId, transition.status, transition.summary);
-              }
-            }
-
-            // 退化保护与边界熔断（连败 / 全局上限 / 时间耗尽）统一由管道的停止判定表达
-            if (pipeline.shouldHalt()) {
+            // 退化保护与边界收敛（ADR-0102）：先判停止原因再推进步骤，杜绝「真失败步涂绿、甩锅下一步涂红」
+            const haltReason = pipeline.haltReason();
+            if (haltReason === 'consecutive_failures') {
               if (currentPlan) {
                 const runningStep = currentPlan.steps.find((s) => s.status === 'running');
                 if (runningStep) {
-                  emitStepUpdate(runningStep.id, 'failed', '连续工具执行失败，熔断进入收尾');
+                  emitStepUpdate(
+                    runningStep.id,
+                    'failed',
+                    `连续 ${AGENT_MAX_CONSECUTIVE_FAILURES} 次工具执行失败，已停止重试并基于已收集信息收尾`
+                  );
                 }
               }
               return { answerDelivered: false, halted: true };
+            }
+
+            if (haltReason === 'time' || haltReason === 'total_calls') {
+              // 预算耗尽属于正常降级收尾（F2 修复）：轮末立即记录预算原因（覆盖最后一轮常规步耗尽场景），
+              // 当前 running 步骤不推进，交由主循环顶部 shouldHalt 退出循环并在收尾入口收敛
+              budgetHaltReason = haltReason;
+            } else if (currentPlan) {
+              // 步骤流转 (AGENT-PLAN-DAG / ADR-0038)：未触发停止时，本轮全部工具执行完成后汇总摘要并推进至下一步
+              for (const transition of computeToolRoundStepTransitions(currentPlan, roundToolCalls)) {
+                emitStepUpdate(transition.stepId, transition.status, transition.summary);
+              }
             }
           }
 
@@ -1219,7 +1232,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         // ==================== 主循环：决策步 + 工具执行 ====================
         while (!fastFinish && roundIndex < regularDecisionStepsLimit) {
           // 每轮决策开始前检查：用户中断或治理停止条件（时间预算 / 连败熔断 / 全局上限）
+          // 真实连败熔断已在轮末标好归属步骤；此处仅处理非中断下的预算耗尽降级收敛。
           if (signal.aborted || pipeline.shouldHalt()) {
+            const reason = signal.aborted ? null : pipeline.haltReason();
+            if (reason === 'time' || reason === 'total_calls') {
+              budgetHaltReason = reason;
+            }
             break;
           }
 
@@ -1266,10 +1284,21 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           for (const frame of buffered) controller.enqueue(frame);
         }
 
+        // 预算耗尽降级收尾时（ADR-0102）：跳过质检自愈，直接注入诚实局限性约束进入收尾步；
+        // 连败熔断仍保留 ADR-0039 首检（pipeline.shouldHalt() 为真已阻止追加自愈重试）。
+        if (budgetHaltReason) {
+          evaluationLimitationPrompt = buildLimitationPrompt([
+            budgetHaltReason === 'time'
+              ? '执行时间已达本次预算上限，部分检索未能继续完成'
+              : '本次工具调用次数已达上限，部分补充检索未执行',
+          ]);
+        }
+
         // ==================== 收尾前独立质检节点与自愈 (AGENT-EVAL-CHECK / ADR-0039) ====================
         let evaluatorRetriesCount = 0;
         while (
           !fastFinish &&
+          !budgetHaltReason &&
           !options.disableEvaluator &&
           !finalAnswerDelivered &&
           (recordedToolCalls.length > 0 || Boolean(currentPlan)) &&
@@ -1372,7 +1401,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         // ==================== 收尾步（若仍需收尾） ====================
         if (!fastFinish && !finalAnswerDelivered) {
           if (currentPlan) {
-            for (const transition of computeSummaryEntryTransitions(currentPlan)) {
+            for (const transition of computeSummaryEntryTransitions(currentPlan, {
+              reason: budgetHaltReason ? 'budget' : 'default',
+            })) {
               emitStepUpdate(transition.stepId, transition.status, transition.summary);
             }
           }
@@ -1540,6 +1571,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                     ? '工具调用参数超过单步输出上限被截断，未执行'
                     : '模型输出达到上限被截断，本步骤未完成'
                 );
+              } else if (budgetHaltReason) {
+                emitStepUpdate(step.id, 'completed', '已基于已收集资料完成报告交付（部分检索因达到上限未执行）');
               } else {
                 emitStepUpdate(step.id, 'completed', '任务交付完成');
               }
@@ -1552,7 +1585,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   ? '前序故障已跳过'
                   : isTruncated
                     ? '前序步骤因输出截断中止，未执行'
-                    : '提前交付，步骤已略过'
+                    : budgetHaltReason
+                      ? '检索预算已达上限，未执行'
+                      : '提前交付，步骤已略过'
               );
             }
           }

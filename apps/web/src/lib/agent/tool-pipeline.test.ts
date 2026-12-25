@@ -297,7 +297,7 @@ describe('三重上限（计数拦截）', () => {
     const fifth = await pipeline.executeCall({ toolCallId: 'c5', toolName: 'web_fetch', input: { i: 4 } });
 
     expect(execute).toHaveBeenCalledTimes(3);
-    expect(fourth).toEqual({ ok: false, contentForModel: skippedMessage, summaryForDisplay: skippedSummary });
+    expect(fourth).toEqual({ ok: false, skipped: true, contentForModel: skippedMessage, summaryForDisplay: skippedSummary });
     // 第 5 个是独立 skip（未执行文案原样），而非第 4 个的缓存命中（无软提示）
     expect(fifth.contentForModel).toBe(skippedMessage);
     // skip 路径不过合规：只有 3 次首次执行过检
@@ -335,6 +335,7 @@ describe('三重上限（计数拦截）', () => {
     expect(execute).toHaveBeenCalledTimes(2);
     expect(third).toEqual({
       ok: false,
+      skipped: true,
       contentForModel:
         '工具「web_fetch」未执行：本次请求累计工具调用数量已达上限（2 次）。请在回答中如实告知用户这次调用未执行。',
       summaryForDisplay: '未执行：本次请求累计工具调用数量已达上限（2 次）',
@@ -363,6 +364,7 @@ describe('三重上限（计数拦截）', () => {
     expect(imageExecute).toHaveBeenCalledTimes(3);
     expect(fourth).toEqual({
       ok: false,
+      skipped: true,
       contentForModel: '本次对话的出图次数已用完（3 次），请基于已有内容作答',
       summaryForDisplay: '未执行：本次对话的出图次数已用完（3 次）',
     });
@@ -477,8 +479,13 @@ describe('判定顺序（互斥链）与连败熔断', () => {
       .mockRejectedValueOnce(new Error('ECONNREFUSED'))
       .mockResolvedValueOnce(okResult())
       .mockRejectedValue(new Error('ECONNREFUSED'));
-    const registry = createToolRegistry([makeSpec('web_fetch', execute)]);
-    const { pipeline } = makePipeline({ registry, limits: { maxConsecutiveFailures: 3 } });
+    const registry = createToolRegistry([
+      makeSpec('web_fetch', execute, z.object({ i: z.number() })),
+    ]);
+    const { pipeline } = makePipeline({
+      registry,
+      limits: { maxConsecutiveFailures: 3, maxCallsPerRound: 10, maxTotalCalls: 20 },
+    });
 
     const call = (i: number) =>
       pipeline.executeCall({ toolCallId: `c${i}`, toolName: 'web_fetch', input: { i } });
@@ -492,20 +499,99 @@ describe('判定顺序（互斥链）与连败熔断', () => {
     await call(5); // 2 连败
     expect(pipeline.shouldHalt()).toBe(false);
     await call(6); // 3 连败 → 熔断
+    expect(execute).toHaveBeenCalledTimes(6);
+    expect(pipeline.haltReason()).toBe('consecutive_failures');
     expect(pipeline.shouldHalt()).toBe(true);
   });
 
-  it('skip 同样计入连败（已知不对称 #1）：连续 3 次被跳过的调用触发熔断', async () => {
+  it('skip 不计入连败（ADR-0102）：连续 3 次超限 skip 不触发连败熔断、真实工具零执行', async () => {
     const execute = vi.fn(async () => okResult());
     const registry = createToolRegistry([makeSpec('web_fetch', execute)]);
-    const { pipeline } = makePipeline({ registry, limits: { maxCallsPerRound: 0 } });
+    const { pipeline } = makePipeline({
+      registry,
+      limits: { maxCallsPerRound: 0, maxTotalCalls: 10 },
+    });
 
+    const results = [];
     for (let i = 1; i <= 3; i++) {
-      await pipeline.executeCall({ toolCallId: `c${i}`, toolName: 'web_fetch', input: { i } });
+      results.push(
+        await pipeline.executeCall({ toolCallId: `c${i}`, toolName: 'web_fetch', input: { i } })
+      );
     }
 
     expect(execute).not.toHaveBeenCalled();
+    for (const r of results) {
+      expect(r.ok).toBe(false);
+      expect(r.skipped).toBe(true);
+    }
+    expect(pipeline.shouldHalt()).toBe(false);
+    expect(pipeline.haltReason()).toBeNull();
+  });
+
+  it('skip 清零连败序列：2 次真实失败后插入 1 次 skip，再失败 1 次仍不构成 3 连败', async () => {
+    const execute = vi.fn(async () => {
+      throw new Error('E');
+    });
+    const schema = z.object({ q: z.string() });
+    const registry = createToolRegistry([
+      makeSpec('web_fetch', execute, schema),
+      makeSpec('image_generate', execute, schema),
+    ]);
+    const { pipeline } = makePipeline({
+      registry,
+      limits: { maxCallsPerRound: 10, maxConsecutiveFailures: 3, maxImageGenerates: 0 },
+    });
+
+    const call = (i: number, name = 'web_fetch') =>
+      pipeline.executeCall({ toolCallId: `c${i}`, toolName: name, input: { q: `query-${i}` } });
+
+    await call(1);
+    await call(2);
+    // 出图次数上限为 0，本次 image_generate 超专项上限 → skip（未真实执行），清零已有 2 连败
+    const skipped = await call(3, 'image_generate');
+    expect(skipped.skipped).toBe(true);
+    // skip 之后再真实失败 1 次：若 skip 未清零则此处会凑满 3 连败
+    await call(4);
+    expect(pipeline.shouldHalt()).toBe(false);
+    expect(pipeline.haltReason()).toBeNull();
+    // 再连续真实失败 2 次（累计新连败 3 次）→ 真实连败熔断
+    await call(5);
+    await call(6);
+    expect(pipeline.haltReason()).toBe('consecutive_failures');
     expect(pipeline.shouldHalt()).toBe(true);
+  });
+
+  it('haltReason 区分时间预算、全局上限与连败熔断，真实失败不标记 skipped', async () => {
+    // 1. 真实失败返回不含 skipped 标记
+    const failExec = vi.fn(async () => {
+      throw new Error('boom');
+    });
+    const failPipeline = makePipeline({
+      registry: createToolRegistry([makeSpec('web_fetch', failExec)]),
+    }).pipeline;
+    const failOutcome = await failPipeline.executeCall({
+      toolCallId: 'f1',
+      toolName: 'web_fetch',
+      input: { url: 'https://example.com' },
+    });
+    expect(failOutcome.ok).toBe(false);
+    expect(failOutcome.skipped).toBeUndefined();
+
+    // 2. 时间预算耗尽优先于全局上限与连败
+    let clock = 1000;
+    const timePipeline = makePipeline({
+      startedAt: 1000,
+      runTimeBudgetMs: 100,
+      now: () => clock,
+      limits: { maxTotalCalls: 0 },
+    }).pipeline;
+    clock = 1101;
+    expect(timePipeline.haltReason()).toBe('time');
+    expect(timePipeline.shouldHalt()).toBe(true);
+
+    // 3. 未超时间预算但达全局上限 → total_calls
+    clock = 1050;
+    expect(timePipeline.haltReason()).toBe('total_calls');
   });
 
   it('全局上限的 shouldHalt 用 >=（第 2 个执行完即停），单次 skip 用 >（第 3 个才跳）', async () => {

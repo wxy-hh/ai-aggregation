@@ -70,6 +70,106 @@ describe('plan-progress 计划注入与状态推进纯函数', () => {
     expect(clipped.length).toBeLessThanOrEqual(4 + 140);
   });
 
+  it('summarizeRoundToolCalls 对含未执行 skip 或真实失败的轮次如实标明部分完成/未完成与计数', () => {
+    // 1. 3 成功 + 1 超限 skip：不得出现「已完成：…未执行」矛盾，明确写出未执行数量与原因
+    const partialSkip = summarizeRoundToolCalls([
+      { name: 'web_search', summary: '已搜索“A”', ok: true },
+      { name: 'web_search', summary: '已搜索“B”', ok: true },
+      { name: 'web_search', summary: '已搜索“C”', ok: true },
+      { name: 'web_search', summary: '未执行：本轮工具调用数量超过上限（3 次）', ok: false, skipped: true },
+    ]);
+    expect(partialSkip).toBe(
+      '部分完成：已搜索“A”；已搜索“B”；已搜索“C”，1 项未执行（本轮工具调用数量超过上限（3 次））'
+    );
+    expect(partialSkip).not.toContain('已完成：');
+
+    // 2. 全部 skip：前缀为「未完成：」，不得伪装部分成功
+    const allSkip = summarizeRoundToolCalls([
+      { name: 'web_search', summary: '未执行：本次请求累计工具调用数量已达上限（10 次）', ok: false, skipped: true },
+      { name: 'web_search', summary: '未执行：本次请求累计工具调用数量已达上限（10 次）', ok: false, skipped: true },
+    ]);
+    expect(allSkip).toBe('未完成：2 项未执行（本次请求累计工具调用数量已达上限（10 次））');
+
+    // 3. 含真实失败（非 skip）：如实计入失败项数与原因
+    const withFailure = summarizeRoundToolCalls([
+      { name: 'web_fetch', summary: '已抓取 example.com', ok: true },
+      { name: 'web_fetch', summary: '执行失败：用时过长，请重试', ok: false },
+      { name: 'web_search', summary: '未执行：本轮工具调用数量超过上限（3 次）', ok: false, skipped: true },
+    ]);
+    expect(withFailure).toContain('部分完成：');
+    expect(withFailure).toContain('已抓取 example.com');
+    expect(withFailure).toContain('1 项未执行');
+    expect(withFailure).toContain('1 项失败');
+    expect(withFailure).not.toContain('已完成：');
+    expect(withFailure.length).toBeLessThanOrEqual(140);
+
+    // 4. 全部真实失败（无 skip）→ 未完成 + 失败原因
+    const allFailed = summarizeRoundToolCalls([
+      { name: 'web_fetch', summary: '执行失败：目标服务器拒绝连接', ok: false },
+      { name: 'web_fetch', summary: '执行失败：目标服务器拒绝连接', ok: false },
+    ]);
+    expect(allFailed.startsWith('未完成：')).toBe(true);
+    expect(allFailed).toContain('2 项失败');
+    expect(allFailed).toContain('执行失败：目标服务器拒绝连接');
+
+    // 5. 混合长文本仍受长度上限约束且不以「已完成」冒充
+    const longMixed = summarizeRoundToolCalls([
+      { name: 'web_fetch', summary: '已抓取' + '甲'.repeat(100), ok: true },
+      { name: 'web_search', summary: '未执行：' + '乙'.repeat(80), ok: false, skipped: true },
+    ]);
+    expect(longMixed.startsWith('部分完成：')).toBe(true);
+    expect(longMixed.length).toBeLessThanOrEqual(140);
+  });
+
+  it('computeSummaryEntryTransitions 预算耗尽模式（budget）诚实收口中间步骤并聚焦最终交付步', () => {
+    // 1. 当前 running 是中间步骤（s2）：标 completed 并注明预算上限，未执行 pending（s3）标 skipped，末步（s4）转 running
+    expect(computeSummaryEntryTransitions(samplePlan, { reason: 'budget' })).toEqual([
+      { stepId: 's2', status: 'completed', summary: '检索预算已达上限，已基于已收集信息整理' },
+      { stepId: 's3', status: 'skipped', summary: '检索预算已达上限，未执行' },
+      { stepId: 's4', status: 'running', summary: '正在基于已收集资料整理最终交付内容' },
+    ]);
+
+    // 2. 当前 running 是末步本身（4/4 交付步）：保持 running 且摘要更新为预算收敛文案，不推进不掉 failed
+    const lastStepRunning: AgentPlan = {
+      id: 'p-last-budget',
+      title: '深度调研',
+      steps: [
+        { id: 's1', title: '检索清单', status: 'completed' },
+        { id: 's2', title: '深度精读', status: 'completed' },
+        { id: 's3', title: '行业背景', status: 'completed' },
+        { id: 's4', title: '整合输出报告', status: 'running', summary: undefined, toolCallIds: ['c10'] },
+      ],
+    };
+    expect(computeSummaryEntryTransitions(lastStepRunning, { reason: 'budget' })).toEqual([
+      { stepId: 's4', status: 'running', summary: '检索预算已达上限，正在基于已收集资料撰写报告' },
+    ]);
+
+    // 3. 即使前序存在 failed 步骤（如先前轮次局部失败），预算模式也允许推进末步正常收尾交付
+    const withPriorFailure: AgentPlan = {
+      ...lastStepRunning,
+      steps: [
+        { id: 's1', title: '检索清单', status: 'completed' },
+        { id: 's2', title: '某局部步骤', status: 'failed' },
+        { id: 's4', title: '整合输出报告', status: 'running' },
+      ],
+    };
+    expect(computeSummaryEntryTransitions(withPriorFailure, { reason: 'budget' })).toEqual([
+      { stepId: 's4', status: 'running', summary: '检索预算已达上限，正在基于已收集资料撰写报告' },
+    ]);
+
+    // 4. 反态：无 running 或全 completed 时 budget 模式返回空，不乱改状态
+    expect(
+      computeSummaryEntryTransitions(
+        {
+          id: 'p-done',
+          title: '全完成',
+          steps: [{ id: 's1', title: '步1', status: 'completed' }],
+        },
+        { reason: 'budget' }
+      )
+    ).toEqual([]);
+  });
+
   it('computeToolRoundStepTransitions 完成当前 running 并跳过已 skipped 步骤激活下一个 pending', () => {
     const planWithSkipped: AgentPlan = {
       id: 'p2',
