@@ -19,7 +19,7 @@ Schema 7 用「**双树 OID + 结构化 `QA_PROBE`/`probeContract` + 单一自�
 | `pnpm qa init <dir> -- <scope...>` | 写第一行代码前 | 固化 `baseCommit` 与 `baseTreeOid`（零污染 `.git/index`）；`--add` 默认按 `baseCommit` 合并 |
 | `pnpm qa check <dir>` | 实现与浏览器验收期 | 并发 `typecheck/lint/affected_tests`（引擎改动自动跑 `qa_engine_tests`）+ Diff AST + TS AST 单包变异 + 结构化 `QA_PROBE` 守卫 + 双树计算 |
 | `pnpm qa review <dir>` | `qa check` 全绿后 | 生成单一无损折叠 `_qa/review-package.md`，由独立审查者写含 `probeContract` 的 `review.json` 并 `--seal` |
-| `pnpm qa ship <dir>` | 修复后准备交付 | 三态核验（反假修复/Post-Review 守卫/契约校验/全文件豁免升级）、环境探活与交付命令，产出 `ship-receipt.json` 与 `report.md` |
+| `pnpm qa ship <dir>` | 修复后准备交付 | 三态核验（反假修复/Post-Review 守卫/契约校验/全文件豁免升级）、环境探活与交付命令（非构建并发、同目录构建互斥串行），产出 `ship-receipt.json` 与 `report.md`（退出码 `READY=0` / `NEEDS_HUMAN_DECISION=2` / `BLOCKED=1`） |
 
 ## 三、谁来触发：人工命令与模型技能
 
@@ -62,4 +62,4 @@ Schema 7 用「**双树 OID + 结构化 `QA_PROBE`/`probeContract` + 单一自�
 - **为什么浏览器探针 `exit 0` 却被判失败（`BROWSER_NO_STRUCTURED_PROBE`）？**
   Schema 7 要求探针脚本必须调用 `createMarker().pass(...)` 或 `emitQaProbe(...)` 输出合法 `QA_PROBE` JSON 行且全部 `ok: true`。
 - **遇到 `NEEDS_HUMAN_DECISION` 怎么办？**
-  当存在 `human-verify` 发现或某文件 100% 变更行被 `qa-mutate-ignore` 豁免时，查看 `report.md` 与 `ship-receipt.json` 中的 `unresolvedForHuman[]`，人工确认后运行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<理由>"` 落盘防篡改签章。
+  当存在 `human-verify` 发现或某文件 100% 变更行被 `qa-mutate-ignore` 豁免时，查看 `report.md` 与 `ship-receipt.json` 中的 `unresolvedForHuman[]`，人工确认后运行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<理由>"` 落盘防篡改签章；存在多项待签时未签完仍返回退出码 `2`（待人工），全部签完且机器交付已通过才返回 `0`（`READY`），若交付命令已失败或执行 `reject` 则直接返回 `1`（`BLOCKED`）。

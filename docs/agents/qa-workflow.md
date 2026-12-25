@@ -14,7 +14,7 @@
 [4. 实现与自助证伪] /implement + TDD + qa check（并发 typecheck/lint/affected_tests + Diff AST + 单包变异 + 双树 OID）
 [5. 浏览器实测] 触及核心链路时跑真实浏览器探针（输出 QA_PROBE JSON，qa check --run browser-<label> -- <cmd>）
 [6. 单轮独立审查] qa review → /code-review 写 review.json（含 probeContract）→ qa review --seal（硬封顶 1 轮）
-[7. 三态核验与交付] qa ship（三态核验 + 全文件豁免强制升级 + 环境探活 + 并发交付命令）→ ship-receipt.json + report.md → 人工终审（--accept-human）
+[7. 三态核验与交付] qa ship（三态核验 + 全文件豁免强制升级 + 环境探活 + 同目录构建互斥的并发交付命令）→ ship-receipt.json + report.md → 人工终审（--accept-human）
 ```
 
 ## 二、Schema 7 特性目录（零台账，核心 JSON 仅 3 份）
@@ -44,6 +44,7 @@
 - **单一自适应审查包 + 废除微复核**：`qa review` 生成单一 `_qa/review-package.md`（去 ADR 正文仅保留引用清单、去测试/文档 diff、无损折叠上下文 `keep=1`、AST 未覆盖调用点索引、置顶豁免台账与活跃 `evidenceLogs` 白名单）；全量独立审查严格封顶 1 轮，已彻底废除独立微复核（**Q2-A**），`human-verify` 发现与残余争议直接记入 `unresolvedForHuman[]` 交人工签章。
 - **结构化浏览器探针与声明式契约（Q3-A）**：彻底取代脆弱文本关键字正则，浏览器探针 `exit 0` 必须通过 `createMarker().pass()` / `emitQaProbe()` 输出合法 `QA_PROBE` JSON 且全部 `ok === true`；审查发现中的 `browser-probe` 条目**必填**声明式 `probeContract`（`requiredKeys` / `equals` / `notEquals` / `sameAs` / `range`），`qa ship` 逐字段机器验真。
 - **双树 OID、跨包依赖闭合与 Post-Review 守卫**：`core-git` 同步计算 `codeTreeOid` 与 `runtimeDepsOid`（含本地与 `@repo/*` 跨包依赖 3 跳闭合、自动过滤无关文档与 3D 并发脏文件），跨包依赖或关联测试在 `check` 后漂移立即 `SHIP_BLOCKED_STALE_CHECK`；`0-finding` 封存后偷改生产/样式文件阻断 `POST_REVIEW_UNREVIEWED_CODE`；有发现时偷改 `findings[]` 之外的生产/样式文件阻断 `POST_REVIEW_UNREVIEWED_SCOPE`；`init --add` 默认按 `baseCommit` 合并，显式 `--absorb-dirty-add` 才吸收工作区脏态；`init --accept-dirty` 吸收未提交代码基线且后续无代码 delta 时自动升入 `ACCEPT_DIRTY_BASELINE` 强制人工签章；修复核验失败前置早退绝不空跑构建；构建自动隔离至 `.next-qa-build` 且支持同 `runtimeDepsOid` 复用 `check` 结论。
+- **交付命令构建互斥与三态退出码**：`qa ship` 交付命令中，非构建/类型检查命令保持全并发；构建命令仅在互斥目录 key 冲突时串行（`--filter` 经插件 `readWorkspacePackageMap` 包名→目录映射解析，与 `--dir`/`-C`/`--cwd`/`cd` 收敛到同一目录 key；未指定子目录或未命中的 `--filter` 保守归入 `@all` 与全部目录互斥）。普通 `ship` 与 `ship --accept-human` 退出码统一为三态：`READY → 0`、`NEEDS_HUMAN_DECISION → 2`、`BLOCKED → 1`（部分签章未签完返回 `2` 而非 `1`；交付命令失败或 `--decision reject` 直接判 `BLOCKED` 返回 `1`）。
 
 ## 四、关键命令速查
 
@@ -64,7 +65,7 @@ node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-main -- <
 node tooling/scripts/qa/cli.mjs review .scratch/<feature>
 node tooling/scripts/qa/cli.mjs review .scratch/<feature> --seal --nonce <uuid> --host "<host>" --file review.json
 
-# 阶段 7：三态核验、人工裁决与最终交付（deliveries 中 reusedFromCheck=true 且 durationMs=0 表示安全复用同 runtimeDepsOid 下的 check 绿灯结论）
+# 阶段 7：三态核验、人工裁决与最终交付（退出码 READY=0 / NEEDS_HUMAN_DECISION=2 / BLOCKED=1；--accept-human 部分签完仍为待人工=2；deliveries 中 reusedFromCheck=true 且 durationMs=0 表示安全复用同 runtimeDepsOid 下的 check 绿灯结论）
 node tooling/scripts/qa/cli.mjs ship .scratch/<feature>
 node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<裁决依据>"
 ```

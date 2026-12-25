@@ -506,6 +506,24 @@
   2. **轨道 2 · 知识库硬删除 `1A + 2A` 加固与 `ADR-0090` 同步（5 文件）**：`route.ts` 将 `SELECT ... FOR UPDATE` 行锁、`document.findMany` 与 `knowledgeBase.delete` 合并入同一 `prisma.$transaction` 并映射重复删 `P2025 → 404`；`processor.ts` 升级为 `checkDocumentLiveness`（四态：存活/软删/硬删/DB 瞬断）+ `abortIfDocumentDeleted` + `safeMarkDocumentFailed`，将外层解析 `catch` 删除复查前置至 `DocumentParseError(isFatal)` 之前、严格区分硬删回收 `uploadedKeys` 与软删保留原件（取消落库前 `uploadedKeys.length > 0` 限制，防止 MD/TXT/PDF 软删回写 `ready`）、删除冗余内层 `catch` 并保证 DB 断连不吞原始主异常；补全 `route.test.ts` 与 `processor.test.ts` 7 条回归用例。
   3. **轨道 3 · `apps/worker` 构建与测试隔离治理（3 文件）**：新增 `apps/worker/vitest.config.ts`（限定 `include: ['src/**/*.{test,spec}.ts']`）与 `apps/worker/tsconfig.build.json`（构建排除测试且保留 `typecheck` 校验测试），将 `apps/worker/package.json` `build` 改为 `tsc -p tsconfig.build.json`。先 `build` 后裸跑 `pnpm --filter @repo/worker test` 验证 `dist/` 0 测试文件、`11 文件 / 76 用例` 全绿；全仓 `pnpm --filter @repo/web test`（2,634 passed）、`pnpm typecheck`、`pnpm lint` 与隔离 Web 构建均已通过。
 
+## 阶段二十三：人工签章三态退出码对齐与同目录构建互斥（12-25，跨分支 cherry-pick 入库与契约适配）
+
+### 60. `5908d8c7`（来源 `master_mingli` `2641b9f`）`--accept-human` 退出码三态对齐与交付构建目录互斥锁
+
+- **解决什么**：
+  1. **部分签章退出码语义不一致**：普通 `ship` 遇到 `NEEDS_HUMAN_DECISION` 返回退出码 `2`，而 `ship --accept-human` 在有多个待人工项、只签完一部分（verdict 仍为 `NEEDS_HUMAN_DECISION`）时却返回 `1`，调用方无法区分「被人拒绝/门禁失败（BLOCKED）」与「仍在等待人工裁决」。
+  2. **交付命令盲目全并发导致同目录构建互踩产物**：`ship` 原先对所有 `## 交付命令` 一律 `Promise.all` 并发执行，同一包下 `typecheck` 与 `build`（或根级全量构建与子包构建）并发时会互相清理/覆写构建产物目录，偶发把本可绿的构建判为 `BLOCKED`。
+- **主要改动**：
+  1. **退出码三态统一（`cli.mjs` 及模板副本）**：`--accept-human` 分支改为按 `receipt.verdict` 映射 `READY → 0`、`NEEDS_HUMAN_DECISION → 2`、`BLOCKED → 1`，与普通 `ship` 完全对齐；底层 `recordHumanDecision` 在交付命令失败（`exitCode !== 0`）、`fixVerifications` 失败或任一决策为 `reject` 时优先判 `BLOCKED`，不会因签完所有待人工项把失败洗成 `READY`。
+  2. **按目录互斥 key 串行、其余保持并发（`review-once.mjs` 及模板副本）**：新增 `resolveBuildLockKeys` / `runDeliveriesWithBuildLocks` 替换 `shipFeature` 中的裸 `Promise.all`：
+     - 非构建/类型检查命令返回 `null`，保持全并发；
+     - `--filter`（经包名→目录映射 `pkgMap` 解析，支持 `./dir` 目录式过滤）、`--dir|--cwd|-C`（取最后一个值）与 `cd <dir>` 均归一化为对应包目录 key；
+     - 未指定子目录（根级全量构建）或任一 `--filter` 未命中时保守返回通配 key `['@all']`，与所有具体目录互斥，防止根级构建并发清理子包产物；
+     - 任务仅等待所有索引更靠前且互斥 key 冲突的前序任务完成 Promise，单向依赖无环不死锁，`finally` 中释放锁（完整覆盖 `beforeDelivery` 快照恢复等收尾钩子），返回结果顺序严格保持输入顺序。
+  3. **核心零私货契约适配（下沉 `readWorkspacePackageMap` 至插件层）**：原提交在 `master_mingli`（旧测试集）直接内置 `readWorkspacePackageMap`，同步到本分支后触发 `vNext2-Contract-1` 三道硬约束（`review-once.mjs` 不得出现 `apps/web` / `pnpm` / `.next` 等宿主私货标识、核心 4 模块 `LOC ≤ 2,000`、TS AST 正则 `< 50`）。为此保持原有签名与行为不变，将 `readWorkspacePackageMap` 原样下沉到本仓 `tooling/scripts/qa-rules.mjs` 及 `setup-qa-workflow` 的 `qa-rules.template.mjs` 插件骨架中，核心模块改为通过可选插件钩子 `loadedPlugin?.readWorkspacePackageMap?.(root)` 获取 `pkgMap`（未提供时回退 `{}`，`--filter` 自动归入 `@all` 保守互斥），并精简参数提取正则与注释。核心 4 模块最终 **1,993 LOC / 40 个 TS AST 正则**（低于 2,000 / 50 红线），宿主禁词 0 残留。
+  4. **测试与文档同步**：新增 `tooling/scripts/__tests__/qa-schema7-engine.test.mjs`（8 条 `node:test` 用例，覆盖部分签章 `exit 2` / 全签完 `exit 0` / `reject` 与机器失败 `exit 1`、`--filter` 与 `--dir`/`cd` 归一化、同目录串行跨目录并发、`@all` 互斥、`init → check → review --seal → ship` 全链路集成防互踩产物、工作区与技能模板脚本逐字一致）；同步更新 `docs/agents/qa-workflow.md`、`docs/agents/qa-workflow-guide.md`、`tooling/scripts/README.md` 与 `implement` / `implement-spec` / `code-review`（`qa-protocol.md`）及模板对应说明。
+- **验证**：本分支 `pnpm qa:test`（`qa_engine_tests` 同口径）**92/92 全绿**（含 `vNext2-Contract-1/3/4/5` 与新增 8 条引擎用例）；实测插件注入后 `@repo/web` 的 `--filter @repo/web typecheck` 与 `--dir apps/web build` 解析为同一互斥 key `['apps/web']`，与 `@repo/worker`（`['apps/worker']`）不冲突。
+
 ## 规律小结
 
 1. **改动由真实运行驱动**：截至 12-11 全部 58 次已提交演进与对抗加固，绝大部分关键改造直接源自真实需求复盘、跨视角审计、定量基线统计与对照实测（本地 `.scratch/` 复盘、`QA-WF-02` 基线报告、Phase 3 实测、`S1`/`M1` 复盘，以及后续 `.scratch/chat-history-batch-delete/`、`tool-metrics-single-fetch`、`admin-user-batch-deletion`、`feishu`、`svs`、`knowledge-base-deletion` 等实跑与对抗审查驱动了 Schema 5 → Schema 6 → ADR-0081 → Schema 7 跃迁与止血加固）。
@@ -579,5 +597,6 @@
 | 57 | 12-10 | `fc728a1` | 合并 `setup-matt-pocock-skills` 至 `setup-qa-workflow`，统一工程约定与 Schema 7 初始化闭环 | 0089 |
 | 58 | 12-11 | `ac0e9538` | Schema 7 双报告实测仲裁止血补丁（单次封存双守卫、双树消歧、跨包 N2、删除行调用点、stdout 瘦身、模板镜像）与协议对齐（1,925 LOC / 34 正则，82/82） | 0048/0077/0081/0089 |
 | 59 | 12-11 | `25333d2d` | 存量 Web 单测红灯归零（`chat-workspace` 编排收口与 `hydration-recovery` 动态水合断言）及 `DESIGN.md §8.4` 删除弹窗例外对齐（2,629/2,629） | 0046 |
+| 60 | 12-25 | `5908d8c7`（源自 `master_mingli` `2641b9f`） | `--accept-human` 退出码对齐 `READY=0/NEEDS_HUMAN_DECISION=2/BLOCKED=1` 三态；交付构建命令按目录互斥 key 串行、其余并发；包名映射下沉插件层守住零私货与 LOC/正则预算（1,993 LOC / 40 正则，92/92） | 0077/0089（修订既有 ship 交付与退出码语义） |
 
 通用仓同步提交：`d1fc362 fix(qa): 提升浏览器依赖与审查兼容性`（不计入主仓演进序号）；混合业务提交（`781ad68`、`2ebd172`、`fc728a1`）仅记录其 QA 工作流演进部分；纯报告同步提交（`acf94bb` 等）、独立 lint/草稿清理提交（`6713ba8`、`79c2fdf`）与纯业务提交（`7ff16f1`、`c8344c29` 等）不单列工作流优化序号；12-11 独立对抗审查后的三轨加固补丁（引擎 `+3 LOC` 至 `1,928 LOC` / `83/83`、`1A+2A` 业务加固与 `apps/worker` 构建/测试隔离）目前留存工作区，待人工审阅 `git diff` 后按轨提交。

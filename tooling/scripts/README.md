@@ -71,12 +71,12 @@ pnpm infra:logs
 新一代极简 4 模块 / 4 原语项目无关核心 QA 引擎（`ADR-0089` / `ADR-0077` 演进体系，物理取代旧版 tag `0.1` 与 tag `0.2-vnext` 引擎）：
 - `core-git.mjs`：使用临时 `GIT_INDEX_FILE` 计算双树 OID（`codeTreeOid` 锚定审查与基线，`runtimeDepsOid` 排除文档并纳入作用域与 3 跳关联闭包，零污染 `.git/index`），提供 `git diff-tree -M -U8`、`-U0` 变更行号提取、`worktreeId`、`appendEvent`（写 `_qa/events.jsonl`）与 `withIsolatedWorktree` 隔离辅助。
 - `falsify.mjs`：自动探测宿主 `typescript`（非 TS 仓降级凭据检测），执行 Diff-Scoped AST 预检（凭据泄露、认证绕过、恒真/弱断言、孤立新增导出），按需加载项目插件 `qa-rules.mjs`，运行单包 TS AST 精准源码变异门禁与反 fail-open 路由（`MUTATION_OUT_OF_SCOPE` / `UNCOVERED_BY_MUTATION` / `MUTATION_SUPPRESSED(N)`）、结构化 `QA_PROBE` 浏览器守卫与引擎混改拦截，并维护 `_qa/state.json` 的 `firstFail` + `latest` 双槽缓存。
-- `review-once.mjs`：生成单一自适应无损审查包 `_qa/review-package.md`（去 ADR 正文内联、去测试/文档 diff、置顶 `suppressions[]` 豁免台账、AST 未覆盖调用点索引与无损折叠上下文，注入关联 ADR 引用与活跃 `evidenceLogs` 白名单），严格封顶单轮独立审查并经 `nonce` + `probeContract` 封存 `review.json`；`ship` 执行三态核验（反假修复、Post-Review 范围守卫、声明式 `probeContract` 校验、`MUTATION_SUPPRESSED` 强制人工签章 `Q1-A`、失败早退、同 `runtimeDepsOid` 交付命令与测试子集复用）、环境探活、并发交付命令，产出防篡改 `ship-receipt.json` 与 1 页 `report.md`。
-- `cli.mjs`：统一暴露 `init` / `check` / `review` / `ship` 四个正交原语（快捷脚本 `pnpm qa` / `pnpm qa:check`）。
+- `review-once.mjs`：生成单一自适应无损审查包 `_qa/review-package.md`（去 ADR 正文内联、去测试/文档 diff、置顶 `suppressions[]` 豁免台账、AST 未覆盖调用点索引与无损折叠上下文，注入关联 ADR 引用与活跃 `evidenceLogs` 白名单），严格封顶单轮独立审查并经 `nonce` + `probeContract` 封存 `review.json`；`ship` 执行三态核验（反假修复、Post-Review 范围守卫、声明式 `probeContract` 校验、`MUTATION_SUPPRESSED` 强制人工签章 `Q1-A`、失败早退、同 `runtimeDepsOid` 交付命令与测试子集复用）、环境探活、并发交付命令（非构建命令全并发，构建/类型检查命令仅在目录互斥 key 冲突时串行，`--filter` 映射由插件 `readWorkspacePackageMap` 可选注入，未解析目录保守归入 `@all` 全局互斥），产出防篡改 `ship-receipt.json` 与 1 页 `report.md`。
+- `cli.mjs`：统一暴露 `init` / `check` / `review` / `ship` 四个正交原语（快捷脚本 `pnpm qa` / `pnpm qa:check`）；`ship` 与 `ship --accept-human` 统一三态退出码：`READY=0`、`NEEDS_HUMAN_DECISION=2`、`BLOCKED=1`。
 
 ### qa-rules.mjs
 
-AI-Aggregation 项目级 QA 规则插件（不计入核心引擎跨项目模板）：声明 `apps/web/src/` 单包变异作用域、`packages/` 工作区包标识、引擎路径 `qa_engine_tests` 自动路由、Diff-Scoped `<44px` 触控热区（`TOUCH_TARGET_LT_44`）与无守卫全局 `Escape`（`UNGUARDED_GLOBAL_ESC`）规则，以及 `postgres:5432` 与 `dev-port` 环境探活。
+AI-Aggregation 项目级 QA 规则插件（不计入核心引擎跨项目模板）：声明 `apps/web/src/` 单包变异作用域、`packages/` 工作区包标识、引擎路径 `qa_engine_tests` 自动路由、Diff-Scoped `<44px` 触控热区（`TOUCH_TARGET_LT_44`）与无守卫全局 `Escape`（`UNGUARDED_GLOBAL_ESC`）规则，`postgres:5432` 与 `dev-port` 环境探活，以及 `readWorkspacePackageMap`（读取 `pnpm-workspace.yaml` / `workspaces` 包名→目录映射注入构建互斥锁，供 `--filter` 精确对齐 `--dir`）。
 
 ### qa-worktree.mjs
 

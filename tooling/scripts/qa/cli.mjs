@@ -127,7 +127,9 @@ async function main() {
         reason: typeof flags.reason === 'string' ? flags.reason : '',
       });
       console.log(JSON.stringify(receipt, null, 2));
-      return receipt.verdict === 'READY' ? 0 : 1;
+      if (receipt.verdict === 'READY') return 0;
+      if (receipt.verdict === 'NEEDS_HUMAN_DECISION') return 2;
+      return 1;
     }
     const outcome = await shipFeature(root, featureDir, { skipEnvProbe: Boolean(flags['skip-env-probe']) });
     console.log(JSON.stringify(outcome, null, 2));

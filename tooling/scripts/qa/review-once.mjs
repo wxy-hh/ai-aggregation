@@ -340,6 +340,67 @@ export function verifyReceiptIntegrity(receipt) {
   return Boolean(receipt?.receiptSha256) && computeReceiptDigest(receipt) === receipt.receiptSha256;
 }
 
+/** 归一化包目录 key（统一分隔符并收敛 . 与 ./ 前缀、尾随斜杠） */
+function normalizeBuildDirKey(rawDir) {
+  const clean = path.posix.normalize(String(rawDir ?? '').trim().replaceAll('\\', '/')).replace(/^(\.\/)+|\/+$/g, '');
+  return clean || '.';
+}
+
+/** 提取命令行旗标参数值（支持 --flag <v> 与 --flag=<v> 及引号包裹） */
+function optionArgs(command, flagPattern) {
+  const re = new RegExp(`(?:^|\\s)(?:${flagPattern})(?:=|\\s+)(?:"([^"]+)"|'([^']+)'|([^\\s&|;]+))`, 'g');
+  return [...String(command).matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+/**
+ * 计算交付命令的构建互斥 key：
+ * - 非构建/类型检查命令返回 null（不参与互斥，保持并发）；
+ * - 明确目录（--dir / -C / cd）或命中插件传入 pkgMap 的 --filter 返回对应包目录 key；
+ * - 未指定子目录（根级全量构建）或无法解析的 --filter 返回 ['@all'] 通配 key，与所有具体目录互斥。
+ */
+export function resolveBuildLockKeys(command, pkgMap = {}) {
+  if (!BUILD_CMD_RE.test(command)) return null;
+  const filters = optionArgs(command, '--filter');
+  if (filters.length) {
+    const allDirs = new Set(Object.values(pkgMap).map(normalizeBuildDirKey));
+    const resolved = new Set();
+    for (const f of filters) {
+      const cleanFilter = f.replace(/^\.\.\.\/?/, '').replace(/\/\.\.\.$/, '').replace(/^\/|\/$/g, '');
+      const key = normalizeBuildDirKey(pkgMap[f] ?? pkgMap[cleanFilter] ?? (!cleanFilter.startsWith('@') && allDirs.has(cleanFilter) ? cleanFilter : ''));
+      if (key !== '.') resolved.add(key);
+    }
+    return resolved.size === filters.length ? [...resolved] : ['@all'];
+  }
+  const dirs = optionArgs(command, '--dir|--cwd|-C');
+  if (dirs.length) return [normalizeBuildDirKey(dirs.at(-1))];
+  const cdMatch = /(?:^|[&|;]\s*|\n)\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&|;]+))/.exec(command);
+  if (cdMatch) return [normalizeBuildDirKey(cdMatch[1] ?? cdMatch[2] ?? cdMatch[3])];
+  return ['@all'];
+}
+
+/** 判断两组互斥 key 是否冲突（同 key 冲突，或任一方为 '@all' 通配） */
+function buildKeysConflict(keysA, keysB) {
+  return Boolean(keysA?.length && keysB?.length) && (keysA.includes('@all') || keysB.includes('@all') || keysA.some((k) => keysB.includes(k)));
+}
+
+/** 并发执行交付命令：非构建命令全并发；构建命令仅在互斥 key 冲突时串行等待，返回结果保持输入顺序。 */
+export async function runDeliveriesWithBuildLocks(commands, runOne, { resolveKeys = (cmd) => resolveBuildLockKeys(cmd), ...opts } = {}) {
+  const active = [];
+  return Promise.all(commands.map(async (command, index) => {
+    const keys = resolveKeys(command, opts.pkgMap);
+    const blockers = keys ? active.filter((a) => buildKeysConflict(keys, a.keys)).map((a) => a.done) : [];
+    let releaseCurrent;
+    const done = new Promise((r) => { releaseCurrent = r; });
+    active.push({ keys, done });
+    try {
+      if (blockers.length) await Promise.all(blockers);
+      return await runOne(command, index);
+    } finally {
+      releaseCurrent();
+    }
+  }));
+}
+
 function runShell(cmd, cwd, extraEnv = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -533,7 +594,9 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
     if (!baseDiff.length || !baseDiff.every((f) => ['test', 'doc', 'tooling'].includes(classifyFile(f.path, loadedPlugin)))) throw new Error('DELIVERY_BUILD_REQUIRED');
     autoBuildExemption = 'AUTO_NON_RUNTIME_ONLY';
   }
-  const deliveries = await Promise.all(commands.map(async (command, i) => {
+  // 构建/类型检查命令仅在互斥 key 冲突时串行；包名→目录映射由项目插件可选注入
+  const pkgMap = typeof loadedPlugin?.readWorkspacePackageMap === 'function' ? await loadedPlugin.readWorkspacePackageMap(root) : {};
+  const deliveries = await runDeliveriesWithBuildLocks(commands, async (command, i) => {
     const reused = await findReusableCheckSlot(featureDir, state, finalRuntimeDepsOid, command, loadedPlugin?.reuseCommandAliases);
     if (reused) return reused;
     const extraEnv = (await loadedPlugin?.deliveryEnv?.({ command, root })) ?? {};
@@ -544,7 +607,7 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
     await mkdir(path.join(featureDir, '_qa', 'logs'), { recursive: true });
     await writeFile(path.join(featureDir, logRel), redactSensitiveText(`# cmd: ${command}\n# exit: ${res.exitCode}\n\n${res.stdout}\n${res.stderr}`), 'utf8');
     return { command, exitCode: res.exitCode, durationMs: res.durationMs, log: logRel };
-  }));
+  }, { resolveKeys: (cmd) => resolveBuildLockKeys(cmd, pkgMap) });
 
   const anyFailed = deliveries.some((d) => d.exitCode !== 0);
   const verdict = anyFailed ? 'BLOCKED' : (unresolvedForHuman.length ? 'NEEDS_HUMAN_DECISION' : 'READY');
