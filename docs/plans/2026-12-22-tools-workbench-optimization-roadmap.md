@@ -1,7 +1,7 @@
 # `/tools`（「我的工具」）最终优化清单与分窗口开发路线图
 
 > **文档状态**：已确认最终方案（2026-12-22）
-> **当前进度（2026-12-22 核查）**：**T0**（3 个 QA 遗留死桩已删除并复核归零）与 **T1**（已提交本地 `master_agent` `9bb4ac35`，`ship-receipt.json` `verdict: READY`）已完成；**T2–T10** 均尚未开始。
+> **当前进度（2026-12-25 核查）**：**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（已提交本地 `master_agent` `9bb4ac35`，`ship-receipt.json` `verdict: READY`）与 **T2**（已提交本地 `master_agent` `ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）已完成；**T3–T10** 均尚未开始。
 > **架构基准**：已通过 `/grill-with-docs` 10 轮拷问对齐，跨任务硬边界以 [ADR-0100](../adr/0100-tools-workbench-evolution-and-boundary-alignment.md) 为准。
 > **数据来源**：基于 `/swarm` 对 `http://localhost:3030/tools` 全部 5 项存量工具（4 个 Webhook + 1 个 MCP）、创建四入口及 `/chat` 可用工具面板的只读代码审计与 `ego-browser` 真实界面实测。
 > **使用方式**：单独开开发窗口时，直接引用本文件 `@docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md` 并粘贴文末对应任务的「启动 Prompt」。
@@ -69,7 +69,7 @@ flowchart TD
 | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **T0** | 清理 3 个 QA 遗留死桩 | ✅ 已完成 | 前置 | **P0** | 零代码人工 | 否 | 否 | 无 | — |
 | **T1** | Webhook 协议引擎修复、业务错误守卫与三平台卡片/加签 | ✅ 已完成 | Phase 1 | **P0** | 标准车道 | **是** | **是** | T0 | 可与 T3 并行 |
-| **T2** | 带参试运行（Dry-Run）+ 永久红标修复 + 日志统计口径统一 | ⬜ 未开始 | Phase 1 | **P0** | 标准车道 | 否 | **是** | T1 | 可与 T3 并行 |
+| **T2** | 带参试运行（Dry-Run）+ 永久红标修复 + 日志统计口径统一 | ✅ 已完成 | Phase 1 | **P0** | 标准车道 | 否 | **是** | T1 | 可与 T3 并行 |
 | **T3** | 解除飞书短消息摘要劫持 + MCP 假在线治理与死代码/日志抽屉 | ⬜ 未开始 | Phase 1 | **P0+P1** | 标准车道 | 否 | **是** | T0 | 可与 T1/T2 并行 |
 | **T4** | Artifact 工作台右上角「一键发送到我的工具」动作栏 | ⬜ 未开始 | Phase 1 | **P1（提前）** | 标准车道 | 否 | **是** | T1 | 可与 T2/T3 并行 |
 | **T5** | cURL / AI 草稿修复 + `/chat` `@工具` 快捷点名 & 面板修整 | ⬜ 未开始 | Phase 2 | **P1** | 标准车道 | 可选（多 Header） | **是** | T1 | 可与 T6 并行 |
@@ -134,6 +134,9 @@ flowchart TD
   - [tool-drawer.tsx](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/app/tools/_components/tool-drawer.tsx)：新增「带参试运行」面板，做到**眼见消息进群再保存**。
   - [tool-logs-drawer.tsx](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/app/tools/_components/tool-logs-drawer.tsx#L255-L313)：修复仅区分 `success`/`blocked` 的缺陷——`pending_approval` 渲染琥珀色「待确认（未出站）」，`skipped` 渲染灰色「已跳过（达上限）」。
 - **验收标准**：`POST httpbin` 探测 `405` 不再显示绿色「连通成功」；钉钉/飞书试运行错误 Token 显式提示业务错误原因；`wh_feishu_bot` 连续成功后卡片无红警；`skipped` 不拉低成功率或误亮红灯；日志抽屉零误标红叉。
+- **当前状态（2026-12-25 已完成）**：
+  - 已提交本地 `master_agent`（`ae257f64`，未 push）：含纯模块 `tool-metrics-view.ts`、零落库 `POST /api/agent-tools/dry-run`（独立限流与同 Origin 密文复用守卫）、握手三态分级、局部修订 `ADR-0080 §2` 指标聚合与日志/卡片/抽屉 UI、以及交付后快车道 3 项审查建议补改（`payload_too_large` 中文映射、`tool-drawer.tsx` 头部注释同步、`tool-metrics.ts` `${SKIPPED}` 参数化）；
+  - 验收记录：13 组 Vitest 单测（196/196 PASS）、`typecheck` 与 `lint` 0 错误；T2 主包 `qa check`（62/62 变异击杀、AST 0 问题）、阶段 5 `ego-browser` `B1`（9/9 探针通过）、单轮独立审查 `0 finding`，`.scratch/tools-t2-dryrun-metrics/ship-receipt.json` `verdict: "READY"`（对应补改前快照 `f3969d08`，`receiptSha256: dccee8e41f15526f2225821840d1301744ed335e37b536174dff218e0d27e153`），交付后 3 项补改已走快车道独立直审 `0 缺陷`。
 
 ---
 
