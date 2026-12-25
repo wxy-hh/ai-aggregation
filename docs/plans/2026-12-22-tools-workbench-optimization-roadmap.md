@@ -1,7 +1,7 @@
 # `/tools`（「我的工具」）最终优化清单与分窗口开发路线图
 
 > **文档状态**：已确认最终方案（2026-12-22）
-> **当前进度（2026-12-25 核查）**：**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（已提交本地 `master_agent` `9bb4ac35`，`ship-receipt.json` `verdict: READY`）与 **T2**（已提交本地 `master_agent` `ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）已完成；**T3–T10** 均尚未开始。
+> **当前进度（2026-12-25 核查）**：**Phase 1 已全量收口**——**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（`9bb4ac35`，`ship-receipt.json` `verdict: READY`）、**T2**（`ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）、**T3 / T4 及 T5 面板项**（已提交本地 `master_agent` `8e8c00a1`，含 3 项快车道补改与直审修复，主包 `ship-receipt.json` `verdict: READY`）均已完成；**T5 剩余项（cURL / AI 草稿 / `@工具` 快捷点名）与 T6–T10** 尚未开始。
 > **架构基准**：已通过 `/grill-with-docs` 10 轮拷问对齐，跨任务硬边界以 [ADR-0100](../adr/0100-tools-workbench-evolution-and-boundary-alignment.md) 为准。
 > **数据来源**：基于 `/swarm` 对 `http://localhost:3030/tools` 全部 5 项存量工具（4 个 Webhook + 1 个 MCP）、创建四入口及 `/chat` 可用工具面板的只读代码审计与 `ego-browser` 真实界面实测。
 > **使用方式**：单独开开发窗口时，直接引用本文件 `@docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md` 并粘贴文末对应任务的「启动 Prompt」。
@@ -70,9 +70,9 @@ flowchart TD
 | **T0** | 清理 3 个 QA 遗留死桩 | ✅ 已完成 | 前置 | **P0** | 零代码人工 | 否 | 否 | 无 | — |
 | **T1** | Webhook 协议引擎修复、业务错误守卫与三平台卡片/加签 | ✅ 已完成 | Phase 1 | **P0** | 标准车道 | **是** | **是** | T0 | 可与 T3 并行 |
 | **T2** | 带参试运行（Dry-Run）+ 永久红标修复 + 日志统计口径统一 | ✅ 已完成 | Phase 1 | **P0** | 标准车道 | 否 | **是** | T1 | 可与 T3 并行 |
-| **T3** | 解除飞书短消息摘要劫持 + MCP 假在线治理与死代码/日志抽屉 | ⬜ 未开始 | Phase 1 | **P0+P1** | 标准车道 | 否 | **是** | T0 | 可与 T1/T2 并行 |
-| **T4** | Artifact 工作台右上角「一键发送到我的工具」动作栏 | ⬜ 未开始 | Phase 1 | **P1（提前）** | 标准车道 | 否 | **是** | T1 | 可与 T2/T3 并行 |
-| **T5** | cURL / AI 草稿修复 + `/chat` `@工具` 快捷点名 & 面板修整 | ⬜ 未开始 | Phase 2 | **P1** | 标准车道 | 可选（多 Header） | **是** | T1 | 可与 T6 并行 |
+| **T3** | 解除飞书短消息摘要劫持 + MCP 假在线治理与死代码/日志抽屉 | ✅ 已完成 | Phase 1 | **P0+P1** | 标准车道 | 否 | **是** | T0 | 可与 T1/T2 并行 |
+| **T4** | Artifact 工作台右上角「一键发送到我的工具」动作栏 | ✅ 已完成 | Phase 1 | **P1（提前）** | 标准车道 | 否 | **是** | T1 | 可与 T2/T3 并行 |
+| **T5** | cURL / AI 草稿修复 + `/chat` `@工具` 快捷点名 & 面板修整 | 🟡 部分完成（面板项已并入 Phase 1） | Phase 2 | **P1** | 标准车道 | 可选（多 Header） | **是** | T1 | 可与 T6 并行 |
 | **T6** | 官方连接器 #1：**语雀知识库**（原生 Markdown 双向读写） | ⬜ 未开始 | Phase 2 | **P2（首上）** | 标准车道 | **是** | **是** | T4 | 可与 T5 并行 |
 | **T7** | 官方连接器 #2：**飞书云文档 & 多维表格** | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 否（复用 T6 连接器表） | **是** | T4、T6 | 可与 T8 并行 |
 | **T8** | 官方连接器 #3：**GitHub / Gitee** + 精选远程 MCP 目录 | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 否 | **是** | T3、T6 | 可与 T7 并行 |
@@ -154,6 +154,10 @@ flowchart TD
   - [mount.ts](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/lib/agent/mcp/mount.ts#L65-L97) & [serializer.ts](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/app/api/mcp-servers/_lib/serializer.ts#L34-L84)（严守 `ADR-0064 §5`）：聚合最近发现/调用健康态，失败/离线在工作台与 `SessionToolsPanel` 诚实标红「连接异常」并提供一键重测与 `isActive` 开关；**不做跨运行自动熔断屏蔽**。
   - [mcp-tools-drawer.tsx](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/app/tools/_components/mcp-tools-drawer.tsx#L161-L241)（严守 `ADR-0064 §2–§3`）：渲染已入库的 `annotations.readOnlyHint` / `destructiveHint` 徽章并注明「服务方声明」；将重复 7 遍的警告合并为顶部单条说明；「一键启用全部只读工具」**仅批量加入白名单（受全局 8 工具上限约束，超限显式提示），绝不联动打开 `allowAutoExecute`**；免审仍须用户逐工具显式授权。
   - 新增 `apps/web/src/app/api/mcp-servers/[id]/logs/route.ts`：复用已落库的 `McpAuditRecord` 与现成零调用的 `sanitizeMcpAudit`（`serializer.ts:51-84`），补齐 MCP 调用统计、日志抽屉与受控单工具试运行。
+- **当前状态（2026-12-25 已完成）**：
+  - 已随 Phase 1 合并收口包提交本地 `master_agent`（`8e8c00a1`，未 push，零 Prisma Migration，未修改 `mount.ts`）：含 T3a 飞书短消息受控双模分流（局部修订 `ADR-0088`）、T3b `/tools` ↔ `/channels` 页头跨页互导、T3c MCP 健康态与计数聚合（`mcp-metrics.ts`）、`isActive` Switch、「清除凭证」、首次发现自动弹出工具抽屉、`readOnlyHint`/`destructiveHint` 服务方声明徽章与单条顶部安全警示、原子校验全局 8 工具上限的「一键启用全部只读工具」（绝不联动 `allowAutoExecute`）、`McpLogsDrawer` 日志抽屉与零落库受控单工具试运行（`dry-run/route.ts`，200 KB 超限 fail-closed）；
+  - 交付后同步完成 3 项非阻断补改与快车道直审修复：刷新按钮 `44×44` 热区与 `pr-10` 防关闭按钮重叠避让、`dry-run` 透传 `signal: req.signal`、指标查询近 30 天时间窗口及按单台 `serverId` 并发独立 `take: 200` 配额（消除多服务器饥饿，单服概览 `take: 1000`）；
+  - 验收记录：主包 23 组 Vitest（289/289 PASS）、`qa check`（`128/0` 变异击杀、AST 0 问题）、`ego-browser` `B1`/`B2` 双链路实测通过、单轮独立审查 `F1`/`F2` 修复 `VERIFIED`，`.scratch/tools-phase1-t3-t4-panel/ship-receipt.json` `verdict: "READY"`（对应补改前快照 `ecc24ce4`，`receiptSha256: 15e40275e660ee39c72d3babf664dffb382f874a04a3603ec6bb1bb5c9ac9061`）；3 项补改后 8 组单测（68/68 PASS）、`typecheck`、`lint` 与隔离 `.next-qa-build` 构建全部通过。
 
 ---
 
@@ -165,6 +169,9 @@ flowchart TD
   - 新增 `apps/web/src/lib/artifacts/dispatcher.ts`（统一分发注册表抽象，供 T6/T7 零改造插入）与**无状态** `apps/web/src/app/api/artifacts/dispatch/route.ts`（现网无服务端 `Artifact` 表，对齐 `ADR-0034` / `ADR-0046` / `ADR-0078`：客户端提交 `{ artifactId, title, content, type, targetKind, targetId, overrides }`，服务端校验**目标工具/连接器归属与启用态**、限流与载荷上限，并写目标审计）。
   - **正文分流策略**：文档类连接器（T6/T7）投递完整 Markdown；群机器人 Webhook（飞书/钉钉/企微）在弹窗中用纯确定性规则（标题 + 章节/首段安全字节裁剪 + 发前可编辑）生成预览，超目标字节上限前硬拦截，坚守 0 LLM Token。
 - **核心价值**：**0 额外大模型 Token、确定性直发、不中断对话流**；每次生成交付物都能自然拉动 `/tools` 的高频使用。
+- **当前状态（2026-12-25 已完成）**：
+  - 已随 Phase 1 合并收口包提交本地 `master_agent`（`8e8c00a1`，未 push）：含 `artifact-dispatch.schema.ts`、纯客户端安全模块 `dispatch-preview.ts`、服务端统一注册表 `dispatcher.ts`、无状态 `POST /api/artifacts/dispatch`（不新建服务端表、校验归属与启用态、0 Token 确定性裁剪与平台硬字节拦截、复用 `executeWebhookTool` 审计）、`ArtifactSendToolDialog` 预览编辑弹窗及 `ArtifactWorkspace` 右上角「发送到…」按钮（窄屏已补 `min-h-11 min-w-11` 热区并通过 `F1` 浏览器实测 `44×44`）；
+  - 验收记录：同上合并包 `.scratch/tools-phase1-t3-t4-panel/ship-receipt.json` `verdict: "READY"`，`ego-browser` `B2` 实测覆盖桌面端预填/实时字节计数/超限禁发/真实直发及移动 390px 热区与零横向溢出。
 
 ---
 
@@ -176,6 +183,9 @@ flowchart TD
   - 可选增强：Webhook 参数支持 `in: 'body' | 'query' | 'path'`（解决 `url-guard.ts:63` 将 `{owner}` 编成 `%7Bowner%7D`）与多 Header 加密数组。
   - [session-tools-panel.tsx](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/components/chat/session-tools-panel.tsx#L395-L540)：放宽限高消除 2.2 项局促滚动条；补齐 Webhook `(X/Y)` 计数与 `需审批` 徽标；修复 MCP `write_val...` 名称截断（双行布局）。
   - `apps/web/src/components/chat/chat-input.tsx`：在 `/chat`（**含默认单聊模式**）支持输入 `@工具名`——未敲 `@` 不预拉工具列表（守住 `ADR-0080` 限流余量），首次键入 `@` 懒加载已全局启用的 Webhook / MCP / 官方连接器工具；选中后**显式切换本会话进入 Agent 模式**（与 `ADR-0012` 一致）并附加强调用意图提示（仅可恢复本会话内被临时关掉的工具，绝不绕过全局停用、MCP 白名单或审批策略）；若 `AgentAdmission` 失败须显式报错，**禁止经 `x-agent-fallback` 静默降级普通对话**。
+- **当前状态（2026-12-25 部分完成）**：
+  - **已并入 Phase 1 完成**（本地提交 `8e8c00a1`，未 push）：`session-tools-panel.tsx` 放宽分组限高、Webhook `(X/Y)` 计数与 `需审批` 徽标、MCP 双行防截断与「连接异常」红标（已通过 `session-tools-panel.test.tsx` 与 `ego-browser` `B2` 实测）；
+  - **待 Phase 2 完成**：cURL 导入修复（`parse-curl.ts`）、AI 草稿 `headersGuide` 修复（`draft/route.ts`）与 `/chat` 输入框 `@工具` 快捷点名（`chat-input.tsx`）。
 
 ---
 
@@ -259,8 +269,8 @@ flowchart TD
 
 ### T5 启动 Prompt
 ```text
-请读取 @docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md 中的 T5 章节与 @docs/adr/0100-tools-workbench-evolution-and-boundary-alignment.md（决策 6），执行「cURL / AI 草稿修复 + /chat 输入框 @工具快捷点名（懒加载 + 显式切换 Agent 模式，准入失败不降级）与 SessionToolsPanel 体验修复」。
-先按 AGENTS.md 标准车道产出 .scratch/tools-t5-entry-at-mention/spec.md 并等我确认后编码。
+请读取 @docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md 中的 T5 章节与 @docs/adr/0100-tools-workbench-evolution-and-boundary-alignment.md（决策 6），执行「cURL / AI 草稿修复 + /chat 输入框 @工具快捷点名（懒加载 + 显式切换 Agent 模式，准入失败不降级）」。
+注：SessionToolsPanel 面板修整项已随 Phase 1（8e8c00a1）完成，本窗口聚焦剩余 3 项；先按 AGENTS.md 标准车道产出 .scratch/tools-t5-entry-at-mention/spec.md 并等我确认后编码。
 ```
 
 ### T6 启动 Prompt（语雀）
