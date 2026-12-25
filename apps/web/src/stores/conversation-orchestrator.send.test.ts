@@ -201,4 +201,17 @@ describe('发送事务命令', () => {
 
     expect(sendMessage).toHaveBeenCalledWith('  hi  ', undefined);
   });
+
+  it('携带 options.mentionedToolNames 时原样透传至 chat-store.sendMessage', async () => {
+    const sendMessage = vi.fn().mockResolvedValue('sent');
+    useChatStore.setState({ sendMessage });
+
+    await conversationOrchestrator.sendChatMessage('推送一下', {
+      mentionedToolNames: ['wh_feishu_bot'],
+    });
+
+    expect(sendMessage).toHaveBeenCalledWith('推送一下', undefined, {
+      mentionedToolNames: ['wh_feishu_bot'],
+    });
+  });
 });

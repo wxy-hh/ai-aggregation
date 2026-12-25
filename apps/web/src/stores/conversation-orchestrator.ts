@@ -938,7 +938,8 @@ export const conversationOrchestrator = {
    * 返回聊天 store 的四态结果，供页面决定输入框恢复与提示。
    */
   async sendChatMessage(
-    content: string
+    content: string,
+    options?: { mentionedToolNames?: string[] }
   ): Promise<'sent' | 'aborted' | 'failed' | 'skipped'> {
     conversationOrchestrator.ensureActiveConversation();
 
@@ -953,7 +954,9 @@ export const conversationOrchestrator = {
         }
       : undefined;
 
-    const result = await useChatStore.getState().sendMessage(content, derivation);
+    const result = options
+      ? await useChatStore.getState().sendMessage(content, derivation, options)
+      : await useChatStore.getState().sendMessage(content, derivation);
 
     if (result !== 'sent') return result;
 

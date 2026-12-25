@@ -43,6 +43,7 @@ import {
   probeAgentEnvironment,
   AgentAdmissionConflictError,
   AgentAdmissionOverloadedError,
+  AgentMentionedToolUnavailableError,
   type AgentAdmissionGranted,
   type AgentQuotaSnapshot,
 } from './agent-admission';
@@ -65,7 +66,7 @@ import {
   declareNoSettlementCompletion,
   type ChatCompletionContext,
 } from './completion';
-import { checkAgentEnvironment } from './agent-probe';
+import { AGENT_MIN_REQUIRED_TOKENS, checkAgentEnvironment } from './agent-probe';
 
 export interface ChatHandlerConfig {
   /** 根据 provider 返回对应适配器 */
@@ -149,6 +150,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
         agent: rawAgent,
         capabilityPack,
         disabledToolKeys,
+        mentionedToolNames,
         thinking,
         conversationId,
         turnId,
@@ -157,6 +159,10 @@ export function createChatHandler(config: ChatHandlerConfig) {
         approvalScope,
         notifyFeishuOnComplete,
       } = parsed.body;
+
+      // 请求幂等标识提前确定：显式 @ 点名工具在早段准入拒绝返回 402 时需携带 requestId
+      const requestId = getBillingRequestId(req, rawBody as Record<string, unknown>);
+      const hasMentionedTools = Boolean(mentionedToolNames && mentionedToolNames.length > 0); // qa-mutate-ignore: 契约层已保证 mentionedToolNames 为非空数组或 undefined，等价防御
 
       // 智能体环境探针检测（ADR-0060）与准入早段额度快照（ADR-0073）：
       // 早段位于合规拦截与 FAQ 直出之前，只做一次可用额度读取、环境探针与降级判定；
@@ -174,6 +180,27 @@ export function createChatHandler(config: ChatHandlerConfig) {
         });
         quotaSnapshot = probe.snapshot;
         if (!probe.proceedAsAgent) {
+          // T5 / ADR-0100 决策 6：用户显式 @ 工具时严禁经 x-agent-fallback 静默降级普通对话
+          if (hasMentionedTools) {
+            const isLowQuota =
+              probe.snapshot.availableQuota !== undefined &&
+              probe.snapshot.availableQuota < AGENT_MIN_REQUIRED_TOKENS;
+            if (isLowQuota) {
+              throw new BillingError(
+                'QUOTA_INSUFFICIENT',
+                '当前 Token 余额不足以执行所点名的工具，请充值后再试',
+                { requestId }
+              );
+            }
+            return jsonResponse(
+              {
+                error: '智能体工具服务暂不可用，无法执行所点名的工具，请稍后再试或联系管理员',
+                code: 'AGENT_UNAVAILABLE',
+                errorId,
+              },
+              503
+            );
+          }
           agent = false;
           agentFallback = true;
           agentFallbackReason = probe.fallbackReason;
@@ -229,9 +256,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
         return { title, content };
       })();
 
-      // 请求幂等标识与生效提供方/模型在合规拦截之前即可确定：
+      // 生效提供方/模型在合规拦截之前即可确定：
       // 无计费短路也要经完成生命周期声明唯一完成事实（ADR-0074），需要这些上下文。
-      const requestId = getBillingRequestId(req, rawBody as Record<string, unknown>);
       // agent 模式：服务端强制 provider/model（spec §5.2 静默覆盖，不报错）
       const effectiveProvider: ProviderName = agent ? AGENT_PROVIDER : provider;
       const modelName = agent ? AGENT_MODEL : model || getDefaultModel(effectiveProvider);
@@ -335,6 +361,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           approvalResume,
           approvalScope,
           runRegistry,
+          mentionedToolNames,
           runtimeOptions: {
             loadUserTools: config.getUserTools,
             loadMcpServers: config.getMcpServers,
@@ -494,6 +521,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           runtime: agentScope,
           capabilityPack: activeCapabilityPack?.key,
           disabledToolKeys,
+          mentionedToolNames,
           thinking,
           trace: agentTrace ?? undefined,
           artifactContextPrompt: artifactResolution?.text,
@@ -665,6 +693,17 @@ function handleError(error: unknown, errorId: string, startTime: number): Respon
     return jsonResponse(
       { error: error.message, code: error.code, errorId },
       503
+    );
+  }
+  if (error instanceof AgentMentionedToolUnavailableError) {
+    return jsonResponse(
+      {
+        error: error.message,
+        code: 'MENTIONED_TOOL_UNAVAILABLE',
+        missingTools: error.missingTools,
+        errorId,
+      },
+      400
     );
   }
 

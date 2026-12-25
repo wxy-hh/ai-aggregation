@@ -918,7 +918,9 @@ describe('ToolsSection 我的工具板块', () => {
       expect(screen.getByText(/已忽略 1 个非鉴权请求头/)).toBeInTheDocument();
     });
 
-    // 5. 点击「使用此配置」进入抽屉表单预填
+    // 5. 预览区补填语义名称与描述后点击「使用此配置」进入抽屉表单预填
+    fireEvent.change(screen.getByLabelText(/工具名称/), { target: { value: 'GitHub 仓库列表' } });
+    fireEvent.change(screen.getByLabelText(/工具描述/), { target: { value: '读取当前用户的 GitHub 仓库列表' } });
     fireEvent.click(screen.getByText('使用此配置'));
 
     // 6. 验证表单抽屉已受控预填
@@ -928,7 +930,7 @@ describe('ToolsSection 我的工具板块', () => {
     const authHeaderNameInput = screen.getByPlaceholderText('如：Authorization') as HTMLInputElement;
     const authHeaderValueInput = screen.getByPlaceholderText('如：Bearer my-token-123') as HTMLInputElement;
 
-    expect(nameInput.value).toBe('cURL 导入工具');
+    expect(nameInput.value).toBe('GitHub 仓库列表');
     expect(callNameInput.value).toMatch(/^[a-z][a-z0-9_-]{1,30}$/);
     expect(urlInput.value).toBe('https://api.github.com/user/repos');
     expect(authHeaderNameInput.value).toBe('Authorization');
@@ -938,9 +940,9 @@ describe('ToolsSection 我的工具板块', () => {
     const createdCurlTool: SanitizedAgentTool = {
       id: 'tool_curl_1',
       userId: 'user_1',
-      name: 'cURL 导入工具',
+      name: 'GitHub 仓库列表',
       callName: callNameInput.value,
-      description: '由 cURL 命令导入自动生成',
+      description: '读取当前用户的 GitHub 仓库列表',
       url: 'https://api.github.com/user/repos',
       method: 'GET',
       authHeaderName: 'Authorization',
@@ -964,7 +966,7 @@ describe('ToolsSection 我的工具板块', () => {
 
     // 9. 列表出现新卡片
     await waitFor(() => {
-      expect(screen.getByText('cURL 导入工具')).toBeInTheDocument();
+      expect(screen.getByText('GitHub 仓库列表')).toBeInTheDocument();
       expect(screen.getByText(`wh_${callNameInput.value}`)).toBeInTheDocument();
     });
   });
@@ -1111,5 +1113,51 @@ describe('ToolsSection 我的工具板块', () => {
     rerender(<ToolsSection />);
     await Promise.resolve();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('AI 草稿完整透传 headersGuide、fallbackNotice 与占位 URL 警告至 ToolDrawer', async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const urlStr = String(input);
+      if (urlStr.includes('/api/agent-tools/draft')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              draft: {
+                name: '天气查询工具',
+                callName: 'query_weather',
+                description: '查询城市天气',
+                method: 'POST',
+                url: 'https://api.example.com/weather',
+                params: [],
+                headersGuide: '需配置 OpenWeather Key',
+                fallbackUsed: true,
+                fallbackNotice: '已使用本地规则草稿兜底',
+                isPlaceholderUrl: true,
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { tools: [], stats: {} } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    render(<ToolsSection />);
+    const addBtn = await screen.findByRole('button', { name: '添加第一个工具' });
+    fireEvent.click(addBtn);
+    fireEvent.click(screen.getByTestId('entry-ai-draft'));
+    fireEvent.change(
+      screen.getByPlaceholderText('描述您需要的工具功能，例如：输入快递单号查询物流轨迹...'),
+      { target: { value: '查天气' } }
+    );
+    fireEvent.click(screen.getByRole('button', { name: '生成配置' }));
+
+    expect(await screen.findByTestId('headers-guide-hint')).toHaveTextContent('需配置 OpenWeather Key');
+    expect(screen.getByTestId('draft-fallback-notice')).toHaveTextContent('已使用本地规则草稿兜底');
+    expect(screen.getByTestId('placeholder-url-warning')).toBeInTheDocument();
   });
 });

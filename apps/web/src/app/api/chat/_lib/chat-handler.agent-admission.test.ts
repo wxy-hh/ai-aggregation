@@ -857,4 +857,100 @@ describe('Agent 准入收拢与运行时所有权交接（ADR-0073）', () => {
       expect(mcpCloseMock).toHaveBeenCalledTimes(1);
     });
   });
+
+  // ==================== T5 @工具 显式点名硬准入 ====================
+
+  describe('T5 显式 @工具 点名禁止静默降级并在预留前校验可用性', () => {
+    it('点名工具且余额不足时返回 402，绝不注入 x-agent-fallback 且不预留额度', async () => {
+      getAvailableQuotaMock.mockResolvedValueOnce(100);
+      const handler = buildHandler({ probe: true });
+
+      const response = await handler(
+        agentRequest({ mentionedToolNames: ['web_fetch'] })
+      );
+
+      expect(response.status).toBe(402);
+      expect(response.headers.get('x-agent-fallback')).toBeNull();
+      expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    });
+
+    it('点名工具且环境不可用（如缺失密钥）时返回 503 AGENT_UNAVAILABLE，绝不注入 x-agent-fallback', async () => {
+      getAvailableQuotaMock.mockResolvedValueOnce(100_000);
+      const handler = createChatHandler({
+        getAdapter: () => adapterStub,
+        checkAgentEnvironment: () => ({
+          fallback: true,
+          reason: '未配置 DeepSeek 密钥',
+        }),
+        createMcpClient: () => {
+          mcpCreateMock();
+          return { callTool: mcpCallToolMock, close: mcpCloseMock };
+        },
+        faqMatchPolicy: { match: faqMatchPolicyMock },
+      });
+
+      const response = await handler(
+        agentRequest({ mentionedToolNames: ['web_fetch'] })
+      );
+      const json = await response.json();
+
+      expect(response.status).toBe(503);
+      expect(json.code).toBe('AGENT_UNAVAILABLE');
+      expect(response.headers.get('x-agent-fallback')).toBeNull();
+      expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    });
+
+    it('点名工具且余额恰好等于门槛（4096）但环境探针拒绝时返回 503 而非误判 402', async () => {
+      getAvailableQuotaMock.mockResolvedValueOnce(4096);
+      const handler = createChatHandler({
+        getAdapter: () => adapterStub,
+        checkAgentEnvironment: () => ({
+          fallback: true,
+          reason: '未配置 DeepSeek 密钥',
+        }),
+        createMcpClient: () => {
+          mcpCreateMock();
+          return { callTool: mcpCallToolMock, close: mcpCloseMock };
+        },
+        faqMatchPolicy: { match: faqMatchPolicyMock },
+      });
+
+      const response = await handler(
+        agentRequest({ mentionedToolNames: ['web_fetch'] })
+      );
+      const json = await response.json();
+
+      expect(response.status).toBe(503);
+      expect(json.code).toBe('AGENT_UNAVAILABLE');
+      expect(response.headers.get('x-agent-fallback')).toBeNull();
+    });
+
+    it('点名工具不在当前用户 runtime.registry（停用/未入白名单）时返回 400 MENTIONED_TOOL_UNAVAILABLE，释放 scope 且零扣费', async () => {
+      const handler = buildHandler({ probe: true });
+
+      const response = await handler(
+        agentRequest({ mentionedToolNames: ['wh_disabled_tool'] })
+      );
+      const json = await response.json();
+
+      expect(response.status).toBe(400);
+      expect(json.code).toBe('MENTIONED_TOOL_UNAVAILABLE');
+      expect(json.missingTools).toEqual(['wh_disabled_tool']);
+      expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('点名工具已在注册表挂载且准入通过时正常运行', async () => {
+      streamTextMock.mockReturnValue(makeFakeResult(['已按点名执行。']));
+      const handler = buildHandler({ probe: true });
+
+      const response = await handler(
+        agentRequest({ mentionedToolNames: ['web_fetch'] })
+      );
+      expect(response.status).toBe(200);
+      const events = await readSseEvents(response);
+      expect(JSON.stringify(events)).toContain('已按点名执行。');
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+    });
+  });
 });

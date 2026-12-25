@@ -55,6 +55,8 @@ export interface ChatRequestBody {
   agent: boolean;
   capabilityPack?: string;
   disabledToolKeys?: string[];
+  /** 用户通过 @ 显式点名的已挂载模型工具名，最多 3 个，仅 agent: true 保留 */
+  mentionedToolNames?: string[];
   /** 原始产物上下文载荷，仅 agent 模式保留；长度与标题复核由 resolveArtifactContext 负责（ADR-0037） */
   artifactContext?: unknown;
   approvalResume?: ApprovalResumePayload;
@@ -104,6 +106,10 @@ export const WIRE_SCOPE_MAX = 200;
 export const WIRE_ID_MAX = 128;
 /** 批量预留模型数上限（客户端 MAX_COMPARE_MODELS=4 的一倍裕量） */
 export const BATCH_MODELS_MAX = 8;
+/** 单条消息通过 @ 显式点名的工具数量上限 */
+const WIRE_MENTIONED_TOOLS_MAX = 3;
+/** 允许的模型工具标识格式（覆盖内置、wh_、mcp__ 等安全字符） */
+const WIRE_MENTIONED_TOOL_NAME_RE = /^[a-zA-Z0-9_:-]{1,128}$/;
 
 // ==================== 附件窄化 ====================
 
@@ -320,6 +326,7 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   // agent 门控字段：非 agent 模式一律剥离；agent 模式按现状语义宽容归一（非法值忽略而非拒绝）
   let capabilityPack: string | undefined;
   let disabledToolKeys: string[] | undefined;
+  let mentionedToolNames: string[] | undefined;
   let artifactContext: unknown;
   let approvalResume: ApprovalResumePayload | undefined;
   if (agent) {
@@ -331,6 +338,20 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
         (k): k is string => typeof k === 'string' && Boolean(k.trim())
       );
       if (keys.length > 0) disabledToolKeys = keys;
+    }
+    if (Array.isArray(raw.mentionedToolNames)) {
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const item of raw.mentionedToolNames) {
+        if (typeof item !== 'string') continue;
+        const trimmed = item.trim();
+        if (!WIRE_MENTIONED_TOOL_NAME_RE.test(trimmed)) continue;
+        if (seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        deduped.push(trimmed);
+        if (deduped.length >= WIRE_MENTIONED_TOOLS_MAX) break;
+      }
+      if (deduped.length > 0) mentionedToolNames = deduped;
     }
     if (raw.approvalResume !== undefined) {
       const resume = parseApprovalResume(raw.approvalResume);
@@ -366,6 +387,7 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   if (conversationId) body.conversationId = conversationId;
   if (capabilityPack) body.capabilityPack = capabilityPack;
   if (disabledToolKeys) body.disabledToolKeys = disabledToolKeys;
+  if (mentionedToolNames) body.mentionedToolNames = mentionedToolNames;
   if (artifactContext !== undefined) body.artifactContext = artifactContext;
   if (approvalResume) body.approvalResume = approvalResume;
   if (raw.notifyFeishuOnComplete === true) body.notifyFeishuOnComplete = true;

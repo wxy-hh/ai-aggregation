@@ -229,4 +229,36 @@ describe('buildChatRequestBody 请求投影（评审 C4）', () => {
     });
     expect(disabledSend.notifyFeishuOnComplete).toBeUndefined();
   });
+
+  it('mentionedToolNames 仅在 agentMode=true 且非空时写入请求体', () => {
+    const withMentions = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '发群告警' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: true,
+      mentionedToolNames: ['wh_feishu_bot'],
+    });
+    expect(withMentions.mentionedToolNames).toEqual(['wh_feishu_bot']);
+
+    const nonAgent = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '发群告警' }],
+      provider: 'xunfei',
+      thinking: false,
+      agentMode: false,
+      mentionedToolNames: ['wh_feishu_bot'],
+    });
+    expect(nonAgent.mentionedToolNames).toBeUndefined();
+
+    const emptyMentions = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '发群告警' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: true,
+      mentionedToolNames: [],
+    });
+    expect(emptyMentions.mentionedToolNames).toBeUndefined();
+  });
 });

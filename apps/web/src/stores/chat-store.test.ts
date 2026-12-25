@@ -704,6 +704,26 @@ describe('useChatStore 会话级工具临时启停覆盖 (toolOverrides · ADR-0
     expect(body.agent).toBe(true);
     expect(body.disabledToolKeys).toBeUndefined();
   });
+
+  it('sendMessage 携带 options.mentionedToolNames 时仅在 agent 模式下透传至请求体', async () => {
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"已处理"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    useChatStore.setState({ input: '帮我推送到飞书' });
+    const { useSettingsStore } = await import('@/stores/settings-store');
+    useSettingsStore.setState({ agentModeEnabled: true });
+
+    const result = await useChatStore.getState().sendMessage(undefined, undefined, {
+      mentionedToolNames: ['wh_feishu_bot'],
+    });
+    expect(result).toBe('sent');
+    const body = JSON.parse(mockedAuthFetch.mock.calls[0][1]?.body as string);
+    expect(body.mentionedToolNames).toEqual(['wh_feishu_bot']);
+  });
   describe('产物上下文请求字段（ADR-0037 §4 / TC13）', () => {
     const doneSse = () =>
       sseResponse(['data: {"type":"text-delta","text":"好"}\n\n', 'data: {"type":"stream_end","outcome":"success"}\n\n']);

@@ -1,13 +1,14 @@
 /**
- * 自然语言生成 Webhook 工具草稿 API（ADR-0015 / P1 工单 03）
+ * 自然语言生成 Webhook 工具草稿 API（ADR-0015 / T5 升级）
  *
  * 接口契约：
  * - POST /api/agent-tools/draft
- *   入参：{ prompt: string }
+ *   入参：{ prompt: string }（1-500 字符）
  *   出参：{ draft: AgentToolDraft }
  */
 
 import { NextRequest } from 'next/server';
+import { z } from 'zod';
 import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
@@ -15,8 +16,36 @@ import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/resp
 import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { validateWebhookUrl } from '@/lib/webhook/validation';
 import { CALL_NAME_REGEX } from '@/schemas/agent-tool-constants';
+import { isPlaceholderWebhookUrl } from '@/lib/agent/tool-prefill';
 import { createProvider } from '@repo/providers';
 import { generateText } from 'ai';
+
+/** 单工具草稿参数上限（与全局 agent-tool.schema 保持一致） */
+const MAX_DRAFT_PARAMS = 20;
+
+/** 兜底降级提示文案 */
+const DRAFT_FALLBACK_NOTICE =
+  'AI 生成暂不可用，已使用本地规则草稿兜底，请仔细核对接口地址与参数';
+
+/** 入参校验 Schema */
+const draftRequestSchema = z.object({
+  prompt: z
+    .string({ required_error: '请输入工具功能描述' })
+    .trim()
+    .min(1, '请输入工具功能描述')
+    .max(500, '工具功能描述不能超过 500 个字符'),
+});
+
+/** 模型返回的宽松草稿 JSON 校验 Schema */
+const llmDraftSchema = z.object({
+  name: z.string().optional(),
+  callName: z.string().optional(),
+  description: z.string().optional(),
+  method: z.string().optional(),
+  url: z.string().optional(),
+  params: z.array(z.record(z.unknown())).optional(),
+  headersGuide: z.string().optional(),
+});
 
 export interface AgentToolDraft {
   name: string;
@@ -32,6 +61,12 @@ export interface AgentToolDraft {
   }>;
   headersGuide?: string;
   securityWarning?: string;
+  /** 是否命中示例占位地址 */
+  isPlaceholderUrl: boolean;
+  /** 是否触发了本地规则兜底 */
+  fallbackUsed: boolean;
+  /** 触发兜底时的中文提示 */
+  fallbackNotice?: string;
 }
 
 const SYSTEM_PROMPT = `
@@ -57,7 +92,48 @@ const SYSTEM_PROMPT = `
 `.trim();
 
 /** 基于规则的离线兜底提取器（当 LLM 不可用时确保服务稳定降级） */
-function fallbackRuleExtractor(prompt: string): Partial<AgentToolDraft> {
+function fallbackRuleExtractor(prompt: string): z.infer<typeof llmDraftSchema> {
+  // 优先识别 buildSafeAiCompletionPrompt 生成的脱敏接口摘要，避免截取指令前缀当工具名
+  const methodMatch = prompt.match(/^方法：(GET|POST)\b/m);
+  const endpointMatch = prompt.match(/^地址：(\S+)/m);
+  if (methodMatch && endpointMatch) {
+    const method = methodMatch[1] as 'GET' | 'POST';
+    const endpoint = endpointMatch[1].trim();
+    const paramsMatch = prompt.match(/^参数：(.+)$/m);
+    let hostname = '';
+    let lastSegment = '';
+    try {
+      const parsed = new URL(endpoint);
+      hostname = parsed.hostname;
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      lastSegment = segments[segments.length - 1] || '';
+    } catch {
+      // 地址非标准 URL 时保留空主机名并交由后续 validateWebhookUrl 安全守卫处理
+    }
+
+    const derivedName = hostname
+      ? (lastSegment ? `${hostname} · ${lastSegment}` : `${hostname} 接口`).slice(0, 30)
+      : '';
+    const rawCallName = (lastSegment || hostname.split('.')[0] || 'custom_webhook')
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/^[^a-z]+/, '')
+      .slice(0, 25);
+    const derivedCallName = rawCallName.length >= 3 ? rawCallName : 'custom_webhook';
+    const paramHint = paramsMatch?.[1]?.trim() ? `（参数：${paramsMatch[1].trim()}）` : '';
+    const derivedDesc = `调用 ${method} ${endpoint} 接口${paramHint}。AI 生成暂不可用，请补充业务用途与调用时机说明。`;
+
+    return {
+      name: derivedName,
+      callName: derivedCallName,
+      description: derivedDesc.slice(0, 500),
+      method,
+      url: endpoint,
+      params: [],
+      headersGuide: '请核对并配置目标 API 的请求头鉴权凭据',
+    };
+  }
+
   const isWeather = /天气|气温|气候/.test(prompt);
   const isExpress = /快递|物流|单号/.test(prompt);
   const isPhone = /手机|归属地|电话|运营商/.test(prompt);
@@ -127,24 +203,25 @@ export async function POST(req: NextRequest) {
       return limited;
     }
 
-    let body: { prompt?: string };
+    let rawBody: unknown;
     try {
-      body = await req.json();
+      rawBody = await req.json();
     } catch {
       return ApiError.badRequest('请求体格式不正确');
     }
 
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!prompt) {
-      return ApiError.badRequest('请输入工具功能描述');
-    }
-    if (prompt.length > 500) {
-      return ApiError.badRequest('工具功能描述不能超过 500 个字符');
+    const reqParsed = draftRequestSchema.safeParse(rawBody);
+    if (!reqParsed.success) {
+      const firstIssue = reqParsed.error.issues[0]?.message || '请求参数不合法';
+      return ApiError.badRequest(firstIssue);
     }
 
-    let parsedDraft: Partial<AgentToolDraft> | null = null;
+    const { prompt } = reqParsed.data;
 
-    // 尝试调用 LLM 生成结构化草稿
+    let parsedDraft: z.infer<typeof llmDraftSchema> | null = null;
+    let fallbackUsed = false;
+
+    // 尝试调用 LLM 生成结构化草稿，并经 Zod 安全校验
     try {
       const aiProvider = createProvider('doubao');
       const model = aiProvider('doubao-seed-evolving');
@@ -155,20 +232,21 @@ export async function POST(req: NextRequest) {
         temperature: 0.1,
       });
 
-      // 剔除可能包含的 markdown 标签
       const cleaned = result.text.replace(/```json\s*/g, '').replace(/```\s*/g, '').trim();
-      parsedDraft = JSON.parse(cleaned);
+      const rawJson: unknown = JSON.parse(cleaned);
+      const checked = llmDraftSchema.safeParse(rawJson);
+      if (!checked.success) {
+        throw new Error('模型返回草稿结构校验失败');
+      }
+      parsedDraft = checked.data;
     } catch (llmErr) {
       console.warn('[agent-tools-draft] 模型结构化生成降级为规则推断:', llmErr);
       parsedDraft = fallbackRuleExtractor(prompt);
-    }
-
-    if (!parsedDraft) {
-      parsedDraft = fallbackRuleExtractor(prompt);
+      fallbackUsed = true;
     }
 
     // 字段标准化与安全收敛
-    const name = (parsedDraft.name || '自定义工具').slice(0, 30);
+    const name = (parsedDraft.name?.trim() || '自定义工具').slice(0, 30);
     let callName = (parsedDraft.callName || 'custom_tool')
       .toLowerCase()
       .replace(/[^a-z0-9_-]/g, '_')
@@ -193,49 +271,65 @@ export async function POST(req: NextRequest) {
       callName = `${callName}_${suffix}`.slice(0, 31);
     }
 
-    const description = (parsedDraft.description || `${name}描述`).slice(0, 500);
-    const method = parsedDraft.method === 'GET' ? 'GET' : 'POST';
+    const description = (parsedDraft.description?.trim() || `${name}描述`).slice(0, 500);
+    const normalizedMethod =
+      typeof parsedDraft.method === 'string' &&
+      parsedDraft.method.trim().toUpperCase() === 'GET'
+        ? 'GET'
+        : 'POST';
 
-    // 安全守卫（Seam）：强制通过 validateWebhookUrl
-    let url = parsedDraft.url || 'https://api.example.com/api';
+    // 安全守卫：强制通过 validateWebhookUrl
+    let url = parsedDraft.url?.trim() || 'https://api.example.com/api';
     let securityWarning: string | undefined;
     const urlValidation = validateWebhookUrl(url);
 
     if (!urlValidation.ok) {
-      // 存在内网 IP 或非 https：坚决置换为公开占位符并给出醒目警告
       url = 'https://api.example.com/api';
       securityWarning = '检测到不安全的私有地址，已置换为公开占位符，请填入合法的公网 HTTPS 接口';
     }
 
-    // 参数列表规格收敛
+    // 参数列表规格收敛（统一上限 20，按清洗后名称去重）
     const rawParams = Array.isArray(parsedDraft.params) ? parsedDraft.params : [];
-    const params = rawParams
-      .slice(0, 10)
-      .map((p) => {
-        const paramName = (typeof p.name === 'string' ? p.name : 'param')
+    const params: AgentToolDraft['params'] = [];
+    const seenParamNames = new Set<string>();
+
+    for (const p of rawParams) {
+      if (params.length >= MAX_DRAFT_PARAMS) break;
+      const rawName = typeof p.name === 'string' ? p.name : 'param';
+      const paramName =
+        rawName
           .trim()
           .replace(/[^a-zA-Z0-9_-]/g, '_')
-          .slice(0, 64);
-        const type: 'string' | 'number' | 'boolean' =
-          p.type === 'number' || p.type === 'boolean' ? p.type : 'string';
-        const required = Boolean(p.required);
-        const desc = typeof p.description === 'string' ? p.description.slice(0, 200) : '';
-        return {
-          name: paramName || 'query',
-          type,
-          required,
-          description: desc,
-        };
+          .slice(0, 64) || 'query';
+
+      if (seenParamNames.has(paramName)) continue;
+      seenParamNames.add(paramName);
+
+      const type: 'string' | 'number' | 'boolean' =
+        p.type === 'number' || p.type === 'boolean' ? p.type : 'string';
+      const required = Boolean(p.required);
+      const desc = typeof p.description === 'string' ? p.description.slice(0, 200) : '';
+      params.push({
+        name: paramName,
+        type,
+        required,
+        description: desc,
       });
+    }
 
     const finalDraft: AgentToolDraft = {
       name,
       callName,
       description,
-      method,
+      method: normalizedMethod,
       url,
       params,
-      headersGuide: parsedDraft.headersGuide || '若该接口需要 Token 或 API Key，请在下方鉴权请求头中配置',
+      headersGuide:
+        parsedDraft.headersGuide?.trim() ||
+        '若该接口需要 Token 或 API Key，请在下方鉴权请求头中配置',
+      isPlaceholderUrl: isPlaceholderWebhookUrl(url),
+      fallbackUsed,
+      ...(fallbackUsed ? { fallbackNotice: DRAFT_FALLBACK_NOTICE } : {}),
       ...(securityWarning ? { securityWarning } : {}),
     };
 

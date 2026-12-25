@@ -57,7 +57,10 @@ import {
 import type { WebhookParamItem } from '@/schemas/agent-tool.schema';
 import { validateBodyTemplate } from '@/lib/webhook/body-template';
 import type { ToolTemplate } from './tool-templates';
-import type { ParsedCurlDto } from '@/lib/agent/parse-curl';
+import {
+  isPlaceholderWebhookUrl,
+  type ToolPrefillDto,
+} from '@/lib/agent/tool-prefill';
 import {
   suggestCallName,
   validateCallName,
@@ -71,7 +74,7 @@ interface ToolDrawerProps {
   onOpenChange: (open: boolean) => void;
   tool?: SanitizedAgentTool | null;
   initialTemplate?: ToolTemplate | null;
-  initialPrefill?: (ParsedCurlDto & { securityWarning?: string }) | null;
+  initialPrefill?: ToolPrefillDto | null;
   /** 打开抽屉后自动展开并滚动定位到「带参试运行」面板 */
   initialFocusDryRun?: boolean;
   onSaved: (tool: SanitizedAgentTool) => void;
@@ -187,8 +190,8 @@ export function ToolDrawer({
       setSigningMode(initialTemplate.signingMode);
       setRequiredKeyword('');
     } else if (initialPrefill) {
-      // 从 cURL 导入：预填解析出的名称、调用名、描述、URL、方法、鉴权头明文及请求体参数
-      setName(initialPrefill.name || 'cURL 导入工具');
+      // 从 cURL 导入或 AI 草稿预填：取消硬编码垃圾名，完整回填 bodyTemplate，仅 AI 草稿锁定 callName
+      setName(initialPrefill.name || '');
       setCallName(initialPrefill.callName || '');
       setDescription(initialPrefill.description || '');
       setUrl(initialPrefill.url || '');
@@ -209,8 +212,8 @@ export function ToolDrawer({
       setEnabled(true);
       setRequiresApproval(initialPrefill.method === 'POST');
       setIsManualApproval(false);
-      setIsManualCallName(Boolean(initialPrefill.callName));
-      setBodyTemplate('');
+      setIsManualCallName(initialPrefill.lockCallName === true);
+      setBodyTemplate(initialPrefill.bodyTemplate || '');
       setSigningMode('none');
       setRequiredKeyword('');
     } else {
@@ -272,7 +275,9 @@ export function ToolDrawer({
 
     if (!isEditing && !isManualCallName) {
       const suggested = suggestCallName(val);
-      if (suggested) {
+      const hasSemanticExisting = Boolean(callName) && !callName.startsWith('tool_');
+      // 已有来自 URL 派生的合法英文调用名时，不因纯中文名称将其降级覆写为随机 tool_xxxx
+      if (suggested && !(hasSemanticExisting && suggested.startsWith('tool_'))) {
         setCallName(suggested);
         if (errors.callName) {
           setErrors((prev) => {
@@ -683,9 +688,23 @@ export function ToolDrawer({
           <div className="flex-1 space-y-5 overflow-y-auto px-5 py-5 custom-scrollbar sm:px-7">
             {/* 安全提示条（ADR-0015） */}
             {initialPrefill?.securityWarning && (
-              <div className="flex items-center gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 p-3 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+              <div
+                data-testid="security-warning-banner"
+                className="flex items-center gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 p-3 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+              >
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 <span>{initialPrefill.securityWarning}</span>
+              </div>
+            )}
+
+            {/* AI 草稿规则兜底提示条（T5） */}
+            {initialPrefill?.fallbackNotice && (
+              <div
+                data-testid="draft-fallback-notice"
+                className="flex items-center gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/90 p-3 text-xs text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{initialPrefill.fallbackNotice}</span>
               </div>
             )}
 
@@ -847,6 +866,15 @@ export function ToolDrawer({
                   出站调用仅允许 HTTPS 地址，禁止重定向；内网与云元数据地址已严格拦截
                 </p>
               )}
+              {isPlaceholderWebhookUrl(url) && (
+                <div
+                  data-testid="placeholder-url-warning"
+                  className="flex items-center gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>当前为示例占位地址，保存前请替换为真实可用的公网 HTTPS 接口地址</span>
+                </div>
+              )}
             </div>
 
             {/* 鉴权头配置 */}
@@ -860,6 +888,14 @@ export function ToolDrawer({
               <p className="mt-1 text-[11px] text-[#64748B] dark:text-slate-400">
                 支持配置一个自定义鉴权请求头。凭证经 AES-256-GCM 高强度加密，页面绝不回显。
               </p>
+              {initialPrefill?.headersGuide && (
+                <div
+                  data-testid="headers-guide-hint"
+                  className="mt-2.5 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3 py-2 text-[11px] leading-relaxed text-blue-800 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-300"
+                >
+                  鉴权配置建议：{initialPrefill.headersGuide}
+                </div>
+              )}
 
               <div className="mt-3.5 grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">

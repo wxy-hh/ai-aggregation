@@ -127,7 +127,11 @@ export interface ChatState {
 
 
   // ========== 核心交互功能 ==========
-  sendMessage: (content?: string, derivation?: DerivationMetadata) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息（支持流式响应）；derivation 为接力派生元数据（REQ-016）；返回发送结果供目标侧决定 commit/保留引用
+  sendMessage: (
+    content?: string,
+    derivation?: DerivationMetadata,
+    options?: { mentionedToolNames?: string[] }
+  ) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息（支持流式响应）；derivation 为接力派生元数据（REQ-016）；options 可携带 @ 点名工具名
   reload: (msgId?: string) => Promise<void>; // 重新生成AI回复
   stop: () => void; // 停止当前的AI生成
   /** 按会话 ID 精准中止指定单聊会话的在途流（删除会话时避免误杀其他并发会话） */
@@ -1912,7 +1916,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     // 发送消息
-    sendMessage: async (contentOverrides, derivation) => {
+    sendMessage: async (contentOverrides, derivation, options) => {
       const {
         input,
         provider,
@@ -2032,6 +2036,7 @@ export const useChatStore = create<ChatState>((set, get) => {
               turnId: userMessage.id,
               capabilityPackKey: activeCapabilityPackKey,
               disabledToolKeys,
+              mentionedToolNames: options?.mentionedToolNames,
               artifactContext: agentMode ? artifactContextField().artifactContext : null,
               notifyFeishuOnComplete: get().notifyFeishuOnComplete,
             }),

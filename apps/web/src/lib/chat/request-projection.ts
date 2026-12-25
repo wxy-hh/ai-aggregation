@@ -42,6 +42,8 @@ export interface BuildChatRequestInput {
   turnId?: string | null;
   capabilityPackKey?: string | null;
   disabledToolKeys?: string[];
+  /** 用户通过 @ 显式点名的已挂载模型工具名（最多 3 个，仅 agentMode 为真时上线） */
+  mentionedToolNames?: string[];
   artifactContext?: unknown;
   approvalResume?: ApprovalResumePayload;
   requestId?: string;
@@ -63,6 +65,7 @@ export interface ChatTransportBody {
   turnId?: string;
   capabilityPack?: string;
   disabledToolKeys?: string[];
+  mentionedToolNames?: string[];
   artifactContext?: unknown;
   approvalResume?: ApprovalResumePayload;
   requestId?: string;
@@ -94,6 +97,7 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     turnId,
     capabilityPackKey,
     disabledToolKeys,
+    mentionedToolNames,
     artifactContext,
     approvalResume,
     requestId,
@@ -138,6 +142,9 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
   // reload 修复（评审 C4）：重新生成与首次发送同走此出口，capabilityPack / disabledToolKeys 不再漏传
   if (agentMode && capabilityPackKey) body.capabilityPack = capabilityPackKey;
   if (agentMode && disabledToolKeys && disabledToolKeys.length > 0) body.disabledToolKeys = disabledToolKeys;
+  if (agentMode && mentionedToolNames && mentionedToolNames.length > 0) {
+    body.mentionedToolNames = mentionedToolNames;
+  }
   if (agentMode && artifactContext) body.artifactContext = artifactContext;
   if (mode === 'approval_resume' && approvalResume) body.approvalResume = approvalResume;
   if (requestId) body.requestId = requestId;

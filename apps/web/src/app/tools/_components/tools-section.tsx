@@ -47,7 +47,7 @@ import { ToolDrawer } from './tool-drawer';
 import { ToolLogsDrawer } from './tool-logs-drawer';
 import { ToolEntryModal } from './tool-entry-modal';
 import type { ToolTemplate } from './tool-templates';
-import type { ParsedCurlDto } from '@/lib/agent/parse-curl';
+import type { ToolPrefillDto } from '@/lib/agent/tool-prefill';
 import { GLASS_CARD, DIALOG_OVERLAY, HAIRLINE } from '@/lib/constants/surface-styles';
 import { toast } from 'sonner';
 
@@ -71,10 +71,10 @@ export function ToolsSection() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // 三入口选择弹层状态
+  // 四入口选择弹层状态
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<ToolTemplate | null>(null);
-  const [selectedCurlPrefill, setSelectedCurlPrefill] = useState<ParsedCurlDto | null>(null);
+  const [selectedCurlPrefill, setSelectedCurlPrefill] = useState<ToolPrefillDto | null>(null);
 
   // 表单抽屉状态
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -164,8 +164,8 @@ export function ToolsSection() {
     setIsDrawerOpen(true);
   };
 
-  // 三入口：选择 cURL 解析导入
-  const handleSelectCurl = (dto: ParsedCurlDto) => {
+  // 三入口：选择 cURL 解析导入或 AI 草稿预填
+  const handleSelectCurl = (dto: ToolPrefillDto) => {
     setIsEntryModalOpen(false);
     setSelectedTemplate(null);
     setSelectedCurlPrefill(dto);

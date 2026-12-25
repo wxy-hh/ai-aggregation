@@ -339,6 +339,46 @@ describe('parseChatRequestBody', () => {
     expect(result.error.message.length).toBeGreaterThan(0);
     expect(/[\u4e00-\u9fa5]/.test(result.error.message)).toBe(true);
   });
+
+  it('mentionedToolNames 在 agent=true 下 trim、去重、过滤非法字符并截断至 3 项', () => {
+    const result = parseChatRequestBody(
+      minimalBody({
+        agent: true,
+        mentionedToolNames: [
+          '  wh_feishu_bot  ',
+          'wh_feishu_bot',
+          'invalid tool!',
+          123,
+          'mcp:srv:read',
+          'wh_dingtalk',
+          'wh_extra_should_drop',
+        ],
+      })
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.body.mentionedToolNames).toEqual([
+      'wh_feishu_bot',
+      'mcp:srv:read',
+      'wh_dingtalk',
+    ]);
+  });
+
+  it('mentionedToolNames 在全非法/空数组时归为 undefined，在 agent=false 时被剥离', () => {
+    const emptyRes = parseChatRequestBody(
+      minimalBody({ agent: true, mentionedToolNames: ['  ', 'bad name!'] })
+    );
+    expect(emptyRes.ok).toBe(true);
+    if (!emptyRes.ok) return;
+    expect(emptyRes.body.mentionedToolNames).toBeUndefined();
+
+    const nonAgentRes = parseChatRequestBody(
+      minimalBody({ agent: false, mentionedToolNames: ['wh_feishu_bot'] })
+    );
+    expect(nonAgentRes.ok).toBe(true);
+    if (!nonAgentRes.ok) return;
+    expect(nonAgentRes.body.mentionedToolNames).toBeUndefined();
+  });
 });
 
 describe('projectWireHistory', () => {

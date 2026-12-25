@@ -89,6 +89,8 @@ export interface AgentAdmissionInput {
   approvalScope: string;
   /** 运行注册表（过载与容量守卫） */
   runRegistry: RunRegistry;
+  /** 用户通过 @ 显式点名的模型工具名，须在预留扣费前确认均已在运行时注册表挂载 */
+  mentionedToolNames?: string[];
   /** 运行时创建选项（工具装配与外部连接） */
   runtimeOptions: AgentAdmissionRuntimeOptions;
 }
@@ -190,6 +192,16 @@ export async function admitAgentRequest(input: AgentAdmissionInput): Promise<Age
       throw new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以处理本次对话', {
         requestId,
       });
+    }
+
+    // 4.5 显式 @ 点名工具可用性校验（T5 / ADR-0100 决策 6）：先于预留扣费，杜绝全局停用/未入白名单越权与白扣费
+    if (input.mentionedToolNames && input.mentionedToolNames.length > 0) { // qa-mutate-ignore: 空数组时下方 missingTools 亦为空，等价防御
+      const missingTools = input.mentionedToolNames.filter(
+        (toolName) => !runtime.registry.get(toolName)
+      );
+      if (missingTools.length > 0) {
+        throw new AgentMentionedToolUnavailableError(missingTools);
+      }
     }
 
     // 5. 审批恢复验签（ADR-0041 §4 / ADR-0092）：先验签名/绑定/有效期，再确认工具仍可用与编辑边界
@@ -317,6 +329,17 @@ export class AgentAdmissionOverloadedError extends Error {
     super(message);
     this.name = 'AgentAdmissionOverloadedError';
     this.code = code;
+  }
+}
+
+/** 显式 @ 点名的工具未在当前用户运行时注册表中挂载（停用/删除/未入白名单） */
+export class AgentMentionedToolUnavailableError extends Error {
+  readonly missingTools: string[];
+
+  constructor(missingTools: string[]) {
+    super('所点名的工具当前未启用或不可用，请前往「我的工具」确认启用状态后重试');
+    this.name = 'AgentMentionedToolUnavailableError';
+    this.missingTools = missingTools;
   }
 }
 

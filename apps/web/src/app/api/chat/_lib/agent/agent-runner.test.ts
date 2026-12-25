@@ -3854,6 +3854,52 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
       expect(deliveredText).not.toContain('DSML');
       expect(deliveredText).not.toContain('invoke');
     });
+
+    it('3. 显式传入 mentionedToolNames 时匹配注册表并向系统提示词追加强调用意图约束', async () => {
+      vi.mocked(generateAgentPlan).mockResolvedValueOnce(null);
+      evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+
+      const mentionedSpec: AgentToolSpec = {
+        ...fakeToolSpec,
+        name: 'wh_feishu_alert',
+        displayName: '',
+        approval: {
+          toolId: 'wh_1',
+          host: 'open.feishu.cn',
+          displayName: '飞书审批展示名',
+          onPending: async () => {},
+        },
+      };
+      const registry = createToolRegistry([mentionedSpec]);
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['已完成告警通知。'],
+          response: { id: 'r-mention' },
+        })
+      );
+
+      await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发一条告警' }],
+          stepOutputLimit: 4096,
+          maxSteps: 3,
+          signal: new AbortController().signal,
+          errorId: 'test-mentioned-tools',
+          runtime: await testRuntime(registry),
+          mentionedToolNames: ['wh_feishu_alert', 'non_existent_tool'],
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+
+      const firstCall = streamTextMock.mock.calls[0]?.[0] as { system?: string };
+      expect(firstCall?.system).toContain('【用户显式点名工具约束】');
+      expect(firstCall?.system).toContain('- wh_feishu_alert\n');
+      expect(firstCall?.system).not.toContain('飞书审批展示名');
+      expect(firstCall?.system).not.toContain('non_existent_tool');
+    });
   });
 });
 

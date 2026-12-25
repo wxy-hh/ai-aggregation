@@ -1,164 +1,220 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextRequest } from 'next/server';
+/**
+ * draft/route.test.ts —— AI 工具草稿生成接口单元测试（T5）
+ */
 
-const mocks = vi.hoisted(() => {
-  return {
-    currentUser: { id: 'u_draft_test', role: 'user' },
-    generateTextMock: vi.fn(),
-    existingTools: [] as Array<{ callName: string }>,
-  };
-});
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { NextRequest } from 'next/server';
+import { AuthError } from '@/lib/auth/errors';
+
+const mocks = vi.hoisted(() => ({
+  getCurrentUser: vi.fn(),
+  enforceFeatureRateLimit: vi.fn(),
+  generateText: vi.fn(),
+  createProvider: vi.fn(),
+  findMany: vi.fn(),
+}));
 
 vi.mock('@/lib/auth/get-current-user', () => ({
-  getCurrentUser: vi.fn(async () => {
-    if (!mocks.currentUser) {
-      const { AuthError } = await import('@/lib/auth/errors');
-      throw new AuthError('未授权访问', 'UNAUTHORIZED');
-    }
-    return mocks.currentUser;
-  }),
+  getCurrentUser: (...args: unknown[]) => mocks.getCurrentUser(...args),
 }));
 
 vi.mock('@/lib/rate-limit/feature-rate-limit', () => ({
-  FEATURE_RATE_LIMITS: { agentToolsCrud: { key: 'test', limit: 10, windowSeconds: 60 } },
-  enforceFeatureRateLimit: vi.fn().mockResolvedValue(null),
+  FEATURE_RATE_LIMITS: { agentToolsCrud: { key: 'agentToolsCrud' } },
+  enforceFeatureRateLimit: (...args: unknown[]) => mocks.enforceFeatureRateLimit(...args),
+}));
+
+vi.mock('@repo/providers', () => ({
+  createProvider: (...args: unknown[]) => mocks.createProvider(...args),
+}));
+
+vi.mock('ai', () => ({
+  generateText: (...args: unknown[]) => mocks.generateText(...args),
 }));
 
 vi.mock('@repo/db', () => ({
   prisma: {
     userWebhookTool: {
-      findMany: vi.fn(async () => mocks.existingTools),
+      findMany: (...args: unknown[]) => mocks.findMany(...args),
     },
   },
 }));
 
-vi.mock('ai', () => ({
-  generateText: mocks.generateTextMock,
-}));
-
-vi.mock('@repo/providers', () => ({
-  createProvider: () => () => ({}),
-}));
-
 import { POST } from './route';
+import { buildSafeAiCompletionPrompt } from '@/lib/agent/tool-prefill';
 
-describe('POST /api/agent-tools/draft (ADR-0015 / 工单 03)', () => {
+const EXPECTED_FALLBACK_NOTICE =
+  'AI 生成暂不可用，已使用本地规则草稿兜底，请仔细核对接口地址与参数';
+
+function makeRequest(body: unknown) {
+  return new NextRequest('http://localhost:3030/api/agent-tools/draft', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+describe('POST /api/agent-tools/draft', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.currentUser = { id: 'u_draft_test', role: 'user' };
-    mocks.existingTools = [];
+    mocks.getCurrentUser.mockResolvedValue({ id: 'user_1' });
+    mocks.enforceFeatureRateLimit.mockResolvedValue(null);
+    mocks.createProvider.mockReturnValue(() => 'mock-model');
+    mocks.findMany.mockResolvedValue([]);
   });
 
-  it('未登录访问返回 401', async () => {
-    mocks.currentUser = null as any;
-
-    const req = new NextRequest('http://localhost:3030/api/agent-tools/draft', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: '查天气' }),
-    });
-
-    const res = await POST(req);
+  it('未登录返回 401', async () => {
+    mocks.getCurrentUser.mockRejectedValueOnce(new AuthError('未登录', 'UNAUTHORIZED'));
+    const res = await POST(makeRequest({ prompt: '查天气' }));
     expect(res.status).toBe(401);
   });
 
-  it('输入空描述返回 400', async () => {
-    const req = new NextRequest('http://localhost:3030/api/agent-tools/draft', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: '' }),
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.error).toContain('请输入工具功能描述');
+  it('触发限流直接返回 429', async () => {
+    mocks.enforceFeatureRateLimit.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '请求过于频繁' }), { status: 429 })
+    );
+    const res = await POST(makeRequest({ prompt: '查天气' }));
+    expect(res.status).toBe(429);
   });
 
-  it('正常调用生成结构化草稿，字段符合规范', async () => {
-    mocks.generateTextMock.mockResolvedValueOnce({
-      text: JSON.stringify({
-        name: '快递追踪',
-        callName: 'track_express',
-        description: '输入快递单号查询最新轨迹',
-        method: 'POST',
-        url: 'https://api.express.example.com/track',
-        params: [
-          { name: 'tracking_num', type: 'string', required: true, description: '快递号' },
-        ],
-        headersGuide: '请填入开放平台凭证',
-      }),
+  it('Zod 校验空 prompt、超 500 字符与非法 JSON 体返回 400', async () => {
+    const emptyRes = await POST(makeRequest({ prompt: '   ' }));
+    expect(emptyRes.status).toBe(400);
+
+    const longRes = await POST(makeRequest({ prompt: 'a'.repeat(501) }));
+    expect(longRes.status).toBe(400);
+
+    const badJsonRes = await POST(makeRequest('{broken'));
+    expect(badJsonRes.status).toBe(400);
+  });
+
+  it('LLM 正常返回时：归一化 get→GET、保留 headersGuide、params 上限 20 且去重、判定占位 URL、callName 去重', async () => {
+    mocks.findMany.mockResolvedValueOnce([{ callName: 'query_repo' }]);
+    const llmParams = Array.from({ length: 22 }, (_, i) => ({
+      name: i === 2 ? 'p1' : `p${i + 1}`,
+      type: i % 3 === 0 ? 'number' : i % 3 === 1 ? 'boolean' : 'string',
+      required: i % 2 === 0,
+      description: `参数 ${i + 1}`,
+    }));
+
+    mocks.generateText.mockResolvedValueOnce({
+      text: `\`\`\`json\n${JSON.stringify({
+        name: '查询仓库信息',
+        callName: 'query_repo',
+        description: '查询指定仓库的公开信息',
+        method: 'get',
+        url: 'https://api.example.com/repo',
+        params: llmParams,
+        headersGuide: '请填写 GitHub Token',
+      })}\n\`\`\``,
     });
 
-    const req = new NextRequest('http://localhost:3030/api/agent-tools/draft', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: '帮我做一个查快递物流轨迹的工具' }),
-    });
-
-    const res = await POST(req);
+    const res = await POST(makeRequest({ prompt: '查询 GitHub 仓库信息' }));
     expect(res.status).toBe(200);
-    const body = await res.json();
+    const json = await res.json();
+    const draft = json.data.draft;
 
-    expect(body.success).toBe(true);
-    expect(body.data.draft.name).toBe('快递追踪');
-    expect(body.data.draft.callName).toBe('track_express');
-    expect(body.data.draft.url).toBe('https://api.express.example.com/track');
-    expect(body.data.draft.params.length).toBe(1);
-    expect(body.data.draft.securityWarning).toBeUndefined();
+    expect(draft.method).toBe('GET');
+    expect(draft.callName).toBe('query_repo_2');
+    expect(draft.headersGuide).toBe('请填写 GitHub Token');
+    expect(draft.isPlaceholderUrl).toBe(true);
+    expect(draft.fallbackUsed).toBe(false);
+    expect(draft.fallbackNotice).toBeUndefined();
+    expect(draft.params.length).toBe(20); // 先去重再受 20 条上限截断：p21 补位，p22 被截断
+    expect(draft.params.some((p: { name: string }) => p.name === 'p21')).toBe(true);
+    expect(draft.params.some((p: { name: string }) => p.name === 'p22')).toBe(false);
+    expect(new Set(draft.params.map((p: { name: string }) => p.name)).size).toBe(20);
   });
 
-  it('安全守卫拦截：生成内网私有地址时自动置换为安全占位符并返回警告', async () => {
-    mocks.generateTextMock.mockResolvedValueOnce({
+  it('LLM 返回内网 URL 时强制置换为占位符并附 securityWarning，真实域名标记 isPlaceholderUrl=false', async () => {
+    mocks.generateText.mockResolvedValueOnce({
       text: JSON.stringify({
-        name: '路由器重启',
-        callName: 'reboot_router',
-        description: '内网路由器命令',
+        name: '内网探测',
+        callName: 'probe_internal',
+        description: '探测接口',
         method: 'POST',
-        url: 'http://192.168.1.1:8080/admin',
+        url: 'http://127.0.0.1:8080/secret',
         params: [],
       }),
     });
 
-    const req = new NextRequest('http://localhost:3030/api/agent-tools/draft', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: '调用内网 192.168.1.1 重启' }),
-    });
+    const resUnsafe = await POST(makeRequest({ prompt: '探测内网' }));
+    const unsafeDraft = (await resUnsafe.json()).data.draft;
+    expect(unsafeDraft.url).toBe('https://api.example.com/api');
+    expect(unsafeDraft.isPlaceholderUrl).toBe(true);
+    expect(unsafeDraft.securityWarning).toContain('不安全的私有地址');
 
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-    const body = await res.json();
-
-    expect(body.success).toBe(true);
-    expect(body.data.draft.url).toBe('https://api.example.com/api');
-    expect(body.data.draft.securityWarning).toContain('私有地址');
-  });
-
-  it('重名冲突自愈：生成的 callName 存在冲突时自动追加数字后缀', async () => {
-    mocks.existingTools = [{ callName: 'query_weather' }];
-
-    mocks.generateTextMock.mockResolvedValueOnce({
+    mocks.generateText.mockResolvedValueOnce({
       text: JSON.stringify({
-        name: '天气查询',
-        callName: 'query_weather',
-        description: '查询天气',
-        method: 'GET',
-        url: 'https://api.weather.example.com/today',
+        name: '飞书推送',
+        callName: 'send_feishu',
+        description: '发送消息',
+        method: 'POST',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/abc',
         params: [],
       }),
     });
 
-    const req = new NextRequest('http://localhost:3030/api/agent-tools/draft', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: '查天气' }),
+    const resSafe = await POST(makeRequest({ prompt: '发飞书消息' }));
+    const safeDraft = (await resSafe.json()).data.draft;
+    expect(safeDraft.isPlaceholderUrl).toBe(false);
+    expect(safeDraft.securityWarning).toBeUndefined();
+  });
+
+  it('LLM 异常或返回结构不合法 JSON 时显式降级：fallbackUsed=true 且带中文 fallbackNotice', async () => {
+    mocks.generateText.mockRejectedValueOnce(new Error('upstream timeout'));
+    const res1 = await POST(makeRequest({ prompt: '帮我查快递单号' }));
+    expect(res1.status).toBe(200);
+    const d1 = (await res1.json()).data.draft;
+    expect(d1.fallbackUsed).toBe(true);
+    expect(d1.fallbackNotice).toBe(EXPECTED_FALLBACK_NOTICE);
+    expect(d1.callName).toBe('track_express');
+    expect(d1.isPlaceholderUrl).toBe(true);
+
+    mocks.generateText.mockResolvedValueOnce({
+      text: JSON.stringify({ params: 'not-an-array' }),
+    });
+    const res2 = await POST(makeRequest({ prompt: '查手机归属地' }));
+    expect(res2.status).toBe(200);
+    const d2 = (await res2.json()).data.draft;
+    expect(d2.fallbackUsed).toBe(true);
+    expect(d2.fallbackNotice).toBe(EXPECTED_FALLBACK_NOTICE);
+    expect(d2.method).toBe('GET');
+  });
+
+  it('空对象 JSON 入参返回明确中文 400；LLM 返回空字段对象时使用默认名称、描述与 POST 方法', async () => {
+    const emptyObjRes = await POST(makeRequest({}));
+    expect(emptyObjRes.status).toBe(400);
+    const emptyJson = await emptyObjRes.json();
+    expect(emptyJson.error).toBe('请输入工具功能描述');
+
+    mocks.generateText.mockResolvedValueOnce({ text: '{}' });
+    const minimalRes = await POST(makeRequest({ prompt: '做个小工具' }));
+    expect(minimalRes.status).toBe(200);
+    const minimalDraft = (await minimalRes.json()).data.draft;
+    expect(minimalDraft.name).toBe('自定义工具');
+    expect(minimalDraft.description).toBe('自定义工具描述');
+    expect(minimalDraft.method).toBe('POST');
+    expect(minimalDraft.url).toBe('https://api.example.com/api');
+    expect(minimalDraft.fallbackUsed).toBe(false);
+  });
+
+  it('接收脱敏 AI 补全摘要触发兜底时提取域名与末级路径，不截取指令前缀也不含敏感 query', async () => {
+    mocks.generateText.mockRejectedValueOnce(new Error('llm unavailable'));
+    const safePrompt = buildSafeAiCompletionPrompt({
+      method: 'GET',
+      url: 'https://open.feishu.cn/open-apis/bot/v2/hook/notify?access_token=demo_secret_placeholder',
+      params: [{ name: 'msg', type: 'string', required: true, description: '' }],
     });
 
-    const res = await POST(req);
+    const res = await POST(makeRequest({ prompt: safePrompt }));
     expect(res.status).toBe(200);
-    const body = await res.json();
-
-    expect(body.data.draft.callName).toBe('query_weather_2');
+    const draft = (await res.json()).data.draft;
+    expect(draft.fallbackUsed).toBe(true);
+    expect(draft.method).toBe('GET');
+    expect(draft.name).toContain('open.feishu.cn');
+    expect(draft.name).not.toContain('请根据以下脱敏接口摘要');
+    expect(draft.description).toContain('GET');
+    expect(draft.description).toContain('https://open.feishu.cn/open-apis/bot/v2/hook/notify');
+    expect(draft.description).not.toContain('demo_secret_placeholder');
   });
 });

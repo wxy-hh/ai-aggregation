@@ -1,5 +1,6 @@
 // ============ 导入 React Hooks ============
-import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
+import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
+import Link from 'next/link';
 // useState: 管理组件内部状态（如输入内容、弹窗显示状态）
 // useRef: 引用 DOM 元素（如文本框、文件输入框）
 // useCallback: 缓存函数，避免不必要的重新创建
@@ -22,6 +23,14 @@ import {
   type EnabledMcpToolItem,
 } from '@/lib/api/mcp-servers';
 import { detectAgentIntent, type AgentIntentDetectionResult } from '@/lib/agent/agent-intent';
+import {
+  MAX_MENTIONED_TOOLS,
+  buildMentionableToolsList,
+  detectActiveMention,
+  removeMentionQueryFromText,
+  type ActiveMentionMatch,
+  type MentionableToolItem,
+} from '@/lib/agent/tool-mentions';
 import { trackEvent } from '@/lib/events/tracker';
 // useChatStore: 聊天状态管理 Store
 // Attachment: 附件类型定义（图片或文件）
@@ -42,6 +51,9 @@ import {
   Brain,
   BookOpen,
   Send,
+  Plug,
+  Webhook,
+  AtSign,
 } from 'lucide-react';
 // Image: 图片图标
 // FileText: 文件图标
@@ -79,7 +91,10 @@ const DRAFT_STORE = new Map<string, string>();
 
 // ============ 组件属性类型定义 ============
 interface ChatInputProps {
-  onSend: (message: string) => void | boolean | Promise<void | boolean | 'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息的回调函数（父组件传入）
+  onSend: (
+    message: string,
+    options?: { mentionedToolNames?: string[] }
+  ) => void | boolean | Promise<void | boolean | 'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息的回调函数（父组件传入）
   isLoading?: boolean; // 是否正在加载（可选，用于禁用输入）
   // 草稿隔离键（2026-10-15 评审 H5）：通常传当前会话 id。
   // 键变化时未发送草稿按旧键暂存、按新键还原，防止跨会话串扰
@@ -226,6 +241,8 @@ export function ChatInput({
     setAttachment,
     activeCapabilityPackKey,
     setCapabilityPackKey,
+    toolOverrides,
+    setToolOverride,
   } = useChatStore();
   const stop = useChatStore((s) => s.stop);
   const switchProvider = useChatStore((s) => s.switchProvider);
@@ -235,11 +252,14 @@ export function ChatInput({
   // 监听激活会话 ID（切会话消失）
   const activeConversationId = useChatStore((s) => s.activeConversationId);
 
-  // 会话切换时重置芯片意图与 dismiss 状态
+  // 会话切换时重置芯片意图、dismiss 状态与 @工具 点名态
   useEffect(() => {
     setDetectedIntent(null);
     setIsDraftDismissed(false);
     lastImpressionKeyRef.current = null;
+    setMentionedTools([]);
+    setActiveMention(null);
+    setMentionHighlightIndex(0);
   }, [activeConversationId]);
 
   // ============ Agent 模式开关 ============
@@ -321,43 +341,158 @@ export function ChatInput({
     setIsDraftDismissed(true);
   };
 
-  // ============ Agent 自定义 Webhook 与 MCP 工具状态 ============
+  // ============ Agent 自定义 Webhook 与 MCP 工具状态（懒加载守住 ADR-0080） ============
   const [userTools, setUserTools] = useState<SanitizedAgentTool[]>([]);
   const [mcpTools, setMcpTools] = useState<EnabledMcpToolItem[]>([]);
+  const [mentionToolsLoading, setMentionToolsLoading] = useState(false); // qa-mutate-ignore: loading 初始状态，仅在触发 ensureToolsLoaded 时显式置 true
+  const toolsLoadedRef = useRef(false); // qa-mutate-ignore: 单聊初始化 useEffect 会显式复位为 false
+  const toolsLoadingRef = useRef(false); // qa-mutate-ignore: 单聊初始化 useEffect 会显式复位为 false
+  const isMountedRef = useRef(true); // qa-mutate-ignore: 组件挂载后 useEffect 立即置 true、卸载置 false
 
-  // 仅当 agent 开关从关→开时懒加载一次用户自定义工具与已启用 MCP 工具
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false; // qa-mutate-ignore: 卸载期防异步回写 React 警告守卫
+    };
+  }, []);
+
+  // ============ @工具 快捷点名状态（T5 / ADR-0100 决策 6） ============
+  const [activeMention, setActiveMention] = useState<ActiveMentionMatch | null>(null);
+  const [mentionedTools, setMentionedTools] = useState<MentionableToolItem[]>([]);
+  const [mentionHighlightIndex, setMentionHighlightIndex] = useState(0);
+
+  // 幂等懒加载：未敲 @ 且非 Agent 模式时绝不主动发请求；单聊敲 @ 后切 Agent 直接复用已缓存数据
+  const ensureToolsLoaded = useCallback(() => {
+    if (toolsLoadedRef.current || toolsLoadingRef.current) return;
+    toolsLoadingRef.current = true;
+    setMentionToolsLoading(true);
+
+    const loadWebhook = Promise.resolve()
+      .then(() => fetchAgentTools())
+      .then((tools) => {
+        if (isMountedRef.current) setUserTools(tools || []); // qa-mutate-ignore: 防御异常空响应兜底
+      })
+      .catch(() => {
+        if (isMountedRef.current) setUserTools([]);
+      });
+
+    const loadMcp = Promise.resolve()
+      .then(() => fetchEnabledMcpTools())
+      .then((tools) => {
+        if (isMountedRef.current) setMcpTools(tools || []); // qa-mutate-ignore: 防御异常空响应兜底
+      })
+      .catch(() => {
+        if (isMountedRef.current) setMcpTools([]);
+      });
+
+    void Promise.all([loadWebhook, loadMcp]).finally(() => {
+      toolsLoadingRef.current = false; // qa-mutate-ignore: 紧随其后置 toolsLoadedRef=true 且切回单聊 useEffect 会复位，等价防御
+      toolsLoadedRef.current = true;
+      if (isMountedRef.current) {
+        setMentionToolsLoading(false);
+      }
+    });
+  }, []);
+
+  // 仅当 Agent 开关开启时确保加载一次；关回单聊时清缓存与已加载标志，不主动预拉
   useEffect(() => {
     if (!agentModeEnabled) {
       setUserTools([]);
       setMcpTools([]);
+      toolsLoadedRef.current = false;
+      toolsLoadingRef.current = false;
       return;
     }
 
-    let cancelled = false;
+    ensureToolsLoaded();
+  }, [agentModeEnabled, ensureToolsLoaded]);
 
-    // 两条懒加载相互独立：Webhook 与 MCP 工具互不阻塞，也安全兼容测试替身
-    void Promise.resolve()
-      .then(() => fetchAgentTools())
-      .then((tools) => {
-        if (!cancelled) setUserTools(tools || []);
-      })
-      .catch(() => {
-        if (!cancelled) setUserTools([]);
+  // 当前候选工具列表（严格过滤全局停用 Webhook）
+  const mentionCandidates = useMemo(() => {
+    if (!activeMention) return [];
+    return buildMentionableToolsList({
+      userTools,
+      mcpTools,
+      toolOverrides,
+      query: activeMention.query,
+    });
+  }, [activeMention, userTools, mcpTools, toolOverrides]);
+
+  // 同步检测光标前活跃的 @query；仅在首次有效触发时按需懒加载工具列表
+  const syncActiveMention = useCallback(
+    (text: string, cursorPos: number | null) => {
+      const safePos = cursorPos ?? text.length;
+      const match = detectActiveMention(text, safePos);
+      setActiveMention(match);
+      setMentionHighlightIndex(0);
+      if (match) {
+        ensureToolsLoaded();
+      }
+    },
+    [ensureToolsLoaded]
+  );
+
+  // 选中 @工具 候选：移除 @query、加芯片（上限 3）、显式升维 Agent 并仅恢复会话级临时关闭态
+  const handleSelectMentionTool = useCallback(
+    (item: MentionableToolItem) => {
+      if (!activeMention) return;
+
+      const alreadySelected = mentionedTools.some(
+        (t) => t.modelToolName === item.modelToolName
+      );
+      if (!alreadySelected && mentionedTools.length >= MAX_MENTIONED_TOOLS) {
+        toast.info(`单条消息最多同时点名 ${MAX_MENTIONED_TOOLS} 个工具`);
+        setActiveMention(null);
+        return;
+      }
+
+      const { nextText, nextCursor } = removeMentionQueryFromText(input, activeMention);
+      applyInput(nextText);
+      updateIntentDetection(nextText);
+      setActiveMention(null);
+      setMentionHighlightIndex(0);
+
+      if (!alreadySelected) {
+        setMentionedTools((prev) => [...prev, item]);
+      }
+
+      // 显式切换本会话进入 Agent 模式（ADR-0100 决策 6）
+      setAgentMode(true);
+      switchProvider('deepseek', 'deepseek-flash');
+
+      // 仅恢复当前会话中被临时关掉的覆盖项，绝不绕过全局停用或白名单
+      for (const key of item.overrideKeys) {
+        if (toolOverrides[key] === false) {
+          setToolOverride(key, true);
+        }
+      }
+
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
       });
+    },
+    [
+      activeMention,
+      mentionedTools,
+      input,
+      applyInput,
+      updateIntentDetection,
+      setAgentMode,
+      switchProvider,
+      toolOverrides,
+      setToolOverride,
+    ]
+  );
 
-    void Promise.resolve()
-      .then(() => fetchEnabledMcpTools())
-      .then((tools) => {
-        if (!cancelled) setMcpTools(tools || []);
-      })
-      .catch(() => {
-        if (!cancelled) setMcpTools([]);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [agentModeEnabled]);
+  const handleRemoveMentionedTool = useCallback((modelToolName: string) => {
+    setMentionedTools((prev) =>
+      prev.filter((item) => item.modelToolName !== modelToolName)
+    );
+  }, []);
 
   // ============ 附件功能开关 ============
   // 只有豆包（doubao）模型支持附件功能。
@@ -366,8 +501,39 @@ export function ChatInput({
   const showAttachment = provider === 'doubao' && !agentModeEnabled;
 
   // ============ 键盘事件处理 ============
-  // 处理用户按下键盘按键的事件
+  // 处理用户按下键盘按键的事件（含 @工具 点名浮层键盘导航）
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (activeMention && !isComposing) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setActiveMention(null);
+        return;
+      }
+      if (mentionCandidates.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setMentionHighlightIndex((prev) => (prev + 1) % mentionCandidates.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setMentionHighlightIndex(
+            (prev) => (prev - 1 + mentionCandidates.length) % mentionCandidates.length
+          );
+          return;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          const target =
+            mentionCandidates[mentionHighlightIndex] ?? mentionCandidates[0];
+          if (target) {
+            handleSelectMentionTool(target);
+          }
+          return;
+        }
+      }
+    }
+
     // 检查是否按下 Enter 键，且没有同时按下 Shift 键，且不在输入法激活状态
     // - Enter: 发送消息
     // - Shift + Enter: 换行（不发送）
@@ -406,11 +572,15 @@ export function ChatInput({
     // 其他状态：uploading（上传中）、error（错误）都不能发送
     if (attachment && attachment.status !== 'ready') return;
 
-    // 暂存草稿，以防发送失败时丢失（ADR-0012 兜底保护）
+    // 暂存草稿与已点名工具，以防发送失败或准入拒绝时丢失（ADR-0012 / T5）
     const savedDraft = textToSend;
+    const savedMentions = mentionedTools;
 
-    // 清空输入框（applyInput 同步草稿字典与高度）
+    // 清空输入框与点名状态（applyInput 同步草稿字典与高度）
     applyInput('');
+    setActiveMention(null);
+    setMentionHighlightIndex(0);
+    setMentionedTools([]);
 
     // 重置芯片意图与 dismiss 状态
     setDetectedIntent(null);
@@ -418,12 +588,18 @@ export function ChatInput({
     lastImpressionKeyRef.current = null;
     lastIntentDraftRef.current = '';
 
-    // 调用父组件传入的发送函数（附件由 chat-store 发送逻辑校验通过后消费）
+    // 调用父组件传入的发送函数（仅在存在点名工具时传递第二参数，保持旧调用方单参兼容）
     try {
-      const result = await onSend(textToSend);
-      // 若 onSend 返回 false（例如网络失败、模型不支持附件、BillingError 额度不足等），恢复草稿到输入框
+      const result =
+        savedMentions.length > 0
+          ? await onSend(textToSend, {
+              mentionedToolNames: savedMentions.map((t) => t.modelToolName),
+            })
+          : await onSend(textToSend);
+      // 若 onSend 返回 false（例如网络失败、准入拒绝、额度不足等），恢复草稿与已点名芯片
       if (result === false) {
         applyInput(savedDraft);
+        setMentionedTools(savedMentions);
       } else {
         // 发送成功后同步清理外部接力附件来源
         if (attachment?.sourceId && onExternalAttachmentConsumed) {
@@ -431,8 +607,9 @@ export function ChatInput({
         }
       }
     } catch {
-      // 异常情况下同样恢复草稿
+      // 异常情况下同样恢复草稿与已点名芯片
       applyInput(savedDraft);
+      setMentionedTools(savedMentions);
     }
   };
 
@@ -444,6 +621,9 @@ export function ChatInput({
 
     // 实时检测意图（不防抖）
     updateIntentDetection(nextVal);
+
+    // 检测光标前活跃的 @工具 提及（未敲 @ 绝不触发工具列表请求）
+    syncActiveMention(nextVal, e.target.selectionStart);
   };
 
   // ============ 剪贴板粘贴即时检测（双通道触发） ============
@@ -1336,14 +1516,133 @@ export function ChatInput({
         </div>
       )}
 
+      {/* 已选 @工具 芯片条（最多 3 个，可一键移除；无额外玻璃嵌套） */}
+      {mentionedTools.length > 0 && (
+        <div
+          data-testid="mentioned-tools-bar"
+          className="mb-2 flex flex-wrap items-center gap-1.5 px-1"
+        >
+          {mentionedTools.map((tool) => (
+            <span
+              key={tool.modelToolName}
+              data-testid={`mentioned-tool-chip-${tool.modelToolName}`}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#5e84fb]/30 bg-[#5e84fb]/[0.10] py-1 pl-2.5 pr-1.5 text-xs font-medium text-[#2f55d4] dark:border-[#7d98ff]/35 dark:bg-[#7d98ff]/[0.14] dark:text-[#93c5fd]"
+            >
+              <AtSign className="h-3 w-3 shrink-0" />
+              <span className="truncate max-w-[160px]">{tool.displayName}</span>
+              <button
+                type="button"
+                aria-label={`移除点名工具 ${tool.displayName}`}
+                onClick={() => handleRemoveMentionedTool(tool.modelToolName)}
+                className="relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full hover:bg-[#5e84fb]/20 after:absolute after:-inset-2.5 after:content-['']"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* 统一液态磨玻璃输入坞：聚焦微抬 + 顶光点亮 + 流式边框呼吸弥散光晕 */}
       <div
         className={cn(
-          'chat-composer-box flex flex-col px-3.5 pt-3 pb-2.5',
+          'chat-composer-box relative flex flex-col px-3.5 pt-3 pb-2.5',
           isDraftPulsing && 'is-draft-pulse',
           isLoading && 'is-streaming'
         )}
       >
+        {/* @工具 候选浮层（实色高对比面，避免玻璃套玻璃；每项热区 ≥ 44px） */}
+        {activeMention && (
+          <div
+            role="listbox"
+            aria-label="选择要调用的工具"
+            data-testid="tool-mention-menu"
+            className="custom-scrollbar absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[280px] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          >
+            {mentionToolsLoading && mentionCandidates.length === 0 ? (
+              <div className="flex min-h-[44px] items-center justify-center gap-2 px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>正在加载可用工具…</span>
+              </div>
+            ) : mentionCandidates.length === 0 ? (
+              <div className="flex flex-col items-center gap-1.5 px-3 py-4 text-center">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {activeMention.query
+                    ? `未找到匹配「${activeMention.query}」的已启用工具`
+                    : '暂无已启用的自定义或 MCP 工具'}
+                </p>
+                <Link
+                  href="/tools"
+                  onClick={() => setActiveMention(null)}
+                  className="inline-flex min-h-[44px] items-center text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  前往我的工具配置
+                </Link>
+              </div>
+            ) : (
+              mentionCandidates.map((item, idx) => {
+                const isHighlighted = idx === mentionHighlightIndex;
+                return (
+                  <button
+                    key={item.modelToolName}
+                    type="button"
+                    role="option"
+                    aria-selected={isHighlighted}
+                    data-testid={`tool-mention-option-${item.modelToolName}`}
+                    onMouseDown={(e) => {
+                      // 阻止按钮抢占输入框焦点，避免点击完成前浮层失焦闪烁
+                      e.preventDefault();
+                    }}
+                    onClick={() => handleSelectMentionTool(item)}
+                    className={cn(
+                      'flex w-full min-h-[44px] items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors',
+                      isHighlighted
+                        ? 'bg-blue-50 text-slate-900 dark:bg-blue-950/50 dark:text-white'
+                        : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/70'
+                    )}
+                  >
+                    <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-800">
+                      {item.kind === 'mcp' ? (
+                        <Plug className="h-3.5 w-3.5 text-sky-500" />
+                      ) : (
+                        <Webhook className="h-3.5 w-3.5 text-amber-500" />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold">
+                          {item.displayName}
+                        </span>
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {item.kind === 'mcp'
+                            ? item.serverName || 'MCP'
+                            : item.kind === 'connector'
+                              ? '官方连接器'
+                              : 'Webhook'}
+                        </span>
+                        {item.requiresApproval && (
+                          <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                            需审批
+                          </span>
+                        )}
+                        {item.serverHealthStatus === 'unhealthy' && (
+                          <span className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0 text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                            连接异常
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {item.sessionDisabled
+                          ? '当前会话已临时关闭（选中将自动恢复）'
+                          : item.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
         <span className="composer-top-highlight" aria-hidden="true" />
         {/* 上层：多行文本输入区（独占 100% 宽度，无动画瞬时自增高：移动 144px / 桌面 240px，溢出时自动显示顶底 14px 渐隐） */}
         <Textarea

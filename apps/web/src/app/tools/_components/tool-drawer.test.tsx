@@ -403,4 +403,96 @@ describe('ToolDrawer：调用前需要我确认开关 (TC11)', () => {
       window.requestAnimationFrame = origRaf;
     }
   });
+
+  it('10. cURL 预填回填 bodyTemplate、解除 callName 误锁并保护已有英文调用名；AI 草稿展示 headersGuide、降级条与实时占位 URL 提示', () => {
+    const { rerender } = render(
+      <ToolDrawer
+        open
+        onOpenChange={vi.fn()}
+        tool={null}
+        initialPrefill={{
+          name: '',
+          callName: 'repos',
+          description: '获取仓库列表',
+          url: 'https://api.github.com/user/repos',
+          method: 'POST',
+          params: [],
+          bodyTemplate: JSON.stringify({ msg_type: 'text', content: { text: '{{text}}' } }),
+          lockCallName: false,
+          source: 'curl',
+        }}
+        onSaved={vi.fn()}
+      />
+    );
+
+    // 不再硬编码「cURL 导入工具」
+    const nameInput = screen.getByPlaceholderText('例如：城市天气查询') as HTMLInputElement;
+    expect(nameInput.value).toBe('');
+    // bodyTemplate 正确回填
+    const tplInput = screen.getByLabelText('请求体模板（JSON 对象）') as HTMLTextAreaElement;
+    expect(tplInput.value).toContain('{{text}}');
+    // 纯中文输入不把已有英文 callName=repos 降级为随机 tool_xxxx
+    fireEvent.change(nameInput, { target: { value: '仓库列表' } });
+    const callNameInput = screen.getByPlaceholderText('例如：query_weather') as HTMLInputElement;
+    expect(callNameInput.value).toBe('repos');
+    // 输入合法英文名称则联动更新（证明未误锁 isManualCallName）
+    fireEvent.change(nameInput, { target: { value: 'github_repos' } });
+    expect(callNameInput.value).toBe('github_repos');
+
+    // 切换至 AI 草稿预填：展示 fallbackNotice、headersGuide 与占位 URL 警示，替换真实域名后警示消失
+    rerender(
+      <ToolDrawer
+        open
+        onOpenChange={vi.fn()}
+        tool={null}
+        initialPrefill={{
+          name: '天气查询',
+          callName: 'query_weather',
+          description: '查天气',
+          url: 'https://api.example.com/weather',
+          method: 'POST',
+          params: [],
+          headersGuide: '请在 Authorization 填入 API_KEY',
+          fallbackUsed: true,
+          fallbackNotice: 'AI 生成暂不可用，已使用本地规则草稿兜底',
+          lockCallName: true,
+          source: 'ai_draft',
+        }}
+        onSaved={vi.fn()}
+      />
+    );
+
+    expect((screen.getByPlaceholderText('例如：城市天气查询') as HTMLInputElement).value).toBe('天气查询');
+    expect(screen.getByTestId('draft-fallback-notice')).toHaveTextContent('本地规则草稿兜底');
+    expect(screen.getByTestId('headers-guide-hint')).toHaveTextContent('请在 Authorization 填入 API_KEY');
+    expect(screen.getByTestId('placeholder-url-warning')).toBeInTheDocument();
+
+    const urlInput = screen.getByPlaceholderText('https://api.example.com/webhook');
+    fireEvent.change(urlInput, { target: { value: 'https://open.feishu.cn/open-apis/bot/v2/hook/real' } });
+    expect(screen.queryByTestId('placeholder-url-warning')).not.toBeInTheDocument();
+
+    // 当初始 callName 为空且未锁定时，输入纯中文名称仍应生成 tool_ 建议
+    rerender(
+      <ToolDrawer
+        open
+        onOpenChange={vi.fn()}
+        tool={null}
+        initialPrefill={{
+          name: '',
+          callName: '',
+          description: '空调用名',
+          url: 'https://open.feishu.cn/open-apis/bot/v2/hook/real',
+          method: 'POST',
+          params: [],
+          lockCallName: false,
+          source: 'curl',
+        }}
+        onSaved={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByPlaceholderText('例如：城市天气查询'), {
+      target: { value: '纯中文工具' },
+    });
+    expect((screen.getByPlaceholderText('例如：query_weather') as HTMLInputElement).value).toMatch(/^tool_/);
+  });
 });

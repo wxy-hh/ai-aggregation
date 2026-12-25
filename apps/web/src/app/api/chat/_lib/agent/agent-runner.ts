@@ -109,6 +109,7 @@ import {
   resolveDecisionStepOutputLimit,
 } from './agent-config';
 import { isZodParameters, type ToolRegistry } from '@/lib/agent/registry';
+import { formatMentionedToolsPrompt } from '@/lib/agent/tool-mentions';
 import type { ObservabilityTrace } from '@/lib/observability/langfuse-client';
 import type { AgentRuntimeScope } from './runtime-scope';
 
@@ -146,6 +147,8 @@ export interface AgentRunOptions {
   systemPrompt?: string;
   /** 会话级临时停用的工具键名列表（ADR-0014 / 工单 02） */
   disabledToolKeys?: string[];
+  /** 用户通过 @ 显式点名的已挂载模型工具名（T5 / ADR-0100 决策 6） */
+  mentionedToolNames?: string[];
   /** 是否开启深度思考模式（ADR-0016 / 工单 03） */
   thinking?: boolean;
   /** 可选的可观测性 Root Trace 实例（工单 01 观测底座接入） */
@@ -300,8 +303,23 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 1. 查询新闻、时效线索、最新价格或官方文档时，必须优先使用 web_search 工具输入关键词 Query，严禁使用 web_fetch 抓取搜索引擎结果页（如 bing/duckduckgo/google/baidu）。
 2. 高效两步收敛：先用 web_search 检索获取权威线索与 URL；若搜索摘要已足够详尽，直接组织最终回答；若需要深读官方定价表或具体细则，挑选 1~2 个最权威的官方 URL 使用 web_fetch 进行单页精读。
 3. 避免过度循环：单次任务尽量在 1~3 次工具调用内快速收敛，组织出完整、详实、重点突出的最终专业回答。`;
+      // 匹配用户显式 @ 点名的已挂载工具，注入强调用意图系统提示词（不硬锁 tool_choice）
+      const mentionedToolSpecs = (options.mentionedToolNames || [])
+        .map((name) => registry.get(name))
+        .filter((spec): spec is NonNullable<typeof spec> => Boolean(spec))
+        .map((spec) => ({
+          name: spec.name,
+          displayName: spec.displayName ?? spec.approval?.displayName,
+        }));
+      const mentionedToolsPrompt = formatMentionedToolsPrompt(mentionedToolSpecs);
       // 产物上下文仅追加到当次请求的系统提示词，不进入消息历史、不落库（ADR-0037 §4）
-      const guidelineParts = [basePrompt, searchGuideline, ARTIFACT_GUIDELINE, options.artifactContextPrompt];
+      const guidelineParts = [
+        basePrompt,
+        searchGuideline,
+        ARTIFACT_GUIDELINE,
+        mentionedToolsPrompt,
+        options.artifactContextPrompt,
+      ];
       const effectiveSystemPrompt = guidelineParts.filter(Boolean).join('\n\n');
       const effectiveMaxSteps = options.maxSteps ?? pack?.maxSteps ?? AGENT_MAX_STEPS;
       const runTimeBudgetMs = options.runTimeBudgetMs ?? AGENT_RUN_TIME_BUDGET_MS;

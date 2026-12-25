@@ -731,7 +731,7 @@ export default function ChatWorkspace() {
   // ============ 发送消息处理函数 ============
   // 会话创建、接力两段式与附件清理统一由编排命令处理；
   // 页面只负责吸底滚动、接力图片的 UI 状态与输入框需要的布尔结果
-  const handleSend = useCallback(async (content: string) => {
+  const handleSend = useCallback(async (content: string, options?: { mentionedToolNames?: string[] }) => {
     // 发送消息即表达阅读到底的意图：强制将吸底标记置为 true 并立即滚动到底部
     isAtBottomRef.current = true;
     const scrollEl = messagesScrollRef.current;
@@ -739,7 +739,9 @@ export default function ChatWorkspace() {
       scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: 'auto' });
     }
 
-    const result = await conversationOrchestrator.sendChatMessage(content);
+    const result = options
+      ? await conversationOrchestrator.sendChatMessage(content, options)
+      : await conversationOrchestrator.sendChatMessage(content);
     // 成功才清理接力图片 UI 状态；失败/取消/早退保留引用允许原地重试
     if (result === 'sent') {
       setRelayAttachmentUrl(null);

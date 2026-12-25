@@ -24,6 +24,7 @@ import { ChatInput } from './chat-input';
 import { useChatStore } from '@/stores/chat-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { fetchAgentTools } from '@/lib/api/agent-tools';
+import { fetchEnabledMcpTools } from '@/lib/api/mcp-servers';
 import { trackEvent } from '@/lib/events/tracker';
 
 vi.mock('@/lib/api/agent-tools', () => ({
@@ -339,6 +340,28 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     expect(fetchAgentTools).not.toHaveBeenCalled();
     expect(screen.queryByTestId('agent-tools-status')).not.toBeInTheDocument();
     expect(screen.queryByTestId('session-tools-trigger')).not.toBeInTheDocument();
+  });
+
+  it('组件初始即为 Agent 模式时挂载即加载工具一次，且后续键入 @ 复用缓存不重复请求', async () => {
+    vi.mocked(fetchAgentTools).mockResolvedValue([
+      createMockTool('1', '飞书通知', true),
+    ]);
+    vi.mocked(fetchEnabledMcpTools).mockReset();
+    vi.mocked(fetchEnabledMcpTools).mockResolvedValue([]);
+    useSettingsStore.setState({ agentModeEnabled: true });
+
+    render(<ChatInput draftKey="agent-mount-init" onSend={vi.fn()} isLoading={false} />);
+
+    const countBadge = await screen.findByTestId('session-tools-count');
+    expect(countBadge).toHaveTextContent('4');
+    expect(fetchAgentTools).toHaveBeenCalledTimes(1);
+    expect(fetchEnabledMcpTools).toHaveBeenCalledTimes(1);
+
+    const textarea = screen.getByPlaceholderText('输入消息…');
+    fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+    expect(await screen.findByTestId('tool-mention-menu')).toBeInTheDocument();
+    expect(fetchAgentTools).toHaveBeenCalledTimes(1);
+    expect(fetchEnabledMcpTools).toHaveBeenCalledTimes(1);
   });
 });
 });
@@ -736,6 +759,180 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
 
       fireEvent.click(screen.getByTestId('chat-notify-feishu-toggle'));
       expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
+    });
+  });
+
+  describe('ChatInput @工具 快捷点名（T5 / ADR-0100 决策 6）', () => {
+    const enabledWebhook = {
+      id: 'wh_1',
+      userId: 'u_1',
+      name: '飞书告警群',
+      callName: 'feishu_alert',
+      description: '发送运维告警',
+      url: 'https://open.feishu.cn/open-apis/bot/v2/hook/abc',
+      method: 'POST' as const,
+      authHeaderName: null,
+      hasAuthHeaderValue: false,
+      params: [],
+      enabled: true,
+      requiresApproval: true,
+      createdAt: '2026-12-25T00:00:00.000Z',
+      updatedAt: '2026-12-25T00:00:00.000Z',
+    };
+
+    const disabledWebhook = {
+      ...enabledWebhook,
+      id: 'wh_2',
+      name: '已停用工具',
+      callName: 'disabled_wh',
+      enabled: false,
+    };
+
+    let mentionDraftKey = '';
+    beforeEach(() => {
+      mentionDraftKey = `draft-mention-${Math.random().toString(36).slice(2, 8)}`;
+      vi.mocked(fetchAgentTools).mockReset();
+      vi.mocked(fetchEnabledMcpTools).mockReset();
+      vi.mocked(fetchAgentTools).mockResolvedValue([enabledWebhook, disabledWebhook]);
+      vi.mocked(fetchEnabledMcpTools).mockResolvedValue([]);
+      useSettingsStore.setState({ agentModeEnabled: false });
+      useChatStore.setState({
+        activeConversationId: `conv-mention-${Math.random().toString(36).slice(2, 8)}`,
+        toolOverrides: { feishu_alert: false },
+      });
+    });
+
+    it('单聊未敲 @ 时零请求；首次敲 @ 懒加载一次；选中后显式切 Agent、恢复会话临时关闭且复用缓存不重复拉取', async () => {
+      const onSend = vi.fn().mockResolvedValue(true);
+      render(<ChatInput draftKey={mentionDraftKey} onSend={onSend} isLoading={false} />);
+
+      expect(fetchAgentTools).not.toHaveBeenCalled();
+      expect(fetchEnabledMcpTools).not.toHaveBeenCalled();
+
+      const textarea = screen.getByPlaceholderText('输入消息…');
+      fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+
+      expect(await screen.findByTestId('tool-mention-menu')).toBeInTheDocument();
+      expect(fetchAgentTools).toHaveBeenCalledTimes(1);
+      expect(fetchEnabledMcpTools).toHaveBeenCalledTimes(1);
+      // 全局停用工具绝不出现；会话临时关闭工具标明选中将恢复
+      expect(screen.queryByTestId('tool-mention-option-wh_disabled_wh')).not.toBeInTheDocument();
+      expect(screen.getByText('当前会话已临时关闭（选中将自动恢复）')).toBeInTheDocument();
+
+      // 键盘 Enter 选中（不误发消息）
+      await act(async () => {
+        fireEvent.keyDown(textarea, { key: 'Enter' });
+      });
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(useSettingsStore.getState().agentModeEnabled).toBe(true);
+      expect(useChatStore.getState().toolOverrides.feishu_alert).toBe(true);
+      expect(screen.getByTestId('mentioned-tool-chip-wh_feishu_alert')).toBeInTheDocument();
+      // 切到 Agent 后复用已懒加载缓存，不再重复发起请求
+      expect(fetchAgentTools).toHaveBeenCalledTimes(1);
+      expect(fetchEnabledMcpTools).toHaveBeenCalledTimes(1);
+
+      // 发送时透传 mentionedToolNames
+      fireEvent.change(textarea, { target: { value: '推送今晚发布变更' } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      });
+      expect(onSend).toHaveBeenCalledWith('推送今晚发布变更', {
+        mentionedToolNames: ['wh_feishu_alert'],
+      });
+    });
+
+    it('发送失败返回 false 时同步恢复草稿与已点名芯片；切换会话清空芯片', async () => {
+      const onSend = vi.fn().mockResolvedValue(false);
+      render(<ChatInput draftKey={mentionDraftKey} onSend={onSend} isLoading={false} />);
+
+      const textarea = screen.getByPlaceholderText('输入消息…');
+      fireEvent.change(textarea, { target: { value: '@飞书', selectionStart: 3 } });
+      const optionBtn = await screen.findByTestId('tool-mention-option-wh_feishu_alert');
+      // mouseDown 仅阻止焦点流失而不提前选中，确保滚动防误触与读屏点击语义
+      const mouseDownNotCancelled = fireEvent.mouseDown(optionBtn);
+      expect(mouseDownNotCancelled).toBe(false);
+      expect(screen.queryByTestId('mentioned-tool-chip-wh_feishu_alert')).not.toBeInTheDocument();
+      await act(async () => {
+        fireEvent.click(optionBtn);
+      });
+
+      fireEvent.change(textarea, { target: { value: '发送失败测试' } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '发送' }));
+      });
+
+      expect(textarea).toHaveValue('发送失败测试');
+      expect(screen.getByTestId('mentioned-tool-chip-wh_feishu_alert')).toBeInTheDocument();
+
+      // 切换会话清空芯片
+      await act(async () => {
+        useChatStore.setState({ activeConversationId: 'conv-mention-other' });
+      });
+      expect(screen.queryByTestId('mentioned-tools-bar')).not.toBeInTheDocument();
+    });
+
+    it('支持 Escape 关闭浮层、移除芯片与邮箱不误触发', async () => {
+      render(<ChatInput draftKey={mentionDraftKey} onSend={vi.fn()} isLoading={false} />);
+      const textarea = screen.getByPlaceholderText('输入消息…');
+
+      fireEvent.change(textarea, { target: { value: '联系 user@example.com', selectionStart: 19 } });
+      expect(screen.queryByTestId('tool-mention-menu')).not.toBeInTheDocument();
+      expect(fetchAgentTools).not.toHaveBeenCalled();
+
+      fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+      await screen.findByTestId('tool-mention-option-wh_feishu_alert');
+      fireEvent.keyDown(textarea, { key: 'Escape' });
+      expect(screen.queryByTestId('tool-mention-menu')).not.toBeInTheDocument();
+
+      // 变更文本后重新触发浮层，再选中并点击芯片移除按钮
+      fireEvent.change(textarea, { target: { value: '@飞书', selectionStart: 3 } });
+      await screen.findByTestId('tool-mention-option-wh_feishu_alert');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('tool-mention-option-wh_feishu_alert'));
+      });
+      fireEvent.click(screen.getByRole('button', { name: '移除点名工具 飞书告警群' }));
+      expect(screen.queryByTestId('mentioned-tools-bar')).not.toBeInTheDocument();
+    });
+
+    it('无可用工具时展示前往「我的工具」引导链接', async () => {
+      vi.mocked(fetchAgentTools).mockResolvedValueOnce([]);
+      vi.mocked(fetchEnabledMcpTools).mockResolvedValueOnce([]);
+      render(<ChatInput draftKey={mentionDraftKey} onSend={vi.fn()} isLoading={false} />);
+      const textarea = screen.getByPlaceholderText('输入消息…');
+      fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+      expect(await screen.findByRole('link', { name: '前往我的工具配置' })).toHaveAttribute(
+        'href',
+        '/tools'
+      );
+    });
+
+    it('首次请求在途时连续输入 @a 只发起一次请求并展示加载态提示', async () => {
+      let resolveTools!: (val: (typeof enabledWebhook)[]) => void;
+      vi.mocked(fetchAgentTools).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveTools = resolve;
+          })
+      );
+      render(<ChatInput draftKey={mentionDraftKey} onSend={vi.fn()} isLoading={false} />);
+      const textarea = screen.getByPlaceholderText('输入消息…');
+
+      fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+      expect(await screen.findByText('正在加载可用工具…')).toBeInTheDocument();
+      fireEvent.change(textarea, { target: { value: '@飞', selectionStart: 2 } });
+      // 等待 Promise.resolve().then(...) 微任务执行完毕，确认在途防重真正拦截二次请求
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(fetchAgentTools).toHaveBeenCalledTimes(1);
+      expect(fetchEnabledMcpTools).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveTools([enabledWebhook]);
+      });
+      expect(await screen.findByTestId('tool-mention-option-wh_feishu_alert')).toBeInTheDocument();
     });
   });
 });
