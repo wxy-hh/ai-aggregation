@@ -4,7 +4,7 @@
  */
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   appendEvent, classifyFile, computeCodeTreeOid, computeRuntimeDepsOid, diffTreeOids,
@@ -340,97 +340,58 @@ export function verifyReceiptIntegrity(receipt) {
   return Boolean(receipt?.receiptSha256) && computeReceiptDigest(receipt) === receipt.receiptSha256;
 }
 
-/** 归一化包目录 key（去除 ./ 与前导/尾随斜杠） */
+/** 归一化包目录 key（统一分隔符并收敛 . 与 ./ 前缀、尾随斜杠） */
 function normalizeBuildDirKey(rawDir) {
-  const s = String(rawDir ?? '').trim().replace(/^\.\//, '').replace(/\\/g, '/');
-  if (!s || s === '.') return '.';
-  const clean = s.replace(/\/+$/, '');
-  return path.posix.normalize(clean) || '.';
+  const clean = path.posix.normalize(String(rawDir ?? '').trim().replaceAll('\\', '/')).replace(/^(\.\/)+|\/+$/g, '');
+  return clean || '.';
 }
 
-/** 从命令中提取 --filter 参数值（支持 --filter <v> 与 --filter=<v>） */
-function extractFilterTokens(command) {
-  const tokens = String(command).match(/(?:--filter(?:=|\s+))(?:"([^"]+)"|'([^']+)'|([^\s&|;]+))/g) ?? [];
-  return tokens.map((tok) => {
-    const m = tok.match(/^--filter(?:=|\s+)(.*)$/);
-    return (m ? m[1] : '').replace(/^["']|["']$/g, '');
-  });
+/** 提取命令行旗标参数值（支持 --flag <v> 与 --flag=<v> 及引号包裹） */
+function optionArgs(command, flagPattern) {
+  const re = new RegExp(`(?:^|\\s)(?:${flagPattern})(?:=|\\s+)(?:"([^"]+)"|'([^']+)'|([^\\s&|;]+))`, 'g');
+  return [...String(command).matchAll(re)].map((m) => m[1] ?? m[2] ?? m[3]);
 }
 
 /**
  * 计算交付命令的构建互斥 key：
  * - 非构建/类型检查命令返回 null（不参与互斥，保持并发）；
- * - 明确目录（--dir / -C / cd）或命中工作区包名映射的 --filter 返回对应包目录 key；
- * - 未指定子目录（如根目录 pnpm build / turbo build）或无法解析的 --filter 返回 ['@all'] 通配 key，
- *   与所有具体目录互斥，防止根级全量构建并发清理子包 .next / dist。
+ * - 明确目录（--dir / -C / cd）或命中插件传入 pkgMap 的 --filter 返回对应包目录 key；
+ * - 未指定子目录（根级全量构建）或无法解析的 --filter 返回 ['@all'] 通配 key，与所有具体目录互斥。
  */
 export function resolveBuildLockKeys(command, pkgMap = {}) {
   if (!BUILD_CMD_RE.test(command)) return null;
-  const allDirs = [...new Set(Object.values(pkgMap).map(normalizeBuildDirKey))];
-
-  // 1. --filter 定向（pnpm/turbo 语义中若同时带 --dir 也以 --filter 指向的 workspace 包为准）
-  const filters = extractFilterTokens(command);
+  const filters = optionArgs(command, '--filter');
   if (filters.length) {
+    const allDirs = new Set(Object.values(pkgMap).map(normalizeBuildDirKey));
     const resolved = new Set();
     for (const f of filters) {
-      const cleanFilter = f.replace(/^\.\.\.\/?/, '').replace(/\/\.\.\.$/, '').replace(/^\//, '').replace(/\/$/, '');
-      let mapped = pkgMap[f] ?? pkgMap[cleanFilter];
-      if (!mapped) {
-        // 支持 --filter ./apps/web 或 --filter apps/web 这类按目录过滤的写法
-        if (cleanFilter && !cleanFilter.startsWith('@') && allDirs.includes(normalizeBuildDirKey(cleanFilter))) {
-          mapped = normalizeBuildDirKey(cleanFilter);
-        }
-      }
-      if (mapped) resolved.add(normalizeBuildDirKey(mapped));
+      const cleanFilter = f.replace(/^\.\.\.\/?/, '').replace(/\/\.\.\.$/, '').replace(/^\/|\/$/g, '');
+      const key = normalizeBuildDirKey(pkgMap[f] ?? pkgMap[cleanFilter] ?? (!cleanFilter.startsWith('@') && allDirs.has(cleanFilter) ? cleanFilter : ''));
+      if (key !== '.') resolved.add(key);
     }
-    // 任一 --filter 未解析成功时保守归入 '@all'，避免部分未命中导致跨包并发互踩
-    if (!resolved.size || resolved.size !== filters.length) return ['@all'];
-    return [...resolved];
+    return resolved.size === filters.length ? [...resolved] : ['@all'];
   }
-
-  // 2. --dir / --cwd / -C 显式目录参数（取最后一个出现的值，与 CLI 覆盖语义一致）
-  const dirRe = /(?:--dir|--cwd|-C)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s&|;]+))/g;
-  let dirMatch = null;
-  let m;
-  while ((m = dirRe.exec(command)) !== null) dirMatch = m[1] ?? m[2] ?? m[3];
-  if (dirMatch) return [normalizeBuildDirKey(dirMatch)];
-
-  // 3. cd <dir> && ... 形式
-  const cdMatch = command.match(/\bcd\s+(?:"([^"]+)"|'([^']+)'|([^\s&|;]+))\s*(?:&&|$)/);
+  const dirs = optionArgs(command, '--dir|--cwd|-C');
+  if (dirs.length) return [normalizeBuildDirKey(dirs.at(-1))];
+  const cdMatch = /(?:^|[&|;]\s*|\n)\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s&|;]+))/.exec(command);
   if (cdMatch) return [normalizeBuildDirKey(cdMatch[1] ?? cdMatch[2] ?? cdMatch[3])];
-
-  // 4. 无明确子目录：按根目录构建处理，用 '@all' 与所有子包构建互斥
   return ['@all'];
 }
 
 /** 判断两组互斥 key 是否冲突（同 key 冲突，或任一方为 '@all' 通配） */
 function buildKeysConflict(keysA, keysB) {
-  if (!keysA || !keysB) return false;
-  if (keysA.includes('@all') || keysB.includes('@all')) return true;
-  const setB = new Set(keysB);
-  return keysA.some((k) => setB.has(k));
+  return Boolean(keysA?.length && keysB?.length) && (keysA.includes('@all') || keysB.includes('@all') || keysA.some((k) => keysB.includes(k)));
 }
 
-/**
- * 并发执行交付命令：非构建命令全并发；构建/类型检查命令仅在互斥 key 冲突时串行等待。
- * 返回结果保持输入命令顺序不变。
- */
+/** 并发执行交付命令：非构建命令全并发；构建命令仅在互斥 key 冲突时串行等待，返回结果保持输入顺序。 */
 export async function runDeliveriesWithBuildLocks(commands, runOne, { resolveKeys = (cmd) => resolveBuildLockKeys(cmd), ...opts } = {}) {
-  const tailByTask = new Map(); // index -> 完成 Promise
-  const active = []; // { index, keys, done }
-
+  const active = [];
   return Promise.all(commands.map(async (command, index) => {
     const keys = resolveKeys(command, opts.pkgMap);
-    // 找出所有已排队的、与本任务互斥的前序任务
-    const blockers = keys
-      ? active.filter((a) => buildKeysConflict(keys, a.keys)).map((a) => tailByTask.get(a.index))
-      : [];
-    active.push({ index, keys });
-
+    const blockers = keys ? active.filter((a) => buildKeysConflict(keys, a.keys)).map((a) => a.done) : [];
     let releaseCurrent;
-    const currentDone = new Promise((r) => { releaseCurrent = r; });
-    tailByTask.set(index, currentDone);
-
+    const done = new Promise((r) => { releaseCurrent = r; });
+    active.push({ keys, done });
     try {
       if (blockers.length) await Promise.all(blockers);
       return await runOne(command, index);
@@ -438,47 +399,6 @@ export async function runDeliveriesWithBuildLocks(commands, runOne, { resolveKey
       releaseCurrent();
     }
   }));
-}
-
-/** 读取工作区包名 → 相对目录映射（优先 pnpm-workspace.yaml，回退 package.json workspaces），供 --filter 对齐互斥 key */
-export async function readWorkspacePackageMap(root) {
-  const map = {};
-  const patterns = [];
-  const yamlRaw = await readFile(path.join(root, 'pnpm-workspace.yaml'), 'utf8').catch(() => null);
-  if (yamlRaw) {
-    for (const line of yamlRaw.split('\n')) {
-      const m = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?/);
-      if (m && !m[1].startsWith('!')) patterns.push(m[1].replace(/\/+$/, ''));
-    }
-  }
-  if (!patterns.length) {
-    const rootPkgRaw = await readFile(path.join(root, 'package.json'), 'utf8').catch(() => null);
-    const ws = rootPkgRaw ? JSON.parse(rootPkgRaw).workspaces : null;
-    if (Array.isArray(ws)) patterns.push(...ws);
-    else if (ws?.packages) patterns.push(...ws.packages);
-  }
-  for (const pattern of patterns) {
-    if (pattern.includes('**')) continue;
-    const dirPattern = pattern.replace(/^\.\//, '');
-    let matchedDirs = [];
-    if (dirPattern.includes('*')) {
-      const parent = dirPattern.replace(/\/?\*[^/]*$/, '') || '.';
-      const entries = await readdir(path.join(root, parent), { withFileTypes: true }).catch(() => []);
-      for (const e of entries) {
-        if (e.isDirectory() && !e.name.startsWith('.')) matchedDirs.push(parent === '.' ? e.name : `${parent}/${e.name}`);
-      }
-    } else {
-      matchedDirs = [dirPattern];
-    }
-    for (const relDir of matchedDirs) {
-      const pkgAbs = path.join(root, relDir, 'package.json');
-      const pkgRaw = await readFile(pkgAbs, 'utf8').catch(() => null);
-      if (!pkgRaw) continue;
-      const name = JSON.parse(pkgRaw).name;
-      if (name) map[name] = relDir;
-    }
-  }
-  return map;
 }
 
 function runShell(cmd, cwd, extraEnv = {}) {
@@ -674,8 +594,8 @@ export async function shipFeature(root, featureDir, { skipEnvProbe = false, plug
     if (!baseDiff.length || !baseDiff.every((f) => ['test', 'doc', 'tooling'].includes(classifyFile(f.path, loadedPlugin)))) throw new Error('DELIVERY_BUILD_REQUIRED');
     autoBuildExemption = 'AUTO_NON_RUNTIME_ONLY';
   }
-  // 构建/类型检查命令仅在共享产物目录（互斥 key）冲突时串行，其余交付命令仍并发执行
-  const pkgMap = await readWorkspacePackageMap(root);
+  // 构建/类型检查命令仅在互斥 key 冲突时串行；包名→目录映射由项目插件可选注入
+  const pkgMap = typeof loadedPlugin?.readWorkspacePackageMap === 'function' ? await loadedPlugin.readWorkspacePackageMap(root) : {};
   const deliveries = await runDeliveriesWithBuildLocks(commands, async (command, i) => {
     const reused = await findReusableCheckSlot(featureDir, state, finalRuntimeDepsOid, command, loadedPlugin?.reuseCommandAliases);
     if (reused) return reused;

@@ -129,3 +129,43 @@ export function astRules() {
 export async function probeEnvironment() {
   return { ok: true, checks: [] };
 }
+
+/** 读取工作区包名 → 相对目录映射（优先 pnpm-workspace.yaml，回退 package.json workspaces），供构建互斥锁解析 --filter */
+export async function readWorkspacePackageMap(root) {
+  const map = {};
+  const patterns = [];
+  const yamlRaw = await readFile(path.join(root, 'pnpm-workspace.yaml'), 'utf8').catch(() => null);
+  if (yamlRaw) {
+    for (const line of yamlRaw.split('\n')) {
+      const m = line.match(/^\s*-\s*['"]?([^'"\s#]+)['"]?/);
+      if (m && !m[1].startsWith('!')) patterns.push(m[1].replace(/\/+$/, ''));
+    }
+  }
+  if (!patterns.length) {
+    const rootPkgRaw = await readFile(path.join(root, 'package.json'), 'utf8').catch(() => null);
+    const ws = rootPkgRaw ? JSON.parse(rootPkgRaw).workspaces : null;
+    if (Array.isArray(ws)) patterns.push(...ws);
+    else if (ws?.packages) patterns.push(...ws.packages);
+  }
+  for (const pattern of patterns) {
+    if (pattern.includes('**')) continue;
+    const dirPattern = pattern.replace(/^\.\//, '');
+    let matchedDirs = [];
+    if (dirPattern.includes('*')) {
+      const parent = dirPattern.replace(/\/?\*[^/]*$/, '') || '.';
+      const entries = await readdir(path.join(root, parent), { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        if (e.isDirectory() && !e.name.startsWith('.')) matchedDirs.push(parent === '.' ? e.name : `${parent}/${e.name}`);
+      }
+    } else {
+      matchedDirs = [dirPattern];
+    }
+    for (const relDir of matchedDirs) {
+      const pkgRaw = await readFile(path.join(root, relDir, 'package.json'), 'utf8').catch(() => null);
+      if (!pkgRaw) continue;
+      const name = JSON.parse(pkgRaw).name;
+      if (name) map[name] = relDir;
+    }
+  }
+  return map;
+}

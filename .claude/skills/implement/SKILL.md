@@ -34,5 +34,5 @@ disable-model-invocation: true
 - **严格单轮封顶与 `qa check` 前置门禁**：确认当前 `codeTreeOid` 下 `qa check` 全绿后，运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 生成单一自适应 `_qa/review-package.md`，再用 Skill 工具调用 `code-review`（子代理仅可按活跃 `evidenceLogs` 白名单定点读日志，写出 `review.json` 并运行 `cli.mjs review --seal`）；不要用 Agent 工具自行派审查子代理。
 - 独立审查完成后根据 `review.json` 真实修复缺陷（禁止改注释/空行假修复、禁止 `0-finding` 后偷改生产代码），重跑 `qa check`（及所需浏览器探针），然后运行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>`：
   - `ship` 自动执行**三态修复核验**（验证 `mutation` 击杀、`browser-probe` 的结构化 `probeContract` 匹配，以及将 `human-verify` 项与全文件 `MUTATION_SUPPRESSED` 项升级为 `unresolvedForHuman[]`）；
-  - 修复核验失败立即早退不空跑构建；全部通过后自动完成环境探活与 `spec.md` `## 交付命令` 并发执行，产出 `ship-receipt.json` 与 1 页只读 `report.md`；若存在 `NEEDS_HUMAN_DECISION`，由用户运行 `--accept-human` 落盘防篡改裁决。
+  - 修复核验失败立即早退不空跑构建；全部通过后自动完成环境探活与 `spec.md` `## 交付命令` 并发执行（非构建命令并发，同目录构建命令互斥串行），产出 `ship-receipt.json` 与 1 页只读 `report.md`；若存在 `NEEDS_HUMAN_DECISION`（退出码 `2`），由用户运行 `--accept-human` 落盘防篡改裁决（未签完返回 `2`，全签完且无失败返回 `0`）。
 - `ship` 返回 `READY` 只称机器校验与交付命令通过，不替代人工终审；不自动 commit、push 或合并。

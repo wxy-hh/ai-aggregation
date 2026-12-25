@@ -30,4 +30,4 @@
    - `mutation` 类：有效代码 delta hunk 命中 **且** 变异门禁实测击杀 `killed > 0 && survived === 0`；
    - `browser-probe` 类：有效代码 delta hunk 命中 **且** 当前 `runtimeDepsOid` 下 `kind === 'browser'` 探针输出结构化 `QA_PROBE` JSON（`ok: true`、`finding === f.id` 且全部满足 `f.probeContract`）；
    - `human-verify` 类（含全文件 `qa-mutate-ignore` 触发 `MUTATION_SUPPRESSED(N)` 或 `--accept-dirty` 基线真空触发 `ACCEPT_DIRTY_BASELINE` 的强制升级项）：直接记入 `unresolvedForHuman[]`，产出状态为 `NEEDS_HUMAN_DECISION`（退出码 `2`）的 `ship-receipt.json` 与 `report.md`。
-3. **防篡改终审与人工裁决**：由人类运行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<理由>"` 落盘并重算 `receiptSha256`。
+3. **防篡改终审与人工裁决**：由人类运行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature> --accept-human <id> --decision accept --reason "<理由>"` 落盘并重算 `receiptSha256`（退出码与普通 `ship` 对齐：`READY=0`、仍有未签项 `NEEDS_HUMAN_DECISION=2`、`BLOCKED`（含 `reject` 或交付命令失败）=`1`）。

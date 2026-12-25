@@ -22,4 +22,4 @@ disable-model-invocation: true
 5. 重复步骤 3–4 直至全部工单完成。
 6. 主编排 Agent 在 integration 结果上运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发静态/单测/单包变异证伪；触及核心链路时执行阶段 5 inline 真实浏览器验收（输出结构化 `QA_PROBE` JSON）并经 `cli.mjs check --run browser-<标签> -- <命令>` 登记日志。
 7. 运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 生成单一审查包 `_qa/review-package.md` 后，用 Skill 工具调用 `code-review` 完成单轮独立审查（写 `review.json` 并 `--seal`）；封存前冻结全部输入。
-8. 修复审查发现后重跑 `qa check` 与必要探针，执行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>` 完成三态核验（含 `probeContract` 契约校验与 `human-verify` / 全文件豁免人工升级）、环境探活与交付命令，产出 `ship-receipt.json` 与只读 `report.md`（存在 `NEEDS_HUMAN_DECISION` 时交人工 `--accept-human`）。`READY` 只称机器校验与交付命令通过，不替代人工终审；未经授权不 push、不提交 PR、不删除分支或 Worktree。
+8. 修复审查发现后重跑 `qa check` 与必要探针，执行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>` 完成三态核验（含 `probeContract` 契约校验与 `human-verify` / 全文件豁免人工升级）、环境探活与交付命令（非构建并发、同目录构建互斥），产出 `ship-receipt.json` 与只读 `report.md`（存在 `NEEDS_HUMAN_DECISION`、退出码 `2` 时交人工 `--accept-human`，部分签完仍返回 `2`，全部签完且无失败返回 `0`）。`READY` 只称机器校验与交付命令通过，不替代人工终审；未经授权不 push、不提交 PR、不删除分支或 Worktree。

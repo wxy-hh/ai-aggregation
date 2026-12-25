@@ -5,7 +5,7 @@
 ## 约定
 
 - 一个特性一个目录：`.scratch/<feature-slug>/`
-- spec 位于 `.scratch/<feature-slug>/spec.md`（若 spec 已按仓库惯例落在 `docs/features/<日期>-<slug>/spec.md`，此处放指针文件，唯一权威以被指向的文档为准）
+- spec 唯一事实源固定为 `.scratch/<feature-slug>/spec.md`（开发与交付全程不建立第二份活副本，不用指针文件；`docs/agents/features/` 仅作为早期历史只读归档，需长期随仓库共享的设计决策与术语统一沉淀进 `docs/adr/`、`GLOSSARY.md` 与 PR 描述）
 - 实现工单一题一文件：`.scratch/<feature-slug>/issues/<NN>-<slug>.md`，从 `01` 起按依赖顺序编号（阻塞方在前）——绝不合并为单一工单文件
 - 分诊状态记录在工单文件顶部的 `Status:` 行（角色字符串见 `triage-labels.md`）
 - 评论与对话记录追加到文件底部 `## Comments` 标题下
@@ -31,7 +31,7 @@
 
 ## 跨人交接
 
-`.scratch/` 是单机工作区且被 `.gitignore` 排除——工单、spec、qa-plan、截图、执行记录均不出本机。跨人交接时：
+`.scratch/` 是单机工作区且被 `.gitignore` 排除——工单、spec、`_qa` 状态、截图、执行记录均不出本机。跨人交接时：
 
 - 正式载体为**已入库**的 `docs/handoff/<日期>-<slug>.md` 交接文档 + Gitee PR 描述：由交接方从 `.scratch` 提炼关键决策、工单状态快照与验收证据写入，而非直接共享工作区；
 - Epic 级特性的工单看板如需跨人可见，在交接文档中附工单清单与状态快照；
