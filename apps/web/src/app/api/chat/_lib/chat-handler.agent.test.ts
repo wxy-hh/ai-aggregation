@@ -34,6 +34,7 @@ const {
   agentRunCreateMock,
   evaluateAgentProgressMock,
   faqMatchPolicyMock,
+  feishuConnectorHolder,
 } = vi.hoisted(() => {
   class AgnesUpstreamError extends Error {
     status: number;
@@ -53,6 +54,14 @@ const {
     AgnesUpstreamErrorMock: AgnesUpstreamError,
     getAvailableQuotaMock: vi.fn(),
     agentRunCreateMock: vi.fn(),
+    feishuConnectorHolder: {
+      current: null as null | {
+        connectorId: string;
+        ownerOpenId: string;
+        appId: string;
+        appSecret: string;
+      },
+    },
     // 默认质检通过；各 describe 的 vi.clearAllMocks 不清除 vi.fn 的初始实现
     evaluateAgentProgressMock: vi.fn(async () => ({ passed: true, missingAspects: [] as string[] })),
     // FAQ 匹配政策替身：Agent 请求按 ADR-0055 §8 不参与直出匹配，恒返回未命中
@@ -179,6 +188,7 @@ describe('agent 模式编排（HTTP 级）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    feishuConnectorHolder.current = null;
     faqMatchPolicyMock.mockReset();
     faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
@@ -214,6 +224,7 @@ describe('agent 模式编排（HTTP 级）', () => {
 
     handler = createChatHandler({
       faqMatchPolicy: { match: faqMatchPolicyMock },
+      getFeishuConnector: async () => feishuConnectorHolder.current,
       // agent 分流后不会走到适配器；给一个会抛错的替身，用于证明"确实没走适配器"
       getAdapter: () => ({
         stream: async () => {
@@ -2171,4 +2182,61 @@ describe('审批恢复契约接入（评审 C4）', () => {
     // 恢复执行真实发生：被批准的那一次调用被执行（preApproved 直接执行，不重新决策）
     expect(toolExecuteMock).toHaveBeenCalledTimes(1);
   });
+
+describe('官方连接器在网页对话中的挂载与取源 (ADR-0101)', () => {
+  let localHandler: ReturnType<typeof createChatHandler>;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(100_000);
+    quotaSessionReserveMock.mockResolvedValue(createFakeQuotaSession({ outputLimit: 4096 }));
+    feishuConnectorHolder.current = null;
+    registryHolder.current = createToolRegistry([]);
+    localHandler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getFeishuConnector: async () => feishuConnectorHolder.current,
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('agent 模式不应委派适配器');
+        },
+      }),
+    });
+  });
+
+  it('网页对话显式挂载已启用的飞书文档连接器；模型留空正文时按聚焦产物签发审批', async () => {
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    feishuConnectorHolder.current = {
+      connectorId: 'conn_http',
+      ownerOpenId: 'ou_owner',
+      appId: 'cli_http',
+      appSecret: 'secret_http',
+    };
+
+    streamTextMock.mockImplementationOnce(() =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'tc-doc-1', toolName: 'feishu_create_doc', input: { title: '我的产物' } }],
+      })
+    );
+
+    const response = await localHandler(
+      agentRequest({
+        artifactContext: {
+          workspaceOpen: true,
+          directory: [{ id: 'a1', type: 'markdown', title: '我的产物' }],
+          focus: { id: 'a1', type: 'markdown', title: '我的产物', content: '产物原文一字不差' },
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const events = await readSseEvents(response);
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown>; toolName?: string } }
+      | undefined;
+    expect(approval?.approval?.toolName).toBe('feishu_create_doc');
+    expect(approval?.approval?.params?.markdown).toBe('产物原文一字不差');
+  });
+});
 });

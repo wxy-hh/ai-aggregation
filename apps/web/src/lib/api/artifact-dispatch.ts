@@ -12,6 +12,8 @@ export interface ArtifactDispatchResponseData {
   summary: string;
   statusCode: number | null;
   truncated: boolean;
+  url?: string;
+  warnings?: string[];
 }
 
 /** 发起无状态 Artifact 一键直发 */

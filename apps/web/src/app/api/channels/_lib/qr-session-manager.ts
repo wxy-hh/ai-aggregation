@@ -78,13 +78,23 @@ function cleanupExpiredSessions(nowMs: number = Date.now()): void {
 export interface QrSessionDeps {
   registerAppFn?: typeof lark.registerApp;
   verifyCredentialsFn?: typeof verifyFeishuAppCredentials;
+  /** 附加官方连接器所需的飞书云文档权限（T7 / ADR-0101；默认 false 保持原有扫码范围） */
+  includeDocsScopes?: boolean;
 }
+
+/** 云文档连接器需要的附加租户权限 */
+const FEISHU_CONNECTOR_DOC_SCOPES = [
+  'drive:drive',
+  'docs:document.content:read',
+  'wiki:node:read',
+] as const;
 
 type RegisterAppOptions = Parameters<typeof lark.registerApp>[0];
 
 /** 构造飞书扫码一键建应用的默认预置权限与事件订阅 */
 function buildFeishuAppRegistrationOptions(
-  existingAppId?: string | null
+  existingAppId: string | null | undefined,
+  includeDocsScopes: boolean
 ): Omit<RegisterAppOptions, 'onQRCodeReady' | 'onStatusChange' | 'signal'> {
   return {
     appPreset: {
@@ -101,6 +111,7 @@ function buildFeishuAppRegistrationOptions(
           'im:message:readonly',
           'im:message.reactions:write_only',
           'im:resource',
+          ...(includeDocsScopes ? [...FEISHU_CONNECTOR_DOC_SCOPES] : []),
         ],
       },
       events: {
@@ -126,6 +137,7 @@ export async function startFeishuQrSession(
   {
     registerAppFn = lark.registerApp,
     verifyCredentialsFn = verifyFeishuAppCredentials,
+    includeDocsScopes = false,
   }: QrSessionDeps = {}
 ): Promise<FeishuQrSessionCreated> {
   cleanupExpiredSessions();
@@ -145,7 +157,7 @@ export async function startFeishuQrSession(
   const sessionId = randomUUID();
   const pairCode = createPairCode();
   const abortController = new AbortController();
-  const regOptions = buildFeishuAppRegistrationOptions(existingBinding?.appId);
+  const regOptions = buildFeishuAppRegistrationOptions(existingBinding?.appId, includeDocsScopes);
 
   return new Promise<FeishuQrSessionCreated>((resolveReady, rejectReady) => {
     let qrResolved = false;

@@ -69,6 +69,10 @@ export interface ToolApprovalPolicy {
     snapshotVersion: number;
     configFingerprint: string;
   };
+  /** 官方连接器标识（携带时跳过飞书群机器人 Webhook 正文接管，正文按连接器自身取源规则处理） */
+  connector?: {
+    provider: string;
+  };
   /** 暂停时的副作用回调（如写入 pending_approval 审计）；失败不应阻断暂停 */
   onPending(ctx: ToolExecutionContext): Promise<void>;
 }

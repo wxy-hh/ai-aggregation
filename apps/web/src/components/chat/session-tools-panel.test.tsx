@@ -15,6 +15,12 @@ vi.mock('@/lib/api/mcp-servers', () => ({
   fetchEnabledMcpTools: vi.fn(),
 }));
 
+vi.mock('@/lib/api/connectors', () => ({
+  fetchEnabledConnectorTools: vi.fn(async () => []),
+}));
+
+import { fetchEnabledConnectorTools } from '@/lib/api/connectors';
+const mockedFetchEnabledConnectorTools = vi.mocked(fetchEnabledConnectorTools);
 const mockedFetchAgentTools = vi.mocked(fetchAgentTools);
 const mockedFetchEnabledMcpTools = vi.mocked(fetchEnabledMcpTools);
 
@@ -369,6 +375,97 @@ describe('SessionToolsPanel 可用工具面板与会话级启停 (ADR-0014 / 工
       expect(within(defaultRow).getByText('需审批')).toBeInTheDocument();
       expect(within(weatherRow).queryByText('需审批')).not.toBeInTheDocument();
       expect(within(mcpRow).getByText('需审批')).toBeInTheDocument();
+    });
+  });
+});
+
+describe('SessionToolsPanel 官方连接器分组', () => {
+  it('传入连接器工具后渲染分组、支持会话级临时关闭开关，且停用可恢复', async () => {
+    const setToolOverrideSpy = vi.fn();
+    useChatStore.setState({ setToolOverride: setToolOverrideSpy, toolOverrides: {} } as never);
+    render(
+      <SessionToolsPanel
+        isMobile={false}
+        userTools={[]}
+        mcpTools={[]}
+        connectorTools={[
+          {
+            provider: 'feishu_docs',
+            modelToolName: 'feishu_read_doc',
+            displayName: '读取飞书文档',
+            description: '读取飞书云文档',
+            requiresApproval: false,
+            serverName: '飞书云文档',
+          },
+        ]}
+      />
+    );
+    fireEvent.click(screen.getByTestId('session-tools-trigger'));
+    await screen.findByText('读取飞书文档');
+    const toggle = screen.getByRole('switch', { name: /读取飞书文档/ });
+    fireEvent.click(toggle);
+    expect(setToolOverrideSpy).toHaveBeenCalledWith('feishu_read_doc', false);
+  });
+
+  it('外部只传 userTools 与 mcpTools（不传 connectorTools）时仍拉取连接器；点击「管理连接器」收起面板', async () => {
+    mockedFetchEnabledConnectorTools.mockReset();
+    const spy = mockedFetchEnabledConnectorTools.mockResolvedValueOnce([
+      {
+        provider: 'feishu_docs',
+        modelToolName: 'feishu_create_doc',
+        displayName: '新建飞书云文档',
+        description: '建文档',
+        requiresApproval: true,
+        serverName: '飞书云文档',
+      },
+    ]);
+    render(<SessionToolsPanel isMobile={false} userTools={[]} mcpTools={[]} />);
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    fireEvent.click(screen.getByTestId('session-tools-trigger'));
+    await screen.findByText('新建飞书云文档');
+    fireEvent.click(screen.getByText('管理连接器'));
+    expect(screen.queryByTestId('session-tools-popover')?.textContent ?? '').not.toContain('管理连接器');
+  });
+
+  it('只传 mcpTools 与 connectorTools（缺 userTools）时仍发起 fetchAgentTools；无连接器时不渲染连接器标题；点管理连接器后弹层关闭', async () => {
+    mockedFetchAgentTools.mockReset();
+    mockedFetchEnabledConnectorTools.mockReset();
+    mockedFetchAgentTools.mockResolvedValue([]);
+    mockedFetchEnabledConnectorTools.mockResolvedValue([]);
+    const { unmount } = render(<SessionToolsPanel isMobile={false} mcpTools={[]} connectorTools={[]} />);
+    await waitFor(() => expect(mockedFetchAgentTools).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByTestId('session-tools-trigger'));
+    await waitFor(() => {
+      expect(screen.getByText('MCP 工具')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('官方连接器')).not.toBeInTheDocument();
+    unmount();
+
+    mockedFetchEnabledConnectorTools.mockResolvedValue([
+      {
+        provider: 'feishu_docs',
+        modelToolName: 'feishu_read_doc',
+        displayName: '读取飞书文档',
+        description: '读取正文',
+        requiresApproval: false,
+        serverName: '飞书云文档',
+      },
+    ]);
+    render(<SessionToolsPanel isMobile={false} userTools={[]} mcpTools={[]} connectorTools={[
+      {
+        provider: 'feishu_docs',
+        modelToolName: 'feishu_read_doc',
+        displayName: '读取飞书文档',
+        description: '读取正文',
+        requiresApproval: false,
+        serverName: '飞书云文档',
+      },
+    ]} />);
+    fireEvent.click(screen.getByTestId('session-tools-trigger'));
+    const manageLink = await screen.findByText('管理连接器');
+    fireEvent.click(manageLink.closest('a')!);
+    await waitFor(() => {
+      expect(screen.queryByText('管理连接器')).not.toBeInTheDocument();
     });
   });
 });

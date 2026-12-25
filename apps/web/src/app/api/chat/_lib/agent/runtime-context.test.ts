@@ -18,10 +18,32 @@ import { createToolRegistry, type AgentToolSpec, type ToolRegistry } from '@/lib
 import { AGENT_MAX_WEBHOOK_CALLS } from './agent-config';
 import { createAgentRuntimeContext } from './runtime-context';
 
-const { executeWebhookToolMock, writeAuditRecordMock } = vi.hoisted(() => ({
+const { executeWebhookToolMock, writeAuditRecordMock, connectorFindUniqueMock, bindingFindUniqueMock } = vi.hoisted(() => ({
   executeWebhookToolMock: vi.fn(),
   writeAuditRecordMock: vi.fn(async () => {}),
+  connectorFindUniqueMock: vi.fn(),
+  bindingFindUniqueMock: vi.fn(),
 }));
+
+vi.mock('@repo/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@repo/db')>();
+  return {
+    ...actual,
+    prisma: {
+      ...actual.prisma,
+      userConnector: { findUnique: connectorFindUniqueMock },
+      userChannelBinding: { findUnique: bindingFindUniqueMock },
+    },
+  };
+});
+
+vi.mock('@/lib/connectors/feishu-docs-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/connectors/feishu-docs-client')>();
+  return {
+    ...actual,
+    decryptFeishuBindingCredentials: () => ({ appId: 'cli_loaded', appSecret: 'secret_loaded' }),
+  };
+});
 
 // 出站执行与审计落库整体替换：本套件只验证运行时装配与计数契约
 vi.mock('@/lib/webhook/executor', () => ({
@@ -586,5 +608,119 @@ describe('MCP 工具装配、策略边界与 dispose 生命周期（工单 04）
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('createAgentRuntimeContext 官方连接器门控 (ADR-0101)', () => {
+  const loaded = {
+    connectorId: 'conn_1',
+    ownerOpenId: 'ou_owner',
+    appId: 'cli_1',
+    appSecret: 'sec_1',
+  };
+
+  it('默认（未显式开启 mountOfficialConnectors）绝不加载也不挂载连接器', async () => {
+    const loader = vi.fn(async () => loaded);
+    const { registry: base } = makeBaseRegistry();
+    const runtime = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: base,
+      loadUserTools: async () => [],
+      loadFeishuConnector: loader,
+    });
+    expect(loader).not.toHaveBeenCalled();
+    expect(runtime.registry.has('feishu_read_doc')).toBe(false);
+    expect(runtime.registry.has('feishu_create_doc')).toBe(false);
+  });
+
+  it('显式开启且已就绪时挂载两个工具；解绑或未启用（加载器返回 null）不挂载', async () => {
+    const { registry: base } = makeBaseRegistry();
+    const ready = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: base,
+      loadUserTools: async () => [],
+      mountOfficialConnectors: true,
+      loadFeishuConnector: async () => loaded,
+    });
+    expect(ready.registry.has('feishu_read_doc')).toBe(true);
+    expect(ready.registry.has('feishu_create_doc')).toBe(true);
+    expect(ready.registry.has('web_fetch')).toBe(true);
+
+    const off = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: base,
+      loadUserTools: async () => [],
+      mountOfficialConnectors: true,
+      loadFeishuConnector: async () => null,
+    });
+    expect(off.registry.has('feishu_read_doc')).toBe(false);
+    expect(off.registry.has('feishu_create_doc')).toBe(false);
+  });
+
+  it('会话级临时停用支持按工具名或 provider 前缀收窄', async () => {
+    const { registry: base } = makeBaseRegistry();
+    const runtime = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: base,
+      loadUserTools: async () => [],
+      mountOfficialConnectors: true,
+      disabledToolKeys: ['feishu_create_doc'],
+      loadFeishuConnector: async () => loaded,
+    });
+    expect(runtime.registry.has('feishu_read_doc')).toBe(true);
+    expect(runtime.registry.has('feishu_create_doc')).toBe(false);
+  });
+
+  it('加载异常只告警降级，不阻断对话', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registry: base } = makeBaseRegistry();
+    const runtime = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: base,
+      loadUserTools: async () => [],
+      mountOfficialConnectors: true,
+      loadFeishuConnector: async () => {
+        throw new Error('db down');
+      },
+    });
+    expect(runtime.registry.has('feishu_read_doc')).toBe(false);
+    expect(runtime.registry.has('web_fetch')).toBe(true);
+    warnSpy.mockRestore();
+  });
+});
+
+describe('默认 loadFeishuConnector 的数据库过滤分支', () => {
+  it('启用标记关闭、绑定未连接、缺 externalUserId、无绑定均返回 null（不挂载）', async () => {
+    const combos: Array<[{ enabled: boolean } | null, { status: string; externalUserId: string | null } | null]> = [
+      [null, { status: 'connected', externalUserId: 'ou_1' }],
+      [{ enabled: false }, { status: 'connected', externalUserId: 'ou_1' }],
+      [{ enabled: true }, null],
+      [{ enabled: true }, { status: 'pending_approval', externalUserId: 'ou_1' }],
+      [{ enabled: true }, { status: 'connected', externalUserId: null }],
+    ];
+    for (const [conn, bind] of combos) {
+      connectorFindUniqueMock.mockResolvedValueOnce(conn);
+      bindingFindUniqueMock.mockResolvedValueOnce(bind);
+      const runtime = await createAgentRuntimeContext({
+        userId: 'u1',
+        baseRegistry: makeBaseRegistry().registry,
+        loadUserTools: async () => [],
+        mountOfficialConnectors: true,
+      });
+      expect(runtime.registry.has('feishu_read_doc')).toBe(false);
+    }
+  });
+
+  it('启用且绑定已连接有标识时通过默认加载器挂载工具', async () => {
+    connectorFindUniqueMock.mockResolvedValueOnce({ id: 'c-def', enabled: true });
+    bindingFindUniqueMock.mockResolvedValueOnce({ status: 'connected', externalUserId: 'ou_def' });
+    const runtime = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: makeBaseRegistry().registry,
+      loadUserTools: async () => [],
+      mountOfficialConnectors: true,
+    });
+    expect(runtime.registry.has('feishu_create_doc')).toBe(true);
+    expect(runtime.registry.has('feishu_read_doc')).toBe(true);
   });
 });

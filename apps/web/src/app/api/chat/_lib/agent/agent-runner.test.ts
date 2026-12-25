@@ -15,6 +15,17 @@ import {
 } from '../testing/mock-ai-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+const auditCreateMock = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock('@repo/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@repo/db')>();
+  return {
+    ...actual,
+    prisma: {
+      ...actual.prisma,
+      connectorAuditRecord: { create: auditCreateMock },
+    },
+  };
+});
 import type { WireMessage } from '@repo/shared';
 import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
 import { createToolRegistry } from '@/lib/agent/registry';
@@ -3904,3 +3915,492 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
 });
 
 
+
+describe('官方连接器建文档审批正文取源 (ADR-0101 决策 4)', () => {
+  function makeConnectorCreateTool(executeSpy = vi.fn(async () => ({ ok: true, contentForModel: 'created', summaryForDisplay: 'ok' }))): AgentToolSpec {
+    return {
+      name: 'feishu_create_doc',
+      displayName: '新建飞书云文档',
+      description: '新建飞书文档',
+      parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+      approval: {
+        toolId: 'conn_1',
+        host: 'open.feishu.cn',
+        connector: { provider: 'feishu_docs' },
+        onPending: vi.fn(async () => {}),
+      },
+      execute: executeSpy,
+    };
+  }
+
+  async function runCreate(input: {
+    params: Record<string, unknown>;
+    artifactContext?: unknown;
+    messages?: WireMessage[];
+  }) {
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const executeSpy = vi.fn(async () => ({ ok: true, contentForModel: 'created', summaryForDisplay: 'ok' }));
+    const registry = createToolRegistry([makeConnectorCreateTool(executeSpy)]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c-doc', toolName: 'feishu_create_doc', input: input.params }],
+      })
+    );
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: input.messages ?? [{ role: 'user', content: '把上面的内容存到飞书文档' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-doc',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        enablePlanning: false,
+        connectorSourceContext: { artifactContext: input.artifactContext },
+      })
+    );
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown>; host?: string; token?: string } }
+      | undefined;
+    return { events, approval: approval?.approval, executeSpy };
+  }
+
+  it('连接器建文档审批凭证 hasPendingSteps 为 true（不走 Fast Finish，让模型在收尾回复链接）', async () => {
+    const { approval } = await runCreate({
+      params: { title: '报告', markdown: '正文' },
+      messages: [{ role: 'user', content: '建文档' }],
+    });
+    expect(approval).toBeDefined();
+    const token = (approval as { token?: string })?.token;
+    expect(token).toBeTruthy();
+    const payload = JSON.parse(Buffer.from(token!.split('.')[0], 'base64url').toString('utf8')) as { p?: number };
+    expect(payload.p).toBe(1);
+  });
+
+  it('markdown 留空且工作台有聚焦产物时填入产物全文，不进群消息摘要接管、不执行工具', async () => {
+    const content = '# 我的报告\n\n完整原文，不应被提炼成三条要点。';
+    const { approval, executeSpy, events } = await runCreate({
+      params: { title: '我的报告' },
+      artifactContext: {
+        workspaceOpen: true,
+        directory: [{ id: 'a1', type: 'markdown', title: '我的报告' }],
+        focus: { id: 'a1', type: 'markdown', title: '我的报告', content },
+      },
+      messages: [{ role: 'assistant', content: '报告已生成。' }],
+    });
+    expect(approval).toBeDefined();
+    expect(approval?.params?.markdown).toBe(content);
+    expect(executeSpy).not.toHaveBeenCalled();
+    expect(generateTextMock).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === 'text-delta' && String((e as { text?: string }).text).includes('已取消'))).toBe(false);
+  });
+
+  it('会话有产物但工作台关闭时不签发审批凭证，并发出明确原因文本', async () => {
+    const { approval, executeSpy, events } = await runCreate({
+      params: { title: '报告' },
+      artifactContext: { workspaceOpen: false, directory: [{ id: 'a1', type: 'markdown', title: '报告' }] },
+      messages: [{ role: 'assistant', content: '报告已在右侧生成，请查看。' }],
+    });
+    expect(approval).toBeUndefined();
+    expect(executeSpy).not.toHaveBeenCalled();
+    const texts = events.filter((e) => e.type === 'text-delta').map((e) => String((e as { text?: string }).text)).join('');
+    expect(texts).toContain('发送到');
+  });
+
+  it('会话无产物时取最近一条助手回复填入正文', async () => {
+    const { approval } = await runCreate({
+      params: { title: '总结' },
+      artifactContext: undefined,
+      messages: [
+        { role: 'user', content: '总结索引' },
+        { role: 'assistant', content: '索引是加速查询的数据结构。' },
+        { role: 'user', content: '存到飞书' },
+      ],
+    });
+    expect(approval?.params?.markdown).toBe('索引是加速查询的数据结构。');
+  });
+
+  it('模型显式给出非空 markdown 时原样使用，不取源覆盖', async () => {
+    const { approval } = await runCreate({
+      params: { title: '新整理', markdown: '## 本轮整理结果\n要点 A' },
+      artifactContext: {
+        workspaceOpen: true,
+        directory: [{ id: 'a1', type: 'markdown', title: '报告' }],
+        focus: { id: 'a1', type: 'markdown', title: '报告', content: '其它产物内容' },
+      },
+    });
+    expect(approval?.params?.markdown).toBe('## 本轮整理结果\n要点 A');
+  });
+
+
+  it('连接器因取源失败中止时：不发审批凭证、不把任务置为等待审批挂起，终止后续模型循环', async () => {
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const registry = createToolRegistry([
+      {
+        name: 'feishu_create_doc',
+        description: '建文档',
+        parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+        approval: {
+          toolId: 'c1',
+          host: 'open.feishu.cn',
+          connector: { provider: 'feishu_docs' },
+          onPending: async () => {},
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    const onFinishAbortMock = vi.fn(
+      async (fact: { toolCalls?: Array<{ id: string; status: string }> }) => ({
+        type: 'stream_end' as const,
+        outcome: 'success' as const,
+        toolCalls: fact.toolCalls,
+      })
+    );
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({ toolCalls: [{ toolCallId: 'c-doc', toolName: 'feishu_create_doc', input: { title: 'T' } }] })
+    );
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '存到飞书' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-plan',
+        runtime: await testRuntime(registry),
+        onFinish: onFinishAbortMock,
+        enablePlanning: false,
+        connectorSourceContext: {
+          artifactContext: { workspaceOpen: false, directory: [{ id: 'a1', type: 'markdown', title: '报告' }] },
+        },
+      })
+    );
+    expect(onFinishAbortMock).toHaveBeenCalledTimes(1);
+    const recordedCalls = onFinishAbortMock.mock.calls[0][0].toolCalls ?? [];
+    expect(recordedCalls).toHaveLength(1);
+    expect(recordedCalls[0].status).toBe('failed');
+    expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+    // 只调用了 1 次模型（暂停后取消等待、不再续跑决策循环）；若 pausedForApproval 未复位会续跑第 2 次
+    expect(streamTextMock).toHaveBeenCalledTimes(1);
+    const texts = events.filter((e) => e.type === 'text-delta').map((e) => String((e as { text?: string }).text)).join('');
+    expect(texts).toContain('这次新建飞书文档未执行');
+    });
+
+  it('多步计划（含前置非审批工具）下连接器取源失败中止：记录项标 failed 且运行步骤标 failed', async () => {
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-doc',
+      title: '建文档计划',
+      steps: [
+        { id: 's1', title: '读取资料', status: 'pending' },
+        { id: 's2', title: '写入飞书文档', status: 'pending' },
+        { id: 's3', title: '未执行的后续步骤', status: 'pending' },
+      ],
+    });
+    const executeDoc = vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' }));
+    const registry = createToolRegistry([
+      {
+        name: 'feishu_create_doc',
+        description: '建文档',
+        parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+        approval: {
+          toolId: 'c1',
+          host: 'open.feishu.cn',
+          connector: { provider: 'feishu_docs' },
+          onPending: async () => {},
+        },
+        execute: executeDoc,
+      },
+      {
+        name: 'web_search',
+        description: '搜索',
+        parameters: z.object({ query: z.string() }),
+        execute: vi.fn(async () => ({ ok: true, contentForModel: '资料', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    // 首轮先调非审批搜索工具保住多步计划，次轮再发起需审批的飞书写调用
+    streamTextMock.mockImplementationOnce(() =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c-search', toolName: 'web_search', input: { query: '飞书' } }],
+      })
+    ).mockImplementationOnce(() =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'c-doc', toolName: 'feishu_create_doc', input: { title: 'T' } }],
+      })
+    ).mockImplementation(() =>
+      makeFakeResult({ textParts: ['已说明未能创建。'] })
+    );
+
+    const onFinishMock = vi.fn(async (fact: { toolCalls?: Array<{ id: string; status: string; summary: string }> }) => ({
+      type: 'stream_end',
+      outcome: 'success' as const,
+      ...(fact.toolCalls ? { toolCalls: fact.toolCalls } : {}),
+    }));
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '查一下再存到飞书' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-plan',
+        runtime: await testRuntime(registry),
+        onFinish: onFinishMock as never,
+        enablePlanning: true,
+        disableEvaluator: true,
+        connectorSourceContext: {
+          artifactContext: { workspaceOpen: false, directory: [{ id: 'a1', type: 'markdown', title: '报告' }] },
+        },
+      })
+    );
+
+    expect(executeDoc).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+    expect(onFinishMock).toHaveBeenCalledTimes(1);
+    const factCalls = onFinishMock.mock.calls[0][0].toolCalls ?? [];
+    const docCall = factCalls.find((c) => c.id === 'c-doc');
+    expect(docCall?.status).toBe('failed');
+    expect(docCall?.summary).toContain('这次新建飞书文档未执行');
+
+    const planUpdates = events.filter((e) => e.type === 'plan_step_update') as Array<{ stepId: string; status: string; summary?: string }>;
+    const failedReasonUpdates = planUpdates.filter((u) => u.summary?.includes('这次新建飞书文档未执行'));
+    expect(failedReasonUpdates.map((u) => u.stepId)).toEqual(['s2']);
+    expect(planUpdates.some((u) => u.status === 'skipped')).toBe(true);
+    // 关键反例：取源失败中止绝不能让写入文档的步骤 s2 标记为 completed（若 pausedForApproval 被改为 true，后续收尾分支不执行或标记行为改变）
+    expect(planUpdates.some((u) => u.stepId === 's2' && u.status === 'completed')).toBe(false);
+  });
+
+
+  it('普通飞书群推送（host 为 open.feishu.cn 且无 connector 标识）仍进入群消息正文接管', async () => {
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    generateTextMock.mockResolvedValueOnce({ text: '1. 第一条要点\n2. 第二条要点' } as never);
+    const registry = createToolRegistry([
+      {
+        name: 'wh_feishu_push',
+        description: '推送',
+        parameters: z.object({ text: z.string().optional() }),
+        approval: { toolId: 'wh1', host: 'open.feishu.cn', onPending: async () => {} },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({ toolCalls: [{ toolCallId: 'c-wh', toolName: 'wh_feishu_push', input: { text: '' } }] })
+    );
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '推一下' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-wh',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        enablePlanning: false,
+        feishuPushSource: { title: '标题', content: '## 要点\n详细内容' },
+      })
+    );
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown> } }
+      | undefined;
+    expect(approval).toBeDefined();
+    // 未走群消息摘要接管时 text 会保持空串
+    expect(String(approval?.approval?.params?.text ?? '')).toContain('第一条要点');
+  });
+
+  it('非飞书域名工具即使携带 feishuPayloadMode 或 text 参数也不进入飞书群消息接管', async () => {
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const registry = createToolRegistry([
+      {
+        name: 'wh_other',
+        description: '其它域推送',
+        parameters: z.object({ text: z.string() }),
+        approval: { toolId: 'w2', host: 'api.example.com', feishuPayloadMode: 'plain_text', onPending: async () => {} },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    const longText = '这是非飞书域名工具的超长正文，必须原样保留不被摘要改写。'.repeat(40);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({ toolCalls: [{ toolCallId: 'c-w2', toolName: 'wh_other', input: { text: longText } }] })
+    );
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '发出去' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-w2',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        enablePlanning: false,
+      })
+    );
+    const approval = events.find((e) => e.type === 'tool_approval_request') as
+      | { approval?: { params?: Record<string, unknown> } }
+      | undefined;
+    expect(approval?.approval?.params?.text).toBe(longText);
+  });
+
+  it('F6: 连接器取源阻断时补写 blocked 审计，且 onFinish 结算 outcome 不为 success（无其它产出时）', async () => {
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    auditCreateMock.mockClear();
+    const onFinishMock = vi.fn(async (fact: { outcome?: string; toolCalls?: Array<{ id: string; status: string }> }) => ({ type: 'stream_end' as const, outcome: fact.outcome ?? 'success' as const }));
+    const registry = createToolRegistry([
+      {
+        name: 'feishu_create_doc',
+        description: '建文档',
+        parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+        approval: {
+          toolId: 'c1',
+          host: 'open.feishu.cn',
+          connector: { provider: 'feishu_docs' },
+          onPending: async () => {},
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    streamTextMock.mockImplementation(() =>
+      makeFakeResult({ toolCalls: [{ toolCallId: 'c-f6', toolName: 'feishu_create_doc', input: { title: 'T' } }] })
+    );
+    await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '存到飞书' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-f6',
+        runtime: await testRuntime(registry),
+        onFinish: onFinishMock as never,
+        enablePlanning: false,
+        connectorSourceContext: {
+          artifactContext: { workspaceOpen: false, directory: [{ id: 'a1', type: 'markdown', title: '报告' }] },
+        },
+      })
+    );
+    expect(auditCreateMock).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ outcome: 'blocked' }) }));
+    expect(onFinishMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('本轮其它工具调用全部失败（无 success 记录）时连接器取源阻断同样复位产出标记为 failed 结算', async () => {
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const onFinishMock = vi.fn(async (fact: { outcome?: string; toolCalls?: Array<{ id: string; status: string }> }) => ({ type: 'stream_end' as const, outcome: fact.outcome ?? 'success' as const }));
+    const registry = createToolRegistry([
+      {
+        name: 'failing_search',
+        description: '必失败的搜索',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async () => ({ ok: false, contentForModel: '搜索失败', summaryForDisplay: '失败' })),
+      },
+      {
+        name: 'feishu_create_doc',
+        description: '建文档',
+        parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+        approval: {
+          toolId: 'c1',
+          host: 'open.feishu.cn',
+          connector: { provider: 'feishu_docs' },
+          onPending: async () => {},
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    streamTextMock
+      .mockImplementationOnce(() =>
+        makeFakeResult({ toolCalls: [{ toolCallId: 'c-fail', toolName: 'failing_search', input: { q: 'x' } }] })
+      )
+      .mockImplementation(() =>
+        makeFakeResult({ toolCalls: [{ toolCallId: 'c-doc2', toolName: 'feishu_create_doc', input: { title: 'T' } }] })
+      );
+    await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '搜一下并存到飞书' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-f6b',
+        runtime: await testRuntime(registry),
+        onFinish: onFinishMock as never,
+        enablePlanning: false,
+        disableEvaluator: true,
+        connectorSourceContext: {
+          artifactContext: { workspaceOpen: false, directory: [{ id: 'a1', type: 'markdown', title: '报告' }] },
+        },
+      })
+    );
+    expect(onFinishMock.mock.calls[0][0].toolCalls!.some((t: { id: string; status: string }) => t.id === 'c-fail' && t.status === 'failed')).toBe(true);
+    expect(onFinishMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed' }));
+  });
+
+  it('本轮已有其它成功工具产出时，连接器取源阻断保留 toolProducedOutput（不误判整轮无产出）', async () => {
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+    const onFinishMock = vi.fn(async (fact: { outcome?: string; toolCalls?: Array<{ id: string; status: string }> }) => ({ type: 'stream_end' as const, outcome: fact.outcome ?? 'success' as const }));
+    const registry = createToolRegistry([
+      {
+        name: 'ok_search',
+        description: '正常搜索',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async () => ({ ok: true, contentForModel: '搜索成功内容', summaryForDisplay: '成功' })),
+      },
+      {
+        name: 'feishu_create_doc',
+        description: '建文档',
+        parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+        approval: {
+          toolId: 'c1',
+          host: 'open.feishu.cn',
+          connector: { provider: 'feishu_docs' },
+          onPending: async () => {},
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      },
+    ]);
+    streamTextMock
+      .mockImplementationOnce(() =>
+        makeFakeResult({ toolCalls: [{ toolCallId: 'c-ok', toolName: 'ok_search', input: { q: 'x' } }] })
+      )
+      .mockImplementation(() =>
+        makeFakeResult({ toolCalls: [{ toolCallId: 'c-doc3', toolName: 'feishu_create_doc', input: { title: 'T' } }] })
+      );
+    await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '搜一下并存到飞书' }],
+        stepOutputLimit: 4096,
+        signal: new AbortController().signal,
+        errorId: 'e-f6c',
+        runtime: await testRuntime(registry),
+        onFinish: onFinishMock as never,
+        enablePlanning: false,
+        disableEvaluator: true,
+        connectorSourceContext: {
+          artifactContext: { workspaceOpen: false, directory: [{ id: 'a1', type: 'markdown', title: '报告' }] },
+        },
+      })
+    );
+    const fact = onFinishMock.mock.calls[0][0];
+    expect(fact.toolCalls!.some((t: { id: string; status: string }) => t.id === 'c-ok' && t.status === 'success')).toBe(true);
+    expect(fact.toolCalls!.some((t: { id: string; status: string }) => t.id === 'c-doc3' && t.status === 'failed')).toBe(true);
+  });
+});

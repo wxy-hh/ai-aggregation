@@ -53,9 +53,12 @@ export async function fetchChannelsOverview(): Promise<ChannelsOverviewResponse>
 }
 
 /** 发起飞书扫码一键建应用会话 */
-export async function createFeishuQrSession(): Promise<FeishuQrSessionCreated> {
+export async function createFeishuQrSession(options?: {
+  includeDocsScopes?: boolean;
+}): Promise<FeishuQrSessionCreated> {
   const res = await authFetch('/api/channels/feishu/qr-session', {
     method: 'POST',
+    ...(options?.includeDocsScopes ? { body: JSON.stringify({ includeDocsScopes: true }) } : {}),
   });
   return parseChannelResponse<FeishuQrSessionCreated>(res, '获取飞书授权二维码失败');
 }

@@ -90,6 +90,8 @@ export interface ChatHandlerConfig {
   mcpClientOptions?: AgentRuntimeContextOptions['mcpClientOptions'];
   /** MCP 调用审计写入注入点 */
   mcpCallAudit?: AgentRuntimeContextOptions['mcpCallAudit'];
+  /** 官方连接器（飞书云文档）加载注入点（测试替身；仅网页端对话挂载） */
+  getFeishuConnector?: AgentRuntimeContextOptions['loadFeishuConnector'];
   /**
    * 智能体运行环境探针函数（ADR-0060）：
    * 校验凭据与最低配额（4,096 tokens），不满足时平滑降级为极速对话。
@@ -368,6 +370,9 @@ export function createChatHandler(config: ChatHandlerConfig) {
             createMcpClient: config.createMcpClient,
             mcpClientOptions: config.mcpClientOptions,
             mcpCallAudit: config.mcpCallAudit,
+            // 只有网页对话显式挂载官方连接器（飞书机器人内网执行路径不开启，ADR-0101）
+            mountOfficialConnectors: true,
+            loadFeishuConnector: config.getFeishuConnector,
             capabilityPack: activeCapabilityPack?.key,
             disabledToolKeys,
           },
@@ -526,6 +531,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           trace: agentTrace ?? undefined,
           artifactContextPrompt: artifactResolution?.text,
           feishuPushSource,
+          connectorSourceContext: { artifactContext },
           approvalScope,
           ...(approvalResume && verifiedResume
             ? {

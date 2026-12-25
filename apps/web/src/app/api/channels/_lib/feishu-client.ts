@@ -48,14 +48,15 @@ export interface FeishuClientDeps {
   fetchFn?: typeof fetch;
 }
 
-/**
- * 获取 tenant_access_token 并探测机器人身份：
- * 命中个人版租户拦截码 21001 时立即阻断并返回明确中文提示。
- */
-export async function verifyFeishuAppCredentials(
+export type FeishuTenantTokenResult =
+  | { ok: true; tenantAccessToken: string }
+  | { ok: false; code: number; error: string; pendingApproval?: boolean };
+
+/** 仅获取 tenant_access_token（带个人版 21001 与待审批判定，供连接器与凭证校验共用） */
+export async function getFeishuTenantAccessToken(
   credentials: FeishuAppCredentials,
   { fetchFn = fetch }: FeishuClientDeps = {}
-): Promise<VerifyFeishuCredentialsResult> {
+): Promise<FeishuTenantTokenResult> {
   try {
     const tokenRes = await fetchFn(
       `${FEISHU_API_BASE}/auth/v3/tenant_access_token/internal`,
@@ -76,12 +77,7 @@ export async function verifyFeishuAppCredentials(
     };
 
     if (isFeishuPersonalTenantError(tokenJson.code)) {
-      return {
-        ok: false,
-        code: 21001,
-        pendingApproval: false,
-        error: FEISHU_PERSONAL_TENANT_ERROR_MESSAGE,
-      };
+      return { ok: false, code: 21001, pendingApproval: false, error: FEISHU_PERSONAL_TENANT_ERROR_MESSAGE };
     }
 
     if (!tokenRes.ok || tokenJson.code !== 0 || !tokenJson.tenant_access_token) {
@@ -102,10 +98,32 @@ export async function verifyFeishuAppCredentials(
       };
     }
 
+    return { ok: true, tenantAccessToken: tokenJson.tenant_access_token };
+  } catch (error) {
+    return {
+      ok: false,
+      code: -1,
+      error: `连接飞书开放平台失败：${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+/**
+ * 获取 tenant_access_token 并探测机器人身份：
+ * 命中个人版租户拦截码 21001 时立即阻断并返回明确中文提示。
+ */
+export async function verifyFeishuAppCredentials(
+  credentials: FeishuAppCredentials,
+  { fetchFn = fetch }: FeishuClientDeps = {}
+): Promise<VerifyFeishuCredentialsResult> {
+  const tokenResult = await getFeishuTenantAccessToken(credentials, { fetchFn });
+  if (!tokenResult.ok) return tokenResult;
+
+  try {
     const botRes = await fetchFn(`${FEISHU_API_BASE}/bot/v3/info`, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${tokenJson.tenant_access_token}`,
+        Authorization: `Bearer ${tokenResult.tenantAccessToken}`,
       },
     });
     const botJson = (await botRes.json().catch(() => ({}))) as {
@@ -143,7 +161,7 @@ export async function verifyFeishuAppCredentials(
 
     return {
       ok: true,
-      tenantAccessToken: tokenJson.tenant_access_token,
+      tenantAccessToken: tokenResult.tenantAccessToken,
       botName: botJson.bot?.app_name,
     };
   } catch (error) {

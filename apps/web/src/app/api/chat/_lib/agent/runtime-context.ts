@@ -19,6 +19,11 @@ import { createToolRegistry, type ToolRegistry } from '@/lib/agent/registry';
 import { createMcpClientManager } from '@/lib/agent/mcp/client';
 import { createUserWebhookToolsSnapshot } from './tools/user-webhook';
 import {
+  createUserConnectorToolsSnapshot,
+  type LoadedFeishuConnector,
+} from './tools/user-connectors';
+import { decryptFeishuBindingCredentials } from '@/lib/connectors/feishu-docs-client';
+import {
   createUserMcpToolsSnapshot,
   defaultLoadMcpServers,
   type LoadedMcpServerBundle,
@@ -55,6 +60,10 @@ export interface AgentRuntimeContextOptions {
   loadUserTools?: (userId: string) => Promise<UserWebhookTool[]>;
   /** 用户 MCP 配置与快照加载注入点，缺省走数据库查询 */
   loadMcpServers?: (userId: string) => Promise<LoadedMcpServerBundle[]>;
+  /** 是否挂载官方连接器（默认 false：只有网页端对话显式开启，飞书机器人入站与调试调用不开启） */
+  mountOfficialConnectors?: boolean;
+  /** 加载已启用且凭证就绪的飞书文档连接器；缺省查数据库 */
+  loadFeishuConnector?: (userId: string) => Promise<LoadedFeishuConnector | null>;
   /** 运行内 MCP 客户端创建注入点，缺省为受控 McpClientManager */
   createMcpClient?: () => McpRunClient;
   /** MCP 客户端调用额外选项（仅受控测试服务注入，生产不传） */
@@ -105,6 +114,30 @@ async function defaultHasKnowledgeBases(userId: string): Promise<boolean> {
  *
  * 异步：内部可能发起数据库查询；任何加载异常均被吞掉并降级（不向外抛）。
  */
+/** 默认从数据库加载已启用且飞书绑定已连接、有本人标识的飞书文档连接器 */
+async function defaultLoadFeishuConnector(
+  userId: string
+): Promise<LoadedFeishuConnector | null> {
+  const [connector, binding] = await Promise.all([
+    prisma.userConnector.findUnique({
+      where: { userId_provider: { userId, provider: 'feishu_docs' } },
+    }),
+    prisma.userChannelBinding.findUnique({
+      where: { userId_channelType: { userId, channelType: 'feishu' } },
+    }),
+  ]);
+  if (!connector?.enabled || !binding || binding.status !== 'connected' || !binding.externalUserId) {
+    return null;
+  }
+  const creds = decryptFeishuBindingCredentials(binding);
+  return {
+    connectorId: connector.id,
+    ownerOpenId: binding.externalUserId,
+    appId: creds.appId,
+    appSecret: creds.appSecret,
+  };
+}
+
 export async function createAgentRuntimeContext(
   options: AgentRuntimeContextOptions
 ): Promise<AgentRuntimeContext> {
@@ -116,6 +149,8 @@ export async function createAgentRuntimeContext(
     createMcpClient,
     mcpClientOptions,
     mcpCallAudit,
+    mountOfficialConnectors = false,
+    loadFeishuConnector = defaultLoadFeishuConnector,
     baseRegistry,
     capabilityPack,
     disabledToolKeys,
@@ -245,6 +280,25 @@ export async function createAgentRuntimeContext(
           hasMountedTools: false,
         };
 
+  // 3.2 官方连接器：默认关闭，仅网页端对话显式开启（ADR-0101）
+  let connectorBaseRegistry = mcpSnapshot.registry;
+  if (mountOfficialConnectors && !excludeExternalTools) {
+    try {
+      const loadedFeishu = await loadFeishuConnector(userId);
+      if (loadedFeishu) {
+        connectorBaseRegistry = createUserConnectorToolsSnapshot([loadedFeishu], mcpSnapshot.registry, {
+          disabledKeys: disabledSet,
+        }).registry;
+      }
+    } catch (error) {
+      console.warn('[chat] 加载官方连接器失败，按无连接器工具继续', {
+        errorId,
+        userId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   let disposePromise: Promise<void> | null = null;
   const dispose = (): Promise<void> => {
     if (disposePromise) return disposePromise;
@@ -267,7 +321,7 @@ export async function createAgentRuntimeContext(
 
   // 4. 窄接口暴露：注册表给编排器，观测元数据给完成态结算，dispose 给运行结束与提前退出路径
   return {
-    registry: mcpSnapshot.registry,
+    registry: connectorBaseRegistry,
     finishMetadata: () => ({
       webhookCalls: snapshot.getWebhookCallsCount(),
       mcpCalls: mcpSnapshot.getMcpCallsCount(),

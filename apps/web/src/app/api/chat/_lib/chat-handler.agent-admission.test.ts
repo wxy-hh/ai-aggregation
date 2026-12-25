@@ -940,6 +940,15 @@ describe('Agent 准入收拢与运行时所有权交接（ADR-0073）', () => {
       expect(mcpCloseMock).toHaveBeenCalledTimes(1);
     });
 
+    it('点名未启用的官方连接器工具（feishu_create_doc）同样拒绝且不扣费', async () => {
+      const handler = buildHandler({ probe: true });
+      const response = await handler(agentRequest({ mentionedToolNames: ['feishu_create_doc'] }));
+      expect(response.status).toBe(400);
+      const json = await response.json();
+      expect(json.code).toBe('MENTIONED_TOOL_UNAVAILABLE');
+      expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    });
+
     it('点名工具已在注册表挂载且准入通过时正常运行', async () => {
       streamTextMock.mockReturnValue(makeFakeResult(['已按点名执行。']));
       const handler = buildHandler({ probe: true });

@@ -110,6 +110,8 @@ import {
 } from './agent-config';
 import { isZodParameters, type ToolRegistry } from '@/lib/agent/registry';
 import { formatMentionedToolsPrompt } from '@/lib/agent/tool-mentions';
+import { prisma } from '@repo/db';
+import { resolveConnectorDocBody } from '@/lib/connectors/source-body';
 import type { ObservabilityTrace } from '@/lib/observability/langfuse-client';
 import type { AgentRuntimeScope } from './runtime-scope';
 
@@ -163,6 +165,10 @@ export interface AgentRunOptions {
   feishuPushSource?: {
     title: string;
     content: string;
+  };
+  /** 官方连接器建文档取源上下文（仅连接器审批使用；ADR-0101 决策 4） */
+  connectorSourceContext?: {
+    artifactContext?: unknown;
   };
   /** 是否开启前置规划阶段（ADR-0038 / AGENT-PLAN-DAG，默认 true） */
   enablePlanning?: boolean;
@@ -373,6 +379,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       let roundIndex = 0;
       // 是否因写操作等待用户审批而暂停（ADR-0041）：暂停时计划保持原状，不收敛为完成
       let pausedForApproval = false;
+      let blockedBeforeIssue = false;
       // Fast Path 计划事件缓冲（ADR-0082）：规划照常在决策前完成以保住步骤推进，
       // 但 plan_created / 首步 running / 首轮 step_update 先缓存；首轮决策后若因审批暂停则丢弃，
       // 否则按序 flush。这样单步写操作不展示假计划，多步任务的步骤推进与事件顺序不受影响。
@@ -401,6 +408,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           feishuHasBodyTemplate?: boolean;
           feishuHasTitleParam?: boolean;
           mcp?: { serverId: string; snapshotVersion: number; configFingerprint: string };
+          connector?: { provider: string };
           summary: string;
           durationMs?: number;
         } | null;
@@ -556,7 +564,62 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           // 渲染先于凭证签发——改写后的 params 进入参数哈希，审批卡预览与实发同源。
           // 渲染不出合格正文或渲染后超过飞书 20 KB 硬上限时不签发凭证、显式阻止推送，绝不静默透传模型原文。
           let finalParams = info.params;
-          const feishuMode: FeishuPayloadMode | null = isFeishuWebhookHost(info.host)
+          const isConnectorApproval = Boolean(info.connector);
+          if (isConnectorApproval) {
+            // 连接器建文档：按 ADR-0101 决策 4 取原文；参数名固定为 markdown，绝不进入群消息摘要接管
+            const candidateMarkdown = typeof info.params.markdown === 'string' ? info.params.markdown : '';
+            if (!candidateMarkdown.trim()) {
+              const resolved = resolveConnectorDocBody({
+                artifactContext: options.connectorSourceContext?.artifactContext,
+                messages: options.messages,
+              });
+              if (!resolved.ok) {
+                blockedBeforeIssue = true;
+                try {
+                  await prisma.connectorAuditRecord.create({
+                    data: {
+                      userId: options.userId,
+                      provider: 'feishu_docs',
+                      action: 'create',
+                      outcome: 'blocked',
+                      errorKind: 'source_unavailable',
+                      durationMs: 0,
+                    },
+                  });
+                } catch (auditErr) {
+                  console.warn('[agent] 连接器阻断审计写入失败:', auditErr);
+                }
+                const reasonText = `这次新建飞书文档未执行：${resolved.reason}`;
+                controller.enqueue(
+                  encodeSseEvent({
+                    type: 'tool_result',
+                    callId: info.callId,
+                    name: info.toolName,
+                    status: 'failed',
+                    summary: reasonText,
+                  })
+                );
+                const recordedIndex = recordedToolCalls.findIndex((c) => c.id === info.callId);
+                if (recordedIndex >= 0) {
+                  recordedToolCalls[recordedIndex] = {
+                    ...recordedToolCalls[recordedIndex],
+                    status: 'failed',
+                    summary: reasonText,
+                  };
+                }
+                emitText(reasonText);
+                if (currentPlan) {
+                  const runningStep = currentPlan.steps.find((s) => s.status === 'running');
+                  if (runningStep) emitStepUpdate(runningStep.id, 'failed', reasonText);
+                }
+                pausedForApproval = false;
+                return;
+              }
+              finalParams = { ...info.params, markdown: resolved.markdown };
+            }
+          }
+
+          const feishuMode: FeishuPayloadMode | null = !isConnectorApproval && isFeishuWebhookHost(info.host)
             ? info.feishuPayloadMode
               ? info.feishuPayloadMode
               : typeof info.params.content === 'string'
@@ -689,7 +752,10 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             toolId: info.toolId,
             host: info.host,
             params: finalParams,
-            hasPendingSteps: computeHasPendingSteps(currentPlan),
+            // 连接器建文档必须让模型在收尾把链接与结果总结给用户（Fast Finish 会直接跳过总结导致用户拿不到链接）
+            hasPendingSteps: isConnectorApproval
+              ? true
+              : computeHasPendingSteps(currentPlan),
             ...(info.mcp ? { mcp: info.mcp } : {}),
           });
           controller.enqueue(
@@ -950,6 +1016,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                           configFingerprint: mcpApproval.configFingerprint,
                         },
                       }
+                    : {}),
+                  ...(outcome.pendingApproval.connector
+                    ? { connector: outcome.pendingApproval.connector }
                     : {}),
                   summary: outcome.summaryForDisplay,
                   ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}), // qa-mutate-ignore: 可选展示元数据，非核心行为
@@ -1501,7 +1570,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
         // 判定是否有产出（正文或工具交付产物任一存在）
         const produced = hasOutput();
-        const finalOutcome: StreamCompletionFact['outcome'] = !produced
+        const finalOutcome: StreamCompletionFact['outcome'] = blockedBeforeIssue && !recordedToolCalls.some((c) => c.status === 'success')
+          ? 'failed'
+          : !produced
           ? 'failed'
           : isTruncated
             ? 'partial'

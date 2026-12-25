@@ -406,4 +406,58 @@ describe('ApprovalCard 单卡闭环 (A1) 与飞书就地编辑/补发 (B1 / ADR-
     const resendRecord = screen.getByTestId('approval-resend-record');
     expect(resendRecord.textContent).not.toContain('NaN');
   });
+
+  it('连接器建文档成功回执展示真实摘要，摘要为空时回退为已创建文案且不显示群重发按钮', () => {
+    const { rerender } = render(
+      <ApprovalCard
+        approval={{
+          ...baseApproval,
+          toolName: 'feishu_create_doc',
+          host: 'open.feishu.cn',
+          params: { title: '周报', markdown: '正文' },
+          status: 'confirmed',
+          execution: { state: 'succeeded', summary: '已创建飞书云文档', durationMs: 1200, completedAt: Date.now() },
+        }}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('approval-receipt').textContent).toContain('已创建飞书云文档');
+    expect(screen.getByTestId('approval-receipt').textContent).not.toContain('已发送到');
+    expect(screen.queryByTestId('approval-edit-resend')).not.toBeInTheDocument();
+
+    rerender(
+      <ApprovalCard
+        approval={{
+          ...baseApproval,
+          toolName: 'feishu_create_doc',
+          host: 'open.feishu.cn',
+          params: { title: '周报', markdown: '正文' },
+          status: 'confirmed',
+          execution: { state: 'succeeded', summary: '   ', durationMs: 1200, completedAt: Date.now() },
+        }}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('approval-receipt').textContent).toContain('已创建「feishu_create_doc」');
+  });
+
+  it('F4: params 含 markdown 字段的普通 Webhook 工具不误判为连接器（保留原回执文案与补发入口）', () => {
+    render(
+      <ApprovalCard
+        approval={{
+          ...baseApproval,
+          params: { markdown: '普通 Webhook 消息内容' },
+          status: 'confirmed',
+          execution: { state: 'succeeded', summary: '发送成功', completedAt: Date.now() },
+        }}
+        onConfirm={vi.fn()}
+        onReject={vi.fn()}
+        onEditResend={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('approval-receipt').textContent).toContain('已发送到');
+    expect(screen.getByTestId('approval-edit-resend')).toBeInTheDocument();
+  });
 });

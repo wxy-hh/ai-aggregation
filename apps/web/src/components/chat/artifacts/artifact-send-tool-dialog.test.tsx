@@ -6,6 +6,7 @@ import type { Artifact } from '@repo/shared';
 import { ArtifactSendToolDialog } from './artifact-send-tool-dialog';
 
 const mocks = vi.hoisted(() => ({
+  fetchConnectors: vi.fn(),
   fetchAgentTools: vi.fn(),
   dispatchArtifactToTool: vi.fn(),
   toastSuccess: vi.fn(),
@@ -13,6 +14,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/api/agent-tools', () => ({
   fetchAgentTools: mocks.fetchAgentTools,
+}));
+
+vi.mock('@/lib/api/connectors', () => ({
+  fetchConnectors: mocks.fetchConnectors,
 }));
 
 vi.mock('@/lib/api/artifact-dispatch', () => ({
@@ -37,6 +42,7 @@ const SAMPLE_ARTIFACT: Artifact = {
 describe('ArtifactSendToolDialog 一键直发弹窗', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.fetchConnectors.mockResolvedValue([]);
     mocks.fetchAgentTools.mockResolvedValue([
       {
         id: 'wh-wecom',
@@ -333,5 +339,151 @@ describe('ArtifactSendToolDialog 一键直发弹窗', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+});
+
+describe('ArtifactSendToolDialog 飞书云文档连接器归档 (T7)', () => {
+  beforeEach(() => {
+    mocks.fetchAgentTools.mockResolvedValue([]);
+  });
+
+  it('已启用飞书连接器时作为候选出现，投递全文、传 targetKind=connector 并展示可打开的文档链接', async () => {
+    const longContent = '# 标题\n' + '正文'.repeat(12_000); // 超 18KB 群消息上限
+    const artifact = { ...SAMPLE_ARTIFACT, content: longContent };
+    mocks.fetchConnectors.mockResolvedValue([
+      { provider: 'feishu_docs', displayName: '飞书云文档', enabled: true, canEnable: false },
+    ]);
+    mocks.dispatchArtifactToTool.mockResolvedValue({
+      targetKind: 'connector',
+      targetId: 'c1',
+      targetName: '飞书云文档',
+      summary: '已创建',
+      url: 'https://acme.feishu.cn/docx/doxcn123',
+      statusCode: 200,
+      truncated: false,
+    });
+    mocks.toastSuccess.mockClear();
+
+    render(<ArtifactSendToolDialog open={true} onOpenChange={vi.fn()} artifact={artifact} />);
+
+    const select = (await screen.findByTestId('dispatch-tool-select')) as HTMLSelectElement;
+    await waitFor(() => {
+      // 默认即选中连接器，且加载完成时正文已按完整原文预填（不被裁剪）
+      expect(select.value).toBe('connector:feishu_docs');
+      expect(screen.getByTestId('dispatch-body-input')).toHaveValue(longContent);
+    });
+    await waitFor(() => {
+      const opts = Array.from(select.options).map((o) => o.textContent);
+      expect(opts.some((t) => t?.includes('飞书云文档'))).toBe(true);
+    });
+    fireEvent.change(select, { target: { value: 'connector:feishu_docs' } });
+    expect(screen.getByTestId('dispatch-body-input')).toHaveValue(longContent);
+    expect(screen.getByTestId('confirm-dispatch-btn')).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId('confirm-dispatch-btn'));
+    await waitFor(() => {
+      expect(mocks.dispatchArtifactToTool).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetKind: 'connector',
+          targetId: 'feishu_docs',
+        })
+      );
+    });
+    await waitFor(() => {
+      expect(mocks.toastSuccess).toHaveBeenCalledWith('已发送至「飞书云文档」', expect.anything());
+    });
+  });
+
+  it('未启用连接器时不把飞书列进候选，且空态提示包含飞书连接器说明', async () => {
+    mocks.fetchConnectors.mockResolvedValue([
+      { provider: 'feishu_docs', displayName: '飞书云文档', enabled: false, canEnable: true },
+    ]);
+    render(<ArtifactSendToolDialog open={true} onOpenChange={vi.fn()} artifact={SAMPLE_ARTIFACT} />);
+    await waitFor(() => {
+      expect(mocks.fetchConnectors).toHaveBeenCalled();
+    });
+    const opts = Array.from(document.querySelectorAll('option')).map((o) => o.textContent);
+    expect(opts.some((t) => t?.includes('飞书云文档'))).toBe(false);
+  });
+
+  it('边界组合：连接器停用但存在同 provider 其他项时不默认选中连接器；默认走 Webhook 预览截断', async () => {
+    mocks.fetchAgentTools.mockResolvedValue([
+      {
+        id: 'wh-long',
+        name: '飞书长文群',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/abc',
+        method: 'POST',
+        enabled: true,
+        params: [{ name: 'content', type: 'string', required: true }],
+      },
+    ]);
+    mocks.fetchConnectors.mockResolvedValue([
+      { provider: 'yuque_docs', displayName: '语雀', enabled: true },
+      { provider: 'feishu_docs', displayName: '飞书云文档', enabled: false },
+    ]);
+    render(<ArtifactSendToolDialog open={true} onOpenChange={() => {}} artifact={SAMPLE_ARTIFACT} />);
+    await waitFor(() => {
+      const select = screen.getByTestId('dispatch-tool-select') as HTMLSelectElement;
+      expect(select.value).toBe('wh-long');
+    });
+  });
+
+  it('连接器无标题产物回退为「未命名产物」；切换到 Webhook 时按平台规则重算', async () => {
+    mocks.fetchAgentTools.mockResolvedValue([
+      {
+        id: 'wh-a',
+        name: '测试群',
+        url: 'https://oapi.dingtalk.com/robot/send?access_token=x',
+        method: 'POST',
+        enabled: true,
+        params: [{ name: 'text', type: 'string', required: true }],
+      },
+    ]);
+    mocks.fetchConnectors.mockResolvedValue([
+      { provider: 'feishu_docs', displayName: '飞书云文档', enabled: true },
+    ]);
+    const untitled = { ...SAMPLE_ARTIFACT, title: '' };
+    render(<ArtifactSendToolDialog open={true} onOpenChange={() => {}} artifact={untitled} />);
+    await screen.findByTestId('dispatch-tool-select');
+    await waitFor(() => {
+      expect(screen.getByTestId('dispatch-title-input')).toHaveValue('未命名产物');
+    });
+    fireEvent.change(screen.getByTestId('dispatch-tool-select'), { target: { value: 'wh-a' } });
+    expect(screen.getByTestId('dispatch-title-input')).not.toHaveValue('');
+  });
+
+  it('从超长 Webhook 预览（带截断提示）切回连接器时，截断提示清零并恢复完整原文', async () => {
+    mocks.fetchAgentTools.mockResolvedValue([
+      {
+        id: 'wh-feishu',
+        name: '飞书群机器人',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/abc',
+        method: 'POST',
+        enabled: true,
+        params: [{ name: 'text', type: 'string', required: true }],
+      },
+    ]);
+    mocks.fetchConnectors
+      .mockResolvedValueOnce([{ provider: 'yuque_docs', displayName: '语雀', enabled: true }])
+      .mockResolvedValueOnce([{ provider: 'feishu_docs', displayName: '飞书云文档', enabled: true }]);
+
+    const longArtifact = { ...SAMPLE_ARTIFACT, content: '# 长报告\n' + '正文'.repeat(12_000) };
+    const { rerender } = render(
+      <ArtifactSendToolDialog open={true} onOpenChange={() => {}} artifact={longArtifact} />
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/原文较长，已按目标平台容量确定性截取/)).toBeInTheDocument();
+    });
+
+    // 重开弹窗，此时连接器已启用 → 默认选中连接器，截断提示消失
+    rerender(<ArtifactSendToolDialog open={false} onOpenChange={() => {}} artifact={longArtifact} />);
+    rerender(<ArtifactSendToolDialog open={true} onOpenChange={() => {}} artifact={longArtifact} />);
+
+    await waitFor(() => {
+      const select = screen.getByTestId('dispatch-tool-select') as HTMLSelectElement;
+      expect(select.value).toBe('connector:feishu_docs');
+    });
+    expect(screen.queryByText(/原文较长，已按目标平台容量确定性截取/)).not.toBeInTheDocument();
+    expect(screen.getByTestId('dispatch-body-input')).toHaveValue(longArtifact.content);
   });
 });

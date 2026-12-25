@@ -918,3 +918,58 @@ describe('写操作审批（AGENT-HITL-ACTION / ADR-0041）', () => {
     expect(plainOutcome.pendingApproval).not.toHaveProperty('feishuHasTitleParam');
   });
 });
+
+describe('官方连接器审批声明透传', () => {
+  it('带 connector 标识的审批暂停不执行工具，并把标识透传到 pendingApproval', async () => {
+    const execute = vi.fn(async () => okResult({ contentForModel: '不应执行' }));
+    const onPending = vi.fn(async () => {});
+    const spec: AgentToolSpec = {
+      name: 'feishu_create_doc',
+      description: '新建飞书文档',
+      parameters: z.object({ title: z.string(), markdown: z.string().optional() }),
+      approval: {
+        toolId: 'conn_1',
+        displayName: '新建飞书云文档',
+        host: 'open.feishu.cn',
+        connector: { provider: 'feishu_docs' },
+        onPending,
+      },
+      execute,
+    };
+    const { pipeline } = makePipeline({ registry: createToolRegistry([spec]) });
+    const outcome = await pipeline.executeCall({
+      toolCallId: 'c1',
+      toolName: 'feishu_create_doc',
+      input: { title: '测试', markdown: '正文' },
+    });
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(onPending).toHaveBeenCalledTimes(1);
+    expect(outcome.pendingApproval?.connector).toEqual({ provider: 'feishu_docs' });
+    expect(outcome.pendingApproval?.params).toEqual({ title: '测试', markdown: '正文' });
+    expect(outcome.pendingApproval?.feishuPayloadMode).toBeUndefined();
+  });
+
+  it('正态对照：普通飞书 Webhook 审批不带 connector 字段', async () => {
+    const spec: AgentToolSpec = {
+      name: 'wh_hook',
+      description: '群推送',
+      parameters: z.object({ text: z.string() }),
+      approval: {
+        toolId: 'w1',
+        host: 'open.feishu.cn',
+        feishuPayloadMode: 'plain_text',
+        onPending: async () => {},
+      },
+      execute: async () => okResult(),
+    };
+    const { pipeline } = makePipeline({ registry: createToolRegistry([spec]) });
+    const outcome = await pipeline.executeCall({
+      toolCallId: 'c2',
+      toolName: 'wh_hook',
+      input: { text: 'hi' },
+    });
+    expect(outcome.pendingApproval?.connector).toBeUndefined();
+    expect(outcome.pendingApproval?.feishuPayloadMode).toBe('plain_text');
+  });
+});

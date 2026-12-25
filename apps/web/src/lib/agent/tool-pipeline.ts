@@ -56,6 +56,7 @@ export interface ToolCallOutcome {
     feishuHasBodyTemplate?: ToolApprovalPolicy['feishuHasBodyTemplate'];
     feishuHasTitleParam?: ToolApprovalPolicy['feishuHasTitleParam'];
     mcp?: ToolApprovalPolicy['mcp'];
+    connector?: ToolApprovalPolicy['connector'];
   };
 }
 
@@ -352,6 +353,7 @@ export function createToolExecutionPipeline(
                   ? { feishuHasTitleParam: spec.approval.feishuHasTitleParam }
                   : {}),
                 ...(spec.approval.mcp ? { mcp: spec.approval.mcp } : {}),
+                ...(spec.approval.connector ? { connector: spec.approval.connector } : {}),
               },
             };
           }

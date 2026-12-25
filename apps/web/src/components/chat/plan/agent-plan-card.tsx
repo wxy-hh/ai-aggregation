@@ -44,7 +44,7 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
   const hasSuccessfulWrite = useChatStore((s) =>
     (s.messages.find((m) => m.id === messageId)?.toolCalls ?? []).some(
       (c) =>
-        (c.name.startsWith('wh_') || c.name.startsWith('mcp_')) &&
+        (c.name.startsWith('wh_') || c.name.startsWith('mcp_') || c.name === 'feishu_create_doc') &&
         c.status === 'success'
     )
   );

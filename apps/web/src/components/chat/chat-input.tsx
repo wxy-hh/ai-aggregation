@@ -17,6 +17,9 @@ import { useSettingsStore } from '@/stores/settings-store';
 import { getCapabilityPack } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
 import { fetchAgentTools, type SanitizedAgentTool } from '@/lib/api/agent-tools';
+import { fetchEnabledConnectorTools } from '@/lib/api/connectors';
+import type { EnabledConnectorToolItem } from '@/schemas/connector.schema';
+import type { MentionableToolItem as ToolMentionItemType } from '@/lib/agent/tool-mentions';
 import { fetchChannelsOverview } from '@/lib/api/channels';
 import {
   fetchEnabledMcpTools,
@@ -344,6 +347,7 @@ export function ChatInput({
   // ============ Agent 自定义 Webhook 与 MCP 工具状态（懒加载守住 ADR-0080） ============
   const [userTools, setUserTools] = useState<SanitizedAgentTool[]>([]);
   const [mcpTools, setMcpTools] = useState<EnabledMcpToolItem[]>([]);
+  const [connectorTools, setConnectorTools] = useState<EnabledConnectorToolItem[]>([]);
   const [mentionToolsLoading, setMentionToolsLoading] = useState(false); // qa-mutate-ignore: loading 初始状态，仅在触发 ensureToolsLoaded 时显式置 true
   const toolsLoadedRef = useRef(false); // qa-mutate-ignore: 单聊初始化 useEffect 会显式复位为 false
   const toolsLoadingRef = useRef(false); // qa-mutate-ignore: 单聊初始化 useEffect 会显式复位为 false
@@ -385,7 +389,16 @@ export function ChatInput({
         if (isMountedRef.current) setMcpTools([]);
       });
 
-    void Promise.all([loadWebhook, loadMcp]).finally(() => {
+    const loadConnectors = Promise.resolve()
+      .then(() => fetchEnabledConnectorTools())
+      .then((tools) => {
+        if (isMountedRef.current) setConnectorTools(tools || []);
+      })
+      .catch(() => {
+        if (isMountedRef.current) setConnectorTools([]);
+      });
+
+    void Promise.all([loadWebhook, loadMcp, loadConnectors]).finally(() => {
       toolsLoadingRef.current = false; // qa-mutate-ignore: 紧随其后置 toolsLoadedRef=true 且切回单聊 useEffect 会复位，等价防御
       toolsLoadedRef.current = true;
       if (isMountedRef.current) {
@@ -399,6 +412,7 @@ export function ChatInput({
     if (!agentModeEnabled) {
       setUserTools([]);
       setMcpTools([]);
+      setConnectorTools([]);
       toolsLoadedRef.current = false;
       toolsLoadingRef.current = false;
       return;
@@ -410,13 +424,24 @@ export function ChatInput({
   // 当前候选工具列表（严格过滤全局停用 Webhook）
   const mentionCandidates = useMemo(() => {
     if (!activeMention) return [];
+    const mappedConnectorTools: ToolMentionItemType[] = connectorTools.map((c) => ({
+      kind: 'connector',
+      modelToolName: c.modelToolName,
+      displayName: c.displayName,
+      description: c.description,
+      overrideKeys: [c.modelToolName],
+      requiresApproval: c.requiresApproval,
+      serverName: c.serverName,
+      sessionDisabled: toolOverrides[c.modelToolName] === false,
+    }));
     return buildMentionableToolsList({
       userTools,
       mcpTools,
+      connectorTools: mappedConnectorTools,
       toolOverrides,
       query: activeMention.query,
     });
-  }, [activeMention, userTools, mcpTools, toolOverrides]);
+  }, [activeMention, userTools, mcpTools, connectorTools, toolOverrides]);
 
   // 同步检测光标前活跃的 @query；仅在首次有效触发时按需懒加载工具列表
   const syncActiveMention = useCallback(
@@ -1700,7 +1725,7 @@ export function ChatInput({
 
             {/* Agent 模式可用工具入口（ADR-0014 / 工单 02） */}
             {agentModeEnabled && (
-              <SessionToolsPanel userTools={userTools} mcpTools={mcpTools} />
+              <SessionToolsPanel userTools={userTools} mcpTools={mcpTools} connectorTools={connectorTools} />
             )}
           </div>
 

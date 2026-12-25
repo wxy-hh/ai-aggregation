@@ -56,6 +56,8 @@ model User {
   channelConversations     ChannelConversation[]
   channelSessionAnchors    ChannelSessionAnchor[]
   channelSubscriptions     ChannelSubscription[]
+  connectors               UserConnector[]
+  connectorAuditRecords    ConnectorAuditRecord[]
   @@map("users")
 }
 
@@ -607,6 +609,43 @@ model McpAuditRecord {
   @@index([serverId])
   @@index([createdAt])
   @@map("mcp_audit_records")
+}
+
+// 官方连接器启用状态（ADR-0101：密钥一律复用既有绑定，本表绝不存凭证）
+model UserConnector {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  // 连接器类型：feishu_docs（后续可扩展 feishu_bitable / github / yuque 等）
+  provider  String
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, provider])
+  @@index([userId, enabled])
+  @@map("user_connectors")
+}
+
+// 官方连接器元数据审计（只记动作、结果、状态与目标标识，不记标题、正文与密钥）
+model ConnectorAuditRecord {
+  id            String   @id @default(cuid())
+  userId        String   @map("user_id")
+  provider      String
+  // 动作：read / create
+  action        String
+  // 结果：success / failed / blocked / skipped / pending_approval
+  outcome       String
+  errorKind     String?  @map("error_kind")
+  durationMs    Int      @default(0) @map("duration_ms")
+  documentToken String?  @map("document_token")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, provider, createdAt])
+  @@map("connector_audit_records")
 }
 
 // 前端行为埋点事件记录（ADR-0013 / P0a 工单 03）

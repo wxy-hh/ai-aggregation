@@ -493,7 +493,9 @@ export function ApprovalCard({
                 <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>
                   {execution
-                    ? `已发送到「${displayToolName}」`
+                    ? approval.toolName === 'feishu_create_doc'
+                      ? execution.summary?.trim() || `已创建「${displayToolName}」`
+                      : `已发送到「${displayToolName}」`
                     : `已确认 · 已执行「${displayToolName}」`}
                 </span>
               </p>
@@ -761,7 +763,7 @@ export function ApprovalCard({
                   </div>
                 )
               ) : (
-                onEditResend && (
+                onEditResend && approval.toolName !== 'feishu_create_doc' && (
                   <Button
                     type="button"
                     variant="outline"

@@ -34,6 +34,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { fetchAgentTools, type SanitizedAgentTool } from '@/lib/api/agent-tools';
+import { fetchConnectors, type FeishuDocsConnectorDto } from '@/lib/api/connectors';
+import { MAX_ARTIFACT_DISPATCH_CONTENT_BYTES } from '@/schemas/artifact-dispatch.schema';
 import { dispatchArtifactToTool } from '@/lib/api/artifact-dispatch';
 import {
   buildDeterministicArtifactPreview,
@@ -61,6 +63,8 @@ export function ArtifactSendToolDialog({
   artifact,
 }: ArtifactSendToolDialogProps) {
   const [tools, setTools] = React.useState<SanitizedAgentTool[]>([]);
+  const [connectors, setConnectors] = React.useState<FeishuDocsConnectorDto[]>([]);
+  const [resultUrl, setResultUrl] = React.useState<string | null>(null);
   const [loadingTools, setLoadingTools] = React.useState(false); // qa-mutate-ignore: 初始未加载，打开弹窗即置 true
   const [selectedToolId, setSelectedToolId] = React.useState('');
   const [title, setTitle] = React.useState('');
@@ -75,7 +79,15 @@ export function ArtifactSendToolDialog({
   );
 
   const applyPreviewForTool = React.useCallback(
-    (targetTool: SanitizedAgentTool | null, currentArtifact: Artifact) => {
+    (targetTool: SanitizedAgentTool | null, currentArtifact: Artifact, isConnector: boolean) => {
+      setResultUrl(null);
+      if (isConnector) {
+        // 文档类连接器投递完整正文，不按群消息字节上限裁剪
+        setTitle(currentArtifact.title || '未命名产物');
+        setBody(currentArtifact.content);
+        setTruncatedNotice(false);
+        return;
+      }
       const maxBytes = targetTool ? getWebhookArtifactMaxBytes(targetTool.url) : 15 * 1024;
       const preview = buildDeterministicArtifactPreview({
         title: currentArtifact.title || '未命名产物',
@@ -94,14 +106,24 @@ export function ArtifactSendToolDialog({
     setLoadingTools(true);
     setError(null);
     try {
-      const list = await fetchAgentTools();
+      const [list, connectorList] = await Promise.all([
+        fetchAgentTools(),
+        fetchConnectors().catch(() => [] as FeishuDocsConnectorDto[]),
+      ]);
       setTools(list);
+      setConnectors(connectorList);
+      const enabledFeishu = connectorList.find((c) => c.provider === 'feishu_docs' && c.enabled);
       const firstSupported = list.find(
         (tool) => tool.enabled && resolveWebhookArtifactMapping(tool).supported
       );
-      setSelectedToolId(firstSupported?.id ?? ''); // qa-mutate-ignore: 工具 id 永不为空串，?? 与 || 等价
-      if (artifact) {
-        applyPreviewForTool(firstSupported ?? null, artifact); // qa-mutate-ignore: undefined/null 归一，?? 与 || 等价
+      if (enabledFeishu) {
+        setSelectedToolId('connector:feishu_docs');
+        if (artifact) applyPreviewForTool(null, artifact, true);
+      } else {
+        setSelectedToolId(firstSupported?.id ?? ''); // qa-mutate-ignore: 工具 id 永不为空串，?? 与 || 等价
+        if (artifact) {
+          applyPreviewForTool(firstSupported ?? null, artifact, false); // qa-mutate-ignore: firstSupported 为对象或 undefined，?? 与 || 等价
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '获取工具列表失败');
@@ -120,26 +142,38 @@ export function ArtifactSendToolDialog({
 
   if (!artifact || artifact.type === 'image') return null;
 
-  const maxBytes = selectedTool ? getWebhookArtifactMaxBytes(selectedTool.url) : 15 * 1024;
+  const isConnectorSelected = selectedToolId.startsWith('connector:');
+  const maxBytes = isConnectorSelected
+    ? MAX_ARTIFACT_DISPATCH_CONTENT_BYTES
+    : selectedTool
+      ? getWebhookArtifactMaxBytes(selectedTool.url)
+      : 15 * 1024;
   const currentBytes = measureUtf8Bytes(body);
   const isOverLimit = currentBytes > maxBytes;
-  const requiredKeyword = selectedTool?.requiredKeyword?.trim() || '';
+  const requiredKeyword = isConnectorSelected ? '' : (selectedTool?.requiredKeyword?.trim() || '');
   const isKeywordMissing =
     Boolean(requiredKeyword) && !`${title}\n${body}`.includes(requiredKeyword);
 
-  const supportedEnabledCount = tools.filter(
-    (tool) => tool.enabled && resolveWebhookArtifactMapping(tool).supported
-  ).length;
+  const enabledFeishuConnector = connectors.find(
+    (c) => c.provider === 'feishu_docs' && c.enabled
+  );
+  const supportedEnabledCount =
+    (enabledFeishuConnector ? 1 : 0) +
+    tools.filter((tool) => tool.enabled && resolveWebhookArtifactMapping(tool).supported).length;
 
   const handleSelectTool = (nextId: string) => {
     setSelectedToolId(nextId);
     setError(null);
+    if (nextId.startsWith('connector:')) {
+      applyPreviewForTool(null, artifact, true);
+      return;
+    }
     const nextTool = tools.find((item) => item.id === nextId) ?? null;
-    applyPreviewForTool(nextTool, artifact);
+    applyPreviewForTool(nextTool, artifact, false);
   };
 
   const handleSubmit = async () => {
-    if (!selectedTool) {
+    if (!selectedTool && !isConnectorSelected) {
       setError('请选择要发送的目标工具');
       return;
     }
@@ -164,14 +198,24 @@ export function ArtifactSendToolDialog({
         title: artifact.title || '未命名产物',
         content: artifact.content,
         type: toDispatchableType(artifact.type),
-        targetKind: 'webhook',
-        targetId: selectedTool.id,
+        targetKind: isConnectorSelected ? 'connector' : 'webhook',
+        targetId: isConnectorSelected ? 'feishu_docs' : selectedTool!.id,
         overrides: {
           title: title.trim(),
           body,
         },
       });
-      toast.success(`已发送至「${res.targetName}」`);
+      if (res.url) {
+        toast.success(`已发送至「${res.targetName}」`, {
+          action: {
+            label: '打开文档',
+            onClick: () => window.open(res.url, '_blank', 'noopener,noreferrer'),
+          },
+        });
+      } else {
+        toast.success(`已发送至「${res.targetName}」`);
+      }
+      if (res.url) setResultUrl(res.url);
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : '发送产物失败，请稍后重试');
@@ -214,9 +258,9 @@ export function ArtifactSendToolDialog({
               )}
             </div>
 
-            {tools.length === 0 && !loadingTools ? (
+            {tools.length === 0 && !enabledFeishuConnector && !loadingTools ? (
               <div className="rounded-xl border border-dashed border-border p-4 text-center text-muted-foreground">
-                <p>尚未配置可用的 Webhook 工具</p>
+                <p>尚未配置可用的工具（可在「我的工具 → 官方连接器」启用飞书云文档，或添加 Webhook）</p>
                 <Link
                   href="/tools#webhook"
                   onClick={() => onOpenChange(false)}
@@ -235,6 +279,9 @@ export function ArtifactSendToolDialog({
                   onChange={(e) => handleSelectTool(e.target.value)}
                   className="h-11 w-full rounded-xl border border-border/80 bg-background px-3 text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                 >
+                  {enabledFeishuConnector && (
+                    <option value="connector:feishu_docs">飞书云文档（官方连接器 · 归档全文）</option>
+                  )}
                   {supportedEnabledCount === 0 && (
                     <option value="">暂无支持一键直发的已启用工具</option>
                   )}
@@ -254,7 +301,23 @@ export function ArtifactSendToolDialog({
                     );
                   })}
                 </select>
-                {selectedTool && (
+                {isConnectorSelected && (
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    <Send className="h-3.5 w-3.5 shrink-0" />
+                    <span>将创建一篇飞书云文档，所有权归你本人</span>
+                  </div>
+                )}
+                {resultUrl && (
+                  <a
+                    href={resultUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-11 items-center font-medium text-primary underline"
+                  >
+                    打开刚创建的飞书文档
+                  </a>
+                )}
+                {!isConnectorSelected && selectedTool && (
                   <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <Webhook className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{selectedTool.description || selectedTool.url}</span>
@@ -293,7 +356,7 @@ export function ArtifactSendToolDialog({
                   isOverLimit ? 'text-rose-600 dark:text-rose-400' : 'text-muted-foreground'
                 )}
               >
-                {currentBytes} / {maxBytes} 字节
+                {isConnectorSelected ? `完整归档（${currentBytes.toLocaleString()} 字节）` : `${currentBytes} / ${maxBytes} 字节`}
               </span>
             </div>
             <textarea
@@ -363,7 +426,7 @@ export function ArtifactSendToolDialog({
           <Button
             type="button"
             data-testid="confirm-dispatch-btn"
-            disabled={submitting || !selectedTool || isOverLimit || !body.trim() || !title.trim()}
+            disabled={submitting || (!selectedTool && !isConnectorSelected) || isOverLimit || !body.trim() || !title.trim()}
             onClick={() => void handleSubmit()}
             className="min-h-[44px] rounded-xl px-5 text-xs"
           >

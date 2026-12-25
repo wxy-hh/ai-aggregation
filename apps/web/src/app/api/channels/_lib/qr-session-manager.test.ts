@@ -262,3 +262,49 @@ describe('飞书扫码会话管理器 qr-session-manager', () => {
     expect(getFeishuQrSession(second.sessionId, 'user-qr-exp')).toBeNull();
   });
 });
+describe('官方连接器文档权限附加扫码', () => {
+  it('传入 includeDocsScopes 时预置权限包含文档权限；默认不传时保持原有权限不变', async () => {
+    const captured: Array<{ addons?: { scopes?: { tenant?: string[] } }; appId?: string; createOnly?: boolean }> = [];
+    const registerAppFn = vi.fn((opts: (typeof captured)[number] & {
+      onQRCodeReady?: (info: { url: string; expireIn: number }) => void;
+      signal?: AbortSignal;
+    }) => {
+      captured.push(opts);
+      setTimeout(() => opts.onQRCodeReady?.({ url: 'https://open.feishu.cn/qr/doc-scopes', expireIn: 120 }), 0);
+      return new Promise(() => {});
+    });
+    const verifyCredentialsFn = vi.fn(async () => ({ ok: true as const, tenantAccessToken: 't' }));
+
+    await startFeishuQrSession('user-docs-scopes', { registerAppFn: registerAppFn as never, verifyCredentialsFn });
+    await startFeishuQrSession('user-docs-default', {
+      registerAppFn: registerAppFn as never,
+      verifyCredentialsFn,
+      includeDocsScopes: true,
+    });
+
+    expect(captured).toHaveLength(2);
+    const baseScopes = captured[0].addons?.scopes?.tenant ?? [];
+    const docScopes = captured[1].addons?.scopes?.tenant ?? [];
+    expect(baseScopes).not.toContain('drive:drive');
+    for (const scope of ['drive:drive', 'docs:document.content:read', 'wiki:node:read']) {
+      expect(docScopes).toContain(scope);
+    }
+  });
+
+  it('显式传空 options 对象时默认不附加文档权限', async () => {
+    const captured: Array<{ addons?: { scopes?: { tenant?: string[] } } }> = [];
+    const registerAppFn = vi.fn((opts: (typeof captured)[number] & {
+      onQRCodeReady?: (info: { url: string; expireIn: number }) => void;
+    }) => {
+      captured.push(opts);
+      setTimeout(() => opts.onQRCodeReady?.({ url: 'https://open.feishu.cn/qr/empty', expireIn: 120 }), 0);
+      return new Promise(() => {});
+    });
+    await startFeishuQrSession('user-empty-opts', {
+      registerAppFn: registerAppFn as never,
+      verifyCredentialsFn: vi.fn(async () => ({ ok: true as const, tenantAccessToken: 't' })),
+      includeDocsScopes: undefined,
+    });
+    expect(captured[0]?.addons?.scopes?.tenant ?? []).not.toContain('drive:drive');
+  });
+});

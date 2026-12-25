@@ -201,4 +201,44 @@ describe('AgentPlanCard 组件与交互测试', () => {
     // samplePlan 仍有 pending 步骤 s3，但写操作已成功 → 调整入口隐藏
     expect(screen.queryByTestId('plan-intervene-button')).not.toBeInTheDocument();
   });
+
+  it('feishu_create_doc 成功送达后同样触发终态锁定，隐藏「调整」入口', () => {
+    useChatStore.setState({
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            {
+              id: 'c-doc',
+              name: 'feishu_create_doc',
+              argsSummary: '',
+              status: 'success',
+              resultSummary: '已创建飞书云文档',
+            },
+          ],
+        },
+      ],
+    } as never);
+    render(<AgentPlanCard messageId="msg-1" plan={samplePlan} isStreaming={false} />);
+    expect(screen.queryByTestId('plan-intervene-button')).not.toBeInTheDocument();
+  });
+
+  it('feishu_create_doc 执行失败（failed）时不触发终态锁定，仍可调整计划', () => {
+    useChatStore.setState({
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            { id: 'c-doc', name: 'feishu_create_doc', argsSummary: '', status: 'failed', resultSummary: '创建失败' },
+          ],
+        },
+      ],
+    } as never);
+    render(<AgentPlanCard messageId="msg-1" plan={samplePlan} isStreaming={false} />);
+    expect(screen.getByTestId('plan-intervene-button')).toBeInTheDocument();
+  });
 });

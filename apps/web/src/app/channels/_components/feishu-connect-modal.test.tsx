@@ -512,4 +512,16 @@ describe('FeishuConnectModal 扫码与首配弹层状态机', () => {
     expect(drawerHeader.className).toContain('touch-none');
     expect(drawerHeader.className).toContain('select-none');
   });
+
+  it('includeDocsScopes=true 时透传给 createFeishuQrSession，默认不传参数', async () => {
+    mockCreateQr.mockReset();
+    mockCreateQr.mockResolvedValue({ sessionId: 's1', qrUrl: 'https://open.feishu.cn/qr/1', pairCode: 'ABCD-1234', expiresAt: new Date(Date.now() + 60000).toISOString(), expireInSeconds: 600 });
+    const { unmount } = render(<FeishuConnectModal open={true} onOpenChange={() => {}} knowledgeBases={[]} includeDocsScopes={true} />);
+    await waitFor(() => expect(mockCreateQr).toHaveBeenCalledWith({ includeDocsScopes: true }));
+    unmount();
+
+    mockCreateQr.mockClear();
+    render(<FeishuConnectModal open={true} onOpenChange={() => {}} knowledgeBases={[]} />);
+    await waitFor(() => expect(mockCreateQr).toHaveBeenCalledWith(undefined));
+  });
 });

@@ -1,7 +1,7 @@
 # `/tools`（「我的工具」）最终优化清单与分窗口开发路线图
 
 > **文档状态**：已确认最终方案（2026-12-22）
-> **当前进度（2026-12-25 核查）**：**Phase 1 及 Phase 2 的 T5 已全量收口**——**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（`9bb4ac35`，`ship-receipt.json` `verdict: READY`）、**T2**（`ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）、**T3 / T4 及 T5 面板项**（已提交本地 `master_agent` `8e8c00a1`，含 3 项快车道补改与直审修复，主包 `ship-receipt.json` `verdict: READY`）及 **T5 剩余项（cURL / AI 草稿 / `/chat` `@工具` 快捷点名）**（已提交本地 `master_agent` `6adf1cd5`，零 Prisma Migration，含 3 项审查建议补改，主包 `ship-receipt.json` `verdict: READY`）均已完成；**Phase 2 后续项 T6–T10** 尚未开始。
+> **当前进度（2026-12-25 核查）**：**Phase 1 及 Phase 2 的 T5 已全量收口**——**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（`9bb4ac35`，`ship-receipt.json` `verdict: READY`）、**T2**（`ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）、**T3 / T4 及 T5 面板项**（已提交本地 `master_agent` `8e8c00a1`，含 3 项快车道补改与直审修复，主包 `ship-receipt.json` `verdict: READY`）及 **T5 剩余项（cURL / AI 草稿 / `/chat` `@工具` 快捷点名）**（已提交本地 `master_agent` `6adf1cd5`，零 Prisma Migration，含 3 项审查建议补改，主包 `ship-receipt.json` `verdict: READY`）均已完成；**T6（语雀）已搁置、T7（飞书云文档）需求已对齐**（[ADR-0101](../adr/0101-feishu-docs-connector-first-and-ownership-transfer.md)，`spec.md` 待产出）；T7b、T8–T10 尚未开始。
 > **架构基准**：已通过 `/grill-with-docs` 10 轮拷问对齐，跨任务硬边界以 [ADR-0100](../adr/0100-tools-workbench-evolution-and-boundary-alignment.md) 为准。
 > **数据来源**：基于 `/swarm` 对 `http://localhost:3030/tools` 全部 5 项存量工具（4 个 Webhook + 1 个 MCP）、创建四入口及 `/chat` 可用工具面板的只读代码审计与 `ego-browser` 真实界面实测。
 > **使用方式**：单独开开发窗口时，直接引用本文件 `@docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md` 并粘贴文末对应任务的「启动 Prompt」。
@@ -39,8 +39,8 @@ flowchart TD
 
     subgraph P2["Phase 2：主力私有读写生态 + 无感唤起 (75 → 90分)"]
         T5["T5 [P1] 创建流修复 (cURL/AI草稿)<br/>+ /chat @工具快捷点名 (单聊无感升维)"]
-        T6["T6 [P2] 官方连接器 #1：语雀知识库<br/>个人 Token 原生 Markdown 双向读写"]
-        T7["T7 [P2] 官方连接器 #2：飞书云文档/多维表格<br/>复用 feishu-client 突破私密文档读写"]
+        T6["T6 [P2] 官方连接器 #1：语雀知识库<br/>已搁置（ADR-0101）"]
+        T7["T7 [P2] 官方连接器 #2：飞书云文档<br/>复用 feishu-client 突破私密文档读写"]
         T8["T8 [P2] 官方连接器 #3：GitHub / Gitee<br/>+ 精选远程 MCP 目录"]
     end
 
@@ -54,10 +54,10 @@ flowchart TD
     T1 --> T2
     T1 --> T4
     T1 --> T5
-    T4 --> T6
+    T7 -.->|T6 搁置| T6
+    T7 --> T8
     T4 --> T7
     T3 --> T8
-    T6 --> T9
     T7 --> T9
     T8 --> T9
     T9 --> T10
@@ -73,16 +73,18 @@ flowchart TD
 | **T3** | 解除飞书短消息摘要劫持 + MCP 假在线治理与死代码/日志抽屉 | ✅ 已完成 | Phase 1 | **P0+P1** | 标准车道 | 否 | **是** | T0 | 可与 T1/T2 并行 |
 | **T4** | Artifact 工作台右上角「一键发送到我的工具」动作栏 | ✅ 已完成 | Phase 1 | **P1（提前）** | 标准车道 | 否 | **是** | T1 | 可与 T2/T3 并行 |
 | **T5** | cURL / AI 草稿修复 + `/chat` `@工具` 快捷点名 & 面板修整 | ✅ 已完成 | Phase 2 | **P1** | 标准车道 | 否（多 Header / 参数位置已暂缓） | **是** | T1 | 可与 T6 并行 |
-| **T6** | 官方连接器 #1：**语雀知识库**（原生 Markdown 双向读写） | ⬜ 未开始 | Phase 2 | **P2（首上）** | 标准车道 | **是** | **是** | T4 | 可与 T5 并行 |
-| **T7** | 官方连接器 #2：**飞书云文档 & 多维表格** | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 否（复用 T6 连接器表） | **是** | T4、T6 | 可与 T8 并行 |
-| **T8** | 官方连接器 #3：**GitHub / Gitee** + 精选远程 MCP 目录 | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 否 | **是** | T3、T6 | 可与 T7 并行 |
-| **T9** | 扩展既有 `CapabilityPack`（`ADR-0014`，新增 3 个高频场景） | ⬜ 未开始 | Phase 3 | **P3** | 标准车道 | 可选 | **是** | T6、T7、T8 | — |
+| **T6** | 官方连接器 #1：**语雀知识库**（原生 Markdown 双向读写） | ⏸️ 搁置（ADR-0101） | Phase 2 | — | 标准车道 | 是 | **是** | T7 | — |
+| **T7** | 官方连接器 #2：**飞书云文档**（接手定型连接器底座） | ✅ 已完成 | Phase 2 | **P2（首上）** | 标准车道 | **是** | **是** | T4 | — |
+| **T7b** | 飞书**多维表格**追加记录（自 T7 拆出） | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 待定 | **是** | T7 | 可与 T8 并行 |
+| **T8** | 官方连接器 #3：**GitHub / Gitee** + 精选远程 MCP 目录 | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 待定（需加凭证列） | **是** | T3、T7 | 可与 T7b 并行 |
+| **T9** | 扩展既有 `CapabilityPack`（`ADR-0014`，新增 3 个高频场景） | ⬜ 未开始 | Phase 3 | **P3** | 标准车道 | 可选 | **是** | T7、T8 | — |
 | **T10** | 扩展既有 `ChannelSubscription` & `channel-briefing`（`ADR-0095`） | ⬜ 未开始 | Phase 3 | **P3** | **慢车道** | **是** | **是** | T9 | — |
 
 > **关键顺序逻辑说明**：
 > 1. **T1 与 T3 无共享文件强冲突**，如你想加速可开 2 个窗口并行；
 > 2. **T4（Artifact 一键发送）特意提前到 Phase 1**：它先定义统一的 `ArtifactDispatcher` 分发接口，Phase 2 的 T6（语雀）与 T7（飞书云文档）直接插拔注册即可；
 > 3. **T6（语雀）排在 T7（飞书云文档）之前**：语雀用个人 `X-Auth-Token` 免企业审批且原生 Markdown 零格式损耗，最适合用来先定型「官方连接器」统一存储表与前端配置卡片，T7/T8 直接复用底座。
+>    **（2026-12-25 已被 ADR-0101 取代）**：语雀个人 Token 为超级会员专享权益，用户决定不开通，T6 搁置，由 T7 定型底座。
 
 ---
 
@@ -192,6 +194,7 @@ flowchart TD
 ---
 
 ### T6 [P2 · 首上]：官方连接器 #1 —— 语雀知识库（个人 Token 零审批 · 原生 Markdown）
+> **已搁置（2026-12-25，[ADR-0101](../adr/0101-feishu-docs-connector-first-and-ownership-transfer.md)）**：[语雀官方文档](https://www.yuque.com/yuque/developer/api)写明个人 Token 是超级会员专享权益。以下规格保留备用，重启时需按 T7 落地的底座重新对齐。
 - **为什么最先上**：用户主力之一；个人 `X-Auth-Token` 免企业审批；语雀 API v2（`https://www.yuque.com/api/v2`）原生支持 `format: 'markdown'`，无格式转换损耗；且负责定型 `/tools` 第三分区一级实体 **`OfficialConnector`（统一 `UserConnector` 存储表 + 审计 + `ArtifactDispatcher` 适配器，独立于 MCP 全局 8 工具白名单上限）**，后续 T7/T8 直接复用。
 - **核心能力**：
   1. **极简配置**：在 `/tools` 新增「官方连接器」第三分区，粘贴个人 Token → 自动调 `GET /api/v2/user` 验证身份并拉取 `GET /api/v2/users/{login}/repos` 供勾选默认知识库（Token AES-256-GCM 加密存储，永不回显）；
@@ -205,6 +208,8 @@ flowchart TD
 ---
 
 ### T7 [P2]：官方连接器 #2 —— 飞书云文档 & 多维表格
+> **当前状态（2026-12-25 已完成）**：已按 ADR-0101 完成实现与真机验收，独立审查 6 项缺陷修复并全部 `VERIFIED`，F7 人工终审已签章，`.scratch/tools-t7-feishu-docs/ship-receipt.json` `verdict: "READY"`（`receiptSha256: fce6b8d3d8c6ac960c72486a17a135cc6cf70fe402d3a8d02915b3eaaa9b1d3c`）。
+> **以 [ADR-0101](../adr/0101-feishu-docs-connector-first-and-ownership-transfer.md) 为准（2026-12-25）**：本期接手定型连接器底座；只做读取与新建文档，多维表格拆为 T7b；只复用 `/channels` 绑定，不单独填凭证；新建文档转移所有权给本人；对话建文档正文留空时服务端取原文。下文与之冲突处作废。
 - **核心复用**：复用仓库现有 [feishu-client.ts](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/app/api/channels/_lib/feishu-client.ts)（`FeishuAppCredentials`、`tenant_access_token`、个人版租户 `21001` 与待审批状态校验），支持**直接复用 `/channels` 已绑定的飞书应用凭证**（亦可单独填凭证）。
 - **权限边界（`ADR-0100`，采用 `tenant_access_token` 协作授权模型，不自建用户态 OAuth）**：
   - 读取私密飞书文档需用户先将该文档/知识空间共享给机器人（否则显式提示无权限）；
@@ -228,6 +233,7 @@ flowchart TD
 ---
 
 ### T9 [P3]：扩展既有 `CapabilityPack`（`ADR-0014` · 不另造 `ToolRecipe` 平行概念）
+> **待重新对齐（2026-12-25）**：场景 1、3 的语雀归档出口随 T6 搁置，T9 开工时再定替代出口。
 - 扩展既有 `CapabilityPack`（支持声明推荐官方连接器前置状态引导 + 产物完成后的推荐 `ArtifactDispatcher` 出口），将 3 个围绕主力工具栈的新高频场景并入统一能力包矩阵：
   1. **网页 / 论文深读 → 语雀归档**：粘贴链接 → `web_fetch` 深度精读提取核心结论 → 一键写入语雀指定知识库；
   2. **深度调研成文 → 飞书云文档**：联网检索 + 多源综合生成 Artifact → 一键创建飞书云文档并推送群卡片通知；
@@ -283,8 +289,8 @@ flowchart TD
 
 ### T7 启动 Prompt（飞书云文档 & 多维表格）
 ```text
-请读取 @docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md 中的 T7 章节与 @docs/adr/0100-tools-workbench-evolution-and-boundary-alignment.md（决策 7），接入「官方连接器 #2：飞书云文档与多维表格」。
-复用 apps/web/src/app/api/channels/_lib/feishu-client.ts 的 tenant_access_token 协作授权边界（读取须先共享、建文档自动给 open_id 赋 full_access、指引补勾 Scope 发版）并挂载 ArtifactDispatcher；先按 AGENTS.md 标准车道产出 .scratch/tools-t7-feishu-docs/spec.md。
+请读取 @docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md 中的 T7 章节与 @docs/adr/0100-tools-workbench-evolution-and-boundary-alignment.md（决策 7）以及 @docs/adr/0101-feishu-docs-connector-first-and-ownership-transfer.md，接入「官方连接器 #2：飞书云文档」（定型 UserConnector 底座与 /tools 第三分区；多维表格不在本期）。
+复用 apps/web/src/app/api/channels/_lib/feishu-client.ts 的 tenant_access_token 协作授权边界（读取须先在文档里添加应用、建文档后转移所有权给本人、启用时申请并检查权限）并挂载 ArtifactDispatcher；先按 AGENTS.md 标准车道产出 .scratch/tools-t7-feishu-docs/spec.md。
 ```
 
 ### T8 启动 Prompt（GitHub / Gitee + MCP 目录）

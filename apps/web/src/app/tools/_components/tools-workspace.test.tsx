@@ -22,6 +22,11 @@ vi.mock('@/lib/api/agent-tools', () => ({
   fetchAgentTools: (...args: unknown[]) => mockFetchAgentTools(...args),
 }));
 
+vi.mock('@/lib/api/connectors', () => ({
+  fetchConnectors: vi.fn().mockResolvedValue([]),
+  updateConnector: vi.fn(),
+}));
+
 vi.mock('@/lib/api/mcp-servers', () => ({
   fetchMcpServers: (...args: unknown[]) => mockFetchMcpServers(...args),
   fetchEnabledMcpTools: vi.fn().mockResolvedValue([]),
@@ -91,7 +96,18 @@ describe('我的工具工作台：双分区与锚点落位', () => {
     window.location.hash = '';
   });
 
-  it('同时渲染两个分区，Webhook 工具分区在 MCP 服务分区之前', async () => {
+  it('官方连接器分区排在 Webhook 与 MCP 之前，且支持 #connectors 锚点', async () => {
+    render(<ToolsWorkspace />);
+    const connectorSection = document.getElementById('connectors');
+    const webhookSection = document.getElementById('webhook');
+    expect(connectorSection).toBeInTheDocument();
+    expect(connectorSection!.compareDocumentPosition(webhookSection!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => {
+      expect(within(connectorSection!).getByRole('heading', { name: '官方连接器' })).toBeInTheDocument();
+    });
+  });
+
+  it('同时渲染三个分区，Webhook 工具分区在 MCP 服务分区之前', async () => {
     render(<ToolsWorkspace />);
 
     const webhookSection = document.getElementById('webhook');
@@ -257,5 +273,14 @@ describe('我的工具工作台：双分区与锚点落位', () => {
     render(<ToolsWorkspace />);
     const link = await screen.findByRole('link', { name: /前往消息渠道/ });
     expect(link).toHaveAttribute('href', '/channels');
+  });
+
+  it('hash 为 #connectors 时触发容器滚动定位', async () => {
+    setHash('#connectors');
+    mockBreakpoint(true);
+    render(<ToolsWorkspace />);
+    await waitFor(() => {
+      expect(scrollToSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

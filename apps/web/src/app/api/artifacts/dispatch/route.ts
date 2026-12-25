@@ -60,6 +60,8 @@ export async function POST(req: NextRequest) {
         summary: result.summary,
         statusCode: result.statusCode,
         truncated: result.truncated,
+        ...(result.url ? { url: result.url } : {}),
+        ...(result.warnings ? { warnings: result.warnings } : {}),
       },
       `已发送至「${result.targetName}」`
     );

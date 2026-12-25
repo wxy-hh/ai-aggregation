@@ -15,6 +15,8 @@ export const FEATURE_RATE_LIMITS = {
   mcpServersTest: { prefix: 'mcp-servers:test', window: 60, limit: 10 },
   /** Artifact 一键直发限流（每用户每分钟 20 次；ADR-0100 决策 5） */
   artifactsDispatch: { prefix: 'artifacts:dispatch', window: 60, limit: 20 },
+  /** 官方连接器读取与启停限流（每用户每分钟 30 次；ADR-0101） */
+  connectorsManage: { prefix: 'connectors:manage', window: 60, limit: 30 },
   /** 前端产品埋点事件上报限流（每用户每分钟 60 次；ADR-0013） */
   productEvents: { prefix: 'events:track', window: 60, limit: 60 },
 } as const satisfies Record<string, RateLimitRuleConfig>;

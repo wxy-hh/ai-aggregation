@@ -31,6 +31,10 @@ vi.mock('@/lib/api/agent-tools', () => ({
   fetchAgentTools: vi.fn(),
 }));
 
+vi.mock('@/lib/api/connectors', () => ({
+  fetchEnabledConnectorTools: vi.fn(async () => []),
+}));
+
 vi.mock('@/lib/api/mcp-servers', () => ({
   fetchEnabledMcpTools: vi.fn(async () => []),
 }));
@@ -817,7 +821,7 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
       expect(fetchEnabledMcpTools).toHaveBeenCalledTimes(1);
       // 全局停用工具绝不出现；会话临时关闭工具标明选中将恢复
       expect(screen.queryByTestId('tool-mention-option-wh_disabled_wh')).not.toBeInTheDocument();
-      expect(screen.getByText('当前会话已临时关闭（选中将自动恢复）')).toBeInTheDocument();
+      expect(await screen.findByText('当前会话已临时关闭（选中将自动恢复）', undefined, { timeout: 5000 })).toBeInTheDocument();
 
       // 键盘 Enter 选中（不误发消息）
       await act(async () => {
@@ -934,5 +938,61 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
       });
       expect(await screen.findByTestId('tool-mention-option-wh_feishu_alert')).toBeInTheDocument();
     });
+  });
+});
+
+describe('@工具包含官方连接器 (T7 / ADR-0101)', () => {
+  beforeEach(async () => {
+    cleanup();
+    const { fetchEnabledConnectorTools } = await import('@/lib/api/connectors');
+    vi.mocked(fetchEnabledConnectorTools).mockReset();
+    vi.mocked(fetchEnabledConnectorTools).mockResolvedValue([]);
+    useChatStore.setState({ toolOverrides: {}, activeCapabilityPackKey: null });
+    useSettingsStore.setState({ agentModeEnabled: false });
+  });
+
+  it('未敲 @ 时零请求连接器工具；敲 @ 后懒加载出 feishu_create_doc 候选', async () => {
+    const { fetchEnabledConnectorTools } = await import('@/lib/api/connectors');
+    vi.mocked(fetchEnabledConnectorTools).mockReset();
+    vi.mocked(fetchEnabledConnectorTools).mockResolvedValue([
+      {
+        provider: 'feishu_docs',
+        modelToolName: 'feishu_create_doc',
+        displayName: '新建飞书云文档',
+        description: '新建飞书云文档',
+        requiresApproval: true,
+        serverName: '飞书云文档',
+      },
+    ]);
+
+    render(<ChatInput onSend={vi.fn()} isLoading={false} />);
+    expect(fetchEnabledConnectorTools).not.toHaveBeenCalled();
+
+    const textarea = screen.getByRole('textbox');
+    fireEvent.change(textarea, { target: { value: '@飞书' } });
+    await waitFor(() => {
+      expect(fetchEnabledConnectorTools).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('tool-mention-option-feishu_create_doc')).toBeInTheDocument();
+    });
+  });
+
+  it('会话内已临时关闭的连接器工具在 @ 候选中显示恢复提示', async () => {
+    const { fetchEnabledConnectorTools } = await import('@/lib/api/connectors');
+    vi.mocked(fetchEnabledConnectorTools).mockReset();
+    vi.mocked(fetchEnabledConnectorTools).mockResolvedValue([
+      {
+        provider: 'feishu_docs',
+        modelToolName: 'feishu_read_doc',
+        displayName: '读取飞书文档',
+        description: '读取正文',
+        requiresApproval: false,
+        serverName: '飞书云文档',
+      },
+    ]);
+    useChatStore.setState({ toolOverrides: { feishu_read_doc: false } });
+    render(<ChatInput onSend={vi.fn()} isLoading={false} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '@feishu' } });
+    const option = await screen.findByTestId('tool-mention-option-feishu_read_doc');
+    expect(option.textContent).toContain('当前会话已临时关闭（选中将自动恢复）');
   });
 });

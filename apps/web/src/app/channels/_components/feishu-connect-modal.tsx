@@ -57,6 +57,8 @@ export interface FeishuConnectModalProps {
   knowledgeBases: ChannelKnowledgeBaseOption[];
   initialMode?: 'qr' | 'manual';
   onConnected?: (summary: FeishuChannelSummary) => void;
+  /** 扫码时附带云文档连接器所需权限（T7 / ADR-0101） */
+  includeDocsScopes?: boolean;
 }
 
 function formatCountdown(totalSeconds: number): string {
@@ -72,6 +74,7 @@ export function FeishuConnectModal({
   knowledgeBases,
   initialMode = 'qr',
   onConnected,
+  includeDocsScopes = false,
 }: FeishuConnectModalProps) {
   const [modalState, setModalState] = useState<FeishuQrModalState>('ready');
   const [loadingQr, setLoadingQr] = useState(false); // qa-mutate-ignore: ready 态首帧 useEffect 立即设 true，manual 态不读取该状态
@@ -130,7 +133,7 @@ export function FeishuConnectModal({
     setModalState('ready');
     setConnectedSummary(null);
     try {
-      const session = await createFeishuQrSession();
+      const session = await createFeishuQrSession(includeDocsScopes ? { includeDocsScopes: true } : undefined);
       if (!mountedRef.current) return;
       setQrSessionId(session.sessionId);
       setQrUrl(session.qrUrl);
@@ -153,7 +156,7 @@ export function FeishuConnectModal({
     } finally {
       if (mountedRef.current) setLoadingQr(false);
     }
-  }, []);
+  }, [includeDocsScopes]);
 
   // 打开弹窗时按初始模式启动（避免测试或重复打开残留旧状态），关闭时清理拖拽残留
   useEffect(() => {

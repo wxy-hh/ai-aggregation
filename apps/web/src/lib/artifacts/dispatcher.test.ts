@@ -3,13 +3,38 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   toolFindUnique: vi.fn(),
   executeWebhookTool: vi.fn(),
+  connectorFindUnique: vi.fn(),
+  bindingFindUnique: vi.fn(),
+  auditCreate: vi.fn(async () => ({})),
+  decryptChannelSecret: vi.fn(() => 'decrypted-secret'),
+  createDocFromMarkdown: vi.fn(),
 }));
 
 vi.mock('@repo/db', () => ({
   prisma: {
     userWebhookTool: { findUnique: mocks.toolFindUnique },
+    userConnector: { findUnique: mocks.connectorFindUnique },
+    userChannelBinding: { findUnique: mocks.bindingFindUnique },
+    connectorAuditRecord: { create: mocks.auditCreate },
   },
 }));
+
+vi.mock('@repo/shared/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@repo/shared/server')>();
+  return { ...actual, decryptChannelSecret: mocks.decryptChannelSecret };
+});
+
+vi.mock('@/lib/connectors/feishu-docs-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/connectors/feishu-docs-client')>();
+  return {
+    ...actual,
+    createFeishuDocsClient: () => ({
+      createDocFromMarkdown: mocks.createDocFromMarkdown,
+      readDocMarkdown: vi.fn(),
+      queryFeishuTenantScopes: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('@/lib/webhook/executor', () => ({
   executeWebhookTool: mocks.executeWebhookTool,
@@ -26,6 +51,7 @@ import {
 } from './dispatch-preview';
 import {
   dispatchArtifact,
+  registerDefaultArtifactDispatchers,
   getArtifactDispatcher,
   registerArtifactDispatcher,
 } from './dispatcher';
@@ -190,10 +216,11 @@ describe('Artifact 一键直发纯预览与注册表（dispatch-preview / dispat
       targetId: 'wh-1',
     };
 
-    // 未开通 connector 返回 400
-    expect(getArtifactDispatcher('connector')).toBeUndefined();
+    // connector 已注册默认实现，但未启用时按归属校验返回 404
+    expect(getArtifactDispatcher('connector')).toBeDefined();
+    mocks.connectorFindUnique.mockResolvedValueOnce(null);
     const noConn = await dispatchArtifact({ ...baseInput, targetKind: 'connector' }, ctx);
-    expect(noConn).toMatchObject({ ok: false, httpStatus: 400 });
+    expect(noConn).toMatchObject({ ok: false, httpStatus: 404 });
 
     // 越权/不存在 404
     mocks.toolFindUnique.mockResolvedValueOnce({ id: 'wh-1', userId: 'other', enabled: true });
@@ -321,5 +348,142 @@ describe('Artifact 一键直发纯预览与注册表（dispatch-preview / dispat
     }));
     const connOk = await dispatchArtifact({ ...baseInput, targetKind: 'connector' }, ctx);
     expect(connOk).toMatchObject({ ok: true, targetName: '语雀' });
+    registerDefaultArtifactDispatchers();
+  });
+});
+
+describe('connector 目标分发到飞书云文档 (T7 / ADR-0101)', () => {
+  const input = {
+    artifactId: 'art-1',
+    title: '深度报告',
+    content: '# 深度报告\n\n' + '正文段落'.repeat(4000),
+    type: 'markdown' as const,
+    targetKind: 'connector' as const,
+    targetId: 'conn_feishu_docs',
+  };
+
+  beforeEach(() => {
+    mocks.connectorFindUnique.mockReset();
+    mocks.bindingFindUnique.mockReset();
+    mocks.auditCreate.mockClear();
+    mocks.createDocFromMarkdown.mockReset();
+  });
+
+  it('未启用连接器（记录不存在 404 / enabled=false 400）时不调用飞书', async () => {
+    mocks.connectorFindUnique.mockResolvedValueOnce(null);
+    const missing = await dispatchArtifact(input, { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' });
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.httpStatus).toBe(404);
+
+    mocks.connectorFindUnique.mockResolvedValueOnce({ id: 'conn_feishu_docs', userId: 'u1', enabled: false });
+    const disabled = await dispatchArtifact(input, { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' });
+    expect(disabled.ok).toBe(false);
+    if (!disabled.ok) expect(disabled.httpStatus).toBe(400);
+    expect(mocks.createDocFromMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('归属校验失败（他人 connectorId）时返回 404', async () => {
+    mocks.connectorFindUnique.mockResolvedValue({ id: 'conn_feishu_docs', userId: 'other', enabled: true });
+    const res = await dispatchArtifact(input, { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.httpStatus).toBe(404);
+    expect(mocks.createDocFromMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('投递完整正文（不做群消息裁剪）并返回链接与写入审计', async () => {
+    mocks.connectorFindUnique.mockResolvedValue({ id: 'conn_feishu_docs', userId: 'u1', enabled: true });
+    mocks.bindingFindUnique.mockResolvedValue({
+      status: 'connected',
+      appId: 'cli_1',
+      encryptedAppSecret: 'enc',
+      externalUserId: 'ou_owner',
+    });
+    mocks.createDocFromMarkdown.mockResolvedValue({
+      ok: true,
+      url: 'https://acme.feishu.cn/docx/doxcn123',
+      docToken: 'doxcn123',
+      ownershipTransferred: true,
+      warnings: [],
+    });
+    const res = await dispatchArtifact(input, { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.url).toBe('https://acme.feishu.cn/docx/doxcn123');
+      expect(res.targetKind).toBe('connector');
+      expect(res.truncated).toBe(false);
+    }
+    expect(mocks.createDocFromMarkdown).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '深度报告', markdown: input.content, ownerOpenId: 'ou_owner' }),
+      expect.anything()
+    );
+    expect(mocks.auditCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ userId: 'u1', provider: 'feishu_docs', action: 'create', outcome: 'success' }),
+    });
+  });
+
+  it('飞书创建失败时返回可读错误并写失败审计，绝不写入成功审计', async () => {
+    mocks.connectorFindUnique.mockResolvedValue({ id: 'conn_feishu_docs', userId: 'u1', enabled: true });
+    mocks.bindingFindUnique.mockResolvedValue({
+      status: 'connected',
+      appId: 'cli_1',
+      encryptedAppSecret: 'enc',
+      externalUserId: 'ou_owner',
+    });
+    mocks.createDocFromMarkdown.mockResolvedValue({ ok: false, errorKind: 'import_failed', message: '导入失败原因' });
+    const res = await dispatchArtifact(input, { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' });
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain('导入失败原因');
+    expect(mocks.auditCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.auditCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ outcome: 'failed' }),
+    });
+  });
+
+  it('渠道绑定已断开或缺 open_id 时返回 ok:false（400）且不创建文档', async () => {
+    mocks.connectorFindUnique.mockResolvedValue({ id: 'conn_feishu_docs', userId: 'u1', enabled: true });
+    const cases: unknown[] = [
+      null,
+      { status: 'disconnected', appId: 'cli', externalUserId: 'ou_1' },
+      { status: 'connected', appId: 'cli', externalUserId: null },
+    ];
+    for (const bad of cases) {
+      mocks.bindingFindUnique.mockResolvedValueOnce(bad);
+      const res = await dispatchArtifact(input, { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.httpStatus).toBe(400);
+    }
+    expect(mocks.createDocFromMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('F2: 文档已生成但授权失败时，分发结果携带完整文档链接且前端可展示', async () => {
+    mocks.connectorFindUnique.mockResolvedValue({ id: 'conn_feishu_docs', userId: 'u1', enabled: true });
+    mocks.bindingFindUnique.mockResolvedValue({
+      status: 'connected',
+      appId: 'cli_1',
+      encryptedAppSecret: 'enc',
+      externalUserId: 'ou_owner',
+    });
+    mocks.createDocFromMarkdown.mockResolvedValue({
+      ok: false,
+      errorKind: 'ownership_failed',
+      url: 'https://acme.feishu.cn/docx/GenButNoGrant1',
+      message: '文档已生成，但未能把访问权限授予你的账号',
+    });
+    const res = await dispatchArtifact(
+      {
+        artifactId: 'a1',
+        title: '报告',
+        content: '正文',
+        type: 'markdown',
+        targetKind: 'connector',
+        targetId: 'conn_feishu_docs',
+      },
+      { userId: 'u1', signal: new AbortController().signal, errorId: 'e1' }
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain('https://acme.feishu.cn/docx/GenButNoGrant1');
+      expect(res.error).toContain('访问权限');
+    }
   });
 });

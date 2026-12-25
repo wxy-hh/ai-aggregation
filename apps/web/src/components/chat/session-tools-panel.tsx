@@ -52,6 +52,10 @@ import {
   fetchEnabledMcpTools,
   type EnabledMcpToolItem,
 } from '@/lib/api/mcp-servers';
+import {
+  fetchEnabledConnectorTools,
+} from '@/lib/api/connectors';
+import type { EnabledConnectorToolItem } from '@/schemas/connector.schema';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 
 /** 平台内置工具元数据定义 */
@@ -204,6 +208,8 @@ export interface SessionToolsPanelProps {
   userTools?: SanitizedAgentTool[];
   /** 外部直接注入全局已启用的个人远程 MCP 工具列表 */
   mcpTools?: EnabledMcpToolItem[];
+  /** 外部注入的官方连接器工具（全局已启用） */
+  connectorTools?: EnabledConnectorToolItem[];
 }
 
 export function SessionToolsPanel({
@@ -211,6 +217,7 @@ export function SessionToolsPanel({
   className,
   userTools: userToolsProp,
   mcpTools: mcpToolsProp,
+  connectorTools: connectorToolsProp,
 }: SessionToolsPanelProps) {
   const detectedIsMobile = useIsMobile();
   const isMobile = isMobileProp !== undefined ? isMobileProp : detectedIsMobile;
@@ -218,6 +225,7 @@ export function SessionToolsPanel({
   const [isOpen, setIsOpen] = useState(false);
   const [internalUserTools, setInternalUserTools] = useState<SanitizedAgentTool[]>([]);
   const [internalMcpTools, setInternalMcpTools] = useState<EnabledMcpToolItem[]>([]);
+  const [internalConnectorTools, setInternalConnectorTools] = useState<EnabledConnectorToolItem[]>([]);
   const [loadingTools, setLoadingTools] = useState(false);
 
   // 从 chat-store 读取当前能力包与工具覆盖
@@ -232,7 +240,7 @@ export function SessionToolsPanel({
 
   // 若外部未传入 userToolsProp / mcpToolsProp，才发起网络请求
   useEffect(() => {
-    if (userToolsProp !== undefined && mcpToolsProp !== undefined) return;
+    if (userToolsProp !== undefined && mcpToolsProp !== undefined && connectorToolsProp !== undefined) return;
     let cancelled = false;
     setLoadingTools(true);
 
@@ -262,6 +270,18 @@ export function SessionToolsPanel({
       );
     }
 
+    if (connectorToolsProp === undefined) {
+      tasks.push(
+        fetchEnabledConnectorTools()
+          .then((items) => {
+            if (!cancelled) setInternalConnectorTools(items || []);
+          })
+          .catch(() => {
+            if (!cancelled) setInternalConnectorTools([]);
+          })
+      );
+    }
+
     void Promise.all(tasks).finally(() => {
       if (!cancelled) {
         setLoadingTools(false);
@@ -271,10 +291,11 @@ export function SessionToolsPanel({
     return () => {
       cancelled = true;
     };
-  }, [userToolsProp, mcpToolsProp]);
+  }, [userToolsProp, mcpToolsProp, connectorToolsProp]);
 
   const effectiveRawUserTools = userToolsProp !== undefined ? userToolsProp : internalUserTools;
   const effectiveRawMcpTools = mcpToolsProp !== undefined ? mcpToolsProp : internalMcpTools;
+  const effectiveConnectorTools = connectorToolsProp !== undefined ? connectorToolsProp : internalConnectorTools;
 
   // 响应式计算可用工具集与计数
   const { builtinTools, userTools, mcpTools, enabledCount } = useMemo(() => {
@@ -596,6 +617,57 @@ export function SessionToolsPanel({
           </span>
         </div>
       </div>
+
+      {/* 分组五：官方连接器工具（会话内可临时开关；需审批工具不提供免审切换） */}
+      {effectiveConnectorTools.length > 0 && (
+        <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">官方连接器</span>
+            <Link
+              href="/tools#connectors"
+              onClick={() => setIsOpen(false)}
+              className="inline-flex min-h-11 items-center gap-1 text-[11px] text-primary hover:underline"
+            >
+              管理连接器
+              <ExternalLink className="h-3 w-3" />
+            </Link>
+          </div>
+          <div className="space-y-1.5">
+            {effectiveConnectorTools.map((tool) => {
+              const enabled = toolOverrides[tool.modelToolName] !== false;
+              return (
+                <div
+                  key={tool.modelToolName}
+                  className={cn(
+                    'flex items-center justify-between rounded-xl px-3 py-2.5',
+                    enabled ? 'bg-slate-50/80 dark:bg-slate-800/40' : 'bg-slate-50/30 opacity-60 dark:bg-slate-800/20'
+                  )}
+                >
+                  <div className="min-w-0 pr-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-700 dark:text-slate-200">{tool.displayName}</span>
+                      {tool.requiresApproval && (
+                        <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          需审批
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 line-clamp-2">{tool.description}</p>
+                  </div>
+                  <div className="min-h-[44px] min-w-[44px] flex items-center justify-center -mr-2">
+                    <Switch
+                      data-testid={`tool-switch-${tool.modelToolName}`}
+                      checked={enabled}
+                      onCheckedChange={() => setToolOverride(tool.modelToolName, !enabled)}
+                      aria-label={`开关 ${tool.displayName}`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 

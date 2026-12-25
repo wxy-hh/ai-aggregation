@@ -128,6 +128,9 @@ export const AGENT_MAX_IMAGE_GENERATES = 3;
  */
 export const AGENT_MAX_WEBHOOK_CALLS = 3;
 
+/** 每请求官方连接器工具调用硬上限（次，ADR-0101）：读写共用，超出走 skip 机制 */
+export const AGENT_MAX_CONNECTOR_CALLS = 5;
+
 /**
  * image_generate 的单次执行超时。
  *

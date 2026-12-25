@@ -341,7 +341,7 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 | 语音 voice | Operate | 录音棚 | 录音 ping 圆点+红色计时横幅、波形条、上传进度流光 |
 | 历史 history | Operate | 档案馆 | 瀑布流卡、全屏黑玻璃预览层 |
 | 简历 resume | Operate | 浅色工作台 | `#2F6BFF` 得分环、AI 抽屉、移动 tab 表单 |
-| 我的工具 tools | Operate | 扩展配置台 | 页头无 eyebrow（标题自承担层级）、两块 G-3 玻璃配置卡纵向并列（Webhook 工具 / MCP 服务）、卡片计数徽标 + 44px 触控热区操作按钮、锚点分区直达（`#webhook` / `#mcp`） |
+| 我的工具 tools | Operate | 扩展配置台 | 页头无 eyebrow（标题自承担层级）、三块 G-3 玻璃配置卡纵向并列（官方连接器 / Webhook 工具 / MCP 服务，官方连接器为 ADR-0101 新增分区，仅展示已落地连接器、不放未实现占位）、卡片计数徽标 + 44px 触控热区操作按钮、锚点分区直达（`#connectors` / `#webhook` / `#mcp`） |
 | 消息渠道 channels | Operate | 渠道接入台 | 页头无 eyebrow（标题自承担层级）、G-3 玻璃主卡承载四态真实连接与实时配置 + 实卡承载多渠道矩阵（无手动状态切换器），五态扫码弹层桌面居中 Modal / `<1024px` 底部抽屉、`tabular-nums` 倒计时与 ≥44px 热区 |
 
 新功能面加入时，先在此表登记模式与基调，再动手。认证/账号/管理/调试类系统页（login / register / forgot-password / reset-password / profile / admin / feedback / debug-history）不入册，默认按 Operate 模式执行。

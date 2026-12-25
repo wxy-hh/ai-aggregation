@@ -19,9 +19,11 @@ import { ArrowUpRight } from 'lucide-react';
 
 import { ToolsSection } from './tools-section';
 import { McpServersSection } from './mcp-servers-section';
+import { ConnectorsSection } from './connectors-section';
 
 /** 分区锚点标识：与对话页跳转链接的 hash 值一一对应 */
 export const TOOLS_SECTION_ANCHOR = {
+  connectors: 'connectors',
   webhook: 'webhook',
   mcp: 'mcp',
 } as const;
@@ -36,6 +38,7 @@ const ANCHOR_SCROLL_OFFSET = 96;
 /** 判断 hash 是否指向工作台内的分区锚点 */
 function parseAnchor(hash: string): ToolsSectionAnchor | null {
   const value = hash.replace(/^#/, '');
+  if (value === TOOLS_SECTION_ANCHOR.connectors) return TOOLS_SECTION_ANCHOR.connectors;
   if (value === TOOLS_SECTION_ANCHOR.webhook) return TOOLS_SECTION_ANCHOR.webhook;
   if (value === TOOLS_SECTION_ANCHOR.mcp) return TOOLS_SECTION_ANCHOR.mcp;
   return null;
@@ -221,7 +224,7 @@ export function ToolsWorkspace() {
               我的工具
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
-              接入私有 Webhook 接口与远程 MCP 服务，扩展智能体在对话中可自主调用的外部能力。
+              连接私有文档、Webhook 接口与远程 MCP 服务，扩展智能体可自主调用的外部能力。
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <span>需要个人飞书双向对话、扫码绑定或定时简报？</span>
@@ -237,7 +240,12 @@ export function ToolsWorkspace() {
         </header>
 
         <div className="mt-8 space-y-6">
-          {/* 分区一：Webhook 工具 */}
+          {/* 分区一：官方连接器（ADR-0101） */}
+          <section id={TOOLS_SECTION_ANCHOR.connectors} className="scroll-mt-24">
+            <ConnectorsSection />
+          </section>
+
+          {/* 分区二：Webhook 工具 */}
           <section id={TOOLS_SECTION_ANCHOR.webhook} className="scroll-mt-24">
             <ToolsSection />
           </section>

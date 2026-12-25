@@ -8,6 +8,8 @@
  */
 
 import { prisma } from '@repo/db';
+import { decryptChannelSecret } from '@repo/shared/server';
+import { createFeishuDocsClient } from '@/lib/connectors/feishu-docs-client';
 import { executeWebhookTool } from '@/lib/webhook/executor';
 import { renderBodyTemplate } from '@/lib/webhook/body-template';
 import type {
@@ -38,11 +40,15 @@ export type ArtifactDispatchResult =
       summary: string;
       statusCode: number | null;
       truncated: boolean;
+      url?: string;
+      warnings?: string[];
     }
   | {
       ok: false;
       httpStatus: 400 | 404;
       error: string;
+      url?: string;
+      message?: string;
     };
 
 export type ArtifactDispatcherHandler = (
@@ -168,8 +174,116 @@ const webhookArtifactDispatcher: ArtifactDispatcherHandler = async (input, ctx) 
   };
 };
 
-// 初始化默认 Webhook 分发器
-registerArtifactDispatcher('webhook', webhookArtifactDispatcher);
+/**
+ * 飞书云文档连接器分发器（T7 / ADR-0101）：
+ * - 校验启用行归属与 enabled 状态（targetId 可为启用行 id 或固定标识 'feishu_docs'）；
+ * - 投递完整 Markdown（不按群消息字节裁剪）；
+ * - 弹窗确认即显式人审，结果写入连接器元数据审计。
+ */
+const feishuDocsArtifactDispatcher: ArtifactDispatcherHandler = async (input, ctx) => {
+  const row = await prisma.userConnector.findUnique({
+    where: { userId_provider: { userId: ctx.userId, provider: 'feishu_docs' } },
+  });
+  if (!row || row.userId !== ctx.userId || (input.targetId !== row.id && input.targetId !== 'feishu_docs')) {
+    return { ok: false, httpStatus: 404, error: '目标连接器不存在' };
+  }
+  if (!row.enabled) {
+    return { ok: false, httpStatus: 400, error: '飞书云文档连接器已停用，请先在「我的工具」中启用' };
+  }
+
+  const binding = await prisma.userChannelBinding.findUnique({
+    where: { userId_channelType: { userId: ctx.userId, channelType: 'feishu' } },
+  });
+  if (!binding || binding.status !== 'connected' || !binding.externalUserId) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      error: '飞书渠道未处于已连接状态，或尚未获取你的飞书标识，请先在「消息渠道」检查绑定',
+    };
+  }
+
+  const title = (input.overrides?.title ?? input.title).trim();
+  const markdown = input.overrides?.body !== undefined ? input.overrides.body : input.content;
+  const startedAt = Date.now();
+
+  try {
+    const appSecret = decryptChannelSecret(binding.encryptedAppSecret);
+    const client = createFeishuDocsClient({ appId: binding.appId, appSecret });
+    const result = await client.createDocFromMarkdown(
+      { title, markdown, ownerOpenId: binding.externalUserId },
+      ctx.signal
+    );
+
+    try {
+      await prisma.connectorAuditRecord.create({
+        data: {
+          userId: ctx.userId,
+          provider: 'feishu_docs',
+          action: 'create',
+          outcome: result.ok ? 'success' : 'failed',
+          errorKind: result.ok ? null : result.errorKind ?? 'create_failed',
+          durationMs: Date.now() - startedAt,
+          documentToken: result.docToken ?? null,
+        },
+      });
+    } catch (auditError) {
+      console.warn('[artifacts/dispatch] 写连接器审计失败:', auditError);
+    }
+
+    if (!result.ok || !result.url) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: result.url
+          ? `文档已生成但访问权限未完成授予（请勿重试），链接：${result.url}`
+          : result.message || '创建飞书文档失败，请检查连接器权限后重试',
+        message: result.message || '',
+      };
+    }
+
+    const warnings = result.warnings ?? [];
+    return {
+      ok: true,
+      targetKind: 'connector',
+      targetId: row.id,
+      targetName: '飞书云文档',
+      summary: warnings.length > 0 ? `已创建飞书文档（${warnings.join('；')}）` : '已创建飞书云文档',
+      statusCode: 200,
+      truncated: false,
+      url: result.url,
+      ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '创建飞书文档异常';
+    try {
+      await prisma.connectorAuditRecord.create({
+        data: {
+          userId: ctx.userId,
+          provider: 'feishu_docs',
+          action: 'create',
+          outcome: 'failed',
+          errorKind: 'network_error',
+          durationMs: Date.now() - startedAt,
+        },
+      });
+    } catch {
+      // 审计失败不掩盖原始错误
+    }
+    return {
+      ok: false,
+      httpStatus: 400,
+      error: `创建飞书文档异常，文档可能已在后台生成，请先在飞书确认再决定是否重试（${message.slice(0, 80)}）`,
+    };
+  }
+};
+
+/** 注册平台默认分发器（模块初始化时调用；测试替换注册项后可据此恢复） */
+export function registerDefaultArtifactDispatchers(): void {
+  registerArtifactDispatcher('webhook', webhookArtifactDispatcher);
+  registerArtifactDispatcher('connector', feishuDocsArtifactDispatcher);
+}
+
+registerDefaultArtifactDispatchers();
 
 /** 统一分发入口 */
 export async function dispatchArtifact(
@@ -181,7 +295,7 @@ export async function dispatchArtifact(
     return {
       ok: false,
       httpStatus: 400,
-      error: '该目标连接器暂未开通，请先选择已启用的 Webhook 工具',
+      error: '该目标类型暂未支持，请选择已启用的 Webhook 工具或官方连接器',
     };
   }
   return handler(input, ctx);

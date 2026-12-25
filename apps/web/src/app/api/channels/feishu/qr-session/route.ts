@@ -12,7 +12,9 @@ import { startFeishuQrSession } from '../../_lib/qr-session-manager';
 export async function POST(req: NextRequest) {
   try {
     const user = await getCurrentUser(req);
-    const session = await startFeishuQrSession(user.id);
+    const rawBody = await req.json().catch(() => ({})) as { includeDocsScopes?: unknown };
+    const includeDocsScopes = rawBody?.includeDocsScopes === true;
+    const session = await startFeishuQrSession(user.id, { includeDocsScopes });
     return createSuccessResponse(session);
   } catch (error) {
     if (error instanceof AuthError) {
