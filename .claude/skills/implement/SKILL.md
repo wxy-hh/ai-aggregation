@@ -1,43 +1,38 @@
 ---
 name: implement
-description: "依据技术规格或任务工单串行实现功能，在代码接缝处驱动 TDD，并完成验收与审查。"
+description: "依据技术规格或任务工单串行实现功能，在代码接缝处驱动 TDD，并完成执行期证伪与单轮审查交付（QA Schema 7）。"
 disable-model-invocation: true
 ---
 
-依据用户提供的 spec 或工单实现功能，默认在单会话中连续串行推进，不默认派发实现子代理。
+依据用户提供的 spec 或工单实现功能，默认在单会话中连续串行推进，不默认派发实现子代理。所有 QA 工具统一经 `node tooling/scripts/qa/cli.mjs` 执行。
 
-## 1. 固化范围、基线与冻结计划
+## 1. 固化范围与基线
 
-- 阅读 spec、工单依赖和 `docs/agents/qa-workflow.md`，先查看 `git status`，区分既有改动与本任务改动。
-- 已有 `_qa/scope.json`（规划收口时已 init）时不再 init；没有时在改第一行代码前执行 `node tooling/scripts/review-package.mjs init .scratch/<feature> -- <路径白名单>`，固化 HEAD、开工前内容和 `_qa/prechange/qa-plan.md`。禁止重复 init 或手改 `_qa/`。
-- 阶段 1–2 产物和流程工具修复需要纳入时，执行 `node tooling/scripts/review-package.mjs add .scratch/<feature> -- <路径...>`，以 base 为前值扩大范围，不修改 Git index。
-- 禁止为实现自动切换分支或提交代码。
+- 阅读 `spec.md`、工单依赖和 `docs/agents/qa-workflow.md`，先查看 `git status`，区分既有改动与本任务改动；开工/`init` 前若发现非本需求前置问题（如既有核心基线大面积失败或阻塞性环境/构建故障），停止推进并明确建议用户新开独立会话解决提交后再回本会话继续；推进过程中状态变化只写一行中文。
+- 已有 `_qa/state.json`（规划收口时已 init）时不再 init；没有时在改第一行代码前执行 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <路径白名单>`，固化 `baseCommit` 与 40 字节 `baseTreeOid`。禁止手改 `_qa/state.json`。
+- 需要将阶段产物纳入时，执行 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> --add -- <路径...>`，默认以 `baseCommit` 为前值扩大范围（不会吞噬工作区新增改动；仅需显式吸收既有脏改动时传 `--absorb-dirty-add`），零污染 Git index。
+- 禁止为实现自动切换分支或提交代码；禁止在同一次特性变更中混改 QA 引擎源码与业务生产代码（独立改动需显式 `--allow-engine-mix`）。
 
-## 2. 串行实现与测试
+## 2. 串行实现与自助证伪（阶段 4）
 
-- 在预先确认的公共接缝调用 `tdd`，遵循一次一个失败测试、一个最小实现的红绿循环。
-- 实现中发现改动已不符合当前车道在正本判定表中的标准时停下，向用户报告依据与建议车道，按正本「车道升级」处理；用户确认前不继续扩大改动。
-- 单文件测试使用 `pnpm --filter @repo/web test "<相对 apps/web 的路径>"`；含 `[id]` 的路径必须加引号，避免 shell 通配。
-- 显式指定单张工单时，完成该工单及其测试后停下汇报；无工单参数或用户要求连续冲刺时，按依赖顺序承接全部就绪工单，不逐票询问。
-- 修复已交付特性时使用独立修复目录和 `QA Kind: fix`；先用同一命令保存修复前红日志，再实现并保存绿日志，确保红日志更早且 tree 不同。
-- 命令证据统一经 `node tooling/scripts/qa-run.mjs .scratch/<feature> <标签> -- <命令>` 生成，同名日志不得覆盖，失败或旧证据换新标签。
-- unit/integration 的 PASS 行在执行记录「绑定」列写 `` `<测试文件>` › <用例标题> ``；绑定写错只改执行记录，不重跑证据。
+- 在预先确认的公共接缝调用 `tdd`，遵循一次一个失败测试、一个最小实现的红绿循环；优先使用结构化编辑工具，严禁无断言批量文本替换脚本。对「不出现 / 禁止 / 假绿修复」类单元测试，在测试内补齐**正/反双态反例用例**永久自证。
+- 实现中发现改动已不符合当前车道判定标准时停下，报告依据与建议车道，用户确认后只升不降。
+- 阶段 5 浏览器验收期间严禁并发执行未隔离的 `build` 破坏开发构建目录；最终交付 `build` 留待 `qa ship` 阶段 7 自动隔离执行（纯测试/文档/脚本改动自动豁免）。
+- 修复已交付特性时使用独立修复目录；先经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run repro -- <命令>` 记录 `firstFail` 红灯快照，再实现并重跑记录 `latest` 绿灯快照。
+- 运行 `node tooling/scripts/qa/cli.mjs check .scratch/<feature>` 完成并发静态/测试检查、Diff-Scoped AST、`qa-rules.mjs` 与单包变异门禁，并清除全部 AST 违规及逃逸变异（等价变异可标注 `// qa-mutate-ignore: <reason>`，全部豁免列表将置顶注入审查包；单文件 100% 变异被豁免时在 `ship` 时强制升级人工签章）。
 
-## 3. 验收
+## 3. 浏览器验收（阶段 5）
 
-- 计划使用 Schema 4；plan、acceptance 分别经 qa-run 以 `gate-plan-*`、`gate-acceptance-*` 落盘，保留对账表和新协议 Spec 审查清单。
-- 先用 `node tooling/scripts/dev-port.mjs --probe --wait 90` 探活；未就绪时后台运行 `pnpm dev:web`，不得关闭标题不匹配的其他进程。
-- 触及核心链路时按 `docs/agents/qa-workflow.md` 阶段 5 完成真实浏览器验收，遵守真实入口、真实输入事件、独立截图和数值严格断言规则；非核心改动按 spec 运行单元、集成和静态检查。
-- 过程脚本放在 `scripts/`，每条冻结断言先硬断言再输出 `[TC01-1] PASS 实测：<观察值>`，失败输出 `[TC01-1] FAIL <原因>` 并非零退出，不能只打印成功文本；调试截图写入 `_qa/debug/`。环境无法验证 DOM、真实交互或移动几何时记 BLOCKED 或经计划变更转人工，不用低接缝证据替代。
-- 登录在脚本外完成，过程脚本从已登录状态开始：已有会话直接用；没有时由用户在可见窗口登录，或用用户在对话中提供的专用测试账号在真实登录页登录一次；都没有时打开登录页并在终端提示用户登录，无人值守记 BLOCKED。脚本内不得出现任何登录行为，禁止签发令牌、写库造会话或改密码、注入 Cookie，凭据不得进入命令行、日志或证据。
-- 未执行或证据不足只能记 BLOCKED，不得宣称 PASS。
+- 先探测本地开发服务；未就绪时后台启动开发服务，不得关闭标题不匹配的其他进程。
+- 触及核心链路生产代码或运行时配置（或 `qa check` 报告 `UNCOVERED_BY_MUTATION` 的交互 UI/路由）时，按 `docs/agents/qa-workflow.md` 完成真实浏览器验收，遵守真实入口、真实输入事件与 `qa-browser-helper.mjs` 探针规则：
+  - 探针必须通过 `createMarker().pass(assertion, observedObj, { finding })` 或 `emitQaProbe(...)` 输出结构化 `QA_PROBE` JSON 行（含 `ok: true` 与实测字段对象），纯文本日志不予放行；
+  - 脚本放在 `scripts/` 并经 `node tooling/scripts/qa/cli.mjs check .scratch/<feature> --run browser-<标签> -- <命令>`（多探针可接 `--and-run <标签> -- <命令>`，缺省按 `kind: 'browser'` 严格校验；非浏览器命令必须显式 `--kind check|build`）执行以登记证据日志（同 `runtimeDepsOid` + 同 `worktreeId` + 同脚本联合哈希自动复用缓存，需强制重跑加 `--fresh-browser`）。
+- 登录在脚本外完成，脚本内禁止任何登录行为、写库造会话或注入 Cookie。
 
-## 4. 审查与交付
+## 4. 单轮独立审查与交付收口（阶段 6–7）
 
-- 阶段 5 验收后按 `docs/agents/qa-workflow.md` 阶段 6 串联：先运行 `node tooling/scripts/review-package.mjs collect .scratch/<feature> -- <路径白名单>`，再用 Skill 工具调用 `code-review`（参数写明特性目录与轮次）；审查子代理的派发、编号与落盘规则只在该技能内，不要用 Agent 工具自行派审查子代理。
-- 两份原文落盘后，主 Agent 在 `review-report.md` 写审查方式行（以 `宿主=<宿主名>；` 开头声明审查所在宿主）、按编号逐条核对的 `## 三档分流` 表与范围说明，不改写 `review/` 原文；实现串行不排斥这项必要审查。
-- 未实际调用 `code-review` 或拿不到两份真实独立返回时，状态为“待独立审查”。实现者不得凭空生成 `review/` 原文、`review-report.md` 或填写“独立审查”。宿主完全没有独立上下文能力时，只交付审查包并合法暂停，不运行最终 `qa-check review`，由独立会话或人工接续，不自动重试或提出 commit。
-- 本次修由实现者明确修复（先读 `## 修复尝试记录`，不重复已判失败的改法），重跑受影响验证后重新 collect 并按正本做增量复审，自动上限 2 轮（r2、r3）；S-H、P-M、P-W 被驳回或转专项时同样进入复审，由审查者复核，判改档不成立的改为本次修、不得再次改档；用尽后仍有未修、修错或改档不成立时停止自动修复，照常完成交付验证，由 `qa-check review` 输出 BLOCKED 交人工裁决。测试结论必须与最后一次实际运行一致。
-- 独立审查完成前不得把 backlog、计划等文档写成完成态，状态回填放在人工终审之后。
-- QA 工作流负责最终交付：全部浏览器验收、当前独立审查与必要复审完成后，才在最终代码上执行全部交付命令；新协议早于双轴最晚 completedAt 会报 `VERIFICATION_BEFORE_REVIEW`。随后经 qa-run 以 `gate-review-*` 运行 `node tooling/scripts/qa-check.mjs review .scratch/<feature>`，保存真实输出；`结果: PASS` 只称机器校验通过，不证明独立来源、不判断证据语义、不构成交付授权，不替代人工终审。
-- 报告实际修改、测试输出、未验证项和新增 Agent 次数，如实区分独立审查完成与待人工终审，并附人工终审入口路径（`_qa/reconciliation.md` 对账表与 `review-report.md` 分流表），清单按正本阶段 7 执行，不重贴。不要自动 commit、push 或合并；是否提交由用户按 `.claude/rules/git-workflow.md` 决定。
+- **严格单轮封顶与 `qa check` 前置门禁**：确认当前 `codeTreeOid` 下 `qa check` 全绿后，运行 `node tooling/scripts/qa/cli.mjs review .scratch/<feature>` 生成单一自适应 `_qa/review-package.md`，再用 Skill 工具调用 `code-review`（子代理仅可按活跃 `evidenceLogs` 白名单定点读日志，写出 `review.json` 并运行 `cli.mjs review --seal`）；不要用 Agent 工具自行派审查子代理。
+- 独立审查完成后根据 `review.json` 真实修复缺陷（禁止改注释/空行假修复、禁止 `0-finding` 后偷改生产代码），重跑 `qa check`（及所需浏览器探针），然后运行 `node tooling/scripts/qa/cli.mjs ship .scratch/<feature>`：
+  - `ship` 自动执行**三态修复核验**（验证 `mutation` 击杀、`browser-probe` 的结构化 `probeContract` 匹配，以及将 `human-verify` 项与全文件 `MUTATION_SUPPRESSED` 项升级为 `unresolvedForHuman[]`）；
+  - 修复核验失败立即早退不空跑构建；全部通过后自动完成环境探活与 `spec.md` `## 交付命令` 并发执行，产出 `ship-receipt.json` 与 1 页只读 `report.md`；若存在 `NEEDS_HUMAN_DECISION`，由用户运行 `--accept-human` 落盘防篡改裁决。
+- `ship` 返回 `READY` 只称机器校验与交付命令通过，不替代人工终审；不自动 commit、push 或合并。

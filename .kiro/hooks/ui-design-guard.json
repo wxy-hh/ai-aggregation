@@ -1,0 +1,15 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "ui-design-guard",
+      "description": "修改前端组件或样式后，提醒遵循根目录 DESIGN.md 的视觉标准与移动端红线。",
+      "trigger": "PostFileSave",
+      "matcher": "\\.(tsx|css)$",
+      "action": {
+        "type": "agent",
+        "prompt": "刚修改的 UI 文件属于 apps/web。请确认改动符合根目录 DESIGN.md 的视觉与交互标准，并检查窄屏表现：点击热区不小于 44x44、安全区适配、不依赖 hover 暴露关键信息。若尚未读取 DESIGN.md，先读取再继续。"
+      }
+    }
+  ]
+}
