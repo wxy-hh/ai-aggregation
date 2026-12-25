@@ -1,9 +1,15 @@
-# CLAUDE.md — AI 聚合平台 (AI-Aggregation)
+# CLAUDE.md — 命理工作台 (Mingli Workbench)
 
 > 本文件是 Agent 行为规则的**单一事实源**；`AGENTS.md` 是指向本文件的符号链接（Claude Code 读 CLAUDE.md，Kimi Code 读 AGENTS.md），修改只动本文件。
 > 参考资料（快速开始、常用命令、目录结构、技术栈、环境变量明细、FAQ、移动端细则、CodeGraph）见 `docs/project-guide.md`，按需阅读，不要凭记忆引用。
 
-基于 pnpm Workspace + Turborepo 的 Monorepo AI 聚合平台（通义千问、智谱 GLM、DeepSeek、Agnes），提供对话、图像、视频、语音转写功能。结构：`apps/web`（Next.js 15 主应用）+ `apps/worker`（BullMQ）+ `packages/*`（shared/providers/db/queue/storage/logger/config）。
+基于 pnpm Workspace + Turborepo 的 Monorepo **命理工作台**（八字含合盘、紫微斗数、奇门遁甲、星座寰宇四学科，内嵌命理顾问追问）。模型上游仅接入**豆包 Doubao（火山方舟）**与 **DeepSeek**。通用对话、Agent、RAG 知识库、语音、图像与视频业务已于 2026-12-25 物理下线（见 `docs/adr/0060-mingli-only-product-convergence.md`）。结构：`apps/web`（Next.js 15 主应用）+ `apps/worker`（BullMQ 奇门与令牌维护队列）+ `packages/*`（shared/db/queue/redis/logger/redis/config-*）。
+
+## 数据库迁移纪律（强制，ADR-0060）
+
+- 本分支采用 **Prisma Schema 部分映射**：`packages/db/prisma/schema.prisma` 只声明认证与配额所需的 7 个模型（`User`、`OAuthAccount`、`RefreshToken`、`AIUsageRecord`、`QuotaAccount`、`QuotaReservation`、`QuotaLedgerEntry`），数据库中非命理旧表与列物理保留、不 DROP。
+- **禁止执行 `pnpm db:migrate`（`prisma migrate dev`）**——会因数据库存在未声明的旧表触发 drift 并诱导 reset。
+- 新增表结构变更必须**手写增量 SQL** 放入 `packages/db/prisma/migrations/<YYYYMMDDHHMMSS>_<name>/migration.sql`，通过 `prisma migrate deploy`（`pnpm --filter @repo/db migrate:deploy`）执行；校验 schema 只用 `prisma validate` 与 `pnpm db:generate`。
 
 ---
 

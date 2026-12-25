@@ -5,7 +5,6 @@ import '@/styles/ziwei-theme.css';
 import 'highlight.js/styles/github-dark.css';
 import { ThemeInitializer } from '@/components/theme/theme-initializer';
 import { QueryProvider } from '@/components/providers/query-provider';
-import { ConversationOrchestratorMount } from '@/components/providers/conversation-orchestrator-mount';
 import { Toaster } from '@/components/ui/toaster';
 import { QuotaExhaustedDialog } from '@/components/quota-exhausted-dialog';
 
@@ -24,8 +23,8 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'AI 聚合平台',
-  description: '多模型 AI 聚合服务平台',
+  title: '命理工作台',
+  description: '专注八字、紫微斗数、奇门遁甲与星座寰宇的命理工作台',
   icons: {
     icon: [
       { url: '/favicon.svg', type: 'image/svg+xml' },
@@ -81,7 +80,6 @@ export default function RootLayout({
       </head>
       <body className="font-sans antialiased" suppressHydrationWarning>
         <ThemeInitializer />
-        <ConversationOrchestratorMount />
         <QueryProvider>
           {children}
           <QuotaExhaustedDialog />

@@ -68,10 +68,10 @@ export function AICoPilotDrawer({
   focusDecade?: DestinyCopilotDecadeFocus | null;
   queuedQuestion?: QueuedQuestion | null;
   onQueuedQuestionHandled?: (id: number) => void;
-  /** 跨模态接力预填：仅入输入框，绝不自动发送 */
+  /** 外部预填草稿：仅入输入框，绝不自动发送 */
   externalDraft?: ExternalDraft | null;
   onExternalDraftHandled?: (id: string) => void;
-  /** 接力预填内容被发送且成功提交后触发（REQ §4.6.4-5：发送成功才完成接力） */
+  /** 外部预填草稿内容发送成功后触发 */
   onExternalDraftSent?: (id: string) => void;
 }) {
   const [localQueuedQuestion, setLocalQueuedQuestion] = useState<QueuedQuestion | null>(null);

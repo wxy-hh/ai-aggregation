@@ -16,7 +16,7 @@ export function middleware(req: NextRequest) {
 
   // 2. 根路径访问处理
   if (pathname === '/') {
-    return NextResponse.redirect(new URL(hasToken ? '/home' : '/login', origin));
+    return NextResponse.redirect(new URL(hasToken ? '/destiny' : '/login', origin));
   }
 
   // 3. 认证页始终放行：Cookie 存在不等于会话有效，登录页由客户端真实引导结果决定去向

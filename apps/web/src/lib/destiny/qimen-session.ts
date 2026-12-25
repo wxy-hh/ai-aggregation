@@ -10,7 +10,6 @@ import { useHistoryStore } from '@/stores/history-store';
 import { generateUUID } from '@/lib/utils/uuid';
 import { mapFormToQimenRequest } from '@/app/destiny/_components/qimen-mappers';
 import { saveQimenHistoryRecord } from './qimen-history';
-import { prepareDestinyRelay, commitDestinyRelay } from './relay-execution';
 import type {
   QimenAnalysisBaseResult,
   QimenAnalysisStartResponse,
@@ -88,7 +87,7 @@ async function start(
   let historyWritten = false;
 
   const store = useDestinyWorkspaceStore.getState();
-  const provider = options?.provider ?? store.provider;
+  const provider = options?.provider ?? store.provider; // qa-mutate-ignore: provider 联合类型为 'doubao' | 'deepseek'，不含空字符串，?? 与 || 取值完全等价
   store.beginQimenSession();
 
   const scheduleTimeout = (fn: () => void, delayMs: number) => {
@@ -120,9 +119,6 @@ async function start(
 
     historyWritten = true;
 
-    // 接力两阶段：起局成功写历史前只读派生元数据（prepare）
-    const derivation = prepareDestinyRelay();
-
     // 写入统一历史
     saveQimenHistoryRecord(
       formDataSnapshot,
@@ -131,13 +127,10 @@ async function start(
       qimenState.analysisId,
       {
         id: runHistoryId,
-        derivation,
         sectionErrors: qimenState.sectionErrors,
       }
     );
 
-    // 起局成功才完成接力（commit：清除活动引用与草稿）
-    commitDestinyRelay();
   };
 
   const requestSection = async (

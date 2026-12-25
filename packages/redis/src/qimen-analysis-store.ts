@@ -23,7 +23,7 @@ type QimenStatusSnapshot = {
 export class QimenAnalysisStore {
   constructor(private readonly redis: Redis) {}
 
-  async initializeAnalysis(analysisId: string) {
+  async initializeAnalysis(analysisId: string, userId?: string) {
     const multi = this.redis.multi();
     multi.hset(this.statusKey(analysisId), {
       baseResult: 'pending',
@@ -32,7 +32,14 @@ export class QimenAnalysisStore {
       chartSummary: 'pending',
     });
     multi.expire(this.statusKey(analysisId), ANALYSIS_TTL_SECONDS);
+    if (userId) {
+      multi.set(this.ownerKey(analysisId), userId, 'EX', ANALYSIS_TTL_SECONDS);
+    }
     await multi.exec();
+  }
+
+  async getOwnerId(analysisId: string): Promise<string | null> {
+    return await this.redis.get(this.ownerKey(analysisId));
   }
 
   async saveBaseResult(analysisId: string, result: QimenAnalysisBaseResult) {
@@ -195,6 +202,10 @@ export class QimenAnalysisStore {
 
   private errorKey(analysisId: string) {
     return `qimen:analysis:${analysisId}:errors`;
+  }
+
+  private ownerKey(analysisId: string) {
+    return `qimen:analysis:${analysisId}:owner`;
   }
 }
 

@@ -10,8 +10,6 @@ import {
   PREFERRED_WEB_PORT,
   PROJECT_ROOT,
   resolveWebPort,
-  RTASR_GATEWAY_PORT,
-  syncRtasrDevVars,
 } from './dev-port.mjs';
 
 let cleanupInProgress = false;
@@ -32,7 +30,6 @@ function getRedisConfig() {
 async function main() {
   console.log('启动本地开发环境...');
   loadSharedEnv();
-  process.env.WRANGLER_SEND_METRICS = process.env.WRANGLER_SEND_METRICS || 'false';
   logEnvStatus();
   registerCleanupHandlers();
 
@@ -49,12 +46,10 @@ async function main() {
     );
   }
 
-  const startGateway = await resolveGatewayStartup(activeWebPort);
-
   // 竞态兜底：决议后若端口被抢，Next 内置重试会静默漂移，轮询校验把静默失败变响亮
   void verifyWebPortStarted(activeWebPort);
 
-  await runTurboDev({ startGateway });
+  await runTurboDev();
 }
 
 /**
@@ -172,11 +167,8 @@ async function ensureRedis() {
   throw new Error('Redis 启动超时，请检查 docker compose 与 redis 容器状态。');
 }
 
-async function runTurboDev({ startGateway }) {
+async function runTurboDev() {
   const filters = ['--filter=@repo/web', '--filter=@repo/worker'];
-  if (startGateway) {
-    filters.push('--filter=@repo/worker-rtasr');
-  }
 
   // 流式输出模式便于在控制台清晰查看各服务的交错日志
   await runCommand('pnpm', [
@@ -187,32 +179,6 @@ async function runTurboDev({ startGateway }) {
     '--ui=stream',
     '--output-logs=full',
   ]);
-}
-
-/**
- * 检查 rtasr 语音网关端口可用性，决定是否在本次启动中拉起网关
- * 网关端口固定（不随 Web 漂移）：8787 空闲时才写入 .dev.vars 并启动新网关；
- * 被占用时不启动新网关、不改写 .dev.vars，避免干扰已在运行的网关及其计费回调地址。
- *
- * @param {number} webPort 本次选定的 Web 端口
- * @returns {Promise<boolean>} 本次是否拉起 rtasr 网关
- */
-async function resolveGatewayStartup(webPort) {
-  if (await isPortFree(RTASR_GATEWAY_PORT)) {
-    syncRtasrDevVars(webPort);
-    return true;
-  }
-
-  console.warn(
-    `⚠️  rtasr 语音网关端口 ${RTASR_GATEWAY_PORT} 已被占用：本次不启动新的语音网关，也不改写 .dev.vars。`
-  );
-  console.warn(
-    `   语音转写将连接已在 ${RTASR_GATEWAY_PORT} 上运行的网关（其计费回调指向原实例的 Web 端口），其余功能不受影响。`
-  );
-  console.warn(
-    `   可手动检查占用进程: lsof -nP -iTCP:${RTASR_GATEWAY_PORT} -sTCP:LISTEN`
-  );
-  return false;
 }
 
 /**

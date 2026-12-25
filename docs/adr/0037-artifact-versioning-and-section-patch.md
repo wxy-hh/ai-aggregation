@@ -1,6 +1,8 @@
 # 0037. 产物版本化演进与章节补丁架构 (AGENT-WORKSPACE)
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-28
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`packages/shared`（`chat-stream-contract` 产物契约、`artifact-stream-extractor`）、`apps/web`（`chat-store` 产物池与版本链、`ArtifactWorkspace` Diff/回滚/就地预览、`/api/chat` 产物上下文注入、`agent-runner` 提示词）、`apps/web/src/eval`（离线评测）

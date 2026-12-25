@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import { APP_CONFIGS } from './apps-modal';
 import { Sparkles } from 'lucide-react';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
@@ -12,20 +11,15 @@ interface MobileHeaderProps {
 }
 
 const PAGE_TITLES: Record<string, string> = {
-  '/home': '首页',
-  '/history': '历史记录',
+  '/destiny': '命理工作区',
+  '/history': '命理档案',
   '/profile': '个人中心',
   '/admin/users': '系统用户管理',
 };
 
 function getPageTitle(pathname: string) {
-  const matchedApp = APP_CONFIGS.find((app) => pathname.startsWith(app.href));
-
-  if (matchedApp) {
-    return matchedApp.label;
-  }
-
-  return PAGE_TITLES[pathname] ?? 'AI Studio';
+  const found = Object.keys(PAGE_TITLES).find((key) => pathname === key || pathname.startsWith(`${key}/`));
+  return found ? PAGE_TITLES[found] : '命理工作台';
 }
 
 export function MobileHeader({ pathname }: MobileHeaderProps) {
@@ -80,7 +74,7 @@ export function MobileHeader({ pathname }: MobileHeaderProps) {
               night ? 'text-[#8B87A0]' : 'text-slate-500 dark:text-slate-400'
             )}
           >
-            AI 聚合工作台
+            命理工作台
           </p>
         </div>
       </div>

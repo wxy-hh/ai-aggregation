@@ -129,7 +129,7 @@ export function RegisterForm() {
       });
       toast.success('注册成功');
       const redirect = searchParams.get('redirect');
-      const target = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/home';
+      const target = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/destiny';
       router.push(target);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '注册失败，请重试');

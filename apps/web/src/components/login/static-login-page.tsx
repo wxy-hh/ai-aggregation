@@ -16,34 +16,31 @@ import { useAuthStore } from '@/stores/auth-store';
 import { toast } from 'sonner';
 
 /**
- * AI 聚合平台多模型卡片配置
+ * 命理四学科能力卡片配置（登录页左侧展示）
  */
-const AI_CAPABILITIES = [
+const MINGLI_CAPABILITIES = [
   {
-    name: '通义千问 Qwen',
-    provider: 'DashScope',
-    tag: '多模态 · 长文本',
-    desc: '全模态深度感知与超长上下文理解',
-    accent: 'from-blue-500/20 via-sky-500/10 to-transparent',
-    borderHover: 'hover:border-blue-400/40',
-    dotColor: 'bg-blue-500',
+    name: '八字命理 · 合盘',
+    tag: '四柱干支 · 格局推演',
+    desc: '基于真太阳时与五行旺衰的生辰格局精批与双人关系观察',
+    accent: 'from-amber-500/20 via-orange-500/10 to-transparent',
+    borderHover: 'hover:border-amber-400/40',
+    dotColor: 'bg-amber-500',
     icon: Cpu,
   },
   {
-    name: '智谱清言 GLM',
-    provider: 'Zhipu AI',
-    tag: 'CogVideoX · 推理',
-    desc: '复杂认知协同与超高清视视频合成',
-    accent: 'from-indigo-500/20 via-purple-500/10 to-transparent',
-    borderHover: 'hover:border-indigo-400/40',
-    dotColor: 'bg-indigo-500',
+    name: '紫微斗数',
+    tag: '十二宫垣 · 星曜四化',
+    desc: '紫微星盘排布与十二宫位人生主题深度解读',
+    accent: 'from-violet-500/20 via-purple-500/10 to-transparent',
+    borderHover: 'hover:border-violet-400/40',
+    dotColor: 'bg-violet-500',
     icon: Layers,
   },
   {
-    name: 'DeepSeek-V3 / R1',
-    provider: 'DeepSeek',
-    tag: '深度思考 · 代码',
-    desc: '开源极限推理链与数学代码攻坚',
+    name: '奇门遁甲 · 星座寰宇',
+    tag: '时空起局 · 星盘解析',
+    desc: '奇门遁甲决策推演与西方星盘本命行星解读',
     accent: 'from-cyan-500/20 via-blue-500/10 to-transparent',
     borderHover: 'hover:border-cyan-400/40',
     dotColor: 'bg-cyan-500',
@@ -104,7 +101,7 @@ export function StaticLoginPage() {
       await login(username.trim(), password);
       toast.success('登录成功');
       const redirect = searchParams.get('redirect');
-      const target = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/home';
+      const target = redirect && redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/destiny';
       router.push(target);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '登录失败，请重试');
@@ -140,7 +137,7 @@ export function StaticLoginPage() {
         transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
         className="relative z-10 grid w-full max-w-[1020px] grid-cols-1 overflow-hidden rounded-3xl border border-slate-200/80 bg-white/80 shadow-[0_20px_60px_-15px_rgba(70,95,140,0.12)] backdrop-blur-xl dark:border-white/10 dark:bg-slate-900/70 dark:shadow-[0_24px_70px_-15px_rgba(0,0,0,0.55)] lg:grid-cols-12"
       >
-        {/* 左侧：科技感 AI 聚合视觉面板（桌面端展示，手机端隐藏以保证首屏一览无余） */}
+        {/* 左侧：命理四学科品牌展示面板（桌面端展示，手机端隐藏以保证首屏一览无余） */}
         <section
           data-testid="login-hero-panel"
           className="relative hidden flex-col justify-between overflow-hidden border-r border-slate-200/60 bg-gradient-to-br from-blue-50/60 via-slate-50/40 to-indigo-50/30 p-8 dark:border-white/10 dark:from-slate-900/80 dark:via-slate-900/50 dark:to-blue-950/20 lg:col-span-5 lg:flex xl:col-span-5 xl:p-10"
@@ -164,15 +161,10 @@ export function StaticLoginPage() {
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
-                    AI 聚合平台
-                  </span>
-                  <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[11px] font-medium text-blue-600 dark:bg-blue-400/15 dark:text-blue-300">
-                    Matrix
-                  </span>
+                  <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white">命理工作台</span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  统一 AI 基础设施与多模型中枢
+                  八字 · 紫微 · 奇门 · 星座寰宇
                 </p>
               </div>
             </div>
@@ -180,7 +172,7 @@ export function StaticLoginPage() {
 
           {/* 左侧中部：模型聚合能力卡片阵列 */}
           <div className="relative z-10 my-8 space-y-3.5">
-            {AI_CAPABILITIES.map((cap, index) => {
+            {MINGLI_CAPABILITIES.map((cap, index) => {
               const IconComp = cap.icon;
               return (
                 <motion.div
@@ -205,7 +197,7 @@ export function StaticLoginPage() {
                             {cap.name}
                           </h4>
                           <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                            {cap.provider}
+                            {cap.tag}
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
@@ -227,7 +219,7 @@ export function StaticLoginPage() {
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
               <span className="flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-blue-500" />
-                秒级跨模型平滑切换
+                四学科专业排盘推演
               </span>
               <span>流式 SSE 协议加速</span>
             </div>
@@ -245,17 +237,17 @@ export function StaticLoginPage() {
               <SidebarAppLogoMark className="h-6 w-6" />
             </div>
             <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-              AI 聚合平台
+              命理工作台
             </h2>
           </div>
 
           {/* 表单标头：彻底避免 1024px 折行 bug */}
           <div className="mb-6 text-center lg:text-left">
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-              欢迎回到 AI 聚合平台
+              欢迎回到命理工作台
             </h1>
             <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 sm:text-base">
-              在一个入口中即时调度通义千问、智谱 GLM 与 DeepSeek。
+              专注八字、紫微斗数、奇门遁甲与星座寰宇的命理解读工作台。
             </p>
           </div>
 

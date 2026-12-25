@@ -9,7 +9,6 @@ vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
 import { authFetch } from '@/lib/api/client';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
-import { useRelayStore } from '@/stores/relay-store';
 import { createDefaultBaziFormData } from '@/app/destiny/_components/bazi-mappers';
 import { manualSseStream } from './testing/manual-sse-stream';
 import { ziweiSession, _resetZiweiSessionForTest } from './ziwei-session';
@@ -18,23 +17,7 @@ import type {
   ZiweiChartData,
   ZiweiPalaceAnalysis,
 } from '@/app/destiny/_components/types';
-import type { RelayBundle } from '@repo/shared';
 
-const EMPTY_ACTIVE = {
-  chat: null,
-  image: null,
-  voice: null,
-  video: null,
-  destiny: null,
-};
-
-const EMPTY_DRAFT = {
-  chat: '',
-  image: '',
-  voice: '',
-  video: '',
-  destiny: '',
-};
 
 const authFetchMock = vi.mocked(authFetch);
 
@@ -61,8 +44,6 @@ describe('ziwei-session 会话命令深模块 (TC08)', () => {
     authFetchMock.mockReset();
     useDestinyWorkspaceStore.getState().resetAllWorkspaces();
     useHistoryStore.setState({ items: [] });
-    useRelayStore.getState().clearActiveForTarget('destiny');
-    useRelayStore.getState().clearDraftForTarget('destiny');
     _resetZiweiSessionForTest();
   });
 
@@ -143,60 +124,6 @@ describe('ziwei-session 会话命令深模块 (TC08)', () => {
     const historyItems = useHistoryStore.getState().items;
     expect(historyItems.length).toBe(1);
     expect(historyItems[0].title).toBe('王五的紫微斗数命理报告');
-  });
-
-  it('TC08-2 & TC08-3: 带 destiny 活动接力包成盘后：历史条目 derivation 记录 bundle id 且即时闭环清除引用与草稿', async () => {
-    const mockBundle: RelayBundle = {
-      id: 'relay-bundle-ziwei-777',
-      items: [
-        {
-          id: 'ref-item-1',
-          sourceModule: 'destiny',
-          sourceType: 'text',
-          sourceId: 'src-1',
-          sourceTitle: '八字命理',
-          snapshotText: '测试依据',
-          createdAt: '2026-11-13T10:00:00.000Z',
-        },
-      ],
-      targetModule: 'destiny',
-      targetRole: 'question',
-      createdAt: '2026-11-13T10:00:00.000Z',
-    };
-
-    // 设定当前活动接力包及草稿
-    useRelayStore.setState({
-      bundles: { [mockBundle.id]: mockBundle },
-      activeByTarget: { ...EMPTY_ACTIVE, destiny: mockBundle.id },
-      draftByTarget: { ...EMPTY_DRAFT, destiny: '预填草稿' },
-    });
-
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = {
-      ...createDefaultBaziFormData(),
-      name: '接力命主',
-    };
-
-    const sessionPromise = ziweiSession.start(formData);
-
-    stream.push({ type: 'section-final', sectionKey: 'chartData', payload: MOCK_CHART_DATA });
-    stream.push({ type: 'complete', report: MOCK_REPORT });
-    stream.close();
-
-    await sessionPromise;
-
-    // 断言 2：历史记录中正确记录 derivedFromRelayId
-    const historyItems = useHistoryStore.getState().items;
-    expect(historyItems.length).toBe(1);
-    expect(historyItems[0].derivedFromRelayId).toBe('relay-bundle-ziwei-777');
-    expect(historyItems[0].derivedFromReferenceIds).toEqual(['ref-item-1']);
-
-    // 断言 3：成盘后 activeByTarget['destiny'] 为 null 且草稿清除（即时闭环）
-    const relayState = useRelayStore.getState();
-    expect(relayState.activeByTarget.destiny).toBeNull();
-    expect(relayState.draftByTarget.destiny).toBe('');
   });
 
   it('cancel 静默取消在途流且保持 error 为 null', async () => {

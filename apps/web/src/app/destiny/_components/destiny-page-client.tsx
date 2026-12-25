@@ -17,12 +17,6 @@ import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { cn } from '@/lib/utils';
 import { useBreakpoint } from '@/hooks/use-breakpoint';
-// 跨模态接力：「待解读引用」领域级入口（REQ-011）
-import { useRelayReceive } from '@/components/relay/use-relay-receive';
-import { ReferenceSourcePreview } from '@/components/relay/reference-source-preview';
-import { ReferenceBar } from '@/components/relay/reference-bar';
-import { RelayMethodPicker } from './relay-method-picker';
-import { RELAY_COPY } from '@/lib/relay/copy';
 
 export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
   const [activeModule, setActiveModule] = useState<DestinyModuleKey>(() => {
@@ -69,23 +63,6 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
   const [baziLoading, setBaziLoading] = useState(false);
   const [ziweiLoading, setZiweiLoading] = useState(false);
 
-  // 接力：命理目标接收。文本绝不写入出生资料字段，仅以「待解读引用」呈现 + 三术数平级选择。
-  const relay = useRelayReceive('destiny');
-  const [relayPreviewOpen, setRelayPreviewOpen] = useState(false);
-  const relaySourceType = relay.bundle?.items[0]?.sourceType;
-
-  // 各术数必要输入就绪：出生资料看八字/紫微表单，所问之事看奇门 description
-  const baziHasBirth = useDestinyWorkspaceStore((s) => Boolean(s.bazi.formData?.name?.trim()));
-  const ziweiHasBirth = useDestinyWorkspaceStore((s) => Boolean(s.ziwei.formData?.name?.trim()));
-  const qimenHasQuestion = useDestinyWorkspaceStore((s) =>
-    Boolean(s.qimen.formData?.description?.trim())
-  );
-  const relayReadinessCtx = {
-    hasBirthProfile: baziHasBirth || ziweiHasBirth,
-    hasQuestion: qimenHasQuestion,
-    hasCastTime: true, // 起局时间默认取当前时刻，不作为阻塞输入
-  };
-
   const scrollByModuleRef = useRef<Partial<Record<DestinyModuleKey, number>>>({});
   const lastActiveModuleRef = useRef<DestinyModuleKey>(activeModule);
   const breakpoint = useBreakpoint();
@@ -115,57 +92,6 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
     lastActiveModuleRef.current = activeModule;
   }, [activeModule]);
 
-  // 接力「待解读引用」横幅：替换确认 / 活动引用 + 术数平级选择 / 失效提示。
-  // 引用文本绝不写入出生资料字段；仅在表单步展示（结果步由顾问 externalDraft 接管）。
-  // 桌面端：lg 起给左侧 nav 让位（与 DestinyPageScaffold 的 withNavOffset 对齐）；
-  // 移动端：模型切换嵌在各术数表单标题行右侧，与 sticky 分段控件不冲突。
-  const relayBanner = (relay.replaceCandidate || relay.bundle || relay.isInvalid) && isFormStep ? (
-    <div className="transition-[padding-left] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] lg:pl-[var(--destiny-nav-offset,304px)]">
-      <div className="mt-2 rounded-xl border border-[#5D7CFA]/20 bg-[#5D7CFA]/5 px-3 py-2 dark:border-[#7D8CFF]/20 dark:bg-[#5D7CFA]/10">
-        {relay.replaceCandidate ? (
-          <ReferenceBar
-            bundle={relay.replaceCandidate.incoming}
-            isReplaceCandidate
-            onConfirmReplace={relay.confirmReplace}
-            onCancelReplace={relay.cancelReplace}
-            onRemove={relay.remove}
-          />
-        ) : relay.bundle ? (
-          <div className="flex items-start gap-3">
-            <div className="flex flex-shrink-0 items-center gap-1.5">
-              <span className="rounded-full bg-[#5D7CFA]/15 px-2 py-0.5 text-[10px] font-bold text-[#3C58D8] dark:bg-[#5D7CFA]/20 dark:text-[#9BADFF]">
-                {RELAY_COPY.destiny.pendingReference}
-              </span>
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="mb-1.5 text-[10px] text-slate-500 dark:text-slate-400">
-                {RELAY_COPY.destiny.prefillNote}
-              </p>
-              <ReferenceBar
-                bundle={relay.bundle}
-                onRemove={relay.remove}
-                onViewSource={() => setRelayPreviewOpen(true)}
-              />
-              {relaySourceType && (
-                <div className="mt-2">
-                  <RelayMethodPicker
-                    sourceType={relaySourceType}
-                    readinessCtx={relayReadinessCtx}
-                    activeModule={activeModule}
-                    onPick={(methodId) => setActiveModule(methodId)}
-                  />
-                </div>
-              )}
-            </div>
-          </div>
-        ) : relay.isInvalid ? (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
-            {RELAY_COPY.referenceBar.invalid}
-          </p>
-        ) : null}
-      </div>
-    </div>
-  ) : null;
 
   // 所有工作区始终挂载，仅通过 CSS 显隐切换，确保后台请求不中断
   const workspaceElements = (
@@ -247,7 +173,6 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
         </div>
 
         <div className="relative min-h-0 flex-1 overflow-hidden">
-          {relayBanner}
           {workspaceElements}
 
           {activeModule === 'qimen' && qimenLoading ? (
@@ -269,12 +194,6 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
           ) : null}
         </div>
 
-        {/* 接力来源只读预览 */}
-        <ReferenceSourcePreview
-          open={relayPreviewOpen}
-          onOpenChange={setRelayPreviewOpen}
-          item={relay.bundle?.items[0] ?? null}
-        />
       </div>
     );
   }
@@ -297,14 +216,6 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
         qimenLoading={qimenLoading}
         workspaceElements={workspaceElements}
         isFormStep={isFormStep}
-        relayBanner={relayBanner}
-        relayPreview={
-          <ReferenceSourcePreview
-            open={relayPreviewOpen}
-            onOpenChange={setRelayPreviewOpen}
-            item={relay.bundle?.items[0] ?? null}
-          />
-        }
       />
     </DestinyNavProvider>
   );
@@ -317,8 +228,6 @@ function DestinyDesktopLayout({
   qimenLoading,
   workspaceElements,
   isFormStep,
-  relayBanner,
-  relayPreview,
 }: {
   activeModule: DestinyModuleKey;
   onModuleChange: (key: DestinyModuleKey) => void;
@@ -326,8 +235,6 @@ function DestinyDesktopLayout({
   qimenLoading: boolean;
   workspaceElements: React.ReactNode;
   isFormStep: boolean;
-  relayBanner?: React.ReactNode;
-  relayPreview?: React.ReactNode;
 }) {
   const { navOffsetPx } = useDestinyNav();
 
@@ -343,7 +250,6 @@ function DestinyDesktopLayout({
       />
 
       <div className="h-full w-full">
-        {relayBanner}
         {workspaceElements}
 
         {activeModule === 'qimen' && qimenLoading && (
@@ -358,8 +264,6 @@ function DestinyDesktopLayout({
           </div>
         )}
       </div>
-
-      {relayPreview}
     </div>
   );
 }

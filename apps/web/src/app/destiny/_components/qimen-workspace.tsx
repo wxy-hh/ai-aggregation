@@ -10,8 +10,6 @@ import { DestinyModelSwitcher } from '@/components/destiny/model-switcher';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { QimenInputForm } from './qimen-input-form';
 import { QimenAnalysisResult } from './qimen-analysis-result';
-// 跨模态接力：奇门预填所问之事（REQ-011；绝不写入出生资料，奇门无出生资料）
-import { useRelayReceive } from '@/components/relay/use-relay-receive';
 import type { QimenFormData } from './qimen-types';
 
 type QimenWorkspaceProps = {
@@ -62,20 +60,6 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
       restoreWorkspace: state.restoreWorkspace,
     }))
   );
-
-  // 接力：奇门目标接收。所问之事（description）可预填，绝不自动起局（点起局才完成）。
-  const relay = useRelayReceive('destiny');
-  const relayText = relay.bundle?.items[0]?.snapshotText ?? '';
-  useEffect(() => {
-    if (!relay.initialized || !relay.bundle) return;
-    if (!relayText) return;
-    // 仅在 description 为空且用户未编辑过草稿时预填，避免覆盖用户输入
-    if (!formData.description.trim() && !relay.draft) {
-      onChange('description', relayText);
-      relay.setDraft(relayText);
-    }
-     
-  }, [relay.initialized, relay.bundle?.id]);
 
   useEffect(() => {
     onLoadingChange?.(blockingLoading);

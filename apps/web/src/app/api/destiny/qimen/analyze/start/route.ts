@@ -73,7 +73,7 @@ export async function POST(request: Request) {
       if (user.role !== 'admin' && (!billingRequestId || typeof billingRequestId !== 'string')) {
         throw new Error('非管理员奇门分析请求缺少计费幂等键，拒绝入队');
       }
-      await store.initializeAnalysis(analysisId);
+      await store.initializeAnalysis(analysisId, userId);
 
       // 本地排盘：由算法精确计算盘局，不再依赖 LLM 生成
       const chart = computeQimenChart({

@@ -5,7 +5,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
-  Brain,
   Camera,
   Crown,
   Image as ImageIcon,
@@ -32,7 +31,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
 import { useAuthStore } from '@/stores/auth-store';
 import { cn } from '@/lib/utils';
 import {
@@ -45,8 +43,6 @@ import {
 import { authApi } from '@/lib/api/auth';
 import type { ProfileUsageItem } from '@repo/shared';
 import type { ProfileViewModel, ResourceUsageViewModel } from './profile-types';
-import { ProfileToolsSection } from './profile-tools-section';
-import { ConversationMemoryCard } from './conversation-memory-card';
 import { toast } from 'sonner';
 
 const DEFAULT_AVATAR =
@@ -83,19 +79,7 @@ const ACCENTS = {
 type AccentKey = keyof typeof ACCENTS;
 
 function getFeatureAccent(feature: ProfileUsageItem['feature']): AccentKey {
-  switch (feature) {
-    case 'chat':
-      return 'blue';
-    case 'voice':
-      return 'violet';
-    case 'destiny':
-      return 'amber';
-    case 'video':
-    case 'video_prompt':
-      return 'indigo';
-    default:
-      return 'pink';
-  }
+  return feature === 'destiny' ? 'amber' : 'blue'; // qa-mutate-ignore: ProfileUsageItem['feature'] 收敛为 'destiny'，兜底分支为防御性默认色
 }
 
 function formatTokenCount(value: number) {
@@ -219,22 +203,8 @@ function CardIconChip({
 }
 
 function UsageIcon({ feature }: { feature: ProfileUsageItem['feature'] }) {
-  const iconClassName = 'h-4 w-4';
-  let icon = <PencilLine className={iconClassName} />;
-
-  if (feature === 'chat') {
-    icon = <MessageSquare className={iconClassName} />;
-  } else if (feature === 'voice') {
-    icon = <Mic className={iconClassName} />;
-  } else if (feature === 'destiny') {
-    icon = <Crown className={iconClassName} />;
-  } else if (feature === 'image') {
-    icon = <ImageIcon className={iconClassName} />;
-  } else if (feature === 'video' || feature === 'video_prompt') {
-    icon = <Video className={iconClassName} />;
-  }
-
-  return <CardIconChip accent={getFeatureAccent(feature)}>{icon}</CardIconChip>;
+  void feature;
+  return <CardIconChip accent="blue"><Crown className="h-4 w-4" /></CardIconChip>;
 }
 
 /** 资料字段：细线分隔的定义列表行（底部发丝线 + hover 底色），支持两列网格布局。 */
@@ -1126,7 +1096,6 @@ export function ProfileShell() {
                 </div>
               </div>
 
-              <ProfileToolsSection />
 
               <div className="grid gap-6 md:grid-cols-2">
                 <div className={cn(SOLID_CARD, 'flex h-full flex-col p-6')}>
@@ -1170,7 +1139,6 @@ export function ProfileShell() {
                     </Button>
                   </div>
 
-                  <ConversationMemoryCard />
 
                   <div className={cn(SOLID_CARD, 'flex h-full flex-col p-6')}>
                     <HoverGlow />
@@ -1262,26 +1230,7 @@ export function ProfileShell() {
                   unit="Tokens"
                   accent="blue"
                 />
-                <UsageStatRow
-                  icon={<Mic className="h-4 w-4" />}
-                  label="语音转写时长"
-                  {...formatDurationParts(usage?.totalAudioSeconds ?? 0)}
-                  accent="violet"
-                />
-                <UsageStatRow
-                  icon={<ImageIcon className="h-4 w-4" />}
-                  label="图片生成任务"
-                  amount={formatNumber(usage?.taskUsage?.imageCount ?? 0)}
-                  unit="次"
-                  accent="pink"
-                />
-                <UsageStatRow
-                  icon={<Video className="h-4 w-4" />}
-                  label="视频生成任务"
-                  amount={formatNumber(usage?.taskUsage?.videoCount ?? 0)}
-                  unit="次"
-                  accent="indigo"
-                />
+
               </div>
 
               <div className={cn('mt-7 border-t pt-6', HAIRLINE)}>
@@ -1403,7 +1352,7 @@ export function ProfileShell() {
                                   <div className="mt-1 font-medium text-slate-800 dark:text-slate-100">
                                     {item.feature === 'destiny'
                                       ? 'AI 命理大师按八字、八字合盘、紫微斗数、奇门遁甲分项统计；命理助手等归入其他。'
-                                      : 'Token、音频时长与图片/视频任务分别统计；图片和视频任务不会占用文本/语音额度。'}
+                                      : '命理报告生成与命理顾问追问统一按 Token 用量计入额度账本。'}
                                   </div>
                                 </div>
                               </div>

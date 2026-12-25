@@ -107,7 +107,7 @@ test('探活按给定端口跟随重定向并识别本应用标题（TC10）', a
   assert.equal(requestedPath, '/session');
   assert.equal(isAppHtml('<title>AI 聚合平台管理台</title>'), true);
   assert.equal(isAppHtml('<title>其他应用</title>'), false);
-  assert.equal(APP_TITLE_PATTERN.source, '<title>[^<]*AI 聚合平台[^<]*<\\/title>');
+  assert.equal(isAppHtml('<title>命理工作台</title>'), true);
 });
 
 test('只有其他服务时返回标题不匹配原因（TC10）', async (t) => {
@@ -181,10 +181,10 @@ test('首选端口被占用时自动漂移到下一个空闲端口，且不改�
   assert.ok(selected > occupiedPort && selected < occupiedPort + 10);
 });
 
-test('applyWebPortConfig 同步环境变量但不改写 worker-rtasr 的 .dev.vars', async (t) => {
-  const { applyWebPortConfig, PROJECT_ROOT } = await import(new URL('../dev-port.mjs', import.meta.url).href);
-  const devVarsPath = path.join(PROJECT_ROOT, 'infra/worker-rtasr/.dev.vars');
-  const before = await readFile(devVarsPath, 'utf8').catch(() => null);
+test('applyWebPortConfig 仅同步 Web 与计费环境变量且不包含语音网关端口配置', async (t) => {
+  const portModule = await import(new URL('../dev-port.mjs', import.meta.url).href);
+  assert.equal(portModule.RTASR_GATEWAY_PORT, undefined);
+  assert.equal(portModule.syncRtasrDevVars, undefined);
 
   const prev = {
     PORT: process.env.PORT,
@@ -199,19 +199,24 @@ test('applyWebPortConfig 同步环境变量但不改写 worker-rtasr 的 .dev.va
     }
   });
 
-  applyWebPortConfig(39991);
+  portModule.applyWebPortConfig(39991);
   assert.equal(process.env.PORT, '39991');
   assert.equal(process.env.WEB_PORT, '39991');
   assert.equal(process.env.BILLING_API_URL, 'http://localhost:39991');
-
-  const after = await readFile(devVarsPath, 'utf8').catch(() => null);
-  assert.equal(after, before, 'applyWebPortConfig 不得改写 .dev.vars');
 });
 
-test('dev.mjs 启动逻辑不包含杀进程逻辑，8787 被占时不启动网关', async () => {
+test('dev 启动逻辑不包含杀进程逻辑，且不再拉起或引用 rtasr 语音网关', async () => {
   const source = await readFile(new URL('../dev.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /cleanupExistingDevProcesses|collectDevProcessTargets|signalPids/);
   assert.doesNotMatch(source, /runCommand\('kill'|signalPids|execCapture|-KILL/);
-  assert.match(source, /isPortFree\(RTASR_GATEWAY_PORT\)/);
-  assert.match(source, /syncRtasrDevVars\(webPort\)/);
+  assert.doesNotMatch(source, /rtasr|RTASR|8787/i);
+  assert.match(source, /--filter=@repo\/web/);
+  assert.match(source, /--filter=@repo\/worker/);
+});
+
+test('语音网关目录与根 dev:rtasr 脚本已移除', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
+  assert.equal(pkg.scripts['dev:rtasr'], undefined);
+  const ws = await readFile(new URL('../../../pnpm-workspace.yaml', import.meta.url), 'utf8');
+  assert.doesNotMatch(ws, /worker-rtasr/);
 });

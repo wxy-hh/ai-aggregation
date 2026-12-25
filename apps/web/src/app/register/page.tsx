@@ -12,7 +12,7 @@ export default function RegisterPage() {
         <div className="mb-6 text-center">
           <Link href="/" className="inline-flex items-center gap-2 text-2xl font-semibold text-slate-900">
             <Sparkles className="h-6 w-6 text-[#3c6df3]" />
-            AI 聚合平台
+            命理工作台
           </Link>
           <h1 className="mt-4 text-2xl font-semibold text-slate-900">创建账号</h1>
           <p className="mt-2 text-sm text-slate-500">注册后即可使用所有 AI 能力</p>

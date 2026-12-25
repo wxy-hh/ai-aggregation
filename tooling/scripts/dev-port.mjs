@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,9 +16,6 @@ export const PROJECT_ROOT = path.resolve(import.meta.dirname, '../..');
 /** Web 首选端口与最大漂移探测次数——漂移空间与清理范围均从这两个常量派生 */
 export const PREFERRED_WEB_PORT = 3030;
 export const MAX_PORT_ATTEMPTS = 30;
-
-/** rtasr 语音网关端口（固定，不随 Web 漂移） */
-export const RTASR_GATEWAY_PORT = 8787;
 
 /** Web 端口漂移空间闭区间 [start, end] */
 export const WEB_PORT_RANGE = {
@@ -97,16 +93,12 @@ export async function resolveWebPort(preferredPort = PREFERRED_WEB_PORT, maxAtte
 }
 
 /**
- * 将选定端口分发到环境变量并同步各微服务配置
+ * 将选定端口分发到环境变量
  *
  * 变量分两类处理：
  * - 决策派生变量（PORT / WEB_PORT / BILLING_API_URL）：是端口决议的直接产物，必须始终一致
  * - 用户意图变量（NEXT_PUBLIC_APP_URL）：未设置才补默认值；已设置则尊重，
  *   与活动端口不匹配时打印警告（例如手机调试配置的局域网 IP）
- *
- * 注意：此函数只同步当前进程的环境变量，不写入 worker-rtasr 的 .dev.vars。
- * .dev.vars 仅由 dev.mjs 在确认本次要拉起新语音网关（8787 空闲）时写入，
- * 避免 pnpm dev:web 或端口漂移改写其他正在运行的网关的计费回调地址。
  *
  * @param {number} webPort 选定的 Web 端口
  */
@@ -130,39 +122,13 @@ export function applyWebPortConfig(webPort) {
     console.log('');
     console.log(`ℹ️  首选端口 ${PREFERRED_WEB_PORT} 已被占用，已自动切换至可用端口: ${webPort}`);
     console.log(`   Web 应用访问地址: ${appUrl}`);
-    console.log(`   微服务回调地址已同步更新为: ${appUrl}`);
     console.log('');
   } else {
     console.log(`Web 应用将运行在端口: ${webPort} (${appUrl})`);
   }
 }
 
-/**
- * 同步更新 worker-rtasr 的 .dev.vars 配置文件中的回调地址
- * 仅在确认本次启动会拉起新的 rtasr 网关（8787 端口空闲）时调用
- * @param {number} webPort Web 应用端口
- */
-export function syncRtasrDevVars(webPort) {
-  const rtasrDevVarsPath = path.resolve(PROJECT_ROOT, 'infra/worker-rtasr/.dev.vars');
-  try {
-    let content = '';
-    if (fs.existsSync(rtasrDevVarsPath)) {
-      content = fs.readFileSync(rtasrDevVarsPath, 'utf8');
-      if (/^BILLING_API_URL=.*$/m.test(content)) {
-        content = content.replace(/^BILLING_API_URL=.*$/m, `BILLING_API_URL="http://localhost:${webPort}"`);
-      } else {
-        content = `${content.trim()}\nBILLING_API_URL="http://localhost:${webPort}"\n`;
-      }
-    } else {
-      content = `# 本地开发自动生成的变量配置\nBILLING_API_URL="http://localhost:${webPort}"\n`;
-    }
-    fs.writeFileSync(rtasrDevVarsPath, content, 'utf8');
-  } catch (error) {
-    console.warn(`同步 worker-rtasr 环境变量配置时产生警告: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-export const APP_TITLE_PATTERN = /<title>[^<]*AI 聚合平台[^<]*<\/title>/;
+export const APP_TITLE_PATTERN = /<title>[^<]*(?:命理工作台|AI 聚合平台)[^<]*<\/title>/;
 
 export function isAppHtml(html) {
   return APP_TITLE_PATTERN.test(html);
@@ -245,13 +211,13 @@ async function probeMain() {
 
   if (probed.url) {
     console.log(`WEB_URL=${probed.url}`);
-    console.log(`已找到 AI 聚合平台开发服务（端口 ${probed.port}）。`);
+    console.log(`已找到命理工作台开发服务（端口 ${probed.port}）。`);
     return;
   }
   for (const other of probed.others) {
     console.log(`端口 ${other.port}：${other.reason}；有服务但不是本应用，不要关闭该进程。`);
   }
-  console.log('未找到已就绪的 AI 聚合平台开发服务。');
+  console.log('未找到已就绪的命理工作台开发服务。');
   console.log('请后台运行 pnpm dev:web 后执行 node tooling/scripts/dev-port.mjs --probe --wait 90');
   process.exitCode = 1;
 }

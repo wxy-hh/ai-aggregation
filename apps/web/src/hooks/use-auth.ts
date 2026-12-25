@@ -49,7 +49,7 @@ export function useRequireAuth() {
   useEffect(() => {
     if (status === 'ready' && !isAuthenticated) {
       const currentPath = typeof window !== 'undefined' ? window.location.pathname + window.location.search : '';
-      const redirectUrl = currentPath && currentPath !== '/' && currentPath !== '/home'
+      const redirectUrl = currentPath && currentPath !== '/' && currentPath !== '/destiny'
         ? `/login?redirect=${encodeURIComponent(currentPath)}`
         : '/login';
       router.push(redirectUrl);
@@ -114,7 +114,7 @@ export function useRedirectRealUserToHome() {
     void initialize();
 
     if (status === 'ready' && isAuthenticated) {
-      router.replace('/home');
+      router.replace('/destiny');
     }
   }, [status, isAuthenticated, isServerUnauthenticated, initialize, router]);
 

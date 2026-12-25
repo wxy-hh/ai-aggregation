@@ -1,6 +1,8 @@
 # 0041. 受控写操作与人机协同审批协议 (AGENT-HITL-ACTION)
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-30
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`packages/db`（`UserWebhookTool` 新增审批字段及迁移）、`packages/shared`（`chat-stream-contract` 的 `tool_approval_request` 事件、审批卡片数据模型）、`apps/web`（`tool-pipeline` 审批拦截、`user-webhook` 适配器、`chat-handler` 恢复请求入口与验签、审批凭证模块、`agent-tools` 工具设置表单与 API、`ApprovalCard` 组件与消息持久化）

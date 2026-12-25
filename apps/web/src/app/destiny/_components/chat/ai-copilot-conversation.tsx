@@ -24,7 +24,7 @@ export type QueuedQuestion = {
   text: string;
 };
 
-/** 跨模态接力预填草稿：仅入输入框，绝不自动发送（区别于 queuedQuestion） */
+/** 外部预填草稿：仅入输入框，绝不自动发送 */
 export type ExternalDraft = {
   id: string;
   text: string;
@@ -79,7 +79,7 @@ export function AICoPilotConversation({
   onQueuedQuestionHandled?: (id: number) => void;
   externalDraft?: ExternalDraft | null;
   onExternalDraftHandled?: (id: string) => void;
-  /** 接力预填内容被用户实际发送且成功提交后触发（REQ §4.6.4-5：发送成功才完成接力） */
+  /** 外部预填草稿内容发送成功后触发的通知回调 */
   onExternalDraftSent?: (id: string) => void;
   onSendingChange?: (sending: boolean) => void;
   className?: string;
@@ -92,7 +92,7 @@ export function AICoPilotConversation({
   const messagesRef = useRef<Msg[]>(messages);
   const listRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
-  // 记录本次 externalDraft 的 id 与文本，用于「发送成功才完成接力」判定（REQ §4.6.4-5）
+  // 记录本次外部预填草稿的 id 与文本
   const externalDraftRef = useRef<{ id: string; text: string } | null>(null);
   const externalDraftSentRef = useRef<string | null>(null);
   // 防止 queuedQuestion effect 重复触发（React 18 StrictMode 会导致 effect 执行两次）
@@ -174,7 +174,7 @@ export function AICoPilotConversation({
     const q = (rawQuestion ?? input).trim();
     if (!q || sendingRef.current) return;
 
-    // 判定本次发送是否源自接力预填（REQ §4.6.4-5：仅此时发送成功才完成接力）
+    // 判定本次发送是否源自外部预填草稿
     const fromExternalDraft = externalDraftRef.current !== null && q === externalDraftRef.current.text;
 
     setError(null);
@@ -242,7 +242,7 @@ export function AICoPilotConversation({
         )
       );
 
-      // 接力预填内容发送成功：通知目标侧完成接力（清引用+草稿，REQ §4.6.4-5）
+      // 外部预填草稿发送成功：触发通知回调
       if (fromExternalDraft && externalDraftRef.current && externalDraftSentRef.current !== externalDraftRef.current.id) {
         externalDraftSentRef.current = externalDraftRef.current.id;
         onExternalDraftSent?.(externalDraftRef.current.id);
@@ -288,8 +288,8 @@ export function AICoPilotConversation({
     // sessionKey 变化会重置会话后再消费新的快捷问题
   }, [queuedQuestion?.id, sessionKey]);
 
-  // 接力预填：只 setInput，绝不触发发送（REQ §4.6.4；与 queuedQuestion 严格区分）
-  // 完成接力的时机不在这里——预填不完成接力，仅记录草稿；发送成功由 onExternalDraftSent 触发
+  // 外部预填：只 setInput，绝不自动触发发送
+  // 预填仅入输入框，不自动发送；发送成功由 onExternalDraftSent 回调
   useEffect(() => {
     if (!externalDraft) return;
     externalDraftRef.current = { id: externalDraft.id, text: externalDraft.text };

@@ -5,15 +5,7 @@ export const messageSchema = z.object({
   content: z.string().min(1),
 });
 
-export const createTaskSchema = z.object({
-  type: z.enum(['stt', 'ppt', 'image']),
-  input: z.record(z.unknown()),
-});
-
 export const userSchema = z.object({
   email: z.string().email(),
   name: z.string().optional(),
 });
-
-export * from './knowledge-loop';
-

@@ -27,17 +27,17 @@ describe('withQuotaUnary', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-1',
-        feature: 'video_prompt',
+        feature: 'destiny',
         provider: 'xunfei',
         model: 'lite',
         messages: [{ content: 'prompt' }],
       },
       finalize: {
         requestId: 'req-1',
-        action: 'video-prompt-optimize',
+        action: 'destiny-report',
         endpoint: '/api/video/optimize-prompt',
         userId: 'user-1',
-        feature: 'video_prompt',
+        feature: 'destiny',
         provider: 'xunfei',
         model: 'lite',
       },
@@ -48,10 +48,10 @@ describe('withQuotaUnary', () => {
     expect(mockRun).toHaveBeenCalledWith(fakeSession);
     expect(fakeSession.finalize).toHaveBeenCalledWith('success', {
       requestId: 'req-1',
-      action: 'video-prompt-optimize',
+      action: 'destiny-report',
       endpoint: '/api/video/optimize-prompt',
       userId: 'user-1',
-      feature: 'video_prompt',
+      feature: 'destiny',
       provider: 'xunfei',
       model: 'lite',
       usage: { promptTokens: 10, completionTokens: 20, totalTokens: 30 },
@@ -70,15 +70,15 @@ describe('withQuotaUnary', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-2',
-        feature: 'voice',
+        feature: 'destiny',
         provider: 'xunfei',
         model: 'lite',
         messages: [{ content: 'text' }],
       },
       finalize: {
         requestId: 'req-2',
-        action: 'voice-translate',
-        endpoint: '/api/voice/translate',
+        action: 'destiny-report',
+        endpoint: '/api/destiny/copilot',
       },
       run: async () => ({
         value: { translatedText: 'hello' },
@@ -104,15 +104,15 @@ describe('withQuotaUnary', () => {
         reserve: {
           userId: 'user-1',
           requestId: 'req-3',
-          feature: 'resume',
+          feature: 'destiny',
           provider: 'doubao',
           model: 'seed',
           messages: [{ content: 'text' }],
         },
         finalize: {
           requestId: 'req-3',
-          action: 'resume-polish',
-          endpoint: '/api/resume/polish',
+          action: 'destiny-report',
+          endpoint: '/api/destiny/copilot',
         },
         run: async () => {
           throw errorToThrow;
@@ -122,8 +122,8 @@ describe('withQuotaUnary', () => {
 
     expect(fakeSession.finalize).toHaveBeenCalledWith('failed', {
       requestId: 'req-3',
-      action: 'resume-polish',
-      endpoint: '/api/resume/polish',
+      action: 'destiny-report',
+      endpoint: '/api/destiny/copilot',
       usage: undefined,
       outputText: '',
       reason: '上游模型调用失败',
@@ -142,14 +142,14 @@ describe('withQuotaUnary', () => {
       reserve: {
         userId: 'user-1',
         requestId: 'req-5',
-        feature: 'video_prompt',
+        feature: 'destiny',
         provider: 'xunfei',
         model: 'lite',
         messages: [{ content: 'prompt' }],
       },
       finalize: {
         requestId: 'req-5',
-        action: 'video-prompt-optimize',
+        action: 'destiny-report',
         endpoint: '/api/video/optimize-prompt',
       },
       run: async () => ({ value: { result: 'ok' }, usage: null }),
@@ -173,15 +173,15 @@ describe('withQuotaUnary', () => {
         reserve: {
           userId: 'user-1',
           requestId: 'req-4',
-          feature: 'resume',
+          feature: 'destiny',
           provider: 'doubao',
           model: 'seed',
           messages: [{ content: 'text' }],
         },
         finalize: {
           requestId: 'req-4',
-          action: 'resume-diagnose',
-          endpoint: '/api/resume/diagnose',
+          action: 'destiny-report',
+          endpoint: '/api/destiny/copilot',
         },
         run: mockRun,
       })

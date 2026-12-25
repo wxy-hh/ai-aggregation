@@ -115,7 +115,7 @@ describe('qimen-history 薄缝契约测试', () => {
     });
   });
 
-  it('saveQimenHistoryRecord：支持稳定 id 与接力 derivation 注入', () => {
+  it('saveQimenHistoryRecord：支持稳定 id 且不写入 Relay 派生元数据', () => {
     const formData = createDefaultQimenFormData();
     formData.description = '接力推演测试';
 
@@ -131,12 +131,10 @@ describe('qimen-history 薄缝契约测试', () => {
       'analysis-104',
       {
         id: 'stable-uuid-999',
-        derivation,
       }
     );
 
     expect(item.id).toBe('stable-uuid-999');
-    expect(item.derivedFromRelayId).toBe('bundle-test-888');
-    expect(item.derivedFromReferenceIds).toEqual(['ref-1', 'ref-2']);
+    expect('derivedFromRelayId' in item).toBe(false);
   });
 });

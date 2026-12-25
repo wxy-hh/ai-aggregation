@@ -1,6 +1,6 @@
 # 项目参考手册（Project Guide）
 
-> 本文档是 AI 聚合平台的**参考资料**，由 Agent 按需阅读，不常驻上下文。
+> 本文档是命理工作台的**参考资料**，由 Agent 按需阅读，不常驻上下文。
 > 行为规则（语言/注释/导入/UI/QA 流程红线）见根目录 `CLAUDE.md`（`AGENTS.md` 是其符号链接，单一事实源）。
 > 2026-10-09 由 CLAUDE.md 与 AGENTS.md 合并瘦身产出，分化点已按代码现状核对。
 
@@ -18,9 +18,9 @@
 
 ```bash
 pnpm i                # 安装依赖
-pnpm infra:up         # 启动本地基础设施（Redis / Postgres / MinIO）
+pnpm infra:up         # 启动本地基础设施（Redis / Postgres）
 # 配置环境变量：apps/web/.env.local
-pnpm db:generate && pnpm db:migrate && pnpm db:seed
+pnpm db:generate && pnpm --filter @repo/db migrate:deploy && pnpm db:seed（⚠️ 禁用 pnpm db:migrate）
 pnpm dev              # 启动开发环境
 ```
 
@@ -33,9 +33,8 @@ pnpm dev           # 智能启动（自动加载共享环境、确保 Redis 可�
 pnpm dev:docker    # 使用 Docker 基础设施启动 Web + Worker
 pnpm dev:web       # 仅启动 Web（Next.js，首选端口 3030，被占时自动漂移并同步回调配置）
 pnpm dev:worker    # 仅启动 BullMQ Worker
-pnpm dev:rtasr     # 仅启动实时语音网关（infra/worker-rtasr）
 
-pnpm infra:up      # 启动 Redis / Postgres / MinIO（Docker）
+pnpm infra:up      # 启动 Redis / Postgres（Docker）
 pnpm infra:down    # 停止基础设施
 pnpm infra:logs    # 查看基础设施日志
 
@@ -50,7 +49,7 @@ pnpm test          # 运行测试（turbo test）
 pnpm test:e2e      # 运行 E2E 测试
 
 pnpm db:generate   # 生成 Prisma Client
-pnpm db:migrate    # 执行数据库迁移
+pnpm db:migrate:deploy # 执行数据库迁移（prisma migrate deploy；严禁使用 pnpm db:migrate / migrate dev）
 pnpm db:seed       # 填充初始数据
 
 pnpm clean         # 清理构建产物 + node_modules
@@ -63,216 +62,92 @@ pnpm clean         # 清理构建产物 + node_modules
 1. 从 `apps/web/.env.local` 和 `apps/worker/.env.local` 加载共享环境变量
 2. 检测 Redis 是否可用（未运行时依次尝试本地 `redis-server` → Docker Redis；退出时仅清理本次自己拉起的临时 Redis）
 3. 决议 Web 端口：默认 `3030` 起向后最多探测 30 个端口，被占用自动漂移（可用 `PORT`/`WEB_PORT` 指定起点）；**不杀任何已有进程**（如需清理其他实例请自行在对应终端 Ctrl+C）
-4. 检查语音网关端口 `8787`：空闲则写入本次回调地址并拉起 `@repo/worker-rtasr`；被占则跳过 rtasr、不改写 `.dev.vars`（前端沿用 8787 上已有网关）
-5. 启动 `turbo dev` 运行 `@repo/web`、`@repo/worker`（及可选的 `@repo/worker-rtasr`）
+4. 启动 `turbo dev` 运行 `@repo/web` 和 `@repo/worker`（纯命理产品只含这两个服务）
 
 ---
 
 ## Monorepo 目录结构
 
-```
+```text
 ai-aggregation/
 ├── apps/
-│   ├── web/                  # Next.js 15 主应用（UI + API Routes）
-│   └── worker/               # BullMQ Worker 服务（异步任务执行）
+│   ├── web/                  # Next.js 15 命理主应用（UI + API Routes）
+│   └── worker/               # BullMQ Worker（奇门队列与 RefreshToken 维护队列）
 ├── packages/
-│   ├── shared/               # 共享类型、常量、Zod Schemas
-│   ├── providers/            # AI 提供方适配层（DashScope/Zhipu/DeepSeek）
-│   ├── db/                   # Prisma Schema 和数据库客户端
-│   ├── queue/                # BullMQ 队列定义
-│   ├── storage/              # 对象存储封装（OSS/MinIO）
+│   ├── shared/               # 命理排盘、模型客户端、SSE 流契约、配额类型
+│   ├── db/                   # Prisma Schema（7 模型部分映射）与配额账本
+│   ├── queue/                # BullMQ 奇门队列定义
+│   ├── redis/                # Redis 连接、限流与奇门运行态存储
 │   ├── logger/               # 结构化日志工具
 │   ├── config-typescript/    # 共享 TypeScript 配置
 │   └── config-eslint/        # 共享 ESLint 配置
 ├── infra/
-│   ├── docker/               # 本地开发 docker-compose（PostgreSQL + Redis + MinIO）
-│   └── worker-rtasr/         # 实时语音转写网关（Cloudflare Workers 部署）
+│   └── docker/               # 本地开发 docker-compose（PostgreSQL + Redis）
 ├── tooling/
-│   └── scripts/              # 初始化、清理脚本
-└── docs/                     # 技术文档
+│   └── scripts/              # 初始化、端口决议与 QA 脚本
+└── docs/                     # 命理、认证、配额与 QA 技术文档
 ```
 
 ## Web 应用结构（`apps/web/src/`）
 
 ### 页面路由（`app/`）
 
-| 路径                   | 功能                                   |
-| ---------------------- | -------------------------------------- |
-| `app/page.tsx`         | 首页                                   |
-| `app/chat/page.tsx`    | 多模型 AI 对话页                       |
-| `app/image/page.tsx`   | 图像生成页（Agnes Image 2.1 Flash）    |
-| `app/video/page.tsx`   | 视频生成页（智谱 CogVideoX + Agnes）   |
-| `app/voice/`           | 语音转写页（录音 + 上传）              |
-| `app/history/page.tsx` | 统一历史记录页                         |
+| 路径 | 功能 |
+| --- | --- |
+| `app/page.tsx` | 根路径（重定向 `/destiny`） |
+| `app/destiny/page.tsx` | 命理工作区（八字含合盘、紫微、奇门、星座四学科与命理顾问） |
+| `app/history/page.tsx` | 命理档案库（本地 IndexedDB 命理档案） |
+| `app/profile/page.tsx` | 个人中心（资料与配额用量） |
+| `app/admin/users/page.tsx` | 系统用户管理（仅管理员） |
+| `app/login/page.tsx` 等 | 登录、注册、找回密码与 OAuth |
 
 ### API 路由（`app/api/`）
 
-| 路径         | 功能                 |
-| ------------ | -------------------- |
-| `api/chat/`  | 流式 LLM 对话（SSE） |
-| `api/image/` | 图像生成代理         |
-| `api/video/` | 视频生成任务（轮询） |
-| `api/voice/` | 语音转写相关接口     |
+仅保留 `api/destiny/*`（含奇门 `analyze` 鉴权归属校验与命理顾问 `copilot`）、`api/auth/*`、`api/profile/*`、`api/admin/users/*` 与 `api/internal/billing/reconcile`。
 
-### 状态管理（`stores/`，使用 Zustand）
+### 状态管理（`stores/`，Zustand 直接路径导入）
 
-| Store 文件               | 职责                                        |
-| ------------------------ | ------------------------------------------- |
-| `chat-store.ts`          | 当前对话消息、流式状态、Provider/Model 切换 |
-| `conversations-store.ts` | 多对话管理（历史列表、新建/删除/分组）      |
-| `history-store.ts`       | 统一历史记录（聊天/图像/语音）              |
-| `audio-history-store.ts` | 语音历史记录专用                            |
-| `settings-store.ts`      | 全局设置（主题、语言等）                    |
-| `ui-store.ts`            | UI 状态（侧边栏折叠等）                     |
-
-注：`stores/index.ts` 是历史遗留的统一出口，只重导出 8 个 store 且已无任何引用，不要走 barrel。
-
-### 组件目录（`components/`）
-
-```
-components/
-├── chat/        # 消息列表、输入框等
-├── image/       # 风格选择器、设置面板、创作灵感舱
-├── voice/       # 录音控件、音频播放器
-├── history/     # 历史记录卡片（聊天/图像/语音）
-├── layout/      # AppLayout、侧边栏
-├── theme/       # 主题切换
-├── providers/   # React 全局 Provider
-└── ui/          # shadcn/ui 基础组件（Badge、Button 等）
-```
-
-### 工具库（`lib/`）
-
-```
-lib/
-├── api/         # API 请求封装（agnes、siliconflow 等）
-├── constants/   # 图像生成参数、模板常量
-├── services/    # 业务逻辑服务层
-├── storage/     # 客户端存储（localStorage）
-└── utils/       # 通用工具函数（history-helpers 等）
-```
-
----
+- `destiny-workspace-store.ts`：四学科工作区具名状态迁移（遵循 ADR-0052 / ADR-0006）
+- `history-store.ts`：本地命理档案（Dexie 持久化，不发服务端请求）
+- `auth-store.ts` / `settings-store.ts` / `ziwei-theme-store.ts` / `astrology-night-theme-store.ts`：认证、主题与模块偏好
 
 ## 技术栈
 
-**前端（关键库）**
-
-- Next.js 15 + React 19 + TypeScript 5.6+
-- Tailwind CSS + shadcn/ui（基于 Radix UI）
-- Zustand（状态管理）
-- React Query（服务端数据获取与缓存）
-- React Hook Form + Zod（表单验证）
-- Vercel AI SDK（`ai` 包，流式对话）
-- react-markdown + remark-gfm + rehype-highlight（Markdown 渲染与代码高亮）
-- ECharts（图表可视化）
-- Dexie.js（IndexedDB 客户端存储）
-- Framer Motion（动画）
-- react-window（长列表虚拟化）
-- Sonner（Toast 通知）
-
-**后端**
-
-- Next.js Route Handlers（BFF/API 层）
-- BullMQ 5.x + Redis 7.x（异步任务队列）
-- PostgreSQL 16 + Prisma 6（数据库）
-- 阿里云 OSS / MinIO（对象存储）
-- pptxgenjs（PPT 生成，在 Worker 中使用）
-
-**AI 服务**
-
-- 通义千问 DashScope（对话、图像）
-- 智谱 GLM（对话、视频生成 CogVideoX）
-- DeepSeek（对话）
-- Agnes（图像生成 Image 2.1 Flash、视频生成）
-- 硅基流动 SiliconFlow（语音转写）
-- 讯飞 / 阿里云 NLS（语音转写）
-
-**工程化**
-
-- pnpm 10.x Workspace
-- Turborepo 2.x（构建编排）
-- ESLint + Prettier（代码规范）
-- Node.js 22.x LTS
-
----
+- **前端**：Next.js 15 + React 19 + TypeScript 5.6 + Tailwind CSS + Zustand + Dexie（IndexedDB）+ Three.js / `@react-three/*`（星座 3D 星盘）+ `iztro`（紫微）
+- **排盘与模型**：`lunar-javascript` / `tyme4ts` / `qimen-dunjia` + `@repo/shared` 的 `destiny-model-client`（豆包 Doubao 火山方舟 Responses API + DeepSeek Chat Completions）
+- **后端**：Next.js Route Handlers + BullMQ（奇门队列）+ PostgreSQL 16 / Prisma 6 + Redis 7
 
 ## 环境变量
 
-关键环境变量配置在 `apps/web/.env.local`：
+关键配置在 `apps/web/.env.local`：
 
-```bash
-DATABASE_URL=              # Supabase / PostgreSQL 连接字符串
-REDIS_HOST=                # Redis（Upstash）地址
-REDIS_PORT=
-REDIS_PASSWORD=
-DASHSCOPE_API_KEY=         # 通义千问 API Key
-ZHIPU_API_KEY=             # 智谱 API Key
-DEEPSEEK_API_KEY=          # DeepSeek API Key
-SILICONFLOW_API_KEY=       # 硅基流动（语音转写）
-MEDIA_PROXY_ALLOWED_DOMAINS=  # 媒体代理白名单（逗号分隔，追加在默认白名单后）
-AUTH_RATE_LIMIT_FAILURE_MODE= # 认证接口限流设施故障时的处置模式（默认 closed，open 为应急放行）
-ALIYUN_DM_ACCESS_KEY_ID=      # 阿里云邮件推送 AccessKey ID
-ALIYUN_DM_ACCESS_KEY_SECRET=  # 阿里云邮件推送 AccessKey Secret
-ALIYUN_DM_ACCOUNT_NAME=       # 发信地址（控制台已配置）
-ALIYUN_DM_FROM_ALIAS=         # 发件人昵称（可选）
-ALIYUN_DM_REGION=             # 区域（默认 cn-hangzhou）
-WEBHOOK_SECRET_KEY=           # Webhook 工具鉴权凭证 AES-256-GCM 主密钥（32 字节 hex，64 字符）
-APPROVAL_TOKEN_SECRET=        # 智能体写操作审批凭证 HMAC-SHA256 签名密钥（至少 32 字符）
-```
-
-### 环境变量分组说明
-
-- **数据库**：`DATABASE_URL`
-- **队列/缓存（BullMQ）**：`REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`
-- **LLM/多模态**：`DASHSCOPE_API_KEY` / `ZHIPU_API_KEY` / `DEEPSEEK_API_KEY` / `SILICONFLOW_API_KEY`
-- **媒体代理安全**
-  - `MEDIA_PROXY_ALLOWED_DOMAINS`：`/api/image/proxy`、`/api/video/proxy` 的额外域名白名单（逗号分隔，格式 `example.com` 或 `example.com:8443`）。默认白名单为 `storage.googleapis.com`（Agnes 生成结果）与 `sfile.chatglm.cn`（智谱 CogVideoX 视频结果）；代理仅允许 https，只有白名单内的本机地址（如 `localhost:9000`）才允许 http，用于本地 MinIO 开发
-- **认证加固**
-  - `AUTH_RATE_LIMIT_FAILURE_MODE`：登录/注册/忘记密码/重置密码/邮箱验证码路由的限流设施故障处置模式。默认（或设为 `closed`）为 fail-closed——Redis 异常或超时时返回 503 拒绝认证请求；仅当 Redis 长时间故障、需要临时恢复登录能力时设为 `open` 应急放行，恢复后改回。阈值（`AUTH_RATE_LIMITS`）与锁定策略见 `apps/web/src/lib/auth/rate-limit.ts`、`apps/web/src/lib/auth/login-lockout.ts`；锁定期内的登录尝试只拒绝、不累计不延长（防锁定 DoS）
-- **邮件通道（阿里云邮件推送 DirectMail）**
-  - `ALIYUN_DM_ACCESS_KEY_ID` / `ALIYUN_DM_ACCESS_KEY_SECRET` / `ALIYUN_DM_ACCOUNT_NAME`：DirectMail 发信凭证与发信地址（需在邮件推送控制台创建并完成域名解析），注册验证码、绑定邮箱验证码、忘记密码重置邮件三处共用；`ALIYUN_DM_FROM_ALIAS` 选填（发件人昵称），`ALIYUN_DM_REGION` 默认 `cn-hangzhou`
-  - 未配置凭证时发信接口统一返回 503（内测环境可无邮件通道跑通其余流程）；验证码存 Redis `verify:<purpose>:<email>`（用途仅 `register`/`bind`，忘记密码走重置链接不发验证码），只存 SHA-256 摘要、10 分钟有效、验证通过即删；发送限流为 5 次/分钟/IP + 单邮箱日上限 10 次，阈值统一登记在 `apps/web/src/lib/auth/rate-limit.ts` 的 `AUTH_RATE_LIMITS`。实现见 `apps/web/src/lib/mail/`、`apps/web/src/lib/auth/email-verification.ts`
-- **Webhook 工具加密**
-  - `WEBHOOK_SECRET_KEY`：用户自定义 Webhook 工具鉴权凭证（`authHeaderValue`）的 AES-256-GCM 对称加密主密钥。必须为 32 字节的十六进制字符串（共 64 个字符）。未配置或格式非法时路由抛错（fail-closed）；密钥生成方式：`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`。实现见 `apps/web/src/lib/crypto/webhook-secret.ts`
-- **智能体写操作审批**（ADR-0041）
-  - `APPROVAL_TOKEN_SECRET`：审批凭证的 HMAC-SHA256 签名密钥，至少 32 个字符，生成方式：`node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`。未配置或长度不足时，需审批的写操作一律失败关闭（不执行）；存量 POST 工具迁移后默认需要审批，生产漏配会让它们全部不可用。凭证一次性标记依赖 Redis，Redis 不可用时同样失败关闭。本期单密钥，不支持轮换。实现见 `apps/web/src/lib/agent/approval-token.ts`
-
----
+- `DATABASE_URL`：PostgreSQL 连接串
+- `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`：Redis 连接
+- `AUTH_SECRET`：JWT 签名密钥
+- `ARK_API_KEY`（必填，豆包主模型）：火山方舟密钥
+- `ARK_DESTINY_MODEL`（可选）：默认 `doubao-seed-2-1-pro-260628`
+- `ARK_BASE_URL`（可选）：自定义火山方舟网关地址
+- `DEEPSEEK_MODEL`：DeepSeek API Key（代码变量名原样如此）
+- `BILLING_RECONCILE_SECRET`：配额对账接口密钥
+- 邮件（阿里云 DirectMail）、QQ/微信 OAuth 等可选认证变量沿用 `.env.example` 说明
 
 ## 服务与职责说明
 
-### Web（`apps/web`）
+- **Web（`apps/web`）**：命理工作区 UI、`api/destiny/*` BFF 与 SSE 流式报告/顾问输出、认证与配额账本接口。
+- **Worker（`apps/worker`）**：消费 `qimen-base` 与 `qimen-section` BullMQ 队列生成奇门解读分块（遵循 ADR-0049 一元配额生命周期），并执行 `maintenance` 定时清理过期 RefreshToken。
 
-- UI：对话/图像/视频/语音等前端页面
-- API：Next.js Route Handlers 作为 BFF
-- 关键特性：流式对话（SSE）、任务轮询（视频生成）、上传与对象存储（语音/图片等）
+## 数据库迁移纪律（ADR-0060）
 
-### Worker（`apps/worker`）
-
-- 处理耗时异步任务：视频生成（CogVideoX）、PPT 生成、语音转写（STT）、图像生成
-- 与 Web 通过 BullMQ + Redis 解耦
-
-### Worker-RTASR（`infra/worker-rtasr`）
-
-- 实时语音转写网关，基于 Cloudflare Workers 部署
-- 用于实时语音识别场景的低延迟推送
-
----
+本仓库 `schema.prisma` 只映射认证与配额所需的 7 个模型，数据库中非命理旧表与旧列不删除。
+- **禁止执行 `pnpm db:migrate`（`prisma migrate dev`）**；
+- 增量变更手写 SQL 到 `packages/db/prisma/migrations/<YYYYMMDDHHMMSS>_<名称>/migration.sql`，用 `pnpm --filter @repo/db migrate:deploy` 应用。
 
 ## 基础设施（本地开发）
 
 ```bash
-# 启动 PostgreSQL + Redis + MinIO
-pnpm infra:up   # 等价于 docker compose -f infra/docker/docker-compose.yml up -d redis postgres minio
+# 启动 PostgreSQL + Redis
+pnpm infra:up
 ```
-
-推荐云端替代方案：
-
-- 数据库：[Supabase](https://supabase.com/) 或 [Neon](https://neon.tech/)
-- Redis：[Upstash](https://upstash.com/)
-
-生产服务器连接信息（IP、密码、管理员账号等）记录在 `infra/docker/server-info.md`（本地文件，不提交到仓库）。部署相关操作参见 `DEPLOYMENT.md` 第 14 章。
 
 ---
 
@@ -293,12 +168,15 @@ pnpm infra:up   # 等价于 docker compose -f infra/docker/docker-compose.yml up
 - 确认 `DATABASE_URL` 指向可写数据库
 - 若本地使用 docker，确认容器已启动且端口未被占用
 
+### 4) 提示 Prisma migrate drift
+- 本分支为 schema 部分映射，切勿运行 `pnpm db:migrate`（`migrate dev`）；只用手写 migration SQL + `migrate:deploy`
+
 ---
 
 ## 约定与命名
 
 - `apps/web/src/app/api/**`：对外 API 入口（BFF）
-- `packages/providers/**`：第三方 AI 服务商的适配层
+- `packages/shared/src/destiny-model-client.ts`：命理模型客户端（豆包 / DeepSeek）
 - `packages/shared/**`：跨 app 共享类型/Schema/常量
 
 ---

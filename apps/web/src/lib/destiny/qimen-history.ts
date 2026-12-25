@@ -1,7 +1,6 @@
 import { useHistoryStore } from '@/stores/history-store';
 import { createDestinyHistoryItem } from '@/lib/utils/history-helpers';
 import type { DestinyHistoryItem } from '@/types/history';
-import type { DerivationMetadata } from '@repo/shared';
 import type {
   QimenAnalysisBaseResult,
   QimenAsyncSectionKey,
@@ -11,7 +10,6 @@ import type {
 
 export type SaveQimenHistoryOptions = {
   id?: string;
-  derivation?: DerivationMetadata;
   /** 失败分区错误随历史保存，供恢复时重建诚实失败态 */
   sectionErrors?: Partial<Record<QimenAsyncSectionKey, string>>;
 };
@@ -29,7 +27,7 @@ export function saveQimenHistoryRecord(
   options?: SaveQimenHistoryOptions
 ): DestinyHistoryItem {
   const description = formData.description?.trim() || '奇门遁甲推演';
-  const previewText = description.length > 150 ? description.slice(0, 150) : description;
+  const previewText = description.length > 150 ? description.slice(0, 150) : description; // qa-mutate-ignore: length 恰好 150 时 slice(0,150) 与原串完全相等，> 与 >= 为等价变异
   const chartTitle = baseResult?.chartTitle?.trim() || '盘局分析';
   const title = `奇门遁甲推演 · ${chartTitle}`;
   const coreTone = baseResult?.chartTitle?.trim() || '奇门遁甲';
@@ -52,7 +50,6 @@ export function saveQimenHistoryRecord(
       title,
       preview: previewText,
       coreTone,
-      derivation: options?.derivation,
     }
   );
 

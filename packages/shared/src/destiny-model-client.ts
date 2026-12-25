@@ -122,7 +122,7 @@ export class ModelUpstreamError extends Error {
 
 /**
  * 根据 provider 解析上游配置。
- * - deepseek：baseUrl=https://api.deepseek.com/v1，model=deepseek-v4-flash，apiKey=DEEPSEEK_MODEL（承载官方 apikey）。
+ * - deepseek：baseUrl=https://api.deepseek.com/v1，model=DEEPSEEK_DESTINY_MODEL（默认 deepseek-v4-flash），apiKey=DEEPSEEK_MODEL（承载官方 apikey）。
  * - doubao  ：baseUrl=ARK_BASE_URL(默认火山方舟)，model=ARK_DESTINY_MODEL(默认 doubao-seed-2-1-pro-260628)，apiKey=ARK_API_KEY。
  * 缺 key 抛 ModelConfigError（message 不含 key 值）。
  */
@@ -139,7 +139,7 @@ export function resolveModelConfig(
       provider,
       baseUrl: DEEPSEEK_BASE_URL,
       apiKey,
-      model: DEEPSEEK_DEFAULT_MODEL,
+      model: env.DEEPSEEK_DESTINY_MODEL || DEEPSEEK_DEFAULT_MODEL,
       protocol: 'deepseek-chat',
     };
   }

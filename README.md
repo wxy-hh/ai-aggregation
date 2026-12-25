@@ -1,163 +1,85 @@
-# AI 聚合网站 Monorepo
+# 命理工作台 Monorepo
 
-基于 pnpm workspace + Turborepo 的 AI 聚合平台，包含 Web 前端、API 服务和异步 Worker。
+基于 pnpm Workspace + Turborepo 的**命理工作台**，专注**八字（含合盘）、紫微斗数、奇门遁甲、星座寰宇**四学科的排盘、AI 命理解读报告与命理顾问追问。模型上游：**豆包 Doubao（火山方舟）**与 **DeepSeek**。
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/wxy-hh/ai-aggregation)
+> 本仓库 `master_mingli` 分支已收敛为纯命理产品（见 `docs/adr/0060-mingli-only-product-convergence.md`），通用对话、Agent、知识库、语音、图像与视频业务已下线。
 
 ## 技术栈
 
-- **运行时**: Node.js 22.x LTS
-- **包管理**: pnpm 10.x
-- **构建编排**: Turborepo 2.x
-- **前端**: Next.js 15.x + React 19.x + TypeScript 5.6+
-- **后端**: Next.js Route Handlers / NestJS
-- **任务队列**: BullMQ 5.x + Redis 7.x
-- **数据库**: PostgreSQL 16.x + Prisma 6.x
-- **AI 提供方**: 通义千问 / 智谱 GLM / DeepSeek
+- **运行时**：Node.js 22.x LTS、pnpm 10.x、Turborepo 2.x
+- **前端**：Next.js 15 + React 19 + TypeScript 5.6+ + Tailwind CSS + Zustand + Dexie（IndexedDB）
+- **排盘算法**：`lunar-javascript` / `tyme4ts`（八字与干支历法）、`iztro`（紫微）、`qimen-dunjia`（奇门）、`circular-natal-horoscope-js`（西方星盘）+ `three` / `@react-three/*`（星座 3D 星盘）
+- **后端**：Next.js Route Handlers（BFF + SSE）+ BullMQ 5.x + Redis 7.x
+- **数据库**：PostgreSQL 16 + Prisma 6（**Schema 部分映射**，只声明 7 个认证与配额模型）
+- **模型上游**：豆包 Doubao（火山方舟 Responses API，`ARK_API_KEY`）与 DeepSeek（`DEEPSEEK_MODEL`）
 
 ## 项目结构
 
 ```
 .
 ├── apps/
-│   ├── web/          # Next.js 应用（UI、对话、任务中心）
-│   ├── api/          # 可选独立 API 服务
-│   └── worker/       # 异步任务执行器（STT/PPT/IMG）
+│   ├── web/          # Next.js 应用（命理工作区 /destiny、档案库 /history、个人中心 /profile、后台 /admin/users、认证）
+│   └── worker/       # BullMQ Worker（奇门分块分析 + RefreshToken 清理维护队列）
 ├── packages/
-│   ├── shared/       # 共享 types、错误码、schema
-│   ├── providers/    # 模型提供方适配层
-│   ├── db/           # Prisma schema、migrations
-│   ├── queue/        # 队列定义
-│   ├── storage/      # 对象存储封装
+│   ├── shared/       # 命理算法、模型客户端、SSE 流契约、配额类型
+│   ├── db/           # Prisma schema（7 模型部分映射）、migrations 与配额账本
+│   ├── queue/        # BullMQ 奇门队列定义
+│   ├── redis/        # Redis 连接、限流、心跳与奇门分析存储
 │   ├── logger/       # 日志封装
 │   └── config-*/     # 共享工程配置
 ├── infra/
-│   └── docker/       # 本地 docker-compose
+│   └── docker/       # 本地 docker-compose（PostgreSQL + Redis）
 └── tooling/
-    └── scripts/      # 常用脚本
+    └── scripts/      # 启动、端口探活、奇门自检与 QA 脚本
 ```
 
 ## 快速开始
 
 ### 前置依赖
 
-- Node.js 22.x LTS
-- pnpm 10.x (`corepack enable`)
-- Docker Desktop（可选，推荐）
+- Node.js 22.x LTS（注意：若本机通过 `n` 等多版本工具切换了默认 Node 版本，请确保终端 `node -v` ≥ 22）
+- pnpm 10.x
+- Docker Desktop（可选，推荐用于本地 Postgres 和 Redis）
 
-### 方式 1: 使用 Docker（团队推荐）
-
-```bash
-# 一键初始化
-bash tooling/scripts/init.sh
-
-# 启动基础设施
-pnpm infra:up
-
-# 启动 Web + Worker 开发服务
-pnpm dev:docker
-```
-
-### 方式 2: 不使用 Docker
+### 启动步骤
 
 ```bash
-# 安装依赖
-bash tooling/scripts/init-no-docker.sh
-
-# 配置数据库和 Redis（见下方说明）
-# 编辑 apps/web/.env.local 和 apps/worker/.env
-
-# 初始化数据库
-pnpm db:generate
-pnpm db:migrate
-
-# 启动开发服务（会自动检查 Redis，并为 Web / Worker 注入共享环境）
-pnpm dev
-```
-
-**无 Docker 环境配置**: 详见 [docs/setup-without-docker.md](docs/setup-without-docker.md)
-
-推荐使用免费云服务：
-
-- 数据库: [Supabase](https://supabase.com/) 或 [Neon](https://neon.tech/)
-- Redis: [Upstash](https://upstash.com/)
-
-## 🎯 下一步操作
-
-### 你现在在这里 👇
-
-✅ 项目初始化完成  
-✅ 依赖安装完成  
-⏳ **需要配置 Supabase + Upstash**
-
-### 立即执行（10 分钟）
-
-```bash
-# 运行配置助手
-bash tooling/scripts/setup-env.sh
-```
-
-详细步骤: **[NEXT_STEPS.md](NEXT_STEPS.md)** 或 **[SETUP_SUPABASE_UPSTASH.md](SETUP_SUPABASE_UPSTASH.md)**
-
-### 配置完成后
-
-```bash
-# 初始化数据库
-pnpm db:generate
-pnpm db:migrate
+pnpm install
+pnpm infra:up          # 启动本地 PostgreSQL + Redis（docker compose 只含这两个服务）
+# 配置 apps/web/.env.local（见下方环境变量）
+pnpm db:generate       # 生成 Prisma Client
+# 首次部署空库用 pnpm --filter @repo/db migrate:deploy 执行全部既有迁移；
+# 后续增量迁移请手写 SQL 到 migrations/<时间戳>_<名称>/migration.sql 后用 migrate:deploy 执行。
+# ⚠️ 禁止执行 pnpm db:migrate（prisma migrate dev），部分映射模式下会报 drift！
 pnpm db:seed
-
-# 启动开发
-pnpm dev
+pnpm dev               # 启动 Web（默认 3030，冲突自动避让）与 Worker
 ```
 
-## 环境变量
+## 环境变量（`apps/web/.env.local`）
 
-关键配置项：
-
-- `DATABASE_URL`: Supabase 连接字符串
-- `REDIS_HOST/PORT/PASSWORD`: Upstash 连接信息
-- `DASHSCOPE_API_KEY`: 通义千问 API Key（可选）
-- `ZHIPU_API_KEY`: 智谱 API Key（可选）
-- `DEEPSEEK_API_KEY`: DeepSeek API Key（可选）
+- `DATABASE_URL`：PostgreSQL 连接串
+- `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`：Redis 连接配置
+- `AUTH_SECRET`：JWT 签名密钥（至少 32 字节强随机字符串）
+- `ARK_API_KEY`：豆包 / 火山方舟 API Key（命理默认主模型）
+- `ARK_DESTINY_MODEL`（可选）：豆包模型 ID，默认 `doubao-seed-2-1-pro-260628`
+- `ARK_BASE_URL`（可选）：火山方舟网关地址
+- `DEEPSEEK_MODEL`：DeepSeek API Key（代码中该环境变量名承载 DeepSeek 密钥）
+- `BILLING_RECONCILE_SECRET`：受保护配额对账接口 `/api/internal/billing/reconcile` 的 Bearer 密钥
+- OAuth 登录、邮件找回密码等可选配置参照 `apps/web/.env.example`
 
 ## 常用命令
 
 ```bash
-pnpm dev          # 智能启动开发服务（共享环境注入 + 端口冲突自动漂移，不杀已有进程）
-pnpm dev:docker   # 使用 Docker 基础设施启动 Web + Worker
-pnpm dev:web      # 仅启动 Web
-pnpm dev:worker   # 仅启动 BullMQ Worker
-pnpm dev:rtasr    # 仅启动实时语音网关
-pnpm qimen:check  # 奇门链路本地自检
-pnpm infra:up     # 启动 Redis / Postgres / MinIO
-pnpm infra:down   # 停止基础设施
-pnpm infra:logs   # 查看基础设施日志
-pnpm build        # 构建所有应用
-pnpm lint         # 代码检查
-pnpm typecheck    # 类型检查
-pnpm test         # 运行测试
-pnpm test:e2e     # 运行 E2E 测试
+pnpm dev              # 启动 Web + Worker（端口自动避让、不杀已有进程）
+pnpm dev:web          # 仅启动 Web
+pnpm dev:worker       # 仅启动 BullMQ Worker
+pnpm qimen:check      # 奇门链路本地自检
+pnpm infra:up         # 启动本地 Redis 与 PostgreSQL
+pnpm build            # 构建 Web（Next.js）与 Worker
+pnpm typecheck        # 全包类型检查
+pnpm test             # 运行单元测试
 ```
 
-## 文档
+## 生产部署
 
-详细技术文档请参考 `docs/monorepo-techstack.md`
-
-## 部署建议
-
-**生产部署请直接按 [DEPLOYMENT.md](./DEPLOYMENT.md)**（含 Vercel 配置、环境变量、Prisma 迁移、验收清单，可整份丢给大模型执行）。
-
-- 本地个人开发：优先 `pnpm dev`，兼容本地 Redis、Homebrew Redis 和 Docker Redis
-  - `pnpm dev` 会优先加载 `apps/web/.env.local` 作为共享环境
-  - `pnpm dev` 不会清理或杀掉任何已有进程：Web 端口（默认 `3030`）被占时自动向后寻找空闲端口并同步回调配置
-  - 若语音网关端口 `8787` 已被占用，本次不启动新的 rtasr 网关也不改写 `.dev.vars`（语音转写沿用原网关）；若同时存在多套 dev 实例，多个 Worker 会共享同一 Redis 队列竞争任务
-  - 不建议并行手工执行多套 `pnpm dev:web` / `pnpm dev:worker`
-- 团队协作：优先 `pnpm dev:docker`，保证 Redis / Postgres / MinIO 环境一致
-- 生产环境：优先容器化部署或托管服务
-  - Web（`apps/web`）→ **Vercel**（详见 [DEPLOYMENT.md](./DEPLOYMENT.md)）
-  - Worker（`apps/worker`）→ Railway / Render（详见 [apps/worker/DEPLOY.md](./apps/worker/DEPLOY.md)）
-  - 实时语音网关 → Cloudflare Workers（`infra/worker-rtasr`）
-  - Redis 建议使用托管 Redis（如 Upstash / Redis Cloud）
-  - PostgreSQL 建议使用托管数据库（Prisma Postgres / Supabase / Neon）
-  - 不建议生产环境依赖某台机器上的本地 brew 服务
+腾讯云 Docker 部署流程见 `DEPLOYMENT.md` 与 `.claude/skills/deploy-prod/SKILL.md`；生产迁移只使用 `prisma migrate deploy`。

@@ -9,7 +9,6 @@ vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
 import { authFetch } from '@/lib/api/client';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
-import { useRelayStore } from '@/stores/relay-store';
 import { createDefaultQimenFormData } from '@/app/destiny/_components/qimen-mappers';
 import { qimenSession, _resetQimenSessionForTest } from './qimen-session';
 import type {
@@ -67,8 +66,6 @@ describe('qimen-session 会话命令深模块 (TC03)', () => {
     authFetchMock.mockReset();
     useDestinyWorkspaceStore.getState().resetAllWorkspaces();
     useHistoryStore.setState({ items: [] });
-    useRelayStore.getState().clearActiveForTarget('destiny');
-    useRelayStore.getState().clearDraftForTarget('destiny');
     _resetQimenSessionForTest();
 
     sampleFormData = {
@@ -171,65 +168,6 @@ describe('qimen-session 会话命令深模块 (TC03)', () => {
 
     await promise;
     expect(useDestinyWorkspaceStore.getState().qimen.step).toBe('result');
-  });
-
-  it('TC03-3: 三分区全部 settled 后恰好落盘 1 次历史，且完成 Relay 闭环', async () => {
-    // 注入活动接力包
-    useRelayStore.setState({
-      activeByTarget: { destiny: 'bundle-qimen-relay-1' } as any,
-      draftByTarget: { destiny: '接力草稿文本' } as any,
-      bundles: {
-        'bundle-qimen-relay-1': {
-          id: 'bundle-qimen-relay-1',
-          source: 'chat',
-          target: 'destiny',
-          items: [{ id: 'ref-item-1', source: 'chat', type: 'text', snapshotText: '所问之事' }],
-          createdAt: Date.now(),
-        },
-      } as any,
-    });
-
-    authFetchMock.mockImplementation(async (url) => {
-      const urlStr = String(url);
-      if (urlStr.includes('/api/destiny/qimen/analyze/start')) {
-        return createMockResponse({ success: true, analysisId: 'aid-relay' });
-      }
-      if (urlStr.includes('/sections/baseResult')) {
-        return createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/strategyOverview')) {
-        return createMockResponse({ success: true, data: MOCK_STRATEGY, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/timingWindows')) {
-        // 局部失败依然算 settled
-        return createMockResponse({ status: 'failed', error: '分区超时' });
-      }
-      if (urlStr.includes('/sections/chartSummary')) {
-        return createMockResponse({ success: true, data: MOCK_SUMMARY, status: 'completed' });
-      }
-      return createMockResponse({}, 404, false);
-    });
-
-    await qimenSession.start(sampleFormData);
-
-    const historyItems = useHistoryStore.getState().items;
-    expect(historyItems.length).toBe(1);
-    expect(historyItems[0]?.derivedFromRelayId).toBe('bundle-qimen-relay-1');
-    expect(historyItems[0]?.derivedFromReferenceIds).toEqual(['ref-item-1']);
-    expect((historyItems[0] as any)?.reportData?.sectionErrors).toEqual({
-      timingWindows: '分区超时',
-    });
-
-    // Relay 闭环验证：active 与 draft 被清除
-    expect(useRelayStore.getState().activeByTarget.destiny).toBeNull();
-    expect(useRelayStore.getState().draftByTarget.destiny).toBe('');
-
-    // 此时再模拟一次迟到分区调用，不会重复落盘
-    useDestinyWorkspaceStore.getState().applyQimenSectionResult('timingWindows', {
-      status: 'failed',
-      error: '迟到的错误',
-    });
-    expect(useHistoryStore.getState().items.length).toBe(1);
   });
 
   it('TC03-4: restoreFromHistory 重建工作区且不产生新历史，URL 参数被清理', () => {
@@ -392,4 +330,20 @@ describe('qimen-session 会话命令深模块 (TC03)', () => {
     expect(useDestinyWorkspaceStore.getState().qimen.analysisId).toBeNull();
     expect(useHistoryStore.getState().items.length).toBe(0);
   });
+
+  it('部分分区 failed、其余 completed 也判定全部 settled 并落盘一次历史', async () => {
+    authFetchMock.mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/start')) return createMockResponse({ success: true, analysisId: 'aid-part' });
+      if (u.includes('/baseResult')) return createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' });
+      if (u.includes('/timingWindows')) return createMockResponse({ success: false, status: 'failed', error: '时间窗生成失败' });
+      return createMockResponse({ success: true, data: u.includes('strategyOverview') ? MOCK_STRATEGY : MOCK_SUMMARY, status: 'completed' });
+    });
+    await qimenSession.start(sampleFormData);
+    const items = useHistoryStore.getState().items;
+    expect(items).toHaveLength(1);
+    const rd = items[0]?.reportData as Record<string, unknown> | null;
+    expect((rd?.sectionErrors as Record<string, string> | undefined)?.timingWindows).toBeTruthy();
+  });
 });
+

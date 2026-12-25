@@ -10,7 +10,6 @@ import { generateUUID } from '@/lib/utils/uuid';
 import { consumeSse, readSseErrorMessage } from '@/lib/utils/sse-client';
 import { createDefaultBaziFormData, mapFormToBaziRequest } from '@/app/destiny/_components/bazi-mappers';
 import { saveZiweiHistoryRecord } from './ziwei-history';
-import { prepareDestinyRelay, commitDestinyRelay } from './relay-execution';
 import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
 import type {
   DestinyReport,
@@ -153,12 +152,10 @@ async function start(
               currentState.lockedSections,
               {
                 id: runHistoryId,
-                derivation: prepareDestinyRelay(),
               }
             );
             // 紫微承接语义：生成命盘成功即完成接力（清引用+草稿，即时闭环）
-            commitDestinyRelay();
-          }
+                  }
           return;
         }
 

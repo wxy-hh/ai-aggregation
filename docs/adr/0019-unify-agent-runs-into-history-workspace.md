@@ -1,6 +1,6 @@
 # 0019. 智能体运行记录收拢至历史大厅与架构解耦
 
-* **状态**：已接受
+* **状态**：部分废弃（2026-12-25，被 ADR-0060 部分取代）
 * **日期**：2026-10-19
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`apps/web`（`/history`、`/profile`、`agent-runs`、`history-workspace`）、`packages/db`（`agent_runs`）

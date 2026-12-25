@@ -14,7 +14,7 @@ import { generateOAuthUsername } from '@/lib/auth/oauth-username';
 import { REGISTERED_FREE_TOKENS } from '@/lib/constants/quota';
 import { buildRedirectUrl } from '@/lib/auth/origin';
 
-const CLIENT_REDIRECT = '/home';
+const CLIENT_REDIRECT = '/destiny';
 
 /**
  * 构造跨窗口通信 HTML 响应：

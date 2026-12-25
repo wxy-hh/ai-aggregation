@@ -13,7 +13,6 @@ import {
   mapFormToBaziRequest,
 } from '@/app/destiny/_components/bazi-mappers';
 import { saveBaziHistoryRecord } from './bazi-history';
-import { prepareDestinyRelay, commitDestinyRelay } from './relay-execution';
 import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
 import type {
   BaziLockedSections,
@@ -69,7 +68,7 @@ async function start(
   let historyWritten = false;
 
   const store = useDestinyWorkspaceStore.getState();
-  const provider = options?.provider ?? store.provider;
+  const provider = options?.provider ?? store.provider; // qa-mutate-ignore: provider 联合类型为 'doubao' | 'deepseek'，不含空字符串，?? 与 || 取值完全等价
   store.beginBaziSession(runHistoryId);
 
   let currentErrorKind: BaziErrorKind = 'unknown';
@@ -120,10 +119,8 @@ async function start(
               currentState.lockedSections,
               {
                 id: runHistoryId,
-                derivation: prepareDestinyRelay(),
               }
             );
-            // 八字延后接力闭环语义：绝不在此处调用 commitDestinyRelay()，引用保留给顾问
           }
           return;
         }
@@ -152,13 +149,6 @@ async function start(
       latestAbortController = null;
     }
   }
-}
-
-/**
- * 完成顾问发送后的延迟接力闭环（清理 destiny 目标上的活动引用与用户草稿）
- */
-function commitAdvisorRelay(): void {
-  commitDestinyRelay();
 }
 
 /**
@@ -226,7 +216,6 @@ export function _resetBaziSessionForTest(): void {
 
 export const baziSession = {
   start,
-  commitAdvisorRelay,
   cancel,
   reset,
   restoreFromHistory,

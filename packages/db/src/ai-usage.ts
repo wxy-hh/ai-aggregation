@@ -11,14 +11,7 @@ import type {
 } from '@repo/shared';
 
 const FEATURE_LABEL_MAP: Record<AiUsageFeature, string> = {
-  chat: '智能对话',
-  'chat-agent': '智能对话（工具增强）',
-  voice: '语音',
-  image: '图片生成',
-  video: '视频生成',
-  video_prompt: '视频提示词优化',
-  destiny: 'AI 命理大师',
-  resume: '简历制作',
+  destiny: '命理工作台',
 };
 
 /** AI 命理大师展开明细固定顺序；「其他」兜底保证加总对齐 */
@@ -71,10 +64,7 @@ function accumulateRecord(
   }
 ) {
   const feature = record.feature as AiUsageFeature;
-  const isMediaTask =
-    record.meterType === 'image_task' ||
-    record.meterType === 'video_task' ||
-    ((feature === 'image' || feature === 'video') && record.meterType === null);
+  const isMediaTask = record.meterType === 'image_task' || record.meterType === 'video_task';
   const isAudio = record.meterType === 'audio_seconds';
   const isToken = record.meterType === 'tokens' || (!record.meterType && !isMediaTask);
 

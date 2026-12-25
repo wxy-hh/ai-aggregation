@@ -6,7 +6,6 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { createDexieStorage } from '@/lib/storage/zustand-dexie-storage';
 import { HistoryItem, HistoryType, HistoryFilter, HistoryStats } from '@/types/history';
 import { generateUUID } from '@/lib/utils/uuid';
-import { authFetch } from '@/lib/api/client';
 
 // ==================== 类型定义 ====================
 
@@ -58,6 +57,9 @@ function formatDate(date: Date): string {
 function matchesFilter(item: HistoryItem, filter: HistoryFilter): boolean {
   // Type filter
   if (filter.type && filter.type !== 'all' && item.type !== filter.type) {
+    return false;
+  }
+  if (filter.subType && filter.subType !== 'all' && item.type === 'destiny' && item.subType !== filter.subType) {
     return false;
   }
 
@@ -209,63 +211,25 @@ export const useHistoryStore = create<HistoryState>()(
         }
       },
 
-      // 从服务器获取历史记录（远端未接入时保留本地 IndexedDB 数据）
+      // 命理档案存储于本地 Dexie（服务端对话历史接口已下线），本地标记初始化完成即可
       fetchHistory: async () => {
-        set({ isLoading: true, error: null });
-        try {
-          const response = await authFetch('/api/history');
-          if (!response.ok) throw new Error('Failed to fetch history');
-
-          const data = await response.json();
-          const remoteItems = Array.isArray(data.items) ? (data.items as HistoryItem[]) : [];
-
-          // 远端 API 仍为占位实现时返回空数组，不能覆盖本地已持久化的记录
-          if (remoteItems.length === 0) {
-            set({ isLoading: false, isInitialized: true });
-            return;
-          }
-
-          const localItems = get().items;
-          const mergedMap = new Map<string, HistoryItem>();
-
-          [...localItems, ...remoteItems].forEach((item) => {
-            const existing = mergedMap.get(item.id);
-            if (!existing || getItemTimestamp(item) >= getItemTimestamp(existing)) {
-              mergedMap.set(item.id, item);
-            }
-          });
-
-          set({
-            items: Array.from(mergedMap.values()),
-            isLoading: false,
-            isInitialized: true,
-          });
-        } catch (error) {
-          set({
-            error: error instanceof Error ? error.message : 'Unknown error',
-            isLoading: false,
-          });
-        }
+        set({ isLoading: false, error: null, isInitialized: true });
       },
 
       // 获取过滤后的项目
       getFilteredItems: () => {
         const { items, filter } = get();
         return dedupeHistoryItems(items)
-          .filter((item) => matchesFilter(item, filter))
+          .filter((item) => item.type === 'destiny' && matchesFilter(item, filter))
           .sort((a, b) => getItemTimestamp(b) - getItemTimestamp(a));
       },
 
       // 获取统计信息
       getStats: () => {
-        const items = dedupeHistoryItems(get().items);
+        const items = dedupeHistoryItems(get().items).filter((item) => item.type === 'destiny');
         return {
           total: items.length,
-          chat: items.filter((item) => item.type === 'chat').length,
-          voice: items.filter((item) => item.type === 'voice').length,
-          image: items.filter((item) => item.type === 'image').length,
-          video: items.filter((item) => item.type === 'video').length,
-          destiny: items.filter((item) => item.type === 'destiny').length,
+          destiny: items.length,
         };
       },
 

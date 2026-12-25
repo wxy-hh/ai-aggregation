@@ -7,13 +7,8 @@ import {
 } from '@repo/db';
 import { getRedisConnectionSummary } from '@repo/shared/server';
 import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo/redis';
-import { sttWorker } from './workers/stt';
-import { pptWorker } from './workers/ppt';
-import { imageWorker } from './workers/image';
 import { qimenBaseWorker } from './workers/qimen-base';
 import { qimenSectionWorker } from './workers/qimen-section';
-import { ragIndexWorker } from './workers/rag-index.js';
-import { memoryIndexWorker } from './workers/memory-index.js';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
 
 let isRunning = false;
@@ -76,13 +71,8 @@ async function main() {
   isRunning = true;
   const heartbeatStore = new WorkerHeartbeatStore(getRedisClient());
   const workers = [
-    sttWorker,
-    pptWorker,
-    imageWorker,
     qimenBaseWorker,
     qimenSectionWorker,
-    ragIndexWorker,
-    memoryIndexWorker,
     maintenanceWorker,
   ];
 

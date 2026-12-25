@@ -21,7 +21,7 @@ test.describe('登录页 · 冒烟', () => {
     await page.goto('/login');
 
     // 认证引导就绪后渲染，首屏放宽超时到 15 秒
-    await expect(page.getByText('欢迎回到 AI 聚合平台')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('欢迎回到命理工作台')).toBeVisible({ timeout: 15_000 });
 
     // 空表单提交：前端拦截并给出中文提示（toast 挂载在根布局）
     await page.getByRole('button', { name: '立即进入' }).click();

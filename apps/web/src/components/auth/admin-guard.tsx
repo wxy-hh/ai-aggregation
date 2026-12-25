@@ -11,7 +11,7 @@ interface AdminGuardProps {
 /**
  * 管理员权限守卫组件。
  * - 未登录：useRequireAuth 自动重定向到 /login
- * - 已登录但非 admin：重定向到 /home
+ * - 已登录但非 admin：重定向到 /destiny
  * - 认证引导未结束（status !== 'ready'）：显示 loading 占位
  */
 export function AdminGuard({ children }: AdminGuardProps) {
@@ -21,7 +21,7 @@ export function AdminGuard({ children }: AdminGuardProps) {
 
   useEffect(() => {
     if (isReady && isAuthenticated && !isAdmin) {
-      router.replace('/home');
+      router.replace('/destiny');
     }
   }, [isReady, isAuthenticated, isAdmin, router]);
 

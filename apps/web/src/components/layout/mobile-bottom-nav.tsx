@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { Home, Bot, PenTool, AudioWaveform, MoreHorizontal } from 'lucide-react';
+import { Clock, Compass, MoreHorizontal, User } from 'lucide-react';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { cn } from '@/lib/utils';
@@ -13,26 +13,19 @@ interface MobileBottomNavProps {
 }
 
 const PRIMARY_NAV_ITEMS = [
-  { href: '/home', label: '首页', icon: Home },
-  { href: '/chat', label: '对话', icon: Bot },
-  { href: '/image', label: '图像', icon: PenTool },
-  { href: '/voice', label: '语音', icon: AudioWaveform },
+  { href: '/destiny', label: '命理', icon: Compass },
+  { href: '/history', label: '档案', icon: Clock },
+  { href: '/profile', label: '我的', icon: User },
 ];
 
 function isActive(pathname: string, href: string) {
-  if (href === '/') {
-    return pathname === '/';
-  }
-
-  return pathname.startsWith(href);
+  return pathname === href || pathname.startsWith(`${href}/`);
 }
 
 export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps) {
-  // 紫微结果态:底栏随场景入夜,与顶栏一起消除全宽白色接缝
   const ziweiNightInStore = useDestinyWorkspaceStore(
     (s) => s.activeModule === 'ziwei' && s.ziwei.step === 'result'
   );
-  // 星座寰宇「夜幕观星」同理，但须尊重解析后的昼/夜——白昼态结果页是亮玻璃，chrome 不能入夜
   const astrologyNightScene = useDestinyWorkspaceStore(
     (s) =>
       s.activeModule === 'astrology' &&
@@ -54,10 +47,9 @@ export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps)
           : 'border-slate-200/80 bg-white/[0.94] dark:border-slate-800/70 dark:bg-[#111218]/[0.94]'
       )}
     >
-      <div className="grid grid-cols-5 gap-1">
+      <div className="grid grid-cols-4 gap-1">
         {PRIMARY_NAV_ITEMS.map((item) => {
           const active = isActive(pathname, item.href);
-
           return (
             <Link
               key={item.href}

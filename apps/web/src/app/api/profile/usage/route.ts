@@ -39,8 +39,8 @@ export async function GET(request: Request) {
       tokenRemaining: user?.role === 'admin' ? null : (quotaAccount?.availableUnits ?? null),
       quota: user?.role === 'admin' ? null : quotaAccount,
       taskUsage: {
-        imageCount: summary.features.find((item) => item.feature === 'image')?.taskCount ?? 0,
-        videoCount: summary.features.find((item) => item.feature === 'video')?.taskCount ?? 0,
+        imageCount: 0,
+        videoCount: 0,
       },
     });
   } catch (error) {

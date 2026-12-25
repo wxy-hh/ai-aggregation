@@ -1,6 +1,8 @@
 # 0009. 统一工具调用接缝为 `ToolStreamProjector` 适配器
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-08
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`apps/web` 与 `@repo/shared` 的 Agent 流事件处理与决策路由链路（`apps/web/src/app/api/chat/_lib/agent/agent-runner.ts`、`apps/web/src/lib/agent/tool-projector.ts`、`packages/shared/src/agent-tools.ts`）

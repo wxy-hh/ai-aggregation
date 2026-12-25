@@ -1,6 +1,8 @@
 # 0039. 独立质检节点与反思自愈架构 (AGENT-EVAL-CHECK)
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-29
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`apps/web`（`agent-runner` 质检时序与自愈回路编排、`evaluator` 评估器深模块、可观测性 Langfuse Generation 埋点、`types.ts` 与 `chat-handler.ts` 质检元数据审计与持久化）

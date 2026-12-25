@@ -1,6 +1,8 @@
 # 0038. 显式目标拆解与可干预计划卡片架构 (AGENT-PLAN-DAG)
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-29
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`packages/shared`（`chat-stream-contract` 计划 SSE 事件、`agent-tools` 计划数据模型与状态定义）、`apps/web`（`agent-runner` 前置规划节点与步进追踪、`chat-store` 计划状态管理与消息持久化、`chat-stream` 客户端流事件消费、`AgentPlanCard` 胶囊进度与抽屉交互组件）

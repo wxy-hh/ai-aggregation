@@ -1,7 +1,6 @@
 import { useHistoryStore } from '@/stores/history-store';
 import { createDestinyHistoryItem } from '@/lib/utils/history-helpers';
 import type { DestinyHistoryItem } from '@/types/history';
-import type { DerivationMetadata } from '@repo/shared';
 import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
 import type {
   BaziLockedSections,
@@ -10,7 +9,6 @@ import type {
 
 export type SaveBaziHistoryOptions = {
   id?: string;
-  derivation?: DerivationMetadata;
 };
 
 /**
@@ -27,7 +25,7 @@ export function saveBaziHistoryRecord(
   const headline = report?.coreTone?.headline?.trim();
   const description = report?.coreTone?.description?.trim();
   const rawPreview = headline || description || '八字格局精批';
-  const previewText = rawPreview.length > 150 ? rawPreview.slice(0, 150) : rawPreview;
+  const previewText = rawPreview.length > 150 ? rawPreview.slice(0, 150) : rawPreview; // qa-mutate-ignore: length 恰好 150 时 slice(0,150) 与原串完全相等，> 与 >= 为等价变异
   const title = `${formData.name}的八字命理报告`;
   const coreTone = report?.coreTone?.tag?.trim() || '八字命理';
 
@@ -46,7 +44,6 @@ export function saveBaziHistoryRecord(
       title,
       preview: previewText,
       coreTone,
-      derivation: options?.derivation,
     }
   );
 

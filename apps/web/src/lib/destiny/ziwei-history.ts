@@ -1,7 +1,6 @@
 import { useHistoryStore } from '@/stores/history-store';
 import { createDestinyHistoryItem } from '@/lib/utils/history-helpers';
 import type { DestinyHistoryItem } from '@/types/history';
-import type { DerivationMetadata } from '@repo/shared';
 import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
 import type {
   DestinyReport,
@@ -11,7 +10,6 @@ import type {
 
 export type SaveZiweiHistoryOptions = {
   id?: string;
-  derivation?: DerivationMetadata;
 };
 
 /**
@@ -29,7 +27,7 @@ export function saveZiweiHistoryRecord(
   const headline = report?.coreTone?.headline?.trim();
   const description = report?.coreTone?.description?.trim();
   const rawPreview = headline || description || '紫微斗数星盘分析';
-  const previewText = rawPreview.length > 150 ? rawPreview.slice(0, 150) : rawPreview;
+  const previewText = rawPreview.length > 150 ? rawPreview.slice(0, 150) : rawPreview; // qa-mutate-ignore: length 恰好 150 时 slice(0,150) 与原串完全相等，> 与 >= 为等价变异
   const title = `${formData.name}的紫微斗数命理报告`;
   const coreTone = report?.coreTone?.tag?.trim() || '紫微斗数';
 
@@ -49,7 +47,6 @@ export function saveZiweiHistoryRecord(
       title,
       preview: previewText,
       coreTone,
-      derivation: options?.derivation,
     }
   );
 

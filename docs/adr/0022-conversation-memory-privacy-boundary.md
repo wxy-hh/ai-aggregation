@@ -1,6 +1,8 @@
 # 0022. 会话记忆索引的隐私边界与增量闭环
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-23
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`apps/web`（设置页、`/api/profile/update`、`memory_search`、`chat-handler`）、`apps/worker`（`memory-index`）、`packages/db`（`conversation_memory_chunks`、`chunk-store`）、`packages/queue`

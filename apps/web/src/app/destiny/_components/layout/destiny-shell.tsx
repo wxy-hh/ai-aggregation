@@ -41,9 +41,6 @@ export function DestinyShell({
   subtitleTag = '专业分析视图',
   onModuleChange,
   onRecalculate,
-  relayDraft = null,
-  onRelayDraftHandled,
-  onRelayDraftSent,
   onStartCompatibility,
   hasExistingCompatibility = false,
   onViewExistingCompatibility,
@@ -60,11 +57,6 @@ export function DestinyShell({
   subtitleTag?: string;
   onModuleChange?: (key: DestinyModuleKey) => void;
   onRecalculate?: () => void;
-  /** 跨模态接力预填草稿：命盘生成后仅 setInput 到顾问输入框，绝不自动发送 */
-  relayDraft?: ExternalDraft | null;
-  onRelayDraftHandled?: (id: string) => void;
-  /** 接力预填内容被顾问发送且成功提交后触发（REQ §4.6.4-5：发送成功才完成接力） */
-  onRelayDraftSent?: (id: string) => void;
   /** 开启八字合盘（四柱后入口） */
   onStartCompatibility?: () => void;
   /** 是否已有合盘结果可回看 */
@@ -92,16 +84,6 @@ export function DestinyShell({
       copilotReport.pillars?.length &&
       copilotReport.elements?.length
   );
-
-  // 接力草稿到达且命盘已就绪：打开顾问并仅预填输入框（绝不自动发送，REQ §4.6.4）
-  const relayDraftHandledRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!relayDraft || !canOpenCopilot) return;
-    if (relayDraftHandledRef.current === relayDraft.id) return;
-    relayDraftHandledRef.current = relayDraft.id;
-    setCopilotLaunch({ focus: null, externalDraft: relayDraft });
-    setCopilotOpen(true);
-  }, [relayDraft, canOpenCopilot]);
 
   const openCopilot = useCallback((launch: DestinyCopilotLaunch = {}) => {
     setCopilotLaunch(launch);
@@ -304,10 +286,6 @@ export function DestinyShell({
             setCopilotLaunch((current) =>
               current.externalDraft?.id === id ? { ...current, externalDraft: null } : current
             );
-            onRelayDraftHandled?.(id);
-          }}
-          onExternalDraftSent={(id) => {
-            onRelayDraftSent?.(id);
           }}
         />
       ) : null}

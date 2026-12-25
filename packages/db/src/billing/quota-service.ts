@@ -95,7 +95,6 @@ export async function reserveAiQuotaBatch(input: {
   return result.reservations;
 }
 
-/** 为聊天预留“输入上下文 + 当前余额允许的输出上限”，避免流式生成突破余额。 */
 export async function reserveChatQuota(input: {
   userId: string;
   requestId: string;
@@ -106,12 +105,12 @@ export async function reserveChatQuota(input: {
   maxOutputTokens?: number;
   metadata?: Record<string, unknown>;
 }) {
-  const feature = input.feature ?? 'chat';
+  const feature = input.feature ?? 'destiny';
   const inputUnits = estimateTextTokens(input.messages);
   const availableUnits = await getAvailableQuota(input.userId);
 
   if (availableUnits < inputUnits + 1) {
-    throw new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以处理本次对话', {
+    throw new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以处理本次请求', {
       requestId: input.requestId,
     });
   }
@@ -137,44 +136,6 @@ export async function reserveChatQuota(input: {
   });
 
   return { reservation, inputUnits, outputLimit };
-}
-
-export async function reserveChatQuotaBatch(input: {
-  userId: string;
-  feature?: ReserveFeature;
-  messages: Array<{ content?: string }>;
-  models: Array<{ requestId: string; provider?: string | null; model?: string | null }>;
-  maxOutputTokens?: number;
-  metadata?: Record<string, unknown>;
-}) {
-  const feature = input.feature ?? 'chat';
-  const inputUnits = estimateTextTokens(input.messages);
-  const availableUnits = await getAvailableQuota(input.userId);
-  const outputLimit = Math.max(1, input.maxOutputTokens ?? 2048);
-  const requiredUnits = input.models.length * (inputUnits + outputLimit);
-  if (availableUnits < requiredUnits) {
-    throw new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以启动全部比较模型', {
-      requestId: input.models.map((model) => model.requestId).join(','),
-    });
-  }
-  const reservations = await reserveAiQuotaBatch({
-    userId: input.userId,
-    reservations: input.models.map((model) => ({
-      requestId: model.requestId,
-      feature,
-      provider: model.provider,
-      model: model.model,
-      estimatedUnits: inputUnits + outputLimit,
-      meterType: 'tokens' as const,
-      metadata: {
-        ...input.metadata,
-        inputEstimate: inputUnits,
-        outputLimit,
-        batchSize: input.models.length,
-      },
-    })),
-  });
-  return { reservations, inputUnits, outputLimit };
 }
 
 export async function useExistingAiQuota(input: {
@@ -253,38 +214,3 @@ export async function settleAiQuota(input: {
   return reservation;
 }
 
-/** 图片和视频不占用 Token 余额，只记录一次成功任务。 */
-export async function recordMediaTask(input: {
-  userId: string;
-  requestId: string;
-  feature: 'image' | 'video';
-  provider?: string;
-  model?: string;
-  action: AiUsageAction;
-  endpoint: string;
-  metadata?: Record<string, unknown>;
-}) {
-  const meterType = input.feature === 'image' ? 'image_task' : 'video_task';
-  return recordAiUsage({
-    userId: input.userId,
-    feature: input.feature,
-    action: input.action,
-    provider: input.provider,
-    model: input.model,
-    endpoint: input.endpoint,
-    requestId: input.requestId,
-    status: 'success',
-    meterType,
-    billableUnits: 1,
-    billingStatus: 'settled',
-    usage: {
-      inputTokens: null,
-      outputTokens: null,
-      totalTokens: null,
-      cachedTokens: null,
-      reasoningTokens: null,
-      taskCount: 1,
-    },
-    metadata: input.metadata,
-  });
-}

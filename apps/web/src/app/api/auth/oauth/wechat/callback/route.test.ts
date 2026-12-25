@@ -100,7 +100,7 @@ describe('GET /api/auth/oauth/wechat/callback', () => {
     const response = await GET(callbackRequest());
 
     expect(response.status).toBe(302);
-    expect(response.headers.get('location')).toBe('https://app.example.com/home');
+    expect(response.headers.get('location')).toBe('https://app.example.com/destiny');
     expect(mocks.refreshTokenCreate).toHaveBeenCalledTimes(1);
 
     const plainToken = mocks.cookieJar.get('refresh_token');

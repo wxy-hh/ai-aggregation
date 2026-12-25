@@ -50,10 +50,6 @@ describe('ziwei-history 薄缝契约测试', () => {
       MOCK_LOCKED_SECTIONS,
       {
         id: 'test-history-id',
-        derivation: {
-          derivedFromRelayId: 'relay-bundle-123',
-          derivedFromReferenceIds: ['ref-1'],
-        },
       }
     );
 
@@ -63,8 +59,8 @@ describe('ziwei-history 薄缝契约测试', () => {
     expect(item.title).toBe('王五的紫微斗数命理报告');
     expect(item.preview).toBe('善变谋略，心地慈悲');
     expect(item.coreTone).toBe('天机天梁');
-    expect(item.derivedFromRelayId).toBe('relay-bundle-123');
-    expect(item.derivedFromReferenceIds).toEqual(['ref-1']);
+    expect('derivedFromRelayId' in item).toBe(false);
+    expect('derivedFromReferenceIds' in item).toBe(false);
     expect(item.reportData).toEqual({
       report: MOCK_REPORT,
       chartData: MOCK_CHART_DATA,

@@ -116,3 +116,32 @@ describe('POST /api/destiny/qimen/analyze/start (TC08-1: 非管理员入队 Fail
     ]);
   });
 });
+
+describe('奇门 start 归属登记（US-10）', () => {
+  it('initializeAnalysis 在入队前携带当前登录用户 id', async () => {
+    const { qimenBaseQueue } = await import('@repo/queue');
+    const { POST } = await import('./route');
+    mocks.initializeAnalysis.mockClear();
+    (qimenBaseQueue.add as ReturnType<typeof vi.fn>).mockClear();
+    mocks.currentUser = { id: 'user_owner_1', role: 'user' };
+    mocks.getBillingRequestId.mockReturnValue('req-owner-1');
+    const req = new Request('http://localhost/api/destiny/qimen/analyze/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        context: { datetime: '2026-11-10 12:00', location: '北京', chartMethod: 'time', longitude: 116.4 },
+        question: {
+          category: 'career',
+          description: '近期事业发展方向与关键节点如何选择',
+          focus: 'short_term',
+          outputStyle: 'plain',
+          outputLength: 'brief',
+        },
+      }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    expect(mocks.initializeAnalysis).toHaveBeenCalledWith(expect.any(String), 'user_owner_1');
+    expect(mocks.initializeAnalysis.mock.invocationCallOrder[0]).toBeLessThan((qimenBaseQueue.add as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
+  });
+});

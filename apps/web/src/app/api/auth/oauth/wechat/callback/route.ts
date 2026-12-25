@@ -15,7 +15,7 @@ import { generateOAuthUsername } from '@/lib/auth/oauth-username';
 import { REGISTERED_FREE_TOKENS } from '@/lib/constants/quota';
 import { buildRedirectUrl } from '@/lib/auth/origin';
 
-const CLIENT_REDIRECT = '/home';
+const CLIENT_REDIRECT = '/destiny';
 
 export async function GET(req: NextRequest) {
   try {

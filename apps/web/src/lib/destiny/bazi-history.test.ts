@@ -43,10 +43,6 @@ describe('bazi-history 薄缝契约测试', () => {
 
     const item = saveBaziHistoryRecord(formData, MOCK_REPORT, MOCK_LOCKED_SECTIONS, {
       id: 'test-bazi-history-id',
-      derivation: {
-        derivedFromRelayId: 'relay-bundle-888',
-        derivedFromReferenceIds: ['ref-888'],
-      },
     });
 
     expect(item.id).toBe('test-bazi-history-id');
@@ -55,8 +51,8 @@ describe('bazi-history 薄缝契约测试', () => {
     expect(item.title).toBe('王五的八字命理报告');
     expect(item.preview).toBe('为人正直，处事严谨');
     expect(item.coreTone).toBe('正官格');
-    expect(item.derivedFromRelayId).toBe('relay-bundle-888');
-    expect(item.derivedFromReferenceIds).toEqual(['ref-888']);
+    expect('derivedFromRelayId' in item).toBe(false);
+    expect('derivedFromReferenceIds' in item).toBe(false);
     expect(item.reportData).toEqual({
       report: MOCK_REPORT,
       lockedSections: MOCK_LOCKED_SECTIONS,
@@ -96,4 +92,15 @@ describe('bazi-history 薄缝契约测试', () => {
     expect(itemFallback.preview).toBe('八字格局精批');
     expect(itemFallback.coreTone).toBe('八字命理');
   });
+
+  it('preview 长度恰好 150 字不截断，151 字截断为 150 字', () => {
+    const baseForm = createDefaultBaziFormData();
+    const exact150 = '甲'.repeat(150);
+    const exact151 = '乙'.repeat(151);
+    const r150 = { ...MOCK_REPORT, coreTone: { ...MOCK_CORE_TONE, headline: exact150, description: '' } };
+    const r151 = { ...MOCK_REPORT, coreTone: { ...MOCK_CORE_TONE, headline: exact151, description: '' } };
+    expect(saveBaziHistoryRecord(baseForm, r150, MOCK_LOCKED_SECTIONS).preview).toHaveLength(150);
+    expect(saveBaziHistoryRecord(baseForm, r151, MOCK_LOCKED_SECTIONS).preview).toHaveLength(150);
+  });
 });
+

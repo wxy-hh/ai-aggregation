@@ -4,6 +4,7 @@
  * 计量单位描述供应商返回的原始用量，quotaUnits 描述最终影响平台额度的单位。
  */
 
+/** 计量单位类型：命理工作台仅新写入 'tokens'，其余三个字面值仅为兼容历史账本记录保留。 */
 export type MeterType = 'tokens' | 'audio_seconds' | 'image_task' | 'video_task';
 
 export type BillingStatus = 'reserved' | 'settled' | 'released' | 'failed' | 'billing_pending';

@@ -8,6 +8,8 @@
 
 ---
 
+> **2026-12-25 部分取代（ADR-0060）**：第 3、4 条中的跨模态接力（Relay）两阶段提交与 `commitAdvisorRelay` 约定已被 ADR-0060 废弃；具名状态迁移、Omit 类型守卫、Session 命令深模块与历史入参快照纪律继续生效。勘误中记录的「奇门 `status`/`sections` 接口未鉴权与无 `userId` 归属」风险已由 ADR-0060 第 7 条正式关闭。
+
 ## 背景
 
 架构审查报告 C6（`docs/reports/2026-11-10-core-architecture-review.md` 第八节）确认：八字、紫微、奇门三个工作区通过通用 `setWorkspaceState` 匿名 patch 写入核心数据（三文件共 47 处），调用者必须自行掌握领域不变量——八字在流回调内合并锁定分区与完整报告、紫微在页面内归一化宫位标签、奇门在页面内维护 runId/AbortController/递归定时器/三分区终态/防重复历史 ref，其历史保存靠 `useEffect` 监听多个状态字段加六个 ref 推断，竞态与多存漏存风险高；现有 Store 契约测试只覆盖星座寰宇。星座寰宇已通过 ADR-0006 的具名 action 先例完成收编，本 ADR 将已验证原则扩展到其余三学科，经九问拷问（目标形态、字段边界、action 词汇、session 职责、Relay 归属、历史范围、合盘边界、测试策略、分期验收）收敛出本决策。

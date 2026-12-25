@@ -1,6 +1,8 @@
 # 0012. Agent 能力发现走 L0 意图提示路径（不默认自动路由）
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-10
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`apps/web` 对话输入区（`components/chat/chat-input.tsx`、新增 `agent-intent` 纯函数模块）、`app/api/chat/_lib/chat-handler.ts` 错误文案

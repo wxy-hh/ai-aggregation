@@ -1,6 +1,8 @@
 # 0032. 知识库多维标签与元数据前置过滤及继承同步架构
+> **废弃说明**：本决策面向的通用对话/Agent/知识库等非命理业务已于 2026-12-25 随纯命理工作台收敛物理下线，本 ADR 不再作为现行工程契约（详见 [ADR-0060](./0060-mingli-only-product-convergence.md)）。
 
-* **状态**：已接受
+
+* **状态**：已废弃（2026-12-25，被 ADR-0060 废弃）
 * **日期**：2026-10-28
 * **决策者**：AI 聚合平台工程团队
 * **范围**：`packages/db`（Document/DocumentChunk 数据模型与 PostgreSQL GIN 索引扩展）、`apps/worker`（切片元数据打平继承）、`apps/web`（混合检索管道前置过滤、Relaxed Fallback 容灾、文档标签管理 UI 与 Agent 检索工具联动）

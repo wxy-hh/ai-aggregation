@@ -85,7 +85,7 @@ describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向
     expect(result.current).toBe(true);
   });
 
-  it('已登录用户：replace /home 且返回跳转中（登录页据此不渲染表单）', async () => {
+  it('已登录用户：replace /destiny 且返回跳转中（登录页据此不渲染表单）', async () => {
     useAuthStore.setState({
       status: 'ready',
       isAuthenticated: true,
@@ -96,7 +96,7 @@ describe('useRedirectRealUserToHome（未登录专属页的真实用户重定向
     const { result } = renderHook(() => useRedirectRealUserToHome());
     await act(async () => {});
 
-    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/home'));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/destiny'));
     expect(result.current).toBe(true);
   });
 

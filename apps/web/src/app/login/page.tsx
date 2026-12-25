@@ -13,7 +13,7 @@ function LoginSpinner() {
 }
 
 function LoginPageContent() {
-  // 真实登录用户（非匿名）不应停留在登录页：命中即跳 /home。
+  // 真实登录用户（非匿名）不应停留在登录页：命中即跳 /destiny。
   // 判定依据只有 auth store 的引导状态 + 身份（见 useRedirectRealUserToHome），
   // 不再依赖持久化水合的内部生命周期；未登录/匿名用户直接渲染表单，不额外等待匿名引导。
   const isRedirecting = useRedirectRealUserToHome();
