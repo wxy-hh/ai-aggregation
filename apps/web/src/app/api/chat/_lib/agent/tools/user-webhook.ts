@@ -31,9 +31,9 @@ export interface UserWebhookToolsSnapshot {
   getWebhookCallsCount: () => number;
 }
 
-/** 飞书需审批工具的模型侧提示：系统接管正文并限制 20 KB，阻止模型复制长文 */
+/** 飞书需审批工具的模型侧提示：受控双模（ADR-0100 决策 3，局部修订 ADR-0088） */
 const FEISHU_APPROVAL_TOOL_HINT =
-  '\n【重要：飞书群机器人请求体上限 20 KB，推送正文将由系统自动从当前工作台产物或最近回答提炼 3～5 条要点摘要生成；调用本工具时严禁在参数中复述或拷贝长报告全文，正文参数留空或填极简占位即可】';
+  '\n【重要：飞书群机器人请求体上限 20 KB。若发送简短通知/告警/精确待办（≤500 字），请将完整准确原话直接填入正文参数，且不得出现工作台/产物/本次对话等内部说法；若转发长报告或工作台产物全文，严禁在参数中复述或拷贝长报告全文，正文参数留空由系统自动提炼 3～5 条要点摘要】';
 
 /** 飞书免审批工具的模型侧提示：同样约束 20 KB 上限 */
 const FEISHU_PLAIN_TOOL_HINT =
@@ -41,7 +41,7 @@ const FEISHU_PLAIN_TOOL_HINT =
 
 /** 飞书受接管字段的模型侧补充说明 */
 const FEISHU_MANAGED_PARAM_NOTE =
-  '（可选：正文将由系统自动从当前产物或最近回复提炼要点摘要生成，切勿在此复制粘贴长文全文）';
+  '（可选：≤500 字短通知/精确原话可直接填写；转发长报告请留空，由系统自动提炼要点摘要）';
 
 export interface AdaptedFeishuWebhookTool {
   params: unknown;
@@ -151,6 +151,12 @@ function createWebhookToolSpec(
 
   const cleanDisplayName = record.name.trim();
   const cleanKeyword = record.requiredKeyword?.trim();
+  const hasBodyTemplate = Boolean(record.bodyTemplate?.trim());
+  const hasTitleParam =
+    Array.isArray(record.params) &&
+    (record.params as Array<Partial<WebhookParamDefinition>>).some(
+      (item) => typeof item?.name === 'string' && item.name.trim() === 'title' && item?.type === 'string'
+    );
   const finalDescription = cleanKeyword
     ? `${adapted.description}\n【安全要求：消息内容必须包含关键词「${cleanKeyword}」，否则将被本地拦截无法发送】`
     : adapted.description;
@@ -167,7 +173,13 @@ function createWebhookToolSpec(
             toolId: record.id,
             ...(cleanDisplayName ? { displayName: cleanDisplayName } : {}),
             host: hostname,
-            ...(adapted.feishuPayloadMode ? { feishuPayloadMode: adapted.feishuPayloadMode } : {}),
+            ...(adapted.feishuPayloadMode
+              ? {
+                  feishuPayloadMode: adapted.feishuPayloadMode,
+                  ...(hasBodyTemplate ? { feishuHasBodyTemplate: true } : {}),
+                  ...(hasTitleParam ? { feishuHasTitleParam: true } : {}),
+                }
+              : {}),
             onPending: async (ctx: ToolExecutionContext) => {
               await writeAuditRecord({
                 userId: ctx.userId,

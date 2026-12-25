@@ -19,7 +19,7 @@ import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/resp
 import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
 import { encryptWebhookSecret } from '@/lib/crypto/webhook-secret';
 import { updateMcpServerSchema, validateMcpServerUrl } from '@/schemas/mcp-server.schema';
-import { sanitizeMcpServer } from '../_lib/serializer';
+import { enrichMcpServersWithMetrics } from '../_lib/mcp-metrics';
 
 /** 路由上下文（Next.js 动态路由参数） */
 interface RouteContext {
@@ -135,7 +135,8 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       await prisma.mcpToolSnapshot.deleteMany({ where: { serverId: server.id } });
     }
 
-    return createSuccessResponse({ server: sanitizeMcpServer(updated) }, 'MCP 服务器已更新');
+    const [enriched] = await enrichMcpServersWithMetrics(user.id, [updated]);
+    return createSuccessResponse({ server: enriched }, 'MCP 服务器已更新');
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);

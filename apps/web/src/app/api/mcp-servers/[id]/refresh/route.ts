@@ -16,7 +16,7 @@ import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
 import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
-import { sanitizeMcpServer } from '../../_lib/serializer';
+import { enrichMcpServersWithMetrics } from '../../_lib/mcp-metrics';
 import { computeConfigFingerprint, discoverMcpTools } from '@/lib/agent/mcp/discovery';
 import { reconcileMcpToolPolicies } from '@/lib/agent/mcp/snapshot';
 import type { McpToolDefinition } from '@/lib/agent/mcp/contracts';
@@ -104,8 +104,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
         outcome: 'failed',
         durationMs: Date.now() - startedAt,
       });
+      const [enriched] = await enrichMcpServersWithMetrics(user.id, [updated]);
       return createSuccessResponse(
-        { server: sanitizeMcpServer(updated) },
+        { server: enriched },
         '工具刷新失败，已保留上一次成功结果',
         200
       );
@@ -188,8 +189,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
       durationMs: Date.now() - startedAt,
     });
 
+    const [enriched] = await enrichMcpServersWithMetrics(user.id, [updated]);
     return createSuccessResponse(
-      { server: sanitizeMcpServer(updated), tools: discovery.tools },
+      { server: enriched, tools: discovery.tools },
       '工具已刷新',
       200
     );

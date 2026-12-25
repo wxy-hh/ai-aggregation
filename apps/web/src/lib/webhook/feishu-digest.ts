@@ -19,6 +19,43 @@ export const FEISHU_WEBHOOK_MAX_BODY_BYTES = 20 * 1024;
 /** 飞书推送标题单条字符上限：防止异常长标题挤占摘要正文字节 */
 export const FEISHU_MAX_TITLE_CHARS = 120;
 
+/** 飞书受控双模：允许模型原话直通审批预览的短文本字符上限（ADR-0100 决策 3） */
+export const FEISHU_DIRECT_SHORT_TEXT_MAX_CHARS = 500;
+
+/** 飞书短文本直通被拒绝的原因分类 */
+export type FeishuDirectShortTextRejectionReason =
+  | 'empty'
+  | 'too_long'
+  | 'placeholder'
+  | 'sender_side_term'
+  | 'dangling_media';
+
+/** 极简无信息占位文本集合（忽略大小写与首尾标点后整句匹配） */
+const MINIMAL_PLACEHOLDER_WORDS: ReadonlySet<string> = new Set([
+  '占位',
+  '占位符',
+  '摘要',
+  '自动摘要',
+  '自动生成',
+  '见上文',
+  '见正文',
+  '正文',
+  '待补充',
+  '无',
+  'placeholder',
+  'summary',
+  'digest',
+  'tbd',
+  'none',
+  'null',
+  'n/a',
+  'content',
+  'text',
+]);
+
+/** 剥除首尾空白、常见标点与括注符号，供占位词精确判别 */
+const EDGE_PUNCTUATION_RE = /^[\s.,;:!?。，；：！？\-_—~()（）[\]【】{}<>《》"'`]+|[\s.,;:!?。，；：！？\-_—~()（）[\]【】{}<>《》"'`]+$/g;
+
 /** Prompt 主题提炼默认标题上限：避免截在长句数字或词语中间 */
 const PROMPT_TITLE_MAX_CHARS = 36;
 
@@ -83,6 +120,81 @@ function isDanglingMediaBullet(line: string): boolean {
   return DANGLING_MEDIA_LEAD_RE.test(trimmed) || DANGLING_MEDIA_PHRASE_RE.test(trimmed);
 }
 
+/** 判断多行文本中是否包含悬空配图/画面描述语 */
+export function isDanglingMediaText(text: string): boolean {
+  return text.split('\n').some((line) => isDanglingMediaBullet(line.trim()));
+}
+
+/** 判断文本是否属于极简占位符（空/过短/纯标点/常见占位词） */
+export function isMinimalFeishuPlaceholder(text: string): boolean {
+  const compact = text.trim();
+  if (compact.length < 2) return true;
+  if (!/[\p{L}\p{N}]/u.test(compact)) return true;
+  const stripped = compact.replace(EDGE_PUNCTUATION_RE, '').trim().toLowerCase();
+  return MINIMAL_PLACEHOLDER_WORDS.has(stripped);
+}
+
+/**
+ * 按飞书载体形态从工具参数中提取候选纯文本（用于双模短文本守卫判定）：
+ * - `plain_text`：直接读取 `params.text`；
+ * - `msg_type_content`：读取 `params.content`，若为包含 string `text` 的 JSON 对象则自动解包。
+ */
+export function extractFeishuCandidateText(
+  params: Record<string, unknown>,
+  mode: FeishuPayloadMode
+): string | null {
+  if (mode === 'plain_text') {
+    if (typeof params.text !== 'string') return null;
+    const trimmed = params.text.trim();
+    return trimmed ? trimmed : null;
+  }
+
+  if (typeof params.content !== 'string') return null;
+  const trimmed = params.content.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.text === 'string') {
+        const inner = parsed.text.trim();
+        return inner ? inner : null;
+      }
+    } catch {
+      // 非 JSON 对象字符串按纯文本候选处理
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * 评估飞书短文本是否满足受控直通审批预览条件（ADR-0100 决策 3 · 局部修订 ADR-0088）。
+ * 通过条件：非空、<= 500 字、非极简占位符、不含发送方内部词、不含悬空配图语。
+ */
+export function evaluateFeishuDirectShortText(
+  text: string | null | undefined
+):
+  | { ok: true; text: string }
+  | { ok: false; reason: FeishuDirectShortTextRejectionReason } {
+  const trimmed = typeof text === 'string' ? text.trim() : '';
+  if (!trimmed) {
+    return { ok: false, reason: 'empty' };
+  }
+  if (trimmed.length > FEISHU_DIRECT_SHORT_TEXT_MAX_CHARS) {
+    return { ok: false, reason: 'too_long' };
+  }
+  if (isMinimalFeishuPlaceholder(trimmed)) {
+    return { ok: false, reason: 'placeholder' };
+  }
+  if (findSenderSideTerms(trimmed).length > 0) {
+    return { ok: false, reason: 'sender_side_term' };
+  }
+  if (isDanglingMediaText(trimmed)) {
+    return { ok: false, reason: 'dangling_media' };
+  }
+  return { ok: true, text: trimmed };
+}
+
 /** 要点结构闸：内部词、标题回声（【…】）、引言行（以冒号结尾）与悬空配图句都不是有效结论 */
 function isRecipientSafeBullet(line: string): boolean {
   if (findSenderSideTerms(line).length > 0) return false;
@@ -124,16 +236,33 @@ export interface FeishuDigestResult {
   content: string;
 }
 
+/** 将飞书推送标题规整为合法长度（超出截断并附省略号） */
+export function clampFeishuTitle(rawTitle: string): string {
+  const trimmed = rawTitle.trim() || '消息推送';
+  return trimmed.length > FEISHU_MAX_TITLE_CHARS
+    ? `${trimmed.slice(0, FEISHU_MAX_TITLE_CHARS)}…`
+    : trimmed;
+}
+
+/**
+ * 组装飞书交互式卡片 bodyTemplate 正文（Header 已承载 title，此处不再重复【标题】）。
+ */
+export function renderFeishuCardDigestText(digest: string): string {
+  const cleanDigest = digest.trim();
+  const lines: string[] = [];
+  if (cleanDigest) {
+    lines.push(cleanDigest, '');
+  }
+  lines.push(RECIPIENT_SCOPE_NOTE, RECIPIENT_FOOTER);
+  return lines.join('\n');
+}
+
 /**
  * 组装飞书收件人纯文本正文：标题（超长截断）+ 要点 + 范围说明 + 落款。
  * 标题不做内部词校验——它是作者自己的产物名（例如「工作台使用调研」）。
  */
 export function renderFeishuDigestText(input: FeishuDigestInput): string {
-  const rawTitle = input.title.trim() || '消息推送';
-  const title =
-    rawTitle.length > FEISHU_MAX_TITLE_CHARS
-      ? `${rawTitle.slice(0, FEISHU_MAX_TITLE_CHARS)}…`
-      : rawTitle;
+  const title = clampFeishuTitle(input.title);
   const digest = input.digest.trim();
   const lines: string[] = [`【${title}】`, ''];
   if (digest) {

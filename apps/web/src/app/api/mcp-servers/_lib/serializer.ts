@@ -8,7 +8,12 @@
  */
 
 import type { McpServerConfig } from '@repo/db';
-import type { McpAuditEventType, McpAuditOutcome, McpDiscoveryStatus } from '@/lib/agent/mcp/contracts';
+import type {
+  McpAuditEventType,
+  McpAuditOutcome,
+  McpDiscoveryStatus,
+  McpServerHealthStatus,
+} from '@/lib/agent/mcp/contracts';
 
 /** 用户可见的 MCP 服务器配置 */
 export interface SanitizedMcpServer {
@@ -22,6 +27,22 @@ export interface SanitizedMcpServer {
   discoveryStatus: McpDiscoveryStatus;
   discoveryError: string | null;
   snapshotVersion: number | null;
+  /** 当前有效快照中已启用且受支持的工具数（可选增量字段） */
+  enabledToolCount?: number;
+  /** 当前有效快照工具总数（可选增量字段） */
+  totalToolCount?: number;
+  /** 聚合健康态（仅用于展示与重测引导，不参与跨运行自动熔断） */
+  healthStatus?: McpServerHealthStatus;
+  /** 异常健康态的中文原因 */
+  healthError?: string | null;
+  /** 已结算调次（success + failed + blocked） */
+  settledCalls?: number;
+  /** 失败/拦截调次（failed + blocked） */
+  failedCalls?: number;
+  /** 最近成功时间戳 */
+  lastSuccessAt?: string | null;
+  /** 最近失败/拦截时间戳 */
+  lastFailureAt?: string | null;
   createdAt: Date | string;
   updatedAt: Date | string;
 }
@@ -56,11 +77,15 @@ export interface McpAuditSummary {
   hostname: string;
   eventType: McpAuditEventType;
   outcome: McpAuditOutcome;
+  snapshotVersion: number | null;
+  statusCode: number | null;
   durationMs: number;
+  responseBytes: number;
+  errorKind: string | null;
   createdAt: Date | string;
 }
 
-/** 审计记录脱敏输出 */
+/** 审计记录脱敏输出（仅含非敏感元数据，绝不返回原始参数、正文、密钥或查询串） */
 export function sanitizeMcpAudit(record: {
   id: string;
   serverName: string | null;
@@ -68,7 +93,11 @@ export function sanitizeMcpAudit(record: {
   hostname: string;
   eventType: string;
   outcome: string;
+  snapshotVersion?: number | null;
+  statusCode?: number | null;
   durationMs: number;
+  responseBytes?: number;
+  errorKind?: string | null;
   createdAt: Date | string;
 }): McpAuditSummary {
   return {
@@ -78,7 +107,11 @@ export function sanitizeMcpAudit(record: {
     hostname: record.hostname,
     eventType: record.eventType as McpAuditEventType,
     outcome: record.outcome as McpAuditOutcome,
+    snapshotVersion: record.snapshotVersion ?? null,
+    statusCode: record.statusCode ?? null,
     durationMs: record.durationMs,
+    responseBytes: record.responseBytes ?? 0,
+    errorKind: record.errorKind ?? null,
     createdAt: record.createdAt,
   };
 }

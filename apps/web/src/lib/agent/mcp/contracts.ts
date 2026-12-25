@@ -66,6 +66,27 @@ export const MCP_MAX_TOOL_DESCRIPTION_CHARS = 2000;
  */
 export type McpDiscoveryStatus = 'never' | 'succeeded' | 'failed';
 
+/** 服务器健康态（由 discoveryStatus 与最近审计结果聚合派生，严禁用于跨运行自动熔断） */
+export type McpServerHealthStatus = 'healthy' | 'unhealthy' | 'unknown';
+
+/** 单个 MCP 服务器的调用统计概览（口径对齐 ADR-0100：settledCalls = success + failed + blocked） */
+export interface McpServerLogsStats {
+  totalCalls: number;
+  settledCalls: number;
+  successCount: number;
+  failedCount: number;
+  blockedCount: number;
+  pendingCount: number;
+  skippedCount: number;
+  successRate: number | null;
+  avgDurationMs: number | null;
+  lastCalledAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastErrorKind: string | null;
+  lastErrorSummary: string | null;
+}
+
 /* ==================== 共享实体形状 ==================== */
 
 /** MCP 服务器配置（持久层与 API 层共用的字段形状） */

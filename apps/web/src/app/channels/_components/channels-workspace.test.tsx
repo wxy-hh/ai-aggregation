@@ -375,4 +375,26 @@ describe('/channels 工作台四态与扫码五态交互', () => {
     });
     unmount();
   });
+
+  it('页头展示前往 /tools 我的工具的互导入口', async () => {
+    mockFetchOverview.mockResolvedValueOnce({
+      feishu: {
+        channelType: 'feishu',
+        status: 'unbound',
+        connectionOnline: false,
+        disconnectReason: null,
+        appIdMasked: null,
+        externalUserId: null,
+        tenantBrand: null,
+        defaultKbId: null,
+        p2pPlainTextBubble: true,
+        lastSyncAt: null,
+        weeklyIngestCount: 0,
+      },
+      knowledgeBases: BASE_KBS,
+    });
+    render(<ChannelsWorkspace />);
+    const link = await screen.findByRole('link', { name: /前往我的工具/ });
+    expect(link).toHaveAttribute('href', '/tools');
+  });
 });

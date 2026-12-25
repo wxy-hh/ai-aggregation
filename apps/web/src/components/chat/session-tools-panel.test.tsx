@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { SessionToolsPanel, getAvailableToolsList } from './session-tools-panel';
 import { useChatStore } from '@/stores/chat-store';
 import { fetchAgentTools, type SanitizedAgentTool } from '@/lib/api/agent-tools';
@@ -117,20 +117,24 @@ describe('SessionToolsPanel 可用工具面板与会话级启停 (ADR-0014 / 工
     });
 
     it('用户自定义 Webhook 工具作为插槽保留并支持启停', () => {
-      const webhook1 = makeUserTool({ id: 'wh-1', callName: 'feishu', name: '飞书机器人' });
-      const webhook2 = makeUserTool({ id: 'wh-2', callName: 'dingtalk', name: '钉钉机器人' });
+      const webhook1 = makeUserTool({ id: 'wh-1', callName: 'feishu', name: '飞书机器人', requiresApproval: true });
+      const webhook2 = makeUserTool({ id: 'wh-2', callName: 'dingtalk', name: '钉钉机器人', requiresApproval: false });
+      const webhook3 = makeUserTool({ id: 'wh-3', callName: 'default_app', name: '默认审批工具', requiresApproval: undefined });
 
       const { userTools, enabledCount } = getAvailableToolsList({
         capabilityPackKey: 'deep-research',
         toolOverrides: { dingtalk: false },
-        userTools: [webhook1, webhook2],
+        userTools: [webhook1, webhook2, webhook3],
       });
 
-      expect(userTools).toHaveLength(2);
+      expect(userTools).toHaveLength(3);
       expect(userTools[0].enabled).toBe(true);
+      expect(userTools[0].requiresApproval).toBe(true);
       expect(userTools[1].enabled).toBe(false);
-      // 内置 2 + 自定义 1 开启 = 3
-      expect(enabledCount).toBe(3);
+      expect(userTools[1].requiresApproval).toBe(false);
+      expect(userTools[2].requiresApproval).toBe(true);
+      // 内置 2 + 自定义 2 开启 = 4
+      expect(enabledCount).toBe(4);
     });
 
     it('个人远程 MCP 工具保留在任意能力包中，支持仅收窄覆盖且不可启用未入白名单工具', () => {
@@ -329,6 +333,42 @@ describe('SessionToolsPanel 可用工具面板与会话级启停 (ADR-0014 / 工
 
       expect(screen.queryByText('前往个人中心添加')).not.toBeInTheDocument();
       expect(screen.queryByText('前往个人中心配置')).not.toBeInTheDocument();
+    });
+
+    it('Webhook 展示 (X/Y) 计数与需审批徽标，MCP 双行展示完整名称与「连接异常」红标', async () => {
+      mockedFetchAgentTools.mockResolvedValueOnce([
+        makeUserTool({ id: 'wh-1', name: '飞书群机器人', callName: 'feishu', enabled: true, requiresApproval: true }),
+        makeUserTool({ id: 'wh-2', name: '默认审批通知', callName: 'default_notify', enabled: true, requiresApproval: undefined }),
+        makeUserTool({ id: 'wh-3', name: '查询天气', callName: 'weather', enabled: true, requiresApproval: false }),
+      ]);
+      mockedFetchEnabledMcpTools.mockResolvedValueOnce([
+        makeMcpTool({
+          toolName: 'write_very_long_repository_value',
+          modelToolName: 'mcp_srv_1_write_very_long_repository_value',
+          allowAutoExecute: false,
+          serverHealthStatus: 'unhealthy',
+          serverHealthError: '请求超时',
+        }),
+      ]);
+
+      render(<SessionToolsPanel isMobile={false} />);
+      fireEvent.click(screen.getByTestId('session-tools-trigger'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('webhook-tools-count')).toHaveTextContent('(3/3)');
+      });
+      expect(screen.getByText('write_very_long_repository_value')).toBeInTheDocument();
+      expect(screen.getByText('连接异常')).toHaveAttribute('title', '请求超时');
+
+      // 逐行断言各自需审批徽标，避免两个互补工具翻转后总数巧合相等
+      const feishuRow = screen.getByText('飞书群机器人').closest('.rounded-xl') as HTMLElement;
+      const defaultRow = screen.getByText('默认审批通知').closest('.rounded-xl') as HTMLElement;
+      const weatherRow = screen.getByText('查询天气').closest('.rounded-xl') as HTMLElement;
+      const mcpRow = screen.getByText('write_very_long_repository_value').closest('.rounded-xl') as HTMLElement;
+      expect(within(feishuRow).getByText('需审批')).toBeInTheDocument();
+      expect(within(defaultRow).getByText('需审批')).toBeInTheDocument();
+      expect(within(weatherRow).queryByText('需审批')).not.toBeInTheDocument();
+      expect(within(mcpRow).getByText('需审批')).toBeInTheDocument();
     });
   });
 });

@@ -77,6 +77,7 @@ const mocks = vi.hoisted(() => {
     policyCreate: vi.fn(),
     policyFindMany: vi.fn(),
     auditCreate: vi.fn(),
+    auditFindMany: vi.fn(),
     transaction: vi.fn(),
     executeRaw: vi.fn(),
     check: vi.fn(),
@@ -106,7 +107,7 @@ vi.mock('@repo/db', () => ({
       create: mocks.policyCreate,
       findMany: mocks.policyFindMany,
     },
-    mcpAuditRecord: { create: mocks.auditCreate },
+    mcpAuditRecord: { create: mocks.auditCreate, findMany: mocks.auditFindMany },
     $transaction: mocks.transaction,
     $executeRaw: mocks.executeRaw,
   },
@@ -208,6 +209,7 @@ let storedServer: typeof sampleServerRecord;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.auditFindMany.mockResolvedValue([]);
   mocks.redis = mocks.createFakeRedis();
   mocks.check.mockResolvedValue({ allowed: true, remaining: 29, reset: 0 });
   discovery.mode = 'success';
@@ -363,6 +365,8 @@ describe('GET /api/mcp-servers', () => {
         description: '读取值',
         modelToolName: 'mcp_srv_1_read_value',
         allowAutoExecute: true,
+        serverHealthStatus: 'healthy',
+        serverHealthError: null,
       },
     ]);
   });
@@ -374,6 +378,7 @@ describe('POST /api/mcp-servers', () => {
     const payload = await response.json();
 
     expect(response.status).toBe(201);
+    expect(payload.data.server.enabledToolCount).toBe(0);
     const created = mocks.serverCreate.mock.calls[0][0].data;
     expect(created.authHeaderValueEnc).toBeTruthy();
     expect(created.authHeaderValueEnc).not.toContain('super-secret-token');
@@ -463,6 +468,7 @@ describe('POST /api/mcp-servers', () => {
     expect(response.status).toBe(201);
     expect(payload.data.server.discoveryStatus).toBe('failed');
     expect(payload.data.server.discoveryError).toMatch(/超时/);
+    expect(payload.data.server.healthError).toBe(payload.data.server.discoveryError);
     expect(mocks.serverCreate).toHaveBeenCalled();
   });
 
@@ -503,8 +509,23 @@ describe('POST /api/mcp-servers', () => {
     const payload = await response.json();
 
     expect(response.status).toBe(201);
+    expect(payload.data.server.enabledToolCount).toBe(0);
     expect(payload.message).toContain('未启用');
     expect(mocks.policyCreate).not.toHaveBeenCalled();
+  });
+
+  it('创建成功并指定快照内有效 enableTool 时返回 enabledToolCount 为 1', async () => {
+    const response = await POST(
+      createAuthedRequest('POST', {
+        ...sampleValidServerInput,
+        enableTool: 'read_value',
+      })
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(201);
+    expect(payload.data.server.enabledToolCount).toBe(1);
+    expect(mocks.policyCreate).toHaveBeenCalledTimes(1);
   });
 
   it('创建配置与启用工具在短事务内加锁复核，首次检查后的并发占额不会写入第 9 个工具', async () => {
@@ -551,5 +572,66 @@ describe('POST /api/mcp-servers', () => {
     expect(payload.data.server.discoveryStatus).toBe('failed');
     expect(payload.data.server.discoveryError).toMatch(/超时|用时过长/);
     expect(serialized).not.toMatch(/Authorization|Bearer|super-secret-token/i);
+  });
+
+  it('GET ?includeEnabledTools=1 透传 serverHealthStatus 且不因异常状态屏蔽挂载工具（严守 ADR-0064 §5）', async () => {
+    mocks.serverFindMany.mockResolvedValueOnce([sampleServerRecord]);
+    mocks.snapshotFindMany.mockResolvedValueOnce([
+      {
+        serverId: 'srv_1',
+        version: 1,
+        configFingerprint: 'fp_1',
+        tools: [
+          {
+            toolName: 'read_value',
+            description: '读取一个受控值',
+            inputSchema: { type: 'object', properties: { key: { type: 'string' } } },
+            annotations: { readOnlyHint: true },
+            modelToolName: 'mcp_test_read_value',
+          },
+        ],
+      },
+    ]);
+    mocks.policyFindMany.mockResolvedValueOnce([
+      { serverId: 'srv_1', toolName: 'read_value', enabled: true, allowAutoExecute: false },
+    ]);
+    mocks.auditFindMany.mockResolvedValueOnce([
+      {
+        serverId: 'srv_1',
+        outcome: 'failed',
+        durationMs: 220,
+        errorKind: 'timeout_or_aborted',
+        createdAt: new Date('2026-12-25T10:00:00.000Z'),
+      },
+    ]);
+
+    const response = await GET(
+      new NextRequest('http://localhost/api/mcp-servers?includeEnabledTools=1', {
+        method: 'GET',
+        headers: {
+          'x-real-ip': '203.0.113.11',
+          authorization: `Bearer ${signAccessToken('user_1', 'user')}`,
+        },
+      })
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(payload.data.servers[0]).toMatchObject({
+      enabledToolCount: 1,
+      totalToolCount: 1,
+      healthStatus: 'unhealthy',
+      healthError: '请求超时或被中止',
+    });
+    // 工具依然正常挂载（不做跨运行自动熔断）
+    expect(payload.data.enabledTools).toHaveLength(1);
+    expect(mocks.policyFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ enabled: true }) })
+    );
+    expect(payload.data.enabledTools[0]).toMatchObject({
+      toolName: 'read_value',
+      serverHealthStatus: 'unhealthy',
+      serverHealthError: '请求超时或被中止',
+    });
   });
 });

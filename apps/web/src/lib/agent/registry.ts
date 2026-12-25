@@ -58,6 +58,10 @@ export interface ToolApprovalPolicy {
   host: string;
   /** 可选飞书推送载体形态（不从 registry 反向引入 webhook 层，仅传递模式标识） */
   feishuPayloadMode?: 'msg_type_content' | 'plain_text';
+  /** 飞书工具是否配置了自定义 bodyTemplate（用于卡片模式避免重复输出【标题】） */
+  feishuHasBodyTemplate?: boolean;
+  /** 飞书工具参数表是否声明了 string 类型 title 字段 */
+  feishuHasTitleParam?: boolean;
   /** 个人远程 MCP 扩展附加安全绑定（Webhook 缺省） */
   mcp?: {
     serverId: string;

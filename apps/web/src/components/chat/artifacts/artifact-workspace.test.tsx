@@ -22,6 +22,17 @@ vi.mock('./deposit-artifact-dialog', () => ({
   },
 }));
 
+vi.mock('./artifact-send-tool-dialog', () => ({
+  ArtifactSendToolDialog: ({ open, artifact }: any) => {
+    if (!open) return null;
+    return (
+      <div data-testid="mock-send-tool-dialog">
+        <span>发送到工具弹窗: {artifact?.title}</span>
+      </div>
+    );
+  },
+}));
+
 describe('ArtifactWorkspace 组件知识库沉淀增强 (TC07 / ADR-0034)', () => {
   beforeEach(() => {
     useChatStore.getState().reset();
@@ -569,5 +580,29 @@ describe('ArtifactWorkspace 入库版本感知 (TC10 / ADR-0037)', () => {
     openWorkspaceWith(makeVersionedArtifact({ kbDeposit: deposit('v1') }));
     fireEvent.click(screen.getByTestId('deposit-latest-btn'));
     expect(screen.getByTestId('mock-deposit-dialog')).toHaveTextContent('弹窗已打开: 多版本研报');
+  });
+
+  it('右上角「发送到…」按钮对非图片产物可见并打开直发弹窗', () => {
+    openWorkspaceWith(makeVersionedArtifact({ type: 'markdown', status: 'complete' }));
+    const sendBtn = screen.getByTestId('send-artifact-to-tool-btn');
+    expect(sendBtn).not.toBeDisabled();
+    fireEvent.click(sendBtn);
+    expect(screen.getByTestId('mock-send-tool-dialog')).toHaveTextContent('发送到工具弹窗: 多版本研报');
+  });
+
+  it('流式生成中禁用「发送到…」按钮', () => {
+    openWorkspaceWith(makeVersionedArtifact({ type: 'markdown', status: 'streaming' }));
+    expect(screen.getByTestId('send-artifact-to-tool-btn')).toBeDisabled();
+  });
+
+  it('图片产物隐藏「发送到…」按钮', () => {
+    openWorkspaceWith(makeVersionedArtifact({ type: 'image', status: 'complete' }));
+    expect(screen.queryByTestId('send-artifact-to-tool-btn')).not.toBeInTheDocument();
+  });
+
+  it('移动端窄屏下「发送到…」按钮具备 min-h-11 与 min-w-11 热区', () => {
+    openWorkspaceWith(makeVersionedArtifact({ type: 'markdown', status: 'complete' }), true);
+    const sendBtn = screen.getByTestId('send-artifact-to-tool-btn');
+    expect(sendBtn).toHaveClass('min-h-11', 'min-w-11', 'justify-center');
   });
 });

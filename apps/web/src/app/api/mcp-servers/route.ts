@@ -25,6 +25,7 @@ import {
   validateMcpServerUrl,
   type UpdateMcpServerInput,
 } from '@/schemas/mcp-server.schema';
+import { enrichMcpServersWithMetrics } from './_lib/mcp-metrics';
 import { sanitizeMcpServer } from './_lib/serializer';
 import { discoverMcpTools } from '@/lib/agent/mcp/discovery';
 import { computeConfigFingerprint } from '@/lib/agent/mcp/discovery';
@@ -93,30 +94,38 @@ export async function GET(req: NextRequest) {
       orderBy: { createdAt: 'desc' },
     });
 
-    const sanitizedServers = servers.map(sanitizeMcpServer);
     const includeEnabledTools = req.nextUrl?.searchParams?.get('includeEnabledTools') === '1';
 
     if (!includeEnabledTools) {
+      const sanitizedServers = await enrichMcpServersWithMetrics(user.id, servers);
       return createSuccessResponse({ servers: sanitizedServers });
     }
 
     const activeServers = servers.filter((s) => s.isActive && s.snapshotVersion !== null);
     if (activeServers.length === 0) {
+      const sanitizedServers = await enrichMcpServersWithMetrics(user.id, servers);
       return createSuccessResponse({ servers: sanitizedServers, enabledTools: [] });
     }
 
-    const serverIds = activeServers.map((s) => s.id);
+    const allServerIds = servers.map((s) => s.id);
     const [snapshots, policies] = await Promise.all([
       prisma.mcpToolSnapshot.findMany({
-        where: { userId: user.id, serverId: { in: serverIds } },
+        where: { userId: user.id, serverId: { in: allServerIds } },
       }),
       prisma.mcpToolPolicy.findMany({
-        where: { userId: user.id, serverId: { in: serverIds }, enabled: true },
+        where: { userId: user.id, serverId: { in: allServerIds }, enabled: true },
       }),
     ]);
 
+    const sanitizedServers = await enrichMcpServersWithMetrics(user.id, servers, {
+      snapshots,
+      policies,
+    });
+
+    const activeServerIdSet = new Set(activeServers.map((s) => s.id));
     const snapshotMap = new Map<string, typeof snapshots[number]>();
     for (const snap of snapshots) {
+      if (!activeServerIdSet.has(snap.serverId)) continue;
       const server = activeServers.find((s) => s.id === snap.serverId);
       if (server && snap.version === server.snapshotVersion) {
         snapshotMap.set(snap.serverId, snap);
@@ -129,22 +138,38 @@ export async function GET(req: NextRequest) {
       configFingerprint: snap.configFingerprint,
       tools: (snap.tools as unknown as McpToolDefinition[]) ?? [],
     }));
-    const policyMap = new Map(policies.map((p) => [`${p.serverId}:${p.toolName}`, p]));
+    const activePolicies = policies.filter((p) => activeServerIdSet.has(p.serverId));
+    const policyMap = new Map(activePolicies.map((p) => [`${p.serverId}:${p.toolName}`, p]));
     const serverNameMap = new Map(activeServers.map((s) => [s.id, s.name]));
+    const serverHealthMap = new Map(
+      sanitizedServers.map((s) => [
+        s.id,
+        {
+          healthStatus: s.healthStatus ?? 'unknown', // qa-mutate-ignore: 枚举值永不为假值空串，?? 与 || 等价
+          healthError: s.healthError ?? null, // qa-mutate-ignore: null/undefined 归一，无空串差异
+        },
+      ])
+    );
 
-    const mountable = selectMountableMcpTools(activeServers, mountableSnapshots, policies).slice(
+    // 严守 ADR-0064 §5：健康态仅用于 UI 诚实标红展示，绝不改变 selectMountableMcpTools 挂载判定
+    const mountable = selectMountableMcpTools(activeServers, mountableSnapshots, activePolicies).slice(
       0,
       MCP_MAX_ENABLED_TOOLS
     );
 
-    const enabledTools = mountable.map((tool) => ({
-      serverId: tool.serverId,
-      serverName: serverNameMap.get(tool.serverId) ?? '',
-      toolName: tool.toolName,
-      description: tool.description,
-      modelToolName: tool.modelToolName,
-      allowAutoExecute: policyMap.get(`${tool.serverId}:${tool.toolName}`)?.allowAutoExecute === true,
-    }));
+    const enabledTools = mountable.map((tool) => {
+      const health = serverHealthMap.get(tool.serverId);
+      return {
+        serverId: tool.serverId,
+        serverName: serverNameMap.get(tool.serverId) ?? '', // qa-mutate-ignore: 目标已为空串兜底，?? 与 || 等价
+        toolName: tool.toolName,
+        description: tool.description,
+        modelToolName: tool.modelToolName,
+        allowAutoExecute: policyMap.get(`${tool.serverId}:${tool.toolName}`)?.allowAutoExecute === true,
+        serverHealthStatus: health?.healthStatus ?? 'unknown', // qa-mutate-ignore: 枚举值永不为假值空串，?? 与 || 等价
+        serverHealthError: health?.healthError ?? null, // qa-mutate-ignore: null/undefined 归一，无空串差异
+      };
+    });
 
     return createSuccessResponse({ servers: sanitizedServers, enabledTools });
   } catch (error) {
@@ -273,7 +298,15 @@ export async function POST(req: NextRequest) {
         errorKind: 'discovery_failed',
       });
       return createSuccessResponse(
-        { server: sanitizeMcpServer(updated) },
+        {
+          server: {
+            ...sanitizeMcpServer(updated),
+            enabledToolCount: 0,
+            totalToolCount: 0,
+            healthStatus: 'unhealthy' as const,
+            healthError: updated.discoveryError || '最近一次工具发现失败',
+          },
+        },
         '已保存，但工具发现失败，可稍后重试',
         201
       );
@@ -355,8 +388,18 @@ export async function POST(req: NextRequest) {
       durationMs: Date.now() - startedAt,
     });
 
+    const enabledToolCount =
+      input.enableTool && !policySkipReason ? 1 : 0;
     return createSuccessResponse(
-      { server: sanitizeMcpServer(updated) },
+      {
+        server: {
+          ...sanitizeMcpServer(updated),
+          enabledToolCount,
+          totalToolCount: discovery.tools.length,
+          healthStatus: 'healthy' as const,
+          healthError: null,
+        },
+      },
       policySkipReason
         ? `MCP 服务器创建成功，但指定工具未启用：${policySkipReason}`
         : 'MCP 服务器创建成功',

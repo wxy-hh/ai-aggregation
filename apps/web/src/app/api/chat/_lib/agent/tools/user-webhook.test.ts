@@ -74,7 +74,10 @@ describe('飞书 Webhook 工具模型侧适配 (adaptFeishuWebhookTool / user-we
     const spec = snapshot.registry.get('wh_feishu_bot')!;
     expect(spec.description).toContain('20 KB');
     expect(spec.description).toContain('严禁在参数中复述或拷贝长报告全文');
+    expect(spec.description).toContain('≤500 字');
     expect(spec.approval?.feishuPayloadMode).toBe('msg_type_content');
+    expect(spec.approval?.feishuHasBodyTemplate).toBeUndefined();
+    expect(spec.approval?.feishuHasTitleParam).toBeUndefined();
 
     // 模型传 {} 或仅传 { msg_type: 'text' } 均可通过 schema 校验，不必拷贝 7,862 字全文
     expect(validateToolArgs(spec, {}).ok).toBe(true);
@@ -166,5 +169,27 @@ describe('飞书 Webhook 工具模型侧适配 (adaptFeishuWebhookTool / user-we
     const spec = snapshot.registry.get('wh_feishu_bot')!;
     expect(spec.description).toContain('必须包含关键词');
     expect(spec.description).toContain('告警');
+  });
+
+  it('飞书卡片模板工具：识别 feishuHasBodyTemplate 与 feishuHasTitleParam 并写入 approval 元数据', () => {
+    const cardTool = makeFeishuTool({
+      callName: 'feishu_card',
+      bodyTemplate: JSON.stringify({
+        msg_type: 'interactive',
+        card: {
+          header: { title: { tag: 'plain_text', content: '{{title}}' } },
+          elements: [{ tag: 'markdown', content: '{{text}}' }],
+        },
+      }),
+      params: [
+        { name: 'title', type: 'string', required: false, description: '卡片标题' },
+        { name: 'text', type: 'string', required: true, description: '卡片正文' },
+      ],
+    });
+    const snapshot = createUserWebhookToolsSnapshot([cardTool]);
+    const spec = snapshot.registry.get('wh_feishu_card')!;
+    expect(spec.approval?.feishuPayloadMode).toBe('plain_text');
+    expect(spec.approval?.feishuHasBodyTemplate).toBe(true);
+    expect(spec.approval?.feishuHasTitleParam).toBe(true);
   });
 });

@@ -1,18 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import {
+  FEISHU_DIRECT_SHORT_TEXT_MAX_CHARS,
   FEISHU_MAX_TITLE_CHARS,
   FEISHU_WEBHOOK_HOSTS,
   FEISHU_WEBHOOK_MAX_BODY_BYTES,
   MAX_BULLET_CHARS,
   RECIPIENT_FOOTER,
   RECIPIENT_SCOPE_NOTE,
-  checkFeishuPayloadByteLimit,
   buildFeishuTextPayload,
+  checkFeishuPayloadByteLimit,
+  clampFeishuTitle,
+  evaluateFeishuDirectShortText,
   extractDeterministicDigest,
+  extractFeishuCandidateText,
   findSenderSideTerms,
   generateFeishuDigest,
+  isDanglingMediaText,
   isFeishuWebhookHost,
+  isMinimalFeishuPlaceholder,
   parseFeishuWebhookBusinessError,
+  renderFeishuCardDigestText,
   renderFeishuDigest,
   renderFeishuDigestText,
   renderFeishuPayload,
@@ -380,5 +387,73 @@ describe('飞书收件人正文渲染器（RecipientBody）', () => {
     );
     expect(errUnknown?.friendlyReason).toContain('99999');
     expect(errUnknown?.friendlyReason).toContain('custom fail');
+  });
+
+  it('受控双模短文本守卫：500 字边界、占位符、内部词、悬空配图语与候选文本提取', () => {
+    expect(FEISHU_DIRECT_SHORT_TEXT_MAX_CHARS).toBe(500);
+
+    // 正常短通知直通（含恰等于 500 字）
+    expect(evaluateFeishuDirectShortText('今晚 19:00 发版，请值班同学提前检查监控告警')).toEqual({
+      ok: true,
+      text: '今晚 19:00 发版，请值班同学提前检查监控告警',
+    });
+    expect(evaluateFeishuDirectShortText('字'.repeat(500))).toEqual({
+      ok: true,
+      text: '字'.repeat(500),
+    });
+
+    // 超 500 字、空串、占位符、内部词与悬空配图语全部拒绝
+    expect(evaluateFeishuDirectShortText('字'.repeat(501))).toEqual({ ok: false, reason: 'too_long' });
+    expect(evaluateFeishuDirectShortText('   ')).toEqual({ ok: false, reason: 'empty' });
+    expect(evaluateFeishuDirectShortText(null)).toEqual({ ok: false, reason: 'empty' });
+    expect(evaluateFeishuDirectShortText('...')).toEqual({ ok: false, reason: 'placeholder' });
+    expect(evaluateFeishuDirectShortText('【占位】')).toEqual({ ok: false, reason: 'placeholder' });
+    expect(evaluateFeishuDirectShortText('placeholder')).toEqual({ ok: false, reason: 'placeholder' });
+    expect(evaluateFeishuDirectShortText('a')).toEqual({ ok: false, reason: 'placeholder' });
+    expect(evaluateFeishuDirectShortText('摘要')).toEqual({ ok: false, reason: 'placeholder' });
+    expect(evaluateFeishuDirectShortText('报告已在右侧工作台生成')).toEqual({
+      ok: false,
+      reason: 'sender_side_term',
+    });
+    expect(evaluateFeishuDirectShortText('详见上图对比结果')).toEqual({
+      ok: false,
+      reason: 'dangling_media',
+    });
+
+    expect(isMinimalFeishuPlaceholder('---')).toBe(true);
+    expect(isMinimalFeishuPlaceholder('ab')).toBe(false);
+    expect(isMinimalFeishuPlaceholder('数据库 CPU 升至 92%，请尽快排查')).toBe(false);
+    expect(isDanglingMediaText('')).toBe(false);
+    expect(isDanglingMediaText('第一行正常\n配图展示核心流程')).toBe(true);
+    expect(isDanglingMediaText('第一行正常\n第二行也正常')).toBe(false);
+
+    // 提取候选文本兼容 plain_text 与 msg_type_content（含双重序列化 JSON 对象）
+    expect(extractFeishuCandidateText({ text: '  发版通知  ' }, 'plain_text')).toBe('发版通知');
+    expect(extractFeishuCandidateText({ text: '   ' }, 'plain_text')).toBeNull();
+    expect(extractFeishuCandidateText({ text: 123 }, 'plain_text')).toBeNull();
+    expect(
+      extractFeishuCandidateText({ content: JSON.stringify({ text: '  告警恢复  ' }) }, 'msg_type_content')
+    ).toBe('告警恢复');
+    expect(
+      extractFeishuCandidateText({ content: JSON.stringify({ text: '   ' }) }, 'msg_type_content')
+    ).toBeNull();
+    expect(extractFeishuCandidateText({ content: '原始纯文本告警' }, 'msg_type_content')).toBe(
+      '原始纯文本告警'
+    );
+    expect(extractFeishuCandidateText({ content: '{非合法JSON' }, 'msg_type_content')).toBe(
+      '{非合法JSON'
+    );
+    expect(extractFeishuCandidateText({ content: '{"other":"x"}' }, 'msg_type_content')).toBe(
+      '{"other":"x"}'
+    );
+    expect(extractFeishuCandidateText({ content: '   ' }, 'msg_type_content')).toBeNull();
+  });
+
+  it('renderFeishuCardDigestText 面向交互卡片 bodyTemplate 不重复渲染【标题】', () => {
+    const cardBody = renderFeishuCardDigestText('1. 核心结论一\n2. 核心结论二');
+    expect(cardBody).toBe(`1. 核心结论一\n2. 核心结论二\n\n${RECIPIENT_SCOPE_NOTE}\n${RECIPIENT_FOOTER}`);
+    expect(cardBody).not.toContain('【');
+    expect(clampFeishuTitle('   ')).toBe('消息推送');
+    expect(clampFeishuTitle('短标题')).toBe('短标题');
   });
 });

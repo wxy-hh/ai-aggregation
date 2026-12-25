@@ -23,6 +23,7 @@ import {
   RotateCcw,
   GitCompare,
   RefreshCw,
+  Send,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -33,6 +34,7 @@ import {
 } from '@repo/shared';
 import { CodeBlock } from '../code-block';
 import { DepositArtifactDialog } from './deposit-artifact-dialog';
+import { ArtifactSendToolDialog } from './artifact-send-tool-dialog';
 import { ArtifactDiffPanel } from './artifact-diff-panel';
 import { ArtifactMarkdown } from './artifact-markdown';
 import { ArtifactResizeHandle } from './artifact-resize-handle';
@@ -108,6 +110,7 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showSelectorMenu, setShowSelectorMenu] = useState(false);
   const [depositDialogOpen, setDepositDialogOpen] = useState(false);
+  const [sendToolDialogOpen, setSendToolDialogOpen] = useState(false);
   const [showVersionMenu, setShowVersionMenu] = useState(false);
   // 正在展示差异面板的产物 id（切换产物后自动收起）
   const [diffArtifactId, setDiffArtifactId] = useState<string | null>(null);
@@ -389,6 +392,25 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
             >
               <FolderGit2 className="h-4 w-4" />
               <span>沉淀最新版</span>
+            </button>
+          )}
+
+          {/* 一键发送到我的工具（T4 / ADR-0100 决策 5：0 Token 确定性直发） */}
+          {activeArtifact.type !== 'image' && (
+            <button
+              type="button"
+              data-testid="send-artifact-to-tool-btn"
+              disabled={isStreaming || !activeArtifact.content.trim()}
+              onClick={() => setSendToolDialogOpen(true)}
+              aria-label="发送到我的工具"
+              title="发送到我的工具"
+              className={cn(
+                'flex items-center justify-center gap-1.5 rounded-lg px-2 text-xs text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-800 active:scale-95 disabled:pointer-events-none disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                barTouchSize
+              )}
+            >
+              <Send className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">发送到…</span>
             </button>
           )}
 
@@ -682,6 +704,13 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
         onOpenChange={setDepositDialogOpen}
         artifact={activeArtifact}
         sessionId={activeConversationId}
+      />
+
+      {/* 一键发送到外部工具弹窗 */}
+      <ArtifactSendToolDialog
+        open={sendToolDialogOpen}
+        onOpenChange={setSendToolDialogOpen}
+        artifact={activeArtifact}
       />
     </div>
   );

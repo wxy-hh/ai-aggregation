@@ -53,6 +53,8 @@ export interface ToolCallOutcome {
     host: string;
     params: unknown;
     feishuPayloadMode?: ToolApprovalPolicy['feishuPayloadMode'];
+    feishuHasBodyTemplate?: ToolApprovalPolicy['feishuHasBodyTemplate'];
+    feishuHasTitleParam?: ToolApprovalPolicy['feishuHasTitleParam'];
     mcp?: ToolApprovalPolicy['mcp'];
   };
 }
@@ -342,6 +344,12 @@ export function createToolExecutionPipeline(
                 params: validation.args,
                 ...(spec.approval.feishuPayloadMode
                   ? { feishuPayloadMode: spec.approval.feishuPayloadMode }
+                  : {}),
+                ...(spec.approval.feishuHasBodyTemplate !== undefined
+                  ? { feishuHasBodyTemplate: spec.approval.feishuHasBodyTemplate }
+                  : {}),
+                ...(spec.approval.feishuHasTitleParam !== undefined
+                  ? { feishuHasTitleParam: spec.approval.feishuHasTitleParam }
                   : {}),
                 ...(spec.approval.mcp ? { mcp: spec.approval.mcp } : {}),
               },

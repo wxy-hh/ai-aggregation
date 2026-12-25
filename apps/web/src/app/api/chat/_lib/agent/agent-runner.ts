@@ -51,9 +51,14 @@ import {
 } from 'ai';
 import { jsonSchema, generateText } from 'ai';
 import {
+  buildFeishuTextPayload,
   checkFeishuPayloadByteLimit,
+  clampFeishuTitle,
+  evaluateFeishuDirectShortText,
+  extractFeishuCandidateText,
   generateFeishuDigest,
   isFeishuWebhookHost,
+  renderFeishuCardDigestText,
   renderFeishuPayload,
   type FeishuPayloadMode,
 } from '@/lib/webhook/feishu-digest';
@@ -375,6 +380,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           params: Record<string, unknown>;
           toolId: string;
           feishuPayloadMode?: FeishuPayloadMode;
+          feishuHasBodyTemplate?: boolean;
+          feishuHasTitleParam?: boolean;
           mcp?: { serverId: string; snapshotVersion: number; configFingerprint: string };
           summary: string;
           durationMs?: number;
@@ -577,50 +584,83 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               pausedForApproval = false;
             };
 
-            const source = options.feishuPushSource;
-            if (!source) {
-              blockPush('当前会话没有可推送的内容');
-              return;
-            }
+            const candidateText = extractFeishuCandidateText(info.params, feishuMode);
+            const directShort = evaluateFeishuDirectShortText(candidateText);
 
-            try {
-              const outcome = await generateFeishuDigest({
-                title: source.title,
-                content: source.content,
-                generateText: async ({ system, prompt, maxOutputTokens, signal: digestSignal }) => {
-                  const result = await generateText({
-                    model: agentModel,
-                    system,
-                    prompt,
-                    maxOutputTokens,
-                    ...(digestSignal ? { abortSignal: digestSignal } : {}),
-                  });
-                  return { text: result.text };
-                },
-                signal,
-              });
-              if (!outcome.ok) {
-                blockPush(outcome.reason);
-                return;
+            if (directShort.ok) {
+              // 受控双模（ADR-0100 决策 3）：合规短文本原话直入审批预览，跳过额外摘要模型调用
+              finalParams = buildFeishuTextPayload(info.params, directShort.text, feishuMode);
+              if (
+                info.feishuHasBodyTemplate &&
+                info.feishuHasTitleParam &&
+                (typeof finalParams.title !== 'string' || !finalParams.title.trim())
+              ) {
+                finalParams = { ...finalParams, title: '消息通知' };
               }
-              const rendered = renderFeishuPayload(
-                {
-                  title: source.title,
-                  digest: outcome.digest,
-                },
-                feishuMode
-              );
-              finalParams = { ...info.params, ...rendered };
               const payloadSizeCheck = checkFeishuPayloadByteLimit(JSON.stringify(finalParams));
               if (!payloadSizeCheck.ok) {
                 blockPush('生成后的飞书消息体超过 20 KB 上限');
                 return;
               }
-            } catch (error) {
-              // 渲染异常同样不得退化为透传：宁可阻止，也不把模型原文发进群
-              console.warn('[agent] 飞书收件人正文渲染异常，已阻止推送:', errorId, error);
-              blockPush('生成收件人正文时出错');
-              return;
+            } else {
+              const source = options.feishuPushSource;
+              if (!source) {
+                const reasonByRejection: Record<string, string> = {
+                  sender_side_term: '消息正文包含仅发送方可见的内部说法（如工作台/产物/本会话），且当前没有可用的摘要源',
+                  dangling_media: '消息正文包含纯文本无法呈现的配图描述语，且当前没有可用的摘要源',
+                  too_long: '消息正文超过 500 字短消息直通上限，且当前会话没有可用于提炼摘要的内容',
+                };
+                blockPush(reasonByRejection[directShort.reason] ?? '当前会话没有可推送的内容'); // qa-mutate-ignore: 映射值均为非空中文文案，?? 与 || 等价
+                return;
+              }
+
+              try {
+                const outcome = await generateFeishuDigest({
+                  title: source.title,
+                  content: source.content,
+                  generateText: async ({ system, prompt, maxOutputTokens, signal: digestSignal }) => {
+                    const result = await generateText({
+                      model: agentModel,
+                      system,
+                      prompt,
+                      maxOutputTokens,
+                      ...(digestSignal ? { abortSignal: digestSignal } : {}),
+                    });
+                    return { text: result.text };
+                  },
+                  signal,
+                });
+                if (!outcome.ok) {
+                  blockPush(outcome.reason);
+                  return;
+                }
+                if (info.feishuHasBodyTemplate && feishuMode === 'plain_text') {
+                  finalParams = {
+                    ...info.params,
+                    ...(info.feishuHasTitleParam ? { title: clampFeishuTitle(source.title) } : {}),
+                    text: renderFeishuCardDigestText(outcome.digest),
+                  };
+                } else {
+                  const rendered = renderFeishuPayload(
+                    {
+                      title: source.title,
+                      digest: outcome.digest,
+                    },
+                    feishuMode
+                  );
+                  finalParams = { ...info.params, ...rendered };
+                }
+                const payloadSizeCheck = checkFeishuPayloadByteLimit(JSON.stringify(finalParams));
+                if (!payloadSizeCheck.ok) {
+                  blockPush('生成后的飞书消息体超过 20 KB 上限');
+                  return;
+                }
+              } catch (error) {
+                // 渲染异常同样不得退化为透传：宁可阻止，也不把模型原文发进群
+                console.warn('[agent] 飞书收件人正文渲染异常，已阻止推送:', errorId, error);
+                blockPush('生成收件人正文时出错');
+                return;
+              }
             }
           }
 
@@ -877,6 +917,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   toolId: outcome.pendingApproval.toolId,
                   ...(outcome.pendingApproval.feishuPayloadMode
                     ? { feishuPayloadMode: outcome.pendingApproval.feishuPayloadMode }
+                    : {}),
+                  ...(outcome.pendingApproval.feishuHasBodyTemplate !== undefined
+                    ? { feishuHasBodyTemplate: outcome.pendingApproval.feishuHasBodyTemplate }
+                    : {}),
+                  ...(outcome.pendingApproval.feishuHasTitleParam !== undefined
+                    ? { feishuHasTitleParam: outcome.pendingApproval.feishuHasTitleParam }
                     : {}),
                   ...(mcpApproval
                     ? {

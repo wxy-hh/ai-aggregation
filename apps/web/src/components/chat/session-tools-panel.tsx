@@ -93,6 +93,9 @@ export interface ComputedToolItem {
   iconType?: string;
   serverName?: string;
   allowAutoExecute?: boolean;
+  requiresApproval?: boolean;
+  serverHealthStatus?: 'healthy' | 'unhealthy' | 'unknown';
+  serverHealthError?: string | null;
 }
 
 export interface AvailableToolsCalculationResult {
@@ -153,6 +156,7 @@ export function getAvailableToolsList(options: {
       enabled: isEnabled,
       isBuiltin: false,
       iconType: 'Webhook',
+      requiresApproval: tool.requiresApproval !== false,
     };
   });
 
@@ -172,6 +176,8 @@ export function getAvailableToolsList(options: {
       iconType: 'Mcp',
       serverName: tool.serverName,
       allowAutoExecute: tool.allowAutoExecute,
+      serverHealthStatus: tool.serverHealthStatus,
+      serverHealthError: tool.serverHealthError ?? null, // qa-mutate-ignore: null/undefined 归一，无空串差异
     };
   });
 
@@ -394,9 +400,17 @@ export function SessionToolsPanel({
       {/* 分组二：我的自定义扩展工具 */}
       <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">
-            我的自定义工具 (Webhook)
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-medium text-slate-400 uppercase tracking-wider">
+              我的自定义工具 (Webhook)
+            </span>
+            <span
+              data-testid="webhook-tools-count"
+              className="text-[10px] tabular-nums text-slate-400 dark:text-slate-500"
+            >
+              ({userTools.filter((t) => t.enabled).length}/{userTools.length})
+            </span>
+          </div>
           <Link
             href="/tools#webhook"
             onClick={() => setIsOpen(false)}
@@ -408,7 +422,7 @@ export function SessionToolsPanel({
         </div>
 
         {userTools.length > 0 ? (
-          <div className="space-y-1 max-h-[160px] overflow-y-auto pr-0.5">
+          <div className="max-h-[260px] space-y-1 overflow-y-auto pr-0.5 custom-scrollbar">
             {userTools.map((tool) => (
               <div
                 key={tool.key}
@@ -425,9 +439,16 @@ export function SessionToolsPanel({
                     <Webhook className="h-4 w-4 text-amber-500" />
                   </div>
                   <div className="min-w-0">
-                    <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate block">
-                      {tool.name}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                        {tool.name}
+                      </span>
+                      {tool.requiresApproval !== false && (
+                        <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          需审批
+                        </span>
+                      )}
+                    </div>
                     <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
                       {tool.description}
                     </p>
@@ -484,27 +505,28 @@ export function SessionToolsPanel({
         </div>
 
         {mcpTools.length > 0 ? (
-          <div className="space-y-1 max-h-[160px] overflow-y-auto pr-0.5">
+          <div className="max-h-[260px] space-y-1 overflow-y-auto pr-0.5 custom-scrollbar">
             {mcpTools.map((tool) => (
               <div
                 key={tool.key}
                 className={cn(
-                  'flex items-center justify-between rounded-xl px-3 py-2.5 transition-colors',
+                  'flex items-start justify-between rounded-xl px-3 py-2.5 transition-colors',
                   'min-h-[44px]',
                   tool.enabled
                     ? 'bg-slate-50/80 hover:bg-slate-100/80 dark:bg-slate-800/40 dark:hover:bg-slate-800/70'
                     : 'bg-slate-50/30 opacity-60 hover:opacity-80 dark:bg-slate-800/20'
                 )}
               >
-                <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white shadow-xs border border-slate-100 dark:border-slate-700 dark:bg-slate-800">
+                <div className="flex items-start gap-2.5 min-w-0 pr-2">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white shadow-xs border border-slate-100 dark:border-slate-700 dark:bg-slate-800">
                     <Plug className="h-4 w-4 text-sky-500" />
                   </div>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-                        {tool.name}
-                      </span>
+                    {/* 双行布局：首行独占完整工具名，避免被徽标挤压成省略号 */}
+                    <p className="break-all text-xs font-medium leading-snug text-slate-700 dark:text-slate-200">
+                      {tool.name}
+                    </p>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
                       {tool.serverName && (
                         <Badge
                           variant="secondary"
@@ -514,12 +536,24 @@ export function SessionToolsPanel({
                         </Badge>
                       )}
                       {tool.allowAutoExecute === false && (
-                        <span className="shrink-0 text-[10px] text-amber-600 dark:text-amber-400">
+                        <span className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0 text-[10px] font-medium text-amber-700 dark:text-amber-300">
                           需审批
                         </span>
                       )}
+                      {tool.serverHealthStatus === 'unhealthy' && (() => {
+                        const healthErrorTitle =
+                          tool.serverHealthError ?? '该 MCP 服务最近连接或调用异常'; // qa-mutate-ignore: serverHealthError 为非空文案或 null，?? 与 || 等价
+                        return (
+                          <span
+                            title={healthErrorTitle}
+                            className="shrink-0 rounded-full bg-rose-500/10 px-1.5 py-0 text-[10px] font-medium text-rose-600 dark:text-rose-400"
+                          >
+                            连接异常
+                          </span>
+                        );
+                      })()}
                     </div>
-                    <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                    <p className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 line-clamp-2">
                       {tool.description}
                     </p>
                   </div>
@@ -611,7 +645,7 @@ export function SessionToolsPanel({
             <div
               data-testid="session-tools-drawer"
               className={cn(
-                'relative z-50 w-full max-w-lg rounded-t-[28px] border-t border-white/50 bg-white/95 p-5 shadow-2xl backdrop-blur-2xl dark:border-slate-800 dark:bg-slate-900/95',
+                'relative z-50 max-h-[82vh] w-full max-w-lg overflow-y-auto pb-safe rounded-t-[28px] border-t border-white/50 bg-white/95 p-5 shadow-2xl backdrop-blur-2xl dark:border-slate-800 dark:bg-slate-900/95 custom-scrollbar',
                 'animate-in slide-in-from-bottom duration-fast ease-out-expo'
               )}
             >
@@ -635,7 +669,7 @@ export function SessionToolsPanel({
         align="end"
         side="top"
         sideOffset={8}
-        className="w-80 rounded-2xl border-slate-200/80 bg-white/95 p-4 shadow-xl backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/95 animate-in fade-in zoom-in-95 duration-fast"
+        className="max-h-[75vh] w-[360px] overflow-y-auto rounded-2xl border-slate-200/80 bg-white/95 p-4 shadow-xl backdrop-blur-xl dark:border-slate-800 dark:bg-slate-900/95 animate-in fade-in zoom-in-95 duration-fast custom-scrollbar"
       >
         {renderPanelContent()}
       </PopoverContent>

@@ -11,6 +11,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { McpServersSection } from './mcp-servers-section';
@@ -21,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   updateServer: vi.fn(),
   deleteServer: vi.fn(),
   refreshTools: vi.fn(),
+  fetchToolsDetail: vi.fn(),
+  fetchLogs: vi.fn(),
   user: { id: 'user_1', username: 'u1' } as unknown,
   accessToken: 'token_1' as string | null,
   status: 'ready' as string,
@@ -44,6 +47,11 @@ vi.mock('@/lib/api/mcp-servers', () => ({
   updateMcpServer: mocks.updateServer,
   deleteMcpServer: mocks.deleteServer,
   refreshMcpServerTools: mocks.refreshTools,
+  fetchMcpServerToolsDetail: mocks.fetchToolsDetail,
+  updateMcpToolPolicy: vi.fn(),
+  enableAllReadOnlyMcpTools: vi.fn(),
+  fetchMcpServerLogs: mocks.fetchLogs,
+  dryRunMcpTool: vi.fn(),
 }));
 
 const sampleServer = {
@@ -57,6 +65,10 @@ const sampleServer = {
   discoveryStatus: 'succeeded' as const,
   discoveryError: null,
   snapshotVersion: 2,
+  enabledToolCount: 1,
+  totalToolCount: 3,
+  healthStatus: 'healthy' as const,
+  healthError: null,
   createdAt: '2026-11-24T00:00:00Z',
   updatedAt: '2026-11-24T00:00:00Z',
 };
@@ -71,6 +83,32 @@ beforeEach(() => {
   mocks.updateServer.mockResolvedValue(sampleServer);
   mocks.deleteServer.mockResolvedValue(undefined);
   mocks.refreshTools.mockResolvedValue({ server: sampleServer });
+  mocks.fetchToolsDetail.mockResolvedValue({
+    tools: [],
+    globalEnabledCount: 1,
+    globalEnabledLimit: 8,
+  });
+  mocks.fetchLogs.mockResolvedValue({
+    logs: [],
+    total: 0,
+    hasMore: false,
+    stats: {
+      totalCalls: 0,
+      settledCalls: 0,
+      successCount: 0,
+      failedCount: 0,
+      blockedCount: 0,
+      pendingCount: 0,
+      skippedCount: 0,
+      successRate: null,
+      avgDurationMs: null,
+      lastCalledAt: null,
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      lastErrorKind: null,
+      lastErrorSummary: null,
+    },
+  });
 });
 
 describe('McpServersSection MCP 服务器板块', () => {
@@ -86,31 +124,41 @@ describe('McpServersSection MCP 服务器板块', () => {
     expect(heading).toBeTruthy();
   });
 
-  it('卡片展示名称、域名与发现状态并包含列表容器标识', async () => {
+  it('卡片展示名称、域名与健康状态并包含列表容器标识', async () => {
     render(<McpServersSection />);
 
-    expect(await screen.findByText('代码仓库服务')).toBeTruthy();
-    expect(screen.getByTestId('mcp-server-list')).toBeTruthy();
-    expect(screen.getByText('mcp.example.com')).toBeTruthy();
-    expect(screen.getByText('发现成功')).toBeTruthy();
-    expect(screen.getByText('已配置鉴权')).toBeTruthy();
+    expect(await screen.findByText('代码仓库服务')).toBeInTheDocument();
+    expect(screen.getByTestId('mcp-server-list')).toBeInTheDocument();
+    expect(screen.getByTestId('mcp-server-card')).not.toHaveClass('opacity-75');
+    expect(screen.getByText('mcp.example.com')).toBeInTheDocument();
+    expect(screen.getByText('连接正常')).toBeInTheDocument();
+    expect(screen.getByText('已启用 1 / 3 个工具')).toBeInTheDocument();
+    expect(screen.getByText('已配置鉴权')).toBeInTheDocument();
   });
 
-  it('发现失败时展示原因并提供重试入口', async () => {
+  it('停用态卡片应用弱化透明度样式', async () => {
+    mocks.fetchServers.mockResolvedValue([{ ...sampleServer, isActive: false }]);
+    render(<McpServersSection />);
+    expect(await screen.findByTestId('mcp-server-card')).toHaveClass('opacity-75');
+  });
+
+  it('发现失败或聚合健康态异常时诚实标红「连接异常」并提供重试入口', async () => {
     mocks.fetchServers.mockResolvedValue([
       {
         ...sampleServer,
         discoveryStatus: 'failed' as const,
+        healthStatus: 'unhealthy' as const,
+        healthError: '连接超时，请稍后重试',
         discoveryError: '连接超时，请稍后重试',
       },
     ]);
 
     render(<McpServersSection />);
 
-    expect(await screen.findByText('发现失败')).toBeTruthy();
-    expect(screen.getByText('连接超时，请稍后重试')).toBeTruthy();
+    expect(await screen.findByText('连接异常')).toBeInTheDocument();
+    expect(screen.getByText('连接超时，请稍后重试')).toBeInTheDocument();
     const retryBtn = screen.getByRole('button', { name: /重试工具发现/ }) as HTMLButtonElement;
-    expect(retryBtn.disabled).toBe(false);
+    expect(retryBtn).toBeEnabled();
 
     const user = userEvent.setup();
     await user.click(retryBtn);
@@ -240,5 +288,101 @@ describe('McpServersSection MCP 服务器板块', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('卡片 Switch 启停接线、编辑抽屉「清除凭证」与首次发现成功自动弹工具抽屉', async () => {
+    const user = userEvent.setup();
+    render(<McpServersSection />);
+
+    await screen.findByText('代码仓库服务');
+    // 1. 卡片 isActive Switch
+    const cardSwitch = screen.getByRole('switch', { name: '启用 代码仓库服务' });
+    mocks.updateServer.mockResolvedValueOnce({ ...sampleServer, isActive: false });
+    await user.click(cardSwitch);
+    await waitFor(() => {
+      expect(mocks.updateServer).toHaveBeenCalledWith('srv_1', { isActive: false });
+    });
+
+    // 2. 编辑抽屉清除凭证
+    await user.click(screen.getByRole('button', { name: '配置' }));
+    const clearBtn = await screen.findByRole('button', { name: '清除凭证' });
+    await user.click(clearBtn);
+    mocks.updateServer.mockResolvedValueOnce({
+      ...sampleServer,
+      authHeaderName: null,
+      hasAuthHeaderValue: false,
+    });
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(mocks.updateServer).toHaveBeenCalledWith(
+        'srv_1',
+        expect.objectContaining({
+          authHeaderName: null,
+          authHeaderValue: '',
+        })
+      );
+    });
+
+    // 3. 新增服务器且首次发现成功自动弹出工具列表抽屉
+    mocks.createServer.mockResolvedValueOnce({
+      ...sampleServer,
+      id: 'srv_new',
+      name: '新 MCP',
+      discoveryStatus: 'succeeded',
+    });
+    await user.click(screen.getByRole('button', { name: '添加 MCP Server' }));
+    await user.type(screen.getByLabelText('名称'), '新 MCP');
+    await user.type(screen.getByLabelText('服务器地址'), 'https://new.example.com/mcp');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('该服务暴露的工具')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mocks.fetchToolsDetail).toHaveBeenCalledWith('srv_new');
+    });
+  });
+
+  it('点击卡片「日志」打开 McpLogsDrawer 并加载该服务器日志', async () => {
+    const user = userEvent.setup();
+    render(<McpServersSection />);
+
+    await screen.findByText('代码仓库服务');
+    await user.click(screen.getByRole('button', { name: '日志' }));
+    expect(await screen.findByTestId('mcp-logs-drawer')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mocks.fetchLogs).toHaveBeenCalledWith('srv_1', { limit: 20, offset: 0 });
+    });
+  });
+
+  it('仅有 discoveryStatus=failed 时（无显式 healthStatus）仍标红「连接异常」', async () => {
+    mocks.fetchServers.mockResolvedValue([
+      {
+        ...sampleServer,
+        discoveryStatus: 'failed' as const,
+        healthStatus: undefined,
+        healthError: null,
+        discoveryError: 'TLS 握手失败',
+      },
+    ]);
+    render(<McpServersSection />);
+    expect(await screen.findByTestId('mcp-server-health-badge')).toHaveTextContent('连接异常');
+    expect(screen.getByText('TLS 握手失败')).toBeInTheDocument();
+  });
+
+  it('编辑态输入新鉴权头取值会覆盖而非清空凭证', async () => {
+    const user = userEvent.setup();
+    render(<McpServersSection />);
+    await screen.findByText('代码仓库服务');
+    await user.click(screen.getByRole('button', { name: '配置' }));
+    const valueInput = await screen.findByLabelText('鉴权头取值（可选）');
+    await user.type(valueInput, 'Bearer new-token');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(mocks.updateServer).toHaveBeenCalledWith(
+        'srv_1',
+        expect.objectContaining({
+          authHeaderValue: 'Bearer new-token',
+        })
+      );
+    });
   });
 });

@@ -52,10 +52,20 @@ const updateToolPolicySchema = z.object({
   allowAutoExecute: z.boolean().optional(),
 });
 
+/** 批量启用只读工具入参（仅加入白名单，严禁联动 allowAutoExecute） */
+const enableReadOnlyBatchSchema = z.object({
+  action: z.literal('enable_read_only_batch'),
+});
+
 /** 加锁事务内的策略更新结果：超限不写库，由路由层投影为 400 */
 type PatchOutcome =
   | { kind: 'limit_exceeded' }
   | { kind: 'ok'; toolName: string; enabled: boolean; allowAutoExecute: boolean };
+
+/** 批量只读启用事务结果 */
+type BatchPatchOutcome =
+  | { kind: 'limit_exceeded'; remaining: number; needed: number }
+  | { kind: 'ok'; updatedTools: string[]; globalEnabledCount: number; skippedAlreadyEnabled: boolean };
 
 /** 从 JSON Schema 抽取参数摘要（只取属性名、类型与是否必填） */
 function summarizeInputSchema(schema: unknown): McpToolItemView['inputSummary'] {
@@ -107,7 +117,10 @@ export async function GET(req: NextRequest, context: RouteContext) {
         })
       : null;
 
-    const policies = await prisma.mcpToolPolicy.findMany({ where: { serverId: server.id } });
+    const [policies, globalEnabledCount] = await Promise.all([
+      prisma.mcpToolPolicy.findMany({ where: { serverId: server.id } }),
+      prisma.mcpToolPolicy.count({ where: { userId: user.id, enabled: true } }),
+    ]);
     const policyByName = new Map(policies.map((policy) => [policy.toolName, policy]));
 
     const tools = ((snapshot?.tools as McpToolDefinition[] | undefined) ?? []).map((tool) => {
@@ -126,7 +139,11 @@ export async function GET(req: NextRequest, context: RouteContext) {
       } satisfies McpToolItemView;
     });
 
-    return createSuccessResponse({ tools });
+    return createSuccessResponse({
+      tools,
+      globalEnabledCount,
+      globalEnabledLimit: MCP_MAX_ENABLED_TOOLS,
+    });
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);
@@ -159,6 +176,99 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
       body = await req.json();
     } catch {
       return ApiError.badRequest('请求体格式不正确');
+    }
+
+    // 分支一：一键启用当前快照中全部受支持且服务方声明 readOnlyHint === true 的工具
+    // 严格遵守 ADR-0064 §3 与 ADR-0100 决策 4：仅加入白名单（enabled=true），绝不联动打开 allowAutoExecute；
+    // 遇全局 8 工具上限时整体原子拒绝，零部分写入。
+    const batchParsed = enableReadOnlyBatchSchema.safeParse(body);
+    if (batchParsed.success) {
+      const snapshot = server.snapshotVersion
+        ? await prisma.mcpToolSnapshot.findFirst({
+            where: { serverId: server.id, version: server.snapshotVersion },
+          })
+        : null;
+      const snapshotTools = (snapshot?.tools as McpToolDefinition[] | undefined) ?? []; // qa-mutate-ignore: 仅在快照缺失时回落空数组，?? 与 || 等价
+      const readOnlyCandidates = snapshotTools.filter(
+        (item) =>
+          evaluateMcpToolSupport(item).supported &&
+          item.annotations?.readOnlyHint === true
+      );
+      if (readOnlyCandidates.length === 0) {
+        return ApiError.badRequest('当前快照中没有可启用的只读工具', 'INVALID_REQUEST');
+      }
+
+      const batchOutcome = await withMcpUserLimitLock<BatchPatchOutcome>(
+        user.id,
+        async (tx): Promise<BatchPatchOutcome> => {
+          const [existingPolicies, currentEnabledCount] = await Promise.all([
+            tx.mcpToolPolicy.findMany({ where: { serverId: server.id } }),
+            tx.mcpToolPolicy.count({ where: { userId: user.id, enabled: true } }),
+          ]);
+          const existingByName = new Map(existingPolicies.map((p) => [p.toolName, p]));
+          const toEnable = readOnlyCandidates.filter(
+            (candidate) => existingByName.get(candidate.toolName)?.enabled !== true
+          );
+
+          if (toEnable.length === 0) {
+            return {
+              kind: 'ok',
+              updatedTools: [],
+              globalEnabledCount: currentEnabledCount,
+              skippedAlreadyEnabled: true,
+            };
+          }
+
+          if (currentEnabledCount + toEnable.length > MCP_MAX_ENABLED_TOOLS) {
+            return {
+              kind: 'limit_exceeded',
+              remaining: Math.max(0, MCP_MAX_ENABLED_TOOLS - currentEnabledCount),
+              needed: toEnable.length,
+            };
+          }
+
+          for (const candidate of toEnable) {
+            const existing = existingByName.get(candidate.toolName);
+            await tx.mcpToolPolicy.upsert({
+              where: { serverId_toolName: { serverId: server.id, toolName: candidate.toolName } },
+              create: {
+                serverId: server.id,
+                userId: user.id,
+                toolName: candidate.toolName,
+                enabled: true,
+                // 强制保持默认需审批，绝不因 readOnlyHint 自动放行
+                allowAutoExecute: false,
+              },
+              update: {
+                enabled: true,
+                // 已有记录同样不提升 allowAutoExecute
+                allowAutoExecute: existing?.allowAutoExecute === true ? true : false,
+              },
+            });
+          }
+
+          return {
+            kind: 'ok',
+            updatedTools: toEnable.map((item) => item.toolName),
+            globalEnabledCount: currentEnabledCount + toEnable.length,
+            skippedAlreadyEnabled: false,
+          };
+        }
+      );
+
+      if (batchOutcome.kind === 'limit_exceeded') {
+        return ApiError.badRequest(
+          `当前全局剩余可启用名额为 ${batchOutcome.remaining} 个，无法一次启用全部 ${batchOutcome.needed} 个只读工具（上限 ${MCP_MAX_ENABLED_TOOLS} 个），请手动勾选或先停用部分工具`,
+          'INVALID_REQUEST'
+        );
+      }
+
+      return createSuccessResponse({
+        updatedTools: batchOutcome.updatedTools,
+        globalEnabledCount: batchOutcome.globalEnabledCount,
+        globalEnabledLimit: MCP_MAX_ENABLED_TOOLS,
+        skippedAlreadyEnabled: batchOutcome.skippedAlreadyEnabled,
+      });
     }
 
     const parsed = updateToolPolicySchema.safeParse(body);

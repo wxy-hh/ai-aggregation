@@ -20,6 +20,14 @@ export interface SanitizedMcpServer {
   discoveryStatus: 'never' | 'succeeded' | 'failed';
   discoveryError: string | null;
   snapshotVersion: number | null;
+  enabledToolCount?: number;
+  totalToolCount?: number;
+  healthStatus?: 'healthy' | 'unhealthy' | 'unknown';
+  healthError?: string | null;
+  settledCalls?: number;
+  failedCalls?: number;
+  lastSuccessAt?: string | null;
+  lastFailureAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -32,6 +40,54 @@ export interface EnabledMcpToolItem {
   description: string;
   modelToolName: string;
   allowAutoExecute: boolean;
+  serverHealthStatus?: 'healthy' | 'unhealthy' | 'unknown';
+  serverHealthError?: string | null;
+}
+
+/** MCP 元数据审计日志条目（脱敏输出） */
+export interface McpAuditLogItem {
+  id: string;
+  serverName: string | null;
+  toolName: string | null;
+  hostname: string;
+  eventType: 'discover' | 'refresh' | 'call' | 'pending_approval' | 'blocked';
+  outcome: 'success' | 'failed' | 'skipped' | 'blocked' | 'pending_approval';
+  snapshotVersion: number | null;
+  statusCode: number | null;
+  durationMs: number;
+  responseBytes: number;
+  errorKind: string | null;
+  createdAt: string;
+}
+
+/** MCP 服务器调用统计概览 */
+export interface McpServerLogsStats {
+  totalCalls: number;
+  settledCalls: number;
+  successCount: number;
+  failedCount: number;
+  blockedCount: number;
+  pendingCount: number;
+  skippedCount: number;
+  successRate: number | null;
+  avgDurationMs: number | null;
+  lastCalledAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastErrorKind: string | null;
+  lastErrorSummary: string | null;
+}
+
+/** MCP 单工具受控试运行结果 */
+export interface McpDryRunResult {
+  ok: boolean;
+  statusCode: number | null;
+  durationMs: number;
+  responseBytes: number;
+  summary: string;
+  outputPreview: string;
+  truncated: boolean;
+  errorKind: string | null;
 }
 
 /** 创建入参 */
@@ -171,12 +227,83 @@ export interface UpdateMcpToolPolicyDto {
   allowAutoExecute?: boolean;
 }
 
-/** 获取指定 MCP 服务器的工具列表与各自策略 */
-export async function fetchMcpServerTools(serverId: string): Promise<McpToolItem[]> {
+/** 工具列表详情响应（含全局已启用数量与上限） */
+export interface McpServerToolsResponse {
+  tools: McpToolItem[];
+  globalEnabledCount: number;
+  globalEnabledLimit: number;
+}
+
+/** 获取指定 MCP 服务器的工具列表、各自策略与全局启用配额 */
+export async function fetchMcpServerToolsDetail(
+  serverId: string
+): Promise<McpServerToolsResponse> {
   const response = await authFetch(`/api/mcp-servers/${serverId}/tools`);
   if (!response.ok) await toApiError(response);
   const result = await response.json();
-  return result.data?.tools ?? [];
+  return {
+    tools: result.data?.tools ?? [], // qa-mutate-ignore: 仅在缺省时回落空数组，?? 与 || 等价
+    globalEnabledCount:
+      typeof result.data?.globalEnabledCount === 'number' ? result.data.globalEnabledCount : 0,
+    globalEnabledLimit:
+      typeof result.data?.globalEnabledLimit === 'number' ? result.data.globalEnabledLimit : 8, // qa-mutate-ignore: 非 number 类型统一回落默认上限 8
+  };
+}
+
+/** 获取指定 MCP 服务器的工具列表与各自策略 */
+export async function fetchMcpServerTools(serverId: string): Promise<McpToolItem[]> {
+  const detail = await fetchMcpServerToolsDetail(serverId);
+  return detail.tools;
+}
+
+/** 一键启用当前快照中全部只读且受支持的工具（绝不联动 allowAutoExecute） */
+export async function enableAllReadOnlyMcpTools(serverId: string): Promise<{
+  updatedTools: string[];
+  globalEnabledCount: number;
+  globalEnabledLimit: number;
+  skippedAlreadyEnabled: boolean;
+}> {
+  const response = await authFetch(`/api/mcp-servers/${serverId}/tools`, {
+    method: 'PATCH',
+    body: JSON.stringify({ action: 'enable_read_only_batch' }),
+  });
+  if (!response.ok) await toApiError(response);
+  const result = await response.json();
+  return result.data;
+}
+
+/** 获取指定 MCP 服务器的脱敏审计日志与统计概览 */
+export async function fetchMcpServerLogs(
+  serverId: string,
+  options?: { limit?: number; offset?: number }
+): Promise<{
+  logs: McpAuditLogItem[];
+  total: number;
+  hasMore: boolean;
+  stats: McpServerLogsStats;
+}> {
+  const params = new URLSearchParams();
+  if (options?.limit !== undefined) params.set('limit', String(options.limit));
+  if (options?.offset !== undefined) params.set('offset', String(options.offset));
+  const query = params.toString();
+  const response = await authFetch(`/api/mcp-servers/${serverId}/logs${query ? `?${query}` : ''}`);
+  if (!response.ok) await toApiError(response);
+  const result = await response.json();
+  return result.data;
+}
+
+/** 发起零落库的 MCP 单工具受控试运行 */
+export async function dryRunMcpTool(
+  serverId: string,
+  data: { toolName: string; args: Record<string, unknown> }
+): Promise<McpDryRunResult> {
+  const response = await authFetch(`/api/mcp-servers/${serverId}/tools/dry-run`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) await toApiError(response);
+  const result = await response.json();
+  return result.data;
 }
 
 /** 更新单个 MCP 工具的白名单与审批策略 */

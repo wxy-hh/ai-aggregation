@@ -14,6 +14,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Bot,
   CheckCircle2,
   Clock,
@@ -185,6 +186,16 @@ export function ChannelsWorkspace() {
           <p className="mt-1.5 text-sm text-muted-foreground">
             把飞书变成个人工作 Agent 的低摩擦输入口与异步触达口，随手转发资料入库并在手机端查收图文交付。
           </p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span>需要单向推送外部协作群或接入私有 Webhook / MCP 工具？</span>
+            <Link
+              href="/tools"
+              className="inline-flex min-h-[44px] items-center gap-0.5 font-medium text-primary hover:underline sm:min-h-0"
+            >
+              前往我的工具
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
         </div>
 
         <Button

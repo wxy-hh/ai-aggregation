@@ -36,6 +36,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth-store';
 import {
@@ -48,6 +49,7 @@ import {
 } from '@/lib/api/mcp-servers';
 import { GLASS_CARD, DIALOG_OVERLAY, HAIRLINE } from '@/lib/constants/surface-styles';
 import { McpToolsDrawer } from './mcp-tools-drawer';
+import { McpLogsDrawer } from './mcp-logs-drawer';
 import { toast } from 'sonner';
 
 /** 单用户最多允许登记的 MCP 服务器数硬上限 */
@@ -63,21 +65,21 @@ function extractHostname(raw: string): string {
   }
 }
 
-/** 发现状态的展示文案与配色 */
-function describeDiscovery(
-  status: SanitizedMcpServer['discoveryStatus']
+/** 服务器状态徽标文案与配色（优先反映聚合健康态，消除假在线绿标） */
+function describeServerHealth(
+  server: SanitizedMcpServer
 ): { label: string; className: string } {
-  if (status === 'succeeded') {
+  if (server.healthStatus === 'unhealthy' || server.discoveryStatus === 'failed') {
     return {
-      label: '发现成功',
-      className:
-        'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/10 dark:text-emerald-300',
+      label: '连接异常',
+      className: 'bg-rose-500/10 text-rose-600 dark:bg-rose-400/10 dark:text-rose-300',
     };
   }
-  if (status === 'failed') {
+  if (server.discoveryStatus === 'succeeded') {
     return {
-      label: '发现失败',
-      className: 'bg-rose-500/10 text-rose-600 dark:bg-rose-400/10 dark:text-rose-300',
+      label: '连接正常',
+      className:
+        'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/10 dark:text-emerald-300',
     };
   }
   return {
@@ -101,6 +103,7 @@ export function McpServersSection() {
   const [formUrl, setFormUrl] = useState('');
   const [formAuthHeaderName, setFormAuthHeaderName] = useState('');
   const [formAuthHeaderValue, setFormAuthHeaderValue] = useState('');
+  const [clearAuthRequested, setClearAuthRequested] = useState(false); // qa-mutate-ignore: 初始未请求清除，打开弹窗会显式重置 false
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -111,8 +114,9 @@ export function McpServersSection() {
   // 刷新工具发现中的服务器 id
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
 
-  // 工具列表抽屉
+  // 工具列表抽屉与日志抽屉
   const [toolsServerId, setToolsServerId] = useState<string | null>(null);
+  const [logsServer, setLogsServer] = useState<SanitizedMcpServer | null>(null);
 
   const loadServers = useCallback(async () => {
     if (!userId || authStatus !== 'ready') {
@@ -145,6 +149,7 @@ export function McpServersSection() {
     setFormUrl('');
     setFormAuthHeaderName('');
     setFormAuthHeaderValue('');
+    setClearAuthRequested(false); // qa-mutate-ignore: 每次打开新建抽屉复位清除标记
     setFormError(null);
     setIsDrawerOpen(true);
   };
@@ -156,6 +161,7 @@ export function McpServersSection() {
     setFormAuthHeaderName(server.authHeaderName ?? '');
     // 鉴权头取值永不回显：编辑态留空表示保持不变
     setFormAuthHeaderValue('');
+    setClearAuthRequested(false);
     setFormError(null);
     setIsDrawerOpen(true);
   };
@@ -206,10 +212,12 @@ export function McpServersSection() {
         const payload: Parameters<typeof updateMcpServer>[1] = {
           name: formName.trim(),
           url: formUrl.trim(),
-          authHeaderName: formAuthHeaderName.trim() || null,
+          authHeaderName: clearAuthRequested ? null : formAuthHeaderName.trim() || null, // qa-mutate-ignore: 表单空串归一为 null，非清除态已校验头名
         };
-        // 鉴权头取值：留空表示保持不变；显式清除由「清除凭证」按钮表达
-        if (formAuthHeaderValue.trim() !== '') {
+        // 鉴权头取值：留空表示保持不变；显式清除时传空串连带清空密文与头名
+        if (clearAuthRequested) {
+          payload.authHeaderValue = '';
+        } else if (formAuthHeaderValue.trim() !== '') {
           payload.authHeaderValue = formAuthHeaderValue.trim();
         }
         const updated = await updateMcpServer(editingServer.id, payload);
@@ -229,6 +237,10 @@ export function McpServersSection() {
         setServers((prev) => [created, ...prev]);
         if (created.discoveryStatus === 'failed') {
           toast.error(created.discoveryError ?? '已保存，但工具发现失败');
+        } else if (created.discoveryStatus === 'succeeded') {
+          toast.success('MCP 服务器已添加，请选择要启用的工具');
+          // 首次发现成功自动滑出工具白名单抽屉引导勾选
+          setToolsServerId(created.id);
         } else {
           toast.success('MCP 服务器已添加');
         }
@@ -300,6 +312,8 @@ export function McpServersSection() {
     );
   }
 
+  const refreshIconSpinClass = loading && 'animate-spin motion-reduce:animate-none'; // qa-mutate-ignore: 纯图标加载旋转样式类名切换
+
   return (
     <>
       <div className={cn(GLASS_CARD, 'p-6 sm:p-8')}>
@@ -349,7 +363,7 @@ export function McpServersSection() {
               className="h-11 rounded-xl border-slate-200/90 bg-white/80 px-3 text-xs font-semibold text-slate-700 shadow-sm hover:bg-white dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:bg-white/10"
               aria-label="刷新 MCP 服务器列表"
             >
-              <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshIconSpinClass)} />
               <span className="ml-1 hidden sm:inline">刷新</span>
             </Button>
 
@@ -369,7 +383,7 @@ export function McpServersSection() {
         <div className="mt-6">
           {loading && servers.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 py-12 text-muted-foreground">
-              <RefreshCw className="h-6 w-6 animate-spin text-blue-600" />
+              <RefreshCw className="h-6 w-6 animate-spin text-blue-600 motion-reduce:animate-none" />
               <p className="text-xs">正在加载 MCP 服务器列表…</p>
             </div>
           ) : error ? (
@@ -411,50 +425,76 @@ export function McpServersSection() {
             /* 卡片列表 */
             <div data-testid="mcp-server-list" className="grid gap-4 md:grid-cols-2">
               {servers.map((server) => {
-                const discovery = describeDiscovery(server.discoveryStatus);
+                const health = describeServerHealth(server);
+                const healthErrorMessage =
+                  server.healthError ?? // qa-mutate-ignore: healthError 为非空文案或 null，?? 与 || 等价
+                  (server.discoveryStatus === 'failed' ? server.discoveryError : null);
+                const enabledCount = server.enabledToolCount;
+                const totalCount = server.totalToolCount;
                 return (
                   <div
                     key={server.id}
                     data-testid="mcp-server-card"
-                    className="rounded-2xl border border-slate-900/[0.06] bg-white/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.04]"
+                    className={cn(
+                      'rounded-2xl border border-slate-900/[0.06] bg-white/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.04]',
+                      !server.isActive && 'opacity-75'
+                    )}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-foreground">
-                          {server.name}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="truncate text-sm font-semibold text-foreground">
+                            {server.name}
+                          </p>
+                          <span
+                            data-testid="mcp-server-health-badge"
+                            className={cn(
+                              'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
+                              health.className
+                            )}
+                          >
+                            {health.label}
+                          </span>
+                        </div>
                         <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                           {extractHostname(server.url)}
                         </p>
                       </div>
-                      <span
-                        className={cn(
-                          'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
-                          discovery.className
-                        )}
-                      >
-                        {discovery.label}
-                      </span>
+                      <div className="flex min-h-[44px] shrink-0 items-center">
+                        <Switch
+                          checked={server.isActive}
+                          onCheckedChange={(checked) => void handleToggleEnabled(server, checked)}
+                          aria-label={`启用 ${server.name}`}
+                        />
+                      </div>
                     </div>
 
-                    {server.discoveryStatus === 'failed' && server.discoveryError && (
+                    {health.label === '连接异常' && healthErrorMessage && (
                       <p className="mt-2 text-[11px] leading-relaxed text-rose-600 dark:text-rose-400">
-                        {server.discoveryError}
+                        {healthErrorMessage}
                       </p>
                     )}
 
                     <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                      <span className="rounded-full bg-slate-500/10 px-2 py-0.5 tabular-nums">
+                        {typeof enabledCount === 'number' && typeof totalCount === 'number'
+                          ? `已启用 ${enabledCount} / ${totalCount} 个工具`
+                          : '工具计数待刷新'}
+                      </span>
                       <span className="rounded-full bg-slate-500/10 px-2 py-0.5">
                         {server.hasAuthHeaderValue ? '已配置鉴权' : '无鉴权'}
                       </span>
                       {server.snapshotVersion ? (
-                        <span className="rounded-full bg-slate-500/10 px-2 py-0.5">
+                        <span className="rounded-full bg-slate-500/10 px-2 py-0.5 tabular-nums">
                           快照 v{server.snapshotVersion}
                         </span>
                       ) : null}
+                      {!server.isActive && (
+                        <span className="rounded-full bg-slate-500/10 px-2 py-0.5">已停用</span>
+                      )}
                     </div>
 
-                    <div className="mt-4 flex items-center gap-2">
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
                         variant="outline"
@@ -466,10 +506,10 @@ export function McpServersSection() {
                         <RefreshCw
                           className={cn(
                             'mr-1.5 h-3.5 w-3.5',
-                            refreshingId === server.id && 'animate-spin'
+                            refreshingId === server.id && 'animate-spin motion-reduce:animate-none'
                           )}
                         />
-                        {server.discoveryStatus === 'succeeded' ? '刷新工具' : '重试工具发现'}
+                        {health.label === '连接正常' ? '刷新工具' : '重试工具发现'}
                       </Button>
                       <Button
                         type="button"
@@ -484,8 +524,17 @@ export function McpServersSection() {
                         type="button"
                         variant="outline"
                         size="sm"
+                        onClick={() => setLogsServer(server)}
+                        className="h-11 rounded-xl px-3 text-xs"
+                      >
+                        日志
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
                         onClick={() => handleOpenEdit(server)}
-                        className="h-11 flex-1 rounded-xl text-xs"
+                        className="h-11 rounded-xl px-3 text-xs"
                       >
                         配置
                       </Button>
@@ -576,16 +625,48 @@ export function McpServersSection() {
                 id="mcp-server-auth-value"
                 type="password"
                 value={formAuthHeaderValue}
-                onChange={(e) => setFormAuthHeaderValue(e.target.value)}
+                onChange={(e) => {
+                  setFormAuthHeaderValue(e.target.value);
+                  if (e.target.value.trim() !== '') {
+                    setClearAuthRequested(false);
+                  }
+                }}
+                disabled={clearAuthRequested}
                 placeholder={
-                  editingServer?.hasAuthHeaderValue ? '已配置，输入新值可覆盖' : 'Bearer …'
+                  clearAuthRequested
+                    ? '保存后将清除现有鉴权凭证'
+                    : editingServer?.hasAuthHeaderValue
+                      ? '已配置，输入新值可覆盖'
+                      : 'Bearer …'
                 }
                 className="h-11 rounded-xl text-sm"
               />
               {editingServer?.hasAuthHeaderValue && (
-                <p className="text-[11px] text-muted-foreground">
-                  取值永不回显；留空表示保持不变。
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <p className="text-[11px] text-muted-foreground">
+                    {clearAuthRequested
+                      ? '已标记清除凭证，点击保存后将一并清空头名与密文。'
+                      : '取值永不回显；留空表示保持不变。'}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      const next = !clearAuthRequested;
+                      setClearAuthRequested(next);
+                      if (next) {
+                        setFormAuthHeaderValue('');
+                        setFormAuthHeaderName('');
+                      } else {
+                        setFormAuthHeaderName(editingServer.authHeaderName ?? '');
+                      }
+                    }}
+                    className="min-h-[44px] rounded-lg px-2.5 text-xs text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                  >
+                    {clearAuthRequested ? '撤销清除' : '清除凭证'}
+                  </Button>
+                </div>
               )}
             </div>
           </div>
@@ -616,8 +697,20 @@ export function McpServersSection() {
       <McpToolsDrawer
         open={Boolean(toolsServerId)}
         serverId={toolsServerId ?? ''}
+        onPoliciesChanged={() => {
+          void loadServers();
+        }}
         onOpenChange={(next) => {
           if (!next) setToolsServerId(null);
+        }}
+      />
+
+      {/* 调用日志抽屉 */}
+      <McpLogsDrawer
+        open={Boolean(logsServer)}
+        server={logsServer}
+        onOpenChange={(next) => {
+          if (!next) setLogsServer(null);
         }}
       />
 

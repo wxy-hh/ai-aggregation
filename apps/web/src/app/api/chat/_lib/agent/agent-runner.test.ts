@@ -850,7 +850,7 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
           {
             toolCallId: 'c-render',
             toolName: 'wh_feishu_bot',
-            input: { msg_type: 'text', content: '{"text":"原始正文"}' },
+            input: { msg_type: 'text', content: '{"text":""}' },
           },
         ],
         response: { id: 'resp_render' },
@@ -906,7 +906,7 @@ describe('审批恢复 Fast Finish（ADR-0082）', () => {
           {
             toolCallId: 'c-fallback',
             toolName: 'wh_feishu_bot',
-            input: { msg_type: 'text', content: '{"text":"原始正文"}' },
+            input: { msg_type: 'text', content: '{"text":"占位符"}' },
           },
         ],
         response: { id: 'resp_fallback' },
@@ -2982,6 +2982,200 @@ describe('TC04: 可观测性 Langfuse Trace 与运行元数据审计', () => {
         .map((e) => String(e.text))
         .join('');
       expect(text3).toContain('20 KB 上限');
+    });
+
+    it('1b. 飞书受控双模分流：短消息无源直通（不调摘要模型）、卡片模板免重复标题、非法短文本无源精准阻止', async () => {
+      vi.stubEnv('APPROVAL_TOKEN_SECRET', 'test-secret-0123456789abcdef0123456789abcdef');
+      generateTextMock.mockClear();
+
+      // A. 无 feishuPushSource，合规短文本直入交互卡片审批预览且自动补默认标题「消息通知」
+      const cardTool: AgentToolSpec = {
+        name: 'wh_feishu_card',
+        description: '飞书卡片推送',
+        parameters: z.object({ title: z.string().optional(), text: z.string().optional() }),
+        approval: {
+          toolId: 'wh_card',
+          host: 'open.feishu.cn',
+          feishuPayloadMode: 'plain_text',
+          feishuHasBodyTemplate: true,
+          feishuHasTitleParam: true,
+          onPending: vi.fn(async () => {}),
+        },
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' })),
+      };
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c-short', toolName: 'wh_feishu_card', input: { text: '今晚 19:00 发版，请值班同学确认监控' } },
+          ],
+          response: { id: 'resp_short' },
+        })
+      );
+      const shortEvents = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发一条发版提醒到飞书' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-short-direct',
+          runtime: await testRuntime(createToolRegistry([cardTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+      expect(generateTextMock).not.toHaveBeenCalled();
+      const shortApproval = shortEvents.find((e) => e.type === 'tool_approval_request') as {
+        approval?: { params?: Record<string, unknown> };
+      };
+      expect(shortApproval?.approval?.params).toEqual({
+        title: '消息通知',
+        text: '今晚 19:00 发版，请值班同学提前确认监控'.replace('提前', ''),
+      });
+
+      // B. 含发送方内部词且无 feishuPushSource → 硬阻止并告知内部说法原因
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c-term', toolName: 'wh_feishu_card', input: { text: '报告已在右侧工作台生成' } },
+          ],
+          response: { id: 'resp_term' },
+        })
+      );
+      const termEvents = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发消息' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-term-block',
+          runtime: await testRuntime(createToolRegistry([cardTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+      expect(termEvents.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const termText = termEvents.filter((e) => e.type === 'text-delta').map((e) => String(e.text)).join('');
+      expect(termText).toContain('内部说法');
+
+      // C. 悬空配图语且无源 → 硬阻止并提示配图描述语原因
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c-media', toolName: 'wh_feishu_card', input: { text: '详见上图分析结果' } },
+          ],
+          response: { id: 'resp_media' },
+        })
+      );
+      const mediaEvents = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发消息' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-media-block',
+          runtime: await testRuntime(createToolRegistry([cardTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+      expect(mediaEvents.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const mediaText = mediaEvents.filter((e) => e.type === 'text-delta').map((e) => String(e.text)).join('');
+      expect(mediaText).toContain('配图描述语');
+
+      // D. 超 500 字且无源 → 硬阻止并提示 500 字上限原因
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c-long', toolName: 'wh_feishu_card', input: { text: '长'.repeat(501) } },
+          ],
+          response: { id: 'resp_long' },
+        })
+      );
+      const longEvents = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发长消息' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-long-block',
+          runtime: await testRuntime(createToolRegistry([cardTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+      expect(longEvents.some((e) => e.type === 'tool_approval_request')).toBe(false);
+      const longText = longEvents.filter((e) => e.type === 'text-delta').map((e) => String(e.text)).join('');
+      expect(longText).toContain('500 字');
+
+      // E. 卡片模板 + 有源 + 留空正文 → 走摘要渲染，title 走 header、text 不再重复【标题】
+      generateTextMock.mockResolvedValueOnce({ text: '1. 卡片要点一\n2. 卡片要点二' } as never);
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c-card-digest', toolName: 'wh_feishu_card', input: {} }],
+          response: { id: 'resp_card_digest' },
+        })
+      );
+      const cardDigestEvents = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '把报告发到飞书' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-card-digest',
+          runtime: await testRuntime(createToolRegistry([cardTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+          feishuPushSource: { title: '季度总结', content: '# 第一章\n完整内容足够长' },
+        })
+      );
+      const cardApproval = cardDigestEvents.find((e) => e.type === 'tool_approval_request') as {
+        approval?: { params?: Record<string, unknown> };
+      };
+      expect(cardApproval?.approval?.params?.title).toBe('季度总结');
+      expect(String(cardApproval?.approval?.params?.text ?? '')).toContain('1. 卡片要点一');
+      expect(String(cardApproval?.approval?.params?.text ?? '')).not.toContain('【季度总结】');
+
+      // F. 卡片模板但未声明 title 参数（feishuHasTitleParam=false）→ 短文本直通时不额外补 title
+      const noTitleCardTool: AgentToolSpec = {
+        ...cardTool,
+        parameters: z.object({ text: z.string().optional() }),
+        approval: {
+          toolId: 'wh_card_no_title',
+          host: 'open.feishu.cn',
+          feishuPayloadMode: 'plain_text',
+          feishuHasBodyTemplate: true,
+          feishuHasTitleParam: false,
+          onPending: vi.fn(async () => {}),
+        },
+      };
+      streamTextMock.mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c-no-title', toolName: 'wh_feishu_card', input: { text: '发版已完成请知悉' } }],
+          response: { id: 'resp_no_title' },
+        })
+      );
+      const noTitleEvents = await readSseEvents(
+        runAgent({
+          userId: 'u1',
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          messages: [{ role: 'user', content: '发一条无标题卡片消息' }],
+          stepOutputLimit: 4096,
+          signal: new AbortController().signal,
+          errorId: 'test-feishu-no-title-card',
+          runtime: await testRuntime(createToolRegistry([noTitleCardTool])),
+          onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+        })
+      );
+      const noTitleApproval = noTitleEvents.find((e) => e.type === 'tool_approval_request') as {
+        approval?: { params?: Record<string, unknown> };
+      };
+      expect(noTitleApproval?.approval?.params).toEqual({ text: '发版已完成请知悉' });
     });
 
     it('2. totalOutputLimit 动态封顶决策步：第 1 轮消耗 3,500 token 后，第 2 轮仅获得剩余预算而非越界放行', async () => {

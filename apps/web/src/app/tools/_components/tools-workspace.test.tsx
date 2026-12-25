@@ -252,4 +252,10 @@ describe('我的工具工作台：双分区与锚点落位', () => {
     }
     expect(scrollToSpy.mock.calls.length).toBe(callsAfterSwitch);
   });
+
+  it('页头展示前往 /channels 消息渠道的互导入口', async () => {
+    render(<ToolsWorkspace />);
+    const link = await screen.findByRole('link', { name: /前往消息渠道/ });
+    expect(link).toHaveAttribute('href', '/channels');
+  });
 });

@@ -14,6 +14,8 @@
  */
 
 import React, { useCallback, useEffect, useRef } from 'react';
+import Link from 'next/link';
+import { ArrowUpRight } from 'lucide-react';
 
 import { ToolsSection } from './tools-section';
 import { McpServersSection } from './mcp-servers-section';
@@ -221,6 +223,16 @@ export function ToolsWorkspace() {
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-[15px]">
               接入私有 Webhook 接口与远程 MCP 服务，扩展智能体在对话中可自主调用的外部能力。
             </p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+              <span>需要个人飞书双向对话、扫码绑定或定时简报？</span>
+              <Link
+                href="/channels"
+                className="inline-flex min-h-[44px] items-center gap-0.5 font-medium text-primary hover:underline sm:min-h-0"
+              >
+                前往消息渠道
+                <ArrowUpRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           </div>
         </header>
 

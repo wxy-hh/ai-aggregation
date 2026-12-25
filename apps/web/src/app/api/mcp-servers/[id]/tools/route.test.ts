@@ -338,4 +338,164 @@ describe('PATCH /api/mcp-servers/[id]/tools', () => {
 
     expect(response.status).toBe(404);
   });
+
+  it('GET 返回全局已启用数量与上限（8）', async () => {
+    mocks.policyCount.mockResolvedValueOnce(3);
+
+    const response = await GET(createAuthedRequest('GET'), {
+      params: Promise.resolve({ id: 'srv_1' }),
+    });
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(payload.data.globalEnabledCount).toBe(3);
+    expect(payload.data.globalEnabledLimit).toBe(8);
+    expect(mocks.policyCount).toHaveBeenCalledWith({
+      where: { userId: 'user_1', enabled: true },
+    });
+  });
+
+  it('批量启用全部只读工具：仅启用 readOnlyHint 且受支持工具，强制 allowAutoExecute=false', async () => {
+    mocks.snapshotFindFirst.mockResolvedValueOnce({
+      serverId: 'srv_1',
+      version: 1,
+      tools: [
+        {
+          toolName: 'ro_a',
+          description: '只读 A',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: true },
+          modelToolName: 'mcp_srv1_ro_a',
+        },
+        {
+          toolName: 'rw_b',
+          description: '写入 B',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: false },
+          modelToolName: 'mcp_srv1_rw_b',
+        },
+        {
+          toolName: 'ro_unsupported',
+          description: '不受支持',
+          inputSchema: { type: 'object', $ref: 'https://evil.example.com/ref.json' },
+          annotations: { readOnlyHint: true },
+          modelToolName: 'mcp_srv1_ro_unsupported',
+        },
+      ],
+    });
+    mocks.policyFindMany.mockResolvedValueOnce([]);
+    mocks.policyCount.mockResolvedValueOnce(2);
+
+    const response = await PATCH(
+      createAuthedRequest('PATCH', { action: 'enable_read_only_batch' }),
+      { params: Promise.resolve({ id: 'srv_1' }) }
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(payload.data.updatedTools).toEqual(['ro_a']);
+    expect(payload.data.globalEnabledCount).toBe(3);
+    expect(mocks.policyUpsert).toHaveBeenCalledTimes(1);
+    expect(mocks.policyUpsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          toolName: 'ro_a',
+          enabled: true,
+          allowAutoExecute: false,
+        }),
+        update: expect.objectContaining({
+          enabled: true,
+          allowAutoExecute: false,
+        }),
+      })
+    );
+  });
+
+  it('批量启用全部只读工具超出全局 8 上限时整体原子拒绝（400），零部分写入', async () => {
+    mocks.snapshotFindFirst.mockResolvedValueOnce({
+      serverId: 'srv_1',
+      version: 1,
+      tools: [
+        {
+          toolName: 'ro_1',
+          description: '只读 1',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: true },
+          modelToolName: 'mcp_srv1_ro_1',
+        },
+        {
+          toolName: 'ro_2',
+          description: '只读 2',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: true },
+          modelToolName: 'mcp_srv1_ro_2',
+        },
+      ],
+    });
+    mocks.policyFindMany.mockResolvedValueOnce([]);
+    mocks.policyCount.mockResolvedValueOnce(7);
+
+    const response = await PATCH(
+      createAuthedRequest('PATCH', { action: 'enable_read_only_batch' }),
+      { params: Promise.resolve({ id: 'srv_1' }) }
+    );
+    const payload = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(payload.error).toContain('剩余可启用名额为 1');
+    expect(payload.error).toContain('2 个只读工具');
+    expect(mocks.policyUpsert).not.toHaveBeenCalled();
+  });
+
+  it('批量启用全部只读工具：无候选返回 400；已全部启用时返回 skippedAlreadyEnabled=true', async () => {
+    mocks.snapshotFindFirst.mockResolvedValueOnce({
+      serverId: 'srv_1',
+      version: 1,
+      tools: [
+        {
+          toolName: 'rw_only',
+          description: '非只读',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: null,
+          modelToolName: 'mcp_srv1_rw_only',
+        },
+      ],
+    });
+    const noRoRes = await PATCH(
+      createAuthedRequest('PATCH', { action: 'enable_read_only_batch' }),
+      { params: Promise.resolve({ id: 'srv_1' }) }
+    );
+    expect(noRoRes.status).toBe(400);
+
+    mocks.snapshotFindFirst.mockResolvedValueOnce({
+      serverId: 'srv_1',
+      version: 1,
+      tools: [
+        {
+          toolName: 'ro_already',
+          description: '已启用只读',
+          inputSchema: { type: 'object', properties: {} },
+          annotations: { readOnlyHint: true },
+          modelToolName: 'mcp_srv1_ro_already',
+        },
+      ],
+    });
+    mocks.policyFindMany.mockResolvedValueOnce([
+      { serverId: 'srv_1', toolName: 'ro_already', enabled: true, allowAutoExecute: false },
+    ]);
+    mocks.policyCount.mockResolvedValueOnce(1);
+
+    const alreadyRes = await PATCH(
+      createAuthedRequest('PATCH', { action: 'enable_read_only_batch' }),
+      { params: Promise.resolve({ id: 'srv_1' }) }
+    );
+    const alreadyPayload = await alreadyRes.json();
+    expect(alreadyRes.status).toBe(200);
+    expect(alreadyPayload.data.skippedAlreadyEnabled).toBe(true);
+    expect(alreadyPayload.data.updatedTools).toEqual([]);
+    expect(mocks.policyUpsert).not.toHaveBeenCalled();
+    expect(mocks.policyCount).toHaveBeenCalledWith({
+      where: { userId: 'user_1', enabled: true },
+    });
+  });
 });

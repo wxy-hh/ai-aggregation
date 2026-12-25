@@ -65,9 +65,12 @@ const mocks = vi.hoisted(() => {
     snapshotDeleteMany: vi.fn(),
     snapshotCreate: vi.fn(),
     snapshotFindFirst: vi.fn(),
+    snapshotFindMany: vi.fn(),
     policyDeleteMany: vi.fn(),
     policyCreate: vi.fn(),
+    policyFindMany: vi.fn(),
     auditCreate: vi.fn(),
+    auditFindMany: vi.fn(),
     check: vi.fn(),
   };
 });
@@ -84,12 +87,14 @@ vi.mock('@repo/db', () => ({
       deleteMany: mocks.snapshotDeleteMany,
       create: mocks.snapshotCreate,
       findFirst: mocks.snapshotFindFirst,
+      findMany: mocks.snapshotFindMany,
     },
     mcpToolPolicy: {
       deleteMany: mocks.policyDeleteMany,
       create: mocks.policyCreate,
+      findMany: mocks.policyFindMany,
     },
-    mcpAuditRecord: { create: mocks.auditCreate },
+    mcpAuditRecord: { create: mocks.auditCreate, findMany: mocks.auditFindMany },
   },
 }));
 
@@ -182,9 +187,12 @@ beforeEach(() => {
   mocks.snapshotDeleteMany.mockResolvedValue({ count: 2 });
   mocks.snapshotCreate.mockResolvedValue({ id: 'snap_2' });
   mocks.snapshotFindFirst.mockResolvedValue(null);
+  mocks.snapshotFindMany.mockResolvedValue([]);
   mocks.policyDeleteMany.mockResolvedValue({ count: 1 });
   mocks.policyCreate.mockResolvedValue({ id: 'pol_1' });
+  mocks.policyFindMany.mockResolvedValue([]);
   mocks.auditCreate.mockResolvedValue({ id: 'aud_1' });
+  mocks.auditFindMany.mockResolvedValue([]);
 });
 
 describe('PATCH /api/mcp-servers/[id]', () => {
