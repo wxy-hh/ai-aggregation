@@ -29,7 +29,7 @@ pnpm dev              # 启动开发环境
 ## 常用命令
 
 ```bash
-pnpm dev           # 智能启动（自动加载共享环境、清理旧进程、确保 Redis 可用）
+pnpm dev           # 智能启动（自动加载共享环境、确保 Redis 可用、端口冲突自动漂移，不杀已有进程）
 pnpm dev:docker    # 使用 Docker 基础设施启动 Web + Worker
 pnpm dev:web       # 仅启动 Web（Next.js，首选端口 3030，被占时自动漂移并同步回调配置）
 pnpm dev:worker    # 仅启动 BullMQ Worker
@@ -60,10 +60,11 @@ pnpm clean         # 清理构建产物 + node_modules
 
 `pnpm dev` 实际执行 `tooling/scripts/dev.mjs`，自动完成：
 
-1. 从 `apps/web/.env.local` 加载共享环境变量
-2. 检测 Redis 是否可用（本地 redis-server → Homebrew Redis → Docker Redis）
-3. 清理旧的 turbo / worker / wrangler 进程，避免多套进程抢任务
-4. 启动 `turbo dev` 运行 `@repo/web`、`@repo/worker`、`@repo/worker-rtasr`
+1. 从 `apps/web/.env.local` 和 `apps/worker/.env.local` 加载共享环境变量
+2. 检测 Redis 是否可用（未运行时依次尝试本地 `redis-server` → Docker Redis；退出时仅清理本次自己拉起的临时 Redis）
+3. 决议 Web 端口：默认 `3030` 起向后最多探测 30 个端口，被占用自动漂移（可用 `PORT`/`WEB_PORT` 指定起点）；**不杀任何已有进程**（如需清理其他实例请自行在对应终端 Ctrl+C）
+4. 检查语音网关端口 `8787`：空闲则写入本次回调地址并拉起 `@repo/worker-rtasr`；被占则跳过 rtasr、不改写 `.dev.vars`（前端沿用 8787 上已有网关）
+5. 启动 `turbo dev` 运行 `@repo/web`、`@repo/worker`（及可选的 `@repo/worker-rtasr`）
 
 ---
 

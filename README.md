@@ -124,7 +124,7 @@ pnpm dev
 ## 常用命令
 
 ```bash
-pnpm dev          # 智能启动开发服务（清理旧进程 + 共享环境注入）
+pnpm dev          # 智能启动开发服务（共享环境注入 + 端口冲突自动漂移，不杀已有进程）
 pnpm dev:docker   # 使用 Docker 基础设施启动 Web + Worker
 pnpm dev:web      # 仅启动 Web
 pnpm dev:worker   # 仅启动 BullMQ Worker
@@ -150,7 +150,8 @@ pnpm test:e2e     # 运行 E2E 测试
 
 - 本地个人开发：优先 `pnpm dev`，兼容本地 Redis、Homebrew Redis 和 Docker Redis
   - `pnpm dev` 会优先加载 `apps/web/.env.local` 作为共享环境
-  - `pnpm dev` 会在启动前清理旧的 `turbo dev` / `worker` 进程，避免多套进程抢任务
+  - `pnpm dev` 不会清理或杀掉任何已有进程：Web 端口（默认 `3030`）被占时自动向后寻找空闲端口并同步回调配置
+  - 若语音网关端口 `8787` 已被占用，本次不启动新的 rtasr 网关也不改写 `.dev.vars`（语音转写沿用原网关）；若同时存在多套 dev 实例，多个 Worker 会共享同一 Redis 队列竞争任务
   - 不建议并行手工执行多套 `pnpm dev:web` / `pnpm dev:worker`
 - 团队协作：优先 `pnpm dev:docker`，保证 Redis / Postgres / MinIO 环境一致
 - 生产环境：优先容器化部署或托管服务

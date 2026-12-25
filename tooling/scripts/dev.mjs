@@ -5,11 +5,13 @@ import process from 'node:process';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   applyWebPortConfig,
+  isPortFree,
   isPortOpen,
+  PREFERRED_WEB_PORT,
   PROJECT_ROOT,
   resolveWebPort,
   RTASR_GATEWAY_PORT,
-  WEB_PORT_RANGE,
+  syncRtasrDevVars,
 } from './dev-port.mjs';
 
 let cleanupInProgress = false;
@@ -34,23 +36,25 @@ async function main() {
   logEnvStatus();
   registerCleanupHandlers();
 
-  // 清理当前项目历史残留的孤儿进程
-  // 必须先于 ensureRedis：旧 dev.mjs 退出时会顺带停掉它拥有的临时 Redis，
-  // 若顺序颠倒，已通过可用性检查的 Redis 会在清理后被杀死，Worker 启动即失败
-  await cleanupExistingDevProcesses();
-
+  // 不主动杀任何已有进程：Web 端口冲突走自动漂移，进程生命周期由各终端自行管理
   await ensureRedis();
 
   // 端口决议单点：此处选定端口并完成全链路同步，next-dev.mjs 仅透传消费
   const activeWebPort = await resolveWebPort();
   applyWebPortConfig(activeWebPort);
 
-  await warnIfGatewayPortBusy();
+  if (activeWebPort !== PREFERRED_WEB_PORT) {
+    console.warn(
+      '   提示：若已有其他 dev 实例仍在运行，多个 Worker 会连接同一 Redis 队列并竞争消费任务。'
+    );
+  }
+
+  const startGateway = await resolveGatewayStartup(activeWebPort);
 
   // 竞态兜底：决议后若端口被抢，Next 内置重试会静默漂移，轮询校验把静默失败变响亮
   void verifyWebPortStarted(activeWebPort);
 
-  await runTurboDev();
+  await runTurboDev({ startGateway });
 }
 
 /**
@@ -168,207 +172,47 @@ async function ensureRedis() {
   throw new Error('Redis 启动超时，请检查 docker compose 与 redis 容器状态。');
 }
 
-async function runTurboDev() {
+async function runTurboDev({ startGateway }) {
+  const filters = ['--filter=@repo/web', '--filter=@repo/worker'];
+  if (startGateway) {
+    filters.push('--filter=@repo/worker-rtasr');
+  }
+
   // 流式输出模式便于在控制台清晰查看各服务的交错日志
   await runCommand('pnpm', [
     'turbo',
     'run',
     'dev',
-    '--filter=@repo/web',
-    '--filter=@repo/worker',
-    '--filter=@repo/worker-rtasr',
+    ...filters,
     '--ui=stream',
     '--output-logs=full',
   ]);
 }
 
 /**
- * 列出本机正在运行的进程
- * 注：使用 ps 命令解析进程列表，保证在各类系统环境下稳定提取 PID 与执行命令
+ * 检查 rtasr 语音网关端口可用性，决定是否在本次启动中拉起网关
+ * 网关端口固定（不随 Web 漂移）：8787 空闲时才写入 .dev.vars 并启动新网关；
+ * 被占用时不启动新网关、不改写 .dev.vars，避免干扰已在运行的网关及其计费回调地址。
+ *
+ * @param {number} webPort 本次选定的 Web 端口
+ * @returns {Promise<boolean>} 本次是否拉起 rtasr 网关
  */
-async function listProcesses() {
-  const result = await execCapture('ps -ax -o pid= -o command=');
-  const processes = [];
-
-  for (const rawLine of result.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
-
-    const match = line.match(/^(\d+)\s+(.*)$/);
-    if (!match) continue;
-
-    processes.push({
-      pid: match[1],
-      command: match[2],
-    });
-  }
-
-  return processes;
-}
-
-/**
- * 判断某个命令是否确属当前工程目录启动的开发进程
- */
-function isProjectDevProcess(command) {
-  const inProject =
-    command.includes(PROJECT_ROOT) ||
-    command.includes('tooling/scripts/next-dev.mjs') ||
-    command.includes('tooling/scripts/dev.mjs');
-
-  if (!inProject) {
-    // 针对不包含绝对路径的 monorepo 过滤指令进行特征识别
-    if (
-      command.includes('turbo run dev') &&
-      command.includes('@repo/web') &&
-      command.includes('@repo/worker')
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  return (
-    command.includes('turbo run dev') ||
-    command.includes('tooling/scripts/dev.mjs') ||
-    command.includes('tooling/scripts/next-dev.mjs') ||
-    command.includes('next dev') ||
-    command.includes('next-server') ||
-    (command.includes('tsx') && command.includes('src/index.ts')) ||
-    command.includes('wrangler') ||
-    command.includes('workerd')
-  );
-}
-
-/**
- * 列出当前在开发端口范围上进行监听的 PID
- * 端口范围与漂移空间同源派生（见 dev-port.mjs），lsof 区间查询一次完成
- */
-async function listPidsListeningOnDevPorts() {
-  const pids = new Set();
-
-  try {
-    const output = await execCapture(
-      `lsof -nP -iTCP:${WEB_PORT_RANGE.start}-${WEB_PORT_RANGE.end} -iTCP:${RTASR_GATEWAY_PORT} -sTCP:LISTEN -t 2>/dev/null || true`
-    );
-    for (const line of output.split('\n')) {
-      const pid = line.trim();
-      if (pid) pids.add(pid);
-    }
-  } catch {
-    // lsof 不可用或端口无监听时忽略
-  }
-
-  return pids;
-}
-
-/**
- * 收集确属当前工程需要清理的陈旧孤儿进程
- * 注意：非当前工程目录的外部进程不会被收集，避免暴力杀除其他正常运行的实例
- */
-async function collectDevProcessTargets(currentPid) {
-  const processes = await listProcesses();
-  const byPid = new Map(processes.map((item) => [item.pid, item]));
-  const targets = new Map();
-
-  for (const item of processes) {
-    if (item.pid === currentPid) continue;
-    if (isProjectDevProcess(item.command)) {
-      targets.set(item.pid, item);
-    }
-  }
-
-  // 针对监听端口的反查补齐，仅清理确属当前项目的孤儿子进程
-  const listeningPids = await listPidsListeningOnDevPorts();
-  for (const pid of listeningPids) {
-    if (pid === currentPid || targets.has(pid)) continue;
-    const item = byPid.get(pid);
-    if (!item) continue;
-
-    // 归属判据：argv 含项目路径，或进程工作目录位于项目内
-    // （next-server 等 fork 子进程的 argv 可能只有 "next-server (vX)"，不含路径，
-    //  此时以 cwd 为准，既能收回本项目孤儿，又不会误杀其他项目的同名服务）
-    if (item.command.includes(PROJECT_ROOT) || (await isProcessInProject(pid))) {
-      targets.set(pid, item);
-    }
-  }
-
-  return [...targets.values()];
-}
-
-/**
- * 通过进程工作目录判断其是否归属于当前项目
- */
-async function isProcessInProject(pid) {
-  try {
-    const output = await execCapture(`lsof -p ${pid} -a -d cwd -Fn 2>/dev/null || true`);
-    const cwdLine = output.split('\n').find((line) => line.startsWith('n/'));
-    return cwdLine ? cwdLine.slice(1).startsWith(PROJECT_ROOT) : false;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 清理当前项目历史遗留的开发进程
- */
-async function cleanupExistingDevProcesses() {
-  const currentPid = String(process.pid);
-  const targets = await collectDevProcessTargets(currentPid);
-
-  if (targets.length === 0) {
-    return;
-  }
-
-  console.log(`检测到 ${targets.length} 个历史残留的开发进程，准备清理...`);
-  for (const { pid, command } of targets) {
-    const short = command.length > 120 ? `${command.slice(0, 117)}...` : command;
-    console.log(`  - 进程标识 ${pid}: ${short}`);
-  }
-
-  const pids = targets.map(({ pid }) => pid);
-  await signalPids(pids, 'TERM');
-  await delay(800);
-
-  // 仍存活的孤儿进程发送强制结束信号
-  const stillAlive = (await collectDevProcessTargets(currentPid)).map(({ pid }) => pid);
-
-  if (stillAlive.length > 0) {
-    console.log(`以下进程未响应终止信号，执行强制终止: ${stillAlive.join(', ')}`);
-    await signalPids(stillAlive, 'KILL');
-    await delay(300);
-  }
-
-  const leftovers = await collectDevProcessTargets(currentPid);
-  if (leftovers.length > 0) {
-    console.log(`仍有 ${leftovers.length} 个残留进程，再次清理...`);
-    await signalPids(
-      leftovers.map(({ pid }) => pid),
-      'KILL'
-    );
-    await delay(300);
-  }
-}
-
-async function signalPids(pids, signal) {
-  if (pids.length === 0) return;
-
-  const flag = signal === 'KILL' ? '-KILL' : '-TERM';
-  await runCommand('kill', [flag, ...pids], { allowNonZeroExit: true });
-}
-
-/**
- * 检查 rtasr 语音网关端口可用性
- * 网关是可选子系统：被占时仅警告并说明后果边界，不阻断其余功能的开发
- */
-async function warnIfGatewayPortBusy() {
-  if (!(await isPortOpen('127.0.0.1', RTASR_GATEWAY_PORT))) {
-    return;
+async function resolveGatewayStartup(webPort) {
+  if (await isPortFree(RTASR_GATEWAY_PORT)) {
+    syncRtasrDevVars(webPort);
+    return true;
   }
 
   console.warn(
-    `⚠️  rtasr 语音网关端口 ${RTASR_GATEWAY_PORT} 被占用：语音转写功能将不可用，其余功能不受影响。`
+    `⚠️  rtasr 语音网关端口 ${RTASR_GATEWAY_PORT} 已被占用：本次不启动新的语音网关，也不改写 .dev.vars。`
   );
-  console.warn(`   可手动检查占用进程: lsof -nP -iTCP:${RTASR_GATEWAY_PORT} -sTCP:LISTEN`);
+  console.warn(
+    `   语音转写将连接已在 ${RTASR_GATEWAY_PORT} 上运行的网关（其计费回调指向原实例的 Web 端口），其余功能不受影响。`
+  );
+  console.warn(
+    `   可手动检查占用进程: lsof -nP -iTCP:${RTASR_GATEWAY_PORT} -sTCP:LISTEN`
+  );
+  return false;
 }
 
 /**
@@ -487,38 +331,6 @@ async function runCommand(command, args, options = {}) {
       }
 
       reject(new Error(`${command} ${args.join(' ')} 执行失败，退出码 ${code ?? '未知'}`));
-    });
-
-    child.on('error', reject);
-  });
-}
-
-async function execCapture(command) {
-  return new Promise((resolve, reject) => {
-    const child = spawn('sh', ['-c', command], {
-      env: process.env,
-      cwd: PROJECT_ROOT,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout.on('data', (chunk) => {
-      stdout += String(chunk);
-    });
-
-    child.stderr.on('data', (chunk) => {
-      stderr += String(chunk);
-    });
-
-    child.on('exit', (code) => {
-      if (code === 0) {
-        resolve(stdout.trim());
-        return;
-      }
-
-      reject(new Error(stderr.trim() || `${command} 执行失败，退出码 ${code ?? '未知'}`));
     });
 
     child.on('error', reject);

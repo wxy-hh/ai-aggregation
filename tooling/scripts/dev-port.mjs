@@ -104,6 +104,10 @@ export async function resolveWebPort(preferredPort = PREFERRED_WEB_PORT, maxAtte
  * - 用户意图变量（NEXT_PUBLIC_APP_URL）：未设置才补默认值；已设置则尊重，
  *   与活动端口不匹配时打印警告（例如手机调试配置的局域网 IP）
  *
+ * 注意：此函数只同步当前进程的环境变量，不写入 worker-rtasr 的 .dev.vars。
+ * .dev.vars 仅由 dev.mjs 在确认本次要拉起新语音网关（8787 空闲）时写入，
+ * 避免 pnpm dev:web 或端口漂移改写其他正在运行的网关的计费回调地址。
+ *
  * @param {number} webPort 选定的 Web 端口
  */
 export function applyWebPortConfig(webPort) {
@@ -122,8 +126,6 @@ export function applyWebPortConfig(webPort) {
     );
   }
 
-  syncRtasrDevVars(webPort);
-
   if (webPort !== PREFERRED_WEB_PORT) {
     console.log('');
     console.log(`ℹ️  首选端口 ${PREFERRED_WEB_PORT} 已被占用，已自动切换至可用端口: ${webPort}`);
@@ -137,6 +139,7 @@ export function applyWebPortConfig(webPort) {
 
 /**
  * 同步更新 worker-rtasr 的 .dev.vars 配置文件中的回调地址
+ * 仅在确认本次启动会拉起新的 rtasr 网关（8787 端口空闲）时调用
  * @param {number} webPort Web 应用端口
  */
 export function syncRtasrDevVars(webPort) {

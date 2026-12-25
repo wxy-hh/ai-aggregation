@@ -30,8 +30,9 @@ bash tooling/scripts/clean.sh
 - 若检测到本地 `redis-server`，则尝试后台启动
 - 若检测到 Homebrew 已安装 `redis`，则尝试 `brew services start redis`
 - 若本机安装了 Docker，则可回退执行 `docker compose up -d redis`
-- 启动前清理旧的 `turbo dev` / `worker tsx` 进程，避免多套进程抢任务
-- 启动 `@repo/web` 与 `@repo/worker` 的开发进程
+- 不清理或杀任何已有开发进程；Web 首选端口 `3030` 被占时自动漂移（最多探测至 `3059`），并同步 `PORT`/`WEB_PORT`/`BILLING_API_URL`
+- 语音网关端口 `8787` 空闲时才写入 `infra/worker-rtasr/.dev.vars` 并拉起 `@repo/worker-rtasr`；`8787` 被占时不启动新网关、不改写 `.dev.vars`（单独运行 `pnpm dev:web` 同样不会改写 `.dev.vars`）
+- 启动 `@repo/web` 与 `@repo/worker` 的开发进程（若多套实例并行，多个 Worker 会共享同一 Redis 队列竞争任务）
 
 ```bash
 pnpm dev

@@ -161,3 +161,57 @@ test('探活 CLI 兼容任意位置的分隔符且非法参数仍报错（TC10�
   assert.equal(invalid.status, 1);
   assert.match(invalid.stderr, /用法/);
 });
+
+test('首选端口被占用时自动漂移到下一个空闲端口，且不改动占用方', async (t) => {
+  const { resolveWebPort } = await import(new URL('../dev-port.mjs', import.meta.url).href);
+  const occupiedPort = await serve(t, (_request, response) => response.end('occupied'));
+  const prevPort = process.env.PORT;
+  const prevWebPort = process.env.WEB_PORT;
+  t.after(() => {
+    if (prevPort === undefined) delete process.env.PORT;
+    else process.env.PORT = prevPort;
+    if (prevWebPort === undefined) delete process.env.WEB_PORT;
+    else process.env.WEB_PORT = prevWebPort;
+  });
+  process.env.PORT = String(occupiedPort);
+  delete process.env.WEB_PORT;
+
+  const selected = await resolveWebPort(occupiedPort, 10);
+  assert.notEqual(selected, occupiedPort);
+  assert.ok(selected > occupiedPort && selected < occupiedPort + 10);
+});
+
+test('applyWebPortConfig 同步环境变量但不改写 worker-rtasr 的 .dev.vars', async (t) => {
+  const { applyWebPortConfig, PROJECT_ROOT } = await import(new URL('../dev-port.mjs', import.meta.url).href);
+  const devVarsPath = path.join(PROJECT_ROOT, 'infra/worker-rtasr/.dev.vars');
+  const before = await readFile(devVarsPath, 'utf8').catch(() => null);
+
+  const prev = {
+    PORT: process.env.PORT,
+    WEB_PORT: process.env.WEB_PORT,
+    BILLING_API_URL: process.env.BILLING_API_URL,
+    NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
+  };
+  t.after(() => {
+    for (const [key, value] of Object.entries(prev)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  applyWebPortConfig(39991);
+  assert.equal(process.env.PORT, '39991');
+  assert.equal(process.env.WEB_PORT, '39991');
+  assert.equal(process.env.BILLING_API_URL, 'http://localhost:39991');
+
+  const after = await readFile(devVarsPath, 'utf8').catch(() => null);
+  assert.equal(after, before, 'applyWebPortConfig 不得改写 .dev.vars');
+});
+
+test('dev.mjs 启动逻辑不包含杀进程逻辑，8787 被占时不启动网关', async () => {
+  const source = await readFile(new URL('../dev.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /cleanupExistingDevProcesses|collectDevProcessTargets|signalPids/);
+  assert.doesNotMatch(source, /runCommand\('kill'|signalPids|execCapture|-KILL/);
+  assert.match(source, /isPortFree\(RTASR_GATEWAY_PORT\)/);
+  assert.match(source, /syncRtasrDevVars\(webPort\)/);
+});
