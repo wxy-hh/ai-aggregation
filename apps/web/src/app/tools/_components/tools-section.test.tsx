@@ -16,6 +16,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
 import { ToolsSection } from './tools-section';
+import { TOOL_TEMPLATES } from './tool-templates';
 import { useAuthStore } from '@/stores/auth-store';
 import type { SanitizedAgentTool } from '@/lib/api/agent-tools';
 
@@ -673,9 +674,10 @@ describe('ToolsSection 我的工具板块', () => {
 
     expect(nameInput.value).toBe('飞书群机器人');
     expect(callNameInput.value).toBe('feishu_bot');
-    expect(descInput.value).toContain('当需要把消息、通知或查询结果推送到飞书群时调用此工具');
+    expect(descInput.value).toContain(TOOL_TEMPLATES.feishu_bot.description);
     expect(urlInput.value).toBe('');
-    // 参数已预置 text 参数
+    // 模板已预置可选 title 与必填 text 参数
+    expect(screen.getByDisplayValue('title')).toBeInTheDocument();
     expect(screen.getByDisplayValue('text')).toBeInTheDocument();
 
     // 5. 用户仅需填写真实 Webhook URL
@@ -688,14 +690,18 @@ describe('ToolsSection 我的工具板块', () => {
       userId: 'user_1',
       name: '飞书群机器人',
       callName: 'feishu_bot',
-      description: '当需要把消息、通知或查询结果推送到飞书群时调用此工具',
+      description: TOOL_TEMPLATES.feishu_bot.description,
       url: feishuWebhookUrl,
       method: 'POST',
       authHeaderName: null,
       hasAuthHeaderValue: false,
-      params: [{ name: 'text', type: 'string', required: true, description: '需要发送到飞书群的消息文本内容' }],
+      params: TOOL_TEMPLATES.feishu_bot.params,
       enabled: true,
       requiresApproval: true,
+      bodyTemplate: TOOL_TEMPLATES.feishu_bot.bodyTemplate,
+      signingMode: 'none',
+      hasSigningSecret: false,
+      requiredKeyword: null,
       createdAt: '2026-10-10T12:00:00.000Z',
       updatedAt: '2026-10-10T12:00:00.000Z',
     };
@@ -720,22 +726,19 @@ describe('ToolsSection 我的工具板块', () => {
           body: JSON.stringify({
             name: '飞书群机器人',
             callName: 'feishu_bot',
-            description: '当需要把消息、通知或查询结果推送到飞书群时调用此工具',
+            description: TOOL_TEMPLATES.feishu_bot.description,
             url: feishuWebhookUrl,
             method: 'POST',
             authHeaderName: null,
             authHeaderValue: null,
-            params: [
-              {
-                name: 'text',
-                type: 'string',
-                required: true,
-                description: '需要发送到飞书群的消息文本内容',
-              },
-            ],
+            params: TOOL_TEMPLATES.feishu_bot.params,
             enabled: true,
             // POST 工具默认需要用户确认（AGENT-HITL-ACTION / ADR-0041）
             requiresApproval: true,
+            bodyTemplate: TOOL_TEMPLATES.feishu_bot.bodyTemplate,
+            signingMode: 'none',
+            signingSecret: null,
+            requiredKeyword: null,
           }),
         })
       );
