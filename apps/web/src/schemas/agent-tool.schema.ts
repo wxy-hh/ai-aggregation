@@ -342,12 +342,123 @@ export interface SanitizedAgentTool {
   updatedAt: string | Date;
 }
 
+/** Webhook 探测结果三态等级（T2 / ADR-0100 决策 2） */
+export type WebhookProbeLevel = 'ok' | 'warning' | 'error';
+
+/** 带参试运行 sampleArgs 序列化后的 UTF-8 字节上限（64 KB） */
+const MAX_DRY_RUN_SAMPLE_ARGS_BYTES = 64 * 1024;
+
+/** 复用浏览器安全的 UTF-8 字节计数，避免在客户端打包时引入 Node Buffer */
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Webhook 工具带参试运行请求 Schema（T2 / ADR-0100 决策 2）
+ *
+ * 纪律：
+ * - 未传 toolId 且启用平台加签时必须填写加签密钥；
+ * - 传入 toolId 时允许 signingSecret 缺省，交由路由层按同 Origin 守卫决定是否复用库中密文。
+ */
+export const dryRunAgentToolSchema = z
+  .object({
+    toolId: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((val) => {
+        if (val === undefined) return undefined;
+        if (val === null) return null;
+        const trimmed = val.trim();
+        return trimmed === '' ? null : trimmed;
+      }),
+    url: webhookUrlSchema,
+    method: z
+      .enum(['GET', 'POST'], {
+        errorMap: () => ({ message: '请求方法仅支持 GET 或 POST' }),
+      })
+      .default('POST'),
+    authHeaderName: z
+      .string()
+      .trim()
+      .max(100, '鉴权头名称不能超过 100 个字符')
+      .optional()
+      .nullable(),
+    authHeaderValue: z
+      .string()
+      .max(2000, '鉴权头取值不能超过 2000 个字符')
+      .optional()
+      .nullable(),
+    bodyTemplate: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((val) => {
+        if (val === undefined) return undefined;
+        if (val === null) return null;
+        const trimmed = val.trim();
+        return trimmed === '' ? null : trimmed;
+      }),
+    signingMode: WebhookSigningModeEnum.optional().nullable().default('none'),
+    signingSecret: z
+      .string()
+      .max(512, '加签密钥长度不能超过 512 个字符')
+      .optional()
+      .nullable(),
+    requiredKeyword: z
+      .string()
+      .max(64, '自定义关键词长度不能超过 64 个字符')
+      .optional()
+      .nullable()
+      .transform((val) => {
+        if (val === undefined) return undefined;
+        if (val === null) return null;
+        const trimmed = val.trim();
+        return trimmed === '' ? null : trimmed;
+      }),
+    sampleArgs: z
+      .record(z.string(), z.unknown(), {
+        invalid_type_error: '试运行参数必须为 JSON 对象',
+      })
+      .default({}),
+  })
+  .superRefine((val, ctx) => {
+    refineAuthPairing(val, ctx);
+    refineWebhookProtocol(val, ctx, { requireSecretOnCreate: !val.toolId });
+
+    let serialized = '';
+    try {
+      serialized = JSON.stringify(val.sampleArgs);
+    } catch {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sampleArgs'],
+        message: '试运行参数无法序列化为合法 JSON',
+      });
+      return;
+    }
+
+    if (utf8Encoder.encode(serialized).length > MAX_DRY_RUN_SAMPLE_ARGS_BYTES) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sampleArgs'],
+        message: '试运行参数总体积不能超过 64 KB',
+      });
+    }
+  })
+  .transform((val) => ({
+    ...val,
+    signingMode: (val.signingMode || 'none') as WebhookSigningMode,
+  }));
+
+export type DryRunAgentToolInput = z.infer<typeof dryRunAgentToolSchema>;
+
 /**
  * Webhook 工具调用指标（API 响应契约，服务端聚合与前端消费共用）
  *
- * 口径（ADR-0080）：totalCalls 含待审批记录；successRate 与 avgDurationMs 的分母只取
- * 已结算记录（排除待审批，计入跳过与安全拦截）；lastErrorSummary 取最近一条已结算且
- * 非成功的记录。指标不可得与「该工具从未被调用」是两种不同事实，须分别呈现。
+ * 口径（ADR-0100 决策 2 局部取代 ADR-0080 §2）：
+ * - totalCalls 含全部记录（含 pending_approval 与 skipped）；
+ * - settledCalls 仅含实际已结算结果（success / failed / blocked），作为 successRate 与 avgDurationMs 分母；
+ * - lastErrorSummary 保留最近一条真实失败/拦截记录（failed / blocked）的中文摘要，不因已恢复抹零；
+ * - 是否处于当前故障态须由 hasActiveToolFailure 按 lastFailureAt > lastSuccessAt 判定。
  */
 export interface AgentToolStats {
   totalCalls: number;
@@ -355,4 +466,14 @@ export interface AgentToolStats {
   avgDurationMs: number | null;
   lastCalledAt: string | null;
   lastErrorSummary: string | null;
+  /** 已结算调次（success + failed + blocked，不含 pending_approval 与 skipped） */
+  settledCalls?: number;
+  /** 待用户确认的中间态数量（未出站） */
+  pendingCount?: number;
+  /** 因单轮调用上限跳过的数量（未出站） */
+  skippedCount?: number;
+  /** 最近一次 success 的 ISO 时间戳 */
+  lastSuccessAt?: string | null;
+  /** 最近一次 failed 或 blocked 的 ISO 时间戳 */
+  lastFailureAt?: string | null;
 }

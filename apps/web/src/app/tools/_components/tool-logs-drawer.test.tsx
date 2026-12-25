@@ -90,13 +90,14 @@ describe('ToolLogsDrawer 调用记录抽屉', () => {
     expect(screen.getByText(/自动化流水线触发器/)).toBeInTheDocument();
     expect(screen.getByText(/wh_trigger_ci/)).toBeInTheDocument();
 
-    // 健康概览指标
+    // 健康概览指标（pendingCount 缺省为 0 时不渲染「待确认」）
     await waitFor(() => {
       expect(screen.getByText(/18/)).toBeInTheDocument();
       expect(screen.getByText(/88.9%/)).toBeInTheDocument();
       expect(screen.getByText(/240ms/)).toBeInTheDocument();
       expect(screen.getByText(/连接超时/)).toBeInTheDocument();
     });
+    expect(screen.queryByText(/待确认/)).not.toBeInTheDocument();
 
     // 列表项明细
     expect(screen.getByText('POST')).toBeInTheDocument();
@@ -389,9 +390,9 @@ describe('ToolLogsDrawer 调用记录抽屉', () => {
     });
   });
 
-  it('准确渲染 business_error / keyword_missing / template_error 中文错误明细', async () => {
+  it('准确渲染 business_error / keyword_missing / template_error / payload_too_large 中文错误明细', async () => {
     mockFetchStats.mockResolvedValueOnce({
-      totalCalls: 3,
+      totalCalls: 4,
       successRate: 0,
       avgDurationMs: 20,
       lastCalledAt: '2026-10-10T15:30:00.000Z',
@@ -426,8 +427,17 @@ describe('ToolLogsDrawer 调用记录抽屉', () => {
           errorKind: 'template_error',
           createdAt: '2026-10-10T15:28:00.000Z',
         },
+        {
+          id: 'log_oversize',
+          method: 'POST',
+          statusCode: null,
+          durationMs: 3,
+          outcome: 'failed',
+          errorKind: 'payload_too_large',
+          createdAt: '2026-10-10T15:27:00.000Z',
+        },
       ],
-      total: 3,
+      total: 4,
       hasMore: false,
     });
 
@@ -437,6 +447,94 @@ describe('ToolLogsDrawer 调用记录抽屉', () => {
       expect(screen.getByText(/失败（上游业务报错）/)).toBeInTheDocument();
       expect(screen.getByText(/失败（未包含必填关键词）/)).toBeInTheDocument();
       expect(screen.getByText(/失败（请求体模板渲染失败）/)).toBeInTheDocument();
+      expect(screen.getByText(/失败（请求体超出大小上限）/)).toBeInTheDocument();
     });
+  });
+
+  it('pending_approval 与 skipped 分别渲染琥珀「待确认（未出站）」与灰「已跳过（达上限）」，零误标红叉', async () => {
+    mockFetchStats.mockResolvedValueOnce({
+      totalCalls: 5,
+      settledCalls: 2,
+      pendingCount: 2,
+      skippedCount: 1,
+      successRate: 50,
+      avgDurationMs: 120,
+      lastCalledAt: '2026-10-10T15:30:00.000Z',
+      lastSuccessAt: '2026-10-10T15:30:00.000Z',
+      lastFailureAt: '2026-10-10T15:20:00.000Z',
+      lastErrorSummary: 'HTTP 500 错误',
+    });
+    mockFetchLogs.mockResolvedValueOnce({
+      logs: [
+        {
+          id: 'log_pending',
+          method: 'POST',
+          statusCode: null,
+          durationMs: 0,
+          outcome: 'pending_approval',
+          errorKind: null,
+          createdAt: '2026-10-10T15:31:00.000Z',
+        },
+        {
+          id: 'log_skipped',
+          method: 'POST',
+          statusCode: null,
+          durationMs: 0,
+          outcome: 'skipped',
+          errorKind: null,
+          createdAt: '2026-10-10T15:30:00.000Z',
+        },
+        {
+          id: 'log_blocked',
+          method: 'POST',
+          statusCode: 403,
+          durationMs: 2,
+          outcome: 'blocked',
+          errorKind: 'blocked',
+          createdAt: '2026-10-10T15:25:00.000Z',
+        },
+        {
+          id: 'log_ok',
+          method: 'POST',
+          statusCode: 200,
+          durationMs: 95,
+          outcome: 'success',
+          errorKind: null,
+          createdAt: '2026-10-10T15:24:00.000Z',
+        },
+        {
+          id: 'log_fail',
+          method: 'POST',
+          statusCode: 500,
+          durationMs: 140,
+          outcome: 'failed',
+          errorKind: 'http_error',
+          createdAt: '2026-10-10T15:20:00.000Z',
+        },
+      ],
+      total: 5,
+      hasMore: false,
+    });
+
+    render(<ToolLogsDrawer open={true} onOpenChange={onOpenChange} tool={mockTool} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tool-logs-health')).toHaveTextContent('2');
+      expect(screen.getByText(/另有 2 次待确认/)).toBeInTheDocument();
+      expect(screen.getByText('待确认（未出站）')).toBeInTheDocument();
+      expect(screen.getByText('已跳过（达上限）')).toBeInTheDocument();
+      expect(screen.getByText('安全拦截')).toBeInTheDocument();
+      expect(screen.getByText('成功')).toBeInTheDocument();
+      expect(screen.getByText(/失败（HTTP 500 错误）/)).toBeInTheDocument();
+    });
+
+    // 状态码配色：200 绿底，500 红底，403（blocked 非 failed）灰底；仅真正 failed 的 1 条渲染「失败（」
+    expect(screen.getByText('200')).toHaveClass('bg-emerald-50');
+    expect(screen.getByText('500')).toHaveClass('bg-rose-50');
+    expect(screen.getByText('403')).toHaveClass('bg-slate-100');
+    expect(screen.getAllByText(/失败（/)).toHaveLength(1);
+    // 已恢复（lastFailureAt < lastSuccessAt）不渲染顶部红条；pending/skipped 不误标「失败」
+    expect(screen.queryByText(/最近失败原因/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/调用失败/)).not.toBeInTheDocument();
   });
 });

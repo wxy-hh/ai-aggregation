@@ -5,9 +5,9 @@
  * - POST /api/agent-tools/[id]/test：对指定工具登记的 URL 进行握手级连通性探测
  * - 鉴权要求：必须登录，且仅允许探测属于自己的工具（越权或不存在返回 404）
  * - 限流控制：FEATURE_RATE_LIMITS.agentToolsTest（每用户每分钟 10 次）
- * - 连通性判据：
- *   - 任何 HTTP 响应（含 4xx/5xx）均判定为可达，返回 { reachable: true, statusCode, durationMs }
- *   - 网络层失败返回 { reachable: false, reason }（DNS 解析失败/连接超时/TLS 错误/命中黑名单/重定向被拒）
+ * - 连通性与三态分级判据（T2 / ADR-0100 决策 2）：
+ *   - reachable 保留网络层可达语义（非 3xx HTTP 响应为 true）
+ *   - level 分级：2xx 无业务错为 ok；400/401/403/405/415/422 为 warning；2xx 业务错/404/5xx/网络失败为 error
  * - 纪律：握手探测不落审计表（不是 agent 真实调用）
  */
 

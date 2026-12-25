@@ -26,9 +26,7 @@ import {
   Loader2,
   Variable,
   History,
-  Activity,
   AlertTriangle,
-  Clock,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -40,6 +38,11 @@ import {
   type ProbeConnectionResult,
   type AgentToolStats,
 } from '@/lib/api/agent-tools';
+import {
+  hasActiveToolFailure,
+  resolveProbeLevel,
+  resolveToolMetricCounts,
+} from '@/lib/webhook/tool-metrics-view';
 import { extractHostname } from './tools-utils';
 
 interface ToolCardProps {
@@ -48,8 +51,10 @@ interface ToolCardProps {
   onDelete: (tool: SanitizedAgentTool) => void;
   onToggleEnabled: (tool: SanitizedAgentTool, nextEnabled: boolean) => Promise<void>;
   onViewLogs?: (tool: SanitizedAgentTool) => void;
+  /** 从握手探测琥珀警示态快捷跳转至编辑抽屉并聚焦「带参试运行」面板 */
+  onDryRun?: (tool: SanitizedAgentTool) => void;
   /**
-   * 该工具的调用指标（ADR-0080：由列表接口随列表一次下发）。
+   * 该工具的调用指标（ADR-0100 决策 2 / ADR-0080：由列表接口随列表一次下发）。
    *
    * - `undefined`：**指标不可得**（聚合失败）——显示「指标暂不可用」；
    * - 对象：指标快照，其中 `totalCalls === 0` 表示该工具从未被调用 —— 显示「暂无调用数据」。
@@ -65,14 +70,17 @@ export function ToolCard({
   onDelete,
   onToggleEnabled,
   onViewLogs,
+  onDryRun,
   initialStats,
 }: ToolCardProps) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProbeConnectionResult | null>(null);
   const [isToggling, setIsToggling] = useState(false);
 
-  // 工具调用统计观测指标（工单 03 · ADR-0080）：随列表一次下发，卡片不再自行取数
+  // 工具调用统计观测指标（工单 03 · ADR-0080 / ADR-0100）：随列表一次下发，卡片不再自行取数
   const stats = initialStats;
+  const metricCounts = stats ? resolveToolMetricCounts(stats) : null;
+  const probeLevel = testResult ? resolveProbeLevel(testResult) : null;
 
   const hostname = extractHostname(tool.url);
   const paramCount = Array.isArray(tool.params) ? tool.params.length : 0;
@@ -97,7 +105,9 @@ export function ToolCard({
     } catch {
       setTestResult({
         reachable: false,
+        level: 'error',
         reason: '测试请求失败，请稍后重试',
+        message: '测试请求失败，请稍后重试',
       });
     } finally {
       setTesting(false);
@@ -191,13 +201,22 @@ export function ToolCard({
               <AlertTriangle className="h-3 w-3 shrink-0" />
               指标暂不可用
             </span>
-          ) : stats.totalCalls > 0 ? (
+          ) : stats.totalCalls > 0 && metricCounts ? (
             <>
               <span
                 data-testid="tool-metrics-badge"
                 className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700 dark:bg-white/[0.08] dark:text-slate-300"
               >
-                调用 <span className="font-mono font-semibold ml-0.5">{stats.totalCalls}</span> 次
+                已执行 <span className="font-mono font-semibold mx-0.5">{metricCounts.settledCalls}</span> 次
+                {metricCounts.pendingCount > 0 ? (
+                  <span className="ml-1 text-amber-700 dark:text-amber-300">
+                    （另有 {metricCounts.pendingCount} 次待确认）
+                  </span>
+                ) : metricCounts.settledCalls === 0 && metricCounts.skippedCount > 0 ? ( // qa-mutate-ignore: totalCalls>0 且无 settled/pending 时 skippedCount 必 >0，>0 与 >=0 等价
+                  <span className="ml-1 text-slate-500 dark:text-slate-400">
+                    （另有 {metricCounts.skippedCount} 次已跳过）
+                  </span>
+                ) : null}
               </span>
 
               {stats.successRate !== null && (
@@ -221,7 +240,7 @@ export function ToolCard({
                 </span>
               )}
 
-              {stats.lastErrorSummary && (
+              {hasActiveToolFailure(stats) && stats.lastErrorSummary && (
                 <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 font-medium text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   最近失败：{stats.lastErrorSummary}
@@ -235,31 +254,60 @@ export function ToolCard({
           )}
         </div>
 
-        {/* 测试结果行内反馈 */}
-        {testResult && (
+        {/* 测试结果行内反馈（三态分级：ok 绿 / warning 琥珀 / error 红） */}
+        {testResult && probeLevel && (
           <div
+            data-testid="tool-probe-result"
+            data-level={probeLevel}
             className={cn(
-              'mt-3 flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium',
-              testResult.reachable
+              'mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-medium',
+              probeLevel === 'ok'
                 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
-                : 'bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-300'
+                : probeLevel === 'warning'
+                  ? 'bg-amber-50 text-amber-800 dark:bg-amber-950/30 dark:text-amber-300'
+                  : 'bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-300'
             )}
           >
-            {testResult.reachable ? (
-              <>
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                <span>
-                  连通成功 · HTTP {testResult.statusCode ?? 200} · 耗时{' '}
-                  {testResult.durationMs ?? 0}ms
-                </span>
-              </>
-            ) : (
-              <>
-                <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                <span className="truncate" title={testResult.reason}>
-                  连通失败：{testResult.reason || '网络无法连通'}
-                </span>
-              </>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              {probeLevel === 'ok' ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    连通正常 · HTTP {testResult.statusCode ?? 200} · 耗时{' '}
+                    {testResult.durationMs ?? 0}ms
+                  </span>
+                </>
+              ) : probeLevel === 'warning' ? (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="break-words">
+                    {testResult.message ||
+                      `地址可达（HTTP ${testResult.statusCode ?? ''}），建议改用带参试运行验证`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span
+                    className="break-words"
+                    title={testResult.message || testResult.reason}
+                  >
+                    连通失败：{testResult.message || testResult.reason || '网络无法连通'}
+                  </span>
+                </>
+              )}
+            </div>
+
+            {probeLevel === 'warning' && onDryRun && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onDryRun(tool)}
+                className="h-11 min-h-[44px] shrink-0 rounded-xl border-amber-300/80 bg-white/90 px-3 text-xs font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-200 dark:hover:bg-amber-900/50"
+              >
+                去试运行
+              </Button>
             )}
           </div>
         )}

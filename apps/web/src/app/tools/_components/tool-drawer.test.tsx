@@ -16,6 +16,7 @@ import type { SanitizedAgentTool } from '@/lib/api/agent-tools';
 
 const mockCreateAgentTool = vi.fn();
 const mockUpdateAgentTool = vi.fn();
+const mockDryRunAgentTool = vi.fn();
 
 vi.mock('@/lib/api/agent-tools', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/agent-tools')>();
@@ -23,6 +24,7 @@ vi.mock('@/lib/api/agent-tools', async (importOriginal) => {
     ...actual,
     createAgentTool: (...args: unknown[]) => mockCreateAgentTool(...args),
     updateAgentTool: (...args: unknown[]) => mockUpdateAgentTool(...args),
+    dryRunAgentTool: (...args: unknown[]) => mockDryRunAgentTool(...args),
   };
 });
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -215,5 +217,190 @@ describe('ToolDrawer：调用前需要我确认开关 (TC11)', () => {
       signingMode: 'none',
       signingSecret: null,
     });
+  });
+
+  it('7. 抽屉统一以「带参试运行」取代原无参握手测试，支持新建草稿直跑与脱敏预览展示', async () => {
+    mockDryRunAgentTool.mockResolvedValueOnce({
+      ok: true,
+      statusCode: 200,
+      durationMs: 42,
+      errorKind: null,
+      summary: '调用成功 (HTTP 200)',
+      businessError: null,
+      requestPreview: {
+        method: 'POST',
+        url: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo?token=***',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{\n  "text": "告警：测试"\n}',
+      },
+      responsePreview: '{\n  "code": 0\n}',
+      responseTruncated: false,
+    });
+
+    render(
+      <ToolDrawer
+        open
+        onOpenChange={vi.fn()}
+        tool={null}
+        initialTemplate={TOOL_TEMPLATES.feishu_bot}
+        onSaved={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '测试连接' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('tool-dry-run-panel')).toBeInTheDocument();
+    expect(screen.getByText(/不写入调用日志/)).toBeInTheDocument();
+
+    fireEvent.change(
+      screen.getByPlaceholderText(TOOL_TEMPLATES.feishu_bot.urlPlaceholder),
+      { target: { value: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo' } }
+    );
+    fireEvent.change(screen.getByLabelText('试运行参数 text'), {
+      target: { value: '告警：测试' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '立即试运行' }));
+
+    await waitFor(() => expect(mockDryRunAgentTool).toHaveBeenCalledTimes(1));
+    expect(mockDryRunAgentTool.mock.calls[0][0]).toMatchObject({
+      url: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo',
+      method: 'POST',
+      sampleArgs: { text: '告警：测试' },
+    });
+    expect(await screen.findByText(/试运行成功 · HTTP 200 · 耗时 42ms/)).toBeInTheDocument();
+    expect(screen.getByText(/token=\*\*\*/)).toBeInTheDocument();
+    expect(screen.getByText(/"code": 0/)).toBeInTheDocument();
+  });
+
+  it('8. 编辑态试运行透传 toolId 与 undefined 凭证复用服务端密文，业务错误显式标红且支持 initialFocusDryRun', async () => {
+    const editedTool: SanitizedAgentTool = {
+      id: 'tool-edit-dry',
+      userId: 'user-1',
+      name: '钉钉告警',
+      callName: 'ding_alert',
+      description: '发送告警',
+      url: 'https://oapi.dingtalk.com/robot/send?access_token=saved',
+      method: 'POST',
+      authHeaderName: 'Authorization',
+      hasAuthHeaderValue: true,
+      params: [
+        { name: 'count', type: 'number', required: false, description: '数量' },
+        { name: 'urgent', type: 'boolean', required: false, description: '加急' },
+      ],
+      enabled: true,
+      requiresApproval: true,
+      signingMode: 'dingtalk_hmac',
+      hasSigningSecret: true,
+      createdAt: '2026-12-22T00:00:00.000Z',
+      updatedAt: '2026-12-22T00:00:00.000Z',
+    };
+
+    mockDryRunAgentTool.mockResolvedValueOnce({
+      ok: false,
+      statusCode: 200,
+      durationMs: 55,
+      errorKind: 'business_error',
+      summary: '钉钉机器人安全校验未通过',
+      businessError: { code: 310000, friendlyReason: '钉钉机器人安全校验未通过' },
+      requestPreview: {
+        method: 'POST',
+        url: 'https://oapi.dingtalk.com/robot/send?access_token=***',
+        headers: { Authorization: '***' },
+        body: '{\n  "count": 3,\n  "urgent": true\n}',
+      },
+      responsePreview: '{"errcode":310000}',
+      responseTruncated: false,
+    });
+
+    render(
+      <ToolDrawer
+        open
+        onOpenChange={vi.fn()}
+        tool={editedTool}
+        initialFocusDryRun={true}
+        onSaved={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '测试连接' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('试运行参数 count'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('switch', { name: '试运行参数 urgent' }));
+    fireEvent.click(screen.getByRole('button', { name: '立即试运行' }));
+
+    await waitFor(() => expect(mockDryRunAgentTool).toHaveBeenCalledTimes(1));
+    expect(mockDryRunAgentTool.mock.calls[0][0]).toMatchObject({
+      toolId: 'tool-edit-dry',
+      authHeaderValue: undefined,
+      signingSecret: undefined,
+      sampleArgs: { count: 3, urgent: true },
+    });
+    expect(await screen.findByText(/试运行失败：钉钉机器人安全校验未通过/)).toBeInTheDocument();
+    expect(screen.getByText(/业务错误码 310000/)).toBeInTheDocument();
+  });
+
+  it('9. initialFocusDryRun 仅在抽屉打开且标记为 true 时滚动定位；必填 boolean 未拨动默认传 false', async () => {
+    const scrollSpy = vi.fn();
+    const origScroll = Element.prototype.scrollIntoView;
+    const origRaf = window.requestAnimationFrame;
+    Element.prototype.scrollIntoView = scrollSpy;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+
+    try {
+      const boolTool: SanitizedAgentTool = {
+        id: 'tool-bool-dry',
+        userId: 'user-1',
+        name: '布尔工具',
+        callName: 'bool_tool',
+        description: '布尔参数测试',
+        url: 'https://api.example.com/bool',
+        method: 'POST',
+        authHeaderName: null,
+        hasAuthHeaderValue: false,
+        params: [{ name: 'confirm', type: 'boolean', required: true, description: '确认' }],
+        enabled: true,
+        requiresApproval: true,
+        createdAt: '2026-12-22T00:00:00.000Z',
+        updatedAt: '2026-12-22T00:00:00.000Z',
+      };
+
+      // open=true 但未传 initialFocusDryRun -> 不滚动
+      const { rerender } = render(
+        <ToolDrawer open onOpenChange={vi.fn()} tool={boolTool} onSaved={vi.fn()} />
+      );
+      expect(scrollSpy).not.toHaveBeenCalled();
+
+      // open=false 且 initialFocusDryRun=true -> 不滚动
+      rerender(
+        <ToolDrawer open={false} onOpenChange={vi.fn()} tool={boolTool} initialFocusDryRun onSaved={vi.fn()} />
+      );
+      expect(scrollSpy).not.toHaveBeenCalled();
+
+      // open=true 且 initialFocusDryRun=true -> 触发滚动 1 次
+      rerender(
+        <ToolDrawer open onOpenChange={vi.fn()} tool={boolTool} initialFocusDryRun onSaved={vi.fn()} />
+      );
+      await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
+
+      // 必填 boolean 参数未拨动开关时应显式传 false
+      mockDryRunAgentTool.mockResolvedValueOnce({
+        ok: true,
+        statusCode: 200,
+        durationMs: 12,
+        errorKind: null,
+        summary: '调用成功 (HTTP 200)',
+        businessError: null,
+        requestPreview: { method: 'POST', url: boolTool.url, headers: {}, body: '{"confirm":false}' },
+        responsePreview: 'ok',
+        responseTruncated: false,
+      });
+      fireEvent.click(screen.getByRole('button', { name: '立即试运行' }));
+      await waitFor(() => expect(mockDryRunAgentTool).toHaveBeenCalledTimes(1));
+      expect(mockDryRunAgentTool.mock.calls[0][0].sampleArgs).toEqual({ confirm: false });
+    } finally {
+      Element.prototype.scrollIntoView = origScroll;
+      window.requestAnimationFrame = origRaf;
+    }
   });
 });

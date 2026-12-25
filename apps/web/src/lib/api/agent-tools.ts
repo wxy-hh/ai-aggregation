@@ -15,9 +15,16 @@ import type {
   WebhookParamItem,
   AgentToolStats,
   WebhookSigningMode,
+  WebhookProbeLevel,
 } from '@/schemas/agent-tool.schema';
 
-export type { SanitizedAgentTool, WebhookParamItem, AgentToolStats, WebhookSigningMode };
+export type {
+  SanitizedAgentTool,
+  WebhookParamItem,
+  AgentToolStats,
+  WebhookSigningMode,
+  WebhookProbeLevel,
+};
 export type AgentToolParamItem = WebhookParamItem;
 
 export interface CreateAgentToolDto {
@@ -64,6 +71,42 @@ export interface ProbeConnectionResult {
   statusCode?: number;
   durationMs?: number;
   reason?: string;
+  /** 三态分级（T2 / ADR-0100 决策 2） */
+  level?: WebhookProbeLevel;
+  /** 面向用户的中文结果提示 */
+  message?: string;
+}
+
+/** 带参试运行请求载荷 */
+export interface DryRunAgentToolDto {
+  toolId?: string | null;
+  url: string;
+  method: 'GET' | 'POST';
+  authHeaderName?: string | null;
+  authHeaderValue?: string | null;
+  bodyTemplate?: string | null;
+  signingMode?: WebhookSigningMode | null;
+  signingSecret?: string | null;
+  requiredKeyword?: string | null;
+  sampleArgs?: Record<string, unknown>;
+}
+
+/** 带参试运行响应结果（脱敏预览 + 状态判据） */
+export interface WebhookDryRunResult {
+  ok: boolean;
+  statusCode: number | null;
+  durationMs: number;
+  errorKind: string | null;
+  summary: string;
+  businessError: { code: number; friendlyReason: string } | null;
+  requestPreview: {
+    method: 'GET' | 'POST';
+    url: string;
+    headers: Record<string, string>;
+    body: string | null;
+  };
+  responsePreview: string;
+  responseTruncated: boolean;
 }
 
 /**
@@ -239,16 +282,49 @@ export async function testAgentToolConnection(id: string): Promise<ProbeConnecti
 
   if (!response.ok) {
     if (response.status === 429) {
+      const message = '操作过于频繁，请稍后再试';
       return {
         reachable: false,
-        reason: '操作过于频繁，请稍后再试',
+        level: 'error',
+        reason: message,
+        message,
       };
     }
     const payload = await response.json().catch(() => ({ error: '测试连接失败' }));
+    const message = payload.error || '测试连接失败，请稍后重试';
     return {
       reachable: false,
-      reason: payload.error || '测试连接失败，请稍后重试',
+      level: 'error',
+      reason: message,
+      message,
     };
+  }
+
+  const result = await response.json();
+  return result.data;
+}
+
+/**
+ * 发起配置期带参试运行（T2 / ADR-0100 决策 2：不写入业务审计表）。
+ */
+export async function dryRunAgentTool(dto: DryRunAgentToolDto): Promise<WebhookDryRunResult> {
+  const response = await authFetch('/api/agent-tools/dry-run', {
+    method: 'POST',
+    body: JSON.stringify(dto),
+  });
+
+  if (!response.ok) {
+    if (response.status === 429) {
+      throw new AgentToolApiError('试运行过于频繁，请稍后再试', 429, 'TOO_MANY_REQUESTS');
+    }
+    const payload = await response.json().catch(() => ({ error: '试运行失败' }));
+    const fieldErrors = payload.details?.errors as Record<string, string[]> | undefined;
+    throw new AgentToolApiError(
+      payload.error || '试运行失败，请稍后重试',
+      response.status,
+      payload.errorCode,
+      fieldErrors
+    );
   }
 
   const result = await response.json();

@@ -14,7 +14,6 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  X,
   RefreshCw,
   Clock,
   Activity,
@@ -22,6 +21,7 @@ import {
   CheckCircle2,
   XCircle,
   ShieldAlert,
+  MinusCircle,
   Loader2,
   Calendar,
 } from 'lucide-react';
@@ -42,6 +42,10 @@ import {
   type AgentToolStats,
   type AgentToolLogItem,
 } from '@/lib/api/agent-tools';
+import {
+  hasActiveToolFailure,
+  resolveToolMetricCounts,
+} from '@/lib/webhook/tool-metrics-view';
 
 interface ToolLogsDrawerProps {
   open: boolean;
@@ -59,6 +63,7 @@ function formatErrorDetail(log: AgentToolLogItem): string {
   if (log.errorKind === 'business_error') return '上游业务报错';
   if (log.errorKind === 'keyword_missing') return '未包含必填关键词';
   if (log.errorKind === 'template_error') return '请求体模板渲染失败';
+  if (log.errorKind === 'payload_too_large') return '请求体超出大小上限';
   if (log.statusCode && log.statusCode >= 400) return `HTTP ${log.statusCode} 错误`;
   if (log.errorKind === 'http_error') return '接口响应异常';
   return '调用失败';
@@ -90,9 +95,10 @@ export function ToolLogsDrawer({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // 抽屉自取最新指标；自取返回前先用列表快照铺底（ADR-0080），
+  // 抽屉自取最新指标；自取返回前先用列表快照铺底（ADR-0080 / ADR-0100），
   // 使抽屉首屏与卡片同源，不出现「-」空档
   const shownStats = stats ?? initialStats ?? null;
+  const shownCounts = shownStats ? resolveToolMetricCounts(shownStats) : null;
 
   // 自取请求序号：只有最后一次请求的结果才允许落地，
   // 否则快速切换工具时，上一轮 in-flight 响应会串显到新工具上
@@ -196,10 +202,15 @@ export function ToolLogsDrawer({
                 data-testid="tool-logs-health"
                 className="rounded-xl bg-white p-3 shadow-xs dark:bg-white/[0.04]"
               >
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">调用总数</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">已执行次数</div>
                 <div className="mt-1 font-mono text-base font-bold text-slate-900 dark:text-white">
-                  {shownStats ? shownStats.totalCalls : '-'}
+                  {shownCounts ? shownCounts.settledCalls : '-'}
                 </div>
+                {shownCounts && shownCounts.pendingCount > 0 && (
+                  <div className="mt-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                    另有 {shownCounts.pendingCount} 次待确认
+                  </div>
+                )}
               </div>
 
               <div className="rounded-xl bg-white p-3 shadow-xs dark:bg-white/[0.04]">
@@ -221,7 +232,7 @@ export function ToolLogsDrawer({
               </div>
             </div>
 
-            {shownStats?.lastErrorSummary && (
+            {shownStats && hasActiveToolFailure(shownStats) && shownStats.lastErrorSummary && (
               <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span>最近失败原因：{shownStats.lastErrorSummary}</span>
@@ -256,8 +267,11 @@ export function ToolLogsDrawer({
               <div className="space-y-2">
                 {logs.map((log) => {
                   const isSuccess = log.outcome === 'success';
+                  const isPending = log.outcome === 'pending_approval';
+                  const isSkipped = log.outcome === 'skipped';
                   const isBlocked = log.outcome === 'blocked';
-                  const errorReason = !isSuccess ? formatErrorDetail(log) : null;
+                  const isFailed = !isSuccess && !isPending && !isSkipped && !isBlocked;
+                  const errorReason = isFailed ? formatErrorDetail(log) : null;
 
                   return (
                     <div
@@ -283,7 +297,9 @@ export function ToolLogsDrawer({
                               'font-mono text-xs font-semibold px-1.5 py-0.5 rounded',
                               isSuccess
                                 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                                : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                                : isFailed
+                                  ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
                             )}
                           >
                             {log.statusCode}
@@ -301,6 +317,16 @@ export function ToolLogsDrawer({
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                             <CheckCircle2 className="h-3 w-3" />
                             成功
+                          </span>
+                        ) : isPending ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                            <Clock className="h-3 w-3" />
+                            待确认（未出站）
+                          </span>
+                        ) : isSkipped ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            <MinusCircle className="h-3 w-3" />
+                            已跳过（达上限）
                           </span>
                         ) : isBlocked ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">

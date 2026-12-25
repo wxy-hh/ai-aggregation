@@ -79,6 +79,7 @@ export function ToolsSection() {
   // 表单抽屉状态
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [editingTool, setEditingTool] = useState<SanitizedAgentTool | null>(null);
+  const [focusDryRunOnOpen, setFocusDryRunOnOpen] = useState(false); // qa-mutate-ignore: 打开编辑/试运行回调均会显式覆盖该状态
 
   // 调用记录抽屉状态（工单 03）
   const [logsTool, setLogsTool] = useState<SanitizedAgentTool | null>(null);
@@ -176,6 +177,16 @@ export function ToolsSection() {
     setEditingTool(tool);
     setSelectedTemplate(null);
     setSelectedCurlPrefill(null);
+    setFocusDryRunOnOpen(false);
+    setIsDrawerOpen(true);
+  };
+
+  // 从卡片探测琥珀警示态直达编辑抽屉并聚焦「带参试运行」面板
+  const handleOpenDryRun = (tool: SanitizedAgentTool) => {
+    setEditingTool(tool);
+    setSelectedTemplate(null);
+    setSelectedCurlPrefill(null);
+    setFocusDryRunOnOpen(true);
     setIsDrawerOpen(true);
   };
 
@@ -205,9 +216,14 @@ export function ToolsSection() {
       ...(prev ?? {}),
       [savedTool.id]: {
         totalCalls: 0,
+        settledCalls: 0,
+        pendingCount: 0,
+        skippedCount: 0,
         successRate: null,
         avgDurationMs: null,
         lastCalledAt: null,
+        lastSuccessAt: null,
+        lastFailureAt: null,
         lastErrorSummary: null,
       },
     }));
@@ -393,6 +409,7 @@ export function ToolsSection() {
                   onDelete={(t) => setDeletingTool(t)}
                   onToggleEnabled={handleToggleEnabled}
                   onViewLogs={(t) => setLogsTool(t)}
+                  onDryRun={handleOpenDryRun}
                 />
               ))}
             </div>
@@ -413,10 +430,14 @@ export function ToolsSection() {
       {/* 新增 / 编辑抽屉 */}
       <ToolDrawer
         open={isDrawerOpen}
-        onOpenChange={setIsDrawerOpen}
+        onOpenChange={(open) => {
+          setIsDrawerOpen(open);
+          if (!open) setFocusDryRunOnOpen(false); // qa-mutate-ignore: 下次打开编辑/试运行均会显式设置该标记，等价防御复位
+        }}
         tool={editingTool}
         initialTemplate={selectedTemplate}
         initialPrefill={selectedCurlPrefill}
+        initialFocusDryRun={focusDryRunOnOpen}
         onSaved={handleToolSaved}
       />
 

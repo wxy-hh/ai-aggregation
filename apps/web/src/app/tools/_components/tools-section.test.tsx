@@ -536,12 +536,18 @@ describe('ToolsSection 我的工具板块', () => {
 
     const testBtn = screen.getByRole('button', { name: '测试连接' });
 
-    // 1. 成功态
+    // 1. 成功态（ok）
     fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           success: true,
-          data: { reachable: true, statusCode: 200, durationMs: 42 },
+          data: {
+            reachable: true,
+            statusCode: 200,
+            durationMs: 42,
+            level: 'ok',
+            message: '地址可达且响应正常',
+          },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
@@ -550,15 +556,70 @@ describe('ToolsSection 我的工具板块', () => {
     fireEvent.click(testBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/连通成功 · HTTP 200 · 耗时 42ms/)).toBeInTheDocument();
+      expect(screen.getByText(/连通正常 · HTTP 200 · 耗时 42ms/)).toBeInTheDocument();
     });
 
-    // 2. 失败态
+    // 2. 琥珀态（405）：提供「去试运行」直达编辑抽屉并触发滚动定位；普通编辑与关闭复位均不误触发滚动
+    const scrollSpy = vi.fn();
+    const origScroll = Element.prototype.scrollIntoView;
+    const origRaf = window.requestAnimationFrame;
+    Element.prototype.scrollIntoView = scrollSpy;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+
+    try {
+      // 普通编辑不触发聚焦试运行滚动
+      fireEvent.click(screen.getByRole('button', { name: /编辑 天气查询助手/ }));
+      expect(await screen.findByTestId('tool-dry-run-panel')).toBeInTheDocument();
+      expect(scrollSpy).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+      fetchSpy.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              reachable: true,
+              statusCode: 405,
+              durationMs: 25,
+              level: 'warning',
+              message: '地址可达（HTTP 405），建议改用带参试运行验证',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      fireEvent.click(testBtn);
+      const goDryRunBtn = await screen.findByRole('button', { name: '去试运行' });
+      fireEvent.click(goDryRunBtn);
+      expect(await screen.findByTestId('tool-dry-run-panel')).toBeInTheDocument();
+      await waitFor(() => expect(scrollSpy).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+      // 关闭抽屉后再点普通编辑，聚焦标记必须已复位，不再滚动
+      fireEvent.click(screen.getByRole('button', { name: /编辑 天气查询助手/ }));
+      expect(await screen.findByTestId('tool-dry-run-panel')).toBeInTheDocument();
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    } finally {
+      Element.prototype.scrollIntoView = origScroll;
+      window.requestAnimationFrame = origRaf;
+    }
+
+    // 3. 失败态
     fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
           success: true,
-          data: { reachable: false, reason: '目标服务器连接超时' },
+          data: {
+            reachable: false,
+            level: 'error',
+            reason: '目标服务器连接超时',
+            message: '目标服务器连接超时',
+          },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
@@ -570,7 +631,7 @@ describe('ToolsSection 我的工具板块', () => {
       expect(screen.getByText(/连通失败：目标服务器连接超时/)).toBeInTheDocument();
     });
 
-    // 3. 429 限流态
+    // 4. 429 限流态
     fetchSpy.mockResolvedValueOnce(
       new Response(
         JSON.stringify({

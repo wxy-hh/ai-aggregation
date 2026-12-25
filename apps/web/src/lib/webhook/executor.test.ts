@@ -24,7 +24,7 @@ import type { ClientRequestArgs } from 'node:http';
 import type { UserWebhookTool, WebhookHttpMethod } from '@repo/db';
 import { encryptWebhookSecret } from '@/lib/crypto';
 import { ToolError } from '@/lib/agent/tool-error';
-import { executeWebhookTool, probeWebhookConnection } from './executor';
+import { dryRunWebhookTool, executeWebhookTool, probeWebhookConnection } from './executor';
 
 const TEST_SECRET_KEY = crypto.randomBytes(32).toString('hex');
 
@@ -1058,7 +1058,7 @@ describe('Webhook 执行器与探测测试', () => {
   });
 
   describe('握手级连通性探测 probeWebhookConnection', () => {
-    it('HTTP 200 返回 reachable: true', async () => {
+    it('HTTP 200 无业务错返回 reachable: true 且 level: ok', async () => {
       mocks.setResponseConfig({
         statusCode: 200,
         body: 'pong',
@@ -1067,27 +1067,55 @@ describe('Webhook 执行器与探测测试', () => {
       const result = await probeWebhookConnection('https://api.example.com/health');
 
       expect(result.reachable).toBe(true);
+      expect(result.level).toBe('ok');
+      expect(result.message).toContain('可达');
       if (result.reachable) {
         expect(result.statusCode).toBe(200);
         expect(typeof result.durationMs).toBe('number');
       }
     });
 
-    it('HTTP 4xx / 5xx 依然判定为可达', async () => {
+    it('HTTP 200 包裹三平台业务错误码时判为 level: error 并输出中文业务原因', async () => {
       mocks.setResponseConfig({
-        statusCode: 403,
-        body: 'forbidden',
+        statusCode: 200,
+        body: JSON.stringify({ errcode: 300001, errmsg: 'invalid token' }),
       });
 
-      const result = await probeWebhookConnection('https://api.example.com/protected');
+      const result = await probeWebhookConnection(
+        'https://oapi.dingtalk.com/robot/send?access_token=bad'
+      );
 
       expect(result.reachable).toBe(true);
-      if (result.reachable) {
-        expect(result.statusCode).toBe(403);
+      expect(result.level).toBe('error');
+      expect(result.message).toContain('AccessToken');
+    });
+
+    it('HTTP 400/401/403/405/415/422 判定可达但为 level: warning 并引导带参试运行', async () => {
+      for (const statusCode of [400, 401, 403, 405, 415, 422]) {
+        mocks.setResponseConfig({ statusCode, body: 'method not allowed' });
+        const result = await probeWebhookConnection('https://api.example.com/protected');
+
+        expect(result.reachable).toBe(true);
+        expect(result.level).toBe('warning');
+        expect(result.message).toContain('带参试运行');
+        if (result.reachable) {
+          expect(result.statusCode).toBe(statusCode);
+        }
       }
     });
 
-    it('DNS 解析失败返回对应 reason', async () => {
+    it('HTTP 404/5xx/429 判定可达但为 level: error', async () => {
+      for (const statusCode of [404, 429, 500, 502]) {
+        mocks.setResponseConfig({ statusCode, body: 'error' });
+        const result = await probeWebhookConnection('https://api.example.com/missing');
+
+        expect(result.reachable).toBe(true);
+        expect(result.level).toBe('error');
+        expect(result.message).toContain(`HTTP ${statusCode}`);
+      }
+    });
+
+    it('DNS 解析失败返回对应 reason 与 level: error', async () => {
       mocks.dnsLookupMock.mockImplementation((_hostname, options, callback) => {
         const cb = (typeof options === 'function' ? options : callback) as (
           err: Error | null
@@ -1100,12 +1128,14 @@ describe('Webhook 执行器与探测测试', () => {
       const result = await probeWebhookConnection('https://invalid-host.com/ping');
 
       expect(result.reachable).toBe(false);
+      expect(result.level).toBe('error');
       if (!result.reachable) {
         expect(result.reason).toBe('DNS 解析失败');
+        expect(result.message).toBe('DNS 解析失败');
       }
     });
 
-    it('DNS 解析命中内网黑名单返回对应 reason', async () => {
+    it('DNS 解析命中内网黑名单返回对应 reason 与 level: error', async () => {
       mocks.dnsLookupMock.mockImplementation((_hostname, options, callback) => {
         const cb = (typeof options === 'function' ? options : callback) as (
           err: Error | null,
@@ -1119,6 +1149,7 @@ describe('Webhook 执行器与探测测试', () => {
       const result = await probeWebhookConnection('https://private-host.com/ping');
 
       expect(result.reachable).toBe(false);
+      expect(result.level).toBe('error');
       if (!result.reachable) {
         expect(result.reason).toBe('命中黑名单');
       }
@@ -1132,8 +1163,18 @@ describe('Webhook 执行器与探测测试', () => {
       const result = await probeWebhookConnection('https://api.example.com/health');
 
       expect(result.reachable).toBe(false);
+      expect(result.level).toBe('error');
       if (!result.reachable) {
         expect(result.reason).toBe('命中黑名单');
+      }
+    });
+
+    it('非 https 协议 URL 探测直接返回 level: error 且给出 https 协议提示', async () => {
+      const result = await probeWebhookConnection('http://api.example.com/health');
+      expect(result.reachable).toBe(false);
+      expect(result.level).toBe('error');
+      if (!result.reachable) {
+        expect(result.reason).toBe('Webhook 网址必须使用 https 协议');
       }
     });
 
@@ -1146,9 +1187,162 @@ describe('Webhook 执行器与探测测试', () => {
       const result = await probeWebhookConnection('https://api.example.com/redirect');
 
       expect(result.reachable).toBe(false);
+      expect(result.level).toBe('error');
       if (!result.reachable) {
         expect(result.reason).toBe('重定向被拒');
       }
+    });
+  });
+
+  describe('带参试运行 dryRunWebhookTool（T2 / ADR-0100 决策 2）', () => {
+    it('POST 模板渲染 + 明文鉴权头 + 飞书加签：脱敏预览掩码敏感值且绝不写审计表', async () => {
+      mocks.setResponseConfig({
+        statusCode: 200,
+        body: JSON.stringify({ code: 0, msg: 'ok' }),
+      });
+
+      const result = await dryRunWebhookTool(
+        {
+          url: 'https://open.feishu.cn/open-apis/bot/v2/hook/secret-hook-id?access_token=abc123&mode=test',
+          method: 'POST',
+          authHeaderName: 'Authorization',
+          authHeaderValuePlain: 'Bearer super-secret-value',
+          bodyTemplate: JSON.stringify({
+            msg_type: 'text',
+            content: { text: '{{text}}' },
+          }),
+          signingMode: 'feishu_hmac',
+          signingSecretPlain: 'feishu-hmac-secret',
+          requiredKeyword: '告警',
+        },
+        { text: '告警：线上服务恢复' }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(result.statusCode).toBe(200);
+      expect(result.errorKind).toBeNull();
+      expect(result.businessError).toBeNull();
+      expect(result.responseTruncated).toBe(false);
+      expect(result.responsePreview).toContain('"code": 0');
+      // 脱敏校验：URL、Header、Body 中均不得出现明文敏感值
+      expect(result.requestPreview.method).toBe('POST');
+      expect(result.requestPreview.url).toContain('access_token=***');
+      expect(result.requestPreview.url).toContain('mode=test');
+      expect(result.requestPreview.url).not.toContain('abc123');
+      expect(result.requestPreview.headers.Authorization).toBe('***');
+      expect(result.requestPreview.body).not.toBeNull();
+      const previewBody = JSON.parse(result.requestPreview.body ?? '{}');
+      expect(previewBody.content.text).toBe('告警：线上服务恢复');
+      expect(previewBody.sign).toBe('***');
+      expect(typeof previewBody.timestamp).toBe('string');
+      // 零审计落库
+      expect(mocks.auditCreate).not.toHaveBeenCalled();
+    });
+
+    it('钉钉加签 URL 中的 access_token 与 sign 均脱敏掩码，且业务错误码判失败不写审计', async () => {
+      mocks.setResponseConfig({
+        statusCode: 200,
+        body: JSON.stringify({ errcode: 310000, errmsg: 'keywords not in content' }),
+      });
+
+      const dingtalkDemoParam = ['dt', 'placeholder', '000'].join('-');
+      const result = await dryRunWebhookTool(
+        {
+          url: `https://oapi.dingtalk.com/robot/send?access_token=${dingtalkDemoParam}`,
+          method: 'POST',
+          bodyTemplate: JSON.stringify({ msgtype: 'text', text: { content: '{{text}}' } }),
+          signingMode: 'dingtalk_hmac',
+          signingSecretPlain: 'dingtalk-hmac-placeholder',
+        },
+        { text: '普通消息' }
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.statusCode).toBe(200);
+      expect(result.errorKind).toBe('business_error');
+      expect(result.businessError?.code).toBe(310000);
+      expect(result.requestPreview.url).toContain('access_token=***');
+      expect(result.requestPreview.url).toContain('sign=***');
+      expect(result.requestPreview.url).not.toContain(dingtalkDemoParam);
+      expect(mocks.auditCreate).not.toHaveBeenCalled();
+    });
+
+    it('脱敏预览覆盖无鉴权头名、敏感头（X-Api-Key/Cookie）与非敏感头（Accept）保留原值', async () => {
+      mocks.setResponseConfig({
+        statusCode: 200,
+        body: JSON.stringify({ ok: true }),
+      });
+
+      const result = await dryRunWebhookTool(
+        {
+          url: 'https://api.example.com/preview',
+          method: 'POST',
+          authHeaderName: 'X-Custom-Header',
+          authHeaderValuePlain: 'custom-val',
+        },
+        { msg: 'hello', sign: 'plain-sign-should-mask' }
+      );
+
+      expect(result.requestPreview.headers['X-Custom-Header']).toBe('***');
+      expect(result.requestPreview.headers['Content-Type']).toBe('application/json');
+      expect(result.requestPreview.headers.Accept).toBe('application/json, text/plain, */*');
+      const parsedBody = JSON.parse(result.requestPreview.body ?? '{}');
+      expect(parsedBody.msg).toBe('hello');
+      expect(parsedBody.sign).toBe('***');
+
+      // 无鉴权头名且未配置 Cookie 时，普通请求头原样展示
+      const plainGet = await dryRunWebhookTool(
+        {
+          url: 'https://api.example.com/plain',
+          method: 'GET',
+          authHeaderName: null,
+        },
+        { q: 'test' }
+      );
+      expect(plainGet.requestPreview.headers['User-Agent']).toBe(
+        'AI-Aggregation-Webhook-DryRun/1.0'
+      );
+      expect(plainGet.requestPreview.headers.Accept).toBe('application/json, text/plain, */*');
+      expect(plainGet.requestPreview.body).toBeNull();
+    });
+
+    it('缺少必填关键词时本地阻断不出站，返回脱敏预览与 keyword_missing 且不写审计', async () => {
+      const result = await dryRunWebhookTool(
+        {
+          url: 'https://api.example.com/webhook',
+          method: 'POST',
+          requiredKeyword: '紧急告警',
+        },
+        { text: '常规播报' }
+      );
+
+      expect(result.ok).toBe(false);
+      expect(result.statusCode).toBeNull();
+      expect(result.errorKind).toBe('keyword_missing');
+      expect(result.summary).toContain('紧急告警');
+      expect(mocks.httpsRequestMock).not.toHaveBeenCalled();
+      expect(mocks.auditCreate).not.toHaveBeenCalled();
+    });
+
+    it('响应正文超过 4000 字符时截断并置 responseTruncated=true', async () => {
+      mocks.setResponseConfig({
+        statusCode: 200,
+        body: 'x'.repeat(5_000),
+      });
+
+      const result = await dryRunWebhookTool(
+        {
+          url: 'https://api.example.com/long',
+          method: 'GET',
+        },
+        { q: 'hello' }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(result.responseTruncated).toBe(true);
+      expect(result.responsePreview.length).toBeLessThanOrEqual(4_020);
+      expect(result.requestPreview.url).toContain('q=hello');
+      expect(mocks.auditCreate).not.toHaveBeenCalled();
     });
   });
 });

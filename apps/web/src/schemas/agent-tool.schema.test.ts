@@ -12,6 +12,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createAgentToolSchema,
+  dryRunAgentToolSchema,
   updateAgentToolSchema,
   type AgentToolStats,
 } from './agent-tool.schema';
@@ -219,10 +220,145 @@ describe('AgentToolStats 指标契约（ADR-0080）', () => {
       avgDurationMs: null,
       lastCalledAt: null,
       lastErrorSummary: null,
+      settledCalls: 0,
+      pendingCount: 0,
+      skippedCount: 0,
+      lastSuccessAt: null,
+      lastFailureAt: null,
     };
 
     expect(stats.totalCalls).toBe(0);
     expect(stats.successRate).toBeNull();
     expect(stats.avgDurationMs).toBeNull();
+    expect(stats.settledCalls).toBe(0);
+    expect(stats.pendingCount).toBe(0);
+    expect(stats.skippedCount).toBe(0);
+  });
+});
+
+describe('dryRunAgentToolSchema（T2 / ADR-0100 决策 2）', () => {
+  const baseDraft = {
+    url: 'https://api.example.com/webhooks/notify',
+    method: 'POST' as const,
+    sampleArgs: { text: '试运行消息' },
+  };
+
+  it('合法未保存草稿顺利通过并默认 signingMode=none', () => {
+    const parsed = dryRunAgentToolSchema.safeParse(baseDraft);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.signingMode).toBe('none');
+      expect(parsed.data.sampleArgs).toEqual({ text: '试运行消息' });
+      expect(parsed.data.toolId).toBeUndefined();
+    }
+  });
+
+  it('空白 toolId 归一化为 null，未传 toolId 且启用加签缺密钥时被拒绝', () => {
+    const parsedNoId = dryRunAgentToolSchema.safeParse({
+      ...baseDraft,
+      toolId: '   ',
+      signingMode: 'feishu_hmac',
+    });
+    expect(parsedNoId.success).toBe(false);
+    if (!parsedNoId.success) {
+      expect(parsedNoId.error.flatten().fieldErrors.signingSecret).toContain(
+        '启用平台加签时必须填写加签密钥'
+      );
+    }
+  });
+
+  it('传入 toolId 时启用加签允许缺省 signingSecret（由路由层按同 Origin 守卫复用）', () => {
+    const parsed = dryRunAgentToolSchema.safeParse({
+      ...baseDraft,
+      toolId: 'tool_saved_1',
+      signingMode: 'dingtalk_hmac',
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.toolId).toBe('tool_saved_1');
+      expect(parsed.data.signingSecret).toBeUndefined();
+    }
+  });
+
+  it('GET 请求禁止配置请求体模板或平台加签', () => {
+    const withTpl = dryRunAgentToolSchema.safeParse({
+      url: 'https://api.example.com/query',
+      method: 'GET',
+      bodyTemplate: '{"q":"{{q}}"}',
+    });
+    expect(withTpl.success).toBe(false);
+    if (!withTpl.success) {
+      expect(withTpl.error.flatten().fieldErrors.bodyTemplate).toContain(
+        'GET 请求不支持配置请求体模板'
+      );
+    }
+
+    const withSign = dryRunAgentToolSchema.safeParse({
+      url: 'https://api.example.com/query',
+      method: 'GET',
+      signingMode: 'feishu_hmac',
+      signingSecret: 'sec_123',
+    });
+    expect(withSign.success).toBe(false);
+    if (!withSign.success) {
+      expect(withSign.error.flatten().fieldErrors.signingMode).toContain(
+        'GET 请求不支持配置平台加签'
+      );
+    }
+  });
+
+  it('鉴权头有值无名被拒绝，非法 URL 与非法模板被拒绝', () => {
+    expect(
+      dryRunAgentToolSchema.safeParse({
+        ...baseDraft,
+        authHeaderValue: 'Bearer token',
+      }).success
+    ).toBe(false);
+
+    expect(
+      dryRunAgentToolSchema.safeParse({
+        ...baseDraft,
+        url: 'http://127.0.0.1/hook',
+      }).success
+    ).toBe(false);
+
+    expect(
+      dryRunAgentToolSchema.safeParse({
+        ...baseDraft,
+        bodyTemplate: '{broken',
+      }).success
+    ).toBe(false);
+  });
+
+  it('sampleArgs 超过 64 KB UTF-8 上限时被拒绝，恰好在上限内放行', () => {
+    const tooLarge = dryRunAgentToolSchema.safeParse({
+      ...baseDraft,
+      sampleArgs: { payload: '中'.repeat(22_000) },
+    });
+    expect(tooLarge.success).toBe(false);
+    if (!tooLarge.success) {
+      expect(tooLarge.error.flatten().fieldErrors.sampleArgs).toContain(
+        '试运行参数总体积不能超过 64 KB'
+      );
+    }
+
+    const validSize = dryRunAgentToolSchema.safeParse({
+      ...baseDraft,
+      requiredKeyword: '   ',
+      sampleArgs: { payload: 'a'.repeat(1024) },
+    });
+    expect(validSize.success).toBe(true);
+    if (validSize.success) {
+      expect(validSize.data.requiredKeyword).toBeNull();
+    }
+
+    const withKeyword = dryRunAgentToolSchema.safeParse({
+      ...baseDraft,
+      requiredKeyword: ' 告警 ',
+    });
+    expect(withKeyword.success).toBe(true);
+    if (withKeyword.success) {
+      expect(withKeyword.data.requiredKeyword).toBe('告警');
+    }
   });
 });

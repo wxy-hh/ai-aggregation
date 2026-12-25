@@ -9,10 +9,10 @@
  * - 调用名自动建议并支持手动修改与就地校验；
  * - 鉴权头编辑态不回显明文，支持覆盖或一键清除；
  * - 参数列表动态增删行；
- * - 编辑态内嵌测试连接功能，三态反馈可见。
+ * - 新建态与编辑态统一内置带参试运行面板（不写入调用日志，支持脱敏预览与响应截断展示）。
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
   Plus,
@@ -24,6 +24,7 @@ import {
   KeyRound,
   RotateCcw,
   AlertTriangle,
+  Play,
 } from 'lucide-react';
 import {
   Dialog,
@@ -47,10 +48,10 @@ import { cn } from '@/lib/utils';
 import {
   createAgentTool,
   updateAgentTool,
-  testAgentToolConnection,
+  dryRunAgentTool,
   AgentToolApiError,
   type SanitizedAgentTool,
-  type ProbeConnectionResult,
+  type WebhookDryRunResult,
   type WebhookSigningMode,
 } from '@/lib/api/agent-tools';
 import type { WebhookParamItem } from '@/schemas/agent-tool.schema';
@@ -71,6 +72,8 @@ interface ToolDrawerProps {
   tool?: SanitizedAgentTool | null;
   initialTemplate?: ToolTemplate | null;
   initialPrefill?: (ParsedCurlDto & { securityWarning?: string }) | null;
+  /** 打开抽屉后自动展开并滚动定位到「带参试运行」面板 */
+  initialFocusDryRun?: boolean;
   onSaved: (tool: SanitizedAgentTool) => void;
 }
 
@@ -80,6 +83,7 @@ export function ToolDrawer({
   tool,
   initialTemplate,
   initialPrefill,
+  initialFocusDryRun = false,
   onSaved,
 }: ToolDrawerProps) {
   const isEditing = Boolean(tool);
@@ -113,11 +117,12 @@ export function ToolDrawer({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSaving, setIsSaving] = useState(false);
 
-  // 测试连接状态
-  const [testingStatus, setTestingStatus] = useState<
-    'idle' | 'testing' | 'success' | 'failed'
-  >('idle');
-  const [testResult, setTestResult] = useState<ProbeConnectionResult | null>(null);
+  // 带参试运行状态（T2 / ADR-0100 决策 2：新建态与编辑态统一提供，取代原握手连通性测试）
+  const dryRunPanelRef = useRef<HTMLDivElement | null>(null);
+  const [dryRunArgs, setDryRunArgs] = useState<Record<string, string | boolean>>({});
+  const [isDryRunning, setIsDryRunning] = useState(false); // qa-mutate-ignore: useState 初值在抽屉打开时由 useEffect 统一重置为 false
+  const [dryRunError, setDryRunError] = useState<string | null>(null);
+  const [dryRunResult, setDryRunResult] = useState<WebhookDryRunResult | null>(null);
 
   // 打开抽屉或切换编辑对象时重置表单
   useEffect(() => {
@@ -227,9 +232,24 @@ export function ToolDrawer({
       setRequiredKeyword('');
     }
     setErrors({});
-    setTestingStatus('idle');
-    setTestResult(null);
+    setDryRunArgs({});
+    setIsDryRunning(false);
+    setDryRunError(null);
+    setDryRunResult(null);
   }, [open, tool, initialTemplate, initialPrefill]);
+
+  // 从卡片探测琥珀警示点击「去试运行」打开抽屉时，在 Portal 节点挂载后立即滚动定位到试运行面板
+  const setDryRunPanelNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      dryRunPanelRef.current = node;
+      if (node && open && initialFocusDryRun) {
+        window.requestAnimationFrame(() => {
+          node.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        });
+      }
+    },
+    [open, initialFocusDryRun]
+  );
 
   // 切换请求方法：用户尚未手动调整确认开关时，开关随方法联动（POST 开 / GET 关）
   const handleMethodChange = (next: 'GET' | 'POST') => {
@@ -312,21 +332,115 @@ export function ToolDrawer({
     setParams((prev) => prev.filter((_, i) => i !== index));
   };
 
-  // 执行测试连接（表单内）
-  const handleTestConnection = async () => {
-    if (!tool?.id) return;
-    setTestingStatus('testing');
-    setTestResult(null);
+  // 更新带参试运行单个参数输入
+  const handleDryRunArgChange = (paramName: string, value: string | boolean) => {
+    setDryRunArgs((prev) => ({ ...prev, [paramName]: value }));
+  };
+
+  // 构建试运行 sampleArgs（按声明类型转换 number/boolean，未填可选文本不强塞脏值）
+  const buildDryRunSampleArgs = (): { ok: true; data: Record<string, unknown> } | { ok: false; reason: string } => {
+    const sampleArgs: Record<string, unknown> = {};
+    for (const p of params) {
+      const key = p.name.trim();
+      if (!key) continue;
+      const raw = dryRunArgs[key];
+      if (p.type === 'boolean') {
+        if (raw !== undefined) {
+          sampleArgs[key] = Boolean(raw);
+        } else if (p.required) {
+          sampleArgs[key] = false;
+        }
+        continue;
+      }
+      const strVal = typeof raw === 'string' ? raw : '';
+      if (strVal.trim() === '') {
+        continue;
+      }
+      if (p.type === 'number') {
+        const parsed = Number(strVal);
+        if (!Number.isFinite(parsed)) {
+          return { ok: false, reason: `参数「${key}」必须是有效数字` };
+        }
+        sampleArgs[key] = parsed;
+      } else {
+        sampleArgs[key] = strVal;
+      }
+    }
+    return { ok: true, data: sampleArgs };
+  };
+
+  // 执行带参试运行（真实出站，不写业务审计表、不修改工具配置）
+  const handleDryRun = async () => {
+    setDryRunError(null);
+    setDryRunResult(null);
+
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl || !/^https:\/\//i.test(trimmedUrl)) {
+      setDryRunError('请先填写以 https:// 开头的 Webhook 网址');
+      return;
+    }
+
+    if (authHeaderValue.trim() && !authHeaderName.trim()) {
+      setDryRunError('设置鉴权头取值时必须同时提供鉴权头名称');
+      return;
+    }
+
+    if (method === 'POST') {
+      const trimmedTemplate = bodyTemplate.trim();
+      if (trimmedTemplate) {
+        const tplCheck = validateBodyTemplate(trimmedTemplate);
+        if (!tplCheck.ok) {
+          setDryRunError(tplCheck.reason);
+          return;
+        }
+      }
+      if (signingMode !== 'none') {
+        const hasExistingSecret = Boolean(isEditing && tool?.hasSigningSecret && !clearSigningSecret);
+        if (!hasExistingSecret && !signingSecret.trim()) {
+          setDryRunError('启用平台加签时必须填写加签密钥');
+          return;
+        }
+      }
+    }
+
+    const argsResult = buildDryRunSampleArgs();
+    if (!argsResult.ok) {
+      setDryRunError(argsResult.reason);
+      return;
+    }
+
+    // 凭证复用语义与编辑提交一致：undefined 触发同 Origin 复用，空串清除，非空新值覆盖
+    const authValueToSend: string | undefined = clearAuthHeader
+      ? ''
+      : authHeaderValue.trim()
+        ? authHeaderValue.trim()
+        : undefined;
+    const signingSecretToSend: string | undefined =
+      method === 'GET' || signingMode === 'none' || clearSigningSecret
+        ? ''
+        : signingSecret.trim()
+          ? signingSecret.trim()
+          : undefined;
+
+    setIsDryRunning(true);
     try {
-      const res = await testAgentToolConnection(tool.id);
-      setTestResult(res);
-      setTestingStatus(res.reachable ? 'success' : 'failed');
-    } catch {
-      setTestingStatus('failed');
-      setTestResult({
-        reachable: false,
-        reason: '探测请求失败，请稍后重试',
+      const result = await dryRunAgentTool({
+        toolId: isEditing && tool ? tool.id : undefined,
+        url: trimmedUrl,
+        method,
+        authHeaderName: authHeaderName.trim() || null,
+        authHeaderValue: authValueToSend,
+        bodyTemplate: method === 'POST' ? bodyTemplate.trim() || null : null,
+        signingMode: method === 'POST' ? signingMode : 'none',
+        signingSecret: signingSecretToSend,
+        requiredKeyword: requiredKeyword.trim() || null,
+        sampleArgs: argsResult.data,
       });
+      setDryRunResult(result);
+    } catch (err) {
+      setDryRunError(err instanceof Error ? err.message : '试运行请求失败，请稍后重试');
+    } finally {
+      setIsDryRunning(false);
     }
   };
 
@@ -1204,55 +1318,181 @@ export function ToolDrawer({
               />
             </label>
 
-            {/* 编辑态内嵌的测试连接 */}
-            {isEditing && tool?.id && (
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 dark:border-white/10 dark:bg-white/[0.02]">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h4 className="text-xs font-bold text-[#0F172A] dark:text-white">
-                      连通性测试
-                    </h4>
-                    <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
-                      向已保存的目标地址发起握手级健康探测（GET/HEAD）
-                    </p>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={testingStatus === 'testing'}
-                    onClick={handleTestConnection}
-                    className="h-9 min-w-[96px] rounded-xl text-xs font-semibold"
+            {/* 带参试运行面板（新建态与编辑态统一提供，T2 / ADR-0100 决策 2） */}
+            <div
+              ref={setDryRunPanelNode}
+              data-testid="tool-dry-run-panel"
+              className="space-y-3.5 rounded-2xl border border-slate-200/80 bg-slate-50/60 p-4 dark:border-white/10 dark:bg-white/[0.02]"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h4 className="text-xs font-bold text-[#0F172A] dark:text-white">
+                    带参试运行
+                  </h4>
+                  <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-slate-400">
+                    将使用当前表单配置真实发起一次测试请求，不写入调用日志、不计入统计指标
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={isDryRunning}
+                  onClick={() => void handleDryRun()}
+                  className="h-11 min-h-[44px] min-w-[112px] shrink-0 rounded-xl border-blue-200/90 bg-white px-3 text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:border-blue-800/60 dark:bg-white/[0.06] dark:text-blue-300 dark:hover:bg-blue-950/30"
+                >
+                  {isDryRunning ? (
+                    <>
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                      试运行中…
+                    </>
+                  ) : (
+                    <>
+                      <Play className="mr-1.5 h-3.5 w-3.5" />
+                      立即试运行
+                    </>
+                  )}
+                </Button>
+              </div>
+
+              {params.some((p) => p.name.trim()) ? (
+                <div className="space-y-2.5">
+                  {params.map((p, idx) => {
+                    const key = p.name.trim();
+                    if (!key) return null;
+                    const inputId = `dry-run-param-${idx}-${key}`;
+                    if (p.type === 'boolean') {
+                      return (
+                        <div
+                          key={inputId}
+                          className="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3 py-2 dark:border-white/10 dark:bg-white/[0.04]"
+                        >
+                          <label
+                            htmlFor={inputId}
+                            className="text-xs font-medium text-[#475569] dark:text-slate-300"
+                          >
+                            {key}
+                            <span className="ml-1 font-mono text-[10px] text-[#94A3B8]">
+                              (boolean)
+                            </span>
+                          </label>
+                          <Switch
+                            id={inputId}
+                            aria-label={`试运行参数 ${key}`}
+                            checked={Boolean(dryRunArgs[key])}
+                            onCheckedChange={(checked) => handleDryRunArgChange(key, checked)}
+                          />
+                        </div>
+                      );
+                    }
+                    return (
+                      <div key={inputId} className="space-y-1">
+                        <label
+                          htmlFor={inputId}
+                          className="text-xs font-medium text-[#475569] dark:text-slate-300"
+                        >
+                          {key}
+                          <span className="ml-1 font-mono text-[10px] text-[#94A3B8]">
+                            ({p.type}/{p.required ? '必填' : '可选'})
+                          </span>
+                        </label>
+                        <Input
+                          id={inputId}
+                          type={p.type === 'number' ? 'number' : 'text'}
+                          aria-label={`试运行参数 ${key}`}
+                          value={typeof dryRunArgs[key] === 'string' ? dryRunArgs[key] : ''}
+                          onChange={(e) => handleDryRunArgChange(key, e.target.value)}
+                          placeholder={p.description || `填入示例值 ${key}`}
+                          className="h-11 rounded-xl border-slate-200/90 bg-white text-xs dark:border-white/10 dark:bg-white/[0.06]"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed border-slate-300/80 px-3 py-2 text-[11px] text-[#64748B] dark:border-white/10 dark:text-slate-400">
+                  当前未声明参数，点击「立即试运行」将直接发送空参数请求。
+                </p>
+              )}
+
+              {dryRunError && (
+                <div className="flex items-start gap-2 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
+                  <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="break-words">{dryRunError}</span>
+                </div>
+              )}
+
+              {dryRunResult && (
+                <div className="space-y-2.5">
+                  <div
+                    className={cn(
+                      'flex flex-wrap items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium',
+                      dryRunResult.ok
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300'
+                        : 'bg-rose-50 text-rose-700 dark:bg-rose-950/30 dark:text-rose-300'
+                    )}
                   >
-                    {testingStatus === 'testing' ? (
+                    {dryRunResult.ok ? (
                       <>
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                        测试中…
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span>
+                          试运行成功 · HTTP {dryRunResult.statusCode ?? 200} · 耗时{' '}
+                          {dryRunResult.durationMs}ms
+                        </span>
                       </>
                     ) : (
-                      '测试连接'
+                      <>
+                        <XCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <span className="break-words">
+                          试运行失败：{dryRunResult.summary}
+                          {dryRunResult.statusCode !== null
+                            ? `（HTTP ${dryRunResult.statusCode} · ${dryRunResult.durationMs}ms）`
+                            : ''}
+                          {dryRunResult.businessError
+                            ? ` · 业务错误码 ${dryRunResult.businessError.code}`
+                            : ''}
+                        </span>
+                      </>
                     )}
-                  </Button>
+                  </div>
+
+                  {/* 脱敏请求预览 */}
+                  <div className="rounded-xl border border-slate-200/80 bg-white p-3 dark:border-white/10 dark:bg-slate-900/60">
+                    <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                      脱敏请求预览
+                    </div>
+                    <div className="mt-1 break-all font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                      {dryRunResult.requestPreview.method} {dryRunResult.requestPreview.url}
+                    </div>
+                    {Object.keys(dryRunResult.requestPreview.headers).length > 0 && (
+                      <pre className="mt-1.5 max-h-24 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-[10px] text-slate-600 custom-scrollbar dark:bg-white/[0.04] dark:text-slate-300">
+                        {JSON.stringify(dryRunResult.requestPreview.headers, null, 2)}
+                      </pre>
+                    )}
+                    {dryRunResult.requestPreview.body && (
+                      <pre className="mt-1.5 max-h-32 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-[10px] text-slate-700 custom-scrollbar dark:bg-white/[0.04] dark:text-slate-200">
+                        {dryRunResult.requestPreview.body}
+                      </pre>
+                    )}
+                  </div>
+
+                  {/* 响应正文预览 */}
+                  {dryRunResult.responsePreview && (
+                    <div className="rounded-xl border border-slate-200/80 bg-white p-3 dark:border-white/10 dark:bg-slate-900/60">
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                        <span>响应正文预览</span>
+                        {dryRunResult.responseTruncated && (
+                          <span className="font-normal text-[#94A3B8]">已截断至前 4000 字符</span>
+                        )}
+                      </div>
+                      <pre className="mt-1.5 max-h-48 overflow-auto rounded-lg bg-slate-50 p-2 font-mono text-[11px] text-slate-700 custom-scrollbar dark:bg-white/[0.04] dark:text-slate-200">
+                        {dryRunResult.responsePreview}
+                      </pre>
+                    </div>
+                  )}
                 </div>
-
-                {testingStatus === 'success' && testResult && (
-                  <div className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    <span>
-                      连接成功 · HTTP {testResult.statusCode ?? 200} · 耗时{' '}
-                      {testResult.durationMs ?? 0}ms
-                    </span>
-                  </div>
-                )}
-
-                {testingStatus === 'failed' && testResult && (
-                  <div className="mt-3 flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/30 dark:text-rose-300">
-                    <XCircle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                    <span className="break-all">连接失败：{testResult.reason || '网络无法连通'}</span>
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {/* 底部操作条 */}

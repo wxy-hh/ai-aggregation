@@ -17,6 +17,8 @@ import {
   fetchAgentToolLogs,
   fetchAgentTools,
   fetchAgentToolsWithStats,
+  testAgentToolConnection,
+  dryRunAgentTool,
   AgentToolApiError,
 } from './agent-tools';
 
@@ -210,6 +212,101 @@ describe('agent-tools client stats & logs API', () => {
 
       await fetchAgentTools();
       expect(mocks.authFetch).toHaveBeenCalledWith('/api/agent-tools');
+    });
+  });
+
+  describe('dryRunAgentTool 与 testAgentToolConnection 三态错误兜底（T2）', () => {
+    it('dryRunAgentTool 成功返回试运行结果', async () => {
+      const mockResult = {
+        ok: true,
+        statusCode: 200,
+        durationMs: 35,
+        errorKind: null,
+        summary: '调用成功 (HTTP 200)',
+        businessError: null,
+        requestPreview: {
+          method: 'POST' as const,
+          url: 'https://api.example.com/hook',
+          headers: {},
+          body: '{"text":"hi"}',
+        },
+        responsePreview: '{"ok":true}',
+        responseTruncated: false,
+      };
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: mockResult }),
+      });
+
+      const res = await dryRunAgentTool({
+        url: 'https://api.example.com/hook',
+        method: 'POST',
+        sampleArgs: { text: 'hi' },
+      });
+      expect(res).toEqual(mockResult);
+      expect(mocks.authFetch).toHaveBeenCalledWith(
+        '/api/agent-tools/dry-run',
+        expect.objectContaining({ method: 'POST' })
+      );
+    });
+
+    it('dryRunAgentTool 遇到 429 与 400 透传状态码、errorCode 与 fieldErrors', async () => {
+      mocks.authFetch.mockResolvedValueOnce({ ok: false, status: 429 });
+      await expect(
+        dryRunAgentTool({ url: 'https://api.example.com/hook', method: 'POST' })
+      ).rejects.toMatchObject({ statusCode: 429, errorCode: 'TOO_MANY_REQUESTS' });
+
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          error: '草稿地址与已保存工具不同源',
+          errorCode: 'CREDENTIAL_ORIGIN_MISMATCH',
+          details: { errors: { url: ['跨域名拒绝复用旧凭证'] } },
+        }),
+      });
+      await expect(
+        dryRunAgentTool({ url: 'https://other.example.org/hook', method: 'POST' })
+      ).rejects.toMatchObject({
+        statusCode: 400,
+        errorCode: 'CREDENTIAL_ORIGIN_MISMATCH',
+        fieldErrors: { url: ['跨域名拒绝复用旧凭证'] },
+      });
+
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({}),
+      });
+      await expect(
+        dryRunAgentTool({ url: 'https://api.example.com/hook', method: 'POST' })
+      ).rejects.toMatchObject({
+        statusCode: 500,
+        message: '试运行失败，请稍后重试',
+      });
+    });
+
+    it('testAgentToolConnection 在 429/500 分支均补齐 level=error 与 message', async () => {
+      mocks.authFetch.mockResolvedValueOnce({ ok: false, status: 429 });
+      expect(await testAgentToolConnection('tool_1')).toEqual({
+        reachable: false,
+        level: 'error',
+        reason: '操作过于频繁，请稍后再试',
+        message: '操作过于频繁，请稍后再试',
+      });
+
+      mocks.authFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        json: async () => ({ error: '服务异常' }),
+      });
+      expect(await testAgentToolConnection('tool_1')).toEqual({
+        reachable: false,
+        level: 'error',
+        reason: '服务异常',
+        message: '服务异常',
+      });
     });
   });
 });

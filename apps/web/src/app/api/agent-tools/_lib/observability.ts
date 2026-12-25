@@ -36,6 +36,9 @@ export function formatToolCallErrorSummary(input: ErrorSummaryInput): string {
   if (input.errorKind === 'template_error') {
     return '请求体模板渲染失败';
   }
+  if (input.errorKind === 'payload_too_large') {
+    return '请求体超出大小上限';
+  }
   if (input.statusCode && input.statusCode >= 400) {
     return `HTTP ${input.statusCode} 错误`;
   }

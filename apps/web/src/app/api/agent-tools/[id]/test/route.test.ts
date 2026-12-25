@@ -403,7 +403,7 @@ describe('POST /api/agent-tools/[id]/test 测试连接路由', () => {
     expect(json.error).toBe('工具不存在');
   });
 
-  it('目标地址返回 HTTP 200 判为可达', async () => {
+  it('目标地址返回 HTTP 200 无业务错判为可达且 level 为 ok', async () => {
     mocks.setResponseConfig({ statusCode: 200, body: 'ok' });
 
     const { req, context } = createTestRequest('tool_1');
@@ -413,11 +413,21 @@ describe('POST /api/agent-tools/[id]/test 测试连接路由', () => {
     const json = await res.json();
     expect(json.success).toBe(true);
     expect(json.data.reachable).toBe(true);
+    expect(json.data.level).toBe('ok');
     expect(json.data.statusCode).toBe(200);
     expect(typeof json.data.durationMs).toBe('number');
   });
 
-  it('目标地址返回 HTTP 4xx/5xx 同样判定为可达', async () => {
+  it('目标地址返回 HTTP 405 判为可达但 level 为 warning，404/500 判为 level 为 error', async () => {
+    // 405 响应（典型 POST Webhook 收到无参 GET）
+    mocks.setResponseConfig({ statusCode: 405, body: 'method not allowed' });
+    const { req: req405, context: ctx405 } = createTestRequest('tool_1');
+    const res405 = await POST(req405, ctx405);
+    const json405 = await res405.json();
+    expect(json405.data.reachable).toBe(true);
+    expect(json405.data.level).toBe('warning');
+    expect(json405.data.statusCode).toBe(405);
+
     // 404 响应
     mocks.setResponseConfig({ statusCode: 404, body: 'not found' });
 
@@ -427,6 +437,7 @@ describe('POST /api/agent-tools/[id]/test 测试连接路由', () => {
     expect(res404.status).toBe(200);
     const json404 = await res404.json();
     expect(json404.data.reachable).toBe(true);
+    expect(json404.data.level).toBe('error');
     expect(json404.data.statusCode).toBe(404);
 
     // 500 响应
@@ -438,6 +449,7 @@ describe('POST /api/agent-tools/[id]/test 测试连接路由', () => {
     expect(res500.status).toBe(200);
     const json500 = await res500.json();
     expect(json500.data.reachable).toBe(true);
+    expect(json500.data.level).toBe('error');
     expect(json500.data.statusCode).toBe(500);
   });
 

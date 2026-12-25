@@ -100,9 +100,14 @@ function mockCallRecords(records: CallRecord[]) {
     })
   );
 
-  // 最近一条「已结算且非 success」记录（createdAt 倒序首个）
+  // 最近一条真实失败/拦截记录（排除 success / pending_approval / skipped）
   const latestFailure = records
-    .filter((record) => record.outcome !== 'success' && record.outcome !== 'pending_approval')
+    .filter(
+      (record) =>
+        record.outcome !== 'success' &&
+        record.outcome !== 'pending_approval' &&
+        record.outcome !== 'skipped'
+    )
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
 
   mocks.queryRaw.mockResolvedValue(
@@ -206,6 +211,11 @@ describe('GET /api/agent-tools/[id]/stats', () => {
       avgDurationMs: null,
       lastCalledAt: null,
       lastErrorSummary: null,
+      settledCalls: 0,
+      pendingCount: 0,
+      skippedCount: 0,
+      lastSuccessAt: null,
+      lastFailureAt: null,
     });
   });
 
@@ -355,11 +365,12 @@ describe('GET /api/agent-tools/[id]/stats', () => {
     expect(json.data.lastErrorSummary).toBe('HTTP 500 错误');
   });
 
-  it('新增 errorKind（business_error / keyword_missing / template_error）正确投影为中文摘要', async () => {
+  it('新增 errorKind（business_error / keyword_missing / template_error / payload_too_large）正确投影为中文摘要', async () => {
     const cases: Array<[string, string]> = [
       ['business_error', '上游业务报错'],
       ['keyword_missing', '未包含必填关键词'],
       ['template_error', '请求体模板渲染失败'],
+      ['payload_too_large', '请求体超出大小上限'],
     ];
     for (const [errorKind, expected] of cases) {
       mockCallRecords([
@@ -377,5 +388,101 @@ describe('GET /api/agent-tools/[id]/stats', () => {
       const json = await res.json();
       expect(json.data.lastErrorSummary).toBe(expected);
     }
+  });
+
+  describe('T2 指标口径修订（ADR-0100 决策 2 局部取代 ADR-0080 §2）', () => {
+    it('skipped 与 pending_approval 均不计入 settledCalls / 成功率 / 均耗时 / 失败口径', async () => {
+      const tSuccess = new Date('2026-12-25T08:00:00.000Z');
+      const tPending = new Date('2026-12-25T08:02:00.000Z');
+      const tSkipped = new Date('2026-12-25T08:05:00.000Z');
+      mockCallRecords([
+        { id: 'c1', outcome: 'success', durationMs: 200, statusCode: 200, errorKind: null, createdAt: tSuccess },
+        { id: 'c2', outcome: 'pending_approval', durationMs: 0, statusCode: null, errorKind: null, createdAt: tPending },
+        { id: 'c3', outcome: 'skipped', durationMs: 0, statusCode: null, errorKind: null, createdAt: tSkipped },
+      ]);
+
+      const token = signAccessToken(CURRENT_USER_ID, 'user');
+      const res = await GET(makeGetRequest(token), { params: Promise.resolve({ id: TOOL_ID }) });
+      const json = await res.json();
+
+      expect(json.data).toEqual({
+        totalCalls: 3,
+        settledCalls: 1,
+        pendingCount: 1,
+        skippedCount: 1,
+        successRate: 100,
+        avgDurationMs: 200,
+        lastCalledAt: tSkipped.toISOString(),
+        lastSuccessAt: tSuccess.toISOString(),
+        lastFailureAt: null,
+        lastErrorSummary: null,
+      });
+
+      // 断言 DISTINCT ON 原始 SQL 已通过参数化排除 pending_approval 与 skipped
+      const callArgs = mocks.queryRaw.mock.calls[0] ?? [];
+      const sqlStrings = callArgs[0];
+      const joinedSql = Array.isArray(sqlStrings) ? sqlStrings.join(' ') : String(sqlStrings);
+      expect(joinedSql).toContain(`"outcome" <> 'success'`);
+      expect(joinedSql.match(/"outcome"\s*<>/g)?.length).toBe(3);
+      expect(callArgs).toContain('pending_approval');
+      expect(callArgs).toContain('skipped');
+    });
+
+    it('仅有 skipped 与 pending_approval 时 settledCalls 为 0，成功率与均耗时为 null', async () => {
+      const t1 = new Date('2026-12-25T08:00:00.000Z');
+      mockCallRecords([
+        { id: 'c1', outcome: 'skipped', durationMs: 0, statusCode: null, errorKind: null, createdAt: t1 },
+        { id: 'c2', outcome: 'pending_approval', durationMs: 0, statusCode: null, errorKind: null, createdAt: t1 },
+      ]);
+
+      const token = signAccessToken(CURRENT_USER_ID, 'user');
+      const res = await GET(makeGetRequest(token), { params: Promise.resolve({ id: TOOL_ID }) });
+      const json = await res.json();
+
+      expect(json.data.totalCalls).toBe(2);
+      expect(json.data.settledCalls).toBe(0);
+      expect(json.data.pendingCount).toBe(1);
+      expect(json.data.skippedCount).toBe(1);
+      expect(json.data.successRate).toBeNull();
+      expect(json.data.avgDurationMs).toBeNull();
+      expect(json.data.lastFailureAt).toBeNull();
+      expect(json.data.lastErrorSummary).toBeNull();
+    });
+
+    it('blocked 属于真实拦截，计入 settledCalls / lastFailureAt / lastErrorSummary', async () => {
+      const tSuccess = new Date('2026-12-25T07:00:00.000Z');
+      const tBlocked = new Date('2026-12-25T08:00:00.000Z');
+      mockCallRecords([
+        { id: 'c1', outcome: 'success', durationMs: 100, statusCode: 200, errorKind: null, createdAt: tSuccess },
+        { id: 'c2', outcome: 'blocked', durationMs: 10, statusCode: null, errorKind: 'blocked', createdAt: tBlocked },
+      ]);
+
+      const token = signAccessToken(CURRENT_USER_ID, 'user');
+      const res = await GET(makeGetRequest(token), { params: Promise.resolve({ id: TOOL_ID }) });
+      const json = await res.json();
+
+      expect(json.data.settledCalls).toBe(2);
+      expect(json.data.successRate).toBe(50);
+      expect(json.data.lastSuccessAt).toBe(tSuccess.toISOString());
+      expect(json.data.lastFailureAt).toBe(tBlocked.toISOString());
+      expect(json.data.lastErrorSummary).toBe('安全策略拦截');
+    });
+
+    it('先失败后成功（已恢复）保留 lastErrorSummary 原值并准确输出双时间戳', async () => {
+      const tFail = new Date('2026-12-25T07:00:00.000Z');
+      const tSuccess = new Date('2026-12-25T09:00:00.000Z');
+      mockCallRecords([
+        { id: 'c1', outcome: 'failed', durationMs: 100, statusCode: 500, errorKind: 'http_error', createdAt: tFail },
+        { id: 'c2', outcome: 'success', durationMs: 120, statusCode: 200, errorKind: null, createdAt: tSuccess },
+      ]);
+
+      const token = signAccessToken(CURRENT_USER_ID, 'user');
+      const res = await GET(makeGetRequest(token), { params: Promise.resolve({ id: TOOL_ID }) });
+      const json = await res.json();
+
+      expect(json.data.lastFailureAt).toBe(tFail.toISOString());
+      expect(json.data.lastSuccessAt).toBe(tSuccess.toISOString());
+      expect(json.data.lastErrorSummary).toBe('HTTP 500 错误');
+    });
   });
 });

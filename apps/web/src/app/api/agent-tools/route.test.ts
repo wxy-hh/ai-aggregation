@@ -315,10 +315,40 @@ describe('/api/agent-tools 路由测试', () => {
         expect(json.data.tools).toHaveLength(1);
         expect(Object.keys(json.data.stats)).toEqual(['tool_a']);
         expect(json.data.stats.tool_a.totalCalls).toBe(3);
+        expect(json.data.stats.tool_a.settledCalls).toBe(3);
+        expect(json.data.stats.tool_a.pendingCount).toBe(0);
+        expect(json.data.stats.tool_a.skippedCount).toBe(0);
         expect(json.data.stats.tool_a.successRate).toBeCloseTo(66.7, 1);
         expect(json.data.stats.tool_a.avgDurationMs).toBe(167);
         expect(json.data.stats.tool_a.lastCalledAt).toBe('2026-10-10T10:05:00.000Z');
+        expect(json.data.stats.tool_a.lastSuccessAt).toBe('2026-10-10T10:00:00.000Z');
+        expect(json.data.stats.tool_a.lastFailureAt).toBe('2026-10-10T10:05:00.000Z');
         expect(json.data.stats.tool_a.lastErrorSummary).toBe('连接超时');
+      });
+
+      it('带 includeStats=1 且含 skipped / pending_approval 时拆解计数正确且不污染成功率', async () => {
+        mocks.toolCallGroupBy.mockResolvedValueOnce([
+          groupRow('tool_a', 'success', 2, 200, '2026-10-10T10:10:00.000Z'),
+          groupRow('tool_a', 'pending_approval', 3, 0, '2026-10-10T10:11:00.000Z'),
+          groupRow('tool_a', 'skipped', 4, 0, '2026-10-10T10:12:00.000Z'),
+        ]);
+        mocks.queryRaw.mockResolvedValueOnce([]);
+
+        const res = await GET(createAuthedRequest('GET', undefined, undefined, '?includeStats=1'));
+        const json = await res.json();
+
+        expect(json.data.stats.tool_a).toEqual({
+          totalCalls: 9,
+          settledCalls: 2,
+          pendingCount: 3,
+          skippedCount: 4,
+          successRate: 100,
+          avgDurationMs: 100,
+          lastCalledAt: '2026-10-10T10:12:00.000Z',
+          lastSuccessAt: '2026-10-10T10:10:00.000Z',
+          lastFailureAt: null,
+          lastErrorSummary: null,
+        });
       });
 
       it('带 includeStats=1 时聚合只发起一次分组查询与一次原始查询', async () => {
@@ -352,6 +382,11 @@ describe('/api/agent-tools 路由测试', () => {
           avgDurationMs: null,
           lastCalledAt: null,
           lastErrorSummary: null,
+          settledCalls: 0,
+          pendingCount: 0,
+          skippedCount: 0,
+          lastSuccessAt: null,
+          lastFailureAt: null,
         });
       });
     });

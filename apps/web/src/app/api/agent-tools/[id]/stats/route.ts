@@ -16,7 +16,7 @@ import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
 import { FEATURE_RATE_LIMITS, enforceFeatureRateLimit } from '@/lib/rate-limit/feature-rate-limit';
-import { aggregateToolMetrics } from '../../_lib/tool-metrics';
+import { aggregateSingleToolMetrics } from '../../_lib/tool-metrics';
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -44,14 +44,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
     // 指标聚合与列表端点共用同一实现（ADR-0080）：口径由代码结构保证唯一，
     // 而非靠两处各自实现后比对断言对齐
-    const aggregated = await aggregateToolMetrics(user.id, [id]);
-    const stats = aggregated.get(id) ?? {
-      totalCalls: 0,
-      successRate: null,
-      avgDurationMs: null,
-      lastCalledAt: null,
-      lastErrorSummary: null,
-    };
+    const stats = await aggregateSingleToolMetrics(user.id, id);
 
     return createSuccessResponse(stats);
   } catch (error) {
