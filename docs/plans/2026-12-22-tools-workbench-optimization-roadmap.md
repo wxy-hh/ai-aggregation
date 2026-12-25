@@ -1,7 +1,7 @@
 # `/tools`（「我的工具」）最终优化清单与分窗口开发路线图
 
 > **文档状态**：已确认最终方案（2026-12-22）
-> **当前进度（2026-12-25 核查）**：**Phase 1 已全量收口**——**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（`9bb4ac35`，`ship-receipt.json` `verdict: READY`）、**T2**（`ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）、**T3 / T4 及 T5 面板项**（已提交本地 `master_agent` `8e8c00a1`，含 3 项快车道补改与直审修复，主包 `ship-receipt.json` `verdict: READY`）均已完成；**T5 剩余项（cURL / AI 草稿 / `@工具` 快捷点名）与 T6–T10** 尚未开始。
+> **当前进度（2026-12-25 核查）**：**Phase 1 及 Phase 2 的 T5 已全量收口**——**T0**（3 个 QA 遗留死桩已删除并复核归零）、**T1**（`9bb4ac35`，`ship-receipt.json` `verdict: READY`）、**T2**（`ae257f64`，含 3 项审查建议补改，`ship-receipt.json` `verdict: READY`）、**T3 / T4 及 T5 面板项**（已提交本地 `master_agent` `8e8c00a1`，含 3 项快车道补改与直审修复，主包 `ship-receipt.json` `verdict: READY`）及 **T5 剩余项（cURL / AI 草稿 / `/chat` `@工具` 快捷点名）**（已提交本地 `master_agent` `6adf1cd5`，零 Prisma Migration，含 3 项审查建议补改，主包 `ship-receipt.json` `verdict: READY`）均已完成；**Phase 2 后续项 T6–T10** 尚未开始。
 > **架构基准**：已通过 `/grill-with-docs` 10 轮拷问对齐，跨任务硬边界以 [ADR-0100](../adr/0100-tools-workbench-evolution-and-boundary-alignment.md) 为准。
 > **数据来源**：基于 `/swarm` 对 `http://localhost:3030/tools` 全部 5 项存量工具（4 个 Webhook + 1 个 MCP）、创建四入口及 `/chat` 可用工具面板的只读代码审计与 `ego-browser` 真实界面实测。
 > **使用方式**：单独开开发窗口时，直接引用本文件 `@docs/plans/2026-12-22-tools-workbench-optimization-roadmap.md` 并粘贴文末对应任务的「启动 Prompt」。
@@ -72,7 +72,7 @@ flowchart TD
 | **T2** | 带参试运行（Dry-Run）+ 永久红标修复 + 日志统计口径统一 | ✅ 已完成 | Phase 1 | **P0** | 标准车道 | 否 | **是** | T1 | 可与 T3 并行 |
 | **T3** | 解除飞书短消息摘要劫持 + MCP 假在线治理与死代码/日志抽屉 | ✅ 已完成 | Phase 1 | **P0+P1** | 标准车道 | 否 | **是** | T0 | 可与 T1/T2 并行 |
 | **T4** | Artifact 工作台右上角「一键发送到我的工具」动作栏 | ✅ 已完成 | Phase 1 | **P1（提前）** | 标准车道 | 否 | **是** | T1 | 可与 T2/T3 并行 |
-| **T5** | cURL / AI 草稿修复 + `/chat` `@工具` 快捷点名 & 面板修整 | 🟡 部分完成（面板项已并入 Phase 1） | Phase 2 | **P1** | 标准车道 | 可选（多 Header） | **是** | T1 | 可与 T6 并行 |
+| **T5** | cURL / AI 草稿修复 + `/chat` `@工具` 快捷点名 & 面板修整 | ✅ 已完成 | Phase 2 | **P1** | 标准车道 | 否（多 Header / 参数位置已暂缓） | **是** | T1 | 可与 T6 并行 |
 | **T6** | 官方连接器 #1：**语雀知识库**（原生 Markdown 双向读写） | ⬜ 未开始 | Phase 2 | **P2（首上）** | 标准车道 | **是** | **是** | T4 | 可与 T5 并行 |
 | **T7** | 官方连接器 #2：**飞书云文档 & 多维表格** | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 否（复用 T6 连接器表） | **是** | T4、T6 | 可与 T8 并行 |
 | **T8** | 官方连接器 #3：**GitHub / Gitee** + 精选远程 MCP 目录 | ⬜ 未开始 | Phase 2 | **P2** | 标准车道 | 否 | **是** | T3、T6 | 可与 T7 并行 |
@@ -183,9 +183,11 @@ flowchart TD
   - 可选增强：Webhook 参数支持 `in: 'body' | 'query' | 'path'`（解决 `url-guard.ts:63` 将 `{owner}` 编成 `%7Bowner%7D`）与多 Header 加密数组。
   - [session-tools-panel.tsx](file:///Users/weixiaoyu/Desktop/practice/AI-aggregation/apps/web/src/components/chat/session-tools-panel.tsx#L395-L540)：放宽限高消除 2.2 项局促滚动条；补齐 Webhook `(X/Y)` 计数与 `需审批` 徽标；修复 MCP `write_val...` 名称截断（双行布局）。
   - `apps/web/src/components/chat/chat-input.tsx`：在 `/chat`（**含默认单聊模式**）支持输入 `@工具名`——未敲 `@` 不预拉工具列表（守住 `ADR-0080` 限流余量），首次键入 `@` 懒加载已全局启用的 Webhook / MCP / 官方连接器工具；选中后**显式切换本会话进入 Agent 模式**（与 `ADR-0012` 一致）并附加强调用意图提示（仅可恢复本会话内被临时关掉的工具，绝不绕过全局停用、MCP 白名单或审批策略）；若 `AgentAdmission` 失败须显式报错，**禁止经 `x-agent-fallback` 静默降级普通对话**。
-- **当前状态（2026-12-25 部分完成）**：
-  - **已并入 Phase 1 完成**（本地提交 `8e8c00a1`，未 push）：`session-tools-panel.tsx` 放宽分组限高、Webhook `(X/Y)` 计数与 `需审批` 徽标、MCP 双行防截断与「连接异常」红标（已通过 `session-tools-panel.test.tsx` 与 `ego-browser` `B2` 实测）；
-  - **待 Phase 2 完成**：cURL 导入修复（`parse-curl.ts`）、AI 草稿 `headersGuide` 修复（`draft/route.ts`）与 `/chat` 输入框 `@工具` 快捷点名（`chat-input.tsx`）。
+- **当前状态（2026-12-25 已完成）**：
+  - **Phase 1 面板项**（已提交本地 `master_agent` `8e8c00a1`，未 push）：`session-tools-panel.tsx` 放宽分组限高、Webhook `(X/Y)` 计数与 `需审批` 徽标、MCP 双行防截断与「连接异常」红标（已通过 `session-tools-panel.test.tsx` 与 `ego-browser` `B2` 实测）；
+  - **Phase 2 剩余 3 项**（已提交本地 `master_agent` `6adf1cd5`，未 push，零 Prisma Migration）：完成 cURL 导入修复（`parse-curl.ts` + `tool-prefill.ts`：去硬编码垃圾默认值、预览区语义必填与脱敏 AI 补全、解除 `isManualCallName` 误锁、嵌套 JSON AST `bodyTemplate` 与叶子提取、伪鉴权头黑名单与 3 级优先级、`--json`/`-G`/`--data-urlencode`/等号粘连与安全 GET Query 提取）、AI 草稿修复（`draft/route.ts`：Zod 校验、`method` 大小写归一化、参数上限统一 20、显式降级提示、`headersGuide` 透传渲染与实时占位 URL 琥珀警示）及 `/chat` `@工具` 快捷点名（`tool-mentions.ts` + `chat-input.tsx` + `chat-wire-contract.ts`：单聊未敲 `@` 零预拉、首次 `@` 懒加载并切 Agent 复用缓存、显式升维 Agent、上限 3 芯片与 `44×44` 热区、准入期硬拒绝且禁止经 `x-agent-fallback` 静默降级、预留前校验零扣费），并一并落实 3 项审查建议补改（候选点击解耦至 `onClick`、`fallbackRuleExtractor` 识别脱敏摘要、初始 Agent 模式挂载单测）；
+  - **验收记录**：主包 `qa check`（`64/64` 变异击杀、AST 0 问题）、`ego-browser` `B1`/`B2` 双链路实测通过、单轮独立审查 `0 finding`，`.scratch/tools-t5-entry-at-mention/ship-receipt.json` `verdict: "READY"`（对应补改前快照 `d6873379`，`receiptSha256: 46943fd54826e34775c958ee44559c85bb9999079fb2b804bf9e2d134d6142d3`）；交付后 3 项补改已通过 `@repo/shared` 单测 `40/40`、`@repo/web` 4 组相关单测 `66/66`、`typecheck`、`lint`、`.next-qa-build` 隔离构建、`ego-browser` 真实鼠标点击冒烟及快车道独立单轴审查（`0 阻塞缺陷`）；
+  - **暂缓项（2026-12-25 确认）**：可选增强（参数位置 `in: 'body' | 'query' | 'path'` 与多 Header 加密数组）已暂缓，留待 T6–T8 官方连接器原生承接。
 
 ---
 
