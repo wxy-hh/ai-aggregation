@@ -1,5 +1,11 @@
 # 紫微斗数「首屏零 AI + 追问调 AI」优化实施方案
 
+> **注意（2026-12-26）**：本方案经需求对齐后部分结论已变更，实现时以下列决策记录为准：
+> [ADR-0090](../adr/0090-destiny-model-converges-to-deepseek-flash.md)（模型只用 DeepSeek Flash）、
+> [ADR-0091](../adr/0091-ziwei-zero-ai-first-screen-and-follow-up.md)（首屏零 AI、不兼容旧档案、格局呈现、事实修正）、
+> [ADR-0092](../adr/0092-shared-birthplace-time-and-chart-convention.md)（公用出生地与时间工具、夏令时、排盘口径）。
+> P3 不在本次范围。
+
 - **日期**：2026-12-25
 - **范围**：`packages/shared`、`apps/web/src/app/api/destiny/`、`apps/web/src/app/destiny/`、`apps/web/src/lib/destiny/`
 - **参考源码**：[`Renhuai123/ziwei-doushu`](https://github.com/Renhuai123/ziwei-doushu)（MIT License，底层同样为 Next.js + TypeScript + `iztro@2.5.8`）
