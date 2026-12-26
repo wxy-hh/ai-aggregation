@@ -35,13 +35,7 @@ export function DestinyPageScaffold({
         className={cn(bleedGlobalNav && 'lg:fixed')}
       />
 
-      <div
-        className={cn(
-          'relative z-0 h-full min-h-0 w-full',
-          withNavOffset &&
-            'lg:h-full lg:pl-[var(--destiny-nav-offset,304px)] transition-[padding-left] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)]'
-        )}
-      >
+      <div className={cn('relative z-0 h-full min-h-0 w-full', withNavOffset && 'lg:h-full')}>
         {children}
       </div>
     </div>

@@ -7,8 +7,10 @@ import { MobileHeader } from './mobile-header';
 import { MobileAppDrawer } from './mobile-app-drawer';
 
 const pathnameMock = vi.fn(() => '/destiny');
+const searchParamsMock = vi.fn(() => new URLSearchParams());
 vi.mock('next/navigation', () => ({
   usePathname: () => pathnameMock(),
+  useSearchParams: () => searchParamsMock(),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }));
 
@@ -40,12 +42,21 @@ describe('纯命理工作台导航壳层（US-1, US-2）', () => {
     }
   });
 
-  it('桌面侧边栏固定显示命理、命理档案、个人中心与品牌名，且无应用切换弹窗触发器', () => {
+  it('桌面侧边栏统一显示四大命理流派、命理档案、个人中心与品牌名，且无应用切换弹窗触发器', () => {
     render(<GlobalSidebar />);
     expect(screen.getAllByText('命理工作台').length).toBeGreaterThan(0);
+    expect(screen.getByText('八字格局精批')).toBeInTheDocument();
+    expect(screen.getByText('紫微斗数排盘')).toBeInTheDocument();
+    expect(screen.getByText('奇门遁甲演化')).toBeInTheDocument();
+    expect(screen.getByText('星座寰宇')).toBeInTheDocument();
+    expect(screen.getByText('命理档案')).toBeInTheDocument();
     const links = screen.getAllByRole('link');
     const hrefs = links.map((a) => a.getAttribute('href'));
     expect(hrefs).toContain('/destiny');
+    expect(hrefs).toContain('/destiny?tab=bazi');
+    expect(hrefs).toContain('/destiny?tab=ziwei');
+    expect(hrefs).toContain('/destiny?tab=qimen');
+    expect(hrefs).toContain('/destiny?tab=astrology');
     expect(hrefs).toContain('/history');
     expect(hrefs).toContain('/profile');
     expect(hrefs).not.toContain('/home');
@@ -85,13 +96,16 @@ describe('纯命理工作台导航壳层（US-1, US-2）', () => {
     expect(screen.queryByText('系统用户管理')).not.toBeInTheDocument();
   });
 
-  it('桌面侧边栏在当前路径项设置 aria-current=page，非当前项不设置', () => {
+  it('桌面侧边栏在当前流派项设置 aria-current=page，非当前项不设置', () => {
     pathnameMock.mockReturnValue('/destiny');
+    searchParamsMock.mockReturnValue(new URLSearchParams('tab=bazi'));
     render(<GlobalSidebar />);
     const nav = screen.getByRole('navigation', { name: '主导航' });
     const links = within(nav).getAllByRole('link');
-    const dLink = links.find((a) => a.getAttribute('href') === '/destiny')!;
-    expect(dLink.getAttribute('aria-current')).toBe('page');
+    const baziLink = links.find((a) => a.getAttribute('href') === '/destiny?tab=bazi')!;
+    expect(baziLink.getAttribute('aria-current')).toBe('page');
+    const ziweiLink = links.find((a) => a.getAttribute('href') === '/destiny?tab=ziwei')!;
+    expect(ziweiLink.getAttribute('aria-current')).toBeNull();
     const hLink = links.find((a) => a.getAttribute('href') === '/history')!;
     expect(hLink.getAttribute('aria-current')).toBeNull();
   });

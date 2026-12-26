@@ -8,8 +8,6 @@ import { QimenWorkspace } from './qimen-workspace';
 import { AstrologyWorkspace } from './astrology-workspace';
 import { QimenLoadingAnimation } from './qimen-loading-animation';
 import type { DestinyModuleKey } from './layout/left-nav';
-import { DestinyDesktopNav } from './layout/destiny-desktop-nav';
-import { DestinyNavProvider, useDestinyNav } from './layout/destiny-nav-context';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
@@ -18,25 +16,39 @@ import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store'
 import { cn } from '@/lib/utils';
 import { useBreakpoint } from '@/hooks/use-breakpoint';
 
+function parseDestinyTab(tab?: string): DestinyModuleKey | null {
+  if (tab === 'bazi-compatibility') return 'bazi';
+  if (tab === 'bazi' || tab === 'ziwei' || tab === 'qimen' || tab === 'astrology') {
+    return tab;
+  }
+  return null;
+}
+
 export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
-  const [activeModule, setActiveModule] = useState<DestinyModuleKey>(() => {
-    // 合盘档案从历史进入：tab=bazi-compatibility 时落到八字工作区
-    if (initialTab === 'bazi-compatibility') return 'bazi';
-    if (
-      initialTab === 'bazi' ||
-      initialTab === 'ziwei' ||
-      initialTab === 'qimen' ||
-      initialTab === 'astrology'
-    )
-      return initialTab;
-    return 'bazi';
-  });
-  // 同步激活模块到全局 store,供命理域外的全局 chrome(移动端顶栏/底栏)感知场景
+  const [activeModule, setActiveModule] = useState<DestinyModuleKey>(
+    () => parseDestinyTab(initialTab) ?? 'bazi'
+  );
+  // 同步 URL ?tab=... 变化（来自统一全局侧边栏的流派切换）
+  useEffect(() => {
+    const parsed = parseDestinyTab(initialTab);
+    if (parsed) {
+      setActiveModule(parsed);
+    }
+  }, [initialTab]);
+  // 同步激活模块到全局 store，供统一侧边栏与移动端 chrome 感知当前场景
+  const storeActiveModule = useDestinyWorkspaceStore((s) => s.activeModule);
   const setActiveModuleInStore = useDestinyWorkspaceStore((s) => s.setActiveModule);
   useEffect(() => {
+    if (storeActiveModule && storeActiveModule !== activeModule) {
+      setActiveModule(storeActiveModule);
+    }
+  }, [storeActiveModule]);
+  useEffect(() => {
     setActiveModuleInStore(activeModule);
-    return () => setActiveModuleInStore(null);
   }, [activeModule, setActiveModuleInStore]);
+  useEffect(() => {
+    return () => setActiveModuleInStore(null);
+  }, [setActiveModuleInStore]);
   // 模型切换只在填表步骤显示，结果页不显示；八字合盘层是覆盖式全屏视图，同样隐藏
   const isFormStep = useDestinyWorkspaceStore(
     (s) => s[activeModule].step === 'form' && !s[activeModule].compatActive
@@ -198,57 +210,8 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
     );
   }
 
-  const isLoading =
-    activeModule === 'bazi'
-      ? baziLoading
-      : activeModule === 'ziwei'
-        ? ziweiLoading
-        : activeModule === 'qimen'
-          ? qimenLoading
-          : false;
-
   return (
-    <DestinyNavProvider>
-      <DestinyDesktopLayout
-        activeModule={activeModule}
-        onModuleChange={setActiveModule}
-        isLoading={isLoading}
-        qimenLoading={qimenLoading}
-        workspaceElements={workspaceElements}
-        isFormStep={isFormStep}
-      />
-    </DestinyNavProvider>
-  );
-}
-
-function DestinyDesktopLayout({
-  activeModule,
-  onModuleChange,
-  isLoading,
-  qimenLoading,
-  workspaceElements,
-  isFormStep,
-}: {
-  activeModule: DestinyModuleKey;
-  onModuleChange: (key: DestinyModuleKey) => void;
-  isLoading: boolean;
-  qimenLoading: boolean;
-  workspaceElements: React.ReactNode;
-  isFormStep: boolean;
-}) {
-  const { navOffsetPx } = useDestinyNav();
-
-  return (
-    <div
-      className="relative h-full flex-1 overflow-hidden"
-      style={{ ['--destiny-nav-offset' as string]: `${navOffsetPx}px` }}
-    >
-      <DestinyDesktopNav
-        activeModule={activeModule}
-        onModuleChange={onModuleChange}
-        disabled={isLoading}
-      />
-
+    <div className="relative h-full flex-1 overflow-hidden">
       <div className="h-full w-full">
         {workspaceElements}
 
@@ -256,8 +219,7 @@ function DestinyDesktopLayout({
           <div className="absolute inset-0 z-[35] overflow-hidden">
             <div className="relative h-full w-full bg-white/10 backdrop-blur-[14px] backdrop-saturate-150 dark:bg-slate-950/20">
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_18%_20%,rgba(255,255,255,0.2),transparent_30%),radial-gradient(circle_at_82%_18%,rgba(133,167,255,0.12),transparent_34%),linear-gradient(90deg,rgba(255,255,255,0.12)_0%,rgba(255,255,255,0.06)_20%,rgba(255,255,255,0.02)_32%,rgba(255,255,255,0)_46%)]" />
-              <div className="pointer-events-none absolute inset-y-0 left-[var(--destiny-nav-offset,304px)] hidden w-20 -translate-x-4 bg-gradient-to-r from-white/10 via-white/[0.04] to-transparent blur-2xl lg:block" />
-              <div className="relative h-full w-full transition-[padding-left] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] lg:pl-[var(--destiny-nav-offset,304px)]">
+              <div className="relative h-full w-full">
                 <QimenLoadingAnimation />
               </div>
             </div>
