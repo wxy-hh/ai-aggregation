@@ -433,4 +433,19 @@ describe('材料上传参数', () => {
       expect(result.message).not.toContain('已共享给');
     }
   });
+
+  it('FIX-1: 飞书真实未授权/文档不存在错误码 2889914 给出添加文档应用指引', async () => {
+    const { client } = makeClient((url) => {
+      if (url.endsWith('/tenant_access_token/internal')) {
+        return jsonResponse({ code: 0, tenant_access_token: 'mock-token' });
+      }
+      return jsonResponse({ code: 2889914, msg: 'doc token not found' }, 400);
+    });
+    const result = await client.readDocMarkdown('https://acme.feishu.cn/docx/doxcnABC123def456ghijkl');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errorKind).toBe('doc_access_denied');
+      expect(result.message).toContain('添加文档应用');
+    }
+  });
 });

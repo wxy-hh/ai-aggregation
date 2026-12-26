@@ -282,4 +282,43 @@ describe('默认依赖（未注入 clientFactory / writeAudit）', () => {
     expect(deps.writeAuditMock.mock.calls.some((c) => c[0].action === 'read' && c[0].outcome === 'failed')).toBe(true);
     expect(deps.writeAuditMock.mock.calls.some((c) => c[0].action === 'create' && c[0].outcome === 'failed')).toBe(true);
   });
+
+  it('FIX-2: 超长文档读取结果明确说明受单次上下文上限截断并提示用原链接在飞书继续阅读', async () => {
+    const deps = makeDeps();
+    const longMarkdown = '# 长报告\n' + '正文段落内容。'.repeat(2000);
+    deps.readMock.mockResolvedValueOnce({
+      ok: true as const,
+      markdown: longMarkdown,
+      docToken: 'doxcnLongDoc1234',
+    });
+    const snap = createUserConnectorToolsSnapshot([makeLoaded()], createToolRegistry([]), deps);
+    const r = await snap.registry.get('feishu_read_doc')!.execute(
+      { url: 'https://acme.feishu.cn/docx/doxcnLongDoc1234' },
+      CTX
+    );
+    expect(r.ok).toBe(true);
+    expect(r.contentForModel).toContain('受单次上下文上限');
+    expect(r.contentForModel).toContain('在飞书打开原文档链接继续阅读');
+    expect(r.contentForModel.length).toBeLessThanOrEqual(8000);
+    expect(r.summaryForDisplay).toContain('已截断');
+  });
+
+  it('FIX-2 边界：正文恰好等于截断阈值时不误报截断', async () => {
+    const deps = makeDeps();
+    const maxChars = 8000 - 400;
+    const exactMarkdown = 'x'.repeat(maxChars);
+    deps.readMock.mockResolvedValueOnce({
+      ok: true as const,
+      markdown: exactMarkdown,
+      docToken: 'doxcnExact1234',
+    });
+    const snap = createUserConnectorToolsSnapshot([makeLoaded()], createToolRegistry([]), deps);
+    const r = await snap.registry.get('feishu_read_doc')!.execute(
+      { url: 'https://acme.feishu.cn/docx/doxcnExact1234' },
+      CTX
+    );
+    expect(r.ok).toBe(true);
+    expect(r.contentForModel).not.toContain('受单次上下文上限');
+    expect(r.summaryForDisplay).not.toContain('已截断');
+  });
 });
