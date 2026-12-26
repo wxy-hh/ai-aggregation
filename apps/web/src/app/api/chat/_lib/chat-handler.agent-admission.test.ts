@@ -21,7 +21,7 @@ import { AgentAdmissionOverloadedError } from './agent-admission';
 import { checkAgentEnvironment } from './agent-probe';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 import { createRunRegistry, type RunRegistry } from './agent/run-registry';
-import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
+import { createToolRegistry, type AgentToolSpec, type ToolRegistry } from '@/lib/agent/registry';
 import type { KnowledgeFaqMatchDecision } from './faq-match-policy';
 
 const {
@@ -961,5 +961,88 @@ describe('Agent 准入收拢与运行时所有权交接（ADR-0073）', () => {
       expect(JSON.stringify(events)).toContain('已按点名执行。');
       expect(mcpCloseMock).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe('admitAgentRequest 补查 maxStepsOverride 预算基准覆盖（ADR-0104）', () => {
+  beforeEach(() => {
+    registryHolder.current = createToolRegistry([
+      {
+        name: 'web_search',
+        description: '搜索',
+        parameters: z.object({ query: z.string() }),
+        execute: vi.fn(),
+      },
+    ]);
+  });
+
+  it('maxStepsOverride=5 覆盖能力包 maxSteps=8：满额预留 10240；快照读取失败满配兜底也按 5 步预留 10240；显式 0 不被 || 吞掉', async () => {
+    const { admitAgentRequest } = await import('./agent-admission');
+    const pack = { maxSteps: 8, key: 'deep-research', name: '深度调研', description: '', icon: '', toolWhitelist: [], systemPrompt: '', promptTemplate: '' };
+    const runRegistry = createRunRegistry();
+
+    // 1. 充足余额满配 5 步 → reserveOutputLimit = 10240（而非 8 步 16384）
+    const granted1 = await admitAgentRequest({
+      userId: 'test-user-id',
+      errorId: 'adm-rfu-1',
+      requestId: 'req-rfu-1',
+      snapshot: { availableQuota: 500_000, readFailed: false },
+      billingMessages: [{ content: '补查' }],
+      capabilityPack: pack as never,
+      maxStepsOverride: 5,
+      runRegistry,
+      approvalScope: '',
+      runtimeOptions: { loadUserTools: async () => [], hasKnowledgeBases: async () => false },
+    });
+    expect(granted1.budget).toEqual({ steps: 5, reserveOutputLimit: 10_240 });
+    await granted1.scope.release();
+
+    // 2. 快照读取失败满配兜底同样走 maxStepsOverride = 5
+    const granted2 = await admitAgentRequest({
+      userId: 'test-user-id',
+      errorId: 'adm-rfu-2',
+      requestId: 'req-rfu-2',
+      snapshot: { availableQuota: undefined, readFailed: true, readErrorMessage: 'db error' },
+      billingMessages: [{ content: '补查' }],
+      capabilityPack: pack as never,
+      maxStepsOverride: 5,
+      runRegistry,
+      approvalScope: '',
+      runtimeOptions: { loadUserTools: async () => [], hasKnowledgeBases: async () => false },
+    });
+    expect(granted2.budget).toEqual({ steps: 5, reserveOutputLimit: 10_240 });
+    await granted2.scope.release();
+
+    // 3. 反态：不传 maxStepsOverride 时按能力包 maxSteps = 8 满配预留 16384（击杀预算基准被硬编码的变异）
+    const granted3 = await admitAgentRequest({
+      userId: 'test-user-id',
+      errorId: 'adm-rfu-3',
+      requestId: 'req-rfu-3',
+      snapshot: { availableQuota: 500_000, readFailed: false },
+      billingMessages: [{ content: '普通调研' }],
+      capabilityPack: pack as never,
+      runRegistry,
+      approvalScope: '',
+      runtimeOptions: { loadUserTools: async () => [], hasKnowledgeBases: async () => false },
+    });
+    expect(granted3.budget).toEqual({ steps: 8, reserveOutputLimit: 16_384 });
+    await granted3.scope.release();
+
+    // 4. 显式 maxStepsOverride = 0：?? 保留 0（经 resolveAgentStepBudget 归一为 1 步），低于准入下限 2 步抛额度不足；
+    //    若误写 || 会落回能力包 8 步正常返回而不抛错
+    await expect(
+      admitAgentRequest({
+        userId: 'test-user-id',
+        errorId: 'adm-rfu-4',
+        requestId: 'req-rfu-4',
+        snapshot: { availableQuota: 500_000, readFailed: false },
+        billingMessages: [{ content: '零' }],
+        capabilityPack: pack as never,
+        maxStepsOverride: 0,
+        runRegistry,
+        approvalScope: '',
+        runtimeOptions: { loadUserTools: async () => [], hasKnowledgeBases: async () => false },
+      })
+    ).rejects.toThrow('当前额度不足以处理本次对话');
   });
 });

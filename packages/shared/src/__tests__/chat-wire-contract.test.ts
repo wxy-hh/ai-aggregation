@@ -135,6 +135,31 @@ describe('parseChatRequestBody', () => {
     expect(serialized).not.toContain('approvalResume');
   });
 
+  it('researchFollowUp 仅在 agent=true 且严格为布尔 true 时保留，其余剥离（ADR-0104）', () => {
+    const followUp = parseChatRequestBody(
+      minimalBody({ agent: true, researchFollowUp: true })
+    );
+    expect(followUp.ok).toBe(true);
+    if (!followUp.ok) return;
+    expect(followUp.body.researchFollowUp).toBe(true);
+
+    const nonAgent = parseChatRequestBody(
+      minimalBody({ agent: false, researchFollowUp: true })
+    );
+    expect(nonAgent.ok).toBe(true);
+    if (!nonAgent.ok) return;
+    expect(nonAgent.body.researchFollowUp).toBeUndefined();
+
+    for (const bad of ['true', 1, false]) {
+      const res = parseChatRequestBody(
+        minimalBody({ agent: true, researchFollowUp: bad })
+      );
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.body.researchFollowUp).toBeUndefined();
+    }
+  });
+
   it('TC04-9: 500 条消息解析通过且无条数上限', () => {
     const messages = Array.from({ length: 500 }, (_, i) => ({
       role: i % 2 === 0 ? 'user' : 'assistant',

@@ -59,6 +59,8 @@ export interface ChatRequestBody {
   mentionedToolNames?: string[];
   /** 原始产物上下文载荷，仅 agent 模式保留；长度与标题复核由 resolveArtifactContext 负责（ADR-0037） */
   artifactContext?: unknown;
+  /** 增量补查显式标记（ADR-0104）：仅 agent: true 且严格为 true 时保留 */
+  researchFollowUp?: boolean;
   approvalResume?: ApprovalResumePayload;
   /** 审批凭证绑定的会话范围（ADR-0041，与 conversationId 分离），默认 '' */
   approvalScope: string;
@@ -329,7 +331,9 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   let mentionedToolNames: string[] | undefined;
   let artifactContext: unknown;
   let approvalResume: ApprovalResumePayload | undefined;
+  let researchFollowUp: boolean | undefined;
   if (agent) {
+    if (raw.researchFollowUp === true) researchFollowUp = true;
     if (typeof raw.capabilityPack === 'string' && raw.capabilityPack.trim()) {
       capabilityPack = raw.capabilityPack.trim();
     }
@@ -390,6 +394,7 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   if (mentionedToolNames) body.mentionedToolNames = mentionedToolNames;
   if (artifactContext !== undefined) body.artifactContext = artifactContext;
   if (approvalResume) body.approvalResume = approvalResume;
+  if (researchFollowUp) body.researchFollowUp = true;
   if (raw.notifyFeishuOnComplete === true) body.notifyFeishuOnComplete = true;
   return { ok: true, body };
 }

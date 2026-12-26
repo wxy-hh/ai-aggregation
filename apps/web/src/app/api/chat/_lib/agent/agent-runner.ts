@@ -120,6 +120,7 @@ import { prisma } from '@repo/db';
 import { resolveConnectorDocBody } from '@/lib/connectors/source-body';
 import type { ObservabilityTrace } from '@/lib/observability/langfuse-client';
 import type { AgentRuntimeScope } from './runtime-scope';
+import { RESEARCH_FOLLOW_UP_COMPOSING_NOTE } from '@/lib/agent/research-follow-up';
 
 export interface AgentRunOptions {
   userId: string;
@@ -182,6 +183,10 @@ export interface AgentRunOptions {
   enablePlanning?: boolean;
   /** 是否禁用质检反思节点（消融实验变量切缝，默认 false，即默认开启反思质检） */
   disableEvaluator?: boolean;
+  /** 增量补查模式（ADR-0104）：无计划只读补查环，决策步纯文本统一转无工具收尾步 */
+  researchFollowUp?: boolean;
+  /** 增量补查是否原位章节补丁更新原产物（服务端 artifactResolution.mode === 'full' 时传 true） */
+  researchFollowUpPatchInPlace?: boolean;
   /** 审批凭证绑定的会话范围（AGENT-HITL-ACTION / ADR-0041），缺省为空串 */
   approvalScope?: string;
   /**
@@ -254,6 +259,33 @@ export function computeHasPendingSteps(
 
 /** 收尾总结阶段无工具可用声明：防止模型在无 tools 参数时输出原始 DSML 调用标记 */
 const SUMMARY_NO_TOOL_OVERRIDE = `【最终汇总阶段强制约束】：工具调用阶段已结束，当前没有任何可调用的工具，也禁止调用任何工具。请直接输出完整、结构化、排版清晰的中文正文回答（或使用 <artifact> 标签），严禁输出 <｜DSML｜...>、<|DSML|...>、<function_calls> 等任何工具调用协议标记；若未能成功生成配图，请在文末如实说明，绝不虚构配图。`;
+
+/** 增量补查决策步指引（ADR-0104）：聚焦缺口只读检索，不重复背景，不直接吐长报告 */
+const RESEARCH_FOLLOW_UP_GUIDANCE = `【增量补查指引】：本次是对一份已有调研报告的定向补充检索。用户最新提问指明了原报告未完成的环节，上方已提供原报告上下文（如有）。
+1. 只针对未完成的缺口环节做精准补充检索（优先用具体关键词搜索，必要时抓取 1~2 个高价值网页核实数据），不要重复搜索原报告已充分覆盖的背景内容；
+2. 本次只做只读补充检索，不执行任何外部推送、写文档或配图操作（相关工具未挂载）；
+3. 补充检索控制在 1~3 轮内完成。完成或确认现有结果可用后，停止调用工具并输出一句简短的检索小结；严禁在当前轮直接输出长篇报告全文或 <artifact> 标签（系统会在随后的独立无工具撰写阶段统一更新报告）。`;
+
+/** 增量补查无工具收尾指引：原位 SectionPatch 或新「补查更新版」产物二选一（ADR-0104） */
+function buildResearchFollowUpSummaryPrompt(patchInPlace: boolean): string {
+  if (patchInPlace) {
+    return [
+      '【补查报告原位更新任务（工具已关闭，严禁调用任何工具）】：请结合上方【当前产物上下文】中的原报告全文与本次补查检索结果，更新原报告产物。',
+      '严格规则：',
+      '1. 必须沿用原报告产物的原 identifier（见上方 identifier=…），使用章节补丁格式：<artifact identifier="原identifier" type="markdown" title="原标题" section="## 标题行">，标签内容必须以该标题行开头且只包含更新后的该章节正文；',
+      '2. section 必须从上方「标题目录」中原样抄写一行（含 # 号与全部文字）。系统补丁机制对目录里不存在的标题会报 not-found 失败，因此严禁编造目录里不存在的新标题作为 section；请把本次补查到的新事实、数据与交叉验证结论合并进内容最相关的 1~3 个既有章节进行整节替换；',
+      '3. 不要不带 section 整篇重写原报告，不要改动与补查无关的章节内容，不要编造本次检索没有依据的新数据；',
+      '4. 标签外部只输出 1~3 句简短中文说明，告诉用户本次补充了哪些检索发现与更新了哪些章节（不要复述报告全文）。',
+    ].join('\n');
+  }
+  return [
+    '【补查报告更新版生成任务（工具已关闭，严禁调用任何工具）】：请整合对话历史中原报告已有结论与本次补充检索到的新资料，输出一份完整、结构化的新版调研报告产物。',
+    '严格规则：',
+    '1. 使用全新的英文 identifier（不要沿用任何已有 identifier），输出 <artifact identifier="新的英文 identifier" type="markdown" title="原标题（补查更新版）">完整报告正文</artifact>（原标题取原报告主题并加「（补查更新版）」后缀）；',
+    '2. 报告正文需完整覆盖原报告核心结论，并把本次补查核实到的新事实、数据、不同观点交叉验证自然融入对应章节；保留关键信息来源名称，不虚构未检索到的数字；',
+    '3. 标签外部只输出 1~2 句简短说明，告知用户已生成整合补充内容的新版报告（不重复铺陈报告长文）。',
+  ].join('\n');
+}
 
 /** 匹配 DeepSeek DSML 工具调用协议起始标记（兼容半角/全角竖线及空白） */
 const DSML_START_RE = /<[|｜\s]*DSML/iu;
@@ -836,8 +868,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           stepIndex: number,
           isRemedy = false
         ): Promise<{
-          answerDelivered: boolean;
-          halted: boolean;
+          answerDelivered?: boolean;
+          halted?: boolean;
           paused?: boolean;
           shouldSummarize?: boolean;
           truncatedToolCall?: boolean;
@@ -865,7 +897,9 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
               ]
                 .filter(Boolean)
                 .join('\n\n')
-            : effectiveSystemPrompt;
+            : options.researchFollowUp
+              ? [effectiveSystemPrompt, RESEARCH_FOLLOW_UP_GUIDANCE].join('\n\n')
+              : effectiveSystemPrompt;
 
           const effectiveStepLimit =
             options.totalOutputLimit !== undefined
@@ -1072,6 +1106,14 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 }
                 return { answerDelivered: false, halted: false, shouldSummarize: true };
               }
+            }
+            // 增量补查模式（ADR-0104）：正常停止调用工具（纯文本 deliver_answer 或空决策 empty_finish）时不直接输出长文，
+            // 统一把文本小结作为旁白后转入独立无工具收尾步；半截工具参数截断（incompleteToolCut）维持诚实截断终止不掩盖
+            if (options.researchFollowUp && !incompleteToolCut) {
+              if (action.type === 'deliver_answer' && action.text.trim()) {
+                controller.enqueue(encodeSseEvent({ type: 'agent_note', text: action.text }));
+              }
+              return { shouldSummarize: true };
             }
             // 非阶段处理或非空文本分支终止于此，下面仅处理 deliver_answer
             if (action.type === 'empty_finish') {
@@ -1612,6 +1654,12 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
         // ==================== 收尾步（若仍需收尾） ====================
         if (!fastFinish && !finalAnswerDelivered) {
+          if (options.researchFollowUp && !signal.aborted) {
+            // 固定旁白信号：早于收尾正文/产物标签发出，驱动前端过程条显示「正在撰写报告…」（零新增 SSE 事件类型）
+            controller.enqueue(
+              encodeSseEvent({ type: 'agent_note', text: RESEARCH_FOLLOW_UP_COMPOSING_NOTE })
+            );
+          }
           if (currentPlan) {
             for (const transition of computeSummaryEntryTransitions(currentPlan, {
               reason:
@@ -1638,10 +1686,15 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           }
           const summaryStart = Date.now();
           const summaryPayload = session.getStepPayload();
+          // 补查收尾规则同时写入 system：链式会话（isChained=true）收尾不会把 summaryBasePrompt 拼进 user 消息
+          const followUpSummaryRule = options.researchFollowUp
+            ? buildResearchFollowUpSummaryPrompt(options.researchFollowUpPatchInPlace === true)
+            : null;
           const summarySystemPrompt = [
             effectiveSystemPrompt,
             currentPlan ? buildPlanSummaryGuidance(currentPlan) : null,
             SUMMARY_NO_TOOL_OVERRIDE,
+            followUpSummaryRule,
           ]
             .filter(Boolean)
             .join('\n\n');
@@ -1658,15 +1711,17 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 )
               : requestedSummaryLimit;
 
-          const summaryBasePrompt = [
-            '当前为最终汇总阶段（工具已关闭，不可调用任何工具）。请基于上述各轮调研检索与工具结果，直接整理并输出完整、详尽、结构化的最终中文回答，严禁输出 <｜DSML｜...> 或任何工具调用标记。',
-            // 篇幅指引仅在深度调研（收尾上限放宽至 12,288）注入，普通模式保持原指引不变（US-8 作用域隔离）
-            ...(pack?.key === 'deep-research'
-              ? [
-                  '篇幅要求：结构完整、重点突出，优先保证所有章节与对比表格完整收尾闭合，建议正文控制在 3500~5500 汉字左右，避免堆砌大段冗长原文摘录导致末尾被截断。',
-                ]
-              : []),
-          ].join('\n\n');
+          const summaryBasePrompt = followUpSummaryRule
+            ? followUpSummaryRule
+            : [
+                '当前为最终汇总阶段（工具已关闭，不可调用任何工具）。请基于上述各轮调研检索与工具结果，直接整理并输出完整、详尽、结构化的最终中文回答，严禁输出 <｜DSML｜...> 或任何工具调用标记。',
+                // 篇幅指引仅在深度调研（收尾上限放宽至 12,288）注入，普通模式保持原指引不变（US-8 作用域隔离）
+                ...(pack?.key === 'deep-research'
+                  ? [
+                      '篇幅要求：结构完整、重点突出，优先保证所有章节与对比表格完整收尾闭合，建议正文控制在 3500~5500 汉字左右，避免堆砌大段冗长原文摘录导致末尾被截断。',
+                    ]
+                  : []),
+              ].join('\n\n');
           const summaryPromptText = [summaryBasePrompt, evaluationLimitationPrompt]
             .filter(Boolean)
             .join('\n\n');

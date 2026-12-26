@@ -50,6 +50,8 @@ export interface BuildChatRequestInput {
   reservationId?: string;
   /** 是否在本次回答完成后显式通知飞书（仅主动开启时透传 true） */
   notifyFeishuOnComplete?: boolean;
+  /** 增量补查显式标记（ADR-0104）：仅 agentMode 为真时写入请求体 */
+  researchFollowUp?: boolean;
 }
 
 /** 经投影产出的聊天请求体（fetch body；字段名与聊天请求传输契约一致） */
@@ -71,6 +73,7 @@ export interface ChatTransportBody {
   requestId?: string;
   reservationId?: string;
   notifyFeishuOnComplete?: boolean;
+  researchFollowUp?: boolean;
 }
 
 /** 当前发送轮次附件校验：任何附件投影失败即硬阻断，绝不静默吞图 */
@@ -103,6 +106,7 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     requestId,
     reservationId,
     notifyFeishuOnComplete,
+    researchFollowUp,
   } = input;
 
   let wireMessages: WireMessage[];
@@ -146,6 +150,7 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     body.mentionedToolNames = mentionedToolNames;
   }
   if (agentMode && artifactContext) body.artifactContext = artifactContext;
+  if (agentMode && researchFollowUp === true) body.researchFollowUp = true;
   if (mode === 'approval_resume' && approvalResume) body.approvalResume = approvalResume;
   if (requestId) body.requestId = requestId;
   if (reservationId) body.reservationId = reservationId;

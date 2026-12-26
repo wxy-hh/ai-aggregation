@@ -1,7 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MessageItem } from './message-item';
 import type { Message } from '@/stores/chat-store';
@@ -426,7 +426,7 @@ describe('审批卡片与运行态入口（ADR-0041 / ADR-0061）', () => {
 
     // 同 callId 的 wh_feishu_bot 占位条被过滤，过程条仅统计前置 web_search
     const trace = screen.getByTestId('agent-trace');
-    expect(trace.textContent).toContain('引用 1 个来源');
+    expect(trace.textContent).toContain('检索 1 次');
     expect(trace.textContent).not.toContain('外部工具');
 
     // 若消息仅有同 callId 的工具调用而无前置其他工具，过程条完全隐藏
@@ -694,7 +694,7 @@ describe('AgentTrace isComposingReport 非流式与空计划边界 (ADR-0103)', 
       />
     );
     expect(screen.queryByText('正在撰写报告…')).not.toBeInTheDocument();
-    expect(screen.getByText(/引用 1 个来源/)).toBeInTheDocument();
+    expect(screen.getByText(/检索 1 次/)).toBeInTheDocument();
   });
 
   it('无计划且正文为空、仅有已完成工具记录时显示「正在思考下一步…」（非撰写态）', () => {
@@ -727,5 +727,106 @@ describe('AgentTrace isComposingReport 非流式与空计划边界 (ADR-0103)', 
       />
     );
     expect(screen.getByText('正在思考下一步…')).toBeInTheDocument();
+  });
+});
+
+describe('MessageItem 增量补查入口与撰写态信号（ADR-0104）', () => {
+  it('末条有证据缺口报告在 Agent 模式下显示补查入口并调用 store.startResearchFollowUp；非末条或无缺口不显示', async () => {
+    const startFollowUp = vi.fn(async () => 'sent' as const);
+    useSettingsStore.getState().setAgentMode(true);
+    const gapMsg: Message = {
+      id: 'asst-last-gap',
+      role: 'assistant',
+      content: '报告已生成，但部分检索被跳过。',
+      isStreaming: false,
+      plan: {
+        id: 'p-gap',
+        title: '深度调研',
+        steps: [
+          { id: 's1', title: '行业背景检索', status: 'completed' },
+          { id: 's2', title: '交叉验证趋势', status: 'skipped', summary: '信息已充分，本阶段未执行检索' },
+          { id: 's3', title: '撰写报告', status: 'completed' },
+        ],
+      },
+    };
+    useChatStore.setState({
+      messages: [{ id: 'u1', role: 'user', content: '调研行业' }, gapMsg],
+      artifacts: [],
+      isLoading: false,
+      startResearchFollowUp: startFollowUp,
+    });
+
+    render(<MessageItem message={gapMsg} />);
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    const btn = screen.getByTestId('plan-follow-up-button');
+    expect(btn).toHaveTextContent('补充未完成的检索并更新报告');
+    fireEvent.click(btn);
+    expect(startFollowUp).toHaveBeenCalledWith('asst-last-gap');
+
+    // 会话继续追加新对话后，原报告变成非最后一条：已展开的卡片上补查按钮响应式消失
+    act(() => {
+      useChatStore.setState({
+        messages: [
+          ...useChatStore.getState().messages,
+          { id: 'u2', role: 'user', content: '继续聊别的' },
+          { id: 'asst-new', role: 'assistant', content: '新回答' },
+        ],
+      });
+    });
+    expect(screen.queryByTestId('plan-follow-up-button')).not.toBeInTheDocument();
+
+    // 单独渲染非末条缺口消息同样不显示
+    render(<MessageItem message={gapMsg} />);
+    expect(screen.queryByTestId('plan-follow-up-button')).not.toBeInTheDocument();
+  });
+
+  it('补查无计划模式下收到固定撰写旁白且无运行中工具时，流式过程条显示「正在撰写报告…」而非「正在思考下一步…」', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'asst-followup',
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          toolCalls: [
+            { id: 'c1', name: 'web_search', argsSummary: '', status: 'success', resultSummary: '已搜索' },
+          ],
+          agentNotes: [{ beforeCallIndex: 1, text: '补查检索完成，正在撰写更新后的报告' }],
+        }}
+      />
+    );
+    expect(screen.getByText('正在撰写报告…')).toBeInTheDocument();
+    expect(screen.queryByText('正在思考下一步…')).not.toBeInTheDocument();
+  });
+});
+
+describe('MessageItem 补查入口非 Agent 反态（ADR-0104）', () => {
+  it('当会话未开 Agent 开关且未绑定深度调研能力包时，即便消息带缺口 plan 也不显示补查按钮', () => {
+    useSettingsStore.getState().setAgentMode(false);
+    const gapMsg: Message = {
+      id: 'asst-non-agent',
+      role: 'assistant',
+      content: '普通消息',
+      isStreaming: false,
+      plan: {
+        id: 'p1',
+        title: 'p',
+        steps: [
+          { id: 's1', title: '步骤1', status: 'skipped', summary: '用户中途中止执行' },
+          { id: 's2', title: '步骤2', status: 'completed' },
+        ],
+      },
+    };
+    act(() => {
+      useChatStore.setState({
+        messages: [{ id: 'u1', role: 'user', content: 'hi' }, gapMsg],
+        isLoading: false,
+        activeCapabilityPackKey: null,
+      });
+    });
+    render(<MessageItem message={gapMsg} />);
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    expect(screen.queryByTestId('plan-follow-up-button')).not.toBeInTheDocument();
+    useSettingsStore.getState().setAgentMode(true);
   });
 });

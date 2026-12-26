@@ -84,13 +84,13 @@ export function formatSingleDuration(durationMs?: number): string | null {
 }
 
 /**
- * 格式化总耗时段短语（耗时 X.Xs）
+ * 格式化总耗时段短语（工具耗时 X.Xs；标明仅含工具执行耗时，避免误解为整场任务耗时，ADR-0104）
  */
 export function formatTotalDuration(totalMs?: number): string | null {
   if (totalMs === undefined || totalMs === null || isNaN(totalMs) || totalMs < 0) {
     return null;
   }
-  return `耗时 ${formatSeconds(totalMs)}`;
+  return `工具耗时 ${formatSeconds(totalMs)}`;
 }
 
 export interface CompleteSummaryResult {
@@ -105,14 +105,16 @@ export interface CompleteSummaryResult {
 /**
  * 完成态：元信息行聚合纯函数
  *
- * 规则：
+ * 规则（ADR-0104）：
  * 1. 优先级取 ≤2 段结果短语：
- *    - 来源 = web_fetch/web_search 成功数合并计（「引用 N 个来源」）
- *    - 出图数 = image_generate 成功数（「生成 N 张图片」）
- *    - 外部工具 = wh_ webhook 成功数（「调用 N 个外部工具」）
+ *    - 检索/精读合并段：web_search 成功显示「检索 N 次」，web_fetch 成功显示「精读 M 篇」，
+ *      两者都有时合为一段「检索 N 次 · 精读 M 篇」（只占 1 个槽位，避免挤掉出图/外部工具）；
+ *    - 出图数 = image_generate 成功数（「生成 N 张图片」）；
+ *    - 外部工具 = wh_ webhook 成功数（「调用 N 个外部工具」）；
+ *    - MCP = MCP 工具成功数（「调用 N 次 MCP 工具」）。
  * 2. 仅计 status === 'success'；
- * 3. 耗时和段 = 所有已有 durationMs 的工具耗时之和（X.Xs 格式）；无 durationMs 则省略；
- * 4. 全部失败时警示态：「N 次调用均失败」（耗时和照常显示）。
+ * 3. 耗时和段 = 所有已有 durationMs 的工具耗时之和（「工具耗时 X.Xs」格式）；无 durationMs 则省略；
+ * 4. 全部失败时警示态：「N 次调用均失败」（工具耗时照常显示）。
  */
 export function getCompleteSummary(toolCalls: ToolCallRecord[]): CompleteSummaryResult {
   if (toolCalls.length === 0) {
@@ -122,7 +124,7 @@ export function getCompleteSummary(toolCalls: ToolCallRecord[]): CompleteSummary
     };
   }
 
-  // 计算总耗时：仅当存在至少一条工具记录包含有效 durationMs 时统计
+  // 计算工具耗时之和：仅当存在至少一条工具记录包含有效 durationMs 时统计
   let hasValidDuration = false;
   let totalDurationMs = 0;
   for (const call of toolCalls) {
@@ -150,16 +152,19 @@ export function getCompleteSummary(toolCalls: ToolCallRecord[]): CompleteSummary
 
   // 成功工具统计
   const successfulCalls = toolCalls.filter((c) => c.status === 'success');
-  const sourceCount = successfulCalls.filter(
-    (c) => c.name === 'web_fetch' || c.name === 'web_search'
-  ).length;
+  const searchCount = successfulCalls.filter((c) => c.name === 'web_search').length;
+  const fetchCount = successfulCalls.filter((c) => c.name === 'web_fetch').length;
   const imageCount = successfulCalls.filter((c) => c.name === 'image_generate').length;
   const webhookCount = successfulCalls.filter((c) => c.name.startsWith('wh_')).length;
   const mcpCount = successfulCalls.filter((c) => isMcpToolCall(c)).length;
 
   const candidatePhrases: string[] = [];
-  if (sourceCount > 0) {
-    candidatePhrases.push(`引用 ${sourceCount} 个来源`);
+  if (searchCount > 0 && fetchCount > 0) {
+    candidatePhrases.push(`检索 ${searchCount} 次 · 精读 ${fetchCount} 篇`);
+  } else if (searchCount > 0) {
+    candidatePhrases.push(`检索 ${searchCount} 次`);
+  } else if (fetchCount > 0) {
+    candidatePhrases.push(`精读 ${fetchCount} 篇`);
   }
   if (imageCount > 0) {
     candidatePhrases.push(`生成 ${imageCount} 张图片`);

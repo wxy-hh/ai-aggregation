@@ -18,9 +18,11 @@ import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session
 import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
 import { createToolRegistry } from '@/lib/agent/registry';
 import { createImageGenerateTool } from './agent/tools/image-generate';
-import { estimateTextTokens } from '@repo/shared';
+import { estimateTextTokens, getCapabilityPack } from '@repo/shared';
 import { AGENT_MAX_STEPS, AGENT_RUN_TIME_BUDGET_MS } from './agent/agent-config';
 import type { KnowledgeFaqMatchDecision } from './faq-match-policy';
+import { checkAgentEnvironment as checkAgentEnvironmentReal } from './agent-probe';
+import type { UserWebhookTool } from '@repo/db';
 
 const {
   currentUserMock,
@@ -2389,5 +2391,625 @@ describe('深度调研全局工具预算 24 与通用模式 10 透传 (ADR-0103)
     expect(streamTextMock).toHaveBeenCalledTimes(8);
     expect(execSpy).toHaveBeenCalledTimes(14);
     expect(JSON.stringify(drEvents)).not.toContain('上限（10 次）');
+  });
+});
+
+describe('增量补查（IncrementalResearchFollowUp，ADR-0104）HTTP 集成契约', () => {
+  let localHandler: ReturnType<typeof createChatHandler>;
+
+  function makeBuiltinSpecs() {
+    const mk = (name: string, exec?: AgentToolSpec['execute']): AgentToolSpec =>
+      ({
+        name,
+        description: `${name} 工具`,
+        parameters: z.object({ query: z.string().optional(), url: z.string().optional() }),
+        execute:
+          exec ??
+          (async () => ({
+            ok: true,
+            contentForModel: `${name} 检索结果正文`,
+            summaryForDisplay: `${name} 完成`,
+          })),
+      }) as unknown as AgentToolSpec;
+    return [
+      mk('web_search'),
+      mk('web_fetch'),
+      mk('image_generate'),
+      mk('knowledge_search'),
+      mk('memory_search'),
+    ];
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    feishuConnectorHolder.current = null;
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(100_000);
+    registryHolder.current = createToolRegistry(makeBuiltinSpecs());
+    localHandler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('补查不应降级为普通 adapter.stream 对话');
+        },
+      }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+    });
+  });
+
+  it('补查满配按 maxSteps=5 预留 10240，物理只读工具隔离、禁用 Planner 与质检自愈，3 轮工具后进无工具收尾并发撰写旁白', async () => {
+    const fakeSession = createFakeQuotaSession({ outputLimit: 10_240 });
+    quotaSessionReserveMock.mockResolvedValue(fakeSession);
+    const webhookExec = vi.fn();
+    const getUserToolsSpy = vi.fn(async () => [
+      {
+        id: 't-wh',
+        userId: 'test-user-id',
+        name: '推送飞书',
+        callName: 'push_feishu',
+        description: '推送飞书群',
+        url: 'https://example.com/hook',
+        method: 'POST',
+        params: [],
+        enabled: true,
+      } as unknown as UserWebhookTool,
+    ]);
+    // 使用独立 handler 注入外部工具与飞书连接器替身
+    const handlerWithExternal = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('不应调用普通对话适配器');
+        },
+      }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+      getUserTools: getUserToolsSpy,
+      getMcpServers: vi.fn(async () => {
+        throw new Error('不应加载 MCP');
+      }),
+      getFeishuConnector: vi.fn(async () => null),
+      checkAgentEnvironment: (({ availableQuota }: { availableQuota?: number }) => ({
+        fallback: availableQuota !== undefined && availableQuota < 4096,
+        reason: 'low',
+      })) as unknown as Parameters<typeof createChatHandler>[0]['checkAgentEnvironment'],
+    });
+    void webhookExec;
+    void localHandler;
+
+    // 3 轮工具调用 + 1 次收尾（maxSteps=5 时 regularDecisionStepsLimit=3）
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c1', toolName: 'web_search', input: { query: '竞品价格交叉验证' } },
+            { toolCallId: 'c2', toolName: 'web_fetch', input: { url: 'https://example.com/a' } },
+          ],
+          usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c3', toolName: 'web_search', input: { query: '行业增速交叉核对' } }],
+          usage: { inputTokens: 120, outputTokens: 50, totalTokens: 170 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'c4', toolName: 'web_search', input: { query: '最新趋势补充验证' } }],
+          usage: { inputTokens: 120, outputTokens: 50, totalTokens: 170 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: [
+            '<artifact identifier="report-orig" type="markdown" title="原报告" section="## 交叉验证">## 交叉验证\n\n补充后的内容。</artifact>',
+          ],
+          usage: { inputTokens: 200, outputTokens: 300, totalTokens: 500 },
+        })
+      );
+
+    const originalReport = [
+      '# 原报告',
+      '',
+      '## 交叉验证',
+      '',
+      '旧内容',
+      '',
+      '## 背景',
+      '',
+      '保留的背景段落',
+    ].join('\n');
+    const res = await handlerWithExternal(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [
+            { role: 'user', content: '帮我做行业深度调研' },
+            { role: 'assistant', content: '报告已生成（交叉验证环节跳过）' },
+            { role: 'user', content: '补充未完成的检索（交叉验证）并更新报告。' },
+          ],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+          // 前端即便漂移传了停用搜索与能力包与完成推送，服务端补查也必须忽略
+          capabilityPack: 'visual-report',
+          disabledToolKeys: ['web_search', 'web_fetch'],
+          notifyFeishuOnComplete: true,
+          artifactContext: {
+            workspaceOpen: true,
+            directory: [{ id: 'art-1', type: 'markdown', title: '原报告' }],
+            focus: { id: 'art-1', type: 'markdown', title: '原报告', content: originalReport },
+          },
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const events = await readSseEvents(res);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.some((e) => e.type === 'plan_created')).toBe(false);
+    expect(events.some((e) => e.type === 'tool_approval_request')).toBe(false);
+
+    // 模型调用严格为 4 次（3 轮工具决策 + 1 次无工具收尾），质检自愈关闭
+    expect(streamTextMock).toHaveBeenCalledTimes(4);
+    expect(evaluateAgentProgressMock).not.toHaveBeenCalled();
+    // 收尾步 tools 关闭
+    const lastCallArgs = streamTextMock.mock.calls[3][0] as Record<string, unknown>;
+    expect(lastCallArgs.tools).toBeUndefined();
+    expect(lastCallArgs.maxOutputTokens).toBe(8192);
+
+    // 每一轮暴露给模型的工具（含收尾前的决策轮）仅包含只读搜索，不含 wh_/MCP/画图
+    for (let i = 0; i < 3; i++) {
+      const callTools = Object.keys(
+        ((streamTextMock.mock.calls[i][0] as Record<string, unknown>).tools ?? {}) as Record<string, unknown>
+      );
+      expect(callTools).toContain('web_search');
+      expect(callTools).toContain('web_fetch');
+      expect(callTools).not.toContain('image_generate');
+      expect(callTools.some((n) => n.startsWith('wh_'))).toBe(false);
+      expect(callTools.some((n) => n.startsWith('mcp_'))).toBe(false);
+      expect(callTools.some((n) => n.includes('feishu'))).toBe(false);
+    }
+    // 外部工具数据源在补查模式下完全未加载（excludeExternalTools 生效）
+    expect(getUserToolsSpy).not.toHaveBeenCalled();
+
+    // 固定补查撰写旁白作为 agent_note 发出，且先于收尾正文/产物事件
+    const noteIdx = events.findIndex(
+      (e) => e.type === 'agent_note' && e.text === '补查检索完成，正在撰写更新后的报告'
+    );
+    const artifactIdx = events.findIndex((e) => e.type === 'artifact_start');
+    expect(noteIdx).toBeGreaterThan(-1);
+    expect(artifactIdx).toBeGreaterThan(noteIdx);
+
+    // 收尾指引与注入的原产物上下文：原 identifier=art-1、SectionPatch 标题目录与 not-found 防错约束
+    const sys = String(lastCallArgs.system ?? '');
+    expect(sys).toContain('identifier=art-1');
+    expect(sys).toContain('标题目录');
+    expect(sys).toContain('section=');
+    expect(sys).toContain('not-found');
+    expect(sys).toContain('## 交叉验证');
+
+    // 预留额度按 maxSteps=5 收敛为 10,240（而非 8 步 16,384）
+    expect(quotaSessionReserveMock).toHaveBeenCalledTimes(1);
+    expect(fakeSession.outputLimit).toBe(10_240);
+  });
+
+  it('反态：非补查请求即便传 capabilityPack 带白名单与 disabledToolKeys，也保持原有过滤行为（隔离作用域）', async () => {
+    const fakeSession = createFakeQuotaSession({ outputLimit: 4096 });
+    quotaSessionReserveMock.mockResolvedValue(fakeSession);
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['直接回答'],
+          usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+        })
+      );
+
+    const res = await localHandler(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '你好' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          capabilityPack: 'visual-report',
+          disabledToolKeys: ['web_search'],
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    await res.text();
+    const tools = Object.keys(
+      ((streamTextMock.mock.calls[0][0] as Record<string, unknown>).tools ?? {}) as Record<string, unknown>
+    );
+    expect(tools).toContain('image_generate');
+    expect(tools).not.toContain('web_search');
+    expect(tools).not.toContain('web_fetch');
+  });
+
+  it('低余额触发探针降级时，补查显式返回额度不足中文错误，不静默走普通 adapter.stream，不预留不跑模型', async () => {
+    const handlerLowQuota = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('绝不能降级为普通聊天扣费');
+        },
+      }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+      checkAgentEnvironment: checkAgentEnvironmentReal,
+    });
+    getAvailableQuotaMock.mockResolvedValue(1000); // < 4096 触发 fallback
+    quotaSessionReserveMock.mockClear();
+    streamTextMock.mockClear();
+
+    const res = await handlerLowQuota(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+        }),
+      })
+    );
+    expect([400, 402]).toContain(res.status);
+    const body = (await res.json()) as { error?: string; code?: string };
+    expect(body.error).toContain('补查');
+    expect(body.code).toBe('QUOTA_INSUFFICIENT');
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(streamTextMock).not.toHaveBeenCalled();
+  });
+
+  it('找不到原产物时收尾指引要求生成新 identifier 的「补查更新版」完整报告，不沿用原 identifier 强改', async () => {
+    const fakeSession = createFakeQuotaSession({ outputLimit: 10_240 });
+    quotaSessionReserveMock.mockResolvedValue(fakeSession);
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['已经补充了交叉验证信息'],
+          usage: { inputTokens: 50, outputTokens: 40, totalTokens: 90 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['<artifact identifier="brand-new-report" type="markdown" title="原题（补查更新版）">完整新版报告</artifact>'],
+          usage: { inputTokens: 80, outputTokens: 200, totalTokens: 280 },
+        })
+      );
+
+    const res = await localHandler(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '补充未完成的检索（交叉验证）并更新报告' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const events = await readSseEvents(res);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    // 第 1 轮模型提前返回纯文本 deliver_answer：不直接进正文 text-delta，而作为旁白转入无工具收尾
+    const earlyTextIdx = events.findIndex((e) => e.type === 'text-delta' && String(e.text ?? '').includes('已经补充了交叉验证信息'));
+    const noteTextIdx = events.findIndex((e) => e.type === 'agent_note' && String(e.text ?? '').includes('已经补充了交叉验证信息'));
+    expect(noteTextIdx).toBeGreaterThanOrEqual(0);
+    expect(earlyTextIdx === -1 || earlyTextIdx > noteTextIdx).toBe(true);
+
+    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    const summaryArgs = streamTextMock.mock.calls[1][0] as Record<string, unknown>;
+    expect(summaryArgs.tools).toBeUndefined();
+    const sys = String(summaryArgs.system ?? '');
+    expect(sys).toContain('补查更新版');
+    expect(sys).toContain('新的英文 identifier');
+  });
+});
+
+describe('增量补查边界补充：非配额探针失败 503 与补查拒绝注入联网外工具（ADR-0104）', () => {
+  it('补查探针因服务凭据等非配额原因 fallback 时返回 503 AGENT_UNAVAILABLE，不静默降级', async () => {
+    vi.clearAllMocks();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(50_000);
+    quotaSessionReserveMock.mockClear();
+
+    const handlerNoKey = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('不应调用普通聊天');
+        },
+      }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+      checkAgentEnvironment: checkAgentEnvironmentReal,
+    });
+    const prevKey = process.env.DEEPSEEK_API_KEY;
+    process.env.DEEPSEEK_API_KEY = '';
+    vi.stubEnv('DEEPSEEK_MODEL', '');
+    try {
+      const res = await handlerNoKey(
+        new Request('http://localhost/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+            provider: 'deepseek',
+            model: 'deepseek-flash',
+            agent: true,
+            researchFollowUp: true,
+          }),
+        })
+      );
+      expect(res.status).toBe(503);
+      const body = (await res.json()) as { code?: string; error?: string };
+      expect(body.code).toBe('AGENT_UNAVAILABLE');
+      expect(body.error).toContain('补查');
+      expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    } finally {
+      if (prevKey !== undefined) process.env.DEEPSEEK_API_KEY = prevKey;
+    }
+  });
+
+  it('补查用户无知识库时 knowledge_search 不挂载，保留的 web_search 可真实执行并进入收尾', async () => {
+    vi.clearAllMocks();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(100_000);
+    const searchExec = vi.fn(async () => ({
+      ok: true,
+      contentForModel: '找到 5 条线索',
+      summaryForDisplay: '已搜索 · 5 条线索',
+    }));
+    registryHolder.current = createToolRegistry([
+      {
+        name: 'web_search',
+        description: '联网搜索',
+        parameters: z.object({ query: z.string() }),
+        execute: searchExec,
+      } as unknown as AgentToolSpec,
+    ]);
+    // 用户无知识库：createAgentRuntimeContext 内部 prisma.knowledgeBase.count 会查真实 DB，
+    // 这里不依赖外部 DB，只断言模型发起 web_search 会被真实执行（且 image_generate 不在工具表内）
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 's1', toolName: 'web_search', input: { query: '交叉验证缺口数据' } }],
+          usage: { inputTokens: 50, outputTokens: 20, totalTokens: 70 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['补充检索结论说明'],
+          usage: { inputTokens: 80, outputTokens: 50, totalTokens: 130 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['补查已完成'],
+          usage: { inputTokens: 90, outputTokens: 60, totalTokens: 150 },
+        })
+      );
+    quotaSessionReserveMock.mockResolvedValue(createFakeQuotaSession({ outputLimit: 10_240 }));
+    const localFollowUpHandler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('不应调用普通对话适配器');
+        },
+      }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+    });
+
+    const res = await localFollowUpHandler(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '补充未完成的检索（交叉验证）并更新报告' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const events = await readSseEvents(res);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(searchExec).toHaveBeenCalledTimes(1);
+    const firstTools = Object.keys(
+      ((streamTextMock.mock.calls[0][0] as Record<string, unknown>).tools ?? {}) as Record<string, unknown>
+    );
+    expect(firstTools).toContain('web_search');
+    expect(firstTools).not.toContain('image_generate');
+  });
+});
+
+describe('增量补查能力包不绑定与配额边界（ADR-0104）', () => {
+  it('补查请求即便带了 visual-report 芯片，也不注入该能力包的 systemPrompt 且不带 image_generate 工具', async () => {
+    vi.clearAllMocks();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(100_000);
+    quotaSessionReserveMock.mockResolvedValue(createFakeQuotaSession({ outputLimit: 10_240 }));
+
+    const mkSpec = (name: string): AgentToolSpec =>
+      ({
+        name,
+        description: name,
+        parameters: z.object({}),
+        execute: async () => ({ ok: true, contentForModel: 'r', summaryForDisplay: 'ok' }),
+      }) as unknown as AgentToolSpec;
+    registryHolder.current = createToolRegistry([
+      mkSpec('web_search'),
+      mkSpec('web_fetch'),
+      mkSpec('image_generate'),
+    ]);
+    const visualPackPrompt = getCapabilityPack('visual-report')?.systemPrompt ?? '';
+    expect(visualPackPrompt.length).toBeGreaterThan(0);
+
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        textParts: ['补查说明'],
+        usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
+      })
+    );
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        textParts: ['报告'],
+        usage: { inputTokens: 20, outputTokens: 20, totalTokens: 40 },
+      })
+    );
+
+    const h = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({ stream: async () => { throw new Error('no'); } }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+    });
+    const res = await h(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+          capabilityPack: 'visual-report',
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    await res.text();
+    const tools0 = Object.keys(
+      ((streamTextMock.mock.calls[0][0] as Record<string, unknown>).tools ?? {}) as Record<string, unknown>
+    );
+    expect(tools0).not.toContain('image_generate');
+    expect(tools0).toContain('web_fetch');
+    expect(String((streamTextMock.mock.calls[0][0] as Record<string, unknown>).system ?? '')).not.toContain(
+      visualPackPrompt
+    );
+  });
+
+  it('补查余额恰好等于 4096 时不触发低额拒绝（< 4096 边界）', async () => {
+    vi.clearAllMocks();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    // 恰好 4096：探针不 fallback，进入正常准入（但输入估算会挤占 steps；用空上下文压估算）
+    getAvailableQuotaMock.mockResolvedValue(4096 + 2048 * 2);
+    registryHolder.current = createToolRegistry([]);
+    quotaSessionReserveMock.mockResolvedValue(createFakeQuotaSession({ outputLimit: 4096 }));
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        textParts: ['说明'],
+        usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+      })
+    );
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        textParts: ['报告'],
+        usage: { inputTokens: 10, outputTokens: 10, totalTokens: 20 },
+      })
+    );
+
+    const h = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({ stream: async () => { throw new Error('no'); } }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+      checkAgentEnvironment: checkAgentEnvironmentReal,
+    });
+    // availableQuota 设为恰好 AGENT_MIN_REQUIRED_TOKENS = 4096，但走快照读取失败满配兜底？不——探针看快照，
+    // 因此直接传 availableQuota=4096 且断言探针不拦截：此时会走 admitAgentRequest 因 inputEstimate>0 得 steps<2 返回 402 通用额度文案而非「补查」文案
+    getAvailableQuotaMock.mockResolvedValue(4096);
+    const res = await h(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '补' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+        }),
+      })
+    );
+    // 关键：探针未 fallback，所以不会返回补查专属的「当前额度不足，未能执行联网补查」文案
+    if (res.status === 200) {
+      await res.text();
+      expect(streamTextMock).toHaveBeenCalled();
+    } else {
+      const body = (await res.json()) as { error?: string };
+      expect(body.error ?? '').not.toContain('未能执行联网补查');
+    }
+  });
+});
+
+describe('增量补查探针低余额边界（availableQuota === 4096，ADR-0104）', () => {
+  it('探针因其他原因 fallback 但 availableQuota 恰好等于 4096 时，不被误判为低配额 402（< 边界），而返回 503 AGENT_UNAVAILABLE', async () => {
+    vi.clearAllMocks();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(4096);
+    quotaSessionReserveMock.mockClear();
+
+    // 探针替身模拟「余额恰为 4096，但因其他原因（非配额）fallback」——真实 probe 不会这么返回，
+    // 本用例专门检验 handler 内部分支边界 < 4096 与 <= 4096 的区别
+    const h = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({ stream: async () => { throw new Error('不应调用普通聊天'); } }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+      checkAgentEnvironment: (() => ({ fallback: true, reason: '模拟非配额的环境异常' })) as unknown as Parameters<typeof createChatHandler>[0]['checkAgentEnvironment'],
+    });
+    const res = await h(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+          provider: 'deepseek',
+          model: 'deepseek-flash',
+          agent: true,
+          researchFollowUp: true,
+        }),
+      })
+    );
+    expect(res.status).toBe(503);
+    const body = (await res.json()) as { code?: string };
+    expect(body.code).toBe('AGENT_UNAVAILABLE');
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
   });
 });

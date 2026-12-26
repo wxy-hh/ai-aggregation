@@ -82,6 +82,8 @@ export interface AgentRuntimeContextOptions {
   memorySearchEnabled?: boolean;
   /** 飞书闭环隔离开关：true 时屏蔽全部用户 Webhook 与 MCP 外部工具，仅挂载内置闭环白名单 */
   excludeExternalTools?: boolean;
+  /** 增量补查只读开关（ADR-0104）：仅放行内置只读检索（web_search/web_fetch/有库时 knowledge_search），忽略停用搜索键 */
+  readonlyResearchOnly?: boolean;
 }
 
 /**
@@ -156,6 +158,7 @@ export async function createAgentRuntimeContext(
     disabledToolKeys,
     hasKnowledgeBases,
     excludeExternalTools = false,
+    readonlyResearchOnly = false,
   } = options;
 
   // 0. 规范化临时停用键名集合（容错清洗非字符串项）
@@ -228,6 +231,12 @@ export async function createAgentRuntimeContext(
   const initialSpecs = initialBaseRegistry.list();
 
   const filteredSpecs = initialSpecs.filter((spec) => {
+    // 增量补查只读检索白名单（ADR-0104）：优先于能力包白名单与临时停用键，物理排除画图与一切非只读内置工具
+    if (readonlyResearchOnly) {
+      if (spec.name === 'web_search' || spec.name === 'web_fetch') return true;
+      if (spec.name === 'knowledge_search') return userHasKb;
+      return false;
+    }
     // 场景能力包白名单严格拦截（非白名单内置工具绝对过滤）
     if (whitelist && !whitelist.has(spec.name)) return false;
     // 会话级临时停用过滤

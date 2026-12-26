@@ -95,6 +95,67 @@ const CTX = {
   errorId: 'err-1',
 };
 
+describe('readonlyResearchOnly 增量补查只读检索白名单（ADR-0104）', () => {
+  function multiBuiltinRegistry(): ToolRegistry {
+    const mk = (name: string): AgentToolSpec => ({
+      name,
+      description: `${name} 工具`,
+      parameters: z.object({}),
+      execute: async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: 'ok' }),
+    });
+    return createToolRegistry([
+      mk('web_search'),
+      mk('web_fetch'),
+      mk('image_generate'),
+      mk('knowledge_search'),
+      mk('knowledge_outline'),
+      mk('memory_search'),
+    ]);
+  }
+
+  it('只保留 web_search、web_fetch 与有库时的 knowledge_search，剔除 image_generate，且不受 disabledToolKeys 停用搜索影响', async () => {
+    const runtime = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: multiBuiltinRegistry(),
+      readonlyResearchOnly: true,
+      excludeExternalTools: true,
+      disabledToolKeys: ['web_search', 'web_fetch'],
+      hasKnowledgeBases: async () => true,
+      memorySearchEnabled: true,
+      loadUserTools: async () => [makeUserTool()],
+    });
+    expect(runtime.registry.list().map((s) => s.name)).toEqual([
+      'web_search',
+      'web_fetch',
+      'knowledge_search',
+    ]);
+  });
+
+  it('反态：用户无有效知识库时不挂 knowledge_search；readonlyResearchOnly 关闭时恢复正常白名单与停用规则', async () => {
+    const noKb = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: multiBuiltinRegistry(),
+      readonlyResearchOnly: true,
+      excludeExternalTools: true,
+      hasKnowledgeBases: async () => false,
+      memorySearchEnabled: true,
+    });
+    expect(noKb.registry.list().map((s) => s.name)).toEqual(['web_search', 'web_fetch']);
+
+    const normal = await createAgentRuntimeContext({
+      userId: 'u1',
+      baseRegistry: multiBuiltinRegistry(),
+      readonlyResearchOnly: false,
+      hasKnowledgeBases: async () => true,
+      memorySearchEnabled: true,
+      loadUserTools: async () => [makeUserTool()],
+    });
+    expect(normal.registry.has('image_generate')).toBe(true);
+    expect(normal.registry.has('memory_search')).toBe(true);
+    expect(normal.registry.has('wh_weather')).toBe(true);
+  });
+});
+
 describe('createAgentRuntimeContext 运行时装配', () => {
   it('启用工具进入合并注册表，停用工具被隔离，内置工具保持可用', async () => {
     const { registry: base } = makeBaseRegistry();

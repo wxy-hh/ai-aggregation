@@ -261,4 +261,35 @@ describe('buildChatRequestBody 请求投影（评审 C4）', () => {
     });
     expect(emptyMentions.mentionedToolNames).toBeUndefined();
   });
+
+  it('researchFollowUp 仅在 agentMode=true 且 researchFollowUp=true 时写入请求体（ADR-0104）', () => {
+    const withFollowUp = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '补充未完成的检索（交叉验证）并更新报告' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: true,
+      researchFollowUp: true,
+    });
+    expect(withFollowUp.researchFollowUp).toBe(true);
+
+    const nonAgent = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '补充未完成的检索' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: false,
+      researchFollowUp: true,
+    });
+    expect(nonAgent.researchFollowUp).toBeUndefined();
+
+    const normalSend = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '正常提问' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: true,
+    });
+    expect(normalSend.researchFollowUp).toBeUndefined();
+  });
 });

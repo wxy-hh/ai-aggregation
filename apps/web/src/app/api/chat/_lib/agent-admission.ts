@@ -81,6 +81,8 @@ export interface AgentAdmissionInput {
   billingMessages: Array<{ content?: string }>;
   /** 场景能力包（步数上限与工具白名单收敛） */
   capabilityPack?: CapabilityPack;
+  /** 步数预留基准覆盖（如增量补查固定 5 步，避免按能力包 8 步多预留额度，ADR-0104） */
+  maxStepsOverride?: number;
   /** 会话 id（活跃运行冲突判定） */
   conversationId?: string;
   /** 审批恢复请求 */
@@ -176,6 +178,7 @@ export async function admitAgentRequest(input: AgentAdmissionInput): Promise<Age
   const budget = resolveStepBudget(snapshot, input.billingMessages, input.capabilityPack, {
     errorId,
     userId,
+    maxStepsOverride: input.maxStepsOverride,
   });
 
   // 3. 运行时创建：此后运行时连接由本函数持有，失败路径在此释放
@@ -367,19 +370,20 @@ function resolveStepBudget(
   snapshot: AgentQuotaSnapshot,
   billingMessages: Array<{ content?: string }>,
   capabilityPack: CapabilityPack | undefined,
-  context: { errorId: string; userId: string }
+  context: { errorId: string; userId: string; maxStepsOverride?: number }
 ): AgentStepBudget {
+  const budgetMaxSteps = context.maxStepsOverride ?? capabilityPack?.maxSteps;
   if (snapshot.readFailed || snapshot.availableQuota === undefined) {
     console.warn('[chat] 余额预检异常，按满配步数尝试预留', {
       errorId: context.errorId,
       userId: context.userId,
       error: snapshot.readErrorMessage ?? '余额预检读取失败',
     });
-    return fullAgentStepBudget(capabilityPack?.maxSteps);
+    return fullAgentStepBudget(budgetMaxSteps);
   }
   return resolveAgentStepBudget(
     snapshot.availableQuota,
     estimateTextTokens(billingMessages),
-    capabilityPack?.maxSteps
+    budgetMaxSteps
   );
 }

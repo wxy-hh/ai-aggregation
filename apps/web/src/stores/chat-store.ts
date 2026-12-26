@@ -26,6 +26,7 @@ import {
   type ToolCallRecord,
   type AgentNote,
   type Artifact,
+  type ArtifactPatchResult,
   type AgentPlan,
   type CitationAnchor,
   toolCallRecordSchema,
@@ -47,6 +48,12 @@ import {
   type MessageApproval,
 } from '@/lib/agent/approval-display';
 import { buildChatRequestBody } from '@/lib/chat/request-projection';
+import {
+  buildResearchFollowUpPrompt,
+  collectEvidenceGapStepTitles,
+  hasResearchEvidenceGap,
+  resolveResearchFollowUpArtifactTarget,
+} from '@/lib/agent/research-follow-up';
 import { AGENT_DEFAULT_MODEL, AGENT_DEFAULT_PROVIDER } from '@/lib/constants/chat-models';
 import {
   projectReasoningStart,
@@ -130,8 +137,18 @@ export interface ChatState {
   sendMessage: (
     content?: string,
     derivation?: DerivationMetadata,
-    options?: { mentionedToolNames?: string[] }
-  ) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息（支持流式响应）；derivation 为接力派生元数据（REQ-016）；options 可携带 @ 点名工具名
+    options?: {
+      mentionedToolNames?: string[];
+      researchFollowUp?: boolean;
+      researchFollowUpArtifactContext?: ArtifactContextRequest | null;
+      onResearchFollowUpPatchResults?: (results: ArtifactPatchResult[]) => void;
+      onResearchFollowUpDraftDiscarded?: () => void;
+      /** 接收本轮 sendMessage 新建的 assistant 气泡 id 的容器（供补查结束精确按 id 定位气泡） */
+      followUpTargetBox?: { id?: string };
+    }
+  ) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息（支持流式响应）；derivation 为接力派生元数据（REQ-016）；options 可携带 @ 点名工具名与补查上下文
+  /** 对当前会话末条存在证据缺口的深度调研报告发起只读增量补查（ADR-0104） */
+  startResearchFollowUp: (sourceMessageId: string) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>;
   reload: (msgId?: string) => Promise<void>; // 重新生成AI回复
   stop: () => void; // 停止当前的AI生成
   /** 按会话 ID 精准中止指定单聊会话的在途流（删除会话时避免误杀其他并发会话） */
@@ -196,6 +213,10 @@ export type ChatStreamOutcome = 'sent' | 'aborted' | 'failed';
 export interface RunChatStreamSessionOptions {
   /** 可注入的内容刷新调度器（默认为 requestAnimationFrame 包装，返回取消函数） */
   scheduleFlush?: (cb: () => void) => () => void;
+  /** 本轮新增章节补丁结果回调（供补查流程汇总未应用项） */
+  onPatchResultsSettled?: (results: ArtifactPatchResult[]) => void;
+  /** 本轮未闭合补丁草稿被丢弃回调（F2） */
+  onPatchDraftDiscarded?: () => void;
 }
 
 /**
@@ -303,6 +324,10 @@ export interface StreamEventApplierConfig {
     event: 'artifact.patch_applied' | 'artifact.patch_failed',
     payload: { type: Artifact['type']; versionSeq: number; contentLength: number }
   ) => void;
+  /** 本轮新增的章节补丁逐项结果回调（在 patchReport 被下一轮清除前回调，供补查流程汇总未应用项） */
+  onPatchResultsSettled?: (results: ArtifactPatchResult[]) => void;
+  /** 章节补丁草稿因截断/异常未闭合被版本引擎丢弃时的回调（F2：draft-discarded 不写 patchReport） */
+  onPatchDraftDiscarded?: (artifactId: string) => void;
   /** 完成率埋点回调：由调用方注入，重放来源不触发（Q2 白名单） */
   onRunMetric?: (payload: {
     planId: string;
@@ -344,6 +369,8 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
   let noteConsumed = 0;
   // 章节补丁埋点已上报游标：artifactId -> 已上报条数（避免重放或多次 end 重复上报）
   const reportedPatchCounts = new Map<string, number>();
+  // 同一轮已被丢弃的补丁草稿 id 集合（避免重复 end 帧重复上报）
+  const discardedDraftIds = new Set<string>();
   // 快进窗口：重放来源的历史帧一次性灌入，合帧折叠且静默，末尾由 finalize 一次性落盘（Q3-A）。
   // 退出不依赖分隔事件（协议没有）：首个距节流基准 ≥ 1s 的正文帧自然切回常规 1s 节流——
   // 仍在后台运行的 run 在终态到来前也会逐步落盘（spec §3「仍在跑则自然进入常规节流」/ US 8）
@@ -630,6 +657,16 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
           );
         }
       }
+      if (config.onPatchResultsSettled && patchReport.length !== reportedBefore) {
+        config.onPatchResultsSettled(patchReport.slice(reportedBefore));
+      }
+      // F2：未闭合补丁草稿被丢弃（discardDraft）时，正文虽回滚但版本引擎不写 patchReport，必须单独通知上层如实反馈
+      if (status === 'error' || settled?.notice === 'draft-discarded') {
+        if (!discardedDraftIds.has(id)) {
+          discardedDraftIds.add(id);
+          config.onPatchDraftDiscarded?.(id);
+        }
+      }
       reportedPatchCounts.set(id, patchReport.length);
       persistNow(deps.getMessages());
     },
@@ -911,6 +948,8 @@ export async function runChatStreamSession(
     source: 'live',
     scheduleFlush,
     onPatchReport: (event, payload) => trackArtifactEvent(event, payload),
+    onPatchResultsSettled: options?.onPatchResultsSettled,
+    onPatchDraftDiscarded: () => options?.onPatchDraftDiscarded?.(),
     onRunMetric: (metric) => {
       recordAgentRunMetric({
         planId: metric.planId,
@@ -1916,7 +1955,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     },
 
     // 发送消息
-    sendMessage: async (contentOverrides, derivation, options) => {
+    sendMessage: async (contentOverrides, derivation, options = {}) => {
       const {
         input,
         provider,
@@ -1928,15 +1967,19 @@ export const useChatStore = create<ChatState>((set, get) => {
         toolOverrides,
       } = get();
       const content = contentOverrides || input;
-      // agent 模式开关（settings-store）。仅在开启时往请求体带标志，
-      // 关闭时请求体与现状逐字节一致 —— 老链路的降级无感知由这里保证。
-      const agentMode = useSettingsStore.getState().agentModeEnabled;
+      // agent 模式开关（settings-store）。仅在开启时往请求体带标志；
+      // 增量补查强制开启 agent 请求标志，不受用户中途关掉 Agent 开关影响（ADR-0104）
+      const isResearchFollowUp = options?.researchFollowUp === true;
+      const { researchFollowUpArtifactContext = null } = options;
+      const agentMode = isResearchFollowUp || useSettingsStore.getState().agentModeEnabled;
       // 深度思考模式开关（ADR-0016 / 工单 03）
       const thinkingMode = useSettingsStore.getState().thinkingModeEnabled;
-      // 会话级临时停用工具差异项（ADR-0014 / 工单 02）：仅提取当前会话中值为 false 的工具
-      const disabledToolKeys = Object.entries(toolOverrides)
-        .filter(([_, enabled]) => enabled === false)
-        .map(([key]) => key);
+      // 会话级临时停用工具差异项（ADR-0014 / 工单 02）：补查模式剥离停用键防搜索被误拦
+      const disabledToolKeys = isResearchFollowUp
+        ? []
+        : Object.entries(toolOverrides)
+            .filter(([_, enabled]) => enabled === false)
+            .map(([key]) => key);
 
       // 有附件时允许空文本，否则需要文本内容
       if ((!content.trim() && !attachment) || isLoading) return 'skipped';
@@ -1987,6 +2030,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         ...(effectiveModel ? { model: effectiveModel } : {}),
         isStreaming: true,
       };
+      // 补查调用方通过容器接收本轮精确气泡 id，防止结束后按「最后一条」误定位到后续新消息
+      if (options.followUpTargetBox) {
+        options.followUpTargetBox.id = assistantMessage.id;
+      }
 
       // 3. 更新 UI 状态（此前待确认的审批卡片因其后已有新消息而失效，ADR-0041）
       const newMessages = projectExpireApprovals([...currentMessages, userMessage, assistantMessage]);
@@ -2032,13 +2079,20 @@ export const useChatStore = create<ChatState>((set, get) => {
               model, // 模型名称
               thinking: thinkingMode, // 深度思考模式开关（ADR-0016 / 工单 03）
               agentMode,
+              researchFollowUp: isResearchFollowUp,
               conversationId: activeConversationId,
               turnId: userMessage.id,
-              capabilityPackKey: activeCapabilityPackKey,
+              capabilityPackKey: isResearchFollowUp ? null : activeCapabilityPackKey,
               disabledToolKeys,
-              mentionedToolNames: options?.mentionedToolNames,
-              artifactContext: agentMode ? artifactContextField().artifactContext : null,
-              notifyFeishuOnComplete: get().notifyFeishuOnComplete,
+              mentionedToolNames: isResearchFollowUp ? undefined : options?.mentionedToolNames,
+              artifactContext: isResearchFollowUp
+                ? researchFollowUpArtifactContext
+                : agentMode
+                  ? artifactContextField().artifactContext
+                  : null,
+              notifyFeishuOnComplete: isResearchFollowUp
+                ? false
+                : get().notifyFeishuOnComplete,
             }),
             signal: requestController.signal, // 支持取消请求
           },
@@ -2057,6 +2111,14 @@ export const useChatStore = create<ChatState>((set, get) => {
               effectiveModel,
               derivation
             );
+          },
+          {
+            onPatchResultsSettled: isResearchFollowUp
+              ? options?.onResearchFollowUpPatchResults
+              : undefined,
+            onPatchDraftDiscarded: isResearchFollowUp
+              ? options?.onResearchFollowUpDraftDiscarded
+              : undefined,
           }
         );
         const stillValid =
@@ -2080,6 +2142,83 @@ export const useChatStore = create<ChatState>((set, get) => {
           }
         }
       }
+    },
+
+    // 增量补查（ADR-0104）：对末条有证据缺口的回答发起只读补查，原位补丁更新或生成新版报告
+    startResearchFollowUp: async (sourceMessageId) => {
+      const state = get();
+      if (state.isLoading) return 'skipped';
+      const msgs = state.messages;
+      const index = msgs.findIndex((m) => m.id === sourceMessageId);
+      if (index === -1) return 'skipped';
+      const source = msgs[index];
+      const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant');
+      const agentModeEnabled = useSettingsStore.getState().agentModeEnabled;
+      const canRun = hasResearchEvidenceGap(source, {
+        isAgentMode: agentModeEnabled || state.activeCapabilityPackKey === 'deep-research',
+        isLastAssistant: lastAssistant?.id === source.id,
+        isStreaming: Boolean(source.isStreaming),
+        isLoading: state.isLoading,
+      });
+      if (!canRun) return 'skipped';
+
+      const target = resolveResearchFollowUpArtifactTarget(source, state.artifacts);
+      const gapTitles = source.plan ? collectEvidenceGapStepTitles(source.plan) : [];
+      const promptText = buildResearchFollowUpPrompt(gapTitles, target.canPatchInPlace);
+
+      // 在本轮补丁结算瞬间收集结果（避免 patchReport 被下一轮 beginArtifactTurn 清空后丢失误判）
+      const collectedPatchResults: ArtifactPatchResult[] = [];
+      let discardedDraftCount = 0;
+      const targetId = target.targetArtifact?.id;
+      const startConversationId = get().activeConversationId;
+      const startContent = target.targetArtifact?.content;
+      const followUpBox: { id?: string } = {};
+      const outcome = await get().sendMessage(promptText, undefined, {
+        researchFollowUp: true,
+        researchFollowUpArtifactContext: target.context,
+        followUpTargetBox: followUpBox,
+        onResearchFollowUpPatchResults: (results) => {
+          collectedPatchResults.push(...results);
+        },
+        onResearchFollowUpDraftDiscarded: () => {
+          discardedDraftCount += 1;
+        },
+      });
+
+      // 原位补丁失败、草稿被丢弃或未产生任何变更时，如实提示；严格绑定发起会话与本轮补查气泡 id，绝不跨会话串写
+      if (outcome === 'sent' && target.canPatchInPlace && targetId) {
+        const current = get();
+        if (current.activeConversationId === startConversationId) {
+          const targetMsg = current.messages.find((m) => m.id === followUpBox.id);
+          if (targetMsg) {
+            const failedCount = collectedPatchResults.filter((r) => r.status === 'failed').length;
+            const settledTarget = current.artifacts.find((a) => a.id === targetId);
+            const contentUnchanged = Boolean(
+              settledTarget && startContent !== undefined && settledTarget.content === startContent
+            );
+            const appliedCount = collectedPatchResults.filter((r) => r.status === 'applied').length;
+
+            let tip: string | null = null;
+            if (failedCount > 0 || discardedDraftCount > 0) {
+              tip =
+                '提示：部分章节更新未能应用（存在未匹配或重复的标题、格式不符，或未完整写入即被截断的改动），请打开右侧工作台查看详情。';
+            } else if (appliedCount === 0 && contentUnchanged) {
+              tip = '提示：本次未检测到原报告章节发生变更，可打开右侧工作台确认报告版本或重试。';
+            }
+            if (tip && !targetMsg.content.includes(tip)) {
+              const nextMessages = current.messages.map((m) =>
+                m.id === targetMsg.id ? { ...m, content: `${m.content.trimEnd()}\n\n${tip}` } : m
+              );
+              set({ messages: nextMessages });
+              if (current.activeConversationId) {
+                getConversationPort().saveMessages(current.activeConversationId, nextMessages, current.artifacts);
+              }
+            }
+          }
+        }
+      }
+
+      return outcome;
     },
 
     // 重新生成

@@ -142,12 +142,12 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
         />
       );
       expect(screen.queryByText('正在撰写报告…')).not.toBeInTheDocument();
-      expect(screen.getByText(/引用 1 个来源/)).toBeInTheDocument();
+      expect(screen.getByText(/检索 1 次/)).toBeInTheDocument();
     });
   });
 
   describe('2. 完成态（元信息行聚合纯函数）', () => {
-    it('聚合纯函数：来源数（web_fetch+web_search）与耗时和（X.Xs）', () => {
+    it('聚合纯函数：检索次数、精读篇数与工具耗时（ADR-0104）', () => {
       const calls: ToolCallRecord[] = [
         call({
           id: 'c1',
@@ -168,7 +168,7 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
       render(<AgentTrace toolCalls={calls} isStreaming={false} />);
 
       // 400ms + 800ms = 1200ms -> 1.2s
-      expect(screen.getByText('引用 2 个来源 · 耗时 1.2s')).toBeInTheDocument();
+      expect(screen.getByText('检索 1 次 · 精读 1 篇 · 工具耗时 1.2s')).toBeInTheDocument();
       // 默认收起
       expect(screen.getByRole('button', { name: /展开/ })).toHaveAttribute(
         'aria-expanded',
@@ -176,7 +176,7 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
       );
     });
 
-    it('优先级取前 2 段短语：来源 > 出图 > 外部工具', () => {
+    it('优先级取前 2 段短语：检索/精读合并段 > 出图 > 外部工具', () => {
       const calls: ToolCallRecord[] = [
         call({ id: 'c1', name: 'web_fetch', status: 'success', durationMs: 200 }),
         call({ id: 'c2', name: 'image_generate', status: 'success', durationMs: 300 }),
@@ -185,14 +185,13 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
 
       render(<AgentTrace toolCalls={calls} isStreaming={false} />);
 
-      // 前 2 段为来源和出图，外部工具被截断；总耗时 1.0s
       expect(
-        screen.getByText('引用 1 个来源 · 生成 1 张图片 · 耗时 1.0s')
+        screen.getByText('精读 1 篇 · 生成 1 张图片 · 工具耗时 1.0s')
       ).toBeInTheDocument();
       expect(screen.queryByText(/外部工具/)).not.toBeInTheDocument();
     });
 
-    it('全失败警示态：「N 次调用均失败」（耗时和照常显示）', () => {
+    it('全失败警示态：「N 次调用均失败」（工具耗时照常显示）', () => {
       const calls: ToolCallRecord[] = [
         call({ id: 'c1', name: 'web_fetch', status: 'failed', durationMs: 500 }),
         call({ id: 'c2', name: 'image_generate', status: 'failed', durationMs: 700 }),
@@ -200,7 +199,7 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
 
       render(<AgentTrace toolCalls={calls} isStreaming={false} />);
 
-      expect(screen.getByText('2 次调用均失败 · 耗时 1.2s')).toBeInTheDocument();
+      expect(screen.getByText('2 次调用均失败 · 工具耗时 1.2s')).toBeInTheDocument();
     });
 
     it('历史消息兼容：无 durationMs 时省略耗时段不报错', () => {
@@ -210,7 +209,7 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
 
       render(<AgentTrace toolCalls={calls} isStreaming={false} />);
 
-      expect(screen.getByText('引用 1 个来源')).toBeInTheDocument();
+      expect(screen.getByText('精读 1 篇')).toBeInTheDocument();
       expect(screen.queryByText(/耗时/)).not.toBeInTheDocument();
     });
   });

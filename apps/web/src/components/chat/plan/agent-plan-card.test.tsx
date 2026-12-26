@@ -7,6 +7,8 @@ import { useChatStore } from '@/stores/chat-store';
 
 // 模拟埋点追踪器
 const trackerMock = vi.hoisted(() => ({ trackEvent: vi.fn() }));
+const isMobileMock = vi.hoisted(() => ({ value: false }));
+vi.mock('@/hooks/use-is-mobile', () => ({ useIsMobile: () => isMobileMock.value }));
 vi.mock('@/lib/events/tracker', () => ({ trackEvent: trackerMock.trackEvent }));
 
 describe('AgentPlanCard 组件与交互测试', () => {
@@ -22,6 +24,7 @@ describe('AgentPlanCard 组件与交互测试', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    isMobileMock.value = false;
     useChatStore.getState().reset();
   });
 
@@ -240,5 +243,202 @@ describe('AgentPlanCard 组件与交互测试', () => {
     } as never);
     render(<AgentPlanCard messageId="msg-1" plan={samplePlan} isStreaming={false} />);
     expect(screen.getByTestId('plan-intervene-button')).toBeInTheDocument();
+  });
+});
+
+describe('AgentPlanCard 增量补查入口（ADR-0104）', () => {
+  const gapPlan: AgentPlan = {
+    id: 'plan-gap-card',
+    title: '深度调研',
+    steps: [
+      { id: 's1', title: '行业背景检索', status: 'completed' },
+      { id: 's2', title: '竞品价格交叉验证', status: 'skipped', summary: '信息已充分，本阶段未执行检索' },
+      { id: 's3', title: '多信源趋势核对', status: 'skipped', summary: '检索预算已达上限，未执行' },
+      { id: 's4', title: '撰写报告', status: 'completed' },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useChatStore.getState().reset();
+  });
+
+  it('canFollowUpResearch=true 时展开区底部显示补查按钮、缺口小字（最多列 2 个标题）与目标提示，热区 ≥44px，点击触发回调且不折叠卡片', () => {
+    const onFollowUp = vi.fn();
+    render(
+      <AgentPlanCard
+        messageId="msg-1"
+        plan={gapPlan}
+        isStreaming={false}
+        canFollowUpResearch={true}
+        followUpGapTitles={['竞品价格交叉验证', '多信源趋势核对', '第三个缺口']}
+        followUpTargetNotice="将更新右侧工作台原报告"
+        onFollowUpResearch={onFollowUp}
+      />
+    );
+    // 折叠时不显示
+    expect(screen.queryByTestId('plan-follow-up-button')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    const btn = screen.getByTestId('plan-follow-up-button');
+    expect(btn).toHaveTextContent('补充未完成的检索并更新报告');
+    expect(btn.className).toContain('min-h-[44px]');
+
+    const hint = screen.getByTestId('plan-follow-up-hint');
+    expect(hint.textContent).toContain('竞品价格交叉验证');
+    expect(hint.textContent).toContain('多信源趋势核对');
+    expect(hint.textContent).toContain('等 3 个环节');
+    expect(hint.textContent).not.toContain('第三个缺口');
+    expect(hint.textContent).toContain('仅补充检索，不会重复执行推送等外部动作');
+    expect(hint.textContent).toContain('将更新右侧工作台原报告');
+
+    fireEvent.click(btn);
+    expect(onFollowUp).toHaveBeenCalledWith('msg-1');
+    // 点击补查按钮不引起胶囊折叠
+    expect(screen.getByTestId('plan-step-list')).toBeInTheDocument();
+  });
+
+  it('不受 hasSuccessfulWrite 屏蔽（消息已成功推送飞书仍可补查只读检索）；未传 canFollowUpResearch 时不显示', () => {
+    useChatStore.setState({
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: 'ok',
+          toolCalls: [
+            { id: 'c1', name: 'wh_push', argsSummary: '', status: 'success', resultSummary: '已推送' },
+          ],
+        },
+      ],
+    } as never);
+    render(
+      <AgentPlanCard
+        messageId="msg-1"
+        plan={gapPlan}
+        isStreaming={false}
+        canFollowUpResearch={true}
+        followUpGapTitles={['竞品价格交叉验证']}
+        followUpTargetNotice="将生成一份整合补充后的新版报告"
+        onFollowUpResearch={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    expect(screen.getByTestId('plan-follow-up-button')).toBeInTheDocument();
+
+    // 反态：未开启补查权限
+    render(
+      <AgentPlanCard messageId="msg-2" plan={gapPlan} isStreaming={false} canFollowUpResearch={false} />
+    );
+    expect(screen.queryAllByTestId('plan-follow-up-button')).toHaveLength(1);
+  });
+});
+
+describe('AgentPlanCard 补查按钮边界与移动端抽屉（ADR-0104）', () => {
+  const gapPlan: AgentPlan = {
+    id: 'plan-gap-b',
+    title: '深度调研',
+    steps: [
+      { id: 's1', title: '缺口一', status: 'skipped', summary: '信息已充分，本阶段未执行检索' },
+      { id: 's2', title: '缺口二', status: 'completed' },
+      { id: 's3', title: '撰写报告', status: 'completed' },
+    ],
+  };
+
+  beforeEach(() => {
+    isMobileMock.value = false;
+    useChatStore.getState().reset();
+  });
+
+  it('只有 1 个缺口环节时不显示「等 N 个环节」后缀；followUpGapTitles 为空数组时不渲染「未覆盖环节」行', () => {
+    const { rerender } = render(
+      <AgentPlanCard
+        messageId="msg-1"
+        plan={gapPlan}
+        canFollowUpResearch={true}
+        followUpGapTitles={['缺口一']}
+        onFollowUpResearch={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    expect(screen.getByTestId('plan-follow-up-hint')).toHaveTextContent('未覆盖环节：缺口一');
+    expect(screen.getByTestId('plan-follow-up-hint')).not.toHaveTextContent('等 1 个环节');
+
+    rerender(
+      <AgentPlanCard
+        messageId="msg-1"
+        plan={gapPlan}
+        canFollowUpResearch={true}
+        followUpGapTitles={[]}
+        onFollowUpResearch={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('plan-follow-up-hint')).not.toHaveTextContent('未覆盖环节');
+    expect(screen.getByTestId('plan-follow-up-button')).toBeInTheDocument();
+  });
+
+  it('有 canFollowUpResearch 但未提供 onFollowUpResearch 回调时不渲染空壳补查按钮', () => {
+    render(<AgentPlanCard messageId="msg-1" plan={gapPlan} canFollowUpResearch={true} />);
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    expect(screen.queryByTestId('plan-follow-up-button')).not.toBeInTheDocument();
+  });
+
+  it('恰有 2 个缺口标题时不显示「等 N 个环节」后缀（边界 count === 2）', () => {
+    render(
+      <AgentPlanCard
+        messageId="msg-1"
+        plan={gapPlan}
+        canFollowUpResearch={true}
+        followUpGapTitles={['缺口一', '缺口二']}
+        onFollowUpResearch={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    const hint = screen.getByTestId('plan-follow-up-hint');
+    expect(hint).toHaveTextContent('未覆盖环节：缺口一、缺口二');
+    expect(hint).not.toHaveTextContent('等 2 个环节');
+  });
+});
+
+describe('AgentPlanCard 移动端底部抽屉补查入口（390px 移动端，ADR-0104）', () => {
+  const gapPlanMobile: AgentPlan = {
+    id: 'p-mob',
+    title: '移动端深度调研',
+    steps: [
+      { id: 's1', title: '背景检索', status: 'completed' },
+      { id: 's2', title: '交叉验证趋势核对', status: 'skipped', summary: '信息已充分，本阶段未执行检索' },
+      { id: 's3', title: '输出报告', status: 'completed' },
+    ],
+  };
+
+  beforeEach(() => {
+    isMobileMock.value = true;
+    useChatStore.getState().reset();
+  });
+
+  it('移动端点击胶囊打开底部抽屉，抽屉内渲染补查按钮（热区 ≥44px），点击后先关闭抽屉再触发补查回调', () => {
+    const onFollowUp = vi.fn();
+    render(
+      <AgentPlanCard
+        messageId="msg-mob-1"
+        plan={gapPlanMobile}
+        isStreaming={false}
+        canFollowUpResearch={true}
+        followUpGapTitles={['交叉验证趋势核对']}
+        followUpTargetNotice="将更新右侧工作台原报告"
+        onFollowUpResearch={onFollowUp}
+      />
+    );
+    // 点击胶囊在移动端打开抽屉，不内联展开 plan-step-list
+    fireEvent.click(screen.getByTestId('plan-capsule'));
+    expect(screen.getByTestId('plan-mobile-drawer')).toBeInTheDocument();
+
+    const btn = screen.getByTestId('plan-follow-up-button');
+    expect(btn.className).toContain('min-h-[44px]');
+    expect(screen.getByTestId('plan-follow-up-hint')).toHaveTextContent('交叉验证趋势核对');
+
+    fireEvent.click(btn);
+    expect(onFollowUp).toHaveBeenCalledWith('msg-mob-1');
+    // 抽屉在点击后关闭
+    expect(screen.queryByTestId('plan-mobile-drawer')).not.toBeInTheDocument();
   });
 });

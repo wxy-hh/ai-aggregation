@@ -162,7 +162,10 @@ export function createChatHandler(config: ChatHandlerConfig) {
         approvalResume,
         approvalScope,
         notifyFeishuOnComplete,
+        researchFollowUp,
       } = parsed.body;
+      // 增量补查显式模式（ADR-0104）：仅在 agent 模式下生效，全程只读检索、不复用能力包白名单漂移
+      const isResearchFollowUp = rawAgent && researchFollowUp === true;
 
       // 请求幂等标识提前确定：显式 @ 点名工具在早段准入拒绝返回 402 时需携带 requestId
       const requestId = getBillingRequestId(req, rawBody as Record<string, unknown>);
@@ -184,6 +187,27 @@ export function createChatHandler(config: ChatHandlerConfig) {
         });
         quotaSnapshot = probe.snapshot;
         if (!probe.proceedAsAgent) {
+          // 增量补查严禁静默降级为「不联网、不看报告原文」的普通聊天（ADR-0104）：明确拒绝且不扣费
+          if (isResearchFollowUp) {
+            const isLowQuota =
+              probe.snapshot.availableQuota !== undefined &&
+              probe.snapshot.availableQuota < AGENT_MIN_REQUIRED_TOKENS;
+            if (isLowQuota) {
+              throw new BillingError(
+                'QUOTA_INSUFFICIENT',
+                '当前额度不足，未能执行联网补查，请充值后重试',
+                { requestId }
+              );
+            }
+            return jsonResponse(
+              {
+                error: '当前联网检索服务暂不可用，未能执行补查，请稍后重试',
+                code: 'AGENT_UNAVAILABLE',
+                errorId,
+              },
+              503
+            );
+          }
           // T5 / ADR-0100 决策 6：用户显式 @ 工具时严禁经 x-agent-fallback 静默降级普通对话
           if (hasMentionedTools) {
             const isLowQuota =
@@ -211,8 +235,10 @@ export function createChatHandler(config: ChatHandlerConfig) {
         }
       }
 
-      // 场景能力包（ADR-0014 / 工单 01）：契约已在 agent 门控内完成形状归一，此处只取解析结果
-      const activeCapabilityPack = agent ? getCapabilityPack(capabilityPack) : undefined;
+      // 场景能力包（ADR-0014 / 工单 01）：契约已在 agent 门控内完成形状归一，此处只取解析结果；
+      // 补查模式刻意不绑定能力包，避免用户中途切换芯片导致白名单漂移（如 visual-report 混入出图、剔除 web_fetch）
+      const effectiveCapabilityPackKey = isResearchFollowUp ? undefined : capabilityPack;
+      const activeCapabilityPack = agent ? getCapabilityPack(effectiveCapabilityPackKey) : undefined;
       // 产物上下文注入（ADR-0037 §4）：仅 agent 模式；服务端复核长度与标题结构，不信任客户端
       // 注入文本只追加到当次系统提示词，不写入消息历史；其字符数以一条估算专用伪消息计入输入估算
       const artifactResolution = agent ? resolveArtifactContext(artifactContext) : null;
@@ -361,6 +387,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
           snapshot: quotaSnapshot,
           billingMessages,
           capabilityPack: activeCapabilityPack,
+          // 补查预算基准固定 5 步（预留 10,240，自然给出最多 3 轮工具决策 + 独立无工具收尾）
+          ...(isResearchFollowUp ? { maxStepsOverride: 5 } : {}),
           conversationId,
           approvalResume,
           approvalScope,
@@ -372,11 +400,15 @@ export function createChatHandler(config: ChatHandlerConfig) {
             createMcpClient: config.createMcpClient,
             mcpClientOptions: config.mcpClientOptions,
             mcpCallAudit: config.mcpCallAudit,
-            // 只有网页对话显式挂载官方连接器（飞书机器人内网执行路径不开启，ADR-0101）
-            mountOfficialConnectors: true,
+            // 只有网页对话显式挂载官方连接器（飞书机器人内网执行路径不开启，ADR-0101）；
+            // 补查强制 excludeExternalTools 隔离外部 Webhook/MCP/连接器，绝不重复推送或写文档
+            mountOfficialConnectors: !isResearchFollowUp,
             loadFeishuConnector: config.getFeishuConnector,
             capabilityPack: activeCapabilityPack?.key,
-            disabledToolKeys,
+            disabledToolKeys: isResearchFollowUp ? [] : disabledToolKeys,
+            ...(isResearchFollowUp
+              ? { excludeExternalTools: true, readonlyResearchOnly: true }
+              : {}),
           },
         });
         agentBudget = admission.budget;
@@ -436,7 +468,9 @@ export function createChatHandler(config: ChatHandlerConfig) {
         reservedSession,
         messagesCount,
         attachmentCount,
-        ...(notifyFeishuOnComplete === true ? { notifyFeishuOnComplete: true } : {}),
+        ...(notifyFeishuOnComplete === true && !isResearchFollowUp
+          ? { notifyFeishuOnComplete: true }
+          : {}),
         agentContext: {
           enabled: agent,
           ...(activeCapabilityPack ? { activeCapabilityPack } : {}),
@@ -529,11 +563,21 @@ export function createChatHandler(config: ChatHandlerConfig) {
           errorId,
           runtime: agentScope,
           capabilityPack: activeCapabilityPack?.key,
-          disabledToolKeys,
-          mentionedToolNames,
+          disabledToolKeys: isResearchFollowUp ? [] : disabledToolKeys,
+          mentionedToolNames: isResearchFollowUp ? [] : mentionedToolNames,
           thinking,
           trace: agentTrace ?? undefined,
           artifactContextPrompt: artifactResolution?.text,
+          ...(isResearchFollowUp
+            ? {
+                researchFollowUp: true,
+                researchFollowUpPatchInPlace: artifactResolution?.mode === 'full',
+                enablePlanning: false,
+                disableEvaluator: true,
+                maxToolCallsTotal: 12,
+                summaryOutputLimit: AGENT_SUMMARY_OUTPUT_LIMIT,
+              }
+            : {}),
           feishuPushSource,
           connectorSourceContext: { artifactContext },
           approvalScope,

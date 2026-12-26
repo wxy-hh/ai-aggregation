@@ -89,9 +89,9 @@ describe('agent-trace-summary 纯函数模块', () => {
       expect(formatSingleDuration(240)).toBe('0.2s');
       expect(formatSingleDuration(1250)).toBe('1.3s');
 
-      expect(formatTotalDuration(0)).toBe('耗时 0.0s');
-      expect(formatTotalDuration(500)).toBe('耗时 0.5s');
-      expect(formatTotalDuration(2300)).toBe('耗时 2.3s');
+      expect(formatTotalDuration(0)).toBe('工具耗时 0.0s');
+      expect(formatTotalDuration(500)).toBe('工具耗时 0.5s');
+      expect(formatTotalDuration(2300)).toBe('工具耗时 2.3s');
     });
   });
 
@@ -103,31 +103,57 @@ describe('agent-trace-summary 纯函数模块', () => {
       expect(res.totalDurationMs).toBeUndefined();
     });
 
-    it('单条成功：来源数 + 耗时', () => {
+    it('单条网页抓取成功：显示精读 1 篇 + 工具耗时', () => {
       const res = getCompleteSummary([
         call({ name: 'web_fetch', status: 'success', durationMs: 400 }),
       ]);
-      expect(res.text).toBe('引用 1 个来源 · 耗时 0.4s');
+      expect(res.text).toBe('精读 1 篇 · 工具耗时 0.4s');
       expect(res.isAllFailed).toBe(false);
       expect(res.totalDurationMs).toBe(400);
     });
 
-    it('多条成功来源合并（web_fetch 与 web_search）', () => {
+    it('多次检索与抓取合并为一个短语：检索 N 次 · 精读 M 篇 + 工具耗时（ADR-0104）', () => {
       const res = getCompleteSummary([
-        call({ name: 'web_fetch', status: 'success', durationMs: 300 }),
-        call({ name: 'web_search', status: 'success', durationMs: 500 }),
+        ...Array.from({ length: 7 }, (_, i) =>
+          call({ id: `s${i}`, name: 'web_search', status: 'success', durationMs: 500 })
+        ),
+        ...Array.from({ length: 2 }, (_, i) =>
+          call({ id: `f${i}`, name: 'web_fetch', status: 'success', durationMs: 300 })
+        ),
       ]);
-      expect(res.text).toBe('引用 2 个来源 · 耗时 0.8s');
+      expect(res.text).toBe('检索 7 次 · 精读 2 篇 · 工具耗时 4.1s');
+      expect(res.text).not.toContain('引用');
     });
 
-    it('三类工具同时成功时，按优先级取前 2 段（来源 > 出图 > 外部工具）', () => {
+    it('仅有检索（无网页抓取）时只显示「检索 N 次」，不显示「精读 0 篇」', () => {
+      const res = getCompleteSummary([
+        call({ id: 's1', name: 'web_search', status: 'success' }),
+        call({ id: 's2', name: 'web_search', status: 'success' }),
+        call({ id: 's3', name: 'web_search', status: 'success' }),
+      ]);
+      expect(res.text).toBe('检索 3 次');
+      expect(res.text).not.toContain('精读');
+    });
+
+    it('检索与精读合并为一个槽位：与生成图片同时成功时不挤掉图片短语', () => {
+      const res = getCompleteSummary([
+        call({ id: 's1', name: 'web_search', status: 'success', durationMs: 500 }),
+        call({ id: 's2', name: 'web_search', status: 'success', durationMs: 500 }),
+        call({ id: 'f1', name: 'web_fetch', status: 'success', durationMs: 1000 }),
+        call({ id: 'img1', name: 'image_generate', status: 'success', durationMs: 2000 }),
+        call({ id: 'wh1', name: 'wh_feishu', status: 'success', durationMs: 1000 }),
+      ]);
+      // 合并短语 1 段 + 图片 1 段，外部工具被 slice(0, 2) 截断
+      expect(res.text).toBe('检索 2 次 · 精读 1 篇 · 生成 1 张图片 · 工具耗时 5.0s');
+    });
+
+    it('三类工具同时成功时，按优先级取前 2 段（检索/精读合并段 > 出图 > 外部工具）', () => {
       const res = getCompleteSummary([
         call({ name: 'web_fetch', status: 'success', durationMs: 100 }),
         call({ name: 'image_generate', status: 'success', durationMs: 200 }),
         call({ name: 'wh_feishu', status: 'success', durationMs: 300 }),
       ]);
-      // 来源 1 + 出图 1，外部工具被截断；总耗时 0.6s
-      expect(res.text).toBe('引用 1 个来源 · 生成 1 张图片 · 耗时 0.6s');
+      expect(res.text).toBe('精读 1 篇 · 生成 1 张图片 · 工具耗时 0.6s');
     });
 
     it('仅有出图和外部工具成功时，正确渲染两段', () => {
@@ -135,16 +161,16 @@ describe('agent-trace-summary 纯函数模块', () => {
         call({ name: 'image_generate', status: 'success', durationMs: 400 }),
         call({ name: 'wh_dingtalk', status: 'success', durationMs: 600 }),
       ]);
-      expect(res.text).toBe('生成 1 张图片 · 调用 1 个外部工具 · 耗时 1.0s');
+      expect(res.text).toBe('生成 1 张图片 · 调用 1 个外部工具 · 工具耗时 1.0s');
     });
 
-    it('全部失败：警示态「N 次调用均失败」（耗时和照常显示）', () => {
+    it('全部失败：警示态「N 次调用均失败」（工具耗时照常显示）', () => {
       const res = getCompleteSummary([
         call({ name: 'web_fetch', status: 'failed', durationMs: 200 }),
         call({ name: 'web_search', status: 'failed', durationMs: 300 }),
       ]);
       expect(res.isAllFailed).toBe(true);
-      expect(res.text).toBe('2 次调用均失败 · 耗时 0.5s');
+      expect(res.text).toBe('2 次调用均失败 · 工具耗时 0.5s');
     });
 
     it('部分失败部分成功：仅计成功项，不触发全失败警示', () => {
@@ -153,14 +179,14 @@ describe('agent-trace-summary 纯函数模块', () => {
         call({ name: 'web_search', status: 'failed', durationMs: 300 }),
       ]);
       expect(res.isAllFailed).toBe(false);
-      expect(res.text).toBe('引用 1 个来源 · 耗时 0.5s');
+      expect(res.text).toBe('精读 1 篇 · 工具耗时 0.5s');
     });
 
     it('历史消息无 durationMs 时，省略耗时段不报错', () => {
       const res = getCompleteSummary([
         call({ name: 'web_fetch', status: 'success' }),
       ]);
-      expect(res.text).toBe('引用 1 个来源');
+      expect(res.text).toBe('精读 1 篇');
       expect(res.totalDurationMs).toBeUndefined();
     });
 
@@ -176,7 +202,7 @@ describe('agent-trace-summary 纯函数模块', () => {
       const res = getCompleteSummary([
         call({ name: 'custom_sql', status: 'success', durationMs: 150 }),
       ]);
-      expect(res.text).toBe('调用了 1 个工具 · 耗时 0.2s');
+      expect(res.text).toBe('调用了 1 个工具 · 工具耗时 0.2s');
     });
 
     it('远程 MCP 工具携带 serverName 时输出 [MCP: Server] 标签并聚合摘要', () => {
@@ -190,7 +216,7 @@ describe('agent-trace-summary 纯函数模块', () => {
           durationMs: 42,
         }),
       ]);
-      expect(res.text).toBe('调用 1 次 MCP 工具 · 耗时 0.0s');
+      expect(res.text).toBe('调用 1 次 MCP 工具 · 工具耗时 0.0s');
     });
   });
 });

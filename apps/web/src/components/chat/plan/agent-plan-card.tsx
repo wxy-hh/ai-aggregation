@@ -30,9 +30,24 @@ interface AgentPlanCardProps {
   messageId: string;
   plan: AgentPlan;
   isStreaming?: boolean;
+  /** 是否显示增量补查入口（由 MessageItem 按证据缺口与末条消息规则计算，ADR-0104） */
+  canFollowUpResearch?: boolean;
+  /** 未覆盖/缺口环节标题列表（按钮上方小字最多展示 2 个） */
+  followUpGapTitles?: string[];
+  /** 原报告目标说明（如「将更新右侧工作台原报告」） */
+  followUpTargetNotice?: string;
+  onFollowUpResearch?: (messageId: string) => void;
 }
 
-export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardProps) {
+export function AgentPlanCard({
+  messageId,
+  plan,
+  isStreaming,
+  canFollowUpResearch,
+  followUpGapTitles = [],
+  followUpTargetNotice,
+  onFollowUpResearch,
+}: AgentPlanCardProps) {
   const [expanded, setExpanded] = useState<boolean>(false);
   const [dialogOpen, setDialogOpen] = useState<boolean>(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState<boolean>(false);
@@ -145,6 +160,16 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
   const handleConfirmIntervention = async (modifiedPlan: AgentPlan) => {
     await interruptAndResumeWithPlan(messageId, modifiedPlan);
   };
+
+  // 增量补查操作区（桌面内联展开区与移动端底部抽屉共用子组件，按当前视口互斥渲染其中一处）
+  const followUpSection = (
+    <ResearchFollowUpSection
+      canFollowUp={canFollowUpResearch}
+      gapTitles={followUpGapTitles}
+      targetNotice={followUpTargetNotice}
+      onTrigger={onFollowUpResearch ? () => onFollowUpResearch(messageId) : undefined}
+    />
+  );
 
   return (
     <div
@@ -283,6 +308,7 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
               </div>
             );
           })}
+          {followUpSection}
         </div>
       )}
 
@@ -402,10 +428,74 @@ export function AgentPlanCard({ messageId, plan, isStreaming }: AgentPlanCardPro
                   </Button>
                 </div>
               )}
+
+              {/* 移动端底部抽屉内补查入口：点击先收起抽屉再发起补查，避免遮挡新气泡流式反馈 */}
+              <ResearchFollowUpSection
+                canFollowUp={canFollowUpResearch}
+                gapTitles={followUpGapTitles}
+                targetNotice={followUpTargetNotice}
+                onTrigger={
+                  onFollowUpResearch
+                    ? () => {
+                        setMobileDrawerOpen(false);
+                        onFollowUpResearch(messageId);
+                      }
+                    : undefined
+                }
+              />
             </div>
           </DialogContent>
         </Dialog>
       )}
+    </div>
+  );
+}
+
+/** 增量补查按钮与说明子组件（ADR-0104）：canFollowUp 为 true 且提供触发回调时才渲染 */
+function ResearchFollowUpSection({
+  canFollowUp,
+  gapTitles = [],
+  targetNotice,
+  onTrigger,
+}: {
+  canFollowUp?: boolean;
+  gapTitles?: string[];
+  targetNotice?: string;
+  onTrigger?: () => void;
+}) {
+  if (!canFollowUp || !onTrigger) return null;
+  const count = gapTitles.length;
+  return (
+    <div className="mt-2 space-y-1.5 border-t border-blue-100/60 pt-2 dark:border-blue-900/40">
+      <p
+        data-testid="plan-follow-up-hint"
+        className="break-words text-[11px] leading-relaxed text-muted-foreground"
+      >
+        {count ? (
+          <span className="block text-slate-700 dark:text-slate-300">
+            未覆盖环节：{gapTitles.slice(0, 2).join('、')}
+            {count >= 3 ? `（等 ${count} 个环节）` : ''}
+          </span>
+        ) : null}
+        <span className="block">
+          仅补充检索，不会重复执行推送等外部动作。
+          {targetNotice ? ` ${targetNotice}` : ''}
+        </span>
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        data-testid="plan-follow-up-button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onTrigger();
+        }}
+        className="min-h-[44px] w-full whitespace-normal text-xs"
+      >
+        <Sparkles className="mr-1.5 h-3.5 w-3.5 shrink-0 text-blue-500" />
+        <span>补充未完成的检索并更新报告</span>
+      </Button>
     </div>
   );
 }

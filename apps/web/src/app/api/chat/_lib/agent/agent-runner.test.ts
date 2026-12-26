@@ -6279,3 +6279,223 @@ describe('审查修复 F1/F2：篇幅指引作用域隔离与预算当轮工具�
     expect(String(s1Final?.summary)).toContain('已达上限');
   });
 });
+
+describe('agent-runner 增量补查模式单元契约（researchFollowUp，ADR-0104）', () => {
+  const searchSpec: AgentToolSpec = {
+    name: 'web_search',
+    description: '联网搜索',
+    parameters: z.object({ query: z.string() }),
+    execute: vi.fn(async () => ({
+      ok: true,
+      contentForModel: '补查搜索结果正文',
+      summaryForDisplay: '已搜索',
+    })),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    searchSpec.execute = vi.fn(async () => ({
+      ok: true,
+      contentForModel: '补查搜索结果正文',
+      summaryForDisplay: '已搜索',
+    }));
+  });
+
+  it('researchFollowUp=true 时决策步系统提示注入只读补查指引（不挂计划也注入），普通模式不注入', async () => {
+    const registry = createToolRegistry([searchSpec]);
+    streamTextMock
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['补查小结'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['更新后报告'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '补充未完成的检索' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        researchFollowUp: true,
+        enablePlanning: false,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'rfu-guide',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+    expect(events.some((e) => e.type === 'plan_created')).toBe(false);
+    const firstSys = String((streamTextMock.mock.calls[0][0] as Record<string, unknown>).system ?? '');
+    expect(firstSys).toContain('【增量补查指引】');
+    expect(firstSys).toContain('不执行任何外部推送、写文档或配图操作');
+
+    // 反态：researchFollowUp 关闭时普通无计划运行不注入补查指引
+    streamTextMock.mockClear();
+    streamTextMock.mockReturnValueOnce(makeFakeResult({ textParts: ['普通回答'] }));
+    await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '正常聊天' }],
+        stepOutputLimit: 2048,
+        signal: new AbortController().signal,
+        errorId: 'rfu-guide-off',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+    const normalSys = String((streamTextMock.mock.calls[0][0] as Record<string, unknown>).system ?? '');
+    expect(normalSys).not.toContain('【增量补查指引】');
+  });
+
+  it('补查决策步返回纯文本小结时转为 agent_note 并进无工具收尾；链式（有 response.id）收尾同样带补丁规则', async () => {
+    const registry = createToolRegistry([searchSpec]);
+    streamTextMock
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['已经检索到交叉验证新证据'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['补丁结果'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        researchFollowUp: true,
+        researchFollowUpPatchInPlace: true,
+        enablePlanning: false,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'rfu-chain',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    // 提前纯文本不直接进 text-delta，而作为 agent_note 下发
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(events.some((e) => e.type === 'agent_note' && e.text === '已经检索到交叉验证新证据')).toBe(true);
+    expect(events.some((e) => e.type === 'text-delta' && String(e.text).includes('已经检索到交叉验证新证据'))).toBe(false);
+    // 固定撰写旁白在收尾文本之前发出
+    const composeIdx = events.findIndex((e) => e.type === 'agent_note' && e.text === '补查检索完成，正在撰写更新后的报告');
+    const outIdx = events.findIndex((e) => e.type === 'text-delta' && String(e.text).includes('补丁结果'));
+    expect(composeIdx).toBeGreaterThanOrEqual(0);
+    expect(outIdx).toBeGreaterThan(composeIdx);
+
+    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    const sumArgs = streamTextMock.mock.calls[1][0] as Record<string, unknown>;
+    expect(sumArgs.tools).toBeUndefined();
+    expect(String(sumArgs.system)).toContain('最终汇总阶段强制约束');
+    expect(String(sumArgs.system)).toContain('not-found');
+  });
+
+  it('反态：补查截断（finishReason=length 且有半截工具输入）时不把截断文本当小结旁白推进，保持截断诚实终止', async () => {
+    const registry = createToolRegistry([searchSpec]);
+    streamTextMock.mockReturnValueOnce(
+      makeFakeResult({
+        textParts: ['这是被截断的工具参数前言'],
+        extraStreamParts: [
+          { type: 'tool-input-start', id: 'cut-rfu', toolName: 'web_search' },
+          { type: 'tool-input-delta', id: 'cut-rfu', delta: '{"query":"超长查询' },
+        ],
+        toolCalls: [],
+        finishReason: 'length',
+      })
+    );
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        researchFollowUp: true,
+        enablePlanning: false,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'rfu-cut',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'failed' } as const)),
+      })
+    );
+    // 只调用了 1 次模型（直接诚实截断终止，未进入第 2 次无工具收尾）
+    expect(streamTextMock).toHaveBeenCalledTimes(1);
+    expect(events.some((e) => e.type === 'agent_note' && e.text === '补查检索完成，正在撰写更新后的报告')).toBe(false);
+    expect(events.some((e) => e.type === 'agent_note' && String(e.text ?? '').includes('这是被截断的工具参数前言'))).toBe(false);
+    expect(events.some((e) => e.type === 'warning')).toBe(true);
+  });
+
+  it('反态：researchFollowUpPatchInPlace=false 时收尾 system 指引生成全新 identifier 的补查更新版，且不注入补丁 not-found 规则', async () => {
+    const registry = createToolRegistry([searchSpec]);
+    streamTextMock
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['小结'] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['新版报告'] }));
+
+    await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '补充未完成的检索并更新报告' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        researchFollowUp: true,
+        researchFollowUpPatchInPlace: false,
+        enablePlanning: false,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'rfu-new-art',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+    const sumSys = String((streamTextMock.mock.calls[1][0] as Record<string, unknown>).system ?? '');
+    expect(sumSys).toContain('补查更新版');
+    expect(sumSys).toContain('新的英文 identifier');
+    expect(sumSys).not.toContain('not-found');
+  });
+});
+
+describe('agent-runner 补查 empty_finish 边界与 options 默认（ADR-0104）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+  });
+
+  it('补查模型首轮返回 empty_finish（无任何文本与工具）时同样转入无工具收尾步且不发送空旁白', async () => {
+    const registry = createToolRegistry([]);
+    streamTextMock
+      .mockReturnValueOnce(makeFakeResult({ textParts: [] }))
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['空决策后的补查报告'] }));
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '补充未完成的检索' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        researchFollowUp: true,
+        enablePlanning: false,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'rfu-empty',
+        runtime: await testRuntime(registry),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    expect(
+      events.filter((e) => e.type === 'agent_note').map((e) => e.text)
+    ).toEqual(['补查检索完成，正在撰写更新后的报告']);
+    expect(events.some((e) => e.type === 'text-delta' && e.text === '空决策后的补查报告')).toBe(true);
+  });
+});
