@@ -2,7 +2,6 @@ import { authFetch } from '@/lib/api/client';
 import { classifyDestinyResponseError } from './destiny-errors';
 import {
   useDestinyWorkspaceStore,
-  type DestinyProvider,
   type ZiweiErrorKind,
 } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
@@ -61,9 +60,7 @@ function displayError(kind: ZiweiErrorKind, fallback?: string): string {
   }
 }
 
-export type StartZiweiSessionOptions = {
-  provider?: DestinyProvider;
-};
+export type StartZiweiSessionOptions = Record<string, never>;
 
 /**
  * 发起紫微斗数推演会话
@@ -90,7 +87,6 @@ async function start(
   let historyWritten = false;
 
   const store = useDestinyWorkspaceStore.getState();
-  const provider = options?.provider ?? store.provider;
   store.beginZiweiSession();
 
   let currentErrorKind: ZiweiErrorKind = 'unknown';
@@ -98,7 +94,7 @@ async function start(
   try {
     const response = await authFetch('/api/destiny/ziwei-report', {
       method: 'POST',
-      body: JSON.stringify({ ...mapFormToBaziRequest(formDataSnapshot), provider }),
+      body: JSON.stringify({ ...mapFormToBaziRequest(formDataSnapshot) }),
       signal: controller.signal,
     });
 

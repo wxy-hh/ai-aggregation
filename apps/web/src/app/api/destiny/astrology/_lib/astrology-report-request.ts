@@ -45,7 +45,7 @@ function isKnownTimezone(timezone: string): boolean {
 /**
  * 报告请求体（表单同形）：
  * nick 昵称可选、出生日期必填、时间精度三档、精确时分或大约时段、城市含经纬度与时区、
- * 关注主题可选（只影响阅读排序，不改变盘面）；provider 为解读层模型（默认豆包，与模型切换器同口径）。
+ * 关注主题可选（只影响阅读排序，不改变盘面）；解读层模型固定使用命理模型。
  */
 export const AstrologyReportRequestSchema = z
   .object({
@@ -53,8 +53,7 @@ export const AstrologyReportRequestSchema = z
     birthDate: BirthDateSchema,
     topic: z.enum(['self', 'love', 'career', 'recent']).nullish().transform((value) => value ?? null),
     timePrecision: z.enum(['accurate', 'approximate', 'unknown']),
-    provider: z.enum(['doubao', 'deepseek']).default('doubao'),
-    birthTime: z
+      birthTime: z
       .object({ hour: TimePartSchema, minute: TimePartSchema })
       .optional()
       .default({ hour: '', minute: '' }),

@@ -1,19 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import { resolveModelConfig } from '../destiny-model-client';
 
-describe('resolveModelConfig 模型配置解析', () => {
-  it('DeepSeek 默认使用 deepseek-v4-flash，显式设置 DEEPSEEK_DESTINY_MODEL 时优先使用配置值', () => {
-    const def = resolveModelConfig('deepseek', { DEEPSEEK_MODEL: 'sk-test' });
-    expect(def.model).toBe('deepseek-v4-flash');
+describe('resolveModelConfig 模型配置解析（ADR-0090）', () => {
+  it('只配置 DEEPSEEK_MODEL 时使用 deepseek-flash，DEEPSEEK_DESTINY_MODEL 可覆盖模型名', () => {
+    const def = resolveModelConfig({ DEEPSEEK_MODEL: 'sk-test' });
+    expect(def.model).toBe('deepseek-flash');
     expect(def.apiKey).toBe('sk-test');
+    expect(def.provider).toBe('deepseek');
+    expect(def.baseUrl).toBe('https://api.deepseek.com');
 
-    const custom = resolveModelConfig('deepseek', { DEEPSEEK_MODEL: 'sk-test', DEEPSEEK_DESTINY_MODEL: 'deepseek-chat' });
-    expect(custom.model).toBe('deepseek-chat');
+    const custom = resolveModelConfig({
+      DEEPSEEK_MODEL: 'sk-test',
+      DEEPSEEK_DESTINY_MODEL: 'deepseek-custom',
+    });
+    expect(custom.model).toBe('deepseek-custom');
   });
 
-  it('豆包默认使用 ARK_DESTINY_MODEL，未配置回退默认模型', () => {
-    const custom = resolveModelConfig('doubao', { ARK_API_KEY: 'ark-test', ARK_DESTINY_MODEL: 'doubao-seed-evolving' });
-    expect(custom.model).toBe('doubao-seed-evolving');
-    expect(custom.apiKey).toBe('ark-test');
+  it('缺少 DEEPSEEK_MODEL 时抛配置错误且不泄露任何密钥', () => {
+    expect(() => resolveModelConfig({})).toThrow(/DeepSeek 模型未配置/);
+  });
+
+  it('只配置 ARK_API_KEY 不能替代 DeepSeek 密钥', () => {
+    expect(() => resolveModelConfig({ ARK_API_KEY: 'ark-secret' })).toThrow(/DeepSeek 模型未配置/);
   });
 });

@@ -1,4 +1,4 @@
-// JSON Schema for Doubao json_schema structured output - 八字报告
+// JSON Schema 结构化输出约束 - 八字报告
 export const BAZI_REPORT_JSON_SCHEMA = {
   type: 'object',
   properties: {

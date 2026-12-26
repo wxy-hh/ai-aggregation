@@ -209,7 +209,7 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
         finalize: quotaSessionMocks.finalize,
       })
     );
-    process.env.ARK_API_KEY = 'test-key';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
     process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
   });
 
@@ -454,7 +454,7 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
   });
 
   it('模型配置缺失：500 且不预留额度', async () => {
-    delete process.env.ARK_API_KEY;
+    delete process.env.DEEPSEEK_MODEL;
 
     const response = await postCopilot();
 
@@ -482,7 +482,7 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
     expect(call.maxTokens).toBe(2048);
     expect(call.json?.schema?.schema).toMatchObject({ type: 'object' });
     // 与报告路由同档：推理摘要不参与「引用事实后作答」，省下的预算全给正文
-    expect(call.reasoningEffort).toBe('minimal');
+    expect(call.reasoningEffort).toBe('none');
   });
 
   it('降级档（时间未知）：prompt 不含上升/天顶/宫位与度数，引用只落在稳定事实上', async () => {
@@ -511,11 +511,10 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
     expect(citations.every((item) => !item.refKey || !/^(angle|house):/.test(item.refKey))).toBe(true);
   });
 
-  it('请求体校验：问题为空、缺盘面事实、provider 非法一律 400', async () => {
+  it('请求体校验：问题为空、缺盘面事实一律 400', async () => {
     const cases: Array<Record<string, unknown>> = [
       buildBody({ question: '   ' }),
       { report: { modules: ACCURATE_MODULES }, question: QUESTION },
-      buildBody({ provider: 'gpt' }),
     ];
 
     for (const body of cases) {
@@ -525,13 +524,14 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
     expect(streamModelMock).not.toHaveBeenCalled();
   });
 
-  it('provider 生效：请求体切换 DeepSeek 时走同一份 schema 弱约束', async () => {
+  it('旧请求体携带 provider 字段被忽略，统一使用 DeepSeek Flash 与 effort=none', async () => {
     primeStream(answerPayload(ACCURATE_FACTS));
 
-    await readSseEvents(await postCopilot(buildBody({ provider: 'deepseek' })));
+    await readSseEvents(await postCopilot(buildBody({ provider: 'doubao' })));
 
     const call = streamModelMock.mock.calls[0][0];
-    expect(call.config.protocol).toBe('deepseek-chat');
+    expect(call.config.provider).toBe('deepseek');
+    expect(call.reasoningEffort).toBe('none');
     expect(call.json?.schema?.name).toBe('astrology_qa_answer');
   });
 });
@@ -555,7 +555,7 @@ describe('客户端接缝 → 问答路由（全链路）', () => {
         finalize: quotaSessionMocks.finalize,
       })
     );
-    process.env.ARK_API_KEY = 'test-key';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
   });
 
   afterEach(() => {

@@ -122,9 +122,7 @@ async function readSseEvents(response: Response) {
 
 describe('POST /api/destiny/copilot 路由测试', () => {
   beforeEach(() => {
-    process.env.ARK_API_KEY = 'test-key';
-    process.env.ARK_BASE_URL = 'https://ark.example.com';
-    process.env.ARK_MODEL = 'doubao-model';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
 
     mockUserRef.current = { id: 'test-user', role: 'user' };
     streamModelRef.chunks = [];

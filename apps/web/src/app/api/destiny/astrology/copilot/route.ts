@@ -101,7 +101,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const { report, question, provider } = parsed.data;
+      const { report, question } = parsed.data;
 
       // 次数只受账号额度约束（下方额度预留），不再设每报告上限
 
@@ -114,7 +114,7 @@ export async function POST(req: Request) {
 
       let config: ModelConfig;
       try {
-        config = resolveModelConfig(provider);
+        config = resolveModelConfig();
       } catch (error) {
         if (error instanceof ModelConfigError) {
           return NextResponse.json({ error: error.message }, { status: 500 });
@@ -268,7 +268,7 @@ function createQaStream({
           maxTokens: outputLimit,
           timeoutMs: ASTROLOGY_QA_TIMEOUT_MS,
           // 同报告路由：问答取「引用事实后作答」，不需要深推理，推理摘要会挤掉正文预算
-          reasoningEffort: 'minimal',
+          reasoningEffort: 'none',
           json: {
             schema: { name: ASTROLOGY_QA_SCHEMA_NAME, schema: ASTROLOGY_QA_JSON_SCHEMA },
           },

@@ -102,7 +102,6 @@ export function AICoPilotConversation({
 
   const canSend = input.trim().length > 0;
   const ctxSummary = useMemo(() => buildCopilotContext(report), [report]);
-  const provider = useDestinyWorkspaceStore((s) => s.provider);
 
   useEffect(() => {
     sendingRef.current = sending;
@@ -199,7 +198,6 @@ export function AICoPilotConversation({
         body: JSON.stringify({
           report,
           question: q,
-          provider,
           ...(focusDecadeName ? { focusDecadeName } : {}),
         }),
       });

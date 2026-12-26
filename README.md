@@ -1,6 +1,6 @@
 # 命理工作台 Monorepo
 
-基于 pnpm Workspace + Turborepo 的**命理工作台**，专注**八字（含合盘）、紫微斗数、奇门遁甲、星座寰宇**四学科的排盘、AI 命理解读报告与命理顾问追问。模型上游：**豆包 Doubao（火山方舟）**与 **DeepSeek**。
+基于 pnpm Workspace + Turborepo 的**命理工作台**，专注**八字（含合盘）、紫微斗数、奇门遁甲、星座寰宇**四学科的排盘、AI 命理解读报告与命理顾问追问。模型上游：**DeepSeek Flash**。
 
 > 本仓库 `master_mingli` 分支已收敛为纯命理产品（见 `docs/adr/0060-mingli-only-product-convergence.md`），通用对话、Agent、知识库、语音、图像与视频业务已下线。
 
@@ -11,7 +11,7 @@
 - **排盘算法**：`lunar-javascript` / `tyme4ts`（八字与干支历法）、`iztro`（紫微）、`qimen-dunjia`（奇门）、`circular-natal-horoscope-js`（西方星盘）+ `three` / `@react-three/*`（星座 3D 星盘）
 - **后端**：Next.js Route Handlers（BFF + SSE）+ BullMQ 5.x + Redis 7.x
 - **数据库**：PostgreSQL 16 + Prisma 6（**Schema 部分映射**，只声明 7 个认证与配额模型）
-- **模型上游**：豆包 Doubao（火山方舟 Responses API，`ARK_API_KEY`）与 DeepSeek（`DEEPSEEK_MODEL`）
+- **模型上游**：DeepSeek Flash（Responses API，密钥 `DEEPSEEK_MODEL`，默认模型名 `deepseek-flash`）
 
 ## 项目结构
 
@@ -60,9 +60,9 @@ pnpm dev               # 启动 Web（默认 3030，冲突自动避让）与 Wor
 - `DATABASE_URL`：PostgreSQL 连接串
 - `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`：Redis 连接配置
 - `AUTH_SECRET`：JWT 签名密钥（至少 32 字节强随机字符串）
-- `ARK_API_KEY`：豆包 / 火山方舟 API Key（命理默认主模型）
-- `ARK_DESTINY_MODEL`（可选）：豆包模型 ID，默认 `doubao-seed-2-1-pro-260628`
-- `ARK_BASE_URL`（可选）：火山方舟网关地址
+- `DEEPSEEK_MODEL`：DeepSeek API Key（承载密钥）
+- `DEEPSEEK_DESTINY_MODEL`（可选）：模型名覆盖，默认 `deepseek-flash`
+- `DEEPSEEK_BASE_URL`（可选）：网关地址，默认 `https://api.deepseek.com`
 - `DEEPSEEK_MODEL`：DeepSeek API Key（代码中该环境变量名承载 DeepSeek 密钥）
 - `BILLING_RECONCILE_SECRET`：受保护配额对账接口 `/api/internal/billing/reconcile` 的 Bearer 密钥
 - OAuth 登录、邮件找回密码等可选配置参照 `apps/web/.env.example`

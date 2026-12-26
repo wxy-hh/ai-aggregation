@@ -1,7 +1,6 @@
 'use client';
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
 import { createDefaultBaziFormData } from '@/app/destiny/_components/bazi-mappers';
 import { createDefaultQimenFormData } from '@/app/destiny/_components/qimen-mappers';
 import {
@@ -36,7 +35,6 @@ import type { DestinyModuleKey } from '@/app/destiny/_components/layout/left-nav
 import { mergeLockedSectionsIntoReport } from '@/lib/destiny/bazi-report-merge';
 
 export type DestinyWorkspaceStep = 'form' | 'result';
-export type DestinyProvider = 'doubao' | 'deepseek';
 export type DestinyWorkspaceLastView = DestinyWorkspaceStep;
 export type BaziErrorKind = 'validation' | 'model' | 'timeout' | 'unknown';
 export type ZiweiErrorKind = 'validation' | 'model' | 'timeout' | 'unknown';
@@ -250,8 +248,6 @@ export type DestinyWorkspaceCacheState = {
 };
 
 type DestinyWorkspaceStore = DestinyWorkspaceCacheState & {
-  provider: DestinyProvider;
-  setProvider: (provider: DestinyProvider) => void;
   /** 当前激活的命理模块(由 DestinyPageClient 同步,供全局 chrome 感知场景,如移动端顶栏入夜) */
   activeModule: DestinyModuleKey | null;
   setActiveModule: (module: DestinyModuleKey | null) => void;
@@ -432,13 +428,8 @@ export function createDefaultDestinyWorkspaceState(): DestinyWorkspaceCacheState
   };
 }
 
-export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()(
-  persist(
-    (set) => ({
+export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) => ({
       ...createDefaultDestinyWorkspaceState(),
-
-      provider: 'doubao',
-      setProvider: (provider) => set({ provider }),
 
       activeModule: null,
       setActiveModule: (activeModule) => set({ activeModule }),
@@ -486,11 +477,7 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()(
           },
         })),
 
-      resetAllWorkspaces: () =>
-        set((state) => ({
-          ...createDefaultDestinyWorkspaceState(),
-          provider: state.provider,
-        })),
+      resetAllWorkspaces: () => set(() => ({ ...createDefaultDestinyWorkspaceState() })),
 
       // 奇门：发起全新会话（全量重置并进入表单加载态）
       beginQimenSession: () =>
@@ -1049,10 +1036,13 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()(
             errorKind: null,
           },
         })),
-    }),
-    {
-      name: 'destiny-provider',
-      partialize: (state) => ({ provider: state.provider }),
-    }
-  )
-);
+    }));
+
+// 清理旧版持久化的模型选择键（ADR-0090：不再提供模型选择）
+if (typeof window !== 'undefined') {
+  try {
+    window.localStorage.removeItem('destiny-provider');
+  } catch {
+    // 隐私模式等场景读取本地存储失败时忽略
+  }
+}

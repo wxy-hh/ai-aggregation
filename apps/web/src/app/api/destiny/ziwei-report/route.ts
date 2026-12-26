@@ -52,7 +52,6 @@ const RequestSchema = z.object({
     lat: z.number().nullable(),
     lon: z.number().nullable(),
   }),
-  provider: z.enum(['doubao', 'deepseek']).default('doubao'),
 });
 
 // ─── 常量 ───
@@ -62,9 +61,11 @@ const RequestSchema = z.object({
 const QUICK_TIMEOUT_MS = 90000;
 const GROUP_TIMEOUT_MS = 120000;
 const QUICK_MAX_TOKENS = 8000;
-// 每组（6 宫 + 1 模块）输出预算：doubao pro 的 reasoning token 计入 output，
+// 每组（6 宫 + 1 模块）输出预算：模型的思考 token 计入 output，
 // 实测简略输出约 3100 token，留足余量避免冗长输出被截断导致整组 JSON 解析失败
-const GROUP_MAX_TOKENS = 4500;
+// DeepSeek 思考 token 计入输出预算（实测思考约占 60–75%），4500 会把正文截成半截 JSON；
+// 提至 12000 保证 6 宫 + 模块正文完整闭合
+const GROUP_MAX_TOKENS = 12000;
 
 // full 阶段 12 宫拆为两组并行：A 组前六宫 + love，B 组后六宫 + health。
 // 合并顺序与原单次调用的提示词顺序一致，保证 palaceAnalysis[0] 稳定（前端以此为初始选中宫位）
@@ -88,7 +89,7 @@ type ZiweiBillingContext = {
   requestId: string;
 };
 
-// ─── JSON Schema（豆包结构化输出）───
+// ─── JSON Schema（结构化输出）───
 
 /** 单模块（性格/事业/财运/感情/健康）共用的 JSON Schema */
 const MODULE_JSON_SCHEMA = {
@@ -189,7 +190,7 @@ const ZiweiReportAdapter: ReportGenerationAdapter<ReadableStream<Uint8Array>> = 
 
     let config: ModelConfig;
     try {
-      config = resolveModelConfig(parsed.provider);
+      config = resolveModelConfig();
     } catch (error) {
       if (error instanceof ModelConfigError) {
         throw new Error(error.message);

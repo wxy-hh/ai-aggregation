@@ -55,7 +55,6 @@ const RequestSchema = z.object({
     lat: z.number().nullable(),
     lon: z.number().nullable(),
   }),
-  provider: z.enum(['doubao', 'deepseek']).default('doubao'),
 });
 
 const REPORT_TIMEOUT_MS = 300000;
@@ -81,7 +80,7 @@ const BaziReportAdapter: ReportGenerationAdapter<ReadableStream<Uint8Array>> = {
 
     let config: ModelConfig;
     try {
-      config = resolveModelConfig(parsed.provider);
+      config = resolveModelConfig();
     } catch (error) {
       if (error instanceof ModelConfigError) {
         throw new Error(error.message);

@@ -118,7 +118,7 @@ describe('startAstrologyQaRequest（真实 SSE 问答接缝）', () => {
       provider: string;
     };
     expect(body.question).toBe(QUESTION);
-    expect(body.provider).toBe('doubao');
+    expect('provider' in body).toBe(false);
     expect(body.timePrecision).toBe('accurate');
     expect(body.report.facts.calculationRevision).toBe(FACTS.calculationRevision);
     expect(body.report.modules).toHaveLength(MODULES.length);
@@ -164,8 +164,7 @@ describe('startAstrologyQaRequest（真实 SSE 问答接缝）', () => {
     await expect(result).resolves.toMatchObject({ kind: 'blocked' });
   });
 
-  it('请求体带当前模型切换器口径的 provider（默认豆包，切换后随请求发送）', async () => {
-    useDestinyWorkspaceStore.getState().setProvider('deepseek');
+  it('请求体不携带模型选择字段（固定走服务端命理模型）', async () => {
     const stream = manualSseStream();
     authFetchMock.mockResolvedValue(stream.response);
 
@@ -173,12 +172,11 @@ describe('startAstrologyQaRequest（真实 SSE 问答接缝）', () => {
     await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
 
     const body = JSON.parse(authFetchMock.mock.calls[0][1]!.body as string) as Record<string, unknown>;
-    expect(body.provider).toBe('deepseek');
+    expect('provider' in body).toBe(false);
 
     stream.push({ type: 'error', error: '问答暂时不可用' });
     stream.close();
     await expect(result).rejects.toBeInstanceOf(AstrologyQaRequestError);
-    useDestinyWorkspaceStore.getState().setProvider('doubao');
   });
 
   it('中断：流意外关闭且没有终帧时按失败收口（已到达的增量不当作答案）', async () => {

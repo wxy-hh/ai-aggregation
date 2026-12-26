@@ -91,7 +91,7 @@ function loadSharedEnv() {
 
 function logEnvStatus() {
   console.log(
-    `共享环境加载完成：ARK_API_KEY=${process.env.ARK_API_KEY ? '已设置' : '未设置'}，REDIS_HOST=${process.env.REDIS_HOST || '127.0.0.1'}`
+    `共享环境加载完成：DEEPSEEK_MODEL=${process.env.DEEPSEEK_MODEL ? '已设置' : '未设置'}，REDIS_HOST=${process.env.REDIS_HOST || '127.0.0.1'}`
   );
 }
 

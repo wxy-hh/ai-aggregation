@@ -119,7 +119,7 @@ describe('startChartFactsRequest（真实 SSE 报告流接缝）', () => {
       ASTROLOGY_REPORT_ENDPOINT,
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ ...FORM_DATA, provider: 'doubao' }),
+        body: JSON.stringify(FORM_DATA),
       })
     );
 
@@ -408,8 +408,7 @@ describe('startChartFactsRequest（真实 SSE 报告流接缝）', () => {
     );
   });
 
-  it('请求体带当前模型切换器口径的 provider（默认豆包，切换后随请求发送）', async () => {
-    useDestinyWorkspaceStore.getState().setProvider('deepseek');
+  it('请求体不携带模型选择字段（固定走服务端命理模型）', async () => {
     const stream = manualSseStream();
     authFetchMock.mockResolvedValue(stream.response);
 
@@ -419,11 +418,8 @@ describe('startChartFactsRequest（真实 SSE 报告流接缝）', () => {
 
     expect(authFetchMock).toHaveBeenCalledWith(
       ASTROLOGY_REPORT_ENDPOINT,
-      expect.objectContaining({
-        body: JSON.stringify({ ...FORM_DATA, provider: 'deepseek' }),
-      })
+      expect.objectContaining({ body: JSON.stringify(FORM_DATA) })
     );
-    useDestinyWorkspaceStore.getState().setProvider('doubao');
   });
 
   it('帧解析：兼容 CRLF 与跨块切割', async () => {

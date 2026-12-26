@@ -44,7 +44,7 @@ export function saveQimenHistoryRecord(
     'qimen',
     { ...formData } as unknown as Record<string, unknown>,
     reportData as unknown as Record<string, unknown>,
-    'doubao-seed-2-0',
+    'deepseek-flash',
     {
       id: options?.id,
       title,

@@ -12,10 +12,35 @@ import {
   generateQimenSectionResult,
   QIMEN_SECTION_MAX_OUTPUT_TOKENS,
   resolveModelConfig,
+  ModelConfigError,
+  ModelUpstreamError,
   type QimenSectionResultMap,
 } from '@repo/shared';
 import { QimenAnalysisStore, getRedisClient } from '@repo/redis';
 import type { QimenSectionJobData } from '@repo/queue';
+
+/** 模型阶段错误（可安全在配额预留内重试） */
+function isModelStageError(error: unknown): boolean {
+  if (error instanceof Error && error.name === 'BillingError') return false;
+  const msg = error instanceof Error ? error.message : '';
+  return msg.includes('模型') || msg.includes('超时') || msg.includes('请求') || (error instanceof Error && error.name === 'AbortError');
+}
+
+/** 分区失败写入 Redis 的用户可见文案：一律收敛为中文，不透传原始英文异常 */
+function toUserFacingSectionError(error: unknown): string {
+  if (error instanceof ModelConfigError || (error instanceof Error && error.name === 'ModelConfigError')) return '模型服务未配置，请联系管理员检查密钥';
+  if (error instanceof Error && error.name === 'BillingError') return error.message;
+  if (error instanceof ModelUpstreamError) return error.message;
+  const msg = error instanceof Error ? error.message : '';
+  // 非模型阶段错误（如存储写入失败）保留原中文描述；模型阶段错误一律收敛为中文模板
+  if (msg && !msg.includes('模型') && /[\u4e00-\u9fa5]/.test(msg) && !/[a-zA-Z]{8,}/.test(msg.replace('Redis', ''))) {
+    return msg;
+  }
+  if (msg.includes('超时')) return '模型推演超时，请稍后重试';
+  if (msg.includes('JSON') || msg.includes('契约')) return '模型分析结果格式异常，请稍后重试';
+  return '模型分析暂时失败，请稍后重试';
+}
+
 
 /**
  * 计费上下文解析（ADR-0049 决策 4：任务协议不变，「计费幂等键缺失 = 管理员」推断的唯一事实位置）。
@@ -60,7 +85,6 @@ export async function processQimenSectionJob(
     logger.info('奇门分块任务使用预计算盘局', { analysisId, sectionKey });
   }
 
-  const config = resolveModelConfig(data.provider ?? 'doubao', process.env);
   const action =
     sectionKey === 'strategyOverview'
       ? 'destiny-qimen-strategy-overview'
@@ -73,6 +97,8 @@ export async function processQimenSectionJob(
   const messages = buildQimenSectionMessages(sectionKey, input, chart);
 
   try {
+    // 放进 try：缺 DEEPSEEK_MODEL 时抛出也必须落到 markSectionFailed，避免分区永久停在 pending
+    const config = resolveModelConfig(process.env);
     const result = await withQuotaUnary({
       reserve: {
         userId,
@@ -96,13 +122,29 @@ export async function processQimenSectionJob(
         metadata: { analysisId, sectionKey },
       },
       run: async (session) => {
-        const { value, usage } = await generateQimenSectionResult(sectionKey, input, config, {
-          maxOutputTokens: session.outputLimit,
-          trace: { analysisId, stage: sectionKey, sectionKey },
-          chart,
-        });
-        await store.saveSectionResult(analysisId, sectionKey, value);
-        return { value, usage, outputText: '' };
+        // 内层有限重试：BullMQ 外层虽有 attempts，但一旦写入 failed 前端轮询会立即停止，
+        // 故对模型瞬时失败先在本进程内重试，耗尽后再落 failed（F1）
+        const maxAttempts = 2;
+        let lastError: unknown = null;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          try {
+            const { value, usage } = await generateQimenSectionResult(sectionKey, input, config, {
+              maxOutputTokens: session.outputLimit,
+              trace: { analysisId, stage: sectionKey, sectionKey },
+              chart,
+            });
+            await store.saveSectionResult(analysisId, sectionKey, value);
+            return { value, usage, outputText: '' };
+          } catch (error) {
+            lastError = error;
+            // 保存失败属于存储侧错误，交外层直接判失败，不重复重试
+            if (!isModelStageError(error)) throw error;
+            if (attempt < maxAttempts) {
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+            }
+          }
+        }
+        throw lastError;
       },
     });
 
@@ -113,7 +155,7 @@ export async function processQimenSectionJob(
     });
     return result;
   } catch (error) {
-    const message = error instanceof Error ? error.message : '奇门分块生成失败';
+    const message = toUserFacingSectionError(error);
     await store.markSectionFailed(analysisId, sectionKey, message);
     logger.error('奇门分块任务失败', error instanceof Error ? error : new Error(String(error)), {
       analysisId,

@@ -266,11 +266,10 @@ openssl rand -hex 24   # BILLING_RECONCILE_SECRET / RTASR_GATEWAY_SECRET
 | `DASHSCOPE_API_KEY`             | 通义对话/图像                                  |
 | `ZHIPU_API_KEY`                 | 智谱对话/视频                                  |
 | `DEEPSEEK_API_KEY`              | DeepSeek 对话                                  |
-| `DEEPSEEK_MODEL`                | 命理等指定 DeepSeek 模型名（**不是** API Key） |
-| `ARK_API_KEY`                   | 豆包/火山方舟（对话/简历/命理）                |
-| `ARK_BASE_URL`                  | 如 `https://ark.cn-beijing.volces.com/api/v3`  |
-| `ARK_MODEL`                     | 默认对话模型                                   |
-| `ARK_DESTINY_MODEL`             | 命理专用模型                                   |
+| `DEEPSEEK_MODEL`                | DeepSeek API Key（变量名承载密钥）            |
+| `DEEPSEEK_MODEL`                | DeepSeek API Key（命理唯一模型密钥）            |
+| `DEEPSEEK_BASE_URL`             | 可选，默认 `https://api.deepseek.com`           |
+| `DEEPSEEK_DESTINY_MODEL`        | 可选，默认 `deepseek-flash`                     |
 | `SILICONFLOW_API_KEY`           | 硅基流动 / Kolors / SenseVoice                 |
 | `SILICONFLOW_API_URL`           | 如 `https://api.siliconflow.cn/v1`             |
 | `SILICONFLOW_DEFAULT_MODEL`     | 如 `FunAudioLLM/SenseVoiceSmall`               |
@@ -310,7 +309,7 @@ KEY=value
 ### 5.6 当前生产已验证存在的关键项（2026-07-24）
 
 `DATABASE_URL`、`AUTH_SECRET`、`ANONYMOUS_DEVICE_SALT`、`NEXT_PUBLIC_APP_URL`、  
-`ARK_*`、`DEEPSEEK_*`、`DASHSCOPE_API_KEY`、`ZHIPU_API_KEY`、`AGNES_*`、  
+`DEEPSEEK_*`、`DASHSCOPE_API_KEY`、`ZHIPU_API_KEY`、`AGNES_*`、  
 `SILICONFLOW_*`、`XUNFEI_*`、`REDIS_*` / Upstash 集成变量、  
 `BILLING_RECONCILE_SECRET`、`RTASR_GATEWAY_SECRET` 等。
 
@@ -743,10 +742,9 @@ SEED_ADMIN_PASSWORD="你的管理员密码"
 # SEED_TEST_PASSWORD="你的测试账号密码"
 
 # ---------- AI 服务商 Key（按需填写）----------
-# 豆包（命理分析主力）
-ARK_API_KEY="你的火山方舟 Key"
-ARK_MODEL="doubao-seed-evolving"
-ARK_DESTINY_MODEL="doubao-seed-2-1-pro-260628"
+# DeepSeek（命理唯一模型）
+DEEPSEEK_MODEL="你的 DeepSeek Key"
+DEEPSEEK_DESTINY_MODEL="deepseek-flash"
 
 # DeepSeek（命理备选，Key 存在 DEEPSEEK_MODEL 变量中）
 DEEPSEEK_MODEL="sk-xxxxxxxx"
@@ -1175,7 +1173,7 @@ cat backup_20260822.sql | docker exec -i ai-aggregation-postgres psql -U postgre
 [ ] 5. 浏览器访问 https://你的域名/home → 页面正常加载
 [ ] 6. 注册 → 登录 → 查看个人中心 → 全部正常
 [ ] 7. 管理员账号登录后访问 /admin/users → 可进入管理页（不被重定向）
-[ ] 8. AI 对话功能正常（豆包/DeepSeek）
+[ ] 8. AI 解读与追问功能正常（DeepSeek）
 [ ] 9. docker logs ai-web 无报错
 [ ] 10. SSL 证书有效（浏览器地址栏显示锁图标）
 ```
@@ -1196,7 +1194,7 @@ cat backup_20260822.sql | docker exec -i ai-aggregation-postgres psql -U postgre
 | `MEDIA_PROXY_ALLOWED_DOMAINS` | 媒体代理额外域名白名单（逗号分隔，仅 https）                   | 否             |
 | `ALIYUN_DM_*`                 | 阿里云邮件推送凭证（验证码/重置邮件）；不配则相关接口 503      | 否             |
 | `APPROVAL_TOKEN_SECRET`       | 智能体写操作审批凭证签名密钥（HMAC，至少 32 字符，如 `openssl rand -hex 32`）；缺失时需审批的写操作失败关闭，存量 POST 工具全部不可用；一次性标记依赖 Redis | ✅             |
-| `ARK_API_KEY`                 | 火山方舟 API Key（豆包）                                       | 命理分析需要   |
+| `DEEPSEEK_MODEL`              | DeepSeek API Key                                              | 命理分析需要   |
 | `DEEPSEEK_MODEL`              | DeepSeek API Key（存错变量名）                                 | 命理分析备选   |
 | `ZHIPU_API_KEY`               | 智谱 API Key                                                   | 视频生成需要   |
 | `XUNFEI_API_KEY` / `SECRET`   | 讯飞 API                                                       | 语音转写需要   |

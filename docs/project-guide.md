@@ -114,7 +114,7 @@ ai-aggregation/
 ## 技术栈
 
 - **前端**：Next.js 15 + React 19 + TypeScript 5.6 + Tailwind CSS + Zustand + Dexie（IndexedDB）+ Three.js / `@react-three/*`（星座 3D 星盘）+ `iztro`（紫微）
-- **排盘与模型**：`lunar-javascript` / `tyme4ts` / `qimen-dunjia` + `@repo/shared` 的 `destiny-model-client`（豆包 Doubao 火山方舟 Responses API + DeepSeek Chat Completions）
+- **排盘与模型**：`lunar-javascript` / `tyme4ts` / `qimen-dunjia` + `@repo/shared` 的 `destiny-model-client`（DeepSeek Responses API，`deepseek-flash`）
 - **后端**：Next.js Route Handlers + BullMQ（奇门队列）+ PostgreSQL 16 / Prisma 6 + Redis 7
 
 ## 环境变量
@@ -124,9 +124,9 @@ ai-aggregation/
 - `DATABASE_URL`：PostgreSQL 连接串
 - `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`：Redis 连接
 - `AUTH_SECRET`：JWT 签名密钥
-- `ARK_API_KEY`（必填，豆包主模型）：火山方舟密钥
-- `ARK_DESTINY_MODEL`（可选）：默认 `doubao-seed-2-1-pro-260628`
-- `ARK_BASE_URL`（可选）：自定义火山方舟网关地址
+- `DEEPSEEK_MODEL`（必填）：DeepSeek 密钥（变量名承载密钥）
+- `DEEPSEEK_DESTINY_MODEL`（可选）：默认 `deepseek-flash`
+- `DEEPSEEK_BASE_URL`（可选）：默认 `https://api.deepseek.com`
 - `DEEPSEEK_MODEL`：DeepSeek API Key（代码变量名原样如此）
 - `BILLING_RECONCILE_SECRET`：配额对账接口密钥
 - 邮件（阿里云 DirectMail）、QQ/微信 OAuth 等可选认证变量沿用 `.env.example` 说明
@@ -176,7 +176,7 @@ pnpm infra:up
 ## 约定与命名
 
 - `apps/web/src/app/api/**`：对外 API 入口（BFF）
-- `packages/shared/src/destiny-model-client.ts`：命理模型客户端（豆包 / DeepSeek）
+- `packages/shared/src/destiny-model-client.ts`：命理模型客户端（DeepSeek Flash）
 - `packages/shared/**`：跨 app 共享类型/Schema/常量
 
 ---

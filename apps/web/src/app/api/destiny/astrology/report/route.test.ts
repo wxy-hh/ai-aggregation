@@ -4,13 +4,12 @@
  * 锁定的外部行为（工单 03；事实层断言沿用 02 工单，改为在模型客户端边界 mock）：
  * - 完整协议 chart-facts → headline → bigThree → modules → transits → complete 按序推送，
  *   chart-facts 永远是第一帧（额度与模型配置只在解读阶段介入）；
- * - 豆包（json_schema 强约束）与 DeepSeek（json_object 弱约束）走同一份 schema，
- *   请求体 provider 生效（默认豆包）；
+ * - 统一使用 DeepSeek Flash，走 json_schema 强约束与 effort=none；
  * - 额度：解读前预留（管理员跳过）→ 成功按 usage 归一化结算；流失败有文本按 partial 部分结算，
  *   一个字都没有则整额释放；预留不足只降级解读层（quota），星盘照常下发；
  * - 解读超时 / 校验失败 / 模型报错：不产出任何兜底文案，只推 interpretation-unavailable(reason='model')；
  * - 降级档：进 prompt 的事实层不含被隐藏字段（无宫位档没有上升、天顶、宫位与度数）；
- * - 请求体校验与表单口径一致：未来日期、缺失时分、缺经纬度/时区、非法 provider 一律 400。
+ * - 请求体校验与表单口径一致：未来日期、缺失时分、缺经纬度/时区一律 400。
  *
  * 参照写法：apps/web/src/app/api/destiny/report/route.test.ts（SSE 流式路由）。
  */
@@ -253,7 +252,7 @@ describe('POST /api/destiny/astrology/report（解读流）', () => {
         finalize: quotaSessionMocks.finalize,
       })
     );
-    process.env.ARK_API_KEY = 'test-key';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
     process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
   });
 
@@ -285,7 +284,7 @@ describe('POST /api/destiny/astrology/report（解读流）', () => {
   });
 
   it('chart-facts 永远是第一帧：模型配置缺失也只降级解读层', async () => {
-    delete process.env.ARK_API_KEY;
+    delete process.env.DEEPSEEK_MODEL;
     primeStream(computeChartFacts(SAMPLE_PROFILE_ACCURATE));
 
     const events = await readSseEvents(await postReport());
@@ -323,40 +322,32 @@ describe('POST /api/destiny/astrology/report（解读流）', () => {
     consoleError.mockRestore();
   });
 
-  it('豆包：走 json_schema 强约束，温度与输出上限按星座解读档位', async () => {
+  it('DeepSeek Flash：走 json_schema 强约束并关闭思考', async () => {
     primeStream(computeChartFacts(SAMPLE_PROFILE_ACCURATE));
 
-    await readSseEvents(await postReport({ ...BASE_BODY, provider: 'doubao' }));
+    await readSseEvents(await postReport());
 
     const call = streamModelMock.mock.calls[0][0];
-    expect(call.config.model).toBeTruthy();
+    expect(call.config.provider).toBe('deepseek');
     expect(call.json?.schema?.name).toBe('astrology_interpretation_report');
     expect(call.json?.schema?.schema).toMatchObject({ type: 'object' });
     expect(call.temperature).toBe(0.7);
     expect(call.maxTokens).toBe(6000); // 余额允许的上限（QuotaSession.reserve 返回值）
-    // 解读不需要深推理：ARK 推理摘要会吃光输出预算（匿名档曾因此一帧正文都出不来）
-    expect(call.reasoningEffort).toBe('minimal');
+    // DeepSeek 不支持 minimal（会映射为 low），关闭思考必须传 none
+    expect(call.reasoningEffort).toBe('none');
     const systemPrompt = call.messages[0].content;
     expect(systemPrompt).toContain('18–28 字');
     expect(systemPrompt).toContain('练习把感受也写进计划里。'); // 黄金样例 few-shot
   });
 
-  it('DeepSeek：请求体 provider 生效（弱约束 + schema 样例注入）', async () => {
+  it('旧请求体携带 provider 字段时被忽略，仍走 DeepSeek Flash 的 json_schema', async () => {
     primeStream(computeChartFacts(SAMPLE_PROFILE_ACCURATE));
 
-    await readSseEvents(await postReport({ ...BASE_BODY, provider: 'deepseek' }));
+    await readSseEvents(await postReport({ ...BASE_BODY, provider: 'doubao' }));
 
     const call = streamModelMock.mock.calls[0][0];
-    expect(call.config.protocol).toBe('deepseek-chat');
-    // 弱约束的样例注入由模型客户端负责：传入的系统提示词本身不带 schema JSON
-    expect(call.messages[0].content).not.toContain('"additionalProperties"');
+    expect(call.config.provider).toBe('deepseek');
     expect(call.json?.schema?.schema).toMatchObject({ type: 'object' });
-  });
-
-  it('非法 provider：按请求体校验拦截为 400', async () => {
-    const response = await postReport({ ...BASE_BODY, provider: 'gpt' });
-    expect(response.status).toBe(400);
-    expect(streamModelMock).not.toHaveBeenCalled();
   });
 
   it('额度：解读前调用 QuotaSession 预留，成功后声明 success 终态（普通用户）', async () => {
@@ -618,7 +609,7 @@ describe('POST /api/destiny/astrology/report（解读流）', () => {
 describe('客户端接缝 → 报告路由（全链路）', () => {
   beforeEach(() => {
     mockUserRef.current = { id: 'test-user', role: 'user' };
-    process.env.ARK_API_KEY = 'test-key';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
     useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
   });
 

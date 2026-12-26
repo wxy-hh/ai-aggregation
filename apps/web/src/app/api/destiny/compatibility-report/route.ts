@@ -79,7 +79,6 @@ const RequestSchema = z.object({
   partner: PersonSchema,
   relationType: z.enum(['romance', 'marriage', 'friendship', 'partnership']).default('romance'),
   focusTags: z.array(z.string()).optional().default([]),
-  provider: z.enum(['doubao', 'deepseek']).default('doubao'),
   /** 仅生成指定视角（标签页按需）；与首开一样预扣并结算额度 */
   viewOnly: z.boolean().optional().default(false),
   existingReportId: z.string().optional(),
@@ -132,7 +131,7 @@ const compatibilityReportAdapter: ReportGenerationAdapter<ReadableStream<Uint8Ar
     const body = rawBody as CompatibilityRequestBody;
     const { req, user } = ctx;
 
-    const config: ModelConfig = resolveModelConfig(body.provider);
+    const config: ModelConfig = resolveModelConfig();
 
     const selfInput = buildCompatibilityPersonInput(body.self, '我');
     const partnerInput = buildCompatibilityPersonInput(body.partner, 'TA');

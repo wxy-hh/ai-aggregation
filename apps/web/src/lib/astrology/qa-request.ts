@@ -2,7 +2,7 @@
  * qa-request.ts —— 星座寰宇 · 星语问答调用侧守则（04 工单接缝切换）
  *
  * 面板/抽屉（astrology-qa.tsx）只通过本模块提问，避免多处各写一遍时序、失败映射与文案：
- * - 请求体为报告上下文（盘面事实 + 生活模块）+ 用户问题 + 当前 provider；不设每报告次数上限，
+ * - 请求体为报告上下文（盘面事实 + 生活模块）+ 用户问题；不设每报告次数上限，
  *   次数由账号额度（服务端计费）约束；
  * - 正文增量经 onDelta 回调（气泡内逐字浮现），answer 帧给出完整回答（kind / text / citations）；
  * - 令牌单调递增：新提问让位旧请求（旧的增量与结论一律丢弃，调用方按令牌过滤可见状态）；
@@ -161,11 +161,6 @@ function createDeferred<T>(): Deferred<T> {
   return deferred;
 }
 
-/** 当前模型切换器口径（工作区 provider，持久化，默认豆包） */
-function currentProvider(): 'doubao' | 'deepseek' {
-  return useDestinyWorkspaceStore.getState().provider;
-}
-
 /** 当前报告的出生时间精度（提示词降级口径与服务端一致） */
 function currentTimePrecision(): TimePrecision {
   return useDestinyWorkspaceStore.getState().astrology.formData.timePrecision ?? 'accurate';
@@ -193,7 +188,6 @@ async function consumeQaStream(context: {
         report: { facts: context.facts, modules: context.modules },
         question: context.question,
         timePrecision: currentTimePrecision(),
-        provider: currentProvider(),
       }),
       signal: controller.signal,
     });

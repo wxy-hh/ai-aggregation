@@ -57,13 +57,6 @@ export async function POST(request: Request) {
         );
       }
 
-      const providerParsed = z
-        .enum(['doubao', 'deepseek'])
-        .safeParse((body as { provider?: unknown } | null)?.provider);
-      const provider: 'doubao' | 'deepseek' = providerParsed.success
-        ? providerParsed.data
-        : 'doubao';
-
       const analysisId = crypto.randomUUID();
       const billingRequestId =
         user.role === 'admin'
@@ -98,7 +91,6 @@ export async function POST(request: Request) {
           userId,
           input: parsed.data,
           precomputedChart: true,
-          provider,
         },
         {
           jobId: `${analysisId}-baseResult`,
@@ -115,7 +107,6 @@ export async function POST(request: Request) {
             billingRequestId: billingRequestId ? `${billingRequestId}:${sectionKey}` : undefined,
             sectionKey,
             input: parsed.data,
-            provider,
           },
           jobId: `${analysisId}-${sectionKey}`,
         }))

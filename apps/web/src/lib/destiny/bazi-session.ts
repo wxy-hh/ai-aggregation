@@ -3,7 +3,6 @@ import { classifyDestinyResponseError } from './destiny-errors';
 import {
   useDestinyWorkspaceStore,
   type BaziErrorKind,
-  type DestinyProvider,
 } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
 import { generateUUID } from '@/lib/utils/uuid';
@@ -39,9 +38,7 @@ function displayError(kind: BaziErrorKind, fallback?: string): string {
   }
 }
 
-export type StartBaziSessionOptions = {
-  provider?: DestinyProvider;
-};
+export type StartBaziSessionOptions = Record<string, never>;
 
 /**
  * 发起八字推演会话
@@ -68,7 +65,6 @@ async function start(
   let historyWritten = false;
 
   const store = useDestinyWorkspaceStore.getState();
-  const provider = options?.provider ?? store.provider; // qa-mutate-ignore: provider 联合类型为 'doubao' | 'deepseek'，不含空字符串，?? 与 || 取值完全等价
   store.beginBaziSession(runHistoryId);
 
   let currentErrorKind: BaziErrorKind = 'unknown';
@@ -76,7 +72,7 @@ async function start(
   try {
     const response = await authFetch('/api/destiny/report', {
       method: 'POST',
-      body: JSON.stringify({ ...mapFormToBaziRequest(formDataSnapshot), provider }),
+      body: JSON.stringify({ ...mapFormToBaziRequest(formDataSnapshot) }),
       signal: controller.signal,
     });
 

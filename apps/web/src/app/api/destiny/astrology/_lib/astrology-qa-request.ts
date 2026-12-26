@@ -154,7 +154,6 @@ export const AstrologyQaRequestSchema = z.object({
   question: z.string().trim().min(1, '问题不能为空').max(200, '问题过长，请精简后再问'),
   /** 出生时间精度（提示词降级口径）；缺省按盘面范围推导 */
   timePrecision: z.enum(['accurate', 'approximate', 'unknown']).optional(),
-  provider: z.enum(['doubao', 'deepseek']).default('doubao'),
 });
 
 export type AstrologyQaRequestBody = z.infer<typeof AstrologyQaRequestSchema>;

@@ -595,7 +595,7 @@ function normalizeTimeline(
     : [];
 
   // 用 seed 给每项补充 year，并做字段级合并
-  // 这样 Doubao 即使不返回 year 字段，也不丢失数据
+  // 这样模型即使不返回 year 字段，也不丢失数据
   if (seedTimeline?.length) {
     return seedTimeline.map((seed, index) => {
       const current = modelItems[index];

@@ -170,8 +170,7 @@ async function flushMicrotasks() {
 
 describe('POST /api/destiny/ziwei-report（并行化）', () => {
   beforeEach(() => {
-    process.env.ARK_API_KEY = 'test-key';
-    process.env.ARK_BASE_URL = 'https://ark.example.com/api/v3';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
     mockUserRef.current = { id: 'test-admin', role: 'admin' };
     callModelMock.mockReset();
     reserveMock.mockReset();
@@ -217,6 +216,12 @@ describe('POST /api/destiny/ziwei-report（并行化）', () => {
       properties: Record<string, unknown>;
     };
     expect(quickSchema.properties).not.toHaveProperty('profileOverview');
+    // DeepSeek 思考 token 计入输出预算：两组 full 预算须覆盖思考开销（>= 12000），避免正文截断
+    const groupBudgets = reserveMock.mock.calls
+      .map((c) => c[0])
+      .filter((m) => String(m.metadata?.stage ?? '').startsWith('full'))
+      .map((m) => m.maxOutputTokens);
+    expect(groupBudgets.sort((a, b) => a - b)).toEqual([12000, 12000]);
 
     // B 组先完成、A 组后完成：合并后的宫位顺序仍必须是 canonical 顺序
     calls['ziwei_health_group'].resolve(

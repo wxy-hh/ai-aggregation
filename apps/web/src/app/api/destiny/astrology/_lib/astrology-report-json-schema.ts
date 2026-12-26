@@ -5,7 +5,7 @@
  * 服务端按同一顺序边流边解析推送（见 ./astrology-report-sections.ts），前端逐区渲染。
  *
  * 双模型口径：
- * - 豆包（火山方舟 Responses）：text.format = json_schema 强约束，本 schema 即上游约束；
+ * - DeepSeek Responses API：text.format = json_schema 强约束，本 schema 即上游约束；
  * - DeepSeek（chat/completions）：json_object 弱约束，模型客户端把本 schema 序列化后注入
  *   system 提示词作为结构样例（packages/shared 的 injectJsonSchemaSample），
  *   服务端仍按同一份 Zod 口径落库前校验。
@@ -98,5 +98,5 @@ export const ASTROLOGY_REPORT_JSON_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-/** 结构化输出格式名（豆包 json_schema 的名称字段） */
+/** 结构化输出格式名（json_schema 的名称字段） */
 export const ASTROLOGY_REPORT_SCHEMA_NAME = 'astrology_interpretation_report';

@@ -1,7 +1,7 @@
 /**
  * route.ts —— POST /api/destiny/astrology/report（星座寰宇报告流，SSE）
  *
- * 单次调用的流式解读（工单 03）：真值先下线，随后豆包 / DeepSeek 基于真值产出四个分区，
+ * 单次调用的流式解读（工单 03）：真值先下线，随后 DeepSeek Flash 基于真值产出四个分区，
  * 服务端边流边按分区顺序推送，前端逐区渲染（文案逐区浮现，而非等整段输出完）。
  *
  * 事件顺序（协议见 lib/astrology/report-events.ts）：
@@ -126,7 +126,7 @@ function createAstrologyReportStream(
   let preResolvedConfig: ModelConfig | null = null;
   let preResolvedConfigError: unknown = null;
   try {
-    preResolvedConfig = resolveModelConfig(body.provider);
+    preResolvedConfig = resolveModelConfig();
   } catch (error) {
     preResolvedConfigError = error;
   }
@@ -138,8 +138,8 @@ function createAstrologyReportStream(
       endpoint: '/api/destiny/astrology/report',
       userId: ctx.user.id,
       feature: 'destiny',
-      provider: preResolvedConfig?.provider ?? (body.provider || 'doubao'),
-      model: preResolvedConfig?.model ?? 'doubao-seed-evolving',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
       metadata: {
         reportType: 'astrology',
         timePrecision: body.timePrecision,
@@ -335,7 +335,7 @@ async function streamInterpretation({
     timeoutMs: ASTROLOGY_REPORT_TIMEOUT_MS,
     // 解读是「把已确认事实翻译成生活语言」，不需要深推理：推理摘要会吃掉输出预算，
     // 匿名档（10000 额度）曾因此整额耗尽、一帧正文都出不来（T5 验收实测 reasoning_tokens 占满 max_output_tokens）
-    reasoningEffort: 'minimal',
+    reasoningEffort: 'none',
     json: {
       schema: { name: ASTROLOGY_REPORT_SCHEMA_NAME, schema: ASTROLOGY_REPORT_JSON_SCHEMA },
     },

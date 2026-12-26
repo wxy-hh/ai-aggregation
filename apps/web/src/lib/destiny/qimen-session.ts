@@ -2,7 +2,6 @@ import { authFetch } from '@/lib/api/client';
 import { classifyDestinyResponseError } from './destiny-errors';
 import {
   useDestinyWorkspaceStore,
-  type DestinyProvider,
   type QimenErrorKind,
   type RestoreQimenWorkspacePayload,
 } from '@/stores/destiny-workspace-store';
@@ -56,9 +55,7 @@ async function readErrorMessage(response: Response): Promise<string | undefined>
   }
 }
 
-export type StartQimenSessionOptions = {
-  provider?: DestinyProvider;
-};
+export type StartQimenSessionOptions = Record<string, never>;
 
 /**
  * 发起奇门推演会话
@@ -87,7 +84,6 @@ async function start(
   let historyWritten = false;
 
   const store = useDestinyWorkspaceStore.getState();
-  const provider = options?.provider ?? store.provider; // qa-mutate-ignore: provider 联合类型为 'doubao' | 'deepseek'，不含空字符串，?? 与 || 取值完全等价
   store.beginQimenSession();
 
   const scheduleTimeout = (fn: () => void, delayMs: number) => {
@@ -243,7 +239,7 @@ async function start(
   try {
     const response = await authFetch('/api/destiny/qimen/analyze/start', {
       method: 'POST',
-      body: JSON.stringify({ ...mapFormToQimenRequest(formDataSnapshot), provider }),
+      body: JSON.stringify({ ...mapFormToQimenRequest(formDataSnapshot) }),
       signal,
     });
 

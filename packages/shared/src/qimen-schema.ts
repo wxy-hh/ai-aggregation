@@ -1,6 +1,6 @@
 /**
  * 奇门分析 schema 层（评审 C3 内部分段）。
- * 容纳请求/结果校验 zod schema 与 Doubao json_schema 结构化输出常量。
+ * 容纳请求/结果校验 zod schema 与 模型 json_schema 结构化输出常量。
  */
 import { z } from 'zod';
 
@@ -33,7 +33,7 @@ const qimenTimingWindowsSchema = z.array(
   })
 );
 
-// JSON Schema 常量，用于 Doubao json_schema 结构化输出
+// JSON Schema 常量，用于 json_schema 结构化输出
 export const QIMEN_STRATEGY_OVERVIEW_SCHEMA = {
   type: 'object',
   properties: {

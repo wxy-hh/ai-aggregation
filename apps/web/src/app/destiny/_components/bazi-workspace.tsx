@@ -10,7 +10,6 @@ import { cn } from '@/lib/utils';
 import type { DestinyHistoryItem } from '@/types/history';
 import { BaziInputForm } from './bazi-input-form';
 import { DestinyShell } from './layout/destiny-shell';
-import { DestinyModelSwitcher } from '@/components/destiny/model-switcher';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { StarDecodeOverlay } from './onboarding/star-decode-overlay';
 import type { BaziFormData } from './bazi-types';
@@ -151,13 +150,11 @@ export function BaziWorkspace({
     activeReportHistoryId,
     setWorkspaceState,
     restoreWorkspace,
-    provider,
   } = useDestinyWorkspaceStore(
     useShallow((state) => ({
       ...state.bazi,
       setWorkspaceState: state.setWorkspaceState,
       restoreWorkspace: state.restoreWorkspace,
-      provider: state.provider,
     }))
   );
 
@@ -328,7 +325,7 @@ export function BaziWorkspace({
     }
 
     resetLocalCompatibilityState();
-    await baziSession.start(formData, { provider });
+    await baziSession.start(formData);
   };
 
   const reset = () => {
@@ -478,7 +475,6 @@ export function BaziWorkspace({
       selfForm: formData,
       partnerForm,
       relationType: relation,
-      provider,
       sourceBaziHistoryId: activeReportHistoryId,
       existingReportId: compatReport?.id,
       viewOnly,
@@ -546,7 +542,7 @@ export function BaziWorkspace({
         <div className="relative flex h-full min-h-0 flex-col p-4 sm:p-6">
           {step === 'form' && !inCompatFlow && (
             <header className="flex shrink-0 flex-col gap-2">
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start justify-between gap-3" data-testid="destiny-workspace-toolbar">
                 <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
                   <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">
                     八字格局精批
@@ -555,8 +551,6 @@ export function BaziWorkspace({
                     信息输入
                   </span>
                 </div>
-                {/* 模型切换与标题同行右上：各宽度均内嵌于标题行，桌面布局同步展示 */}
-                <DestinyModelSwitcher size="compact" className="shrink-0" />
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 填写生辰时空信息，AI 将基于真实模型生成完整命理解读
@@ -666,7 +660,9 @@ export function BaziWorkspace({
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'result' || inCompatFlow}
+              data-testid="bazi-report"
             >
+
               <DestinyShell
                 report={report}
                 partialReport={partialReport}

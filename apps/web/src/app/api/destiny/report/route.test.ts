@@ -21,14 +21,8 @@ function createArkCompletedResponse(payload: Record<string, unknown>) {
       start(controller) {
         controller.enqueue(
           encoder.encode(
-            `data: ${JSON.stringify({
-              type: 'response.completed',
-              response: {
-                id: 'resp_test',
-                usage: { input_tokens: 100, output_tokens: 200 },
-                output: [{ type: 'output_text', text: JSON.stringify(payload) }],
-              },
-            })}\n\n`
+            `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: JSON.stringify(payload) })}\n\n` +
+            `data: ${JSON.stringify({ type: 'response.completed', response: { id: 'resp_test', usage: { input_tokens: 100, output_tokens: 200 } } })}\n\n`
           )
         );
         controller.close();
@@ -52,8 +46,8 @@ describe('POST /api/destiny/report', () => {
   const originalFetch = global.fetch;
 
   beforeEach(() => {
-    process.env.ARK_API_KEY = 'test-key';
-    process.env.ARK_BASE_URL = 'https://ark.example.com/api/v3';
+    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
+    process.env.DEEPSEEK_BASE_URL = 'https://deepseek.example.com';
   });
 
   afterEach(() => {
@@ -225,5 +219,41 @@ describe('POST /api/destiny/report', () => {
     expect(report.timeline[0].year).toBe(currentYear);
     expect(report.timeline[1].year).toBe(currentYear + 1);
     expect(report.timeline[2].year).toBe(currentYear + 2);
+  });
+});
+
+describe('POST /api/destiny/report · DeepSeek 上游协议（fetch 接缝）', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete process.env.DEEPSEEK_BASE_URL;
+  });
+
+  it('发往 DeepSeek /responses，携带 json_schema 且请求体不含豆包与 provider', async () => {
+    process.env.DEEPSEEK_MODEL = 'ds-key-fetch';
+    process.env.DEEPSEEK_BASE_URL = 'https://deepseek.example.com';
+    const fetchMock = vi.fn().mockRejectedValue(new Error('上游鉴权失败'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await POST(
+      new Request('http://localhost/api/destiny/report', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '测试',
+          gender: 'male',
+          birthDate: { year: 1993, month: 8, day: 16 },
+          birthTime: { hour: '09', minute: '30' },
+          location: { name: '杭州', lat: 30.27, lon: 120.16 },
+          provider: 'doubao',
+        }),
+      })
+    );
+
+    expect(fetchMock).toHaveBeenCalled();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://deepseek.example.com/responses');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer ds-key-fetch');
+    const body = JSON.parse(init.body);
+    expect(body.model).toBe('deepseek-flash');
+    expect(body.text.format.type).toBe('json_schema');
   });
 });

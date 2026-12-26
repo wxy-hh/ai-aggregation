@@ -13,7 +13,6 @@ import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
 import { ziweiSession } from '@/lib/destiny/ziwei-session';
 import { cn } from '@/lib/utils';
 import { BaziInputForm } from './bazi-input-form';
-import { DestinyModelSwitcher } from '@/components/destiny/model-switcher';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { StarDecodeOverlay } from './onboarding/star-decode-overlay';
 import { NightSky } from './ziwei-night-sky';
@@ -119,13 +118,11 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
     activePalaceLabel,
     setWorkspaceState,
     restoreWorkspace,
-    provider,
   } = useDestinyWorkspaceStore(
     useShallow((state) => ({
       ...state.ziwei,
       setWorkspaceState: state.setWorkspaceState,
       restoreWorkspace: state.restoreWorkspace,
-      provider: state.provider,
     }))
   );
 
@@ -200,7 +197,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
       return;
     }
 
-    await ziweiSession.start(formData, { provider });
+    await ziweiSession.start(formData);
   };
 
   const reset = () => {
@@ -217,7 +214,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
         <div className="relative flex h-full min-h-0 flex-col p-4 sm:p-6">
           {step === 'form' && (
             <header className="flex shrink-0 flex-col gap-2">
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start justify-between gap-3" data-testid="destiny-workspace-toolbar">
                 <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
                   <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">
                     紫微斗数星盘
@@ -226,8 +223,6 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                     信息输入
                   </span>
                 </div>
-                {/* 模型切换与标题同行右上：各宽度均内嵌于标题行，桌面布局同步展示 */}
-                <DestinyModelSwitcher size="compact" className="shrink-0" />
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 填写生辰信息，系统将排布十二宫位并生成 AI 深度解读
@@ -280,6 +275,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'result'}
+              data-testid="ziwei-report"
             >
               {/* 主题背景层:夜幕铺星点(白昼问命,夜幕观星);白昼铺暖纸渐变,
                   覆盖暗色系统下 ambient 白昼层的 dark 变体,避免白昼面板浮于黑底。

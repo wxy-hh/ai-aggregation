@@ -6,7 +6,6 @@ import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
 import { qimenSession } from '@/lib/destiny/qimen-session';
 import { cn } from '@/lib/utils';
-import { DestinyModelSwitcher } from '@/components/destiny/model-switcher';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { QimenInputForm } from './qimen-input-form';
 import { QimenAnalysisResult } from './qimen-analysis-result';
@@ -135,8 +134,6 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
                     信息输入
                   </span>
                 </div>
-                {/* 模型切换与标题同行右上：各宽度均内嵌于标题行，桌面布局同步展示 */}
-                <DestinyModelSwitcher size="compact" className="shrink-0" />
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 填写起局时空与问题描述，系统基于时家奇门进行演化分析
@@ -179,6 +176,7 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'result'}
+              data-testid="qimen-result"
             >
               <QimenAnalysisResult
                 analysisId={analysisId}

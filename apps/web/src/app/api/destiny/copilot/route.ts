@@ -135,7 +135,6 @@ const RequestSchema = z.object({
   report: ReportSchema,
   question: z.string().trim().min(1, '问题不能为空').max(1000),
   focusDecadeName: z.string().trim().min(1).max(8).optional(),
-  provider: z.enum(['doubao', 'deepseek']).default('doubao'),
 });
 
 const COPILOT_TIMEOUT_MS = 100000;
@@ -162,7 +161,7 @@ export async function POST(req: Request) {
 
       let config: ModelConfig;
       try {
-        config = resolveModelConfig(parsed.data.provider);
+        config = resolveModelConfig();
       } catch (error) {
         if (error instanceof ModelConfigError) {
           return NextResponse.json({ error: error.message }, { status: 500 });
@@ -246,7 +245,7 @@ function createCopilotStream({
     config,
     messages,
     temperature: 0.3,
-    // 不传 maxTokens：doubao 的 max_output_tokens 同时限制 reasoning+output，
+    // 不传 maxTokens：思考 token 会计入输出预算，
     // reasoning 用完预算后 output 为 0。去掉限制由 timeout 自然截断。
     timeoutMs: COPILOT_TIMEOUT_MS,
   })[Symbol.asyncIterator]();

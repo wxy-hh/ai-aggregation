@@ -126,6 +126,7 @@ export function AICoPilotDrawer({
 
               <motion.div
                 role="dialog"
+                data-testid="destiny-copilot-drawer"
                 aria-modal="true"
                 aria-labelledby="copilot-drawer-title"
                 className={cn(

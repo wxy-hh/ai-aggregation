@@ -145,3 +145,41 @@ describe('奇门 start 归属登记（US-10）', () => {
     expect(mocks.initializeAnalysis.mock.invocationCallOrder[0]).toBeLessThan((qimenBaseQueue.add as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
   });
 });
+
+describe('奇门 start 补充分支（心跳、参数校验与盘局标记）', () => {
+  const validBody = {
+    context: { datetime: '2026-11-10 12:00', location: '北京', chartMethod: 'time', longitude: 116.4 },
+    question: {
+      category: 'career',
+      description: '近期事业发展方向与关键节点如何选择',
+      focus: 'short_term',
+      outputStyle: 'plain',
+      outputLength: 'brief',
+    },
+  };
+
+  it('参数非法时返回 400 且 success=false', async () => {
+    const res = await POST(
+      new Request('http://localhost/api/destiny/qimen/analyze/start', {
+        method: 'POST',
+        body: JSON.stringify({ context: {} }),
+      })
+    );
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+  });
+
+  it('入队的基础盘任务标记 precomputedChart=true', async () => {
+    mocks.currentUser = { id: 'u_pre', role: 'user' };
+    mocks.getBillingRequestId.mockReturnValue('req-pre');
+    const res = await POST(
+      new Request('http://localhost/api/destiny/qimen/analyze/start', {
+        method: 'POST',
+        body: JSON.stringify(validBody),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(mocks.qimenBaseAdd.mock.calls[0][1].precomputedChart).toBe(true);
+  });
+});

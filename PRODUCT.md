@@ -11,7 +11,7 @@ product
 
 ## Product Purpose
 
-命理工作台（Mingli Workbench）专注东方术数与星盘解析，把排盘、AI 结构化命理解读、围绕当前命盘的命理顾问追问和本地命理档案管理集中到一个轻量、可信的工作台中。模型上游使用豆包（火山方舟）与 DeepSeek。
+命理工作台（Mingli Workbench）专注东方术数与星盘解析，把排盘、AI 结构化命理解读、围绕当前命盘的命理顾问追问和本地命理档案管理集中到一个轻量、可信的工作台中。模型统一使用 DeepSeek Flash。
 
 ## Brand Personality
 

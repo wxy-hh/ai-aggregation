@@ -23,11 +23,10 @@ import { generateQimenSectionResult, buildQimenSectionMessages } from '../qimen-
 import { ModelUpstreamError } from '../destiny-model-client';
 
 const config: ModelConfig = {
-  provider: 'doubao',
-  baseUrl: 'https://example.test',
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com',
   apiKey: 'test-key',
-  model: 'doubao-seed',
-  protocol: 'ark-responses',
+  model: 'deepseek-flash',
 };
 
 const input: QimenAnalyzeRequest = {

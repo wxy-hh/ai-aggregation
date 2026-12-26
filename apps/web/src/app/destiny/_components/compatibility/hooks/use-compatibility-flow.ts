@@ -13,7 +13,6 @@ import type {
   RelationType,
 } from '../types';
 import type { BaziFormData } from '../../bazi-types';
-import type { DestinyProvider } from '@/stores/destiny-workspace-store';
 
 function parseStreamBlock(block: string): CompatibilityStreamEvent | null {
   const data = block
@@ -90,7 +89,6 @@ export function useCompatibilityFlow() {
       selfForm: BaziFormData;
       partnerForm: PartnerProfileForm;
       relationType: RelationType;
-      provider: DestinyProvider;
       sourceBaziHistoryId?: string | null;
       existingReportId?: string;
       viewOnly?: boolean;
@@ -110,7 +108,6 @@ export function useCompatibilityFlow() {
             partner: mapPartner(args.partnerForm),
             relationType: args.relationType,
             focusTags: args.partnerForm.focusTags,
-            provider: args.provider,
             consentConfirmed: true as const,
             sourceBaziHistoryId: args.sourceBaziHistoryId ?? null,
             existingReportId: args.existingReportId,
@@ -186,7 +183,7 @@ export function useCompatibilityFlow() {
             'bazi-compatibility',
             formPayload,
             reportToStore as unknown as Record<string, unknown>,
-            args.provider,
+            'deepseek-flash',
             {
               id: historyId,
               title: `我 × ${partnerName} · 合盘`,

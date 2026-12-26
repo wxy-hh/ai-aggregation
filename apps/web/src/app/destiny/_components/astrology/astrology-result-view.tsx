@@ -146,7 +146,7 @@ export function AstrologyResultView() {
 
   return (
     <>
-      <div className="mx-auto w-full max-w-6xl px-5 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-6 sm:px-8 xl:max-w-7xl xl:pt-8">
+      <div className="mx-auto w-full max-w-6xl px-5 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-6 sm:px-8 xl:max-w-7xl xl:pt-8" data-testid="astrology-result">
         <div className="grid gap-12 xl:grid-cols-12">
           {/* ═══ 主栏 8 栏（与洞察轨同行构成首屏）：护照头 → 主轴 → 大三要素 ═══ */}
           <AstrologySummarySection

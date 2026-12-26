@@ -65,7 +65,7 @@ async function main() {
 
   logger.info('启动 Worker 服务...', {
     pid: process.pid,
-    arkApiKey: process.env.ARK_API_KEY ? 'SET' : 'UNSET',
+    deepseekKey: process.env.DEEPSEEK_MODEL ? 'SET' : 'UNSET',
     redis: getRedisConnectionSummary(process.env),
   });
   isRunning = true;

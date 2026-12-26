@@ -352,7 +352,7 @@ async function consumeReportStream(
   try {
     const response = await authFetch(ASTROLOGY_REPORT_ENDPOINT, {
       method: 'POST',
-      body: JSON.stringify({ ...formData, provider: currentProvider() }),
+      body: JSON.stringify({ ...formData }),
       signal: controller.signal,
     });
 
@@ -468,11 +468,6 @@ function syncHistoryInterpretation(
 }
 
 /* ---------- 解读层落库 ---------- */
-
-/** 当前模型切换器口径（工作区 provider，持久化，默认豆包） */
-function currentProvider(): string {
-  return useDestinyWorkspaceStore.getState().provider;
-}
 
 /**
  * 解读分区到达：调 store 具名 action 累积合入解读报告并推进就绪。

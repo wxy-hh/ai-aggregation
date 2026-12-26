@@ -5,7 +5,6 @@ export interface QimenBaseJobData {
   userId?: string;
   input: QimenAnalyzeRequest;
   precomputedChart?: boolean;
-  provider?: 'doubao' | 'deepseek';
 }
 
 export interface QimenSectionJobData {
@@ -15,5 +14,4 @@ export interface QimenSectionJobData {
   billingRequestId?: string;
   sectionKey: QimenSectionKey;
   input: QimenAnalyzeRequest;
-  provider?: 'doubao' | 'deepseek';
 }
