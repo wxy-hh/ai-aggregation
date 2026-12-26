@@ -6,7 +6,8 @@ const prettier = require('eslint-config-prettier');
 
 module.exports = [
   {
-    ignores: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/coverage/**', '**/.turbo/**', '**/.next/**'],
+    // .next-qa-build 是 qa ship 的隔离构建目录，与 .next 一样属于产物
+    ignores: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/coverage/**', '**/.turbo/**', '**/.next/**', '**/.next-qa-build/**'],
   },
   js.configs.recommended,
   {
