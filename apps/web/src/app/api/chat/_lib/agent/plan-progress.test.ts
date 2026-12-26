@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentPlan } from '@repo/shared';
 import {
+  summarizeStageToolCalls,
   buildPlanExecutionGuidance,
   buildPlanSummaryGuidance,
   computeSummaryEntryTransitions,
@@ -271,4 +272,216 @@ describe('plan-progress 计划注入与状态推进纯函数', () => {
       })
     ).toEqual([]);
   });
+});
+
+describe('深度调研阶段语义推进纯函数 (ADR-0103)', () => {
+  const fourStepPlan: AgentPlan = {
+    id: 'p-dr',
+    title: '国产模型调研',
+    steps: [
+      { id: 's1', title: '检索背景', status: 'completed' },
+      { id: 's2', title: '检索数据', status: 'running' },
+      { id: 's3', title: '交叉验证', status: 'pending' },
+      { id: 's4', title: '整合输出报告', status: 'pending' },
+    ],
+  };
+
+  it('summarizeStageToolCalls 累计多轮工具结果，超长截断时优先保留未执行/失败计数', () => {
+    const twoRounds = summarizeStageToolCalls([
+      { name: 'web_search', summary: '已搜索“A”', ok: true },
+      { name: 'web_search', summary: '已搜索“B”', ok: true },
+      { name: 'web_search', summary: '已搜索“A”', ok: true },
+    ]);
+    expect(twoRounds).toBe('已完成：已搜索“A”；已搜索“B”');
+
+    const longPartial = summarizeStageToolCalls([
+      { name: 'web_search', summary: '已搜索“' + '甲'.repeat(160) + '”', ok: true },
+      { name: 'web_search', summary: '已搜索“' + '丙'.repeat(160) + '”', ok: true },
+      { name: 'web_search', summary: '未执行：本轮工具调用数量超过上限（3 次）', ok: false, skipped: true },
+    ]);
+    expect(longPartial).toContain('部分完成');
+    expect(longPartial).toContain('1 项未执行');
+    expect(longPartial).toContain('超过上限');
+    expect(longPartial).not.toContain('已完成：');
+    expect(longPartial.length).toBeLessThanOrEqual(140);
+
+    // 反态：全失败时前缀为「未完成：」
+    expect(summarizeStageToolCalls([
+      { name: 'web_search', summary: '执行失败：网络超时', ok: false },
+    ])).toContain('未完成');
+  });
+
+  it('computeSummaryEntryTransitions 支持 time_budget 区分时间预算与检索次数预算文案', () => {
+    const plan: AgentPlan = {
+      id: 'p-tb',
+      title: '时间预算',
+      steps: [
+        { id: 's1', title: '检索一', status: 'running' },
+        { id: 's2', title: '检索二', status: 'pending' },
+        { id: 's3', title: '报告交付', status: 'pending' },
+      ],
+    };
+    const transitions = computeSummaryEntryTransitions(plan, { reason: 'time_budget' });
+    const texts = transitions.map((t) => t.summary ?? '').join(' | ');
+    expect(texts).toContain('执行时间已达上限');
+    expect(texts).not.toContain('检索预算已达上限');
+    expect(transitions.find((t) => t.stepId === 's2')?.status).toBe('skipped');
+  });
+
+  it('buildPlanExecutionGuidance 在深度调研检索步与交付步输出差异化指引，默认模式保持原文案', () => {
+    const searchGuidance = buildPlanExecutionGuidance(fourStepPlan, {
+      stageResearch: true,
+      searchStepCount: 3,
+      isDeliveryStep: false,
+      maxToolCallsTotal: 24,
+    });
+    expect(searchGuidance).toContain('24');
+    expect(searchGuidance).toContain('检索阶段');
+    expect(searchGuidance).toContain('2 轮');
+
+    const deliveryGuidance = buildPlanExecutionGuidance(
+      {
+        ...fourStepPlan,
+        steps: fourStepPlan.steps.map((s, i) => ({ ...s, status: i === 3 ? 'running' : 'completed' })),
+      },
+      { stageResearch: true, searchStepCount: 3, isDeliveryStep: true, maxToolCallsTotal: 24 }
+    );
+    expect(deliveryGuidance).not.toContain('优先调用合适工具推进');
+    expect(deliveryGuidance).toContain('最终交付阶段');
+
+    expect(buildPlanExecutionGuidance(fourStepPlan)).toContain('优先调用合适工具推进');
+  });
+});
+
+it('summarizeStageToolCalls 对 summary 为空的真实失败项给出明确「工具执行异常」原因', () => {
+  const s = summarizeStageToolCalls([
+    { name: 'web_fetch', summary: '   ', ok: false },
+  ]);
+  expect(s).toContain('工具执行异常');
+  expect(s).not.toContain('未执行');
+});
+
+it('computeSummaryEntryTransitions 在 stageResearch 模式对已执行过检索的 running 步标 completed 且摘要含累计结果而非「已跳过」', () => {
+  const plan: AgentPlan = {
+    id: 'p-sr',
+    title: '深度调研',
+    steps: [
+      { id: 's1', title: '检索一', status: 'completed' },
+      { id: 's2', title: '检索二', status: 'running', toolCallIds: ['c1'], summary: '已完成：已搜索“A”' },
+      { id: 's3', title: '检索三', status: 'pending' },
+      { id: 's4', title: '整合输出报告', status: 'pending' },
+    ],
+  };
+  const transitions = computeSummaryEntryTransitions(plan, {
+    stageResearch: true,
+    stageToolSummary: '已完成：已搜索“A”；已搜索“B”',
+    maxStepsReached: true,
+  });
+  const s2 = transitions.find((t) => t.stepId === 's2');
+  const s3 = transitions.find((t) => t.stepId === 's3');
+  const s4 = transitions.find((t) => t.stepId === 's4');
+  expect(s2?.status).toBe('completed');
+  expect(s2?.summary).toContain('已搜索“A”');
+  expect(s3?.status).toBe('skipped');
+  expect(s3?.summary).not.toContain('信息已充分');
+  expect(s3?.summary).toContain('轮次已达上限');
+  expect(s4?.status).toBe('running');
+
+  // 反态：当前 running 检索步未跑过工具（零工具收敛）→ 诚实标 skipped 而非 completed
+  const zeroToolPlan: AgentPlan = {
+    ...plan,
+    steps: [
+      { id: 's1', title: '检索一', status: 'running', toolCallIds: [] },
+      { id: 's2', title: '检索二', status: 'pending' },
+      { id: 's3', title: '报告', status: 'pending' },
+    ],
+  };
+  const zt = computeSummaryEntryTransitions(zeroToolPlan, { stageResearch: true });
+  expect(zt.find((t) => t.stepId === 's1')?.status).toBe('skipped');
+});
+
+describe('审查修复 F3/F4：预算摘要保留累计产出与检索阶段进度指引', () => {
+  it('F3: budget 分支传入 stageToolSummary 时保留本阶段已搜明细并注明达到上限，未传时保持原文案兼容', () => {
+    const plan: AgentPlan = {
+      id: 'p-f3',
+      title: '预算收敛',
+      steps: [
+        { id: 's1', title: '检索一', status: 'completed' },
+        { id: 's2', title: '检索二', status: 'running', toolCallIds: ['c1'] },
+        { id: 's3', title: '检索三', status: 'pending' },
+        { id: 's4', title: '报告', status: 'pending' },
+      ],
+    };
+    const withSummary = computeSummaryEntryTransitions(plan, {
+      reason: 'budget',
+      stageToolSummary: '已完成：已搜索“基准得分A”；已抓取“官方定价B”',
+    });
+    const s2 = withSummary.find((t) => t.stepId === 's2');
+    expect(s2?.status).toBe('completed');
+    expect(s2?.summary).toContain('基准得分A');
+    expect(s2?.summary).toContain('官方定价B');
+    expect(s2?.summary).toContain('已达上限');
+    expect((s2?.summary ?? '').length).toBeLessThanOrEqual(140);
+
+    // 未提供 stageToolSummary 时保持 ADR-0102 原契约
+    const legacy = computeSummaryEntryTransitions(plan, { reason: 'budget' });
+    expect(legacy.find((t) => t.stepId === 's2')?.summary).toBe('检索预算已达上限，已基于已收集信息整理');
+  });
+
+  it('F4: buildPlanExecutionGuidance 在检索步指引中明确输出当前第 k / R 个检索阶段（含低余额 R=1）', () => {
+    const plan: AgentPlan = {
+      id: 'p-f4',
+      title: '调研',
+      steps: [
+        { id: 's1', title: '检索一', status: 'completed' },
+        { id: 's2', title: '检索二', status: 'running' },
+        { id: 's3', title: '检索三', status: 'pending' },
+        { id: 's4', title: '报告', status: 'pending' },
+      ],
+    };
+    expect(
+      buildPlanExecutionGuidance(plan, { stageResearch: true, searchStepCount: 3, maxToolCallsTotal: 24 })
+    ).toContain('第 2 / 3 个检索阶段');
+    expect(
+      buildPlanExecutionGuidance(
+        {
+          ...plan,
+          steps: [
+            { id: 's1', title: '检索一', status: 'running' },
+            { id: 's2', title: '报告', status: 'pending' },
+          ],
+        },
+        { stageResearch: true, searchStepCount: 1, maxToolCallsTotal: 24 }
+      )
+    ).toContain('第 1 / 1 个检索阶段');
+  });
+});
+
+it('F4 边界：searchStepCount 未传或传 0 时回退到默认检索阶段数，running 在第 1 步时 k=1', () => {
+  const plan: AgentPlan = {
+    id: 'p-f4-edge',
+    title: '回退',
+    steps: [
+      { id: 's1', title: '检索一', status: 'running' },
+      { id: 's2', title: '检索二', status: 'pending' },
+      { id: 's3', title: '报告', status: 'pending' },
+    ],
+  };
+  expect(buildPlanExecutionGuidance(plan, { stageResearch: true })).toContain('第 1 / 2 个检索阶段');
+  expect(buildPlanExecutionGuidance(plan, { stageResearch: true, searchStepCount: 0 })).toContain(
+    '第 1 / 2 个检索阶段'
+  );
+  // 超出 R 的异常 running 位置被 kStage 夹逼到 rCount
+  const outOfRange: AgentPlan = {
+    ...plan,
+    steps: [
+      { id: 's1', title: '检索一', status: 'completed' },
+      { id: 's2', title: '检索二', status: 'completed' },
+      { id: 's3', title: '检索三', status: 'running' },
+      { id: 's4', title: '报告', status: 'pending' },
+    ],
+  };
+  expect(buildPlanExecutionGuidance(outOfRange, { stageResearch: true, searchStepCount: 2 })).toContain(
+    '第 2 / 2 个检索阶段'
+  );
 });

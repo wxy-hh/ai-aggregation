@@ -91,7 +91,8 @@ describe('ChatWorkspace 场景能力包空态卡片交互 (ADR-0014 / 工单 01)
     const researchCard = screen.getByTestId('capability-pack-card-deep-research');
     expect(researchCard).toBeInTheDocument();
     expect(researchCard).toHaveTextContent('深度调研');
-    expect(researchCard).toHaveTextContent('8 步上限');
+    expect(researchCard).toHaveTextContent('最多 4 个研究环节');
+    expect(researchCard).not.toHaveTextContent('步上限');
 
     const visualCard = screen.getByTestId('capability-pack-card-visual-report');
     expect(visualCard).toBeInTheDocument();

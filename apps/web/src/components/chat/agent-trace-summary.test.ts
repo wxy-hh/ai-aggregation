@@ -41,6 +41,19 @@ describe('agent-trace-summary 纯函数模块', () => {
       expect(getRunningActionText(undefined)).toBe('正在思考下一步…');
     });
 
+    it('传入 isComposingReport: true 且无运行中工具时返回「正在撰写报告…」；有运行中工具时仍优先显示工具动作（ADR-0103）', () => {
+      expect(getRunningActionText(undefined, undefined, undefined, { isComposingReport: true })).toBe(
+        '正在撰写报告…'
+      );
+      expect(getRunningActionText('web_search', undefined, undefined, { isComposingReport: true })).toBe(
+        '正在联网搜索…'
+      );
+      // 反态：isComposingReport: false 时保持原逻辑
+      expect(
+        getRunningActionText(undefined, undefined, undefined, { isComposingReport: false })
+      ).toBe('正在思考下一步…');
+    });
+
     it('web_fetch 映射为「正在抓取网页…」', () => {
       expect(getRunningActionText('web_fetch')).toBe('正在抓取网页…');
     });

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   CAPABILITY_PACKS,
   getCapabilityPack,
+  getCapabilityPackBudgetBadge,
   isCapabilityPackKey,
   type CapabilityPack,
 } from '../capability-pack';
@@ -27,6 +28,21 @@ describe('CapabilityPack 配置中心 (ADR-0014 / 工单 01)', () => {
       // 必须包含专属系统提示词与提示模板
       expect(pack?.systemPrompt).toContain('深度调研');
       expect(pack?.promptTemplate.length).toBeGreaterThan(10);
+    });
+
+    it('入口描述与徽标按「最多 4 个研究环节」口径展示，不再外露「8 步上限」（ADR-0103）', () => {
+      const research = getCapabilityPack('deep-research');
+      const visual = getCapabilityPack('visual-report');
+      const knowledge = getCapabilityPack('knowledge-qa');
+
+      expect(getCapabilityPackBudgetBadge(research!)).toBe('最多 4 个研究环节');
+      expect(research!.description).toContain('最多 4 个研究环节');
+      expect(research!.description).not.toContain('8 步');
+      // 反态：其他能力包保留 5 步上限
+      expect(getCapabilityPackBudgetBadge(visual!)).toBe('5 步上限');
+      expect(getCapabilityPackBudgetBadge(knowledge!)).toBe('5 步上限');
+      // maxSteps 保留为后端配额预留基准 8
+      expect(research!.maxSteps).toBe(8);
     });
   });
 

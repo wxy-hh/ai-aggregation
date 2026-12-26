@@ -198,12 +198,15 @@ interface AgentTraceProps {
   agentNotes?: AgentNote[];
   /** 是否仍在流式中（运行态 vs 完成态划分信号） */
   isStreaming: boolean;
+  /** 是否已进入最终交付撰写阶段（无运行中工具且末步交付或正文输出中），用于如实展示「正在撰写报告…」（ADR-0103） */
+  isComposingReport?: boolean;
 }
 
 export const AgentTrace = memo(function AgentTrace({
   toolCalls,
   agentNotes,
   isStreaming,
+  isComposingReport,
 }: AgentTraceProps) {
   const isMobile = useIsMobile();
   const hasMcpCalls = toolCalls.some((c) => isMcpToolCall(c));
@@ -223,7 +226,8 @@ export const AgentTrace = memo(function AgentTrace({
   const runningActionText = getRunningActionText(
     runningCall?.name,
     runningCall?.serverName,
-    runningCall?.displayName
+    runningCall?.displayName,
+    { isComposingReport }
   );
 
   // 完成态：纯函数聚合元信息

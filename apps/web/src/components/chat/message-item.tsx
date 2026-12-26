@@ -587,6 +587,16 @@ export const MessageItem = memo(function MessageItem({
   // 是否持有 agent 过程记录（工具调用或过程旁白；决定过程卡片是否渲染；非 agent 轮次自然为 0）
   const hasAgentTrace =
     !isUser && Boolean(visibleToolCalls.length || message.agentNotes?.length);
+  // 交付撰写阶段推导（ADR-0103）：正文已开始输出，或末步 running 且前序步骤均已完成/跳过；
+  // AgentTrace 仅在流式运行态使用该标记，非流式回看与运行中工具优先展示均由 AgentTrace 内部处理
+  const isComposingReport = useMemo(() => {
+    if (message.content.trim().length > 0) return true;
+    const steps = message.plan?.steps;
+    if (!steps?.length) return false;
+    const lastStep = steps[steps.length - 1];
+    if (lastStep.status !== 'running') return false;
+    return steps.slice(0, -1).every((s) => s.status === 'completed' || s.status === 'skipped');
+  }, [message.content, message.plan]);
   // 首字节等待态：AI 消息 + 流式中 + 推理/正文/工具记录均未到达（骨架屏展示条件）
   // 工具记录也算「已有产出」：决策步只产 tool_call 时不挂骨架屏，视觉由过程卡片接管
   const isAwaitingFirstByte =
@@ -779,6 +789,7 @@ export const MessageItem = memo(function MessageItem({
                     toolCalls={visibleToolCalls}
                     agentNotes={message.agentNotes}
                     isStreaming={isStreaming}
+                    isComposingReport={isComposingReport}
                   />
                 )}
                 {/* 工具产出附件（当前仅生成图片）：按时间序位于过程卡片之后、正文之前 */}

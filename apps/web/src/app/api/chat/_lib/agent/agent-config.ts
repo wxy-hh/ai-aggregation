@@ -45,6 +45,13 @@ export function resolveDecisionStepOutputLimit(
 export const AGENT_SUMMARY_OUTPUT_LIMIT = 8192;
 
 /**
+ * 深度调研专属收尾输出上限（12,288 tokens）：
+ * 当前 deepseek-flash 官方单次最大输出支持 384K tokens，旧 8192 上限在「3 段交叉验证 + 大对比表格」万字研报场景下会被写满截断。
+ * 实际执行时仍受会话剩余预留输出额度（resolveDecisionStepOutputLimit）动态封顶，不超预留计费。
+ */
+export const AGENT_RESEARCH_SUMMARY_OUTPUT_LIMIT = 12_288;
+
+/**
  * 最大模型调用步数：最多 3 轮常规「决策 + 工具」+ 1 步质检自愈预留 + 1 次强制收尾步（ADR-0039）。
  * 收尾步不挂 tools，强制产出最终文本，终止由编排器保证。
  */
@@ -101,6 +108,13 @@ export const AGENT_MAX_TOOL_CALLS_PER_ROUND = 3;
  * 达到上限后模型只能走收尾步，终止多步循环。
  */
 export const AGENT_MAX_TOOL_CALLS_TOTAL = 10;
+
+/**
+ * 深度调研场景专属全局工具调用预算（ADR-0103）：
+ * 覆盖 3 个检索阶段 × 2 轮 × 单轮 3 次 = 18 次计划内调用，并为治理 skip、末步必要动作与质检自愈留出余量。
+ * 常规决策轮数仍由 maxSteps=8 与 ADR-0039 预留公式封顶，不抬高配额预留门槛。
+ */
+export const AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL = 24;
 
 /**
  * 整请求 wall-clock 运行时间预算（毫秒）：从一期「单轮」语义升级为「整个请求」语义。

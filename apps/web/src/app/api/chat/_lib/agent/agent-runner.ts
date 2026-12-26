@@ -72,12 +72,17 @@ import {
   attachToolCallToRunningStep,
   finalizePlanExecution,
 } from '@repo/shared';
-import { generateAgentPlan } from './planner';
+import {
+  generateAgentPlan,
+  normalizeResearchPlanSteps,
+  shouldGeneratePlanForInput,
+} from './planner';
 import {
   buildPlanExecutionGuidance,
   buildPlanSummaryGuidance,
   computeSummaryEntryTransitions,
   computeToolRoundStepTransitions,
+  summarizeStageToolCalls,
   type RoundToolCallInfo,
 } from './plan-progress';
 import {
@@ -104,6 +109,7 @@ import {
   AGENT_MAX_STEPS,
   AGENT_MAX_TOOL_CALLS_PER_ROUND,
   AGENT_MAX_TOOL_CALLS_TOTAL,
+  AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL,
   AGENT_RUN_TIME_BUDGET_MS,
   AGENT_SUMMARY_OUTPUT_LIMIT,
   resolveDecisionStepOutputLimit,
@@ -141,6 +147,8 @@ export interface AgentRunOptions {
   onFinish: (fact: StreamCompletionFact) => Promise<ChatStreamTerminalEvent>;
   /** 最大模型调用步数（默认为 AGENT_MAX_STEPS = 5），为后续自适应降级预留参数面 */
   maxSteps?: number;
+  /** 全局工具调用次数上限覆盖（未传时按 capabilityPack 取默认：深度调研 24，其余 10，ADR-0103） */
+  maxToolCallsTotal?: number;
   /** 整请求运行时间预算毫秒数（默认为 AGENT_RUN_TIME_BUDGET_MS = 240,000） */
   runTimeBudgetMs?: number;
   /** 绑定的场景能力包 key（ADR-0014 / 工单 01） */
@@ -331,6 +339,13 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       ];
       const effectiveSystemPrompt = guidelineParts.filter(Boolean).join('\n\n');
       const effectiveMaxSteps = options.maxSteps ?? pack?.maxSteps ?? AGENT_MAX_STEPS;
+      // 深度调研全局工具预算默认 24，普通 Agent 默认 10；可通过 maxToolCallsTotal 显式覆盖（ADR-0103）
+      const effectiveMaxToolCallsTotal =
+        options.maxToolCallsTotal !== undefined
+          ? Math.max(1, Math.floor(options.maxToolCallsTotal))
+          : pack?.key === 'deep-research'
+            ? AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL
+            : AGENT_MAX_TOOL_CALLS_TOTAL;
       const runTimeBudgetMs = options.runTimeBudgetMs ?? AGENT_RUN_TIME_BUDGET_MS;
       const disabledSet = new Set(options.disabledToolKeys ?? []);
       const canUseWebSearch =
@@ -354,7 +369,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         registry,
         ctx: { userId: options.userId, signal, errorId },
         limits: {
-          maxTotalCalls: AGENT_MAX_TOOL_CALLS_TOTAL,
+          maxTotalCalls: effectiveMaxToolCallsTotal,
           maxCallsPerRound: AGENT_MAX_TOOL_CALLS_PER_ROUND,
           maxImageGenerates: AGENT_MAX_IMAGE_GENERATES,
           maxConsecutiveFailures: AGENT_MAX_CONSECUTIVE_FAILURES,
@@ -508,6 +523,27 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
 
         // ==================== 前置规划节点 (ADR-0038 / AGENT-PLAN-DAG) ====================
         currentPlan = null;
+        // 深度调研阶段语义推进模式（ADR-0103）：仅 deep-research 能力包且非「调整计划续跑」时启用
+        const lastUserTextRaw = [...options.messages]
+          .reverse()
+          .find((m) => m.role === 'user')?.content;
+        const lastUserTextStr = typeof lastUserTextRaw === 'string' ? lastUserTextRaw : '';
+        const isPlanInterventionResume = lastUserTextStr
+          .trim()
+          .startsWith('请根据已调整的计划继续执行');
+        const isStageResearchMode = pack?.key === 'deep-research' && !isPlanInterventionResume;
+        // 常规决策轮数上限内可容的检索阶段数 R（低余额准入步数收缩时保证排入的检索阶段都能跑完，不烂尾）
+        const researchSearchStepCount = isStageResearchMode
+          ? Math.min(3, Math.max(1, Math.floor(regularDecisionStepsLimit / 2)))
+          : 0;
+        // 当前检索阶段内累计轮数、工具结果与零进展拦截次数
+        let stageToolRoundCount = 0;
+        // 整场检索工具决策轮累计（纯文本推进/零进展 nudge 不占此额度，避免前序文字轮挤占后续检索步的工具预算）
+        let searchToolRoundsTotal = 0;
+        let stageToolCalls: RoundToolCallInfo[] = [];
+        let zeroProgressNudges = 0;
+        // 标记末步是否已完成它的 1 次常规交付决策（保证末步最多 1 次交付决策 + 1 轮工具机会）
+        let deliveryDecisionDone = false;
 
         const emitStepUpdate = (
           stepId: string,
@@ -524,20 +560,34 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           });
         };
 
-        if (options.enablePlanning !== false && !signal.aborted) {
+        if (options.enablePlanning !== false && !signal.aborted && !isPlanInterventionResume) {
           try {
             const availableTools = [
               ...registry.list().map((spec) => ({ name: spec.name, description: spec.description })),
               ...(canUseArkWebSearch ? [{ name: 'web_search', description: '联网搜索' }] : []),
             ];
-            currentPlan = await generateAgentPlan({
+            const plannerMessages = session.getStepPayload().messages;
+            let planned = await generateAgentPlan({
               model: agentModel,
-              messages: session.getStepPayload().messages,
+              messages: plannerMessages,
               system: effectiveSystemPrompt,
               signal,
               maxToolRounds: regularDecisionStepsLimit,
               availableTools,
+              ...(isStageResearchMode
+                ? {
+                    stagePlanCount: researchSearchStepCount + 1,
+                    maxToolCallsTotal: effectiveMaxToolCallsTotal,
+                  }
+                : {}),
             });
+            if (isStageResearchMode) {
+              // 仅对真正需要规划的任务做本地兜底/规整：简短问候（如「你好」）Planner 本就不出计划，不强行塞 4 步卡片
+              if (shouldGeneratePlanForInput(plannerMessages as ModelMessage[])) {
+                planned = normalizeResearchPlanSteps(planned, researchSearchStepCount);
+              }
+            }
+            currentPlan = planned;
             if (currentPlan && currentPlan.steps.length > 0) {
               // Fast Path：先开启缓冲，计划事件暂不下发（首轮决策后按结果决定丢弃或 flush）
               planEventBuffer = [];
@@ -796,8 +846,23 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           lastStepKind = 'decision';
           const decisionStart = Date.now();
           const stepPayload = session.getStepPayload();
+          const runningStepIndexForGuidance = currentPlan
+            ? currentPlan.steps.findIndex((s) => s.status === 'running')
+            : -1;
+          const isDeliveryStepForGuidance =
+            currentPlan !== null &&
+            runningStepIndexForGuidance >= 0 &&
+            runningStepIndexForGuidance === currentPlan.steps.length - 1;
           const stepSystemPrompt = currentPlan
-            ? [effectiveSystemPrompt, buildPlanExecutionGuidance(currentPlan)]
+            ? [
+                effectiveSystemPrompt,
+                buildPlanExecutionGuidance(currentPlan, {
+                  stageResearch: isStageResearchMode,
+                  searchStepCount: researchSearchStepCount,
+                  isDeliveryStep: isDeliveryStepForGuidance,
+                  maxToolCallsTotal: effectiveMaxToolCallsTotal,
+                }),
+              ]
                 .filter(Boolean)
                 .join('\n\n')
             : effectiveSystemPrompt;
@@ -907,8 +972,116 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             gen.end();
           }
 
+          // 深度调研检索阶段推进辅助：激活下一个检索步，或在全部检索步完成时进入末步交付收尾
+          const advanceStageAfterCurrent = (): {
+            answerDelivered: boolean;
+            halted: boolean;
+            shouldSummarize?: boolean;
+          } => {
+            if (!currentPlan) return { answerDelivered: false, halted: false };
+            const lastIdx = currentPlan.steps.length - 1;
+            const nextPending = currentPlan.steps.find((s) => s.status === 'pending');
+            stageToolRoundCount = 0;
+            stageToolCalls = [];
+            zeroProgressNudges = 0;
+            if (nextPending && currentPlan.steps.indexOf(nextPending) <= researchSearchStepCount - 1) {
+              emitStepUpdate(nextPending.id, 'running', `正在执行检索环节：${nextPending.title}`);
+              return { answerDelivered: false, halted: false };
+            }
+            // 无剩余检索环节：激活末步交付阶段，给末步 1 次交付决策机会（直接输出正文或执行最多 1 轮必要工具后转无工具收尾）
+            const lastStep = currentPlan.steps[lastIdx];
+            if (lastStep && lastStep.status === 'pending') {
+              emitStepUpdate(lastStep.id, 'running', '正在基于已收集资料整合并准备撰写报告');
+            }
+            return { answerDelivered: false, halted: false };
+          };
+
           // 决策动作规约派发：消除编排器特异分支与防御断言
-          if (action.type === 'deliver_answer') {
+          if (action.type === 'deliver_answer' || action.type === 'empty_finish') {
+            const isStageResearchCtx =
+              isStageResearchMode && currentPlan !== null && !isRemedy;
+            const runIdxStage = currentPlan
+              ? currentPlan.steps.findIndex((s) => s.status === 'running')
+              : -1;
+            const isInSearchStage =
+              runIdxStage >= 0 && runIdxStage < researchSearchStepCount;
+
+            // 深度调研检索/自愈轮内工具参数被 length 截断（incompleteToolCut）：半截 JSON 未执行，不判整单死刑；
+            // 回注「极简参数、直接调用单个工具、勿写长思考」提示并继续（仍受决策轮数与预算硬顶约束，不会无限循环）。
+            if (incompleteToolCut && isStageResearchMode && currentPlan !== null && (isInSearchStage || isRemedy)) {
+              session.appendNudge({
+                role: 'user',
+                content:
+                  '上一轮工具调用参数超出单步输出长度被截断，未执行。请立即直接调用 1 个检索工具（query 控制在 20 字以内，不要附带长篇思考或正文说明）继续完成当前检索。',
+              });
+              return { answerDelivered: false, halted: false };
+            }
+
+            const isStageHandled = !incompleteToolCut && isStageResearchCtx;
+            if (isStageHandled && currentPlan) {
+              const runIdx = runIdxStage;
+              const isDeliveryNow =
+                runIdx === currentPlan.steps.length - 1 || runIdx === -1;
+              // 处于检索阶段：模型不再调工具（返回文本或空决策 empty_finish），作为本阶段推进/收敛信号
+              if (runIdx >= 0 && runIdx < researchSearchStepCount) {
+                if (stageToolCalls.some((c) => c.ok)) {
+                  if (action.type === 'deliver_answer') {
+                    controller.enqueue(encodeSseEvent({ type: 'agent_note', text: action.text }));
+                  }
+                  emitStepUpdate(
+                    currentPlan.steps[runIdx].id,
+                    'completed',
+                    summarizeStageToolCalls(stageToolCalls)
+                  );
+                  return advanceStageAfterCurrent();
+                }
+                if (zeroProgressNudges === 0) {
+                  zeroProgressNudges = 1;
+                  session.appendNudge({
+                    role: 'user',
+                    content:
+                      '当前检索阶段尚未获取到有效检索结果，请先针对本阶段目标调用检索工具收集信息，不要直接跳过。',
+                  });
+                  return { answerDelivered: false, halted: false };
+                }
+                // 连续第二次零工具进展返回文本：尊重模型「信息已充分」判断，诚实跳过剩余检索阶段
+                emitStepUpdate(
+                  currentPlan.steps[runIdx].id,
+                  'skipped',
+                  '当前阶段未检索到有效结果，按信息充分判断略过'
+                );
+                const lastIdx = currentPlan.steps.length - 1;
+                for (let i = runIdx + 1; i < lastIdx; i++) {
+                  if (currentPlan.steps[i].status === 'pending') {
+                    emitStepUpdate(currentPlan.steps[i].id, 'skipped', '前序检索已收敛，本阶段未执行');
+                  }
+                }
+                const lastStep = currentPlan.steps[lastIdx];
+                if (lastStep.status === 'pending') {
+                  emitStepUpdate(lastStep.id, 'running', '信息已充分，准备基于已有资料撰写报告');
+                }
+                return { answerDelivered: false, halted: false };
+              }
+              // 末步交付阶段：模型返回纯文本（deliver_answer）或空决策（empty_finish）时，统一转入无工具收尾撰写步流式输出正文。
+              // 不直接 emit 决策步文本的原因（真机探针实证）：决策步 maxOutputTokens 受会话累计已消耗 token 挤压，
+              // 直接交付长报告会被截断（finishReason=length）；收尾步拥有独立 summaryOutputLimit 且先经质检把关。
+              if (isDeliveryNow) {
+                deliveryDecisionDone = true;
+                if (action.type === 'deliver_answer') {
+                  controller.enqueue(encodeSseEvent({ type: 'agent_note', text: action.text }));
+                }
+                return { answerDelivered: false, halted: false, shouldSummarize: true };
+              }
+            }
+            // 非阶段处理或非空文本分支终止于此，下面仅处理 deliver_answer
+            if (action.type === 'empty_finish') {
+              if (!incompleteToolCut && recordedToolCalls.length > 0) {
+                return { answerDelivered: false, halted: false, shouldSummarize: true };
+              }
+              finalAnswerDelivered = true;
+              return { answerDelivered: true, halted: incompleteToolCut, truncatedToolCall: incompleteToolCut };
+            }
+
             if (!incompleteToolCut && recordedToolCalls.length > 0) {
               // 自适应两阶段收敛：已执行过工具调研时，决策步停止调工具输出的文本作为阶段小结下发（agent_note），
               // 不直接推入主回答正文，保持 finalAnswerDelivered = false，优雅退出决策循环并转入 8192 Token 独立收尾步，
@@ -927,15 +1100,6 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             // 服务端工具执行完毕且无文本（如搜索被截断）：补入系统引导语续跑一轮
             session.appendNudge(action.nudgeMessage);
             return { answerDelivered: false, halted: false };
-          }
-
-          if (action.type === 'empty_finish') {
-            // 空决策（无工具、无文本、无服务端执行）：工具被截断时不得转入 summary 覆盖截断状态
-            if (!incompleteToolCut && recordedToolCalls.length > 0) {
-              return { answerDelivered: false, halted: false, shouldSummarize: true };
-            }
-            finalAnswerDelivered = true;
-            return { answerDelivered: true, halted: incompleteToolCut, truncatedToolCall: incompleteToolCut };
           }
 
           // 动作类型为 execute_local_tools：有待本地执行的自有工具
@@ -1133,10 +1297,40 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             }
 
             if (haltReason === 'time' || haltReason === 'total_calls') {
-              // 预算耗尽属于正常降级收尾（F2 修复）：轮末立即记录预算原因（覆盖最后一轮常规步耗尽场景），
-              // 当前 running 步骤不推进，交由主循环顶部 shouldHalt 退出循环并在收尾入口收敛
+              // 预算耗尽属于正常降级收尾：轮末立即记录预算原因，并将本轮已执行成功的工具结果并入当前检索阶段累计摘要
               budgetHaltReason = haltReason;
+              if (isStageResearchMode && !isRemedy && currentPlan) {
+                const runIdx = currentPlan.steps.findIndex((s) => s.status === 'running');
+                if (runIdx >= 0 && runIdx < researchSearchStepCount) {
+                  stageToolCalls.push(...roundToolCalls);
+                  searchToolRoundsTotal += 1;
+                }
+              }
             } else if (currentPlan) {
+              const runIdx = currentPlan.steps.findIndex((s) => s.status === 'running');
+              if (isStageResearchMode && !isRemedy && runIdx >= 0) {
+                if (runIdx < researchSearchStepCount) {
+                  // 检索阶段：允许阶段内多轮工具，跑满 2 轮硬顶才强制推进
+                  stageToolRoundCount += 1;
+                  searchToolRoundsTotal += 1;
+                  stageToolCalls.push(...roundToolCalls);
+                  zeroProgressNudges = 0;
+                  const stageSummary = summarizeStageToolCalls(stageToolCalls);
+                  if (stageToolRoundCount >= 2) {
+                    emitStepUpdate(currentPlan.steps[runIdx].id, 'completed', stageSummary);
+                    return advanceStageAfterCurrent();
+                  }
+                  emitStepUpdate(currentPlan.steps[runIdx].id, 'running', stageSummary);
+                  return { answerDelivered: false, halted: false };
+                }
+                // 末步交付阶段（常规非自愈）：记录末步交付决策已用，最多执行 1 轮必要工具动作即转入收尾撰写
+                deliveryDecisionDone = true;
+                for (const transition of computeToolRoundStepTransitions(currentPlan, roundToolCalls)) {
+                  emitStepUpdate(transition.stepId, transition.status, transition.summary);
+                }
+                return { answerDelivered: false, halted: false, shouldSummarize: true };
+              }
+
               // 步骤流转 (AGENT-PLAN-DAG / ADR-0038)：未触发停止时，本轮全部工具执行完成后汇总摘要并推进至下一步
               for (const transition of computeToolRoundStepTransitions(currentPlan, roundToolCalls)) {
                 emitStepUpdate(transition.stepId, transition.status, transition.summary);
@@ -1230,7 +1424,25 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         }
 
         // ==================== 主循环：决策步 + 工具执行 ====================
-        while (!fastFinish && roundIndex < regularDecisionStepsLimit) {
+        // 深度调研下：检索阶段工具决策轮总上限为 searchStepCount * 2（足额 6 轮），纯文本推进/nudge 不消耗工具轮额度；
+        // 模型决策总轮数严格不超过 maxDecisionSteps（为无工具收尾步留出 1 次模型调用预算）；
+        // 末步交付阶段最多再给 1 次常规交付决策机会（deliveryDecisionDone 标记）。
+        const canContinueMainLoop = () => {
+          if (fastFinish) return false;
+          if (!isStageResearchMode || !currentPlan) {
+            return roundIndex < regularDecisionStepsLimit;
+          }
+          if (roundIndex >= maxDecisionSteps) return false;
+          const runIdx = currentPlan.steps.findIndex((s) => s.status === 'running');
+          if (runIdx >= 0 && runIdx < researchSearchStepCount) {
+            return searchToolRoundsTotal < researchSearchStepCount * 2;
+          }
+          if (runIdx === currentPlan.steps.length - 1) {
+            return !deliveryDecisionDone;
+          }
+          return false;
+        };
+        while (canContinueMainLoop()) {
           // 每轮决策开始前检查：用户中断或治理停止条件（时间预算 / 连败熔断 / 全局上限）
           // 真实连败熔断已在轮末标好归属步骤；此处仅处理非中断下的预算耗尽降级收敛。
           if (signal.aborted || pipeline.shouldHalt()) {
@@ -1402,9 +1614,26 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         if (!fastFinish && !finalAnswerDelivered) {
           if (currentPlan) {
             for (const transition of computeSummaryEntryTransitions(currentPlan, {
-              reason: budgetHaltReason ? 'budget' : 'default',
+              reason:
+                budgetHaltReason === 'time'
+                  ? 'time_budget'
+                  : budgetHaltReason === 'total_calls'
+                    ? 'budget'
+                    : 'default',
+              stageResearch: isStageResearchMode,
+              ...(stageToolCalls.length > 0
+                ? { stageToolSummary: summarizeStageToolCalls(stageToolCalls) }
+                : {}),
+              maxStepsReached: !budgetHaltReason,
             })) {
               emitStepUpdate(transition.stepId, transition.status, transition.summary);
+            }
+            // 深度调研进入无工具收尾撰写时，如实刷新末步摘要为「正在撰写」口径（非预算耗尽降级路径）
+            if (isStageResearchMode && !budgetHaltReason) {
+              const lastStep = currentPlan.steps[currentPlan.steps.length - 1];
+              if (lastStep && lastStep.status === 'running') {
+                emitStepUpdate(lastStep.id, 'running', '正在基于已收集资料撰写调研报告');
+              }
             }
           }
           const summaryStart = Date.now();
@@ -1417,12 +1646,27 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
             .filter(Boolean)
             .join('\n\n');
 
-          // 收尾步不挂 tools，强制产出最终文本回答（充分利用收尾上限，防止长文报告被截断）
-          const effectiveSummaryLimit =
+          // 收尾步不挂 tools，强制产出最终文本回答（充分利用收尾上限，同时受会话剩余预留输出额度封顶，不超预留计费）
+          const requestedSummaryLimit =
             options.summaryOutputLimit ?? Math.max(stepOutputLimit, AGENT_SUMMARY_OUTPUT_LIMIT);
+          const effectiveSummaryLimit =
+            options.totalOutputLimit !== undefined
+              ? resolveDecisionStepOutputLimit(
+                  options.totalOutputLimit,
+                  totals ? totals.outputTokens : 0,
+                  requestedSummaryLimit
+                )
+              : requestedSummaryLimit;
 
-          const summaryBasePrompt =
-            '当前为最终汇总阶段（工具已关闭，不可调用任何工具）。请基于上述各轮调研检索与工具结果，直接整理并输出完整、详尽、结构化的最终中文回答，严禁输出 <｜DSML｜...> 或任何工具调用标记。';
+          const summaryBasePrompt = [
+            '当前为最终汇总阶段（工具已关闭，不可调用任何工具）。请基于上述各轮调研检索与工具结果，直接整理并输出完整、详尽、结构化的最终中文回答，严禁输出 <｜DSML｜...> 或任何工具调用标记。',
+            // 篇幅指引仅在深度调研（收尾上限放宽至 12,288）注入，普通模式保持原指引不变（US-8 作用域隔离）
+            ...(pack?.key === 'deep-research'
+              ? [
+                  '篇幅要求：结构完整、重点突出，优先保证所有章节与对比表格完整收尾闭合，建议正文控制在 3500~5500 汉字左右，避免堆砌大段冗长原文摘录导致末尾被截断。',
+                ]
+              : []),
+          ].join('\n\n');
           const summaryPromptText = [summaryBasePrompt, evaluationLimitationPrompt]
             .filter(Boolean)
             .join('\n\n');
@@ -1572,7 +1816,13 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                     : '模型输出达到上限被截断，本步骤未完成'
                 );
               } else if (budgetHaltReason) {
-                emitStepUpdate(step.id, 'completed', '已基于已收集资料完成报告交付（部分检索因达到上限未执行）');
+                emitStepUpdate(
+                  step.id,
+                  'completed',
+                  budgetHaltReason === 'time'
+                    ? '已基于已收集资料完成报告交付（部分检索因执行时间已达上限未执行）'
+                    : '已基于已收集资料完成报告交付（部分检索因达到上限未执行）'
+                );
               } else {
                 emitStepUpdate(step.id, 'completed', '任务交付完成');
               }
@@ -1585,9 +1835,11 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   ? '前序故障已跳过'
                   : isTruncated
                     ? '前序步骤因输出截断中止，未执行'
-                    : budgetHaltReason
-                      ? '检索预算已达上限，未执行'
-                      : '提前交付，步骤已略过'
+                    : budgetHaltReason === 'time'
+                      ? '执行时间已达上限，未执行'
+                      : budgetHaltReason === 'total_calls'
+                        ? '检索预算已达上限，未执行'
+                        : '提前交付，步骤已略过'
               );
             }
           }

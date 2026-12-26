@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { generateAgentPlan } from './planner';
+import { generateAgentPlan, normalizeResearchPlanSteps, shouldGeneratePlanForInput } from './planner';
+import { agentPlanSchema } from '@repo/shared';
 import type { ChatStreamEvent } from '@repo/shared';
 import { parseChatStreamEvent } from '@repo/shared';
 
@@ -184,5 +185,143 @@ describe('TC03: 服务端 Planner 节点与 Runner 状态联动', () => {
     const emptyToolCallArg = mockedGenerateText.mock.calls.at(-1)?.[0] as { system?: string };
     expect(emptyToolCallArg?.system).toContain('2~5');
     expect(emptyToolCallArg?.system).not.toContain('当前可用工具');
+  });
+});
+
+describe('深度调研阶段计划规整与兜底 (ADR-0103)', () => {
+  it('shouldGeneratePlanForInput 排除简短问候与计划干预续跑，保留正常复杂输入', () => {
+    expect(shouldGeneratePlanForInput([{ role: 'user', content: '你好' }])).toBe(false);
+    expect(
+      shouldGeneratePlanForInput([
+        { role: 'user', content: '请根据已调整的计划继续执行后续步骤：\n1. 检索' },
+      ])
+    ).toBe(false);
+    expect(shouldGeneratePlanForInput([{ role: 'user', content: '请对比国产大模型编程能力与定价' }])).toBe(
+      true
+    );
+  });
+
+  it('normalizeResearchPlanSteps 在 plan 为 null 时生成 3 检索 + 1 交付的兜底计划并通过 Schema', () => {
+    const plan = normalizeResearchPlanSteps(null, 3);
+    expect(plan.steps).toHaveLength(4);
+    expect(plan.steps.map((s) => s.status)).toEqual(['pending', 'pending', 'pending', 'pending']);
+    expect(plan.steps[3].title).toContain('报告');
+    expect(new Set(plan.steps.map((s) => s.id)).size).toBe(4);
+    expect(() => agentPlanSchema.parse(plan)).not.toThrow();
+  });
+
+  it('normalizeResearchPlanSteps 将非目标步数规整为目标 R+1 步且保留原末步交付意图', () => {
+    const fiveSteps = {
+      id: 'p5',
+      title: '五段调研',
+      steps: [
+        { id: 'a', title: '检索背景', status: 'pending' as const },
+        { id: 'b', title: '检索跑分', status: 'pending' as const },
+        { id: 'c', title: '检索定价', status: 'pending' as const },
+        { id: 'd', title: '检索口碑', status: 'pending' as const },
+        { id: 'e', title: '整合输出研报', status: 'pending' as const },
+      ],
+    };
+    const normalized = normalizeResearchPlanSteps(fiveSteps, 3);
+    expect(normalized.steps).toHaveLength(4);
+    expect(normalized.steps[0].title).toBe('检索背景');
+    expect(normalized.steps[2].title).toContain('检索定价');
+    expect(normalized.steps[2].title).toContain('检索口碑');
+    expect(normalized.steps[3].title).toBe('整合输出研报');
+    expect(new Set(normalized.steps.map((s) => s.id)).size).toBe(4);
+    expect(() => agentPlanSchema.parse(normalized)).not.toThrow();
+
+    // 反态：少于 R 个检索步时补齐至 R 个检索步且不重复标题
+    const twoSteps = {
+      id: 'p2',
+      title: '简单计划',
+      steps: [
+        { id: 'a', title: '检索背景', status: 'pending' as const },
+        { id: 'z', title: '最终整合输出', status: 'pending' as const },
+      ],
+    };
+    const filled = normalizeResearchPlanSteps(twoSteps, 3);
+    expect(filled.steps).toHaveLength(4);
+    expect(filled.steps[0].title).toBe('检索背景');
+    expect(filled.steps[3].title).toBe('最终整合输出');
+    expect(new Set(filled.steps.slice(0, 3).map((s) => s.title)).size).toBe(3);
+    expect(() => agentPlanSchema.parse(filled)).not.toThrow();
+
+    // 恰好目标步数时保持标题不变
+    const exact = normalizeResearchPlanSteps(fiveSteps, 4);
+    expect(exact.steps.map((s) => s.title)).toEqual(fiveSteps.steps.map((s) => s.title));
+  });
+
+  it('Planner 传入 stagePlanCount 与 maxToolCallsTotal 时提示词约束精确步数与预算', async () => {
+    mockedGenerateText.mockResolvedValueOnce({
+      text: JSON.stringify({
+        title: '精确四步',
+        steps: [
+          { id: 's1', title: '检索一', status: 'pending' },
+          { id: 's2', title: '检索二', status: 'pending' },
+          { id: 's3', title: '检索三', status: 'pending' },
+          { id: 's4', title: '整合报告', status: 'pending' },
+        ],
+      }),
+    } as any);
+
+    const plan = await generateAgentPlan({
+      model: {} as any,
+      messages: [{ role: 'user', content: '请对新能源汽车产业链做深度调研' }],
+      stagePlanCount: 4,
+      maxToolCallsTotal: 24,
+    } as any);
+    expect(plan).not.toBeNull();
+    const callArg = mockedGenerateText.mock.calls.at(-1)?.[0] as { system?: string };
+    expect(callArg?.system).toContain('4 个');
+    expect(callArg?.system).toContain('24');
+    expect(callArg?.system).toContain('2 轮');
+  });
+});
+
+describe('Planner 边界参数与多模态输入分支覆盖 (ADR-0103)', () => {
+  it('stagePlanCount < 2（如 1）时保持原区间提示词，stagePlanCount === 2 时走精确 2 步分支', async () => {
+    mockedGenerateText.mockResolvedValue({
+      text: JSON.stringify({ title: '边界', steps: [{ id: 's1', title: '检索', status: 'pending' }, { id: 's2', title: '输出', status: 'pending' }] }),
+    } as any);
+
+    await generateAgentPlan({
+      model: {} as any,
+      messages: [{ role: 'user', content: '请针对储能行业做一份完整的调研报告' }],
+      stagePlanCount: 1,
+    } as any);
+    const s1System = (mockedGenerateText.mock.calls.at(-1)?.[0] as { system?: string }).system ?? '';
+    expect(s1System).toContain('2~4');
+    expect(s1System).not.toContain('恰好 1 个');
+
+    await generateAgentPlan({
+      model: {} as any,
+      messages: [{ role: 'user', content: '请针对储能行业做一份完整的调研报告' }],
+      stagePlanCount: 2,
+    } as any);
+    const s2System = (mockedGenerateText.mock.calls.at(-1)?.[0] as { system?: string }).system ?? '';
+    expect(s2System).toContain('恰好 2 个');
+    expect(s2System).toContain('前 1 个');
+  });
+
+  it('shouldGeneratePlanForInput 与 generateAgentPlan 正确处理 content 为文本片段数组的用户消息', async () => {
+    const multiPartMessages = [
+      { role: 'user', content: [{ type: 'text', text: '请帮我深度调研新能源汽车供应链结构' }] },
+    ] as any;
+    expect(shouldGeneratePlanForInput(multiPartMessages)).toBe(true);
+
+    mockedGenerateText.mockResolvedValueOnce({
+      text: JSON.stringify({
+        title: '新能源汽车调研',
+        steps: [
+          { id: 's1', title: '检索上游', status: 'pending' },
+          { id: 's2', title: '输出报告', status: 'pending' },
+        ],
+      }),
+    } as any);
+    const plan = await generateAgentPlan({ model: {} as any, messages: multiPartMessages });
+    expect(plan).not.toBeNull();
+    const lastCall = mockedGenerateText.mock.calls.at(-1)?.[0] as { messages?: Array<{ content?: string }> };
+    expect(lastCall.messages?.[0]?.content).toContain('新能源汽车供应链');
   });
 });

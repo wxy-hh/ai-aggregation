@@ -14,7 +14,7 @@ import { SessionToolsPanel } from './session-tools-panel';
 // ============ 导入状态管理 ============
 import { useChatStore, type Attachment } from '@/stores/chat-store';
 import { useSettingsStore } from '@/stores/settings-store';
-import { getCapabilityPack } from '@repo/shared';
+import { getCapabilityPack, getCapabilityPackBudgetBadge } from '@repo/shared';
 import { authFetch } from '@/lib/api/client';
 import { fetchAgentTools, type SanitizedAgentTool } from '@/lib/api/agent-tools';
 import { fetchEnabledConnectorTools } from '@/lib/api/connectors';
@@ -1524,8 +1524,8 @@ export function ChatInput({
                   )}
                   <span>{activeCapabilityPack.name}</span>
                 </span>
-                <span className="text-[10px] opacity-80">
-                  ({activeCapabilityPack.maxSteps} 步上限)
+                <span className="text-[10px] opacity-80 shrink-0">
+                  ({getCapabilityPackBudgetBadge(activeCapabilityPack)})
                 </span>
                 <button
                   type="button"

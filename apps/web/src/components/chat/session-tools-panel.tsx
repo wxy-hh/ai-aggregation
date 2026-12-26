@@ -43,7 +43,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { useChatStore } from '@/stores/chat-store';
-import { getCapabilityPack } from '@repo/shared';
+import { getCapabilityPack, getCapabilityPackBudgetBadge } from '@repo/shared';
 import {
   fetchAgentTools,
   type SanitizedAgentTool,
@@ -343,7 +343,7 @@ export function SessionToolsPanel({
             {pack ? (
               <span className="flex items-center gap-1">
                 <ShieldCheck className="h-3 w-3 text-blue-500 inline" />
-                已受「{pack.name}」白名单限定 ({pack.maxSteps} 步上限)
+                已受「{pack.name}」白名单限定 · {getCapabilityPackBudgetBadge(pack)}
               </span>
             ) : (
               '通用 Agent 模式 · 可会话级临时开启或关闭特定工具'

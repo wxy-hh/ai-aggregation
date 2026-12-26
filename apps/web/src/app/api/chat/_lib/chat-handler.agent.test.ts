@@ -106,7 +106,8 @@ vi.mock('./faq-short-circuit', () => ({
 vi.mock('@/lib/billing/quota-service', () => ({
   getAvailableQuota: getAvailableQuotaMock,
 }));
-vi.mock('./agent/planner', () => ({
+vi.mock('./agent/planner', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./agent/planner')>()),
   generateAgentPlan: vi.fn().mockResolvedValue(null),
 }));
 // 质检节点替身：避免调用真实模型（否则依赖网络并靠 Fail-open 超时放行），其余导出保留真实实现
@@ -1494,6 +1495,8 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
 
   beforeEach(() => {
     vi.clearAllMocks();
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
     faqMatchPolicyMock.mockReset();
     faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
     setupAiSdkMocks();
@@ -1661,13 +1664,37 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
   // ==================== ADR-0014 / 工单 01：场景能力包核心链路 ====================
 
   describe('agent 模式 · 场景能力包核心链路 (ADR-0014 / 工单 01)', () => {
-    it('选择 deep-research 能力包：按 8 步上限（16384 tokens）预留，决策步注入专属 systemPrompt 且留痕', async () => {
+    it('选择 deep-research 能力包：按 8 步上限（16384 tokens）预留，决策步注入专属 systemPrompt 且留痕（ADR-0103）', async () => {
+      vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
       getAvailableQuotaMock.mockResolvedValue(100_000);
-      streamTextMock.mockReturnValueOnce(
-        makeFakeResult({
-          textParts: ['深度研报产出完毕。'],
-        })
-      );
+      fakeSession = createFakeQuotaSession({ outputLimit: 16384 });
+      quotaSessionReserveMock.mockResolvedValue(fakeSession);
+      const webFetchSpy = vi.fn(async () => ({
+        ok: true,
+        contentForModel: '网页正文内容',
+        summaryForDisplay: '已抓取 example.com',
+      }));
+      registryHolder.current = createToolRegistry([
+        {
+          name: 'web_fetch',
+          description: '网页抓取',
+          parameters: z.object({ url: z.string() }),
+          execute: webFetchSpy,
+        } as unknown as AgentToolSpec,
+      ]);
+      // 3 个检索阶段各 1 轮工具 + 1 次纯文本确认充分推进（6 次），末步直接输出完整研报（第 7 次）
+      for (let stage = 1; stage <= 3; stage++) {
+        streamTextMock.mockReturnValueOnce(
+          makeFakeResult({
+            textParts: [],
+            toolCalls: [{ toolCallId: `tc_dr_${stage}`, toolName: 'web_fetch', input: { url: `https://example.com/${stage}` } }],
+          })
+        );
+        streamTextMock.mockReturnValueOnce(makeFakeResult({ textParts: [`第 ${stage} 检索环节信息已充分。`] }));
+      }
+      streamTextMock
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['资料整理完毕，开始撰写报告'] }))
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['深度研报产出完毕。'] }));
 
       const req = new Request('http://localhost/api/chat', {
         method: 'POST',
@@ -1683,7 +1710,7 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
       expect(response.status).toBe(200);
       const events = await readSseEvents(response);
 
-      // 1. 预算预留按 8 步扩容计算：2048 * 8 = 16384
+      // 1. 预算预留按 8 步扩容计算不变：2048 * 8 = 16384
       expect(quotaSessionReserveMock).toHaveBeenCalledWith(
         expect.objectContaining({
           feature: 'chat-agent',
@@ -1692,20 +1719,30 @@ describe('agent 模式 · image_generate（真实工具实现 + 上游替身）'
         'user'
       );
 
-      // 2. 决策步传入能力包专属 systemPrompt
-      expect(streamTextMock).toHaveBeenCalledTimes(1);
+      // 2. 共 3 轮检索确认 + 3 次纯文本推进 + 末步确认 + 无工具收尾撰写 = 8 次 streamText
+      expect(events.some((e) => e.type === 'error')).toBe(false);
+      expect(streamTextMock).toHaveBeenCalledTimes(8);
+      expect(streamTextMock.mock.calls[7][0].tools).toBeUndefined();
+      expect((streamTextMock.mock.calls[7][0] as { maxOutputTokens?: number }).maxOutputTokens).toBe(12288);
+      expect(webFetchSpy).toHaveBeenCalledTimes(3);
       const callOptions = streamTextMock.mock.calls[0][0] as {
         system?: string;
         tools?: Record<string, unknown>;
       };
-      expect(callOptions.system).toBeDefined();
       expect(callOptions.system).toContain('深度调研');
+      expect(callOptions.system).toContain('全局工具调用预算 24 次');
 
-      // 3. 内置工具白名单收敛：由于 registryHolder 当前只有 image_generate，在 deep-research 下被剔除！
-      // tools 中只包含 web_search（若允许），不包含 image_generate
+      // 3. 内置工具白名单收敛：不含 image_generate，含 web_fetch
       expect(callOptions.tools?.image_generate).toBeUndefined();
+      expect(typeof callOptions.tools?.web_fetch).toBe("object");
 
-      // 4. finalize metadata 包含能力包标记
+      // 4. 4 个研究环节全部 completed，finalize metadata 包含能力包标记且成功结算
+      const planEvents = events.filter((e) => e.type === 'plan_step_update');
+      const finalStatus = new Map<string, string>();
+      for (const e of planEvents) finalStatus.set(String(e.stepId), String(e.status));
+      expect(finalStatus.size).toBe(4);
+      for (const st of finalStatus.values()) expect(st).toBe('completed');
+
       expect(fakeSession.finalize).toHaveBeenCalledWith(
         'success',
         expect.objectContaining({
@@ -2239,4 +2276,118 @@ describe('官方连接器在网页对话中的挂载与取源 (ADR-0101)', () =>
     expect(approval?.approval?.params?.markdown).toBe('产物原文一字不差');
   });
 });
+});
+
+describe('深度调研全局工具预算 24 与通用模式 10 透传 (ADR-0103)', () => {
+  let localHandler: ReturnType<typeof createChatHandler>;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    faqMatchPolicyMock.mockReset();
+    faqMatchPolicyMock.mockResolvedValue({ kind: 'no-match', reason: 'scene-ineligible' });
+    setupAiSdkMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({ allowed: true, remaining: 60, reset: Date.now() + 60000 });
+    getAvailableQuotaMock.mockResolvedValue(100_000);
+    quotaSessionReserveMock.mockResolvedValue(createFakeQuotaSession({ outputLimit: 16384 }));
+    localHandler = createChatHandler({
+      faqMatchPolicy: { match: faqMatchPolicyMock },
+      getAdapter: () => ({
+        stream: async () => {
+          throw new Error('agent 模式不应委派适配器');
+        },
+      }) as unknown as Parameters<typeof createChatHandler>[0]['getAdapter'] extends () => infer R ? R : never,
+    });
+  });
+
+  it('deep-research 下 12 个真实工具全部执行且预算不触顶（预算 24）；通用 Agent 全局超 10 次即被拦截', async () => {
+    const execSpy = vi.fn(async (input: { url: string }) => ({
+      ok: true,
+      contentForModel: `抓取成功 ${input.url}`,
+      summaryForDisplay: `已抓取 ${input.url}`,
+    }));
+    const fetchSpec = {
+      name: 'web_fetch',
+      description: '网页抓取',
+      parameters: z.object({ url: z.string() }),
+      execute: execSpy,
+    } as unknown as AgentToolSpec;
+
+    const roundTools = (prefix: string, tag: string, count: number) =>
+      makeFakeResult({
+        toolCalls: Array.from({ length: count }, (_, j) => ({
+          toolCallId: `${prefix}_${tag}_${j}`,
+          toolName: 'web_fetch',
+          input: { url: `https://example.com/${prefix}-${tag}-${j}` },
+        })),
+        usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+      });
+
+    // 1. 通用 Agent：前 3 轮各 3 个工具（9 个全部真实执行），全局累计第 10 个后，剩余调用即被 maxTotalCalls=10 拦截。
+    // 使用显式 maxToolCallsTotal=10 与默认普通模式对比：通过末步常规/自愈或直接管道全局上限验证。
+    // 通用模式 3 轮常规最多真实执行 9 个（单轮上限 3），若加上 1 个超单轮 skip 占 totalCalls，第 3 轮累计 totalCalls 即破 10：
+    execSpy.mockClear();
+    registryHolder.current = createToolRegistry([fetchSpec]);
+    streamTextMock
+      .mockReturnValueOnce(roundTools('g', 'r1', 3)) // 3 真实执行，totalCalls=3
+      .mockReturnValueOnce(roundTools('g', 'r2', 3)) // 3 真实执行，totalCalls=6
+      .mockReturnValueOnce(roundTools('g', 'r3', 5)) // 第 1 个执行（第 7 个真实工具），其余 4 个受单轮 3 上限 skip 但 totalCalls 涨到 14 -> 循环顶 halt！
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['普通模式报告'] }));
+    const generalRes = await localHandler(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '帮我批量抓取对比这些页面的内容差异' }],
+          provider: 'doubao',
+          model: 'doubao-seed-1-6-flash',
+          agent: true,
+        }),
+      })
+    );
+    expect(generalRes.status).toBe(200);
+    const generalEvents = await readSseEvents(generalRes);
+    expect(generalEvents.some((e) => e.type === 'error')).toBe(false);
+    // 共 3+3+1 = 7 个真实执行，其余被上限 skip；且出现「上限（10 次）」的 skip 摘要（第 3 轮第 4 个起 totalCalls>10）
+    expect(execSpy).toHaveBeenCalledTimes(9);
+    const generalSummaries = generalEvents
+      .filter((e) => e.type === 'tool_result')
+      .map((e) => String(e.summary ?? ''));
+    expect(generalSummaries.some((t) => t.includes('上限（10 次）'))).toBe(true);
+    const generalSummaryArgs = streamTextMock.mock.calls.at(-1)?.[0] as { maxOutputTokens?: number } | undefined;
+    expect(generalSummaryArgs?.maxOutputTokens ?? 8192).toBe(8192);
+
+    execSpy.mockClear();
+    streamTextMock.mockClear();
+    registryHolder.current = createToolRegistry([fetchSpec]);
+    streamTextMock
+      .mockReturnValueOnce(roundTools('d', 'r1', 3)) // 检索步 1 第 1 轮：3 真实执行
+      .mockReturnValueOnce(roundTools('d', 'r1b', 5)) // 检索步 1 第 2 轮（满 K=2 硬顶推进）：1 真实执行 + 4 单轮 skip，totalCalls=11 > 10！
+      .mockReturnValueOnce(roundTools('d', 'r2', 3)) // 检索步 2：3 真实执行（若预算仍是 10 此处早已 total_calls halt 不会执行！）
+      .mockReturnValueOnce(roundTools('d', 'r2b', 2)) // 检索步 2 第 2 轮：2 真实执行（累计真实执行 3+1+3+2=9）
+      .mockReturnValueOnce(roundTools('d', 'r3', 3)) // 检索步 3 第 1 轮：3 真实执行（累计真实执行 12 个，远超旧上限 10）
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['交叉验证维度已充分'] })) // 推进末步交付
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['开始撰写报告'] })) // 末步确认结束工具
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['# 深度调研完整报告'] })); // 无工具收尾步流式撰写
+    const drRes = await localHandler(
+      new Request('http://localhost/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: '请对多来源做深度调研交叉验证' }],
+          provider: 'doubao',
+          model: 'doubao-seed-1-6-flash',
+          agent: true,
+          capabilityPack: 'deep-research',
+        }),
+      })
+    );
+    expect(drRes.status).toBe(200);
+    const drEvents = await readSseEvents(drRes);
+    expect(drEvents.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(8);
+    expect(execSpy).toHaveBeenCalledTimes(14);
+    expect(JSON.stringify(drEvents)).not.toContain('上限（10 次）');
+  });
 });

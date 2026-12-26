@@ -258,9 +258,11 @@ describe('ChatInput agent 工具状态收敛与会话工具面板', () => {
     // 顶栏不再渲染旧的重复状态条
     expect(screen.queryByTestId('agent-tools-status')).not.toBeInTheDocument();
 
-    // 底部可用工具面板角标展示总可用工具数（3 个内置 + 2 个启用的自定义 = 5）
+    // 底部可用工具面板角标展示总可用工具数（3 个内置 + 2 个启用的自定义 = 5；角标先渲染初始 3，异步拉取后更新为 5）
     const countBadge = await screen.findByTestId('session-tools-count');
-    expect(countBadge).toHaveTextContent('5');
+    await waitFor(() => {
+      expect(countBadge).toHaveTextContent('5');
+    });
     expect(fetchAgentTools).toHaveBeenCalledTimes(1);
   });
 
@@ -596,7 +598,7 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
   });
 
   describe('ChatInput 场景能力包徽标 (ADR-0014 / 工单 01)', () => {
-    it('开启 Agent 模式且选择了 deep-research 能力包时，展示深度调研能力包徽标与 8 步上限提示', () => {
+    it('开启 Agent 模式且选择了 deep-research 能力包时，展示深度调研徽标与「最多 4 个研究环节」而非「8 步上限」', () => {
       useSettingsStore.setState({ agentModeEnabled: true });
       useChatStore.setState({ activeCapabilityPackKey: 'deep-research' });
 
@@ -605,7 +607,18 @@ describe('ChatInput 智能意图升级芯片（ADR-0012 / 工单 04）', () => {
       const badge = screen.getByTestId('capability-pack-badge');
       expect(badge).toBeInTheDocument();
       expect(badge).toHaveTextContent('深度调研');
-      expect(badge).toHaveTextContent('8 步');
+      expect(badge).toHaveTextContent('最多 4 个研究环节');
+      expect(badge).not.toHaveTextContent('步上限');
+    });
+
+    it('选择图文报告能力包时徽标保留「5 步上限」（反态隔离）', () => {
+      useSettingsStore.setState({ agentModeEnabled: true });
+      useChatStore.setState({ activeCapabilityPackKey: 'visual-report' });
+
+      render(<ChatInput onSend={vi.fn()} isLoading={false} />);
+
+      const badge = screen.getByTestId('capability-pack-badge');
+      expect(badge).toHaveTextContent('5 步上限');
     });
 
     it('点击徽标上的取消按钮，清除能力包选择', () => {

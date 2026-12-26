@@ -239,7 +239,9 @@ describe('SessionToolsPanel 可用工具面板与会话级启停 (ADR-0014 / 工
       expect(screen.getByText('网页深度阅读')).toBeInTheDocument();
       // deep-research 严禁出图，绝对不应渲染生图项
       expect(screen.queryByText('AI 图像生成')).not.toBeInTheDocument();
-      expect(screen.getByText(/已受「深度调研」白名单限定/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/已受「深度调研」白名单限定 · 最多 4 个研究环节/)
+      ).toBeInTheDocument();
     });
 
     it('移动端模式：升起底部抽屉 Drawer 并支持关闭', async () => {

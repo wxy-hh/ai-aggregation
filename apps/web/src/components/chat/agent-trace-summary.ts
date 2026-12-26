@@ -36,15 +36,16 @@ export function getToolLabel(name: string, serverName?: string, displayName?: st
  * - mcp_ 前缀 / 带 serverName: 正在调用 MCP 服务「…」… / 正在调用外部 MCP 工具…
  * - wh_ 前缀（webhook）: 正在调用「displayName」… / 正在调用外部工具…
  * - 兜底: 正在调用工具…
- * - 无工具名/无工具运行: 正在思考下一步…
+ * - 无工具名/无工具运行: options.isComposingReport 为 true 时显示「正在撰写报告…」，否则显示「正在思考下一步…」（ADR-0103）
  */
 export function getRunningActionText(
   toolName?: string,
   serverName?: string,
-  displayName?: string
+  displayName?: string,
+  options?: { isComposingReport?: boolean }
 ): string {
   if (!toolName) {
-    return '正在思考下一步…';
+    return options?.isComposingReport ? '正在撰写报告…' : '正在思考下一步…';
   }
   if (serverName || toolName.startsWith('mcp_')) {
     return serverName ? `正在调用 MCP 服务「${serverName}」…` : '正在调用外部 MCP 工具…';

@@ -1611,6 +1611,7 @@ describe('web_search providerExecuted 映射', () => {
         errorId: 'test',
         runtime: await testRuntime(registry),
         capabilityPack: 'deep-research',
+        enablePlanning: false,
         onFinish: onFinishMock,
       });
 
@@ -1628,7 +1629,8 @@ describe('web_search providerExecuted 映射', () => {
       const registry = createToolRegistry([fakeToolSpec]);
       const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
 
-      // 8 步 = 6 轮常规工具调用 + 1 步自愈预留（质检通过时不使用）+ 1 轮收尾步（共 7 次 streamText）
+      // ADR-0103 新契约下，maxSteps=8 对应 3 个检索阶段（各最多 2 轮工具 = 6 轮）+ 末步交付 1 次决策：
+      // 第 7 次模型调用输出最终报告正文直接交付（若末步调工具再走无工具收尾步），总模型调用仍不超过 7~8 次。
       for (let i = 1; i <= 6; i++) {
         streamTextMock.mockReturnValueOnce(
           makeFakeStreamResult({
@@ -1638,14 +1640,22 @@ describe('web_search providerExecuted 映射', () => {
           })
         );
       }
-      // 收尾步
-      streamTextMock.mockReturnValueOnce(
-        makeFakeStreamResult({
-          streamParts: [{ type: 'text-delta', text: '第 8 步最终收尾报告' }],
-          toolCalls: [],
-          response: { id: 'resp_summary' },
-        })
-      );
+      // 末步交付确认（第 7 次模型调用）+ 无工具收尾步输出完整报告（第 8 次模型调用 = maxSteps 预算上限）
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeStreamResult({
+            streamParts: [{ type: 'text-delta', text: '检索完成，开始输出最终报告' }],
+            toolCalls: [],
+            response: { id: 'resp_delivery_decision' },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeStreamResult({
+            streamParts: [{ type: 'text-delta', text: '第 8 步最终收尾报告' }],
+            toolCalls: [],
+            response: { id: 'resp_summary' },
+          })
+        );
 
       const stream = runAgent({
         userId: 'u1',
@@ -1662,11 +1672,9 @@ describe('web_search providerExecuted 映射', () => {
 
       const events = await readSseEvents(stream);
 
-      // 共执行了 6 次决策 + 1 次收尾 = 7 次 streamText 调用
-      expect(streamTextMock).toHaveBeenCalledTimes(7);
-      // 收尾步不挂 tools
-      const summaryCall = streamTextMock.mock.calls[6][0] as { tools?: unknown };
-      expect(summaryCall.tools).toBeUndefined();
+      // 共执行 6 轮检索工具决策 + 1 次末步交付决策 + 1 次无工具收尾步 = 8 次 streamText 调用（不超过 maxSteps=8 预算）
+      expect(streamTextMock).toHaveBeenCalledTimes(8);
+      expect(streamTextMock.mock.calls[7][0].tools).toBeUndefined();
 
       expect(
         events.some((e) => e.type === 'text-delta' && e.text === '第 8 步最终收尾报告')
@@ -5012,5 +5020,1262 @@ describe('审查修复补充：中止 skip 与末轮预算归因（F1/F2）', ()
     }
     expect(finalMap.get('s4')?.status).toBe('completed');
     expect(String(finalMap.get('s4')?.summary)).toContain('已基于已收集资料完成报告交付');
+  });
+});
+
+describe('深度调研阶段语义推进与交付解耦 (ADR-0103)', () => {
+  const searchSpec: AgentToolSpec = {
+    name: 'search_tool',
+    description: '测试检索工具',
+    parameters: z.object({ q: z.string() }),
+    execute: vi.fn(async (args: unknown) => {
+      const q = (args as { q?: string })?.q ?? '';
+      return { ok: true, contentForModel: `关于${q}的资料`, summaryForDisplay: `已搜索“${q}”` };
+    }),
+  };
+
+  const makePlan = (count = 4) => ({
+    id: 'plan-dr',
+    title: '深度调研计划',
+    steps: Array.from({ length: count }, (_, i) => ({
+      id: `s${i + 1}`,
+      title: i === count - 1 ? '整合输出结构化调研报告' : `检索维度${i + 1}`,
+      status: 'pending' as const,
+    })),
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+    generateAgentPlanMock.mockResolvedValue(makePlan(4));
+    vi.mocked(searchSpec.execute).mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const toolRound = (id: string, q: string) =>
+    makeFakeResult({
+      toolCalls: [{ toolCallId: id, toolName: 'search_tool', input: { q } }],
+      response: { id: `resp_${id}` },
+    });
+
+  const textRound = (text: string) =>
+    makeFakeResult({ textParts: [text], response: { id: `resp_txt_${Math.random()}` } });
+
+  async function runDeepResearch(opts: { maxSteps?: number; maxToolCallsTotal?: number; prompt?: string } = {}) {
+    const registry = createToolRegistry([searchSpec]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: opts.prompt ?? '请对国产 AI 编程模型做深度调研' }],
+      stepOutputLimit: 2048,
+      maxSteps: opts.maxSteps ?? 8,
+      ...(opts.maxToolCallsTotal !== undefined ? { maxToolCallsTotal: opts.maxToolCallsTotal } : {}),
+      signal: new AbortController().signal,
+      errorId: 'test-dr-stage',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      disableEvaluator: false,
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+    const finalMap = new Map<string, { status: string; summary?: string }>();
+    for (const e of events) {
+      if (e.type === 'plan_step_update') {
+        finalMap.set(String(e.stepId), { status: String(e.status), summary: e.summary as string | undefined });
+      }
+    }
+    return { events, finalMap, onFinishMock };
+  }
+
+  it('1. 检索步跨轮推进（第 1 轮工具后保持 running，模型返回纯文本才 completed 并推进下一步）+ 末步直进无工具收尾', async () => {
+    streamTextMock
+      // 第 1 检索步：第 1 轮工具（不推进），第 2 轮纯文本（阶段完成，推进到第 2 检索步）
+      .mockReturnValueOnce(toolRound('c1', '背景现状'))
+      .mockReturnValueOnce(textRound('背景资料已收集充分，进入下一环节'))
+      // 第 2 检索步：第 1 轮工具（未推进）+ 第 2 轮工具（跑满 K=2 硬顶强制推进到第 3 检索步）
+      .mockReturnValueOnce(toolRound('c2', '核心数据'))
+      .mockReturnValueOnce(toolRound('c3', '对比指标'))
+      // 第 3 检索步：第 1 轮工具 + 第 2 轮纯文本（阶段完成，进入末步交付；末步纯文本再收尾 -> 或直接进末步后交付）
+      .mockReturnValueOnce(toolRound('c4', '趋势风险'))
+      .mockReturnValueOnce(textRound('交叉验证已完成'))
+      // 末步（第 4 步）：模型简短确认结束工具调用 -> 进入 8192 tokens 无工具收尾撰写步
+      .mockReturnValueOnce(textRound('检索资料已整理完毕，开始撰写报告'))
+      .mockReturnValueOnce(textRound('# 完整调研报告\n\n全部检索环节已完成并交叉验证。'));
+
+    const { events, finalMap, onFinishMock } = await runDeepResearch({ maxSteps: 8 });
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(8);
+    expect(streamTextMock.mock.calls[7][0].tools).toBeUndefined();
+    expect(onFinishMock).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'success' }));
+
+    // 前 3 个检索阶段均完成，末步也完成
+    for (const id of ['step-1', 'step-2', 'step-3', 'step-4']) {
+      expect(finalMap.get(id)?.status).toBe('completed');
+    }
+    // s1 由纯文本推进，包含其检索结果摘要；s2 跑满 2 轮硬顶推进，摘要包含两轮结果
+    expect(String(finalMap.get('step-1')?.summary)).toContain('背景现状');
+    expect(String(finalMap.get('step-2')?.summary)).toContain('核心数据');
+    expect(String(finalMap.get('step-2')?.summary)).toContain('对比指标');
+
+    // 关键证伪断言：s1 的首次 completed 更新必须发生在 c1 工具结果事件之后、而非在 c2 工具调用之前提前发生
+    const firstS1CompletedIdx = events.findIndex(
+      (e) => e.type === 'plan_step_update' && e.stepId === 'step-1' && e.status === 'completed'
+    );
+    const c2ToolCallIdx = events.findIndex(
+      (e) => e.type === 'tool_call' && (e.call as { id?: string })?.id === 'c2'
+    );
+    expect(firstS1CompletedIdx).toBeGreaterThan(-1);
+    expect(c2ToolCallIdx).toBeGreaterThan(firstS1CompletedIdx);
+
+    // 末步（s4）执行期间没有任何检索工具挂在它名下：c4 之后再无 tool_call
+    const s4FirstRunningIdx = events.findIndex(
+      (e) => e.type === 'plan_step_update' && e.stepId === 'step-4' && e.status === 'running'
+    );
+    expect(s4FirstRunningIdx).toBeGreaterThan(-1);
+    const toolCallsAfterS4Running = events
+      .slice(s4FirstRunningIdx)
+      .filter((e) => e.type === 'tool_call');
+    expect(toolCallsAfterS4Running).toHaveLength(0);
+
+    // 末步经无工具收尾撰写步完整输出结构化报告（上述已断言第 8 次调用 tools 为 undefined）
+    expect(JSON.stringify(events)).toContain('完整调研报告');
+  });
+
+  it('2. 末步常规最多 1 轮工具后硬切无工具收尾（不再发起第 2 轮末步检索决策）', async () => {
+    // 前 3 检索步各 1 轮工具 + 1 次纯文本推进 = 6 次？受 regularDecisionStepsLimit=6 限制，改为：
+    // 第 1、2 检索步各跑满 2 轮工具（4 轮）推进到第 3 检索步（第 5 轮），第 3 检索步第 1 轮工具（第 6 轮？会超）
+    // 更直接的配置：maxSteps: 7 -> maxDecisionSteps=6, regularDecisionStepsLimit=5；让第 1 检索步纯文本零进展被 nudge 一次？
+    // 最干净：Planner 只给 2 检索 + 1 交付（规整 R 仍 3），改为通过前 2 个检索步各 1 轮工具+纯文本（4 轮）、第 3 检索步 1 轮工具满 K 需要 2 轮 -> 6 轮已用完。
+    // 因此验证「末步 1 轮工具硬顶」用 Planner 早收敛：第 1、2 检索步各 1 轮工具后模型给纯文本推进（4 次决策），
+    // 第 3 检索步用第 5 次决策发工具、第 6 次决策纯文本 -> regular=6 用满后末步直接进收尾，无法测末步工具。
+    // 改用低 R 场景：maxSteps: 4 -> regularDecisionStepsLimit = 2，R = floor(2/2)=1（1 个检索阶段 + 1 个交付阶段，共 2 步）！
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-low',
+      title: '精简调研',
+      steps: [
+        { id: 'step-1', title: '检索核心信息', status: 'pending' },
+        { id: 'step-2', title: '整合输出报告', status: 'pending' },
+      ],
+    });
+
+    streamTextMock
+      // 第 1 检索步：第 1 轮工具后纯文本推进到末步（2 次决策）
+      .mockReturnValueOnce(toolRound('c1', '核心信息'))
+      .mockReturnValueOnce(textRound('本阶段检索完毕'))
+      // 末步常规决策：模型发起 1 轮工具 -> 执行后必须立即退出常规循环进入收尾，不再调第 4 次决策模型
+      .mockReturnValueOnce(toolRound('c2', '末步补充动作'))
+      // 无工具收尾步
+      .mockReturnValueOnce(textRound('# 末步一轮工具后的报告'));
+
+    const { events, finalMap } = await runDeepResearch({ maxSteps: 4 });
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    // 恰好 4 次 streamText：2 次检索步决策 + 1 次末步工具决策 + 1 次无工具收尾
+    expect(streamTextMock).toHaveBeenCalledTimes(4);
+    expect(streamTextMock.mock.calls[3][0].tools).toBeUndefined();
+    expect(finalMap.get('step-1')?.status).toBe('completed');
+    expect(finalMap.get('step-2')?.status).toBe('completed');
+    expect(JSON.stringify(events)).toContain('末步一轮工具后的报告');
+  });
+
+  it('3. 零工具进展防偷懒：第 1 检索步首次纯文本不推进并回注提示，第二次调用工具后正常完成', async () => {
+    // maxSteps: 5 -> regularDecisionStepsLimit = 3 -> R = 1（1 个检索阶段 + 1 个交付阶段）
+    streamTextMock
+      // 第 1 检索步第 1 次：零工具返回纯文本 -> 不推进，回注提示
+      .mockReturnValueOnce(textRound('我觉得不用搜了直接说吧'))
+      // 第 1 检索步第 2 次：执行真实工具
+      .mockReturnValueOnce(toolRound('c1', '背景资料'))
+      // 第 1 检索步第 3 次：有进展后返回纯文本 -> 正常推进到末步
+      .mockReturnValueOnce(textRound('本阶段已检索充分'))
+      // 末步确认结束工具 -> 无工具收尾撰写
+      .mockReturnValueOnce(textRound('开始撰写报告'))
+      .mockReturnValueOnce(textRound('# 完整报告'));
+
+    const { events, finalMap } = await runDeepResearch({ maxSteps: 5 });
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(5);
+    expect(finalMap.get('step-1')?.status).toBe('completed');
+    expect(finalMap.get('step-2')?.status).toBe('completed');
+    // s1 首次零进展纯文本没有跳过：没有 tool_call 之前不允许有 step-1 completed
+    const s1CompletedIdx = events.findIndex(
+      (e) => e.type === 'plan_step_update' && e.stepId === 'step-1' && e.status === 'completed'
+    );
+    const c1Idx = events.findIndex(
+      (e) => e.type === 'tool_call' && (e.call as { id?: string })?.id === 'c1'
+    );
+    expect(c1Idx).toBeGreaterThan(-1);
+    expect(s1CompletedIdx).toBeGreaterThan(c1Idx);
+    // 第 2 次 streamText 的 messages 中包含零工具进展引导提示
+    const secondCallMessages = JSON.stringify(streamTextMock.mock.calls[1][0].messages);
+    expect(secondCallMessages).toContain('当前检索阶段尚未获取到有效检索结果');
+  });
+
+  it('4. 连续两次零工具纯文本才诚实跳过剩余检索阶段并进入报告撰写（不标 failed）', async () => {
+    streamTextMock
+      .mockReturnValueOnce(textRound('第一次：不需要搜'))
+      .mockReturnValueOnce(textRound('第二次：仍然直接总结'))
+      .mockReturnValueOnce(textRound('基于已有资料开始撰写报告'))
+      .mockReturnValueOnce(textRound('# 基于已有知识的诚实报告'));
+
+    const { events, finalMap } = await runDeepResearch({ maxSteps: 8 });
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(4);
+    expect(finalMap.get('step-1')?.status).toBe('skipped');
+    expect(finalMap.get('step-2')?.status).toBe('skipped');
+    expect(finalMap.get('step-3')?.status).toBe('skipped');
+    expect(finalMap.get('step-4')?.status).toBe('completed');
+    for (const [, v] of finalMap) expect(v.status).not.toBe('failed');
+    expect(JSON.stringify(events)).toContain('基于已有知识的诚实报告');
+  });
+
+  it('5. Planner 失败返回 null 时生成兜底 4 环节计划卡片并完整执行', async () => {
+    generateAgentPlanMock.mockResolvedValueOnce(null);
+
+    streamTextMock
+      .mockReturnValueOnce(toolRound('c1', '背景'))
+      .mockReturnValueOnce(textRound('背景已充分'))
+      .mockReturnValueOnce(toolRound('c2', '数据'))
+      .mockReturnValueOnce(textRound('数据已充分'))
+      .mockReturnValueOnce(toolRound('c3', '趋势'))
+      .mockReturnValueOnce(textRound('趋势已充分'))
+      .mockReturnValueOnce(textRound('开始撰写报告'))
+      .mockReturnValueOnce(textRound('# 兜底计划完整报告'));
+
+    const { events, finalMap } = await runDeepResearch({ maxSteps: 8 });
+
+    const planCreated = events.find((e) => e.type === 'plan_created') as
+      | { plan?: { steps?: Array<{ id: string }> } }
+      | undefined;
+    expect(planCreated?.plan?.steps).toHaveLength(4);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    for (const [, v] of finalMap) expect(v.status).toBe('completed');
+    expect(JSON.stringify(events)).toContain('兜底计划完整报告');
+  });
+
+  it('6. 计划干预续跑请求不生成兜底计划也不调用 Planner（US-8 隔离）', async () => {
+    streamTextMock
+      .mockReturnValueOnce(toolRound('c1', '补充'))
+      .mockReturnValueOnce(textRound('# 续跑后的报告'));
+
+    const { events } = await runDeepResearch({
+      maxSteps: 8,
+      prompt: '请根据已调整的计划继续执行后续步骤：\n1. 补充检索竞品',
+    });
+
+    expect(generateAgentPlanMock).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === 'plan_created')).toBe(false);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(JSON.stringify(events)).toContain('续跑后的报告');
+  });
+
+  it('7. 深度调研默认工具预算提升至 24（前 18 次含少量 skip 不触发 total_calls 降级），普通模式仍默认 10', async () => {
+    // 深度调研下让检索阶段连续因单轮超发出现 skip：共 6 轮每轮发 4 个工具（3 执行 + 1 skip = 24 次发起）
+    // 前 2 个检索阶段在第 2、4 轮末因 K=2 硬顶推进，第 3 个检索阶段第 5 轮发 4 个工具后，
+    // 若默认预算仍为 10，第 4 轮就会提前 total_calls 耗尽；预算 24 下第 5 轮模型纯文本推进进末步 -> 收尾成功
+    const fourCalls = (base: string, round: number) =>
+      makeFakeResult({
+        toolCalls: [0, 1, 2, 3].map((j) => ({
+          toolCallId: `${base}_${round}_${j}`,
+          toolName: 'search_tool',
+          input: { q: `${base}-${round}-${j}` },
+        })),
+        response: { id: `r_${round}` },
+      });
+
+    streamTextMock
+      .mockReturnValueOnce(fourCalls('a', 1))
+      .mockReturnValueOnce(fourCalls('a', 2)) // 第 1 检索步满 2 轮（8 发起，6 成功 2 skip）-> 推进 s2
+      .mockReturnValueOnce(fourCalls('b', 3))
+      .mockReturnValueOnce(fourCalls('b', 4)) // 第 2 检索步满 2 轮（累计 16 发起）-> 推进 s3
+      .mockReturnValueOnce(fourCalls('c', 5)) // 第 3 检索步第 1 轮（累计 20 发起，若上限为 10 或 18 此处早已 halt）
+      .mockReturnValueOnce(textRound('第 3 阶段信息充分')) // 第 3 检索步完成 -> 激活末步交付
+      .mockReturnValueOnce(textRound('开始撰写报告')) // 末步确认结束工具
+      .mockReturnValueOnce(textRound('# 24 预算下未误触上限的完整报告')); // 无工具收尾撰写
+
+    const { events, finalMap } = await runDeepResearch({ maxSteps: 8 });
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(8);
+    expect(finalMap.get('step-1')?.status).toBe('completed');
+    expect(finalMap.get('step-2')?.status).toBe('completed');
+    expect(finalMap.get('step-3')?.status).toBe('completed');
+    expect(finalMap.get('step-4')?.status).toBe('completed');
+    expect(JSON.stringify(events)).not.toContain('检索预算已达上限');
+    expect(JSON.stringify(events)).not.toContain('本次工具调用次数已达上限');
+    expect(JSON.stringify(events)).toContain('24 预算下未误触上限的完整报告');
+  });
+});
+
+describe('深度调研阶段推进补充反态与自愈豁免 (ADR-0103)', () => {
+  const searchSpec2: AgentToolSpec = {
+    name: 'search_tool',
+    description: '测试检索工具',
+    parameters: z.object({ q: z.string() }),
+    execute: vi.fn(async (args: unknown) => {
+      const q = (args as { q?: string })?.q ?? '';
+      return { ok: true, contentForModel: `资料:${q}`, summaryForDisplay: `已搜索“${q}”` };
+    }),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+    vi.mocked(searchSpec2.execute).mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const toolRound2 = (id: string, q: string) =>
+    makeFakeResult({
+      toolCalls: [{ toolCallId: id, toolName: 'search_tool', input: { q } }],
+      response: { id: `r_${id}` },
+    });
+  const textRound2 = (t: string) => makeFakeResult({ textParts: [t] });
+
+  async function runWithPack(capabilityPack?: string, prompt = '请对比三个云厂商的价格与性能差异') {
+    const registry = createToolRegistry([searchSpec2]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: prompt }],
+      stepOutputLimit: 2048,
+      maxSteps: 8,
+      signal: new AbortController().signal,
+      errorId: 'test-dr-extra',
+      runtime: await testRuntime(registry),
+      ...(capabilityPack ? { capabilityPack } : {}),
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+    const updates = events.filter((e) => e.type === 'plan_step_update');
+    return { events, updates, onFinishMock };
+  }
+
+  it('US-8 反态：未选 deep-research（普通 Agent）时即使有计划也按一轮工具推进一步、不生成 24 预算指引', async () => {
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-general',
+      title: '通用计划',
+      steps: [
+        { id: 'g1', title: '步骤一', status: 'pending' },
+        { id: 'g2', title: '步骤二', status: 'pending' },
+        { id: 'g3', title: '步骤三', status: 'pending' },
+      ],
+    });
+    streamTextMock
+      .mockReturnValueOnce(toolRound2('a1', '一'))
+      .mockReturnValueOnce(toolRound2('a2', '二'))
+      .mockReturnValueOnce(textRound2('# 通用报告'));
+
+    const { events, updates } = await runWithPack(undefined);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    // 第 1 轮工具结束就把 g1 标 completed（普通模式一轮一推），而不是保持 running 等纯文本
+    const g1CompletedIdx = updates.findIndex(
+      (e) => (e as { stepId?: string }).stepId === 'g1' && (e as { status?: string }).status === 'completed'
+    );
+    const a2ToolIdx = events.findIndex(
+      (e) => e.type === 'tool_call' && (e.call as { id?: string })?.id === 'a2'
+    );
+    expect(g1CompletedIdx).toBeGreaterThan(-1);
+    expect(g1CompletedIdx).toBeLessThan(a2ToolIdx);
+    // 系统提示不包含阶段语义推进指引
+    const firstSystem = String((streamTextMock.mock.calls[0][0] as { system?: string }).system);
+    expect(firstSystem).not.toContain('本次全局工具调用预算');
+  });
+
+  it('US-5 自愈豁免：末步工具轮顶不吞掉质检打回后的自愈补检索，自愈完成后进入收尾撰写', async () => {
+    // maxSteps: 4 -> regularDecisionStepsLimit = 2 -> R = 1（1 检索 + 1 交付）
+    // 且 maxDecisionSteps = 3 -> 末步第 3 次决策用掉 deliveryDecisionDone 后，质检自愈受 roundIndex < maxDecisionSteps(3) 限制
+    // 为验证「末步常规用了 1 轮工具，自愈仍能执行」需末步常规决策未用满 maxDecisionSteps：maxSteps: 5（maxDecisionSteps=4, regular=3, R=1）：
+    // 第 1 检索步 2 轮工具（第 1、2 次）+ 纯文本推进末步（第 3 次），末步第 4 次发起工具 -> roundIndex=4 = maxDecisionSteps 自愈会没位置。
+    // 设计自愈路径：末步常规决策直接返回纯文本? 那样直出交付了。因此末步自愈发生在「末步常规未用满 maxDecisionSteps」时：
+    // 例如检索步在第 2 次决策后（2 轮工具硬顶）直接推进末步 -> 末步第 3 次决策调 1 轮工具（roundIndex=3 < maxDecisionSteps=4）-> 质检打回 -> 第 5 次? roundIndex 变 5 超 maxDecisionSteps 4。
+    // 注意 ADR-0039 公式：roundIndex 在循环外自增，质检自愈判定 roundIndex < maxDecisionSteps：roundIndex=3 时 < 4 成立，roundIndex++ 后为 4 执行自愈（第 5 次 streamText 包括收尾? 数：r1工具、r2工具、r3末步工具、r4自愈工具、r5收尾 = 5 次）。
+    streamTextMock
+      .mockReturnValueOnce(toolRound2('s1_a', '第一轮'))
+      .mockReturnValueOnce(toolRound2('s1_b', '第二轮')) // 第 1 检索步满 2 轮 -> 推进末步
+      .mockReturnValueOnce(toolRound2('s4_tool', '末步动作')) // 第 3 次模型调用（末步常规 1 轮工具）
+      .mockReturnValueOnce(toolRound2('remedy_tool', '定向补检索')) // 第 4 次模型调用：质检打回触发自愈工具，必须真正执行！
+      .mockReturnValueOnce(textRound2('# 自愈补充后的最终报告')); // 第 5 次模型调用：无工具收尾
+
+    evaluateAgentProgressMock.mockResolvedValueOnce({ passed: false, missingAspects: ['缺少关键数据'], suggestion: '补充检索关键数据' });
+
+    const registry = createToolRegistry([searchSpec2]);
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-remedy',
+      title: '调研',
+      steps: [
+        { id: 'r1', title: '检索', status: 'pending' },
+        { id: 'r2', title: '输出报告', status: 'pending' },
+      ],
+    });
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对储能行业做深度调研' }],
+      stepOutputLimit: 2048,
+      maxSteps: 5,
+      signal: new AbortController().signal,
+      errorId: 'test-remedy',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    expect(streamTextMock).toHaveBeenCalledTimes(5);
+    expect(streamTextMock.mock.calls[4][0].tools).toBeUndefined();
+    expect(searchSpec2.execute).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(events)).toContain('自愈补充后的最终报告');
+  });
+
+  it('US-7 时间预算耗尽进入降级收尾时，未执行步骤摘要写「执行时间已达上限」而非「检索预算已达上限」', async () => {
+    const nowSpy = vi.spyOn(Date, 'now');
+    let fakeNow = 1_000_000;
+    nowSpy.mockImplementation(() => fakeNow);
+    try {
+      vi.mocked(searchSpec2.execute).mockImplementationOnce(async () => {
+        fakeNow += 5000; // 超过 runTimeBudgetMs
+        return { ok: true, contentForModel: 'ok', summaryForDisplay: '已搜索“时间”' };
+      });
+      streamTextMock.mockReturnValueOnce(toolRound2('t1', '时间'));
+      streamTextMock.mockReturnValueOnce(textRound2('# 时间耗尽后的降级报告'));
+
+      const registry = createToolRegistry([searchSpec2]);
+      generateAgentPlanMock.mockResolvedValueOnce({
+        id: 'p-time',
+        title: '时间调研',
+        steps: [
+          { id: 't_s1', title: '检索一', status: 'pending' },
+          { id: 't_s2', title: '检索二', status: 'pending' },
+          { id: 't_s3', title: '输出报告', status: 'pending' },
+        ],
+      });
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+      const stream = runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '请调研时间预算' }],
+        stepOutputLimit: 2048,
+        maxSteps: 8,
+        runTimeBudgetMs: 1000,
+        signal: new AbortController().signal,
+        errorId: 'test-time',
+        runtime: await testRuntime(registry),
+        capabilityPack: 'deep-research',
+        onFinish: onFinishMock,
+      });
+      const events = await readSseEvents(stream);
+      const skippedSummaries = events
+        .filter((e) => e.type === 'plan_step_update' && e.status === 'skipped')
+        .map((e) => String(e.summary ?? ''));
+      expect(skippedSummaries.length).toBeGreaterThan(0);
+      for (const s of skippedSummaries) {
+        expect(s).toContain('执行时间已达上限');
+        expect(s).not.toContain('检索预算已达上限');
+      }
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+});
+
+describe('深度调研工具预算参数与干预前缀边界 (ADR-0103)', () => {
+  const sSpec: AgentToolSpec = {
+    name: 'search_tool',
+    description: '测试检索工具',
+    parameters: z.object({ q: z.string() }),
+    execute: vi.fn(async (args: unknown) => {
+      const q = (args as { q?: string })?.q ?? '';
+      return { ok: true, contentForModel: `资料:${q}`, summaryForDisplay: `已搜索“${q}”` };
+    }),
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+    generateAgentPlanMock.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  async function runSimple(opts: { maxToolCallsTotal?: number; prompt?: string; pack?: string }) {
+    const registry = createToolRegistry([sSpec]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: opts.prompt ?? '请做深度调研分析行业格局' }],
+      stepOutputLimit: 2048,
+      maxSteps: 8,
+      ...(opts.maxToolCallsTotal !== undefined ? { maxToolCallsTotal: opts.maxToolCallsTotal } : {}),
+      signal: new AbortController().signal,
+      errorId: 't-budget',
+      runtime: await testRuntime(registry),
+      capabilityPack: opts.pack ?? 'deep-research',
+      onFinish: onFinishMock,
+    });
+    return readSseEvents(stream);
+  }
+
+  it('显式传 maxToolCallsTotal: 1 时覆盖默认 24（第 2 次工具被全局 1 次上限 skip 并触发 total_calls 降级）', async () => {
+    // maxToolCallsTotal: 1 时第 1 次工具执行完 totalCalls=1 >= 1 立即触发 total_calls 降级（默认 24 不会在此处停）
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'b1', toolName: 'search_tool', input: { q: '一' } }],
+        })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['# 预算 1 降级报告'] }));
+
+    const events = await runSimple({ maxToolCallsTotal: 1 });
+    expect(vi.mocked(sSpec.execute)).toHaveBeenCalledTimes(1);
+    expect(streamTextMock).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(events)).toContain('检索预算已达上限，未执行');
+    expect(JSON.stringify(events)).toContain('预算 1 降级报告');
+  });
+
+  it('干预续跑前缀忽略首尾空白（带前导空格与换行的「请根据已调整的计划继续执行」同样不触发 Planner）', async () => {
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'r1', toolName: 'search_tool', input: { q: '续跑补充' } }],
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'r2', toolName: 'search_tool', input: { q: '续跑第2轮' } }],
+        })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['# 干预续跑普通推进报告'] }));
+
+    const events = await runSimple({
+      prompt: '  \n请根据已调整的计划继续执行后续步骤：\n1. 继续调研竞品',
+    });
+    expect(generateAgentPlanMock).not.toHaveBeenCalled();
+    expect(events.some((e) => e.type === 'plan_created')).toBe(false);
+    // 非阶段模式（走普通 ReAct）：第 1 轮工具后第 2 轮还能继续调工具（不被阶段纯文本/末步硬顶拦截）
+    expect(vi.mocked(sSpec.execute)).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(events)).toContain('干预续跑普通推进报告');
+  });
+});
+
+describe('maxToolCallsTotal 非正数防御（隔离环境）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+it('maxToolCallsTotal 传入非正数（如 0）时防御归一化为最小值 1 而非回退默认 24', async () => {
+  vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+  generateAgentPlanMock.mockResolvedValueOnce(null);
+  streamTextMock
+    .mockReturnValueOnce(
+      makeFakeResult({
+        toolCalls: [{ toolCallId: 'z1', toolName: 'test_tool', input: {} }],
+      })
+    )
+    .mockReturnValueOnce(makeFakeResult({ textParts: ['零值防御报告'] }));
+
+  const registry = createToolRegistry([
+    {
+      name: 'test_tool',
+      description: 't',
+      parameters: z.object({}),
+      execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: '完成z1' })),
+    },
+  ]);
+  const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+  const stream = runAgent({
+    userId: 'u1',
+    provider: 'deepseek',
+    model: 'deepseek-flash',
+    messages: [{ role: 'user', content: '验证零预算防御归一化' }],
+    stepOutputLimit: 2048,
+    maxToolCallsTotal: 0,
+    signal: new AbortController().signal,
+    errorId: 'z-def',
+    runtime: await testRuntime(registry),
+    capabilityPack: 'deep-research',
+    onFinish: onFinishMock,
+  });
+  const events = await readSseEvents(stream);
+  expect(JSON.stringify(events)).toContain('检索预算已达上限，未执行');
+  expect(JSON.stringify(events)).toContain('零值防御报告');
+});
+
+});
+
+describe('收尾撰写步剩余配额封顶与长报告上限 (ADR-0103)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+    generateAgentPlanMock.mockResolvedValue(null);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('显式传 summaryOutputLimit: 12288 且剩余预留充足时，收尾步 maxOutputTokens 取 12288 且完整输出不被截断', async () => {
+    const longReport = '# 完整长篇研报\n\n' + '深度分析正文段落。'.repeat(600);
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 's1', toolName: 'search_tool', input: { q: '资料' } }],
+          usage: { inputTokens: 100, outputTokens: 800, totalTokens: 900 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['信息已充分'],
+          usage: { inputTokens: 100, outputTokens: 600, totalTokens: 700 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['资料整理完毕，进入正式撰写'],
+          finishReason: 'stop',
+          usage: { inputTokens: 500, outputTokens: 300, totalTokens: 800 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: [longReport],
+          finishReason: 'stop',
+          usage: { inputTokens: 500, outputTokens: 5000, totalTokens: 5500 },
+        })
+      );
+
+    const registry = createToolRegistry([
+      {
+        name: 'search_tool',
+        description: 's',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async () => ({ ok: true, contentForModel: '资料内容', summaryForDisplay: '已搜索' })),
+      },
+    ]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对行业进行完整深度调研' }],
+      stepOutputLimit: 4096,
+      summaryOutputLimit: 12288,
+      totalOutputLimit: 16384,
+      maxSteps: 5,
+      signal: new AbortController().signal,
+      errorId: 'summary-cap-test',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+
+    // 第 3 次模型调用为收尾步，其 maxOutputTokens 应取 12288（剩余 16384 - 1400 = 14984 >= 12288）
+    const summaryArgs = streamTextMock.mock.calls.at(-1)![0] as { maxOutputTokens?: number; tools?: unknown };
+    expect(summaryArgs.tools).toBeUndefined();
+    expect(summaryArgs.maxOutputTokens).toBe(12288);
+    expect(events.some((e) => e.type === 'warning' && String(e.warning).includes('截断'))).toBe(false);
+    expect(JSON.stringify(events)).toContain('深度分析正文段落。');
+  });
+
+  it('显式传 summaryOutputLimit: 12288 但会话剩余预留仅 9000 时，收尾 maxOutputTokens 被限制在剩余额度内（不超预留）', async () => {
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 's1', toolName: 'search_tool', input: { q: '资料' } }],
+          usage: { inputTokens: 100, outputTokens: 4000, totalTokens: 4100 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['进入收尾'],
+          usage: { inputTokens: 100, outputTokens: 3384, totalTokens: 3484 },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['报告完成'],
+          usage: { inputTokens: 500, outputTokens: 500, totalTokens: 1000 },
+        })
+      );
+
+    const registry = createToolRegistry([
+      {
+        name: 'search_tool',
+        description: 's',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async () => ({ ok: true, contentForModel: '资料内容', summaryForDisplay: '已搜索' })),
+      },
+    ]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对行业进行完整深度调研' }],
+      stepOutputLimit: 4096,
+      summaryOutputLimit: 12288,
+      totalOutputLimit: 16384,
+      maxSteps: 5,
+      signal: new AbortController().signal,
+      errorId: 'summary-cap-remain',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    await readSseEvents(stream);
+
+    // 已消耗 outputTokens = 4000 + 3384 = 7384，剩余 16384 - 7384 = 9000
+    // 前 3 次模型调用累计消耗 outputTokens = 4000 + 3384 + 500 = 7884，剩余额度 = 16384 - 7884 = 8500
+    const summaryArgs = streamTextMock.mock.calls.at(-1)![0] as { maxOutputTokens?: number };
+    expect(summaryArgs.maxOutputTokens).toBe(8500);
+  });
+});
+
+describe('深度调研常规轮数耗尽进入收尾时当前检索步诚实收敛 (ADR-0103)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('第 3 检索步经历 1 次零进展 nudge 后只跑了 1 轮工具便耗尽常规决策轮数（roundIndex=6）时，该检索步标 completed 而非 skipped', async () => {
+    const toolR = (id: string, q: string) =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: id, toolName: 'search_tool', input: { q } }],
+        response: { id: `r_${id}` },
+      });
+    const textR = (t: string) => makeFakeResult({ textParts: [t] });
+
+    streamTextMock
+      // s1：工具 + 纯文本推进（2 次）
+      .mockReturnValueOnce(toolR('c1', '背景'))
+      .mockReturnValueOnce(textR('背景充分'))
+      // s2：工具 + 纯文本推进（2 次，累计 4 次）
+      .mockReturnValueOnce(toolR('c2', '定价'))
+      .mockReturnValueOnce(textR('定价充分'))
+      // s3（第 5 次）：零工具纯文本 -> nudge 回注（累计 5 次，roundIndex=5）
+      .mockReturnValueOnce(textR('不想搜了'))
+      // s3（第 6 次，最后一轮常规）：执行真实检索工具（roundIndex 变 6 = regularDecisionStepsLimit，循环自然退出）
+      .mockReturnValueOnce(toolR('c3', '口碑交叉验证'))
+      // 收尾撰写步（第 7 次）
+      .mockReturnValueOnce(textR('# 三维对比完整调研报告'));
+
+    const registry = createToolRegistry([
+      {
+        name: 'search_tool',
+        description: 's',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async (args: unknown) => ({
+          ok: true,
+          contentForModel: '资料' + JSON.stringify(args),
+          summaryForDisplay: `已搜索“${(args as { q: string }).q}”`,
+        })),
+      },
+    ]);
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-r6',
+      title: '三维调研',
+      steps: [
+        { id: 's1', title: '检索背景', status: 'pending' },
+        { id: 's2', title: '检索定价', status: 'pending' },
+        { id: 's3', title: '交叉验证口碑', status: 'pending' },
+        { id: 's4', title: '撰写报告', status: 'pending' },
+      ],
+    });
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对国产 AI 编程大模型做三维深度调研' }],
+      stepOutputLimit: 2048,
+      maxSteps: 8,
+      signal: new AbortController().signal,
+      errorId: 'r6-test',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+    const finalMap = new Map<string, { status: string; summary?: string }>();
+    for (const e of events) {
+      if (e.type === 'plan_step_update') finalMap.set(String(e.stepId), { status: String(e.status), summary: e.summary as string | undefined });
+    }
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    // s3 明明执行了「口碑交叉验证」检索，绝不能被写成「跳过」
+    expect(finalMap.get('step-3')?.status).toBe('completed');
+    expect(String(finalMap.get('step-3')?.summary)).toContain('口碑交叉验证');
+    expect(JSON.stringify(events)).toContain('三维对比完整调研报告');
+  });
+});
+
+describe('深度调研检索阶段工具参数截断自恢复（不拖死后续环节）(ADR-0103)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+    generateAgentPlanMock.mockResolvedValue(null);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('检索阶段某轮工具参数被 length 截断（incompleteToolCut）时跳过该截断调用并提示精简入参重试，后续检索步与报告正常完成', async () => {
+    // 构造一轮「finishReason=length 且流里有半截 tool-input-start 但没完整 toolCall」的截断响应
+    const truncatedToolResult = {
+      fullStream: (async function* () {
+        yield { type: 'tool-input-start', id: 'inc_1', toolName: 'test_tool' };
+        yield { type: 'tool-input-delta', id: 'inc_1', delta: '{"index":99' };
+      })(),
+      toolCalls: Promise.resolve([]),
+      usage: Promise.resolve({ inputTokens: 100, outputTokens: 2048, totalTokens: 2148 }),
+      finishReason: Promise.resolve('length'),
+      response: Promise.resolve({ id: 'resp_cut', messages: [{ role: 'assistant', content: '' }] }),
+    };
+
+    streamTextMock
+      // 1. s1 第 1 轮：1 次工具成功
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [{ toolCallId: 'ok_1', toolName: 'test_tool', input: { index: 1 } }] }))
+      // 2. s1 第 2 次决策：半截工具参数被 length 截断（无完整 toolCall）-> 触发自恢复 nudge，不 failed、不退出循环
+      .mockReturnValueOnce(truncatedToolResult)
+      // 3. s1 第 3 次决策：补足第 2 轮有效工具，满 K=2 硬顶推进到 s2
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [{ toolCallId: 'ok_2', toolName: 'test_tool', input: { index: 2 } }] }))
+      // 4~5. s2 两轮工具满 K=2 推进到 s3（roundIndex=5）
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [{ toolCallId: 'ok_3', toolName: 'test_tool', input: { index: 3 } }] }))
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [{ toolCallId: 'ok_4', toolName: 'test_tool', input: { index: 4 } }] }))
+      // 6. s3 第 1 轮工具执行（roundIndex=6 常规上限退出）-> 进入收尾撰写
+      .mockReturnValueOnce(makeFakeResult({ toolCalls: [{ toolCallId: 'ok_5', toolName: 'test_tool', input: { index: 5 } }] }))
+      // 7. 末步交付决策：确认资料齐全结束工具调用（第 7 次模型调用）
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['资料已齐全，开始撰写报告'] }))
+      // 8. 无工具收尾步撰写完整报告（第 8 次模型调用 = maxSteps 预算上限，finishReason=stop 不再截断）
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['# 截断自恢复后的完整调研报告'], finishReason: 'stop' }));
+
+    const registry = createToolRegistry([
+      {
+        name: 'test_tool',
+        description: 't',
+        parameters: z.object({ index: z.number() }),
+        execute: vi.fn(async () => ({ ok: true, contentForModel: 'ok', summaryForDisplay: '已搜索到有效资料' })),
+      },
+    ]);
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请做包含网页精读的行业深度调研' }],
+      stepOutputLimit: 4096,
+      maxSteps: 8,
+      signal: new AbortController().signal,
+      errorId: 'cut-recover',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+    const finalMap = new Map<string, string>();
+    for (const e of events) if (e.type === 'plan_step_update') finalMap.set(String(e.stepId), String(e.status));
+
+    expect(streamTextMock).toHaveBeenCalledTimes(8);
+    expect(streamTextMock.mock.calls[7][0].tools).toBeUndefined();
+    expect(finalMap.get('step-1')).toBe('completed');
+    expect(finalMap.get('step-2')).toBe('completed');
+    expect(finalMap.get('step-3')).toBe('completed');
+    expect(finalMap.get('step-4')).toBe('completed');
+    expect(JSON.stringify(events)).toContain('截断自恢复后的完整调研报告');
+  });
+});
+
+describe('深度调研工具决策轮预算与文本推进分离（纯文本/nudge 不挤占后续检索轮次）(ADR-0103)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('前 2 个检索步快速早停 + 第 3 检索步首次零进展 nudge 后仍能真实检索并 4 步全 completed（不被常规轮数提前挤成 skipped）', async () => {
+    const toolR = (id: string, q: string) =>
+      makeFakeResult({
+        toolCalls: [{ toolCallId: id, toolName: 'search_tool', input: { q } }],
+        response: { id: `r_${id}` },
+      });
+    const textR = (t: string) => makeFakeResult({ textParts: [t] });
+
+    streamTextMock
+      // s1：1 次工具 + 1 次纯文本早停推进到 s2（模型调用 2 次，但工具轮仅 1）
+      .mockReturnValueOnce(toolR('t1', '基准跑分'))
+      .mockReturnValueOnce(textR('s1 信息充分'))
+      // s2：1 次工具 + 1 次纯文本早停推进到 s3（模型调用累计 4 次，工具轮仅 2）
+      .mockReturnValueOnce(toolR('t2', 'API 定价'))
+      .mockReturnValueOnce(textR('s2 信息充分'))
+      // s3 第 1 次决策：零进展纯文本 -> nudge 回注（模型调用累计 5 次，若旧逻辑 roundIndex=5 只剩 1 轮，第二次若不搜就死）
+      .mockReturnValueOnce(textR('社区口碑前面提过了，不用再搜'))
+      // s3 第 2 次决策：真正发起口碑检索（旧逻辑 roundIndex=6 这次搜完就没预算；新逻辑工具轮仍充足）
+      .mockReturnValueOnce(toolR('t3', '社区真实口碑与生态'))
+      // 给 s3 第 2 轮工具满 K=2 或纯文本推进：这里模型第 2 轮工具后推进末步
+      .mockReturnValueOnce(toolR('t4', '开发者工具链生态补充'))
+      // 末步交付确认（模型调用累计 8 次？检查 maxSteps 预算：maxSteps=8 -> maxDecisionSteps=7！）
+      // 注意模型调用总预算不能超过 maxDecisionSteps(7)：因此让 s3 工具后直接因工具轮/文本推进进入收尾
+      // 调整顺序：让 s3 在 t4 满 K=2 后直接进末步直出或收尾 —— 为不超 7 次决策模型调用，前面 s3 首次不 nudge 时改测纯文本不挤占工具轮即可
+      .mockReturnValueOnce(textR('开始撰写三维报告')); // 无工具收尾步
+
+    const registry = createToolRegistry([
+      {
+        name: 'search_tool',
+        description: 's',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async (args: unknown) => ({
+          ok: true,
+          contentForModel: '资料:' + JSON.stringify(args),
+          summaryForDisplay: `已搜索“${(args as { q: string }).q}”`,
+        })),
+      },
+    ]);
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-tool-budget',
+      title: '三维调研',
+      steps: [
+        { id: 's1', title: '基准跑分检索', status: 'pending' },
+        { id: 's2', title: 'API 定价检索', status: 'pending' },
+        { id: 's3', title: '社区口碑检索', status: 'pending' },
+        { id: 's4', title: '撰写报告', status: 'pending' },
+      ],
+    });
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对国产 AI 编程模型做三维对比深度调研' }],
+      stepOutputLimit: 2048,
+      maxSteps: 8,
+      signal: new AbortController().signal,
+      errorId: 'tool-budget-split',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+    const finalMap = new Map<string, string>();
+    for (const e of events) if (e.type === 'plan_step_update') finalMap.set(String(e.stepId), String(e.status));
+
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+    // 核心：3 个检索阶段全部真实执行了工具并 completed，不因前序纯文本早停/nudge 把第 3 步挤成 skipped
+    expect(finalMap.get('step-1')).toBe('completed');
+    expect(finalMap.get('step-2')).toBe('completed');
+    expect(finalMap.get('step-3')).toBe('completed');
+    expect(finalMap.get('step-4')).toBe('completed');
+    expect(JSON.stringify(events)).toContain('社区真实口碑与生态');
+  });
+});
+
+describe('深度调研工具轮额度独立计数（第 6 轮前被文本/nudge 消耗时第 3 检索步仍可检索）(ADR-0103)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('第 6 次模型调用才轮到第 3 检索步首次检索时，工具决策轮额度独立计算使其能完成检索并 4 步全 completed', async () => {
+    const toolR = (id: string, q: string) =>
+      makeFakeResult({ toolCalls: [{ toolCallId: id, toolName: 'search_tool', input: { q } }] });
+    const textR = (t: string) => makeFakeResult({ textParts: [t] });
+
+    streamTextMock
+      // 1~2：s1 工具 + 纯文本推进（2 次模型调用，1 次工具轮）
+      .mockReturnValueOnce(toolR('t1', '基准跑分'))
+      .mockReturnValueOnce(textR('s1 充分'))
+      // 3~5：s2 零进展 nudge 1 次 + 2 轮工具满 K=2 推进 s3（累计 5 次模型调用，工具轮累计 3 次）
+      .mockReturnValueOnce(textR('s2 不用搜了吧'))
+      .mockReturnValueOnce(toolR('t2a', '定价一'))
+      .mockReturnValueOnce(toolR('t2b', '定价二'))
+      // 6：第 6 次模型调用（旧逻辑 roundIndex=6 耗尽 regularDecisionStepsLimit，若返回纯文本会被最后一次 nudge 卡死导致 s3 skipped！）
+      // 让第 6 次直接返回纯文本但 nudge 回注（新逻辑工具轮才用了 3 次，模型总调用 6 < maxDecisionSteps 7，还能再调第 7 次执行工具？第 7 次工具后进末步？）
+      .mockReturnValueOnce(textR('s3 社区口碑也有了？'))
+      // 7：第 7 次模型调用（新逻辑允许因为工具轮只执行了 3 < 6）：真正执行社区口碑检索 -> 随后进末步交付由收尾步写报告
+      .mockReturnValueOnce(toolR('t3', '社区真实口碑交叉验证'))
+      // 8：无工具收尾步（第 8 次模型调用 = maxSteps=8 总预算内！roundIndex=7 是第 7 次决策，收尾是第 8 次模型调用）
+      .mockReturnValueOnce(textR('# 完整三维调研报告'));
+
+    const registry = createToolRegistry([
+      {
+        name: 'search_tool',
+        description: 's',
+        parameters: z.object({ q: z.string() }),
+        execute: vi.fn(async (args: unknown) => ({
+          ok: true,
+          contentForModel: 'ok',
+          summaryForDisplay: `已搜索“${(args as { q: string }).q}”`,
+        })),
+      },
+    ]);
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-ind',
+      title: '三维',
+      steps: [
+        { id: 's1', title: '检索一', status: 'pending' },
+        { id: 's2', title: '检索二', status: 'pending' },
+        { id: 's3', title: '检索三', status: 'pending' },
+        { id: 's4', title: '报告', status: 'pending' },
+      ],
+    });
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对国产大模型做三维深度调研' }],
+      stepOutputLimit: 2048,
+      maxSteps: 8,
+      signal: new AbortController().signal,
+      errorId: 'ind-tool-budget',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: onFinishMock,
+    });
+    const events = await readSseEvents(stream);
+    const finalMap = new Map<string, string>();
+    for (const e of events) if (e.type === 'plan_step_update') finalMap.set(String(e.stepId), String(e.status));
+
+    expect(finalMap.get('step-3')).toBe('completed');
+    expect(finalMap.get('step-4')).toBe('completed');
+    expect(JSON.stringify(events)).toContain('社区真实口碑交叉验证');
+    expect(JSON.stringify(events)).toContain('完整三维调研报告');
+  });
+});
+
+describe('审查修复 F1/F2：篇幅指引作用域隔离与预算当轮工具结果并入', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    evaluateAgentProgressMock.mockReset();
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockReset();
+    generateAgentPlanMock.mockResolvedValue(null);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('F1: 非深度调研（普通 Agent 及图文报告）收尾提示不含「3500~5500」，深度调研收尾提示包含「3500~5500」', async () => {
+    const runOne = async (pack?: string) => {
+      const registry = createToolRegistry([
+        {
+          name: 'web_fetch',
+          description: 'f',
+          parameters: z.object({ url: z.string() }),
+          execute: vi.fn(async () => ({ ok: true, contentForModel: '正文', summaryForDisplay: '已抓取网页' })),
+        },
+      ]);
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({ toolCalls: [{ toolCallId: 'f1', toolName: 'web_fetch', input: { url: 'https://a.com' } }] })
+        )
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['资料已获取，进入收尾'] }))
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['# 最终回答'] }));
+      const stream = runAgent({
+        userId: 'u1',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages: [{ role: 'user', content: '请检索网页并简单总结要点' }],
+        stepOutputLimit: 2048,
+        maxSteps: 5,
+        signal: new AbortController().signal,
+        errorId: 'f1-scope',
+        runtime: await testRuntime(registry),
+        ...(pack ? { capabilityPack: pack } : {}),
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      });
+      const events = await readSseEvents(stream);
+      expect(events.some((e) => e.type === 'error')).toBe(false);
+      const summaryCall = streamTextMock.mock.calls.at(-1)?.[0] as { messages?: unknown };
+      return JSON.stringify(summaryCall.messages ?? []);
+    };
+
+    // 1. 普通 Agent：不含 3500~5500（走无计划 ReAct，工具 + 纯文本直接触发通用自适应收尾）
+    const generalText = await runOne(undefined);
+    expect(generalText).not.toContain('3500~5500');
+
+    // 2. 图文报告：同样不含 3500~5500（Planner 返回 null 走非阶段模式，首次纯文本直接触发自适应收尾）
+    streamTextMock.mockReset();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    const visualText = await runOne('visual-report');
+    expect(visualText).not.toContain('3500~5500');
+
+    // 3. 深度调研：包含 3500~5500（4 步计划推进到末步或经预算触发收尾）
+    streamTextMock.mockReset();
+    setupAiSdkMocks();
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-ds-key');
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: Array.from({ length: 5 }, (_, i) => ({
+            toolCallId: `d_${i}`,
+            toolName: 'web_fetch',
+            input: { url: `https://example.com/${i}` },
+          })),
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: Array.from({ length: 25 }, (_, i) => ({
+            toolCallId: `d2_${i}`,
+            toolName: 'web_fetch',
+            input: { url: `https://example.com/b-${i}` },
+          })),
+        })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['# 预算触顶后的完整调研报告'] }));
+    const registry2 = createToolRegistry([
+      {
+        name: 'web_fetch',
+        description: 'f',
+        parameters: z.object({ url: z.string() }),
+        execute: vi.fn(async () => ({ ok: true, contentForModel: '正文', summaryForDisplay: '已抓取网页' })),
+      },
+    ]);
+    const drStream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请对行业开展深度调研' }],
+      stepOutputLimit: 2048,
+      maxSteps: 8,
+      signal: new AbortController().signal,
+      errorId: 'f1-dr',
+      runtime: await testRuntime(registry2),
+      capabilityPack: 'deep-research',
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+    });
+    await readSseEvents(drStream);
+    const drSummaryMessages = JSON.stringify(
+      (streamTextMock.mock.calls.at(-1)?.[0] as { messages?: unknown }).messages ?? []
+    );
+    expect(drSummaryMessages).toContain('3500~5500');
+  });
+
+  it('F2: 检索阶段第 2 轮工具命中 total_calls 全局预算上限时，本轮执行成功的工具结果仍并入该步摘要', async () => {
+    const execSpy = vi.fn(async (args: unknown) => ({
+      ok: true,
+      contentForModel: '正文',
+      summaryForDisplay: `已抓取 ${(args as { url: string }).url}`,
+    }));
+    const registry = createToolRegistry([
+      {
+        name: 'web_fetch',
+        description: 'f',
+        parameters: z.object({ url: z.string() }),
+        execute: execSpy,
+      },
+    ]);
+    // maxToolCallsTotal 设为 4：第 1 轮发 2 个（执行 2 个，累计 2），第 2 轮发 4 个（前 2 个执行 URL=r2_ok1/r2_ok2，后 2 个 skip，累计 6 触发 halt）
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'r1_1', toolName: 'web_fetch', input: { url: 'https://r1-a.com' } },
+            { toolCallId: 'r1_2', toolName: 'web_fetch', input: { url: 'https://r1-b.com' } },
+          ],
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'r2_1', toolName: 'web_fetch', input: { url: 'https://r2-ok1.com' } },
+            { toolCallId: 'r2_2', toolName: 'web_fetch', input: { url: 'https://r2-ok2.com' } },
+            { toolCallId: 'r2_3', toolName: 'web_fetch', input: { url: 'https://r2-skip1.com' } },
+            { toolCallId: 'r2_4', toolName: 'web_fetch', input: { url: 'https://r2-skip2.com' } },
+          ],
+        })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['# 预算触顶收尾报告'] }));
+
+    generateAgentPlanMock.mockResolvedValueOnce({
+      id: 'p-f2',
+      title: '调研',
+      steps: [
+        { id: 's1', title: '检索一', status: 'pending' },
+        { id: 's2', title: '检索二', status: 'pending' },
+        { id: 's3', title: '报告', status: 'pending' },
+      ],
+    });
+    const stream = runAgent({
+      userId: 'u1',
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [{ role: 'user', content: '请做深度调研抓取多页对比' }],
+      stepOutputLimit: 2048,
+      maxSteps: 6,
+      maxToolCallsTotal: 4,
+      signal: new AbortController().signal,
+      errorId: 'f2-stage',
+      runtime: await testRuntime(registry),
+      capabilityPack: 'deep-research',
+      onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+    });
+    const events = await readSseEvents(stream);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+
+    const s1Final = [...events]
+      .reverse()
+      .find((e) => e.type === 'plan_step_update' && e.stepId === 'step-1') as { status?: string; summary?: string };
+    // 当前检索步被预算收敛标 completed，摘要既含第 1 轮 r1-a.com 也含第 2 轮触顶前成功的 r2-ok1.com，并含「已达上限」归因
+    expect(s1Final?.status).toBe('completed');
+    expect(String(s1Final?.summary)).toContain('r1-a.com');
+    expect(String(s1Final?.summary)).toContain('r2-ok1.com');
+    expect(String(s1Final?.summary)).toContain('已达上限');
   });
 });

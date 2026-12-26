@@ -115,6 +115,35 @@ describe('AgentTrace 三态呈现（工单 P0a-02）', () => {
       // 不应包含任何计数形式的字符
       expect(screen.queryByText(/0 个工具/)).not.toBeInTheDocument();
     });
+
+    it('流式撰写交付内容时显示「正在撰写报告…」，非流式历史回看不受影响（ADR-0103）', () => {
+      const { rerender } = render(
+        <AgentTrace toolCalls={[]} isStreaming isComposingReport />
+      );
+      expect(screen.getByText('正在撰写报告…')).toBeInTheDocument();
+      expect(screen.queryByText('正在思考下一步…')).not.toBeInTheDocument();
+
+      // 有正在执行的工具时优先展示工具动作
+      rerender(
+        <AgentTrace
+          toolCalls={[call({ name: 'web_search', status: 'running' })]}
+          isStreaming
+          isComposingReport
+        />
+      );
+      expect(screen.getByText('正在联网搜索…')).toBeInTheDocument();
+
+      // 非流式回看：即使 isComposingReport 仍为 true 也显示完成态聚合
+      rerender(
+        <AgentTrace
+          toolCalls={[call({ name: 'web_search', status: 'success', durationMs: 500 })]}
+          isStreaming={false}
+          isComposingReport
+        />
+      );
+      expect(screen.queryByText('正在撰写报告…')).not.toBeInTheDocument();
+      expect(screen.getByText(/引用 1 个来源/)).toBeInTheDocument();
+    });
   });
 
   describe('2. 完成态（元信息行聚合纯函数）', () => {

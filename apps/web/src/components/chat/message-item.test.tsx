@@ -580,3 +580,152 @@ describe('模型品牌头像对齐回归（fix-1）', () => {
     expect(blankAiView.container.querySelector('[data-testid="message-push-feishu-btn"]')).toBeNull();
   });
 });
+
+describe('AgentTrace 撰写报告状态结构化推导 (ADR-0103)', () => {
+  const basePlan = {
+    id: 'p-compose',
+    title: '深度调研计划',
+    steps: [
+      { id: 's1', title: '检索背景', status: 'completed' as const },
+      { id: 's2', title: '交叉验证', status: 'completed' as const },
+      { id: 's3', title: '撰写调研报告', status: 'running' as const },
+    ],
+  };
+
+  it('末步 running 且前序均已完成/跳过时显示「正在撰写报告…」', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-compose-1',
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'success', summary: '已搜索' }],
+          plan: {
+            ...basePlan,
+            steps: [
+              { id: 's1', title: '检索背景', status: 'completed' },
+              { id: 's2', title: '交叉验证', status: 'skipped' },
+              { id: 's3', title: '撰写调研报告', status: 'running' },
+            ],
+          },
+        }}
+      />
+    );
+    expect(screen.getByText('正在撰写报告…')).toBeInTheDocument();
+    expect(screen.queryByText('正在思考下一步…')).not.toBeInTheDocument();
+  });
+
+  it('中间检索阶段仍为 running 且正文为空时仍显示「正在思考下一步…」（反态）', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-compose-2',
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'success', summary: '已搜索' }],
+          plan: {
+            ...basePlan,
+            steps: [
+              { id: 's1', title: '检索背景', status: 'completed' },
+              { id: 's2', title: '交叉验证', status: 'running' },
+              { id: 's3', title: '撰写调研报告', status: 'pending' },
+            ],
+          },
+        }}
+      />
+    );
+    expect(screen.getByText('正在思考下一步…')).toBeInTheDocument();
+    expect(screen.queryByText('正在撰写报告…')).not.toBeInTheDocument();
+  });
+
+  it('正文已开始流式输出且无运行中工具时显示「正在撰写报告…」（普通 Agent 无计划同样生效）', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-compose-3',
+          role: 'assistant',
+          content: '# 调研报告\n正在生成正文…',
+          isStreaming: true,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'success', summary: '已搜索' }],
+        }}
+      />
+    );
+    expect(screen.getByText('正在撰写报告…')).toBeInTheDocument();
+  });
+
+  it('末步 running 但有工具正在执行时优先显示工具动作（反态）', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-compose-4',
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'running', summary: '' }],
+          plan: basePlan,
+        }}
+      />
+    );
+    expect(screen.getByText('正在联网搜索…')).toBeInTheDocument();
+  });
+});
+
+describe('AgentTrace isComposingReport 非流式与空计划边界 (ADR-0103)', () => {
+  it('非流式（isStreaming=false）时即便末步 running 或正文非空也不显示「正在撰写报告…」', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-nc-1',
+          role: 'assistant',
+          content: '部分报告内容',
+          isStreaming: false,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'success', summary: '已搜索' }],
+          plan: {
+            id: 'p1',
+            title: 't',
+            steps: [
+              { id: 's1', title: '检索', status: 'completed' },
+              { id: 's2', title: '输出', status: 'running' },
+            ],
+          },
+        }}
+      />
+    );
+    expect(screen.queryByText('正在撰写报告…')).not.toBeInTheDocument();
+    expect(screen.getByText(/引用 1 个来源/)).toBeInTheDocument();
+  });
+
+  it('无计划且正文为空、仅有已完成工具记录时显示「正在思考下一步…」（非撰写态）', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-nc-2',
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'success', summary: '已搜索' }],
+        }}
+      />
+    );
+    expect(screen.getByText('正在思考下一步…')).toBeInTheDocument();
+    expect(screen.queryByText('正在撰写报告…')).not.toBeInTheDocument();
+  });
+
+  it('计划 steps 为空数组且正文为空时不进入撰写态', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'm-nc-3',
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          toolCalls: [{ id: 'c1', name: 'web_search', argsSummary: '', status: 'success', summary: '已搜索' }],
+          plan: { id: 'p-empty', title: '空计划', steps: [] },
+        }}
+      />
+    );
+    expect(screen.getByText('正在思考下一步…')).toBeInTheDocument();
+  });
+});

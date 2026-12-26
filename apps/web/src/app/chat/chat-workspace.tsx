@@ -24,7 +24,11 @@ import { RELAY_COPY } from '@/lib/relay/copy';
 import { isNearBottom } from '@/lib/utils/scroll';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSettingsStore } from '@/stores/settings-store';
-import { CAPABILITY_PACKS, type CitationAnchor } from '@repo/shared';
+import {
+  CAPABILITY_PACKS,
+  getCapabilityPackBudgetBadge,
+  type CitationAnchor,
+} from '@repo/shared';
 import { DocumentPreviewDrawer } from '@/app/knowledge/_components/document-preview-drawer';
 import { ChatBatchDeleteDialog } from '@/app/chat/_components/chat-batch-delete-dialog';
 import { collectDocumentAnchors } from '@/lib/chat/citation-anchors';
@@ -1666,8 +1670,8 @@ export default function ChatWorkspace() {
                                   >
                                     <PackIcon className="chat-chip-icon h-3.5 w-3.5 shrink-0" />
                                     <span>{pack.name}</span>
-                                    <span className="rounded-full bg-[rgba(var(--glow),0.12)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-fg)]">
-                                      {pack.maxSteps} 步上限
+                                    <span className="shrink-0 rounded-full bg-[rgba(var(--glow),0.12)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-fg)]">
+                                      {getCapabilityPackBudgetBadge(pack)}
                                     </span>
                                   </button>
                                 );

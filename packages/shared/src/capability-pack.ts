@@ -18,7 +18,7 @@ export interface CapabilityPack {
   readonly icon: string;
   /** 平台内置工具白名单（严格物理隔离，非白名单内置工具绝对拦截） */
   readonly toolWhitelist: readonly string[];
-  /** 场景步数上限（深度调研 8 步，其余 5 步） */
+  /** 场景步数基准（深度调研 8 步，其余 5 步）：用作服务端 token 配额预留与常规决策轮数基准，不直接作为深度调研前端展示标签（ADR-0103） */
   readonly maxSteps: number;
   /** 决策步注入的专项系统提示词 */
   readonly systemPrompt: string;
@@ -69,7 +69,7 @@ export const CAPABILITY_PACKS: readonly CapabilityPack[] = [
   {
     key: 'deep-research',
     name: '深度调研',
-    description: '专注多级网络检索与网页交叉验证，输出结构化专业研报（支持最多 8 步深度探索）',
+    description: '专注多级网络检索与网页交叉验证，按最多 4 个研究环节输出结构化专业研报',
     icon: 'Search',
     toolWhitelist: ['web_search', 'web_fetch'],
     maxSteps: 8,
@@ -109,6 +109,14 @@ const PACKS_BY_KEY = new Map<string, CapabilityPack>(
 export function getCapabilityPack(key: string | undefined | null): CapabilityPack | undefined {
   if (!key) return undefined;
   return PACKS_BY_KEY.get(key);
+}
+
+/**
+ * 获取能力包入口预算徽标文案：深度调研展示「最多 4 个研究环节」，其余保持「N 步上限」（ADR-0103）
+ */
+export function getCapabilityPackBudgetBadge(pack: CapabilityPack): string {
+  if (pack.key === 'deep-research') return '最多 4 个研究环节';
+  return `${pack.maxSteps} 步上限`;
 }
 
 /**

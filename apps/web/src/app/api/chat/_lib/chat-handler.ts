@@ -20,6 +20,8 @@ import { getCapabilityPack, resolveArtifactContext, parseChatRequestBody, type W
 import {
   AGENT_MODEL,
   AGENT_PROVIDER,
+  AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL,
+  AGENT_RESEARCH_SUMMARY_OUTPUT_LIMIT,
   AGENT_SUMMARY_OUTPUT_LIMIT,
   resolveDecisionStepOutputLimit,
   type AgentStepBudget,
@@ -510,15 +512,17 @@ export function createChatHandler(config: ChatHandlerConfig) {
           // 决策步上限与预算基准解耦（4,096 tokens），同时受总预留输出限额动态封顶
           stepOutputLimit: resolveDecisionStepOutputLimit(reservedSession.outputLimit),
           totalOutputLimit: reservedSession.outputLimit,
-          // 收尾步上限：在总预留限额与模型单次最大输出（8192）之间取合规值，确保长文研报不被截断
-          summaryOutputLimit: Math.min(
-            AGENT_SUMMARY_OUTPUT_LIMIT,
-            Math.max(
-              Math.floor(reservedSession.outputLimit / agentBudget.steps),
-              reservedSession.outputLimit
-            )
-          ),
+          // 收尾步上限：深度调研放宽至 12288（ADR-0103，配合提示词精炼篇幅防万字报告撞 8192 截断），
+          // 其余模式保持 8192；实际执行时还受 runner 内会话剩余预留额度动态封顶
+          summaryOutputLimit:
+            activeCapabilityPack?.key === 'deep-research'
+              ? AGENT_RESEARCH_SUMMARY_OUTPUT_LIMIT
+              : AGENT_SUMMARY_OUTPUT_LIMIT,
           maxSteps: agentBudget.steps,
+          // 深度调研放宽全局工具调用预算至 24 次（常规决策轮数仍由 maxSteps 封顶，ADR-0103）
+          ...(activeCapabilityPack?.key === 'deep-research'
+            ? { maxToolCallsTotal: AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL }
+            : {}),
           runTimeBudgetMs: config.agentRunTimeBudgetMs,
           // 执行信号来自 LiveRun：HTTP 请求断开不再等于任务结束（ADR-0061）
           signal: run.controller.signal,
