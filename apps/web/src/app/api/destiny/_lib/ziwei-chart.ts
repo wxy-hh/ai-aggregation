@@ -5,7 +5,8 @@
  */
 import { astro } from 'iztro';
 import {
-  buildSolarCorrection,
+  resolveBirthTime,
+  lunarYearOfGregorianDate,
   ZIWEI_BASE_GLOSSARY,
   type DestinyReportRequest,
   type ZiweiChartData,
@@ -128,39 +129,29 @@ function formatStarsForPrompt(palaces: ZiweiChartPalace[]): string {
 export function computeZiweiChart(input: DestinyReportRequest): ZiweiChartData {
   const { birthDate, birthTime, gender, calendarType } = input;
 
-  const year = birthDate.year;
-  const month = birthDate.month;
-  const day = birthDate.day;
   const hour = parseInt(birthTime.hour, 10);
   const minute = parseInt(birthTime.minute, 10);
 
-  // ─── 真太阳时修正（参考八字测算算法）───
-  let correctedHour = hour;
-  let correctedMinute = minute;
-  let solarCorrectionSummary = '';
-
-  if (input.location.lon != null && Number.isFinite(input.location.lon)) {
-    const correction = buildSolarCorrection(
-      input.location.lon,
-      year,
-      month,
-      day
-    );
-
-    if (correction.applied) {
-      // 将出生时间转换为总分钟，加上修正偏移量
-      const totalMinutes = hour * 60 + minute + Math.round(correction.offsetSeconds / 60);
-
-      // 处理跨日边界（极其罕见，修正量通常在 ±30 分钟内）
-      let wrappedMinutes = totalMinutes;
-      if (wrappedMinutes < 0) wrappedMinutes += 1440; // 加一天
-      if (wrappedMinutes >= 1440) wrappedMinutes -= 1440; // 减一天
-
-      correctedHour = Math.floor(wrappedMinutes / 60);
-      correctedMinute = wrappedMinutes % 60;
-      solarCorrectionSummary = correction.summary;
-    }
-  }
+  // ─── 公用时间换算：农历（含闰月）转公历 → 夏令时 → 真太阳时（与八字同源）───
+  const resolved = resolveBirthTime({
+    calendarType,
+    birthDate: {
+      year: birthDate.year,
+      month: birthDate.month,
+      day: birthDate.day,
+      isLeapMonth: birthDate.isLeapMonth,
+    },
+    birthTime,
+    longitude: input.location.lon,
+    timezone: input.location.timezone,
+    isStandardTime: (birthTime as { isStandardTime?: boolean }).isStandardTime,
+  });
+  let year = resolved.year;
+  let month = resolved.month;
+  let day = resolved.day;
+  let correctedHour = resolved.hour;
+  let correctedMinute = resolved.minute;
+  const solarCorrectionSummary = resolved.summary;
 
   const timeIndex = hourToTimeIndex(correctedHour);
 
@@ -168,10 +159,8 @@ export function computeZiweiChart(input: DestinyReportRequest): ZiweiChartData {
   const dateStr = `${year}-${month}-${day}`;
 
   // ─── 调用 iztro 排盘 ───
-  const astrolabe =
-    calendarType === 'solar'
-      ? astro.bySolar(dateStr, timeIndex, iztroGender, true, 'zh-CN')
-      : astro.byLunar(dateStr, timeIndex, iztroGender, false, true, 'zh-CN');
+  // 统一走公历排盘：fixLeap=true 即按月中分界（闰月十五及之前归本月，十六起归下月）
+  const astrolabe = astro.bySolar(dateStr, timeIndex, iztroGender, true, 'zh-CN');
 
   const { yearStem, yearBranch } = extractYearStemBranch(astrolabe.chineseDate);
 
@@ -206,6 +195,7 @@ export function computeZiweiChart(input: DestinyReportRequest): ZiweiChartData {
   return {
     solarDate: astrolabe.solarDate,
     lunarDate: astrolabe.lunarDate,
+    lunarBirthYear: lunarYearOfGregorianDate(year, month, day),
     chineseDate: astrolabe.chineseDate,
     time: astrolabe.time,
     timeRange: astrolabe.timeRange,
@@ -410,7 +400,7 @@ function buildPersonalizedGlossary(chart: ZiweiChartData): Record<string, string
   glossary['命宫'] = `您的命宫在${chart.soulPalaceBranch}。${branchMeaning}${mingMain ? `您的命宫主星为${mingMain.name}${mingMain.brightness ? `（${mingMain.brightness}）` : ''}，与${chart.soulPalaceBranch}地支结合，塑造了您核心性格特质的基础。` : '您的命宫为空宫，需借对宫星曜参考，不代表命运空白，而是该领域受到对宫影响较大。'}`;
 
   // 身宫
-  const bodyPalace = palaceMap.get(chart.bodyPalaceBranch);
+  const bodyPalace = chart.palaces.find((p) => p.isBodyPalace);
   const bodyBranchMeaning = EARTHLY_BRANCH_MEANING[chart.bodyPalaceBranch] ?? `${chart.bodyPalaceBranch}是十二地支之一。`;
   glossary['身宫'] = `您的身宫在${chart.bodyPalaceBranch}。${bodyBranchMeaning}身宫代表后天运势的重心所在，影响中年以后的人生走向。${bodyPalace?.majorStars.length ? `您的身宫主星为${bodyPalace.majorStars.map((s) => s.name).join('、')}。` : '您的身宫为空宫，需借对宫星曜参考。'}`;
 

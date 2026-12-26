@@ -471,7 +471,6 @@ function ZiweiResultView({
                   chart={chartData}
                   activePalaceLabel={activePalaceLabel}
                   onPalaceSelect={handlePalaceSelect}
-                  birthYear={formData.birthDate.year}
                 />
 
                 {/* 五大模块卡片 */}

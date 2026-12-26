@@ -17,6 +17,7 @@ import {
   type CompatibilityStreamEvent,
   type RelationType,
   type ModelConfig,
+  isChinaTimeZone,
 } from '@repo/shared';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { getBillingRequestId } from '@/lib/billing/request-id';
@@ -58,6 +59,7 @@ const PersonSchema = z.object({
   birthTime: z
     .object({
       hour: z.string().regex(/^\d{2}$/),
+      isStandardTime: z.boolean().optional(),
       minute: z.string().regex(/^\d{2}$/),
     })
     .nullable()
@@ -67,6 +69,10 @@ const PersonSchema = z.object({
       name: z.string().trim(),
       lat: z.number().nullable().optional(),
       lon: z.number().nullable().optional(),
+      timezone: z
+        .string()
+        .refine((v) => isChinaTimeZone(v), '仅支持中国大陆、香港、澳门、台湾的城市时区')
+        .optional(),
     })
     .nullable()
     .optional(),
@@ -103,12 +109,15 @@ function buildCompatibilityPersonInput(
     gender: person.gender ?? null,
     calendarType: person.calendarType,
     birthDate: person.birthDate,
-    birthTime: person.birthTime ?? null,
+    birthTime: person.birthTime
+      ? { ...person.birthTime, isStandardTime: person.birthTime.isStandardTime }
+      : null,
     location: person.location
       ? {
           name: person.location.name,
           lat: person.location.lat ?? null,
           lon: person.location.lon ?? null,
+          timezone: person.location.timezone,
         }
       : null,
   };

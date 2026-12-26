@@ -25,6 +25,8 @@ export function mapFormToQimenRequest(formData: QimenFormData): QimenAnalyzeRequ
       location: formData.location.name,
       chartMethod: formData.chartMethod,
       longitude: formData.location.lon ?? undefined,
+      timezone: formData.location.timezone ?? undefined,
+      isStandardTime: formData.isStandardTime,
     },
     question: {
       category: formData.category,

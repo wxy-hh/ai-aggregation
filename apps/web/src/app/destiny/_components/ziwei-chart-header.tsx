@@ -14,6 +14,21 @@ import { GlossaryTooltip } from './ziwei-glossary';
 
 const HEADER_SHELL_CLASS = 'zw-panel p-5 sm:p-6';
 
+/** 从后端 summary 提取修正标签：区分实际扣减夏令时、关闭扣减与真太阳时修正 */
+function correctionChipLabel(summary: string): string {
+  const parts: string[] = [];
+  const dstMatch = summary.match(/已按夏令时扣减\s*(\d+)\s*分钟/);
+  if (dstMatch) {
+    parts.push(`已扣减夏令时 ${dstMatch[1]} 分钟`);
+  } else if (summary.includes('已关闭夏令时扣减')) {
+    parts.push('按标准时间排盘（未扣夏令时）');
+  }
+  if (summary.includes('已进行真太阳时修正')) {
+    parts.push('已校正真太阳时');
+  }
+  return parts.length > 0 ? parts.join('，') : '排盘时间说明';
+}
+
 type Props = {
   chart: ZiweiChartData;
   name: string;
@@ -83,7 +98,9 @@ export function ZiweiChartHeader({ chart, name, gender, onSelectPalace }: Props)
             <details className="group mt-3.5 inline-block max-w-full">
               <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-[color:var(--zw-info-a20)] bg-[color:var(--zw-info-a06)] px-3 py-1 text-[11px] text-[color:var(--zw-info-dim)] transition-colors hover:border-[color:var(--zw-info-a35)] [&::-webkit-details-marker]:hidden">
                 <Info className="h-3 w-3" strokeWidth={2} />
-                已校正真太阳时
+                <span data-testid="time-correction-summary">
+                  {correctionChipLabel(chart.solarCorrection)}
+                </span>
                 <span className="text-[color:var(--zw-info-a60)] transition-transform group-open:rotate-90">›</span>
               </summary>
               <p className="zw-text-3 mt-2 max-w-xl rounded-xl border border-[color:var(--zw-info-a15)] bg-[color:var(--zw-info-a04)] px-3 py-2 text-xs leading-relaxed">

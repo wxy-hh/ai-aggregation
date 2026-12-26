@@ -13,10 +13,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { DstSwitch } from '@/components/destiny/dst-switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import { Calendar, Check, ChevronsUpDown, Clock, MapPin, User, Users } from 'lucide-react';
-import { searchCities, getPopularCities, getLunarLeapMonth } from '@repo/shared';
+import { searchBirthplaces, getPopularBirthplaces, getLunarLeapMonth, lunarToSolarDate } from '@repo/shared';
 import type { BaziFormData } from './bazi-types';
 
 type BaziInputFormProps = {
@@ -140,9 +141,9 @@ export function BaziInputForm({
     const q = cityQuery.trim();
     if (!q) {
       // 空输入显示热门城市
-      return getPopularCities().slice(0, 8);
+      return getPopularBirthplaces().slice(0, 8);
     }
-    return searchCities(q, 20);
+    return searchBirthplaces(q, { limit: 20, scope: 'china' });
   }, [cityQuery]);
 
   const hasExactLocation = value.location.lat != null && value.location.lon != null;
@@ -153,7 +154,7 @@ export function BaziInputForm({
     return getLunarLeapMonth(value.birthDate.year);
   }, [value.calendarType, value.birthDate.year]);
 
-  // 切换年份时重置闰月状态
+  // 切换年份或月份时，若目标年份/月份不是该闰月则清除闰月勾选
   const handleMonthChange = useCallback(
     (next: number) => {
       // 如果选中了闰月但该月不是当前年份的闰月，取消闰月
@@ -162,6 +163,33 @@ export function BaziInputForm({
     },
     [leapMonth, onChange, value.birthDate]
   );
+
+  const handleYearChange = useCallback(
+    (next: number) => {
+      const nextLeapMonth = value.calendarType === 'lunar' ? getLunarLeapMonth(next) : 0;
+      const keepLeap =
+        Boolean(value.birthDate.isLeapMonth) &&
+        nextLeapMonth > 0 &&
+        value.birthDate.month === nextLeapMonth;
+      onChange('birthDate', {
+        ...value.birthDate,
+        year: next,
+        isLeapMonth: keepLeap ? value.birthDate.isLeapMonth : false,
+      });
+    },
+    [onChange, value.birthDate, value.calendarType]
+  );
+
+  // 夏令时开关必须按公历日期判定：农历（含闰月）先转公历，非法日期回退原值
+  const dstSolarDate = useMemo(() => {
+    const { year, month, day, isLeapMonth } = value.birthDate;
+    if (value.calendarType !== 'lunar') return { year, month, day };
+    try {
+      return lunarToSolarDate({ year, month, day, isLeapMonth });
+    } catch {
+      return { year, month, day };
+    }
+  }, [value.birthDate, value.calendarType]);
 
   return (
     <div className={shellClass}>
@@ -307,9 +335,7 @@ export function BaziInputForm({
                 <Label className={labelClass}>年</Label>
                 <Select
                   value={String(value.birthDate.year)}
-                  onValueChange={(next) =>
-                    onChange('birthDate', { ...value.birthDate, year: Number(next) })
-                  }
+                  onValueChange={(next) => handleYearChange(Number(next))}
                   disabled={submitting}
                 >
                   <SelectTrigger className={inputClass}>
@@ -448,6 +474,19 @@ export function BaziInputForm({
             <p className="text-xs text-slate-500 dark:text-slate-400">
               出生时间用于精准排盘，请尽量准确填写
             </p>
+            <DstSwitch
+              year={dstSolarDate.year}
+              month={dstSolarDate.month}
+              day={dstSolarDate.day}
+              hour={value.birthTime.hour}
+              minute={value.birthTime.minute}
+              timezone={value.location.timezone}
+              isStandardTime={value.birthTime.isStandardTime}
+              disabled={submitting}
+              onChange={(isStandardTime) =>
+                onChange('birthTime', { ...value.birthTime, isStandardTime })
+              }
+            />
           </div>
         </section>
 
@@ -509,7 +548,7 @@ export function BaziInputForm({
                             value.location.lon === city.lon;
                           return (
                             <button
-                              key={`${city.id}-${city.fullName}-${idx}`}
+                              key={`${city.fullName}-${city.lat}-${idx}`}
                               type="button"
                               className={cn(
                                 'flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors duration-200',
@@ -522,6 +561,7 @@ export function BaziInputForm({
                                   name: city.fullName,
                                   lat: city.lat,
                                   lon: city.lon,
+                                  timezone: city.timezone,
                                 });
                                 setCityQuery(city.fullName);
                                 setCityPopoverOpen(false);

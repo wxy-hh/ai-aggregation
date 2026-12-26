@@ -23,6 +23,7 @@ import {
 } from '../_lib/bazi-section-payload';
 import { normalizeDestinyReport } from '../_lib/report-normalizer';
 import { BAZI_REPORT_JSON_SCHEMA } from '../_lib/bazi-json-schema';
+import { isChinaTimeZone } from '@repo/shared';
 import { encodeDestinySseEvent } from '@/lib/utils/sse';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { getBillingRequestId } from '@/lib/billing/request-id';
@@ -49,11 +50,16 @@ const RequestSchema = z.object({
   birthTime: z.object({
     hour: z.string().regex(/^\d{2}$/),
     minute: z.string().regex(/^\d{2}$/),
+    isStandardTime: z.boolean().optional(),
   }),
   location: z.object({
     name: z.string().trim().min(1, '出生地不能为空'),
     lat: z.number().nullable(),
     lon: z.number().nullable(),
+    timezone: z
+      .string()
+      .refine((v) => isChinaTimeZone(v), '仅支持中国大陆、香港、澳门、台湾的城市时区')
+      .optional(),
   }),
 });
 

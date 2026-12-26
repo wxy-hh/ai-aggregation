@@ -3,6 +3,7 @@
  * 容纳请求/结果校验 zod schema 与 模型 json_schema 结构化输出常量。
  */
 import { z } from 'zod';
+import { isChinaTimeZone } from './birthplace/birth-time';
 
 export const qimenAnalyzeRequestSchema = z.object({
   context: z.object({
@@ -10,6 +11,8 @@ export const qimenAnalyzeRequestSchema = z.object({
     location: z.string().min(1, '地点不能为空'),
     chartMethod: z.enum(['time', 'daily']),
     longitude: z.number().optional(),
+    timezone: z.string().refine((v) => isChinaTimeZone(v), '仅支持中国大陆、香港、澳门、台湾的城市时区').optional(),
+    isStandardTime: z.boolean().optional(),
   }),
   question: z.object({
     category: z.enum(['career', 'wealth', 'love', 'health', 'decision', 'study', 'other']),

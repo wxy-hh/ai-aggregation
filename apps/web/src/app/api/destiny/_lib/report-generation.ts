@@ -20,6 +20,18 @@ export type ReportGenerationContext = {
 export const defaultMapError = (error: unknown): string =>
   error instanceof Error ? error.message : '测算失败，请稍后重试';
 
+/**
+ * 识别农历日期/闰月不存在的生辰输入错误。
+ * 这类错误来自 lunarToSolarDate（可能已被排盘层包上「排盘计算失败：」前缀），
+ * 属于用户参数错误，应返回 400 而非 500，并保留具体中文原因。
+ */
+function birthDateErrorMessage(error: unknown): string | null {
+  if (!(error instanceof Error)) return null;
+  if (!error.message.includes('请检查生辰')) return null;
+  if (!/农历.*不存在|没有闰月/.test(error.message)) return null;
+  return error.message.replace(/^排盘计算失败[：:]\s*/, '');
+}
+
 export type ReportGenerationAdapter<TStream extends ReadableStream<Uint8Array>> = {
   /** 请求校验 schema */
   requestSchema: ZodSchema;
@@ -64,6 +76,11 @@ export function createReportHandler<TStream extends ReadableStream<Uint8Array>>(
         return createSseResponse(stream);
       } catch (error) {
         if (error instanceof BillingError) return billingErrorResponse(error);
+
+        const inputMessage = birthDateErrorMessage(error);
+        if (inputMessage) {
+          return NextResponse.json({ error: inputMessage }, { status: 400 });
+        }
 
         return NextResponse.json(
           {

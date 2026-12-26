@@ -4,8 +4,8 @@ export type BaziFormData = {
   gender: 'male' | 'female';
   calendarType: 'lunar' | 'solar'; // 农历或阳历
   birthDate: { year: number; month: number; day: number; isLeapMonth?: boolean };
-  birthTime: { hour: string; minute: string };
-  location: { name: string; lat: number | null; lon: number | null };
+  birthTime: { hour: string; minute: string; isStandardTime?: boolean };
+  location: { name: string; lat: number | null; lon: number | null; timezone?: string | null };
 };
 
 // API 请求类型（与现有 API 兼容）

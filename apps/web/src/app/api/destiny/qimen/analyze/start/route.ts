@@ -72,6 +72,8 @@ export async function POST(request: Request) {
       const chart = computeQimenChart({
         datetime: parsed.data.context.datetime,
         longitude: parsed.data.context.longitude,
+        timezone: parsed.data.context.timezone,
+        isStandardTime: parsed.data.context.isStandardTime,
       });
       await store.saveBaseResult(analysisId, chart);
 

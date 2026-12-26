@@ -17,8 +17,8 @@ export type CompatibilityPersonInput = {
   gender?: 'male' | 'female' | null;
   calendarType: 'lunar' | 'solar';
   birthDate: { year: number; month: number; day: number; isLeapMonth?: boolean };
-  birthTime?: { hour: string; minute: string } | null;
-  location?: { name: string; lat: number | null; lon: number | null } | null;
+  birthTime?: { hour: string; minute: string; isStandardTime?: boolean } | null;
+  location?: { name: string; lat: number | null; lon: number | null; timezone?: string } | null;
 };
 
 const ELEMENT_LABEL: Record<FiveElementKey, string> = {
@@ -46,13 +46,18 @@ function toChartInput(person: CompatibilityPersonInput, role: 'self' | 'partner'
       calendarType: person.calendarType,
       birthDate: person.birthDate,
       birthTime: timeUnknown
-        ? { hour: '12', minute: '00' }
-        : { hour: person.birthTime!.hour, minute: person.birthTime!.minute },
+        ? { hour: '12', minute: '00', isStandardTime: person.birthTime?.isStandardTime }
+        : {
+            hour: person.birthTime!.hour,
+            minute: person.birthTime!.minute,
+            isStandardTime: person.birthTime!.isStandardTime,
+          },
       location: person.location?.name
         ? {
             name: person.location.name,
             lat: person.location.lat,
             lon: person.location.lon,
+            timezone: person.location.timezone,
           }
         : { name: '未提供', lat: null, lon: null },
     },

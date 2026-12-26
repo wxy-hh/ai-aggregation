@@ -32,8 +32,8 @@ export type PartnerProfileForm = {
   calendarType: 'lunar' | 'solar';
   birthDate: { year: number; month: number; day: number; isLeapMonth?: boolean };
   /** 空值表示不清楚出生时间，禁止默填 12:00 */
-  birthTime: { hour: string; minute: string } | null;
-  location: { name: string; lat: number | null; lon: number | null } | null;
+  birthTime: { hour: string; minute: string; isStandardTime?: boolean } | null;
+  location: { name: string; lat: number | null; lon: number | null; timezone?: string | null } | null;
   locationSkipped: boolean;
   consentConfirmed: boolean;
   focusTags: string[];

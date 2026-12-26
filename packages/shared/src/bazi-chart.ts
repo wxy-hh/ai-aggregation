@@ -10,6 +10,7 @@ import {
   SolarTime,
   YinYang,
 } from 'tyme4ts';
+import { resolveBirthTime } from './birthplace/birth-time';
 
 export type FiveElementKey = 'metal' | 'wood' | 'water' | 'fire' | 'earth';
 export type TenGodDomainKey = 'self' | 'expression' | 'wealth' | 'order' | 'resource';
@@ -19,8 +20,13 @@ export type BaziChartInput = {
   gender: 'male' | 'female';
   calendarType: 'lunar' | 'solar'; // 农历或阳历
   birthDate: { year: number; month: number; day: number; isLeapMonth?: boolean };
-  birthTime: { hour: string; minute: string };
-  location: { name: string; lat: number | null; lon: number | null };
+  birthTime: { hour: string; minute: string; isStandardTime?: boolean };
+  location: {
+    name: string;
+    lat: number | null;
+    lon: number | null;
+    timezone?: string | null;
+  };
 };
 
 export type BaziChartTimePoint = {
@@ -94,6 +100,10 @@ export type BaziChartSolarTermContext = {
 
 export type BaziChartSolarCorrection = {
   applied: boolean;
+  /** 本次扣减的夏令时分钟数（未扣减为 0） */
+  dstMinutes?: number;
+  /** 输入时刻是否处于当地夏令时时段（决定 UI 是否展示开关） */
+  dstInZone?: boolean;
   longitude: number | null;
   standardMeridian: number;
   longitudeOffset: number; // 经度时差（秒）
@@ -249,51 +259,37 @@ export function computeBaziChart(
 ): BaziChartBasis {
   const referenceYear = options.referenceYear ?? new Date().getFullYear();
 
-  // 根据历法类型创建时间对象
-  let standardSolarTime: SolarTime;
+    const resolvedTime = resolveBirthTime({
+    calendarType: input.calendarType,
+    birthDate: input.birthDate,
+    birthTime: input.birthTime,
+    longitude: input.location.lon,
+    timezone: input.location.timezone,
+    isStandardTime: input.birthTime.isStandardTime,
+  });
 
-  if (input.calendarType === 'lunar') {
-    // 农历：使用 LunarHour.fromYmdHms，闰月用负数月份
-    const lunarMonth = input.birthDate.isLeapMonth
-      ? -input.birthDate.month
-      : input.birthDate.month;
-    const lunarHour = LunarHour.fromYmdHms(
-      input.birthDate.year,
-      lunarMonth,
-      input.birthDate.day,
-      Number(input.birthTime.hour),
-      Number(input.birthTime.minute),
-      0
-    );
-    standardSolarTime = lunarHour.getSolarTime();
-  } else {
-    // 阳历：直接使用 SolarTime.fromYmdHms
-    standardSolarTime = SolarTime.fromYmdHms(
-      input.birthDate.year,
-      input.birthDate.month,
-      input.birthDate.day,
-      Number(input.birthTime.hour),
-      Number(input.birthTime.minute),
-      0
-    );
-  }
-
-  const correction = buildSolarCorrection(
-    input.location.lon,
-    standardSolarTime.getYear(),
-    standardSolarTime.getMonth(),
-    standardSolarTime.getDay()
+  const standardSolarTime = SolarTime.fromYmdHms(
+    resolvedTime.year,
+    resolvedTime.month,
+    resolvedTime.day,
+    resolvedTime.hour,
+    resolvedTime.minute,
+    0
   );
-  const correctedSolarTime = correction.applied
-    ? SolarTime.fromYmdHms(
-        standardSolarTime.getYear(),
-        standardSolarTime.getMonth(),
-        standardSolarTime.getDay(),
-        standardSolarTime.getHour(),
-        standardSolarTime.getMinute(),
-        standardSolarTime.getSecond()
-      ).next(correction.offsetSeconds)
-    : standardSolarTime;
+  const correctedSolarTime = standardSolarTime;
+  const correction: BaziChartSolarCorrection = {
+    applied: resolvedTime.solarOffsetSeconds !== 0 || resolvedTime.dstMinutes !== 0,
+    dstMinutes: resolvedTime.dstMinutes,
+    dstInZone: resolvedTime.dstInZone,
+    longitude: input.location.lon,
+    standardMeridian: 120,
+    longitudeOffset: input.location.lon != null && Number.isFinite(input.location.lon) ? Math.round((input.location.lon - 120) * 240) : 0,
+    equationOfTime:
+      resolvedTime.solarOffsetSeconds - (input.location.lon != null && Number.isFinite(input.location.lon) ? Math.round((input.location.lon - 120) * 240) : 0),
+    offsetSeconds: resolvedTime.solarOffsetSeconds,
+    offsetMinutes: Number((resolvedTime.solarOffsetSeconds / 60).toFixed(1)),
+    summary: resolvedTime.summary,
+  };
 
   const eightChar = SixtyCycleHour.fromSolarTime(correctedSolarTime).getEightChar();
   const dayMasterStem = eightChar.getDay().getHeavenStem();
@@ -881,3 +877,4 @@ function timeScore(value: SolarTime): number {
     value.getSecond()
   );
 }
+

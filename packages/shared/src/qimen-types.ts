@@ -23,6 +23,8 @@ export type QimenAnalyzeRequest = {
     location: string;
     chartMethod: QimenChartMethod;
     longitude?: number;
+    timezone?: string;
+    isStandardTime?: boolean;
   };
   question: {
     category: QimenQuestionCategory;
@@ -63,6 +65,7 @@ export type QimenAnalysisBaseResult = {
     riGan: string;
     shiGan: string;
     trueSolarTime?: string;
+    timeCorrectionSummary?: string;
   };
   board: QimenBoardCell[];
   score: number;

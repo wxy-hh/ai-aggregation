@@ -76,6 +76,7 @@ function mapPartner(form: PartnerProfileForm) {
             name: form.location.name,
             lat: form.location.lat,
             lon: form.location.lon,
+            timezone: form.location.timezone,
           }
         : null,
   };

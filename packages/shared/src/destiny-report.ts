@@ -119,6 +119,8 @@ export type ZiweiChartData = {
   sihua: ZiweiSihua;
   palaces: ZiweiChartPalace[];
   solarCorrection?: string;
+  /** 农历生年（用于按当前农历年现算虚岁） */
+  lunarBirthYear?: number;
   /** 基于用户命盘数据生成的个性化词汇解释（优先于基础词表） */
   personalizedGlossary?: Record<string, string>;
 };
@@ -215,9 +217,9 @@ export type DestinyReportRequest = {
   name: string;
   gender: 'male' | 'female';
   calendarType: 'lunar' | 'solar'; // 农历或阳历
-  birthDate: { year: number; month: number; day: number };
-  birthTime: { hour: string; minute: string };
-  location: { name: string; lat: number | null; lon: number | null };
+  birthDate: { year: number; month: number; day: number; isLeapMonth?: boolean };
+  birthTime: { hour: string; minute: string; isStandardTime?: boolean };
+  location: { name: string; lat: number | null; lon: number | null; timezone?: string | null };
 };
 
 export type DestinyReportResponse = {

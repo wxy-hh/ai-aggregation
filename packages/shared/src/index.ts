@@ -1,7 +1,11 @@
+/// <reference path="./types/lunar-javascript.d.ts" />
 export * from './types';
 export * from './schemas';
 export * from './constants';
 export * from './bazi-chart';
+export * from './lunar-calendar';
+export * from './birthplace/birth-time';
+export * from './birthplace';
 export * from './decade-fortune';
 export * from './qimen-analysis';
 export * from './qimen-chart';
@@ -16,5 +20,3 @@ export * from './token-estimate';
 export * from './model-json';
 export * from './compatibility-contract';
 
-export * from './data/china-cities';
-export type { ChinaCity, ChinaCitiesData } from './data/china-cities.types';

@@ -132,8 +132,8 @@ export function BaziBasisCard({
             ✓
           </span>
           <div className="min-w-0 flex-1 space-y-1">
-            <p className="text-xs font-semibold leading-snug text-slate-800 dark:text-slate-100">
-              已按出生地校正真太阳时
+            <p data-testid="time-correction-summary" className="text-xs font-semibold leading-snug text-slate-800 dark:text-slate-100">
+              {(baziBasis.correction as { dstMinutes?: number }).dstMinutes ? `已扣减夏令时 ${(baziBasis.correction as { dstMinutes?: number }).dstMinutes} 分钟，` : ''}已按出生地校正真太阳时
             </p>
             <p className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
               <MapPin className="h-3 w-3 shrink-0" aria-hidden />
@@ -197,6 +197,7 @@ export function BaziBasisCard({
           value={baziBasis.solarTime.corrected.text}
           detail={baziBasis.correction.summary}
           accent="solar"
+          testId="time-correction-summary"
           footer={
             correction.applied && correctionSteps.length > 0 ? (
               <CorrectionBreakdown steps={correctionSteps} />
@@ -489,12 +490,14 @@ function BasisSummaryCard({
   detail,
   accent,
   footer,
+  testId,
 }: {
   label: string;
   value: string;
   detail: string;
   accent?: 'input' | 'solar' | 'master';
   footer?: React.ReactNode;
+  testId?: string;
 }) {
   const accentRing =
     accent === 'solar'
@@ -505,6 +508,7 @@ function BasisSummaryCard({
 
   return (
     <div
+      data-testid={testId}
       className={cn(
         'rounded-[20px] border border-white/50 bg-white/70 px-4 py-4 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.04)] ring-1 dark:border-white/5 dark:bg-slate-800/50',
         accentRing

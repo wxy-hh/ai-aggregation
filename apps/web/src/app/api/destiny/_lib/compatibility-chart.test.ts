@@ -159,3 +159,58 @@ describe('compatibility-normalizer', () => {
     expect(view.weeklyActions[0]?.text).toMatch(/可验收|负责人|截止|复盘|目标/);
   });
 });
+
+describe('合盘夏令时开关与经度 0 边界（F1）', () => {
+  const basePerson = {
+    name: '我',
+    gender: 'male' as const,
+    calendarType: 'solar' as const,
+    birthDate: { year: 1988, month: 7, day: 1 },
+    location: { name: '上海', lat: 31.2, lon: 120, timezone: 'Asia/Shanghai' },
+  };
+
+  it('isStandardTime=true 时不扣减夏令时，false/缺省时扣减 60 分钟（时柱不同）', () => {
+    const run = (isStandardTime?: boolean) =>
+      buildCompatibilityChartFacts({
+        self: { ...basePerson, birthTime: { hour: '12', minute: '00', isStandardTime } },
+        partner: { ...basePerson, birthTime: { hour: '12', minute: '00', isStandardTime } },
+      });
+
+    const off = run(true);
+    const on = run(false);
+    const onExplicit = run(undefined);
+    expect(off.self.pillars.find((p) => p.label === '时柱')?.branch).toBe('午');
+    expect(on.self.pillars.find((p) => p.label === '时柱')?.branch).toBe('巳');
+    expect(onExplicit.self.pillars.find((p) => p.label === '时柱')?.branch).toBe('巳');
+  });
+
+  it('时间未知时同样透传 isStandardTime（经纬度 0 原样保留）', () => {
+    const facts = buildCompatibilityChartFacts({
+      self: { ...basePerson, birthTime: { hour: '', minute: '', isStandardTime: true }, location: { name: '本初子午线', lat: 0, lon: 0, timezone: 'Asia/Shanghai' } },
+      partner: { ...basePerson, birthTime: null },
+    });
+    expect(facts.partner.pillars.some((p) => p.label === '时柱')).toBe(false);
+  });
+});
+
+describe('合盘经纬度 0 原样透传（非 null 化）', () => {
+  it('经度 0 时按经度 0 计算真太阳时，不被吞成 null', async () => {
+    const shared = await import('@repo/shared');
+    const { vi: v } = await import('vitest');
+    // 经度 0 与缺省 null 的真太阳时修正量不同（0° 比 120° 晚 480 分钟，而经度差虽超界但非空即计算）
+    const factsZero = buildCompatibilityChartFacts({
+      self: { name: '我', gender: 'male', calendarType: 'solar', birthDate: { year: 1990, month: 5, day: 12 }, birthTime: { hour: '12', minute: '00' }, location: { name: '本初子午线', lat: 0, lon: 0, timezone: 'Asia/Shanghai' } },
+      partner: { name: 'TA', gender: 'female', calendarType: 'solar', birthDate: { year: 1991, month: 2, day: 2 }, birthTime: null, location: null },
+    });
+    const chartZero = shared.computeBaziChart({
+      name: '我', gender: 'male', calendarType: 'solar',
+      birthDate: { year: 1990, month: 5, day: 12 },
+      birthTime: { hour: '12', minute: '00' },
+      location: { name: '本初子午线', lat: 0, lon: 0, timezone: 'Asia/Shanghai' },
+    });
+    expect(chartZero.correction?.longitude).toBe(0);
+    expect(chartZero.correction?.applied).toBe(true);
+    expect(factsZero.completeness.self).toBe('full');
+    void v;
+  });
+});

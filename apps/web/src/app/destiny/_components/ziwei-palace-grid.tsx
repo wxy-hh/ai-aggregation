@@ -3,6 +3,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Crown } from 'lucide-react';
 import type { ZiweiChartData, ZiweiChartPalace } from '@/app/destiny/_components/types';
+import { getCurrentZiweiAgeAndYearBranch } from '@repo/shared';
 import { GlossaryTooltip } from './ziwei-glossary';
 import { useIsMobile } from '@/hooks/use-is-mobile';
 import { NightSky } from './ziwei-night-sky';
@@ -230,27 +231,22 @@ function getSihuaBadges(palace: ZiweiChartPalace, chart: ZiweiChartData): string
   return badges;
 }
 
-/** 计算当前年龄 */
-function getCurrentAge(birthYear: number): number {
-  return new Date().getFullYear() - birthYear;
+/** 计算当前虚岁与农历流年地支（按农历年现算，避免旧档案过期） */
+function currentLunarAgeInfo(chart: ZiweiChartData): { nominalAge: number; yearBranch: string } | null {
+  if (!chart.lunarBirthYear) return null;
+  return getCurrentZiweiAgeAndYearBranch(chart.lunarBirthYear);
 }
 
-/** 判断是否当前大限 */
-function isCurrentDecade(palace: ZiweiChartPalace, birthYear?: number): boolean {
-  if (!birthYear) return false;
-  const age = getCurrentAge(birthYear);
-  return age >= palace.stageRange[0] && age <= palace.stageRange[1];
+/** 判断是否当前大限（按虚岁） */
+function isCurrentDecade(palace: ZiweiChartPalace, info: { nominalAge: number } | null): boolean {
+  if (!info) return false;
+  return info.nominalAge >= palace.stageRange[0] && info.nominalAge <= palace.stageRange[1];
 }
 
-/** 判断是否为当前流年宫(简化:按地支与流年太岁匹配) */
-function isCurrentYearPalace(palace: ZiweiChartPalace): boolean {
-  const currentYear = new Date().getFullYear();
-  const zodiacMap: Record<number, string> = {
-    0: '子', 1: '丑', 2: '寅', 3: '卯', 4: '辰', 5: '巳',
-    6: '午', 7: '未', 8: '申', 9: '酉', 10: '戌', 11: '亥',
-  };
-  const yearBranch = zodiacMap[currentYear % 12];
-  return palace.earthlyBranch === yearBranch;
+/** 判断是否为当前流年宫（按当前农历年地支） */
+function isCurrentYearPalace(palace: ZiweiChartPalace, info: { yearBranch: string } | null): boolean {
+  if (!info) return false;
+  return palace.earthlyBranch === info.yearBranch;
 }
 
 /** 根据五行局返回起运年龄 */
@@ -944,10 +940,9 @@ type Props = {
   chart: ZiweiChartData;
   activePalaceLabel: string;
   onPalaceSelect: (label: string) => void;
-  birthYear?: number;
 };
 
-export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect, birthYear }: Props) {
+export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect }: Props) {
   const isMobile = useIsMobile();
   const gridRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -966,8 +961,10 @@ export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect, birt
     else cardRefs.current.delete(name);
   };
 
+  const ageInfo = currentLunarAgeInfo(chart);
+
   return (
-    <div className={GRID_SHELL_CLASS}>
+    <div className={GRID_SHELL_CLASS} data-testid="ziwei-palace-grid">
       {/* 盘面星幕(无星云,保持盘面纯净;白昼主题下由 ziwei-theme.css 隐藏) */}
       <NightSky density="panel" nebula={false} className="ziwei-night-sky" />
       {/* 顶部鎏金切线 */}
@@ -988,8 +985,8 @@ export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect, birt
         {orderedPalaces.map((palace, index) => {
           const isActive = palace.name === activePalaceLabel;
           const isRelated = isRelatedTo(palace.name, activePalaceLabel);
-          const currentDecade = isCurrentDecade(palace, birthYear);
-          const yearPalace = isCurrentYearPalace(palace);
+          const currentDecade = isCurrentDecade(palace, ageInfo);
+          const yearPalace = isCurrentYearPalace(palace, ageInfo);
 
           return (
             <PalaceCard

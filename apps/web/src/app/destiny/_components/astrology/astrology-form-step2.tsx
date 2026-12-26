@@ -15,7 +15,17 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowUp, CheckCircle2, ChevronDown, Clock3, Info, MapPin, SunMedium } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { SAMPLE_CHART_UNKNOWN } from '@/lib/astrology/sample-chart';
-import { ASTRO_CITIES, searchCities, type AstroCity } from '@/lib/astrology/cities';
+import { searchBirthplacesForAstrology } from '@repo/shared';
+
+/** 星座城市候选（兼容带完整行政区划名的区县级条目） */
+type AstroCityOption = {
+  name: string;
+  fullName?: string;
+  lat: number;
+  lon: number;
+  timezone: string;
+  aliases?: string[];
+};
 import type { TimePrecision } from '@/lib/astrology/chart-facts';
 import { APPROXIMATE_SLOTS, formatUtcOffset, utcOffsetMinutesFor } from './astrology-mappers';
 import { AstrologyChartWheel } from './astrology-chart-wheel';
@@ -229,7 +239,7 @@ export function AstrologyFormStep2({
   const [cityQuery, setCityQuery] = useState(formData.location.name);
   const [cityOpen, setCityOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
-  const cityResults = useMemo(() => searchCities(cityQuery), [cityQuery]);
+  const cityResults = useMemo(() => searchBirthplacesForAstrology(cityQuery), [cityQuery]);
 
   /* 区县级输入兜底：用户常把「郑州金水区」「金水区」当城市填。
      星盘按城市级精度计算即可（上升/宫位受经度影响远小于出生时间误差），
@@ -243,9 +253,8 @@ export function AstrologyFormStep2({
     if (q === '' || cityResults.length > 0 || !DISTRICT_SUFFIX_RE.test(q)) return null;
     // 命中可能不止一个（「北京市朝阳区」同时含「北京」与辽宁「朝阳」）：
     // 按出现位置靠前、名称更长排序，让「已按 X 匹配」优先落在省市前缀上
-    const matched = ASTRO_CITIES.filter((c) => q.includes(c.name)).sort(
-      (a, b) => q.indexOf(a.name) - q.indexOf(b.name) || b.name.length - a.name.length
-    );
+    const stripped = q.replace(/[区县镇乡街道旗]+$/, '');
+    const matched = searchBirthplacesForAstrology(stripped);
     return matched.length > 0 ? { query: matched[0].name, results: matched.slice(0, 8) } : null;
   }, [cityQuery, cityResults]);
 
@@ -298,12 +307,13 @@ export function AstrologyFormStep2({
       : `${formData.location.name} · ${tz} · ${offset}`;
   }, [citySelected, formData.location.name, formData.location.timezone, formData.birthDate]);
 
-  const selectCity = (city: AstroCity) => {
-    setCityQuery(city.name);
+  const selectCity = (city: AstroCityOption) => {
+    const displayName = city.fullName || city.name;
+    setCityQuery(displayName);
     setCityOpen(false);
     setHighlightedIndex(-1);
     onPatch({
-      location: { name: city.name, lat: city.lat, lon: city.lon, timezone: city.timezone },
+      location: { name: displayName, lat: city.lat, lon: city.lon, timezone: city.timezone },
     });
   };
 
@@ -648,7 +658,7 @@ export function AstrologyFormStep2({
                     {visibleResults.map((c, idx) => {
                       const isHighlighted = highlightedIndex === idx;
                       return (
-                        <li key={c.name} role="none">
+                        <li key={`${c.name}-${c.lat}-${c.lon}-${idx}`} role="none">
                           <button
                             id={`city-opt-${idx}`}
                             type="button"
@@ -666,8 +676,15 @@ export function AstrologyFormStep2({
                                 : 'text-slate-700 hover:bg-indigo-50/60 dark:text-slate-200 dark:hover:bg-indigo-400/10'
                             )}
                           >
-                            <span className="text-sm font-medium">{c.name}</span>
-                            <span className="text-xs text-day-muted dark:text-night-faint">
+                            <span className="min-w-0">
+                              <span className="block text-sm font-medium">{c.name}</span>
+                              {c.fullName && c.fullName !== c.name && (
+                                <span className="block text-xs text-day-muted dark:text-night-faint">
+                                  {c.fullName}
+                                </span>
+                              )}
+                            </span>
+                            <span className="shrink-0 text-xs text-day-muted dark:text-night-faint">
                               {c.timezone}
                             </span>
                           </button>

@@ -135,10 +135,12 @@ export type QimenBaseSectionResponse = {
 
 export type QimenFormData = {
   datetime: string;
+  isStandardTime?: boolean;
   location: {
     name: string;
     lat: number | null;
     lon: number | null;
+    timezone?: string | null;
   };
   category: QimenQuestionCategory;
   description: string;

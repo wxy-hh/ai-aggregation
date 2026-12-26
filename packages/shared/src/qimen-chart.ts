@@ -9,7 +9,7 @@ import {
 } from 'qimen-dunjia';
 
 // ---- 类型检查恢复 ----
-import { buildSolarCorrection } from './bazi-chart';
+import { resolveBirthTime } from './birthplace/birth-time';
 import type { QimenAnalysisBaseResult, QimenBoardCell } from './qimen-analysis';
 
 // qimen-dunjia 库的 s2t 映射不完整（缺少 小满→小滿 等），在此补全
@@ -32,6 +32,8 @@ const PALACE_WUXING = ['木', '火', '土', '木', '土', '金', '土', '水', '
 export type QimenChartInput = {
   datetime: string;
   longitude?: number | null;
+  timezone?: string | null;
+  isStandardTime?: boolean;
 };
 
 /**
@@ -78,27 +80,30 @@ function calculateJu(solar: Solar) {
  * 返回的数据可直接填入 QimenAnalysisBaseResult 和 QimenBoardCell[]。
  */
 export function computeQimenChart(input: QimenChartInput): QimenAnalysisBaseResult {
-  const dt = new Date(input.datetime);
-  const year = dt.getFullYear();
-  const month = dt.getMonth() + 1;
-  const day = dt.getDate();
-  const hour = dt.getHours();
-
-  // 真太阳时修正
-  const correction = buildSolarCorrection(input.longitude ?? null, year, month, day);
-  let correctedYear = year;
-  let correctedMonth = month;
-  let correctedDay = day;
-  let correctedHour = hour;
-
-  if (correction.applied) {
-    const totalMs = correction.offsetSeconds * 1000;
-    const corrected = new Date(dt.getTime() + totalMs);
-    correctedYear = corrected.getFullYear();
-    correctedMonth = corrected.getMonth() + 1;
-    correctedDay = corrected.getDate();
-    correctedHour = corrected.getHours();
+  // 按字符串的年月日时分解析为本地钟表时间，避免 new Date(str) 受服务器时区影响
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(input.datetime);
+  if (!m) {
+    throw new Error('起局时间格式不正确，应为 YYYY-MM-DD HH:mm');
   }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+
+  const resolved = resolveBirthTime({
+    calendarType: 'solar',
+    birthDate: { year, month, day },
+    birthTime: { hour: String(hour).padStart(2, '0'), minute: String(minute).padStart(2, '0') },
+    longitude: input.longitude ?? null,
+    timezone: input.timezone,
+    isStandardTime: input.isStandardTime,
+  });
+  const correctedYear = resolved.year;
+  const correctedMonth = resolved.month;
+  const correctedDay = resolved.day;
+  const correctedHour = resolved.hour;
+  const correctionSummary = resolved.summary;
 
   // 格式化为 yyyyMMddHH
   const datetimeStr =
@@ -223,9 +228,8 @@ export function computeQimenChart(input: QimenChartInput): QimenAnalysisBaseResu
       xunshou: xunShou,
       riGan,
       shiGan,
-      trueSolarTime: correction.applied
-        ? `${correctedYear}-${String(correctedMonth).padStart(2, '0')}-${String(correctedDay).padStart(2, '0')} ${String(correctedHour).padStart(2, '0')}:00`
-        : undefined,
+      trueSolarTime: `${correctedYear}-${String(correctedMonth).padStart(2, '0')}-${String(correctedDay).padStart(2, '0')} ${String(correctedHour).padStart(2, '0')}:${String(resolved.minute).padStart(2, '0')}`,
+      timeCorrectionSummary: correctionSummary,
     },
     board,
     score: 75,

@@ -1,10 +1,11 @@
 'use client';
 
+import { DstSwitch } from '@/components/destiny/dst-switch';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Check, ChevronsUpDown, Heart, Info, Shield, UserRound } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { getPopularCities, searchCities } from '@repo/shared';
+import { getPopularBirthplaces, searchBirthplaces, lunarToSolarDate } from '@repo/shared';
 import { RELATION_OPTIONS } from './constants';
 import type { PartnerProfileForm, RelationType } from './types';
 
@@ -111,11 +112,22 @@ export function CompatibilityPartnerForm({
 
   const cityResults = useMemo(() => {
     const q = cityQuery.trim();
-    if (!q) return getPopularCities().slice(0, 8);
-    return searchCities(q, 20);
+    if (!q) return getPopularBirthplaces().slice(0, 8);
+    return searchBirthplaces(q, { limit: 20, scope: 'china' });
   }, [cityQuery]);
 
   const hasExactLocation = value.location != null && value.location.lat != null && value.location.lon != null;
+
+  // 夏令时开关按公历日期判定：农历（含闰月）先转公历，非法日期回退原值
+  const dstSolarDate = useMemo(() => {
+    const { year, month, day, isLeapMonth } = value.birthDate;
+    if (value.calendarType !== 'lunar') return { year, month, day };
+    try {
+      return lunarToSolarDate({ year, month, day, isLeapMonth });
+    } catch {
+      return { year, month, day };
+    }
+  }, [value.birthDate, value.calendarType]);
 
   const relationMeta = RELATION_OPTIONS.find((r) => r.key === relationType)!;
 
@@ -414,6 +426,23 @@ export function CompatibilityPartnerForm({
                     </button>
                   </Field>
 
+                  {value.birthTime && (
+                    <DstSwitch
+                      year={dstSolarDate.year}
+                      month={dstSolarDate.month}
+                      day={dstSolarDate.day}
+                      hour={value.birthTime.hour}
+                      minute={value.birthTime.minute}
+                      timezone={value.location?.timezone}
+                      isStandardTime={value.birthTime.isStandardTime}
+                      disabled={submitting}
+                      idSuffix="partner"
+                      onChange={(isStandardTime) =>
+                        onChange({ birthTime: { ...value.birthTime!, isStandardTime } })
+                      }
+                    />
+                  )}
+
                   <Field label="出生地点（推荐，城市级）">
                     <Popover open={cityPopoverOpen} onOpenChange={setCityPopoverOpen}>
                       <PopoverTrigger asChild>
@@ -456,7 +485,7 @@ export function CompatibilityPartnerForm({
                                   value.location?.lon === city.lon;
                                 return (
                                   <button
-                                    key={`${city.id}-${city.fullName}-${idx}`}
+                                    key={`${city.fullName}-${city.lat}-${idx}`}
                                     type="button"
                                     className={cn(
                                       'flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors duration-200',
@@ -466,7 +495,7 @@ export function CompatibilityPartnerForm({
                                     )}
                                     onClick={() => {
                                       onChange({
-                                        location: { name: city.fullName, lat: city.lat, lon: city.lon },
+                                        location: { name: city.fullName, lat: city.lat, lon: city.lon, timezone: city.timezone },
                                         locationSkipped: false,
                                       });
                                       setCityQuery(city.fullName);

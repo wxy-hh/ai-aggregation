@@ -1,4 +1,6 @@
 'use client';
+import { resolveBirthTime } from '@repo/shared';
+import { DstSwitch } from '@/components/destiny/dst-switch';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronsUpDown, Check } from 'lucide-react';
@@ -15,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { searchCities, getPopularCities } from '@repo/shared';
+import { searchBirthplaces, getPopularBirthplaces } from '@repo/shared';
 import type {
   QimenAnalysisFocus,
   QimenChartMethod,
@@ -103,22 +105,6 @@ function getShiChen(hour: number): string {
   return SHI_CHEN_NAMES[getHourBranchIndex(hour)];
 }
 
-/** 均时差（分钟，范围约 -16 ~ +16） */
-function calcEquationOfTime(dayOfYear: number): number {
-  const B = (360 * (dayOfYear - 81)) / 365;
-  const rad = (B * Math.PI) / 180;
-  return 9.87 * Math.sin(2 * rad) - 7.53 * Math.cos(rad) - 1.5 * Math.sin(rad);
-}
-
-/** 真太阳时修正（分钟） */
-function calcSolarOffset(longitude: number, date: Date): number {
-  const lonOffset = (longitude - 120) * 4; // 经度时差，分钟
-  const start = new Date(date.getFullYear(), 0, 0);
-  const dayOfYear = Math.floor((date.getTime() - start.getTime()) / 86_400_000);
-  const eot = calcEquationOfTime(dayOfYear);
-  return lonOffset + eot;
-}
-
 /** 格式化时间 */
 function formatTimeHM(date: Date): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
@@ -194,8 +180,8 @@ export function QimenInputForm({
 
   const cityResults = useMemo(() => {
     const q = cityQuery.trim();
-    if (!q) return getPopularCities().slice(0, 8);
-    return searchCities(q, 20);
+    if (!q) return getPopularBirthplaces().slice(0, 8);
+    return searchBirthplaces(q, { limit: 20, scope: 'china' });
   }, [cityQuery]);
 
   const hasExactLocation = value.location.lat != null && value.location.lon != null;
@@ -296,16 +282,26 @@ export function QimenInputForm({
               <div className="rounded-2xl border border-slate-200/50 bg-violet-500/5 px-4 py-3 dark:border-white/10 dark:bg-violet-500/10">
                 <div className="flex flex-col gap-2 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-6 sm:gap-y-1">
                   {(() => {
-                    const dt = new Date(value.datetime);
+                    const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value.datetime);
+                    if (!parts) return null;
+                    const dt = new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), Number(parts[4]), Number(parts[5]));
                     const shiChen = getShiChen(dt.getHours());
                     const shiZhu = getShiZhu(dt);
 
                     if (hasExactLocation) {
-                      const offsetMin = calcSolarOffset(value.location.lon!, dt);
-                      const corrected = new Date(dt.getTime() + offsetMin * 60_000);
+                      const resolved = resolveBirthTime({
+                        calendarType: 'solar',
+                        birthDate: { year: dt.getFullYear(), month: dt.getMonth() + 1, day: dt.getDate() },
+                        birthTime: { hour: String(dt.getHours()).padStart(2, '0'), minute: String(dt.getMinutes()).padStart(2, '0') },
+                        longitude: value.location.lon!,
+                        timezone: value.location.timezone,
+                        isStandardTime: value.isStandardTime,
+                      });
+                      const corrected = new Date(resolved.year, resolved.month - 1, resolved.day, resolved.hour, resolved.minute);
                       const correctedShiChen = getShiChen(corrected.getHours());
                       const correctedShiZhu = getShiZhu(corrected);
-                      const crossBoundary = shiChen !== correctedShiChen;
+                      const crossBoundary = shiChen !== correctedShiChen || resolved.dstMinutes > 0;
+                      const offsetMin = (corrected.getTime() - dt.getTime()) / 60_000;
 
                       return (
                         <>
@@ -423,7 +419,7 @@ export function QimenInputForm({
                             value.location.lon === city.lon;
                           return (
                             <button
-                              key={`${city.id}-${city.fullName}-${idx}`}
+                              key={`${city.fullName}-${city.lat}-${idx}`}
                               type="button"
                               className={cn(
                                 'w-full text-left px-3 py-2 text-sm rounded-md transition-colors flex items-center gap-2 min-h-[44px]',
@@ -436,6 +432,7 @@ export function QimenInputForm({
                                   name: city.fullName,
                                   lat: city.lat,
                                   lon: city.lon,
+                                  timezone: city.timezone,
                                 });
                                 setCityQuery(city.fullName);
                                 setCityPopoverOpen(false);
@@ -469,7 +466,27 @@ export function QimenInputForm({
               )}
             </div>
           </div>
-        </section>
+                    {(() => {
+              const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value.datetime);
+              if (!m) return null;
+              return (
+                <div className="mt-3">
+                  <DstSwitch
+                    year={Number(m[1])}
+                    month={Number(m[2])}
+                    day={Number(m[3])}
+                    hour={Number(m[4])}
+                    minute={Number(m[5])}
+                    timezone={value.location.timezone}
+                    isStandardTime={value.isStandardTime}
+                    disabled={submitting}
+                    idSuffix="qimen"
+                    onChange={(isStandardTime) => onChange('isStandardTime', isStandardTime)}
+                  />
+                </div>
+              );
+            })()}
+</section>
 
         <section className={panelClass}>
           <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">问题信息</h3>

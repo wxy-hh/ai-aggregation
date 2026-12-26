@@ -157,17 +157,20 @@ function MetaInfoCard({
   title,
   hint,
   className,
+  dataTestId,
 }: {
   toneKey: MetaInfoToneKey;
   icon: LucideIcon;
   title: React.ReactNode;
   hint: string;
   className?: string;
+  dataTestId?: string;
 }) {
   const tone = META_INFO_TONE_MAP[toneKey];
 
   return (
     <div
+      data-testid={dataTestId}
       className={cn(
         'group relative flex h-full min-h-[5.75rem] overflow-hidden rounded-2xl border p-3.5 sm:min-h-[5.5rem] sm:p-4',
         'shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_4px_12px_-2px_rgba(15,23,42,0.05)]',
@@ -1817,10 +1820,11 @@ export function QimenAnalysisResult({
                       : '北京时间（未校准真太阳时）'
                   }
                   hint={
-                    meta.trueSolarTime
-                      ? '已根据所选城市经度校准为当地真太阳时'
+                    meta.timeCorrectionSummary
+                      ? meta.timeCorrectionSummary
                       : '建议选择具体城市以校准真太阳时，时辰更准确'
                   }
+                  dataTestId={meta.timeCorrectionSummary ? 'time-correction-summary' : undefined}
                 />
                 <MetaInfoCard
                   toneKey="layout"
