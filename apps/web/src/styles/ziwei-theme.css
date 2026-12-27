@@ -19,8 +19,8 @@
   --zw-card-shadow: inset 0 1px 0 rgba(231, 200, 115, 0.08), 0 16px 32px -16px rgba(3, 6, 18, 0.7);
   --zw-grid-bg: rgba(10, 15, 36, 0.9);
   --zw-grid-shadow: 0 24px 48px -16px rgba(3, 6, 18, 0.85), 0 0 40px rgba(139, 92, 246, 0.08);
-  --zw-palace-card-bg: rgba(18, 24, 48, 0.8);
-  --zw-center-bg: rgba(13, 19, 48, 0.85);
+  --zw-palace-card-bg: rgba(18, 24, 48, 0.92);
+  --zw-center-bg: rgba(13, 19, 48, 0.94);
   --zw-center-shadow: 0 0 44px rgba(139, 92, 246, 0.14), inset 0 1px 0 rgba(231, 200, 115, 0.14);
   --zw-ming-grad: linear-gradient(160deg, rgba(231, 200, 115, 0.1), rgba(18, 24, 48, 0.85) 45%);
   --zw-detail-bg: rgba(255, 255, 255, 0.04);
@@ -40,6 +40,7 @@
 
   /* 鎏金 */
   --zw-gold: #e7c873;
+  --zw-gold-text: #e7c873;
   --zw-gold-soft: #f3dfa9;
   --zw-gold-deep: #c9a35c;
   --zw-gold-a06: rgba(231, 200, 115, 0.06);
@@ -86,7 +87,7 @@
   --zw-text-2: #c9c4d8;
   --zw-text-2b: #b9b3cc;
   --zw-text-3: #8b87a0;
-  --zw-text-4: #6e6a86;
+  --zw-text-4: #a5a1b8;
   --zw-text-5: #4a4763;
 
   /* 模块强调（性格/事业/财运/感情/健康） */
@@ -227,13 +228,13 @@
     0 4px 12px -2px rgba(15, 23, 42, 0.05),
     0 2px 6px -1px rgba(15, 23, 42, 0.03),
     inset 0 1px 0 0 rgba(255, 255, 255, 0.45);
-  --zw-grid-bg: rgba(255, 255, 255, 0.55);
+  --zw-grid-bg: rgba(255, 255, 255, 0.45);
   --zw-grid-shadow:
     0 12px 24px -10px rgba(15, 23, 42, 0.08),
     0 20px 40px -18px rgba(59, 130, 246, 0.08);
   /* 宫位卡略实，避免密集格「脏」 */
-  --zw-palace-card-bg: rgba(255, 255, 255, 0.78);
-  --zw-center-bg: rgba(255, 255, 255, 0.72);
+  --zw-palace-card-bg: rgba(255, 255, 255, 0.94);
+  --zw-center-bg: rgba(255, 255, 255, 0.92);
   --zw-center-shadow:
     0 0 32px rgba(59, 130, 246, 0.1),
     inset 0 1px 0 rgba(255, 255, 255, 0.55);
@@ -255,7 +256,9 @@
 
   /* 赭金（白底对比度 ≥3:1） */
   --zw-gold: #a07d2e;
-  --zw-gold-soft: #8a6d1f;
+  --zw-gold-soft: #785f1b;
+  /* 小字鎏金（白底 ≥4.5:1）；--zw-gold 只留给大标题 */
+  --zw-gold-text: #785f1b;
   --zw-gold-deep: #c9a35c;
   --zw-gold-a06: rgba(160, 125, 46, 0.06);
   --zw-gold-a07: rgba(160, 125, 46, 0.07);
@@ -278,7 +281,7 @@
 
   /* 紫微紫（violet-700 系） */
   --zw-violet: #6d28d9;
-  --zw-violet-soft: #7c3aed;
+  --zw-violet-soft: #7738e4;
   --zw-violet-deep: #7c3aed;
   --zw-violet-bright: #5b21b6;
   --zw-violet-a07: rgba(109, 40, 217, 0.06);
@@ -300,8 +303,8 @@
   --zw-text-1b: #334155;
   --zw-text-2: #475569;
   --zw-text-2b: #475569;
-  --zw-text-3: #64748b;
-  --zw-text-4: #94a3b8;
+  --zw-text-3: #556376;
+  --zw-text-4: #556376;
   --zw-text-5: #cbd5e1;
 
   /* 模块强调（600 深档，白底可读） */
@@ -309,7 +312,7 @@
   --zw-acc-career: #0284c7;
   --zw-acc-wealth: #059669;
   --zw-acc-love: #e11d48;
-  --zw-acc-health: #0d9488;
+  --zw-acc-health: #0a6e65;
   --zw-acc-personality-a08: rgba(217, 119, 6, 0.08);
   --zw-acc-personality-a10: rgba(217, 119, 6, 0.1);
   --zw-acc-personality-a15: rgba(217, 119, 6, 0.15);
@@ -356,7 +359,7 @@
   --zw-acc-health-a40: rgba(13, 148, 136, 0.4);
 
   /* 状态文本（700 深档，白底 ≥4.5:1） */
-  --zw-pos: #047857;
+  --zw-pos: #047051;
   --zw-danger: #be123c;
   --zw-info: #0369a1;
   --zw-info2: #1d4ed8;
@@ -371,7 +374,7 @@
   --zw-info-a20: rgba(2, 132, 199, 0.2);
   --zw-info-a35: rgba(2, 132, 199, 0.35);
   --zw-info-a60: rgba(2, 132, 199, 0.6);
-  --zw-info-dim: rgba(3, 105, 161, 0.85);
+  --zw-info-dim: #03679e;
 
   /* 朱砂印（略降深） */
   --zw-cinnabar: #b03a44;
@@ -381,30 +384,30 @@
   --zw-cinnabar-a70: rgba(176, 58, 68, 0.7);
 
   /* 十四主星色（600-700 深档） */
-  --zw-star-ziwei: #7c3aed;
-  --zw-star-tianfu: #059669;
-  --zw-star-wuqu: #2563eb;
-  --zw-star-taiyang: #d97706;
+  --zw-star-ziwei: #7738e4;
+  --zw-star-tianfu: #047051;
+  --zw-star-wuqu: #2159d3;
+  --zw-star-taiyang: #9e4908;
   --zw-star-taiyin: #4f46e5;
-  --zw-star-tianji: #0d9488;
-  --zw-star-tiantong: #16a34a;
-  --zw-star-lianzhen: #e11d48;
-  --zw-star-tanlang: #ea580c;
-  --zw-star-jumen: #64748b;
-  --zw-star-tianxiang: #0284c7;
-  --zw-star-tianliang: #65a30d;
-  --zw-star-qisha: #dc2626;
-  --zw-star-pojun: #c026d3;
+  --zw-star-tianji: #0e6e66;
+  --zw-star-tiantong: #127136;
+  --zw-star-lianzhen: #be123c;
+  --zw-star-tanlang: #af3a0b;
+  --zw-star-jumen: #556376;
+  --zw-star-tianxiang: #03679e;
+  --zw-star-tianliang: #446d0d;
+  --zw-star-qisha: #bf2121;
+  --zw-star-pojun: #a320b3;
 
   /* 庙旺落陷 */
-  --zw-bri-miao: #047857;
-  --zw-bri-wang: #059669;
-  --zw-bri-de: #0284c7;
+  --zw-bri-miao: #047051;
+  --zw-bri-wang: #04704f;
+  --zw-bri-de: #02679b;
   --zw-bri-li: #4f46e5;
-  --zw-bri-ping: #64748b;
-  --zw-bri-xian: #d97706;
-  --zw-bri-xian2: #e11d48;
-  --zw-bri-bu: #dc2626;
+  --zw-bri-ping: #556376;
+  --zw-bri-xian: #945104;
+  --zw-bri-xian2: #bf193d;
+  --zw-bri-bu: #bf2121;
 
   /* 宫位分组导向点 */
   --zw-dot-self: #a07d2e;
@@ -435,12 +438,8 @@
   -webkit-backdrop-filter: blur(20px);
 }
 
-/* 星盘网格壳 + 宫位卡：白昼轻磨砂，透出环境光 */
-.ziwei-day-root .zw-grid-shell,
-.ziwei-day-root .zw-palace-card {
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-}
+/* 星盘网格壳 + 宫位卡：白昼不开 backdrop-filter（长滚动区，DESIGN §11 禁忌 8），
+   改用「浅托盘 → 近实白宫卡」的明度阶梯拉开层级 */
 
 /* 白昼顶部分割线改为冷白高光（弱化「实金边卡」感，内容语义仍用紫金） */
 .ziwei-day-root .zw-gold-divider {
@@ -545,10 +544,10 @@
   border: 1px solid var(--zw-gold-a40);
   background: var(--zw-gold-a10);
   padding: 0 1.25rem;
-  font-family: var(--font-song);
+  font-family: var(--font-heading);
   font-size: 0.875rem;
   font-weight: 700;
-  color: var(--zw-gold);
+  color: var(--zw-gold-text);
   transition: all 0.2s;
   cursor: pointer;
 }
@@ -641,7 +640,7 @@
   position: relative;
   z-index: 10;
   overflow: hidden;
-  border-radius: 20px;
+  border-radius: 16px;
   border: 1px solid var(--zw-border-subtle);
   background: var(--zw-palace-card-bg);
   text-align: left;
@@ -689,16 +688,6 @@
   background: linear-gradient(to right, var(--zw-gold), var(--zw-violet));
   box-shadow: 0 0 10px var(--zw-gold-a70);
 }
-.zw-unread-dot {
-  position: absolute;
-  right: 2px;
-  top: 10px;
-  height: 6px;
-  width: 6px;
-  border-radius: 9999px;
-  background: var(--zw-gold);
-  box-shadow: 0 0 6px var(--zw-gold-glow-strong);
-}
 .zw-pulse-dot {
   display: inline-block;
   height: 6px;
@@ -714,10 +703,22 @@
   border: 1px solid var(--zw-violet-a30);
   background: var(--zw-violet-deep-a15);
   padding: 0.25rem 0.75rem;
-  font-family: var(--font-song);
+  font-family: var(--font-heading);
   font-size: 0.75rem;
   font-weight: 700;
   color: var(--zw-violet-soft);
+}
+.zw-gold-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  border: 1px solid var(--zw-gold-a40);
+  background: var(--zw-gold-a10);
+  padding: 0.25rem 0.75rem;
+  font-family: var(--font-heading);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--zw-gold-text);
 }
 
 /* 弹窗 / 术语浮层 / 触发器 */
@@ -769,8 +770,7 @@
   box-shadow: 0 0 0 2px var(--zw-violet-a15);
 }
 .zw-sticky-head {
-  background: var(--zw-sticky-bg);
-  backdrop-filter: blur(12px);
+  background: var(--zw-panel-bg-95);
 }
 .zw-star-item {
   width: 100%;
@@ -876,7 +876,7 @@
 .zw-decade-active {
   background: var(--zw-gold-a15);
   font-weight: 700;
-  color: var(--zw-gold);
+  color: var(--zw-gold-text);
 }
 
 /* 文本工具类（替代硬编码 hex 文本色） */
@@ -887,7 +887,7 @@
 .zw-text-3 { color: var(--zw-text-3); }
 .zw-text-4 { color: var(--zw-text-4); }
 .zw-text-5 { color: var(--zw-text-5); }
-.zw-text-gold { color: var(--zw-gold); }
+.zw-text-gold { color: var(--zw-gold-text); }
 .zw-text-gold-soft { color: var(--zw-gold-soft); }
 .zw-text-violet-soft { color: var(--zw-violet-soft); }
 .zw-text-violet-bright { color: var(--zw-violet-bright); }

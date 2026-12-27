@@ -53,13 +53,13 @@ describe('ZiweiPalaceGrid 大限与流年标记', () => {
     const { container } = render(
       <ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />
     );
-    expect(container.textContent).toContain('· 流年');
+    expect(container.textContent).toContain('流年');
     // 午宫的 stageRange[0]=3+4*10=43，27 岁落在「寅」宫（stageRange 3-12）？按序号 0 为 3-12，idx=2 辰为 23-32 含 27
-    expect(container.textContent).toContain('· 当前大限');
+    expect(container.textContent).toContain('当前大限');
     const cards = Array.from(container.querySelectorAll('article'));
-    const yearCard = cards.find((c) => (c.textContent || '').includes('· 流年'));
+    const yearCard = cards.find((c) => (c.textContent || '').includes('流年'));
     expect(yearCard?.textContent).toContain('午');
-    const decadeCard = cards.find((c) => (c.textContent || '').includes('· 当前大限'));
+    const decadeCard = cards.find((c) => (c.textContent || '').includes('当前大限'));
     expect(decadeCard?.textContent).toContain('23-32');
   });
 
@@ -67,8 +67,8 @@ describe('ZiweiPalaceGrid 大限与流年标记', () => {
     const { container } = render(
       <ZiweiPalaceGrid chart={makeChart(undefined)} activePalaceLabel="命宫" onPalaceSelect={() => {}} />
     );
-    expect(container.textContent).not.toContain('· 流年');
-    expect(container.textContent).not.toContain('· 当前大限');
+    expect(container.textContent).not.toContain('流年');
+    expect(container.textContent).not.toContain('当前大限');
     expect(screen.getByTestId('ziwei-palace-grid')).toBeTruthy();
   });
 });

@@ -19,7 +19,7 @@ import { NightSky } from './ziwei-night-sky';
 import { ZiweiChartHeader } from './ziwei-chart-header';
 import { ZiweiPalaceGrid } from './ziwei-palace-grid';
 import { ZiweiThemeToggle } from './ziwei-theme-toggle';
-import { GlossaryTooltip } from './ziwei-glossary';
+import { GlossaryTooltip, getGlossary } from './ziwei-glossary';
 import type { BaziFormData } from './bazi-types';
 import type {
   DestinyModule,
@@ -39,8 +39,7 @@ type ZiweiWorkspaceProps = {
 type PanelTab = 'overview' | 'timeline' | 'relations' | 'glossary';
 
 const TAB_OPTIONS: Array<{ key: PanelTab; label: string }> = [
-  { key: 'overview', label: '命理总论' },
-  { key: 'timeline', label: '大运流年' },
+  { key: 'overview', label: '宫位详解' },
   { key: 'relations', label: '六亲缘分' },
   { key: 'glossary', label: '星曜百科' },
 ];
@@ -62,8 +61,23 @@ const daylightPanelClass = cn(
 /** 模块卡(五大模块)，双主题语义类(内边距沿用原 p-5) */
 const moduleCardClass = 'zw-card p-5';
 
-/** 鎏金主按钮，双主题语义类 */
-const goldBtnClass = 'zw-gold-btn';
+/** 页头主行动（AI 追问）：与表单页「开始测算」同一套品牌蓝紫渐变 */
+const primaryCtaClass = cn(
+  'min-h-11 min-w-[44px] rounded-full px-5 text-sm font-semibold text-white',
+  'bg-gradient-to-r from-blue-600 to-indigo-600',
+  'shadow-[0_12px_20px_-8px_rgba(15,23,42,0.08),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
+  'transition-[background-color,border-color,box-shadow,transform] duration-200 ease-out',
+  'hover:brightness-105 active:scale-[0.98]',
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2'
+);
+
+/** 页头次级按钮（修改生辰等）：描边中性色，不与主行动争权重 */
+const secondaryCtaClass = cn(
+  'min-h-11 min-w-[44px] rounded-full border border-[color:var(--zw-border-20)] bg-[color:var(--zw-surface-3)] px-5 text-sm font-semibold',
+  'text-[color:var(--zw-text-1b)] transition-colors duration-200',
+  'hover:border-[color:var(--zw-violet-a50)]',
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)] focus-visible:ring-offset-2'
+);
 
 /** 详情折叠面板，双主题语义类 */
 const detailPanelClass = 'zw-detail';
@@ -399,13 +413,13 @@ function ZiweiResultView({
   const activeAnalysis = palaceAnalyses.find((p) => p.label === activePalaceLabel);
   const hasData = !!chartData;
 
-  // 右栏容器：窄屏（<xl）下点宫格后把解读滚到可见位置
+  // 右栏容器：窄屏（<lg）下点宫格后把解读滚到可见位置
   const panelRef = useRef<HTMLDivElement | null>(null);
   const handlePalaceSelect = (label: string) => {
     onPalaceLabelChange(label);
     // 点宫格的目的就是看这一宫的解读：切回本宫详解，窄屏再把面板滚进视口
     if (tab !== 'overview') onTabChange('overview');
-    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1279.98px)').matches) {
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1023.98px)').matches) {
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       panelRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
     }
@@ -414,6 +428,11 @@ function ZiweiResultView({
   const progressText = chartData
     ? '基于精确星盘与本地断语库生成 · 不消耗 AI 配额'
     : '正在计算紫微斗数星盘…';
+
+  // 移动端吉格默认只露前 2 张，其余点「展开」后全部显示
+  const [patternsExpanded, setPatternsExpanded] = useState(false);
+  // 兼容旧状态里的 'timeline'：流年已移到主列，右栏不再有该 tab
+  const panelTab = tab === 'timeline' ? 'overview' : tab;
 
   return (
     <div className="relative h-full w-full overflow-y-auto pr-1 custom-scrollbar ziwei-night-scrollbar">
@@ -445,11 +464,11 @@ function ZiweiResultView({
               type="button"
               data-testid="ziwei-follow-up-entry"
               onClick={() => onAsk?.({})}
-              className="zw-gold-btn min-h-[44px] min-w-[44px]"
+              className={primaryCtaClass}
             >
               AI 追问
             </button>
-            <button type="button" onClick={onEditBirth} className={goldBtnClass}>
+            <button type="button" onClick={onEditBirth} className={secondaryCtaClass}>
               修改生辰
             </button>
           </div>
@@ -475,7 +494,7 @@ function ZiweiResultView({
                 }}
               />
             </div>
-            <div className="zw-text-1 font-song text-lg font-bold">正在排布紫微星盘</div>
+            <div className="zw-text-1 font-heading text-lg font-bold">正在排布紫微星盘</div>
             <p className="zw-text-3 text-sm">排盘引擎正在计算您的精准星盘数据,请稍候…</p>
           </div>
         )}
@@ -489,11 +508,22 @@ function ZiweiResultView({
               className="space-y-3"
             >
               {report.patterns.length > 0 ? (
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {report.patterns.map((pat) => (
-                    <PatternCard key={pat.name} pattern={pat} />
-                  ))}
-                </div>
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {report.patterns.map((pat, i) => (
+                      <PatternCard key={pat.name} pattern={pat} hiddenOnMobile={i >= 2 && !patternsExpanded} />
+                    ))}
+                  </div>
+                  {report.patterns.length > 2 && !patternsExpanded && (
+                    <button
+                      type="button"
+                      onClick={() => setPatternsExpanded(true)}
+                      className="min-h-11 w-full rounded-2xl border border-[color:var(--zw-border-subtle)] bg-[color:var(--zw-surface-3)] text-sm font-semibold text-[color:var(--zw-text-1b)] lg:hidden"
+                    >
+                      展开其余 {report.patterns.length - 2} 个格局
+                    </button>
+                  )}
+                </>
               ) : (
                 <div className="zw-panel p-4 text-xs text-[color:var(--zw-text-3,#64748b)]">
                   本盘未单独标出典型吉格标签，以十二宫主星组合与四化配置综合解读为主。
@@ -510,7 +540,7 @@ function ZiweiResultView({
             />
 
             {/* 主体:星盘 + 右侧面板。DOM 顺序为 星盘 → 右栏 → 模块 → 宫断语：
-                窄屏下右栏紧跟星盘（点宫格后 1 屏内见解读），xl 起按显式行列恢复左右分栏 */}
+                窄屏下右栏紧跟星盘（点宫格后 1 屏内见解读），xl 起按显式行列恢复左右分栏（1024–1279 带左侧导航时宫卡只剩 98px，底部行放不下） */}
             <div className="grid grid-cols-12 gap-4 sm:gap-6">
               {/* 星盘网格 */}
               <div className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-1">
@@ -524,18 +554,17 @@ function ZiweiResultView({
               {/* 右侧面板(桌面端吸附跟随滚动) */}
               <div
                 ref={panelRef}
-                className="col-span-12 xl:col-span-4 xl:col-start-9 xl:row-start-1 xl:row-span-3 xl:self-start xl:sticky xl:top-0"
+                className="col-span-12 xl:col-span-4 xl:col-start-9 xl:row-start-1 xl:row-span-3 xl:self-start xl:sticky xl:top-4"
               >
                 <RightPanel
-                  tab={tab}
+                  tab={panelTab}
                   activePalaceLabel={activePalaceLabel}
                   activeAnalysis={activeAnalysis}
                   chartData={chartData}
-                  timeline={timeline}
                   relations={relations}
                   streaming={false}
                   onTabChange={onTabChange}
-                  onAsk={onAsk}
+                  onPalaceLabelChange={onPalaceLabelChange}
                 />
               </div>
 
@@ -552,13 +581,17 @@ function ZiweiResultView({
               <div data-testid="ziwei-palace-analysis" className="col-span-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-8 xl:col-start-1 xl:row-start-3">
                 {palaceAnalyses.map((pa) => (
                   <article key={pa.label} data-palace={pa.label} className="zw-card p-4">
-                    <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label}宫</h3>
+                    <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label === '命宫' ? '命宫' : `${pa.label}宫`}</h3>
                     {pa.borrowed && (
                       <p className="zw-text-3 mt-1 text-xs">空宫借对宫（{pa.borrowed.oppositeLabel}）星曜：{pa.borrowed.stars.join('、')}</p>
                     )}
-                    <p className="zw-text-2 mt-2 text-xs leading-relaxed">{pa.summary}</p>
+                    <p className="zw-text-2 mt-2 text-sm leading-relaxed">{pa.summary}</p>
                     {(pa.cautions?.length ?? 0) > 0 && (
-                      <p className="zw-text-warn mt-2 text-xs">需留意：{pa.cautions!.slice(0, 1).join('')}</p>
+                      <ul className="zw-text-warn mt-2 space-y-1 text-sm leading-relaxed">
+                        {pa.cautions!.map((c, i) => (
+                          <li key={i}>{c.startsWith('需留意') ? c : `需留意：${c}`}</li>
+                        ))}
+                      </ul>
                     )}
                     <ZiweiAskChip
                       testId="ziwei-palace-ask"
@@ -573,20 +606,29 @@ function ZiweiResultView({
               </div>
             </div>
 
-            {/* 三年流年速览（含一键追问） */}
-            <section data-testid="ziwei-timeline-cards" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              {timeline.map((item) => (
-                <article key={item.year} className="zw-card p-4">
-                  <h3 className="zw-text-1 font-song text-sm font-bold">{item.year}年流年</h3>
-                  <p className="zw-text-3 mt-1 text-xs">{item.title}</p>
-                  <p className="zw-text-2 mt-2 line-clamp-3 text-xs leading-relaxed">{item.summary}</p>
-                  <ZiweiAskChip
-                    testId="ziwei-year-ask"
-                    label={`追问${item.year}年`}
-                    onClick={() => onAsk?.({ focusYear: item.year, question: `请详细分析我${item.year}年的流年走势与重点注意事项。` })}
-                  />
-                </article>
-              ))}
+            {/* 未来三年流年（摘要完整 + 机会/风险/行动 + 一键追问；右栏不再重复） */}
+            <section data-testid="ziwei-timeline-cards">
+              <div data-testid="ziwei-timeline" className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                {timeline.map((item) => (
+                  <article key={item.year} className="zw-card p-4">
+                    <h3 className="zw-text-1 font-heading text-sm font-bold">{item.year}年流年</h3>
+                    <p className="zw-text-3 mt-1 text-xs">{item.title}</p>
+                    <p className="zw-text-2 mt-2 text-sm leading-relaxed">{item.summary}</p>
+                    {item.detail && (
+                      <div className="mt-3 space-y-2">
+                        <DetailBox type="opportunities" title="机会" items={item.detail.opportunities} />
+                        <DetailBox type="risks" title="风险" items={item.detail.risks} />
+                        <DetailBox type="actions" title="行动" items={item.detail.actions} />
+                      </div>
+                    )}
+                    <ZiweiAskChip
+                      testId="ziwei-year-ask"
+                      label={`追问${item.year}年`}
+                      onClick={() => onAsk?.({ focusYear: item.year, question: `请详细分析我${item.year}年的流年走势与重点注意事项。` })}
+                    />
+                  </article>
+                ))}
+              </div>
             </section>
 
             {/* 免责声明 */}
@@ -599,15 +641,20 @@ function ZiweiResultView({
 }
 
 
-function PatternCard({ pattern }: { pattern: ZiweiPattern }) {
+function PatternCard({ pattern, hiddenOnMobile = false }: { pattern: ZiweiPattern; hiddenOnMobile?: boolean }) {
+  const excellent = pattern.level === 'excellent';
   return (
-    <article data-testid="ziwei-pattern-card" data-pattern-name={pattern.name} className="zw-card relative overflow-hidden p-5">
+    <article
+      data-testid="ziwei-pattern-card"
+      data-pattern-name={pattern.name}
+      className={cn('zw-card relative overflow-hidden p-4', hiddenOnMobile && 'hidden lg:block')}
+    >
       <span className="zw-gold-divider-soft" aria-hidden />
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="zw-text-gold font-song text-base font-bold sm:text-lg">{pattern.name}</h2>
-        <span className="zw-violet-badge text-[11px]">{pattern.level === 'excellent' ? '上格' : '吉格'}</span>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="zw-text-gold font-heading text-base font-bold">{pattern.name}</h2>
+        <span className={cn('text-[11px]', excellent ? 'zw-gold-badge' : 'zw-violet-badge')}>{excellent ? '上格' : '吉格'}</span>
       </div>
-      <div className="space-y-2.5 text-xs leading-relaxed">
+      <div className="space-y-2 text-sm leading-relaxed">
         <p className="zw-text-2"><span className="zw-text-1 font-semibold">成立条件：</span>{pattern.condition}</p>
         {pattern.bonus.length > 0 && (
           <div>
@@ -617,8 +664,8 @@ function PatternCard({ pattern }: { pattern: ZiweiPattern }) {
             </ul>
           </div>
         )}
-        <p className="zw-text-3"><span className="zw-text-1 font-semibold">破格提示：</span>{pattern.breakHint}</p>
-        <p className="zw-text-4 border-t border-[color:var(--zw-border-subtle)] pt-2 text-[11px]">出处：{pattern.source}</p>
+        <p className="zw-text-2"><span className="zw-text-1 font-semibold">破格提示：</span>{pattern.breakHint}</p>
+        <p className="zw-text-3 border-t border-[color:var(--zw-border-subtle)] pt-2 text-[11px]">出处：{pattern.source}</p>
       </div>
     </article>
   );
@@ -702,14 +749,14 @@ function parseBullet(text: string): { label: string; content: string } {
 }
 
 /** 统一渲染优势和建议（兼容新格式 advantages/suggestions 和旧格式 bullets） */
-function renderAdvantagesAndSuggestions(data: DestinyModule, accentColor: string) {
+function renderAdvantagesAndSuggestions(data: DestinyModule) {
   // 新格式优先：各取 1 条，与设计图一致
   if (data.advantages?.length || data.suggestions?.length) {
     return (
       <div className="mt-3 space-y-1.5">
         {data.advantages?.slice(0, 1).map((text, i) => (
           <p key={`adv-${i}`} className="zw-text-2b mt-3 text-sm leading-relaxed">
-            <span className="font-bold" style={{ color: accentColor }}>
+            <span className="zw-text-1 font-semibold">
               优势：
             </span>
             {text}
@@ -717,7 +764,7 @@ function renderAdvantagesAndSuggestions(data: DestinyModule, accentColor: string
         ))}
         {data.suggestions?.slice(0, 1).map((text, i) => (
           <p key={`sug-${i}`} className="zw-text-2b text-sm leading-relaxed">
-            <span className="font-bold" style={{ color: accentColor }}>
+            <span className="zw-text-1 font-semibold">
               建议：
             </span>
             {text}
@@ -741,7 +788,7 @@ function renderAdvantagesAndSuggestions(data: DestinyModule, accentColor: string
             <p key={i} className="zw-text-2b text-sm leading-relaxed">
               {p.label ? (
                 <>
-                  <span className="font-bold" style={{ color: accentColor }}>
+                  <span className="zw-text-1 font-semibold">
                     {p.label}：
                   </span>
                   {p.content}
@@ -763,7 +810,7 @@ function renderAdvantagesAndSuggestions(data: DestinyModule, accentColor: string
       <div className="mt-3 space-y-1.5">
         {advantages.map((text, i) => (
           <p key={`adv-${i}`} className="zw-text-2 relative z-10 mt-3 text-sm leading-relaxed">
-            <span className="font-bold" style={{ color: accentColor }}>
+            <span className="zw-text-1 font-semibold">
               优势：
             </span>
             {text}
@@ -771,7 +818,7 @@ function renderAdvantagesAndSuggestions(data: DestinyModule, accentColor: string
         ))}
         {suggestions.map((text, i) => (
           <p key={`sug-${i}`} className="zw-text-2 relative z-10 text-sm leading-relaxed">
-            <span className="font-bold" style={{ color: accentColor }}>
+            <span className="zw-text-1 font-semibold">
               建议：
             </span>
             {text}
@@ -838,20 +885,14 @@ function ModuleCards({
                   }}
                   strokeWidth={2}
                 />
-                <span
-                  className="relative z-10 font-song text-sm font-bold"
-                  style={{ color: item.accentVar.solid }}
-                >
+                <span className="zw-text-1 relative z-10 font-heading text-sm font-bold">
                   {item.label}
                 </span>
               </div>
 
               {/* 宫位描述(副标题)——仅当 title 不等于模块名时显示,避免重复 */}
               {item.data.title && item.data.title !== item.label && (
-                <div
-                  className="relative z-10 mb-2 font-song text-sm font-bold"
-                  style={{ color: item.accentVar.solid }}
-                >
+                <div className="zw-text-2 relative z-10 mb-2 font-heading text-sm font-bold">
                   {item.data.title}
                 </div>
               )}
@@ -860,7 +901,7 @@ function ModuleCards({
               <p className="zw-text-2 relative z-10 text-sm leading-relaxed">{item.data.summary}</p>
 
               {/* 优势 / 建议 分行展示(各最多 1 条,与设计图一致) */}
-              {renderAdvantagesAndSuggestions(item.data, item.accentVar.solid)}
+              {renderAdvantagesAndSuggestions(item.data)}
             </>
           ) : streaming ? (
             <ModuleSkeleton label={item.label} accentA15={item.accentVar.a15} />
@@ -910,7 +951,7 @@ function ModuleEmpty({
         >
           <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: accent }} />
         </span>
-        <span className="font-song text-sm font-bold" style={{ color: accent }}>
+        <span className="zw-text-1 font-heading text-sm font-bold">
           {label}
         </span>
       </div>
@@ -926,11 +967,10 @@ type RightPanelProps = {
   activePalaceLabel: string;
   activeAnalysis: ZiweiPalaceAnalysis | undefined;
   chartData: ZiweiChartData;
-  timeline: unknown[];
   relations: unknown;
   streaming: boolean;
   onTabChange: (tab: PanelTab) => void;
-  onAsk?: (launch: ZiweiFollowUpLaunch) => void;
+  onPalaceLabelChange: (label: string) => void;
 };
 
 function RightPanel({
@@ -938,11 +978,10 @@ function RightPanel({
   activePalaceLabel,
   activeAnalysis,
   chartData,
-  timeline,
   relations,
   streaming,
   onTabChange,
-  onAsk,
+  onPalaceLabelChange,
 }: RightPanelProps) {
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
   return (
@@ -951,7 +990,7 @@ function RightPanel({
         panelClass,
         // 桌面端面板高度自适应可视区（100vh 减去工作区 p-6 的上下内边距），吸附后与左侧导航上下齐平；
         // 内容更长时交给内部滚动区，避免按内容高度收短后面板下方留出大片空白
-        'flex flex-col overflow-hidden xl:h-[calc(100vh-3rem)]'
+        'flex flex-col overflow-hidden lg:h-[calc(100dvh-6rem)]'
       )}
     >
       <span className="zw-gold-divider" aria-hidden />
@@ -991,7 +1030,7 @@ function RightPanel({
               tabIndex={active ? 0 : -1}
               onClick={() => onTabChange(option.key)}
               className={cn(
-                'relative rounded-t-lg px-3 pb-3 pt-4 font-song text-[13px] font-bold transition-colors duration-200',
+                'relative rounded-t-lg px-3 pb-3 pt-4 font-heading text-[13px] font-bold transition-colors duration-200',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)]',
                 active ? 'zw-text-gold' : 'zw-text-3 zw-text-3-hover'
               )}
@@ -1015,9 +1054,9 @@ function RightPanel({
             activePalaceLabel={activePalaceLabel}
             chartData={chartData}
             streaming={streaming}
+            onPalaceLabelChange={onPalaceLabelChange}
           />
         )}
-        {tab === 'timeline' && <TimelineTab timeline={timeline} streaming={streaming} onAskYear={onAsk ? (year: number) => onAsk({ focusYear: year, question: `请分析我${year}年流年运势的重点与应对建议。` }) : undefined} />}
         {tab === 'relations' && <RelationsTab relations={relations} streaming={streaming} />}
         {tab === 'glossary' && <GlossaryTab chartData={chartData} />}
       </div>
@@ -1025,18 +1064,33 @@ function RightPanel({
   );
 }
 
-// ─── 命理总论标签页（结构化 6 层折叠面板） ───
+/** 三方四正里的可点宫名：点击切换当前宫位 */
+function PalaceLink({ name, onSelect }: { name: string; onSelect: (label: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(name)}
+      className="zw-text-violet-soft min-h-11 rounded-lg px-2 text-sm font-semibold underline decoration-dotted underline-offset-4 hover:bg-[color:var(--zw-violet-a10)]"
+    >
+      {name}
+    </button>
+  );
+}
+
+// ─── 宫位详解标签页（结构化折叠面板） ───
 
 function OverviewTab({
   activeAnalysis,
   activePalaceLabel,
   chartData,
   streaming,
+  onPalaceLabelChange,
 }: {
   activeAnalysis?: ZiweiPalaceAnalysis & { cautions?: string[]; borrowed?: { oppositeLabel: string; stars: string[] } };
   activePalaceLabel: string;
   chartData: ZiweiChartData;
   streaming: boolean;
+  onPalaceLabelChange: (label: string) => void;
 }) {
   const summary = activeAnalysis?.summary;
   const suggestions = activeAnalysis?.suggestions ?? [];
@@ -1087,31 +1141,36 @@ function OverviewTab({
 
   return (
     <div className="space-y-3">
-      <div className="zw-text-gold font-song text-xs font-bold tracking-wide">
+      <div className="zw-text-gold font-heading text-xs font-bold tracking-wide">
         当前宫位 · {activePalaceLabel}
       </div>
-      <div className="zw-text-1 font-song text-base font-bold">紫微格局深度解析</div>
 
-      <details open className={cn(detailPanelClass, 'border-l-4 border-l-emerald-400')}>
+      <details open className={detailPanelClass}>
         <summary className={cn(summaryClass, 'zw-text-pos')}>宫位概述</summary>
         <p className="zw-text-2b mt-2 text-sm leading-relaxed">{summary || summaryFallback}</p>
       </details>
 
-      <details className={cn(detailPanelClass, 'border-l-4 border-l-sky-400')}>
+      <details className={detailPanelClass}>
         <summary className={cn(summaryClass, 'zw-text-info')}>主星格局</summary>
         <div className="mt-2 space-y-1.5">
           {mainStars.length > 0 ? (
-            mainStars.map((s) => (
-              <div key={s.name} className="flex items-center gap-2 text-sm">
-                <span className="zw-text-1b font-song font-bold">{s.name}</span>
-                {s.brightness && (
-                  <span className="zw-text-3 text-xs font-bold">[{s.brightness}]</span>
-                )}
-                <span className="zw-text-4 text-xs">{getStarTypeLabel(s.type)}</span>
-              </div>
-            ))
+            mainStars.map((s) => {
+              const starNote = getGlossary(s.name, chartData);
+              return (
+                <div key={s.name} className="text-sm">
+                  <div className="flex items-center gap-2">
+                    <span className="zw-text-1b font-song font-bold">{s.name}</span>
+                    {s.brightness && (
+                      <span className="zw-text-3 text-xs font-bold">[{s.brightness}]</span>
+                    )}
+                    <span className="zw-text-3 text-xs">{getStarTypeLabel(s.type)}</span>
+                  </div>
+                  {starNote && <p className="zw-text-2 mt-0.5 text-xs leading-relaxed">{starNote}</p>}
+                </div>
+              );
+            })
           ) : (
-            <p className="zw-text-4 text-xs">
+            <p className="zw-text-3 text-xs">
               本宫无主星，借对宫（{activeAnalysis?.borrowed?.oppositeLabel || ''}）星曜为用
               {activeAnalysis?.borrowed?.stars?.length ? `：${activeAnalysis.borrowed.stars.join('、')}` : ''}
             </p>
@@ -1119,12 +1178,12 @@ function OverviewTab({
         </div>
       </details>
 
-      <details className={cn(detailPanelClass, 'border-l-4 border-l-blue-400')}>
+      <details className={detailPanelClass}>
         <summary className={cn(summaryClass, 'zw-text-info2')}>辅煞影响</summary>
         <div className="mt-2 space-y-2">
           {(softStars.length > 0 || minorSoft.length > 0) && (
             <div>
-              <div className="zw-text-info mb-1 text-[10px] font-bold">吉星 / 辅星</div>
+              <div className="zw-text-info mb-1 text-[11px] font-bold">吉星 / 辅星</div>
               <div className="flex flex-wrap gap-1.5">
                 {[...softStars, ...minorSoft].map((s) => (
                   <span
@@ -1133,7 +1192,7 @@ function OverviewTab({
                   >
                     {s.name}
                     {s.brightness && (
-                      <span className="ml-0.5 text-[9px] opacity-60">[{s.brightness}]</span>
+                      <span className="ml-0.5 text-[11px] opacity-70">[{s.brightness}]</span>
                     )}
                   </span>
                 ))}
@@ -1142,7 +1201,7 @@ function OverviewTab({
           )}
           {(toughStars.length > 0 || minorTough.length > 0) && (
             <div>
-              <div className="zw-text-danger mb-1 text-[10px] font-bold">煞星 / 忌星</div>
+              <div className="zw-text-danger mb-1 text-[11px] font-bold">煞星 / 忌星</div>
               <div className="flex flex-wrap gap-1.5">
                 {[...toughStars, ...minorTough].map((s) => (
                   <span
@@ -1151,7 +1210,7 @@ function OverviewTab({
                   >
                     {s.name}
                     {s.brightness && (
-                      <span className="ml-0.5 text-[9px] opacity-60">[{s.brightness}]</span>
+                      <span className="ml-0.5 text-[11px] opacity-70">[{s.brightness}]</span>
                     )}
                   </span>
                 ))}
@@ -1161,18 +1220,18 @@ function OverviewTab({
           {softStars.length === 0 &&
             minorSoft.length === 0 &&
             toughStars.length === 0 &&
-            minorTough.length === 0 && <p className="zw-text-4 text-xs">暂无辅煞星曜影响</p>}
+            minorTough.length === 0 && <p className="zw-text-3 text-xs">暂无辅煞星曜影响</p>}
         </div>
       </details>
 
-      <details className={cn(detailPanelClass, 'border-l-4 border-l-violet-400')}>
+      <details className={detailPanelClass}>
         <summary className={cn(summaryClass, 'zw-text-violet-soft')}>四化分析</summary>
         <div className="mt-2 space-y-1.5">
           {sihuaItems.map((item) => {
             const isInCurrentPalace = item.palaceName === activePalaceLabel;
             return (
               <div key={item.label} className="flex items-center gap-2 text-xs">
-                <span className="zw-text-1b min-w-[3em] font-song font-bold">{item.label}</span>
+                <span className="zw-text-1b min-w-[3em] font-heading font-bold">{item.label}</span>
                 <span className="zw-text-2b">{item.star || '—'}</span>
                 {item.palaceName && (
                   <span
@@ -1182,7 +1241,7 @@ function OverviewTab({
                   </span>
                 )}
                 {isInCurrentPalace && (
-                  <span className="zw-text-violet-soft rounded bg-[color:var(--zw-violet-deep-a15)] px-1.5 py-px text-[9px] font-bold">
+                  <span className="zw-text-violet-soft rounded bg-[color:var(--zw-violet-deep-a15)] px-1.5 py-px text-[11px] font-bold">
                     入本宫
                   </span>
                 )}
@@ -1192,45 +1251,45 @@ function OverviewTab({
         </div>
       </details>
 
-      <details className={cn(detailPanelClass, 'border-l-4 border-l-amber-400')}>
+      <details className={detailPanelClass}>
         <summary className={cn(summaryClass, 'zw-text-warn')}>三方四正联动</summary>
         <div className="zw-text-2b mt-2 text-sm">
           {tripartite ? (
             <div className="space-y-1">
+              <p className="zw-text-3 text-xs">与本宫相互照应的三个宫位，点宫名可切换查看。</p>
               <div className="flex items-center gap-2">
-                <span className="zw-text-1b min-w-[3em] font-song text-xs font-bold">对宫</span>
-                <span className="zw-text-3">{tripartite.opposite}</span>
+                <span className="zw-text-1b min-w-[3em] font-heading text-xs font-bold">对宫</span>
+                <PalaceLink name={tripartite.opposite} onSelect={onPalaceLabelChange} />
               </div>
               <div className="flex items-center gap-2">
-                <span className="zw-text-1b min-w-[3em] font-song text-xs font-bold">三合</span>
-                <span className="zw-text-3">
-                  {tripartite.tri[0]} · {tripartite.tri[1]}
-                </span>
+                <span className="zw-text-1b min-w-[3em] font-heading text-xs font-bold">三合</span>
+                <PalaceLink name={tripartite.tri[0]} onSelect={onPalaceLabelChange} />
+                <PalaceLink name={tripartite.tri[1]} onSelect={onPalaceLabelChange} />
               </div>
             </div>
           ) : (
-            <p className="zw-text-4 text-xs">暂无三方四正数据</p>
+            <p className="zw-text-3 text-xs">暂无三方四正数据</p>
           )}
         </div>
       </details>
 
       {((activeAnalysis as { cautions?: string[] } | undefined)?.cautions?.length ?? 0) > 0 && (
-        <details open data-testid="ziwei-palace-cautions" className={cn(detailPanelClass, 'border-l-4 border-l-amber-400')}>
+        <details open data-testid="ziwei-palace-cautions" className={detailPanelClass}>
           <summary className={cn(summaryClass, 'zw-text-warn')}>需留意</summary>
           <ul className="mt-2 space-y-1.5">
             {((activeAnalysis as { cautions?: string[] } | undefined)?.cautions ?? []).map((item, i) => (
-              <li key={i} className="zw-text-2b text-xs leading-relaxed">{item}</li>
+              <li key={i} className="zw-text-2b text-sm leading-relaxed">{item}</li>
             ))}
           </ul>
         </details>
       )}
 
       {suggestions.length > 0 && (
-        <details open className={cn(detailPanelClass, 'border-l-4 border-l-emerald-400')}>
+        <details open className={detailPanelClass}>
           <summary className={cn(summaryClass, 'zw-text-pos')}>行动建议</summary>
           <ul className="mt-2 space-y-1.5">
             {suggestions.map((item, i) => (
-              <li key={i} className="zw-text-2b flex items-start gap-2 text-xs">
+              <li key={i} className="zw-text-2b flex items-start gap-2 text-sm">
                 <span className="mt-0.5 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-emerald-400" />
                 <span>{item}</span>
               </li>
@@ -1285,69 +1344,6 @@ function getStarTypeLabel(type: string): string {
   return map[type] ?? type;
 }
 
-// ─── 大限流年标签页 ───
-
-function TimelineTab({ timeline, streaming, onAskYear }: { timeline: unknown[]; streaming: boolean; onAskYear?: (year: number) => void }) {
-  const items = timeline as Array<{
-    year?: number;
-    title?: string;
-    summary?: string;
-    detail?: { opportunities?: string[]; risks?: string[]; actions?: string[] };
-  }>;
-
-  if (items.length === 0) {
-    // 流式结束后仍无数据(服务端降级)时显示空态,不再空转骨架屏
-    if (!streaming) {
-      return (
-        <div className={cn(detailPanelClass, 'p-4 text-center')}>
-          <p className="zw-text-4 text-xs leading-relaxed">
-            本次解析未生成大限流年内容，可查看命理总论与星曜百科
-          </p>
-        </div>
-      );
-    }
-    return (
-      <div className="space-y-3">
-        {Array.from({ length: 3 }).map((_, i) => (
-          <div key={i} className={cn(detailPanelClass, 'p-4')}>
-            <div className="zw-skeleton h-3 w-16 animate-pulse rounded" />
-            <div className="zw-skeleton mt-2 h-4 w-28 animate-pulse rounded" />
-            <div className="zw-skeleton-soft mt-2 h-3 w-full animate-pulse rounded" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-3" data-testid="ziwei-timeline">
-      {items.map((item, idx) => (
-        <details key={item.year ?? idx} open className={cn(detailPanelClass, 'p-4')}>
-          <summary className={cn(summaryClass, 'py-0 sm:py-0')}>
-            <div className="zw-text-3 text-xs">{item.year}年</div>
-            <div className="zw-text-1 mt-1 font-song text-sm font-bold">{item.title}</div>
-            <p className="zw-text-2b mt-1 text-xs">{item.summary}</p>
-          </summary>
-          {item.detail && (
-            <div className="mt-3 space-y-2">
-              <DetailBox type="opportunities" title="机会" items={item.detail.opportunities} />
-              <DetailBox type="risks" title="风险" items={item.detail.risks} />
-              <DetailBox type="actions" title="行动" items={item.detail.actions} />
-            </div>
-          )}
-          {onAskYear && typeof item.year === 'number' && (
-            <ZiweiAskChip
-              testId="ziwei-timeline-tab-ask"
-              label={`追问 ${item.year} 年`}
-              onClick={() => onAskYear(item.year!)}
-            />
-          )}
-        </details>
-      ))}
-    </div>
-  );
-}
-
 function DetailBox({
   type,
   title,
@@ -1399,30 +1395,30 @@ function RelationsTab({ relations, streaming }: { relations: unknown; streaming:
   // 流式结束后仍无内容时给出明确缺省文案,避免「请稍候」空等
   const summaryFallback = streaming
     ? 'AI 正在分析您的六亲缘分,请稍候…'
-    : '本次解析未生成六亲缘分内容,可查看命理总论与大限流年';
+    : '本次解析未生成六亲缘分内容，可查看宫位详解与星曜百科';
 
   return (
     <div data-testid="ziwei-relations" className="space-y-3">
-      <div className="zw-text-1 font-song text-base font-bold">六亲关系建议</div>
+      <div className="zw-text-1 font-heading text-base font-bold">六亲关系建议</div>
       <p className="zw-text-2b text-sm leading-relaxed">{data?.summary || summaryFallback}</p>
 
       <DetailSection
         type="opportunities"
         title="关系机遇"
         items={data?.opportunities}
-        fallback="六亲关系分析定稿后将在此显示。"
+        fallback="暂无关系机遇提示，与家人朋友按日常节奏相处即可。"
       />
       <DetailSection
         type="risks"
         title="注意事项"
         items={data?.risks}
-        fallback="关系风险分析定稿后将在此显示。"
+        fallback="暂无特别需要留意的相处风险。"
       />
       <DetailSection
         type="actions"
         title="相处建议"
         items={data?.actions}
-        fallback="行动建议定稿后将在此显示。"
+        fallback="暂无额外相处建议，保持平常心就好。"
       />
     </div>
   );
@@ -1552,21 +1548,21 @@ function StarItem({
             {star.name}
           </span>
         </GlossaryTooltip>
-        <span className="zw-text-3 rounded-md bg-[color:var(--zw-surface-4)] px-1.5 py-px text-[10px]">
+        <span className="zw-text-3 rounded-md bg-[color:var(--zw-surface-4)] px-1.5 py-px text-[11px]">
           {typeLabel[star.type] ?? star.type}
         </span>
         {star.brightness && (
-          <span className="zw-text-3 text-[10px]">
+          <span className="zw-text-3 text-[11px]">
             亮度：<span className={`font-bold ${brightnessColor}`}>{star.brightness}</span>
           </span>
         )}
       </div>
       {/* 小白友好：宫位 + 影响描述 */}
       <div className="mt-1.5 flex items-center gap-1.5">
-        <span className="zw-text-violet-soft rounded bg-[color:var(--zw-violet-a10)] px-1.5 py-px text-[10px] font-medium">
+        <span className="zw-text-violet-soft rounded bg-[color:var(--zw-violet-a10)] px-1.5 py-px text-[11px] font-medium">
           {star.palaceName}宫
         </span>
-        <span className="zw-text-4 text-[10px]">{influence}</span>
+        <span className="zw-text-4 text-[11px]">{influence}</span>
       </div>
     </button>
   );
@@ -1591,12 +1587,12 @@ function StarIntroDialog({
         )}
       >
         <span className="zw-gold-divider-soft" aria-hidden />
-        <DialogTitle className="zw-text-1 font-song text-base font-bold">星曜入门指南</DialogTitle>
+        <DialogTitle className="zw-text-1 font-heading text-base font-bold">星曜入门指南</DialogTitle>
         <DialogDescription className="sr-only">紫微斗数星曜基础知识介绍</DialogDescription>
 
         <div className="zw-text-2b mt-2 space-y-5 text-sm">
           <section>
-            <h4 className="zw-text-1b mb-2 font-song text-sm font-bold">什么是星曜？</h4>
+            <h4 className="zw-text-1b mb-2 font-heading text-sm font-bold">什么是星曜？</h4>
             <p className="leading-relaxed">
               星曜就像你命盘里的「性格演员」，每颗星都有自己独特的脾气和本领。
               它们分布在你人生的不同领域（事业、感情、健康等），决定了你在这些方面的天生倾向。
@@ -1605,7 +1601,7 @@ function StarIntroDialog({
 
           {/* 十四主星分类 */}
           <section>
-            <h4 className="zw-text-1b mb-2 font-song text-sm font-bold">十四主星的四大类型</h4>
+            <h4 className="zw-text-1b mb-2 font-heading text-sm font-bold">十四主星的四大类型</h4>
             <div className="space-y-2">
               <div className="rounded-lg bg-[color:var(--zw-acc-personality-a08)] p-2.5">
                 <div className="text-xs font-bold" style={{ color: 'var(--zw-acc-personality)' }}>
@@ -1630,7 +1626,7 @@ function StarIntroDialog({
 
           {/* 庙旺落陷白话解释 */}
           <section>
-            <h4 className="zw-text-1b mb-2 font-song text-sm font-bold">亮度是什么意思？</h4>
+            <h4 className="zw-text-1b mb-2 font-heading text-sm font-bold">亮度是什么意思？</h4>
             <p className="mb-2 text-xs leading-relaxed">
               亮度代表一颗星在你命盘中的「发挥状态」，就像演员是否演对了角色：
             </p>
@@ -1665,7 +1661,7 @@ function StarIntroDialog({
 
           {/* 宫位白话解释 */}
           <section>
-            <h4 className="zw-text-1b mb-2 font-song text-sm font-bold">十二宫是什么？</h4>
+            <h4 className="zw-text-1b mb-2 font-heading text-sm font-bold">十二宫是什么？</h4>
             <p className="text-xs leading-relaxed">
               十二宫位就像人生的十二个房间，每个房间负责一个方面的事情。
               比如「财帛宫」管赚钱理财，「夫妻宫」管感情婚姻，「官禄宫」管事业发展。
@@ -1688,7 +1684,7 @@ function StarGuideCard({ onOpenHelp }: { onOpenHelp: () => void }) {
           <Sparkles className="zw-text-violet-soft h-4 w-4" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="zw-text-1 font-song text-sm font-bold">小白一分钟看懂星曜</div>
+          <div className="zw-text-1 font-heading text-sm font-bold">小白一分钟看懂星曜</div>
           <p className="zw-text-3 mt-2 text-xs leading-relaxed">
             星曜就像你命盘里的「性格演员」，每颗星都有自己独特的脾气和本领。
             它们分布在你人生的不同领域（事业、感情、健康等），决定了你在这些方面的天生倾向。
@@ -1800,13 +1796,13 @@ function GlossaryTab({ chartData }: { chartData: ZiweiChartData }) {
   return (
     <div
       ref={scrollRef}
-      className="relative -mr-1 h-full overflow-y-auto custom-scrollbar ziwei-night-scrollbar pr-1"
+      className="relative -mr-1 pr-1"
     >
       {/* 标题与搜索 */}
       <div className="zw-sticky-head sticky top-0 z-10 rounded-lg p-2">
         <div className="mb-2 flex items-end justify-between">
           <div>
-            <div className="zw-text-1 font-song text-base font-bold">命盘星曜详解</div>
+            <div className="zw-text-1 font-heading text-base font-bold">命盘星曜详解</div>
             <p className="zw-text-3 mt-1 text-xs">
               点击星曜查看详细解释，也可点击命盘中的星曜名称跳转
             </p>
@@ -1845,8 +1841,8 @@ function GlossaryTab({ chartData }: { chartData: ZiweiChartData }) {
           <div key={group.key}>
             <div className="mb-2.5 flex items-center gap-2">
               <span className={`text-xs ${group.color}`}>{group.icon}</span>
-              <span className="zw-text-1b font-song text-sm font-bold">{group.label}</span>
-              <span className="zw-text-4 text-[10px]">（共{group.items.length}颗）</span>
+              <span className="zw-text-1b font-heading text-sm font-bold">{group.label}</span>
+              <span className="zw-text-4 text-[11px]">（共{group.items.length}颗）</span>
             </div>
 
             {group.items.length === 0 ? (

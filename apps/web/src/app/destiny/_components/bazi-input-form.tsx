@@ -65,7 +65,7 @@ const inputClass = cn(
 );
 
 const segmentListClass = cn(
-  'grid h-11 grid-cols-2 rounded-xl border border-slate-200/50 bg-white/40 p-1',
+  'grid grid-cols-2 rounded-xl border border-slate-200/50 bg-white/40 p-1',
   'shadow-[0_1px_2px_0_rgba(0,0,0,0.03)] backdrop-blur-md backdrop-saturate-150',
   'dark:border-white/10 dark:bg-slate-900/40'
 );
@@ -289,7 +289,7 @@ export function BaziInputForm({
                       disabled={submitting}
                       onClick={() => onChange('gender', item.value as 'male' | 'female')}
                       className={cn(
-                        'relative flex items-center justify-center rounded-lg text-sm font-semibold outline-none select-none transition-colors duration-200 active:scale-[0.97]',
+                        'relative flex min-h-11 items-center justify-center rounded-lg text-sm font-semibold outline-none select-none transition-colors duration-200 active:scale-[0.97]',
                         active
                           ? 'text-blue-600 dark:text-blue-400'
                           : 'text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-slate-100'
@@ -339,7 +339,7 @@ export function BaziInputForm({
                       disabled={submitting}
                       onClick={() => onChange('calendarType', item.value as 'lunar' | 'solar')}
                       className={cn(
-                        'relative flex items-center justify-center rounded-lg text-sm font-semibold outline-none select-none transition-colors duration-200 active:scale-[0.97]',
+                        'relative flex min-h-11 items-center justify-center rounded-lg text-sm font-semibold outline-none select-none transition-colors duration-200 active:scale-[0.97]',
                         active
                           ? 'text-blue-600 dark:text-blue-400'
                           : 'text-slate-600 hover:text-slate-800 dark:text-slate-300 dark:hover:text-slate-100'
@@ -367,7 +367,7 @@ export function BaziInputForm({
                   onValueChange={(next) => handleYearChange(Number(next))}
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass} aria-labelledby={yearLabelId}>
+                  <SelectTrigger className={cn(inputClass, 'px-2 text-[13px] sm:px-3 sm:text-sm')} aria-labelledby={yearLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -387,7 +387,7 @@ export function BaziInputForm({
                   onValueChange={(next) => handleMonthChange(Number(next))}
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass} aria-labelledby={monthLabelId}>
+                  <SelectTrigger className={cn(inputClass, 'px-2 text-[13px] sm:px-3 sm:text-sm')} aria-labelledby={monthLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -409,7 +409,7 @@ export function BaziInputForm({
                   }
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass} aria-labelledby={dayLabelId}>
+                  <SelectTrigger className={cn(inputClass, 'px-2 text-[13px] sm:px-3 sm:text-sm')} aria-labelledby={dayLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>

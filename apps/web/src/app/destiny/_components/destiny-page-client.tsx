@@ -165,7 +165,7 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
                     type="button"
                     onClick={() => setActiveModule(tab.key)}
                     className={cn(
-                      'rounded-[999px] px-4 py-2 text-sm font-semibold transition-all duration-200',
+                      'min-h-11 rounded-[999px] px-4 py-2 text-sm font-semibold transition-all duration-200',
                       active
                         ? isResultNight
                           ? 'bg-[#A78BFA]/15 text-[#C4B5FD] shadow-[0_0_16px_rgba(139,92,246,0.25)]'

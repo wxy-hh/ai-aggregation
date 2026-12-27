@@ -284,7 +284,7 @@ function SihuaBadgeDot({ type }: { type: string }) {
   };
   return (
     <span
-      className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded border px-1 font-song text-[9px] font-bold ${styles[type] ?? 'zw-text-2b border-[color:var(--zw-border-15)] bg-[color:var(--zw-surface-3)]'}`}
+      className={`inline-flex h-4 min-w-[16px] items-center justify-center rounded border px-1 font-song text-[11px] font-bold ${styles[type] ?? 'zw-text-2b border-[color:var(--zw-border-15)] bg-[color:var(--zw-surface-3)]'}`}
     >
       {type}
     </span>
@@ -593,7 +593,7 @@ function PalaceCard({
           <span className={`text-xs font-bold ${getStemColor(palace.heavenlyStem)}`}>
             {palace.heavenlyStem}
           </span>
-          <span className="zw-text-5 text-[10px]">·</span>
+          <span className="zw-text-5 text-[11px]">·</span>
 
           {/* 宫位名:分组导向点 + 宋体 */}
           <span className="flex items-center gap-1 text-[13px]">
@@ -615,7 +615,7 @@ function PalaceCard({
 
           {/* 身宫标签 */}
           {isShen && (
-            <span className="zw-text-gold rounded-md border border-[color:var(--zw-gold-a40)] bg-[color:var(--zw-gold-a10)] px-1 py-px font-song text-[10px] font-bold">
+            <span className="zw-text-gold rounded-md border border-[color:var(--zw-gold-a40)] bg-[color:var(--zw-gold-a10)] px-1 py-px font-song text-[11px] font-bold">
               身宫
             </span>
           )}
@@ -623,11 +623,19 @@ function PalaceCard({
           {/* 来因宫徽章 */}
           {palace.isOriginalPalace && (
             <span
-              className="rounded border border-[color:var(--zw-acc-health-a30)] bg-[color:var(--zw-acc-health-a10)] px-1 py-px font-song text-[9px] font-bold"
+              className="rounded border border-[color:var(--zw-acc-health-a30)] bg-[color:var(--zw-acc-health-a10)] px-1 py-px font-song text-[11px] font-bold"
               style={{ color: 'var(--zw-acc-health)' }}
             >
               来因
             </span>
+          )}
+
+          {/* 当前大限 / 流年：与身宫、来因同列的徽章；放底部行会在窄宫卡里被裁掉 */}
+          {isCurrentDecade && (
+            <span className="zw-decade-active rounded-md px-1 py-px text-[11px] font-bold">当前大限</span>
+          )}
+          {isYearPalace && (
+            <span className="zw-text-violet-soft rounded-md bg-[color:var(--zw-violet-a10)] px-1 py-px text-[11px] font-bold">流年</span>
           )}
 
           {/* 四化徽章 */}
@@ -654,7 +662,7 @@ function PalaceCard({
               {dominantStar!.name}
             </GlossaryTooltip>
           ) : (
-            <span className="zw-text-4 text-base font-medium italic">
+            <span className="zw-text-3 text-base font-medium">
               {oppositePalace ? `借${oppositePalace.name}` : '空宫'}
             </span>
           )}
@@ -662,7 +670,7 @@ function PalaceCard({
 
         {/* 亮度标注 */}
         {dominantStar?.brightness && (
-          <span className={`ml-1 text-[10px] font-bold ${getBrightnessColor(dominantStar.brightness)}`}>
+          <span className={`ml-1 text-[11px] font-bold ${getBrightnessColor(dominantStar.brightness)}`}>
             [{dominantStar.brightness}]
           </span>
         )}
@@ -671,12 +679,12 @@ function PalaceCard({
 
         {/* 其他主星 */}
         {mainStars.length > 1 && (
-          <div className="zw-text-2b mt-0.5 break-words text-[10px] leading-snug line-clamp-1">
+          <div className="zw-text-2b mt-0.5 break-words text-[11px] leading-snug line-clamp-1">
             {mainStars.slice(1, 3).map((s) => (
               <span key={s.name} className="mr-1.5">
                 {s.name}
                 {s.brightness && (
-                  <span className={`text-[8px] ${getBrightnessColor(s.brightness)}`}>[{s.brightness}]</span>
+                  <span className={`text-[11px] ${getBrightnessColor(s.brightness)}`}>[{s.brightness}]</span>
                 )}
               </span>
             ))}
@@ -685,13 +693,13 @@ function PalaceCard({
 
         {/* 空宫借星详情 */}
         {!hasMainStar && borrowedStars && borrowedStars.length > 0 && (
-          <div className="zw-text-3 mt-0.5 text-[10px]">
+          <div className="zw-text-3 mt-0.5 text-[11px]">
             <span className="zw-text-4">→ </span>
             {borrowedStars.slice(0, 1).map((s) => (
               <span key={s.name}>
-                <span className={`opacity-70 ${getStarColor(s.name)}`}>{s.name}</span>
+                <span className={getStarColor(s.name)}>{s.name}</span>
                 {s.brightness && (
-                  <span className={`text-[8px] opacity-70 ${getBrightnessColor(s.brightness)}`}>
+                  <span className={`text-[11px] ${getBrightnessColor(s.brightness)}`}>
                     [{s.brightness}]
                   </span>
                 )}
@@ -702,28 +710,24 @@ function PalaceCard({
 
         {/* 辅星/煞星 */}
         {palace.minorStars.length > 0 && (
-          <div className="zw-text-3 mt-0.5 break-words text-[9px] leading-snug line-clamp-1">
+          <div className="zw-text-3 mt-0.5 break-words text-[11px] leading-snug line-clamp-1">
             {palace.minorStars.slice(0, 2).map((s) => s.name).join(' · ')}
           </div>
         )}
       </div>
 
-      {/* 底部:地支 + 大限年龄 */}
-      <div className="relative z-10 pointer-events-none mt-2 flex items-center justify-between gap-2">
+      {/* 底部:地支 + 大限年龄（当前大限、流年徽章在顶部行，这一行在窄宫卡里也放得下） */}
+      <div className="relative z-10 pointer-events-none mt-2 flex items-center justify-between gap-1">
         <span className="zw-text-2b font-song text-xs font-medium">
           {palace.earthlyBranch}
         </span>
         <span
           className={[
-            'rounded-md px-1.5 py-px text-[10px] transition-colors',
-            isCurrentDecade ? 'zw-decade-active' : 'zw-text-4',
+            'shrink-0 whitespace-nowrap rounded-md px-1 py-px text-[11px] transition-colors',
+            isCurrentDecade ? 'zw-decade-active' : 'zw-text-3',
           ].join(' ')}
         >
-          {formatStageRange(palace)}
-          {isCurrentDecade && <span className="ml-1">· 当前大限</span>}
-          {isYearPalace && (
-            <span className="zw-text-violet-soft ml-1 font-bold">· 流年</span>
-          )}
+          {palace.stageRange[0]}-{palace.stageRange[1]}岁
         </span>
       </div>
     </article>
@@ -744,7 +748,7 @@ function CenterPanel({
   allPalaces: ZiweiChartPalace[];
 }) {
   const shellClass = [
-    'order-first col-span-2 sm:order-none sm:col-start-2 sm:col-span-2 sm:row-start-2 sm:row-span-2',
+    'order-first col-span-2 md:order-none md:col-start-2 md:col-span-2 md:row-start-2 md:row-span-2',
     'zw-center-shell p-4',
   ].join(' ');
 
@@ -825,15 +829,15 @@ function CenterPanel({
           {/* 底部信息条 */}
           <div className="zw-stat-bar grid grid-cols-3 gap-2 rounded-2xl p-2.5 text-left">
             <div>
-              <div className="zw-text-3 text-[10px] font-semibold">命宫</div>
+              <div className="zw-text-3 text-[11px] font-semibold">命宫</div>
               <div className="zw-text-1b font-song text-xs font-bold">{chart.soulPalaceBranch}</div>
             </div>
             <div>
-              <div className="zw-text-3 text-[10px] font-semibold">身宫</div>
+              <div className="zw-text-3 text-[11px] font-semibold">身宫</div>
               <div className="zw-text-1b font-song text-xs font-bold">{chart.bodyPalaceBranch}</div>
             </div>
             <div>
-              <div className="zw-text-3 text-[10px] font-semibold">主星数</div>
+              <div className="zw-text-3 text-[11px] font-semibold">主星数</div>
               <div className="zw-text-1b font-song text-xs font-bold">{totalMajorStars} 颗</div>
             </div>
           </div>
@@ -848,6 +852,10 @@ function CenterPanel({
   );
   const sihuaBadges = getSihuaBadges(activePalace, chart);
   const tripartite = getTripartite(activePalace.name);
+  const oppositePalace = getOppositePalace(activePalace.name, allPalaces);
+  const borrowedStars = oppositePalace?.majorStars.filter(
+    (s) => s.type === 'major' || s.type === 'lucun' || s.type === 'tianma',
+  );
 
   return (
     <div className={shellClass} style={enterStyle}>
@@ -874,7 +882,7 @@ function CenterPanel({
               <div key={s.name} className="flex items-center gap-1">
                 <span className={`font-song text-sm font-bold ${getStarColor(s.name)}`}>{s.name}</span>
                 {s.brightness && (
-                  <span className={`text-[10px] font-bold ${getBrightnessColor(s.brightness)}`}>
+                  <span className={`text-[11px] font-bold ${getBrightnessColor(s.brightness)}`}>
                     [{s.brightness}]
                   </span>
                 )}
@@ -882,7 +890,23 @@ function CenterPanel({
             ))}
           </div>
         ) : (
-          <div className="zw-text-4 my-3 text-sm italic">空宫(借对宫星曜)</div>
+          <div className="my-3">
+            <div className="zw-text-3 text-xs">
+              空宫 · 借对宫{oppositePalace?.name ?? ''}星曜
+            </div>
+            {borrowedStars && borrowedStars.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2">
+                {borrowedStars.slice(0, 3).map((s) => (
+                  <div key={s.name} className="flex items-center gap-1">
+                    <span className={`font-song text-sm font-bold ${getStarColor(s.name)}`}>{s.name}</span>
+                    {s.brightness && (
+                      <span className={`text-[11px] font-bold ${getBrightnessColor(s.brightness)}`}>[{s.brightness}]</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
 
         <div className="zw-stat-bar space-y-2 rounded-2xl p-2.5 text-left">
@@ -894,7 +918,7 @@ function CenterPanel({
           {/* 四化指示 */}
           {sihuaBadges.length > 0 && (
             <div className="flex items-center gap-1">
-              <span className="zw-text-3 text-[10px]">四化:</span>
+              <span className="zw-text-3 text-[11px]">四化:</span>
               {sihuaBadges.map((b) => (
                 <SihuaBadgeDot key={b} type={b} />
               ))}
@@ -903,16 +927,18 @@ function CenterPanel({
 
           {/* 三方四正 */}
           {tripartite && (
-            <div className="zw-text-3 text-[10px]">
-              三方四正:
-              <span className="zw-text-2b font-song">
-                {tripartite.tri[0]} · {tripartite.tri[1]} · {tripartite.opposite}
-              </span>
+            <div className="zw-text-3 space-y-0.5 text-[11px]">
+              <div>
+                对宫：<span className="zw-text-2b font-song">{tripartite.opposite}</span>
+              </div>
+              <div>
+                三合：<span className="zw-text-2b font-song">{tripartite.tri[0]} · {tripartite.tri[1]}</span>
+              </div>
             </div>
           )}
 
           {/* 天干地支 */}
-          <div className="zw-text-3 font-song text-[10px]">
+          <div className="zw-text-3 font-song text-[11px]">
             {activePalace.heavenlyStem}{activePalace.earthlyBranch}
           </div>
         </div>
@@ -960,7 +986,7 @@ export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect }: Pr
       <span className="zw-gold-divider" aria-hidden />
       <div
         ref={gridRef}
-        className="relative grid grid-cols-2 auto-rows-[minmax(150px,auto)] gap-3 sm:grid-cols-4 sm:grid-rows-4 sm:auto-rows-auto"
+        className="relative grid grid-cols-2 auto-rows-[minmax(150px,auto)] gap-3 md:grid-cols-4 md:grid-rows-4 md:auto-rows-auto"
       >
         {/* 三方四正星轨连线(仅桌面端 4×4 阵型下渲染) */}
         {!isMobile && (

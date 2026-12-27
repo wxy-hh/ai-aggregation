@@ -71,7 +71,13 @@ export function ZiweiThemeToggle() {
         onClick={handleToggle}
         aria-label={label}
         title={label}
-        className={cn('zw-gold-btn gap-1.5', showInvite && 'zw-invite-pulse')}
+        className={cn(
+          'flex min-h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-4 text-sm font-semibold',
+          'border border-[color:var(--zw-border-20)] bg-[color:var(--zw-surface-3)] text-[color:var(--zw-text-1b)] transition-colors duration-200',
+          'hover:border-[color:var(--zw-violet-a50)]',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)] focus-visible:ring-offset-2',
+          showInvite && 'zw-invite-pulse'
+        )}
       >
         <Icon className="h-4 w-4" strokeWidth={2} />
         <span className="hidden sm:inline">{isNight ? '白昼' : '夜幕观星'}</span>
@@ -92,7 +98,7 @@ export function ZiweiThemeToggle() {
               borderTop: '1px solid var(--zw-gold-a20)',
             }}
           />
-          <span className="zw-text-gold font-song font-bold">试试夜幕观星</span>
+          <span className="zw-text-gold font-heading font-bold">试试夜幕观星</span>
           <span className="zw-text-2">，沉浸查看星盘</span>
         </div>
       )}

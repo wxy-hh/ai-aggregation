@@ -277,3 +277,77 @@ describe('Post-Review F1 回归：禁出凶名与古文引文', () => {
     expect(foundCard).toBeGreaterThan(0);
   }, 120000);
 });
+
+describe('第②档 D4：吉格文案按格名定制', () => {
+  const GENERIC_CONDITION = '星曜在命财官三方形成良性会照，相关宫位得到吉星扶持。';
+  const GENERIC_BONUS = '保持专注投入，吉星的优势更容易变成实际成果。';
+  const GENERIC_BREAKING = '当前盘有破格因素提示：关键细节多复核、避免冲动拍板可缓解。';
+
+  it('真实盘面：每张吉格卡都不落通用兜底，同盘内没有两张卡讲同一句', () => {
+    let cards = 0;
+    for (let y = 1976; y <= 1995; y++) {
+      for (const m of [1, 4, 7, 10]) {
+        for (const h of [3, 9, 15, 21]) {
+          const { astrolabe } = computeZiweiAstrolabeAndChart({
+            name: '文案', gender: 'female', calendarType: 'solar',
+            birthDate: { year: y, month: m, day: 18 }, birthTime: { hour: String(h).padStart(2, '0'), minute: '30' },
+            location: { name: '北京', lat: 39.9, lon: 116.4 },
+          });
+          const { patterns } = detectAndAdapt(astrolabe);
+          const conditions = new Set<string>();
+          const bonuses = new Set<string>();
+          const breakHints = new Set<string>();
+          for (const p of patterns) {
+            cards += 1;
+            expect(p.condition, `${p.name} 成立条件落兜底`).not.toBe(GENERIC_CONDITION);
+            expect(p.bonus.join(''), `${p.name} 加分项落兜底`).not.toBe(GENERIC_BONUS);
+            expect(p.bonus.join(''), `${p.name} 加分项落兜底`).not.toContain('命盘会照吉星条件齐备');
+            expect(p.breakHint, `${p.name} 破格提示落兜底`).not.toBe(GENERIC_BREAKING);
+            expect(conditions.has(p.condition), `同盘撞句（成立条件）：${p.name}`).toBe(false);
+            expect(bonuses.has(p.bonus.join('')), `同盘撞句（加分项）：${p.name}`).toBe(false);
+            expect(breakHints.has(p.breakHint), `同盘撞句（破格提示）：${p.name}`).toBe(false);
+            conditions.add(p.condition);
+            bonuses.add(p.bonus.join(''));
+            breakHints.add(p.breakHint);
+            for (const w of FORBIDDEN_WORDS) {
+              expect(p.condition.includes(w), `${p.name} 成立条件含禁用词 ${w}`).toBe(false);
+              expect(p.bonus.join('').includes(w), `${p.name} 加分项含禁用词 ${w}`).toBe(false);
+              expect(p.breakHint.includes(w), `${p.name} 破格提示含禁用词 ${w}`).toBe(false);
+            }
+          }
+        }
+      }
+    }
+    expect(cards).toBeGreaterThan(200);
+  }, 120000);
+
+  it('十天干化禄入命：每颗化禄星都有按星定制的文案，不落通用兜底', () => {
+    // 1984 甲起逐年换天干，十天干各化一禄
+    const expected: Record<number, string> = {
+      1984: '廉贞', 1985: '天机', 1986: '天同', 1987: '太阴', 1988: '贪狼',
+      1989: '武曲', 1990: '太阳', 1991: '巨门', 1992: '天梁', 1993: '破军',
+    };
+    for (const [yearText, star] of Object.entries(expected)) {
+      const year = Number(yearText);
+      let hit: ReturnType<typeof detectAndAdapt>['patterns'][number] | undefined;
+      for (let m = 1; m <= 12 && !hit; m++) {
+        for (const d of [1, 15]) {
+          for (let h = 0; h < 24 && !hit; h += 2) {
+            const { astrolabe } = computeZiweiAstrolabeAndChart({
+              name: '化禄', gender: 'male', calendarType: 'solar',
+              birthDate: { year, month: m, day: d }, birthTime: { hour: String(h).padStart(2, '0'), minute: '00' },
+              location: { name: '北京', lat: 39.9, lon: 116.4 },
+            });
+            hit = detectAndAdapt(astrolabe).patterns.find((p) => p.name === `${star}化禄入命`);
+          }
+          if (hit) break;
+        }
+      }
+      expect(hit?.name, `${year} 年应能扫到「${star}化禄入命」`).toBe(`${star}化禄入命`);
+      expect(hit!.condition).toContain(`${star}化禄入坐命宫`);
+      expect(hit!.condition).not.toBe(GENERIC_CONDITION);
+      expect(hit!.bonus.join('')).not.toBe(GENERIC_BONUS);
+      expect(hit!.breakHint).not.toBe(GENERIC_BREAKING);
+    }
+  }, 120000);
+});

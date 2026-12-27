@@ -96,7 +96,7 @@ export function ZiweiChartHeader({ chart, name, gender, onSelectPalace }: Props)
           {/* 真太阳时修正:折叠为信息 chip,避免占用整行 */}
           {chart.solarCorrection && (
             <details className="group mt-3.5 inline-block max-w-full">
-              <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-[color:var(--zw-info-a20)] bg-[color:var(--zw-info-a06)] px-3 py-1 text-[11px] text-[color:var(--zw-info-dim)] transition-colors hover:border-[color:var(--zw-info-a35)] [&::-webkit-details-marker]:hidden">
+              <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-full sm:min-h-0 border border-[color:var(--zw-info-a20)] bg-[color:var(--zw-info-a06)] px-3 py-1 text-[11px] text-[color:var(--zw-info-dim)] transition-colors hover:border-[color:var(--zw-info-a35)] [&::-webkit-details-marker]:hidden">
                 <Info className="h-3 w-3" strokeWidth={2} />
                 <span data-testid="time-correction-summary">
                   {correctionChipLabel(chart.solarCorrection)}
@@ -118,7 +118,7 @@ export function ZiweiChartHeader({ chart, name, gender, onSelectPalace }: Props)
           <div className="absolute inset-0 rounded-full border-[1.5px] border-[color:var(--zw-cinnabar-a60)]" />
           <div className="absolute inset-[5px] rounded-full border border-[color:var(--zw-cinnabar-a30)]" />
           <div className="text-center font-song">
-            <div className="text-[9px] tracking-[0.2em] text-[color:var(--zw-cinnabar-a70)]">五行局</div>
+            <div className="text-[11px] tracking-[0.1em] text-[color:var(--zw-cinnabar-a70)]">五行局</div>
             <div className="mt-0.5 text-[13px] font-bold leading-none text-[color:var(--zw-cinnabar-text)]">
               {chart.fiveElementsClass || '—'}
             </div>
@@ -161,7 +161,7 @@ function SihuaSeal({
         <span className="font-song font-bold">{label}</span>
       </GlossaryTooltip>
       <span className="font-song opacity-80">{star || '—'}</span>
-      {palaceName && <span className="text-[10px] opacity-55">({palaceName})</span>}
+      {palaceName && <span className="text-[11px] opacity-90">({palaceName})</span>}
     </>
   );
 

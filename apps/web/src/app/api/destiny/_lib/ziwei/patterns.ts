@@ -93,7 +93,7 @@ const AUSPICIOUS_COPY: Record<string, { condition: string; bonusHint: string; br
   廉贞天相格: { condition: '廉贞与天相同守或相会，原则性与协调手腕兼具。', bonusHint: '适合制度明确又需要人际斡旋的岗位。', breakHint: '注意人情往来与公私边界，避免卷入是非。' },
   武曲七杀: { condition: '武曲与七杀形成刚强组合，决断力强、执行雷厉风行。', bonusHint: '目标明确时攻坚克难效率很高。', breakHint: '刚硬过强时容易忽略团队情绪，学会沟通缓冲。' },
   天同天梁格: { condition: '天同与天梁相会，温和包容与原则担当相辅相成。', bonusHint: '在人文服务、协调管理类岗位容易获得信任。', breakHint: '过于求稳容易安逸，给自己设一点进取目标。' },
-  日月同宫: { condition: '太阳与太阴同守一宫，外显行动力与内在细腻度兼具。', bonusHint: '能看清大方向也不漏小细节，适合综合管理类事务。', breakHint: '两星亮度一明一暗时，状态容易随环境起伏。' },
+  日月同宫: { condition: '太阳与太阴在丑宫或未宫同守一宫，明朗外显与细腻内敛同在一处。', bonusHint: '能看清大方向也不漏小细节，适合综合管理类事务。', breakHint: '两星亮度一明一暗时，状态容易随环境起伏。' },
   日月夹命: { condition: '太阳与太阴在命宫两侧相邻夹辅，得到环境与手足朋友的帮衬。', bonusHint: '做事容易有左右逢源的支持力量。', breakHint: '两星若处落陷之位，夹辅之力会减弱。' },
   巨日同宫: { condition: '巨门与太阳同宫或三方相会，口才思辨配光明磊落的表达力。', bonusHint: '靠专业讲解、教学、谈判或公开表达容易建立名气。', breakHint: '说话太直时留意语气分寸，避免无意伤人。' },
   石中隐玉: { condition: '巨门在特定得地宫位暗藏才学，属于先沉潜后发光的结构。', bonusHint: '年轻时多积累硬本领，中后期专业口碑渐显。', breakHint: '急于辩解或锋芒外露时，反而容易掩盖才华。' },
@@ -121,7 +121,78 @@ const AUSPICIOUS_COPY: Record<string, { condition: string; bonusHint: string; br
   化科入命: { condition: '生年化科入坐命宫，自身重体面与专业口碑，容易给人可靠好印象。', bonusHint: '多展示作品与专业见解，名声自然积累。', breakHint: '少在意虚名标签，专注真实能力成长。' },
   化科入身: { condition: '生年化科在身宫，后天发展中个人声誉与贵人评价加分。', bonusHint: '在需要信任背书的行业更有优势。', breakHint: '把口碑落在每次交付的细节里。' },
   禄存守身加会: { condition: '禄存与吉星相照，财务安全感稳步提升。', bonusHint: '长期主义最适合你。', breakHint: '保持理性消费即可。' },
+  // ── 《全书》定贵局 / 定富局严格判定的 21 格（原落通用兜底，现按格名定制）──
+  坐贵向贵: { condition: '天魁与天钺一颗坐命宫、一颗在对宫照应，贵人星一坐一拱。', bonusHint: '遇到关键节点容易得到长辈或前辈的实质帮助。', breakHint: '对宫贵人在外，遇到难题别闷头自己扛，主动开口请教更容易打开思路。' },
+  七杀朝斗: { condition: '七杀守命，且命宫落在子、寅、午或申宫，冲劲与决断力有发挥空间。', bonusHint: '适合承担有难度、需要拍板的任务，越有挑战越能出状态。', breakHint: '锋芒太露时容易四面树敌，重要决定先听一圈意见。' },
+  日月夹财: { condition: '武曲守命宫或财帛宫，太阴在前一宫、太阳在后一宫相夹。', bonusHint: '赚钱靠务实执行，主业收入之外也容易遇到资源与贵人的帮衬。', breakHint: '容易把他人的帮衬当成理所当然，涉及利益分配时先主动把账算清。' },
+  辅弼拱主: { condition: '紫微守命，左辅与右弼同宫、夹辅或在三方来会。', bonusHint: '紫微坐命本有统筹意识，左右手齐备时更适合把大目标拆给合适的人。', breakHint: '有人分担执行时，也要留一个敢提反对意见的人，别只听顺耳话。' },
+  日出扶桑: { condition: '太阳在卯宫，命宫或官禄宫同在卯宫，光明磊落的特质更明显。', bonusHint: '在公开表达、专业服务类事务上更容易被看见。', breakHint: '表现亮眼时容易把别人的期待都扛上身，学会把部分责任分给搭档。' },
+  紫府朝垣: { condition: '命宫在寅或申，紫微与天府同宫坐命，帝星与库星同守。', bonusHint: '既有统筹全局的意识，也有守成积累的耐心。', breakHint: '稳重过头容易错过窗口，该出手时别只等万全。' },
+  日月照璧: { condition: '太阳与太阴同在田宅宫，居家与置业方面有明暗两重助力。', bonusHint: '适合把精力放在家庭空间与长期资产的打理上。', breakHint: '居家事务上别只顾大体面，细节与现金流更要留心。' },
+  日月同临: { condition: '太阳与太阴同守命宫，你既有往前冲的劲头，也有体察细节的耐心。', bonusHint: '在需要自己拿主意、又要照顾搭档感受的合作里，更容易被人托付事情。', breakHint: '别为了兼顾两头把自己绷得太紧，重要决定先放一晚再拍板。' },
+  日月并明: { condition: '太阳在巳宫、太阴在酉宫，且命宫落在巳宫或酉宫。', bonusHint: '名声与实质容易两头兼顾，适合靠专业口碑立足。', breakHint: '两星各在一方时助力偏分散，专注一件事更容易做出成果。' },
+  巨机居卯: { condition: '巨门与天机同在卯宫守命，思辨口才与机谋策划同宫。', bonusHint: '靠分析、策划与表达吃饭的岗位最能发挥长处。', breakHint: '口才太好容易变成争辩，表达时多留三分余地。' },
+  月落亥宫: { condition: '太阴在亥宫守命，内敛细腻与筹划能力在命宫得地。', bonusHint: '适合需要耐心、审美与长期筹划的工作。', breakHint: '容易把情绪压在心底，找信任的人聊一聊比独自消化更稳。' },
+  金灿光辉: { condition: '太阳单守命宫且命在午宫，光明外显的特质最为鲜明。', bonusHint: '在需要露面、主导与照亮他人的场合容易出彩。', breakHint: '一直处在聚光灯下容易疲惫，给自己留一段不被打扰的时间。' },
+  武曲守垣: { condition: '武曲守命于卯宫，做事重实效、讲执行的特质更鲜明。', bonusHint: '做事讲效率与结果，适合靠硬本事立足。', breakHint: '过于讲求效率时容易忽略人情，沟通上多留一分柔和。' },
+  权禄生逢: { condition: '命宫同时坐化权与化禄，且两星都不落陷，担当与财禄同来。', bonusHint: '有主导事务的意愿，也有实际资源可以调动。', breakHint: '权柄与资源都在手里时容易揽事过多，学会分权与授权。' },
+  月生沧海: { condition: '太阴在子宫守田宅宫，居家与内在安定感有依托。', bonusHint: '家庭空间与长期积累方面容易有稳定的好结果。', breakHint: '把安定看得太重时容易保守，适度给自己一点新尝试。' },
+  科权禄拱: { condition: '化禄、化权、化科同会命宫三方四正，资源、决断与口碑彼此呼应。', bonusHint: '在跨部门协作或争取外部支持时，更容易拿到实质资源与话语空间。', breakHint: '资源、话语权与好名声别全抓在自己手里，把出风头的环节分给搭档更长久。' },
+  明禄暗禄: { condition: '禄存守命宫，对宫又有化禄来照，明暗两重财禄相会。', bonusHint: '自己守得住基本盘，也常有外部合作或新机会主动找上门。', breakHint: '外面的机会一多容易分心折腾，先守好手头稳定收入再考虑扩展。' },
+  禄马佩印: { condition: '天马守命，禄存或化禄同宫或紧随其后，天相也同宫坐守。', bonusHint: '动中求财的机会较多，适合奔走、外派与跨地域的事务。', breakHint: '奔波太多时容易顾此失彼，出行与变动前先留备选方案。' },
+  科明暗禄: { condition: '命宫坐化科，对宫有禄存来照，名声与财禄互相衬托。', bonusHint: '专业口碑容易带来实际的收益，适合靠信誉做事。', breakHint: '名声与收益未必同步到账，别为撑场面提前透支。' },
+  贪火相逢: { condition: '贪狼与火星同宫守命，且两星都处在庙旺的亮度。', bonusHint: '热情与表现力容易被现场气氛带动，适合需要人气与互动的工作。', breakHint: '熟人局里一拍即合容易直接投钱，合伙投入前先把规则与退出条件写清。' },
+  财禄夹马: { condition: '天马守命，武曲与禄存在前后两宫相夹，行动与财禄互相带动。', bonusHint: '在走动与变动中更容易遇到赚钱的机会。', breakHint: '变动频繁时财务容易失焦，重要收支留好记录。' },
 };
+
+/** 「X化禄入命」文案（按化禄星生成；十天干各化一星，参考判定只给格名不给星性） */
+const HUA_LU_RU_MING_COPY: Record<string, { trait: string; bonusHint: string; breakHint: string }> = {
+  廉贞: { trait: '秩序感与企图心同在，做事讲原则也有目标', bonusHint: '在制度明确的环境里容易把目标落到实处', breakHint: '情绪起伏时容易钻牛角尖，先冷处理再决定' },
+  天机: { trait: '思路活、点子多，善于谋划与变通', bonusHint: '适合策划、分析与需要快速反应的工作', breakHint: '想法太多容易迟迟不动手，先定一个最小动作' },
+  天同: { trait: '温和随和，人缘与福气偏厚', bonusHint: '在协调、服务类事务上容易得到好感', breakHint: '容易安于舒服的节奏而推迟正事，先给本周定一件必完成的小事' },
+  太阴: { trait: '细腻内敛，善于筹划与积累', bonusHint: '适合需要耐心、审美与长期积累的领域', breakHint: '筹划得太细容易迟迟不敢投入，有七成把握就可以先小步试一试' },
+  贪狼: { trait: '多才多艺，社交与应酬能力突出', bonusHint: '人脉与才艺容易带来实际机会', breakHint: '人脉广不等于每局都要到，饭局应酬先挑对主业有帮助的几场' },
+  武曲: { trait: '务实果断，执行力与理财意识强', bonusHint: '靠硬本事与实业经营更容易见到回报', breakHint: '算得太精容易伤人情，合作上多留余地' },
+  太阳: { trait: '光明外显，热情且愿意付出', bonusHint: '乐于分享资源与机会，在需要带头聚人气的场合更容易打开局面', breakHint: '付出多时容易忽略自己，先照顾好自身状态' },
+  巨门: { trait: '口才与思辨突出，善于分析与表达', bonusHint: '靠咨询、谈判或专业内容输出，更容易把口才转成实际收益', breakHint: '表达太直容易引发争议，注意语气与场合' },
+  天梁: { trait: '原则感强，有长辈缘与照顾他人的倾向', bonusHint: '在需要把关、顾问与带人的角色上更合适', breakHint: '替人兜底太多容易累，先分清责任边界' },
+  破军: { trait: '开创与变革的劲头足，敢于打破旧局面', bonusHint: '在需要破局与重建的事务上容易做出成绩', breakHint: '变动太猛时容易伤及既有积累，动之前留后手' },
+};
+
+/** 命中破格因素时的专属提示（按格名；参考库的破格短语含古文与凶格名，不展示） */
+const BREAKING_COPY: Record<string, string> = {
+  府相朝垣: '本盘命宫或三方煞星偏重，守规矩时也容易急躁或卡壳，重要事先定个拍板期限。',
+  日月同宫: '本盘日月宫有煞星同坐，状态起伏时先把节奏放慢，别在低点做决定。',
+  武贪格: '本盘武贪宫带煞或遇空劫，投入前先设止损线与备用金，大开大合才可控。',
+  机月同梁: '本盘煞星偏重，思虑过多时给自己定一个行动截止时间，先做再调整。',
+  紫府同宫: '本盘紫府宫遇空劫或双煞，想得多、推进慢时先把目标拆小，一件件落地。',
+  火贪格: '本盘贪狼宫带煞或遇空劫，势头来得快去得也快，见好就收比追高更稳。',
+  铃贪格: '本盘铃贪宫带煞或遇空劫，酝酿后的爆发要留余地，重要决定避开情绪高点。',
+  双禄朝垣: '本盘命宫遇空劫，财禄容易来去匆匆，账目与储蓄更要自己盯紧。',
+  日月夹命: '本盘日月落陷，夹辅之力偏弱，重要事务别只靠外部助力，自己多走一步。',
+  阳梁昌禄: '本盘太阳落陷或三方煞重，付出未必立刻被看见，把成果落在可验证的作品上。',
+  君臣庆会: '本盘命宫三方四正会聚空劫星较多，贵人助力容易打折，关键事务先备好替代方案。',
+  明珠出海: '本盘三方四正煞星会照偏多，才华展示容易受干扰，先在熟悉的领域把口碑做实。',
+};
+
+/** 未定制破格提示时的兜底（理论上吉格不会走到这里，保留以防新增识别器漏配） */
+const GENERIC_BREAKING_COPY = '当前盘有破格因素提示：关键细节多复核、避免冲动拍板可缓解。';
+
+/** 取吉格文案：静态表 →「X化禄入命」按星生成 → null（交调用方兜底） */
+function auspiciousCopyFor(name: string): { condition: string; bonusHint: string; breakHint: string } | null {
+  const staticCopy = AUSPICIOUS_COPY[name];
+  if (staticCopy) return staticCopy;
+  const matched = /^(.+?)化禄入命$/.exec(name);
+  const huaLu = matched ? HUA_LU_RU_MING_COPY[matched[1]] : undefined;
+  if (matched && huaLu) {
+    return {
+      condition: `生年${matched[1]}化禄入坐命宫，${huaLu.trait}。`,
+      bonusHint: huaLu.bonusHint,
+      breakHint: huaLu.breakHint,
+    };
+  }
+  return null;
+}
 
 const GENERIC_GOOD_COPY = {
   condition: '星曜在命财官三方形成良性会照，相关宫位得到吉星扶持。',
@@ -177,7 +248,7 @@ export function detectAndAdapt(astrolabe: AstrolabeLike): AdaptedPatterns {
     // 一律不得作为吉格卡片展示，统一走下方 caution 分支转成宫位「需留意」现代提示。
     const disallowedPatternName = BANNED_AS_CARD_NAMES.has(h.name);
     if (!disallowedPatternName && (h.level === 'excellent' || h.level === 'good')) {
-      const copy = AUSPICIOUS_COPY[h.name] ?? { condition: GENERIC_GOOD_COPY.condition, bonusHint: h.conditions?.bonus?.length ? `命盘会照吉星条件齐备：共得 ${h.conditions.bonus.length} 项加成助力。` : GENERIC_GOOD_COPY.bonusHint, breakHint: GENERIC_GOOD_COPY.breakHint };
+      const copy = auspiciousCopyFor(h.name) ?? { condition: GENERIC_GOOD_COPY.condition, bonusHint: h.conditions?.bonus?.length ? `命盘会照吉星条件齐备：共得 ${h.conditions.bonus.length} 项加成助力。` : GENERIC_GOOD_COPY.bonusHint, breakHint: GENERIC_GOOD_COPY.breakHint };
       // bonus 文案必须全部原创：不直接引用参考库的 conditions.bonus（含「古书云」「武职大贵」等古文与旧词）
       const bonus = copy.bonusHint ? [copy.bonusHint] : [];
       patterns.push({
@@ -185,7 +256,7 @@ export function detectAndAdapt(astrolabe: AstrolabeLike): AdaptedPatterns {
         level: h.level,
         condition: copy.condition,
         bonus,
-        breakHint: h.conditions?.breaking?.length ? '当前盘有破格因素提示：关键细节多复核、避免冲动拍板可缓解。' : copy.breakHint,
+        breakHint: h.conditions?.breaking?.length ? (BREAKING_COPY[h.name] ?? GENERIC_BREAKING_COPY) : copy.breakHint,
         source: h.source || '紫微斗数传统格局整理（按星曜会照结构判定）',
         palaces: Array.from(new Set(h.palaces && h.palaces.length ? h.palaces : ['命宫'])),
       });
