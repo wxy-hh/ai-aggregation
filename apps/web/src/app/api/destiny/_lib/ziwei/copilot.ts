@@ -1,0 +1,310 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { lunarNewYearToSolarYmd } from '@repo/shared';
+import {
+  resolveModelConfig,
+  streamModel,
+  ModelConfigError,
+  ModelUpstreamError,
+  type ModelMessage,
+  type DestinyReportRequest,
+} from '@repo/shared';
+import { encodeChatSseEvent, SSE_HEADERS } from '@/lib/utils/sse';
+import { QuotaSession } from '@/lib/billing/quota-session';
+import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
+import { getBillingRequestId } from '@/lib/billing/request-id';
+import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
+import { computeZiweiAstrolabeAndChart } from '../ziwei-chart';
+import { ZiweiBirthRequestSchema } from './request-schema';
+
+export const ZIWEI_COPILOT_TIMEOUT_MS = 100000;
+
+export const ZiweiCopilotBodySchema = z.object({
+  discipline: z.literal('ziwei'),
+  question: z.string().trim().min(1, '问题不能为空').max(1000, '问题不能超过 1000 字'),
+  focusPalace: z.string().trim().min(1).max(12).optional(),
+  focusYear: z.number().int().min(1900).max(2200).optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().min(1, '历史内容不能为空').max(4000, '单条历史不能超过 4000 字'),
+      })
+    )
+    .max(20, '对话历史不能超过 20 条')
+    .optional()
+    .default([]),
+  // 生辰参数：兼容平铺（与排盘接口一致）或包在 birth 字段中
+  birth: ZiweiBirthRequestSchema.optional(),
+  name: z.string().trim().min(1).optional(),
+  gender: z.enum(['male', 'female']).optional(),
+  calendarType: z.enum(['lunar', 'solar']).optional(),
+  birthDate: ZiweiBirthRequestSchema.shape.birthDate.optional(),
+  birthTime: ZiweiBirthRequestSchema.shape.birthTime.optional(),
+  location: ZiweiBirthRequestSchema.shape.location.optional(),
+});
+
+export function parseZiweiBirthParams(
+  data: z.infer<typeof ZiweiCopilotBodySchema>
+): { ok: true; input: DestinyReportRequest } | { ok: false; response: Response } {
+  if (data.birth) return { ok: true, input: data.birth };
+  const parsed = ZiweiBirthRequestSchema.safeParse({
+    name: data.name,
+    gender: data.gender,
+    calendarType: data.calendarType ?? 'lunar',
+    birthDate: data.birthDate,
+    birthTime: data.birthTime,
+    location: data.location,
+  });
+  if (!parsed.success) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error: '请求参数错误',
+          details: parsed.error.errors.map((e) => ({ path: ['birth', ...e.path].join('.'), message: e.message })),
+        },
+        { status: 400 }
+      ),
+    };
+  }
+  return { ok: true, input: parsed.data };
+}
+
+type Astrolabe = ReturnType<typeof computeZiweiAstrolabeAndChart>['astrolabe'];
+
+/** 组装紫微追问消息：系统约束与盘面事实在前保持不变 → 历史按序追加 → 最新用户消息内嵌聚焦展开 */
+export function buildZiweiCopilotMessages(args: {
+  chartData: ReturnType<typeof computeZiweiAstrolabeAndChart>['chartData'];
+  astrolabe: Astrolabe;
+  question: string;
+  focusPalace?: string;
+  focusYear?: number;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}): ModelMessage[] {
+  const { chartData, astrolabe } = args;
+  const palaceSummary = chartData.palaces
+    .map((p) => {
+      const stars = p.majorStars.map((s) => `${s.name}${s.brightness ? `[${s.brightness}]` : ''}`).join('、') || '空宫（借对宫主星）';
+      return `${p.name}(${p.heavenlyStem}${p.earthlyBranch})${p.isBodyPalace ? '[身宫]' : ''}：${stars}`;
+    })
+    .join('；');
+
+  const sihuaText = `本命四化：${chartData.sihua.lu}化禄、${chartData.sihua.quan}化权、${chartData.sihua.ke}化科、${chartData.sihua.ji}化忌`;
+
+  const messages: ModelMessage[] = [
+    {
+      role: 'system',
+      content:
+        '你是专业的紫微斗数命理顾问。请严格基于下方提供的本命盘事实（已按出生地真太阳时排定）回答用户追问，不得脱离命盘编造星曜或四化，也不要引用未提供的他派口径。回答语气温暖、具体、可操作，结合用户所问宫位或流年的主星与四化展开，避免绝对化断语、医疗或投资承诺。本对话仅发生在当前页面会话内。',
+    },
+    {
+      role: 'user',
+      content: `【本命盘事实（服务端重算）】\n出生信息：${chartData.solarDate}（农历 ${chartData.lunarDate}）${chartData.time}（${chartData.timeRange}），生肖${chartData.zodiac}，五行局${chartData.fiveElementsClass}\n四柱：${chartData.chineseDate}\n命主/身主：${chartData.soul}/${chartData.body}；命宫地支${chartData.soulPalaceBranch}，身宫地支${chartData.bodyPalaceBranch}\n${sihuaText}\n十二宫：${palaceSummary}\n时间修正：${chartData.solarCorrection || '按原始时间'}`,
+    },
+    { role: 'assistant', content: '已收到你的紫微命盘事实。请告诉我你想了解的方向，我会围绕本命星曜与四化为你具体分析。' },
+  ];
+
+  for (const m of args.history ?? []) { // qa-mutate-ignore: history 为数组（truthy）或 undefined/null；仅在后三种 nullish 情况下触发 ?? 回退，|| 回退结果同为 []
+    messages.push({ role: m.role, content: m.content });
+  }
+
+  const focusBlocks: string[] = [];
+  if (args.focusPalace) {
+    const rawTarget = args.focusPalace.trim();
+    const aliasMap: Record<string, string> = { 交友: '仆役', 交友宫: '仆役', 奴仆: '仆役', 奴仆宫: '仆役' };
+    const shortTarget = aliasMap[rawTarget] ?? (rawTarget === '命宫' ? '命宫' : rawTarget.replace(/宫$/, '')); // qa-mutate-ignore: aliasMap 的值均为非空字符串 '仆役'，未命中时为 undefined 取右侧非空字符串，?? 与 || 结果恒等
+    const p = chartData.palaces.find((x) => x.name === rawTarget) ?? chartData.palaces.find((x) => x.name === shortTarget); // qa-mutate-ignore: Array.find 返回对象或 undefined，左侧为 undefined 时 ?? 与 || 取值恒等
+    if (p) {
+      const oppName = OPP_NAME[p.name] ?? ''; // qa-mutate-ignore: OPP_NAME 键完整覆盖全部十二宫名，p 已来自 palaces 标准宫位，缺键仅得 undefined 且此处恒非空串，?? 与 || 结果相同
+      const opp = chartData.palaces.find((x) => x.name === oppName);
+      const sihuaInPalace = (['lu', 'quan', 'ke', 'ji'] as const)
+        .filter((k) => [...p.majorStars, ...p.minorStars].some((s) => s.name === chartData.sihua[k]))
+        .map((k) => `${chartData.sihua[k]}化${k === 'lu' ? '禄' : k === 'quan' ? '权' : k === 'ke' ? '科' : '忌'}`);
+      focusBlocks.push(
+        `【用户本轮聚焦宫位】${p.name}（${p.heavenlyStem}${p.earthlyBranch}${p.isBodyPalace ? '，身宫所在' : ''}，大限虚岁${p.stageRange[0]}–${p.stageRange[1]}岁）：主星为${p.majorStars.map((s) => `${s.name}${s.brightness ? `（${s.brightness}）` : ''}`).join('、') || '空宫（借对宫' + oppName + '的' + (opp?.majorStars.map((s) => s.name).join('、') || '') + '）'}；辅煞星：${[...p.minorStars, ...p.adjectiveStars].map((s) => s.name).join('、') || '无'}。${sihuaInPalace.length ? `本宫引动本命四化：${sihuaInPalace.join('、')}。` : '本宫未直接坐生年四化。'}对宫为${oppName}。请围绕这一宫的重点展开回答。`
+      );
+    }
+  }
+
+  if (args.focusYear) {
+    // 若 focusYear 落在当月之后（阳历年份），按该农历年的正月初一取流年；iztro 按农历正月初一切换
+    const dateForYear = lunarNewYearToSolarYmd(args.focusYear);
+    const h = astrolabe.horoscope(dateForYear);
+    const palIdx = h.yearly.index;
+    const yearlyNames = h.yearly.palaceNames;
+    const lifeBranch = h.yearly.earthlyBranch;
+    const lifeNatalPalace = chartData.palaces.find((p) => p.earthlyBranch === lifeBranch);
+    const luStar = h.yearly.mutagen[0];
+    const jiStar = h.yearly.mutagen[3];
+    const luIdx = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === luStar));
+    const jiIdx = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === jiStar));
+    const lifePalaceObj = chartData.palaces.find((p) => p.earthlyBranch === lifeBranch);
+    const decRange = astrolabe.palaces[h.decadal.index >= 0 ? h.decadal.index : 0]?.decadal.range;
+    const decRangeText = decRange ? `虚岁${decRange[0]}–${decRange[1]}岁` : '';
+    focusBlocks.push(
+      `【用户本轮聚焦流年】${args.focusYear}农历年（干支 ${h.yearly.heavenlyStem}${h.yearly.earthlyBranch}）：流年命宫在${lifeBranch}（落本命${lifeNatalPalace?.name || '对应'}宫位${lifePalaceObj ? `，宫内主星 ${lifePalaceObj.majorStars.map((s) => s.name).join('、') || '空宫'}` : ''}），当前所处大限为${h.decadal.heavenlyStem}${h.decadal.earthlyBranch}大限${decRangeText ? `（${decRangeText}）` : ''}。流年四化：${luStar}化禄（落流年${luIdx >= 0 ? yearlyNames[luIdx] : '相关'}宫）、${h.yearly.mutagen[1]}化权、${h.yearly.mutagen[2]}化科、${jiStar}化忌（落流年${jiIdx >= 0 ? yearlyNames[jiIdx] : '相关'}宫）。请结合本命与流年四化互动展开回答。`
+    );
+  }
+
+  messages.push({
+    role: 'user',
+    content: focusBlocks.length > 0 ? `${focusBlocks.join('\n')}\n\n用户问题：${args.question}` : args.question,
+  });
+
+  return messages;
+}
+
+const OPP_NAME: Record<string, string> = {
+  命宫: '迁移', 兄弟: '仆役', 夫妻: '官禄', 子女: '田宅', 财帛: '福德', 疾厄: '父母',
+  迁移: '命宫', 仆役: '兄弟', 官禄: '夫妻', 田宅: '子女', 福德: '财帛', 父母: '疾厄',
+};
+
+export async function handleZiweiCopilot(
+  req: Request,
+  user: { id: string; role: string },
+  rawBody: unknown
+): Promise<Response> {
+  let session: QuotaSession | null = null;
+
+  try {
+    const parsed = ZiweiCopilotBodySchema.safeParse(rawBody);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: '请求参数错误',
+          details: parsed.error.errors.map((item) => ({ path: item.path.join('.'), message: item.message })),
+        },
+        { status: 400 }
+      );
+    }
+
+    const birthParsed = parseZiweiBirthParams(parsed.data);
+    if (!birthParsed.ok) return birthParsed.response;
+
+    let chartData: ReturnType<typeof computeZiweiAstrolabeAndChart>['chartData'];
+    let astrolabe: Astrolabe;
+    try {
+      const computed = computeZiweiAstrolabeAndChart(birthParsed.input);
+      chartData = computed.chartData;
+      astrolabe = computed.astrolabe;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '请检查生辰';
+      return NextResponse.json({ error: msg.includes('请检查生辰') ? msg : `排盘失败：${msg}` }, { status: 400 });
+    }
+
+    const config = resolveModelConfig();
+    const messages = buildZiweiCopilotMessages({
+      chartData,
+      astrolabe,
+      question: parsed.data.question,
+      focusPalace: parsed.data.focusPalace,
+      focusYear: parsed.data.focusYear,
+      history: parsed.data.history,
+    });
+
+    const requestId = getBillingRequestId(req, (rawBody ?? {}) as Record<string, unknown>);
+    session = await QuotaSession.reserve(
+      {
+        userId: user.id,
+        requestId,
+        feature: 'destiny',
+        provider: config.provider,
+        model: config.model,
+        messages,
+        maxOutputTokens: 2048,
+        metadata: {
+          discipline: 'ziwei',
+          questionLength: parsed.data.question.length,
+          focusPalace: parsed.data.focusPalace,
+          focusYear: parsed.data.focusYear,
+          historyCount: parsed.data.history.length,
+          stream: true,
+        },
+      },
+      user.role
+    );
+
+    const { control, wrap } = createQuotaStream({
+      context: {
+        requestId,
+        action: 'destiny-copilot',
+        endpoint: '/api/destiny/copilot',
+        userId: user.id,
+        feature: 'destiny',
+        provider: config.provider,
+        model: config.model,
+        metadata: { discipline: 'ziwei', questionLength: parsed.data.question.length, stream: true },
+      },
+      logLabel: 'destiny/copilot-ziwei',
+    });
+    control.bindSession(session);
+
+    const sourceStream = createZiweiCopilotStream({ config, messages, control });
+    return new Response(wrap(sourceStream), { headers: SSE_HEADERS });
+  } catch (error) {
+    if (session) {
+      await session.release({ reason: '紫微追问请求失败', meterType: 'tokens' });
+    }
+    if (error instanceof BillingError) return billingErrorResponse(error);
+    if (error instanceof ModelConfigError) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : '紫微追问失败，请稍后重试' },
+      { status: 500 }
+    );
+  }
+}
+
+function createZiweiCopilotStream(args: {
+  config: ReturnType<typeof resolveModelConfig>;
+  messages: ModelMessage[];
+  control: QuotaStreamControl;
+}): ReadableStream<Uint8Array> {
+  const { config, messages, control } = args;
+  const streamIterator = streamModel({
+    config,
+    messages,
+    temperature: 0.3,
+    timeoutMs: ZIWEI_COPILOT_TIMEOUT_MS,
+  })[Symbol.asyncIterator]();
+
+  let usagePayload: unknown = null;
+
+  return new ReadableStream<Uint8Array>({
+    async pull(streamController) {
+      try {
+        const { value: ev, done } = await streamIterator.next();
+        if (done) {
+          await control.finish({ outcome: 'success', usage: usagePayload });
+          streamController.close();
+          return;
+        }
+
+        if (ev.type === 'text-delta') {
+          control.appendOutputText(ev.text);
+          streamController.enqueue(encodeChatSseEvent({ type: 'text-delta', text: ev.text }));
+        } else if (ev.type === 'done') {
+          usagePayload = ev.rawUsage ?? usagePayload;
+          streamController.enqueue(encodeChatSseEvent({ type: 'done' }));
+        } else if (ev.type === 'error') {
+          throw new ModelUpstreamError(ev.error, 502);
+        }
+      } catch (error) {
+        const reason =
+          error instanceof Error && error.name === 'AbortError'
+            ? '追问超时，请稍后重试'
+            : '模型服务暂时不可用，请稍后重试';
+
+        streamController.enqueue(encodeChatSseEvent({ type: 'error', error: reason }));
+        streamController.enqueue(encodeChatSseEvent({ type: 'done' }));
+        await control.finish({ outcome: 'failed', reason });
+        streamController.close();
+      }
+    },
+    cancel() {
+      void streamIterator.return?.(undefined);
+    },
+  });
+}

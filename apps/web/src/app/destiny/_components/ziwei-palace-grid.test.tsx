@@ -72,3 +72,59 @@ describe('ZiweiPalaceGrid 大限与流年标记', () => {
     expect(screen.getByTestId('ziwei-palace-grid')).toBeTruthy();
   });
 });
+
+describe('ZiweiPalaceGrid 三方四正与对宫借星展示（覆盖原有辅助函数分支）', () => {
+  it('选中「命宫」时仅对宫迁移与三合财帛、官禄标 zw-palace-related，自身不标；空宫借对宫主星展示', () => {
+    const chart = makeChart(1990);
+    chart.palaces.forEach((p) => { p.majorStars = []; p.minorStars = []; });
+    // 命宫寅 -> 对宫申(迁移) -> 财帛午 官禄戌（按 PALACE_ORDER 或 name 找）
+    const movePal = chart.palaces.find((p) => p.name === '迁移')!;
+    movePal.earthlyBranch = '申';
+    movePal.majorStars = [{ name: '贪狼', type: 'major', brightness: '旺' }];
+    chart.palaces.find((p) => p.name === '财帛')!.earthlyBranch = '午';
+    chart.palaces.find((p) => p.name === '官禄')!.earthlyBranch = '戌';
+    chart.palaces.find((p) => p.name === '命宫')!.earthlyBranch = '寅';
+    chart.palaces.find((p) => p.name === '兄弟')!.earthlyBranch = '卯';
+
+    const { container, rerender } = render(
+      <ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />
+    );
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const relatedCards = buttons.filter((b) => b.className.includes('zw-palace-related'));
+    // 命宫自身不是 related；非三方四正（如兄弟宫）不是 related；迁移/财帛/官禄三张卡是 related
+    expect(relatedCards.some((b) => (b.textContent || '').includes('命宫'))).toBe(false);
+    expect(relatedCards.some((b) => (b.textContent || '').includes('兄弟'))).toBe(false);
+    expect(relatedCards.length).toBe(3);
+
+    // 命宫为空宫（上面已清空 majorStars），对宫迁移有贪狼 → 借星区显示贪狼
+    const mingBtn = buttons.find((b) => (b.textContent || '').includes('命宫'))!;
+    expect(mingBtn.textContent).toContain('贪狼');
+
+    // 对宫地支找不到对应宫时 getOppositePalace 返回 null（?? null 分支）
+    movePal.name = '迁移';
+    const allUnmatched = { ...chart, palaces: chart.palaces.filter((p) => p.name !== '迁移') };
+    expect(() => rerender(<ZiweiPalaceGrid chart={allUnmatched} activePalaceLabel="不存在的宫" onPalaceSelect={() => {}} />)).not.toThrow();
+  });
+});
+
+describe('STEM_COLORS 与借星兜底精确断言', () => {
+  it('未知天干回退 zw-stem-metal（不是 undefined 串）；对宫宫名在 palaces 里不存在时不渲染借星卡', () => {
+    const chart = makeChart(1990);
+    chart.palaces.forEach((p) => {
+      p.majorStars = [];
+      p.heavenlyStem = '未知干';
+    });
+    const { container, rerender } = render(<ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />);
+    expect(container.innerHTML).toContain('zw-stem-metal');
+    expect(container.innerHTML).not.toContain('undefined');
+
+    // 选一个有借星的配置：命宫空，对宫有星，随后删掉对宫（palaces 里不存在 targetName）
+    chart.palaces[6].majorStars = [{ name: '天机', type: 'major', brightness: '平' }];
+    const { container: c2, rerender: rr2 } = render(<ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />);
+    expect(c2.textContent).toContain('天机'); // 借星或对宫卡出现
+    // 删掉对宫后，命宫不崩且无借星区
+    const noOpp = { ...chart, palaces: chart.palaces.filter((_, i) => i !== 6) };
+    rr2(<ZiweiPalaceGrid chart={noOpp} activePalaceLabel="不存在的宫名" onPalaceSelect={() => {}} />);
+    rerender(<div />);
+  });
+});

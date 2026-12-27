@@ -59,3 +59,9 @@ export function getCurrentZiweiAgeAndYearBranch(
     yearBranch: BRANCHES.includes(zhi as (typeof BRANCHES)[number]) ? zhi : BRANCHES[((currentLunarYear - 4) % 12 + 12) % 12],
   };
 }
+
+/** 农历正月初一对应的公历日期字符串（YYYY-M-D，供排盘运限按正月初一切换流年使用） */
+export function lunarNewYearToSolarYmd(lunarYear: number): string {
+  const s = Lunar.fromYmd(lunarYear, 1, 1).getSolar();
+  return `${s.getYear()}-${s.getMonth()}-${s.getDay()}`;
+}

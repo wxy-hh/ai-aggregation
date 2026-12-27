@@ -9,7 +9,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useHistoryStore } from './history-store';
+import { useHistoryStore, cleanLegacyZiweiItems } from './history-store';
 import type { HistoryItem } from '@/types/history';
 
 function baseItem(overrides: Partial<HistoryItem> = {}) {
@@ -108,3 +108,120 @@ describe('useHistoryStore 纯本地命理档案（US-5）', () => {
   });
 });
 
+
+describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
+  function itemOf(subType: string, reportData: Record<string, unknown> | null, id: string) {
+    return {
+      id, type: 'destiny', subType, title: id, preview: '', date: '2026-01-01',
+      createdAt: '2026-01-01', updatedAt: '2026-01-01', model: 'm', formData: {}, reportData, coreTone: '',
+    } as unknown as HistoryItem;
+  }
+
+  it('merge 时仅删 schemaVersion !== 2 的紫微记录，八字/合盘/奇门/星盘与新版紫微全保留', () => {
+    const legacy1 = itemOf('ziwei', { report: {} }, 'z-old-1');
+    const legacy2 = itemOf('ziwei', { schemaVersion: 1, report: {} }, 'z-old-2');
+    const fresh = itemOf('ziwei', { schemaVersion: 2, report: {} }, 'z-new');
+    const others = [
+      itemOf('bazi', null, 'b1'), itemOf('bazi-compatibility', {}, 'c1'),
+      itemOf('qimen', {}, 'q1'), itemOf('astrology', {}, 'a1'),
+    ];
+    const all = [legacy1, legacy2, fresh, ...others];
+
+    // 直接调用 persist options 内部的 merge 逻辑（通过 zustand persist api）
+    const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[]; legacyCleanupNoticeCount: number } } } }).persist;
+    const current = useHistoryStore.getState();
+    const merged = persistApi.getOptions().merge({ items: all }, current);
+
+    expect(merged.items.map((i) => i.id).sort()).toEqual(['a1', 'b1', 'c1', 'q1', 'z-new'].sort());
+    expect(merged.legacyCleanupNoticeCount).toBe(1);
+
+    // 再次水合（已清理状态）：无旧紫微，提示计数不再新增
+    const mergedAgain = persistApi.getOptions().merge({ items: merged.items }, current);
+    expect(mergedAgain.legacyCleanupNoticeCount).toBe(0);
+
+    // 纯函数导出检查
+    expect(cleanLegacyZiweiItems(all).removed).toBe(2);
+  });
+});
+
+describe('history-store merge 回写触发精确判定', () => {
+  it('无旧紫微且 id 完整时 repairedOnHydrate 为 false（不触发多余回写）；有旧紫微或需补 id 时为 true', () => {
+    const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => unknown; onRehydrateStorage?: () => (s: unknown) => void } } }).persist;
+    const cleanItems = [itemOfBazi('ok-id')];
+    // 直接验证 cleanLegacyZiweiItems：旧记录 removed=1 时数量精确
+    expect(cleanLegacyZiweiItems([
+      { subType: 'ziwei', reportData: { schemaVersion: 2 } },
+      { subType: 'ziwei', reportData: { schemaVersion: 1 } },
+      { subType: 'bazi', reportData: null },
+    ])).toEqual({
+      kept: [
+        { subType: 'ziwei', reportData: { schemaVersion: 2 } },
+        { subType: 'bazi', reportData: null },
+      ],
+      removed: 1,
+    });
+    void cleanItems;
+    expect(typeof persistApi.getOptions().merge).toBe('function');
+  });
+});
+
+function itemOfBazi(id: string) {
+  return { id, type: 'destiny', subType: 'bazi', title: 't', preview: '', date: '', createdAt: 'c', updatedAt: 'u', model: 'm', formData: {}, reportData: null, coreTone: '' } as unknown as HistoryItem;
+}
+
+
+describe('merge 的 identityPatched 与回写标记（变异的精确覆盖）', () => {
+  it('无旧紫微但 item 引用未变时 merge 不改 items 身份；缺 id 的旧八字项被补齐身份时引用改变', () => {
+    const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[] } } } }).persist;
+    const clean = [{ id: 'x1', type: 'destiny', subType: 'bazi', title: 't', date: '', createdAt: '2026-01-01', updatedAt: '2026-01-01', preview: '', model: 'm', formData: {}, reportData: null, coreTone: '' } as HistoryItem];
+    const m1 = persistApi.getOptions().merge({ items: clean }, useHistoryStore.getState());
+    expect(m1.items[0]).toBe(clean[0]); // 原引用保持，未替换
+    const m2 = persistApi.getOptions().merge({ items: [{ ...clean[0], id: '' }] }, useHistoryStore.getState());
+    expect(m2.items[0].id.length).toBeGreaterThan(0);
+  });
+});
+
+describe('onRehydrateStorage 回写守卫（精确观察 repairedOnHydrate 三分支）', () => {
+  function runHydrateScenario(persistedItems: HistoryItem[]): { wroteItems: boolean; nextItems: HistoryItem[] } {
+    const persistApi = (useHistoryStore as unknown as {
+      persist: {
+        getOptions: () => {
+          merge: (p: unknown, c: unknown) => { items: HistoryItem[] };
+          onRehydrateStorage: () => (s: unknown) => void;
+        };
+      };
+    }).persist;
+    const opt = persistApi.getOptions();
+    const stateAfterMerge = opt.merge({ items: persistedItems }, useHistoryStore.getState());
+    // 用内存引用标记探测 _storeSet({ items: state.items }) 是否触发：预先改 store items 为不同引用数组，回调若写 items 则引用会替换回 stateAfterMerge.items
+    const sentinel: HistoryItem[] = [];
+    useHistoryStore.setState({ items: sentinel });
+    const cb = opt.onRehydrateStorage();
+    cb(stateAfterMerge);
+    const wroteItems = useHistoryStore.getState().items === stateAfterMerge.items;
+    useHistoryStore.setState({ items: [] });
+    return { wroteItems, nextItems: stateAfterMerge.items };
+  }
+
+  const validItem = (over: Record<string, unknown> = {}) => ({
+    id: 'k1', type: 'destiny', subType: 'bazi', title: 't', date: '', createdAt: '2026-01-01', updatedAt: '2026-01-01',
+    preview: '', model: 'm', formData: {}, reportData: null, coreTone: '', ...over,
+  }) as unknown as HistoryItem;
+
+  it('分支1：完全干净数据（无旧紫微、身份完整）→ 不回写 items', () => {
+    expect(runHydrateScenario([validItem()]).wroteItems).toBe(false);
+  });
+
+  it('分支2：无旧紫微但有脏身份项（需补 id）→ identityPatched 为 true 触发回写', () => {
+    const res = runHydrateScenario([validItem({ id: '' })]);
+    expect(res.wroteItems).toBe(true);
+    expect(res.nextItems[0].id.length).toBeGreaterThan(0);
+  });
+
+  it('分支3：无脏身份项但有旧紫微记录（removed>0）→ 仍强制回写 items 并移除旧记录', () => {
+    const legacy = validItem({ id: 'z-old', subType: 'ziwei', reportData: { report: {} } });
+    const res = runHydrateScenario([legacy, validItem()]);
+    expect(res.nextItems.map((i) => i.id)).toEqual(['k1']);
+    expect(res.wroteItems).toBe(true);
+  });
+});

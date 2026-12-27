@@ -21,7 +21,7 @@ import type {
   DestinyReport,
   DestinyStreamStatus,
   ZiweiChartData,
-  ZiweiLockedSections,
+  ZiweiReport,
 } from '@/app/destiny/_components/types';
 import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
 import type {
@@ -71,9 +71,6 @@ export type QimenUIPatchState = Omit<QimenWorkspaceCache, QimenProtectedFieldKey
 export type ZiweiProtectedFieldKey =
   | 'report'
   | 'chartData'
-  | 'lockedSections'
-  | 'streaming'
-  | 'streamStatus'
   | 'blockingLoading';
 
 /** 紫微工作区通用 patch 允许写入的 UI 交互字段 */
@@ -122,9 +119,7 @@ export type RestoreQimenWorkspacePayload = {
 
 /** 紫微工作区从历史回填载荷 */
 export type RestoreZiweiWorkspacePayload = {
-  report: DestinyReport | null;
-  chartData: ZiweiChartData | null;
-  lockedSections: ZiweiLockedSections;
+  report: ZiweiReport;
   formData: BaziFormData;
 };
 
@@ -167,11 +162,8 @@ export type ZiweiWorkspaceCache = BaseWorkspaceCache<
   Partial<Record<keyof BaziFormData, string>>,
   ZiweiErrorKind
 > & {
-  streaming: boolean;
-  report: DestinyReport | null;
+  report: ZiweiReport | null;
   chartData: ZiweiChartData | null;
-  lockedSections: ZiweiLockedSections;
-  streamStatus: DestinyStreamStatus | null;
   tab: ZiweiPanelTab;
   activePalaceLabel: string;
 };
@@ -299,18 +291,11 @@ type DestinyWorkspaceStore = DestinyWorkspaceCacheState & {
   abortQimenSession: () => void;
   /** 奇门：从历史记录无损恢复工作区（按 sections 实际 key 重建 sectionStatuses 并直达结果态） */
   restoreQimenWorkspace: (payload: RestoreQimenWorkspacePayload) => void;
-  /** 紫微：发起全新会话（全量重置并进入表单加载态） */
+  /** 紫微：发起全新会话（进入本地排盘加载态） */
   beginZiweiSession: () => void;
-  /** 紫微：更新流状态 */
-  applyZiweiStreamStatus: (status: DestinyStreamStatus) => void;
-  /** 紫微：分区结果到达（迟到保护、首宫聚焦、解包 chartData、原子推进结果态） */
-  applyZiweiSection: <K extends keyof ZiweiLockedSections>(
-    key: K,
-    payload: ZiweiLockedSections[K]
-  ) => void;
-  /** 紫微：报告定稿完成（释放流状态与阻塞加载，落盘报告） */
-  applyZiweiComplete: (report: DestinyReport) => void;
-  /** 紫微：会话失败（落盘错误并释放流状态与阻塞加载） */
+  /** 紫微：本地报告一次性落盘（释放加载态，进入结果页） */
+  applyZiweiReport: (report: ZiweiReport) => void;
+  /** 紫微：会话失败（落盘错误并释放阻塞加载） */
   failZiweiSession: (message: string, kind: ZiweiErrorKind) => void;
   /** 紫微：安静取消（仅释放运行时标志，绝不写入 error） */
   abortZiweiSession: () => void;
@@ -363,13 +348,10 @@ function createDefaultZiweiWorkspaceCache(): ZiweiWorkspaceCache {
     formData: createDefaultBaziFormData(),
     fieldErrors: {},
     blockingLoading: false,
-    streaming: false,
     error: null,
     errorKind: null,
     report: null,
     chartData: null,
-    lockedSections: {},
-    streamStatus: null,
     tab: 'overview',
     activePalaceLabel: '命宫',
     compatActive: false,
@@ -790,7 +772,7 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
           },
         })),
 
-      // 紫微：发起全新会话（全量重置并进入表单加载态）
+      // 紫微：发起本地排盘（进入表单加载态）
       beginZiweiSession: () =>
         set((state) => ({
           ...state,
@@ -800,86 +782,34 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             lastView: 'form',
             hasResult: false,
             blockingLoading: true,
-            streaming: true,
             error: null,
             errorKind: null,
             report: null,
             chartData: null,
-            lockedSections: {},
-            streamStatus: 'queued',
             tab: 'overview',
             activePalaceLabel: '命宫',
           },
         })),
 
-      // 紫微：更新流状态
-      applyZiweiStreamStatus: (status) =>
-        set((state) => ({
-          ...state,
-          ziwei: {
-            ...state.ziwei,
-            streamStatus: status,
-          },
-        })),
-
-      // 紫微：分区结果到达（迟到保护、首宫聚焦、解包 chartData、原子推进结果态）
-      applyZiweiSection: (key, payload) =>
-        set((state) => {
-          const current = state.ziwei;
-          if (current.lockedSections[key]) {
-            return state;
-          }
-
-          const nextLockedSections: ZiweiLockedSections = {
-            ...current.lockedSections,
-            [key]: payload,
-          };
-
-          let nextChartData = current.chartData;
-          if (key === 'chartData') {
-            nextChartData = payload as ZiweiChartData;
-          }
-
-          let nextActivePalaceLabel = current.activePalaceLabel;
-          if (key === 'palaceAnalysis' && Array.isArray(payload) && payload.length > 0) {
-            const firstLabel = (payload[0] as { label?: string }).label;
-            if (firstLabel) {
-              nextActivePalaceLabel = firstLabel;
-            }
-          }
-
-          return {
-            ...state,
-            ziwei: {
-              ...current,
-              lockedSections: nextLockedSections,
-              chartData: nextChartData,
-              activePalaceLabel: nextActivePalaceLabel,
-              blockingLoading: false,
-              hasResult: true,
-              step: 'result',
-              lastView: 'result',
-            },
-          };
-        }),
-
-      // 紫微：报告定稿完成（释放流状态与阻塞加载，落盘报告）
-      applyZiweiComplete: (report) =>
+      // 紫微：一次性应用完整本地报告（原子推进至结果态）
+      applyZiweiReport: (report) =>
         set((state) => ({
           ...state,
           ziwei: {
             ...state.ziwei,
             report,
-            streaming: false,
-            streamStatus: null,
+            chartData: report.chartData,
             blockingLoading: false,
             hasResult: true,
             step: 'result',
             lastView: 'result',
+            error: null,
+            errorKind: null,
+            tab: 'overview',
+            activePalaceLabel: report.palaceAnalysis[0]?.label || '命宫',
           },
         })),
 
-      // 紫微：会话失败（落盘错误并释放流状态与阻塞加载）
       failZiweiSession: (message, kind) =>
         set((state) => ({
           ...state,
@@ -888,26 +818,20 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             error: message,
             errorKind: kind,
             blockingLoading: false,
-            streaming: false,
-            streamStatus: null,
           },
         })),
 
-      // 紫微：安静取消（仅释放运行时标志，绝不写入 error）
       abortZiweiSession: () =>
         set((state) => ({
           ...state,
           ziwei: {
             ...state.ziwei,
             blockingLoading: false,
-            streaming: false,
-            streamStatus: null,
             error: null,
             errorKind: null,
           },
         })),
 
-      // 紫微：从历史记录无损恢复工作区
       restoreZiweiWorkspace: (payload) =>
         set((state) => ({
           ...state,
@@ -917,15 +841,12 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             lastView: 'result',
             hasResult: true,
             blockingLoading: false,
-            streaming: false,
             error: null,
             errorKind: null,
             report: payload.report,
-            chartData: payload.chartData,
-            lockedSections: payload.lockedSections,
-            streamStatus: null,
+            chartData: payload.report.chartData,
             tab: 'overview',
-            activePalaceLabel: '命宫',
+            activePalaceLabel: payload.report.palaceAnalysis[0]?.label || '命宫',
             formData: payload.formData,
             fieldErrors: {},
           },

@@ -128,19 +128,6 @@ const PALACE_MEANING: Record<string, string> = {
   '父母': '父母、长辈与上级',
 };
 
-// ─── 星曜组合格局识别表 ───
-const STAR_PATTERNS: Array<{ names: string[]; pattern: string }> = [
-  { names: ['紫微', '天府'], pattern: '紫府同宫' },
-  { names: ['太阳', '太阴'], pattern: '日月并明' },
-  { names: ['火星', '贪狼'], pattern: '火贪格' },
-  { names: ['铃星', '贪狼'], pattern: '铃贪格' },
-  { names: ['七杀', '破军'], pattern: '杀破狼' },
-  { names: ['七杀', '贪狼'], pattern: '杀破狼' },
-  { names: ['天梁', '太阳'], pattern: '日照雷门' },
-  { names: ['廉贞', '七杀'], pattern: '廉杀格' },
-  { names: ['武曲', '贪狼'], pattern: '武贪格' },
-];
-
 // ─── 十二地支(星盘仪外环) ───
 const BRANCHES_12 = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
 
@@ -171,6 +158,19 @@ function getBrightnessColor(brightness: string): string {
   }
 }
 
+/** 长生十二神 → 现代阶段释义（解释仅描述生命力周期阶段，不含吉凶断语） */
+const CHANGSHENG_STAGE_HINT: Record<string, string> = {
+  长生: '生发初启', 沐浴: '涵养洗练', 冠带: '初长成序', 临官: '独立担当',
+  帝旺: '充沛鼎盛', 衰: '由盛转敛', 病: '调休养息', 死: '收敛蓄势',
+  墓: '归藏沉淀', 绝: '转折焕新', 胎: '酝酿新机', 养: '滋养蓄力',
+};
+
+function formatStageRange(palace: { stageRange: [number, number]; changsheng12?: string }): string {
+  const base = `${palace.stageRange[0]}-${palace.stageRange[1]}岁`;
+  const hint = palace.changsheng12 ? CHANGSHENG_STAGE_HINT[palace.changsheng12] : '';
+  return hint ? `${base} · ${hint}` : base;
+}
+
 /** 获取天干五行色 */
 function getStemColor(stem: string): string {
   return STEM_COLORS[stem] ?? 'zw-stem-metal';
@@ -184,22 +184,11 @@ function getTripartite(name: string): { opposite: string; tri: string[] } | null
 }
 
 /** 判断是否属于某宫的三方四正 */
-function isRelatedTo(targetName: string, sourceName: string): boolean {
+export function isRelatedTo(targetName: string, sourceName: string): boolean {
   if (targetName === sourceName) return false;
   const t = getTripartite(sourceName);
   if (!t) return false;
   return t.opposite === targetName || t.tri.includes(targetName);
-}
-
-/** 识别主星组合格局 */
-function identifyPattern(stars: ZiweiChartPalace['majorStars']): string | null {
-  const names = stars.map((s) => s.name);
-  for (const p of STAR_PATTERNS) {
-    if (p.names.every((n) => names.some((sn) => sn.includes(n)))) {
-      return p.pattern;
-    }
-  }
-  return null;
 }
 
 /** 获取对宫(用于空宫借星) */
@@ -544,7 +533,6 @@ function PalaceCard({
   const hasMainStar = mainStars.length > 0;
   const dominantStar = mainStars[0];
   const starColorClass = dominantStar ? getStarColor(dominantStar.name) : 'zw-text-4';
-  const pattern = identifyPattern(mainStars);
 
   // 空宫对宫
   const oppositePalace = getOppositePalace(palace.name, chart.palaces);
@@ -670,13 +658,6 @@ function PalaceCard({
         )}
 
         {/* 格局徽章 */}
-        {pattern && (
-          <div className="mt-1">
-            <span className="zw-text-violet-soft inline-block rounded border border-[color:var(--zw-violet-a30)] bg-[color:var(--zw-violet-deep-a15)] px-1 py-px font-song text-[9px] font-bold">
-              {pattern}
-            </span>
-          </div>
-        )}
 
         {/* 其他主星 */}
         {mainStars.length > 1 && (
@@ -730,7 +711,7 @@ function PalaceCard({
             isCurrentDecade ? 'zw-decade-active' : 'zw-text-4',
           ].join(' ')}
         >
-          {palace.stageRange[0]}-{palace.stageRange[1]}岁
+          {formatStageRange(palace)}
           {isCurrentDecade && <span className="ml-1">· 当前大限</span>}
           {isYearPalace && (
             <span className="zw-text-violet-soft ml-1 font-bold">· 流年</span>
@@ -899,7 +880,7 @@ function CenterPanel({
         <div className="zw-stat-bar space-y-2 rounded-2xl p-2.5 text-left">
           {/* 大限信息 */}
           <div className="zw-text-2b text-[11px]">
-            大限:{activePalace.stageRange[0]}-{activePalace.stageRange[1]}岁
+            大限:{formatStageRange(activePalace)}
           </div>
 
           {/* 四化指示 */}

@@ -9,9 +9,6 @@
 import type { BaziChartBasis } from './bazi-chart';
 import type {
   DestinyReport,
-  DestinyModule,
-  ZiweiChartData,
-  ZiweiPalaceAnalysis,
 } from './destiny-report';
 
 export type BaziSectionKey =
@@ -28,15 +25,6 @@ export type BaziSectionKey =
   | 'moduleHealth'
   | 'timeline';
 
-export type ZiweiSectionKey =
-  | 'chartData'
-  | 'profileOverview'
-  | 'overviewModules'
-  | 'timeline'
-  | 'relations'
-  | 'palaceAnalysis'
-  | 'love'
-  | 'health';
 
 export type BaziSectionPayloadMap = {
   baziBasis: NonNullable<DestinyReport['baziBasis']>;
@@ -63,21 +51,4 @@ export type BaziSectionPayloadMap = {
   timeline: DestinyReport['timeline'];
 };
 
-export type ZiweiSectionPayloadMap = {
-  chartData: ZiweiChartData;
-  profileOverview: DestinyReport['profile'];
-  overviewModules: Pick<DestinyReport['modules'], 'personality' | 'career' | 'wealth'>;
-  timeline: DestinyReport['timeline'];
-  relations: {
-    summary: string;
-    opportunities: string[];
-    risks: string[];
-    actions: string[];
-  };
-  palaceAnalysis: ZiweiPalaceAnalysis[];
-  love: DestinyModule;
-  health: DestinyModule;
-};
-
 export type BaziLockedSections = Partial<BaziSectionPayloadMap>;
-export type ZiweiLockedSections = Partial<ZiweiSectionPayloadMap>;

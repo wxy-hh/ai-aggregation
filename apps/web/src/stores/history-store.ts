@@ -14,6 +14,9 @@ interface HistoryState {
   items: HistoryItem[];
   isLoading: boolean;
   error: string | null;
+  /** 非持久化：本次会话因清理旧版紫微档案产生的提示计数（>0 时展示一次提示） */
+  legacyCleanupNoticeCount: number;
+  dismissLegacyCleanupNotice: () => void;
   filter: HistoryFilter;
   isInitialized: boolean;
 
@@ -136,6 +139,21 @@ function ensureHistoryItemIdentity(item: HistoryItem, existing?: HistoryItem): H
   } as HistoryItem;
 }
 
+/**
+ * 纯函数：过滤出非「旧版紫微」记录。
+ * 判定标准：subType === 'ziwei' 且 reportData.schemaVersion !== 2 即为旧版记录。
+ */
+export function cleanLegacyZiweiItems<T extends { subType?: string; reportData?: unknown }>(
+  items: T[]
+): { kept: T[]; removed: number } {
+  const kept = items.filter((item) => {
+    if (item.subType !== 'ziwei') return true;
+    const data = item.reportData as { schemaVersion?: unknown } | null | undefined;
+    return data != null && data.schemaVersion === 2;
+  });
+  return { kept, removed: items.length - kept.length };
+}
+
 // 在模块顶层保存 set 引用，用于 persist 中间件的 onRehydrateStorage 回调
 // onRehydrateStorage 在 useHistoryStore 赋值前执行，不能直接引用 useHistoryStore.setState
 let _storeSet: ((partial: Partial<HistoryState>) => void) | null = null;
@@ -151,6 +169,8 @@ export const useHistoryStore = create<HistoryState>()(
       items: [],
       isLoading: false,
       error: null,
+      legacyCleanupNoticeCount: 0,
+      dismissLegacyCleanupNotice: () => set({ legacyCleanupNoticeCount: 0 }),
       filter: { type: 'all' },
       isInitialized: false,
 
@@ -254,10 +274,21 @@ export const useHistoryStore = create<HistoryState>()(
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<HistoryState> | undefined;
         const persistedItems = persisted?.items;
-        if (!Array.isArray(persistedItems)) return { ...currentState, ...persisted } as HistoryState;
-        const repaired = persistedItems.map((item) => ensureHistoryItemIdentity(item));
-        repairedOnHydrate = repaired.some((item, index) => item !== persistedItems[index]);
-        return { ...currentState, ...persisted, items: repaired } as HistoryState;
+        const baseState = { ...currentState, ...persisted, legacyCleanupNoticeCount: 0 } as HistoryState;
+        if (!Array.isArray(persistedItems)) return baseState;
+        const { kept, removed } = cleanLegacyZiweiItems(persistedItems);
+        const repaired = kept.map((item) => ensureHistoryItemIdentity(item));
+        const identityPatched = repaired.some((item, index) => item !== kept[index]);
+        if (removed > 0) {
+          repairedOnHydrate = true;
+        } else {
+          repairedOnHydrate = identityPatched;
+        }
+        return {
+          ...baseState,
+          items: repaired,
+          legacyCleanupNoticeCount: removed > 0 ? 1 : 0,
+        };
       },
       // IndexedDB 数据水合完成后标记为已初始化，确保 historyId 恢复能在刷新后正常触发
       onRehydrateStorage: () => (state) => {

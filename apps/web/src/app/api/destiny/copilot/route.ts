@@ -15,6 +15,7 @@ import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../_lib/quota-stream';
+import { handleZiweiCopilot } from '../_lib/ziwei/copilot';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -145,6 +146,10 @@ export async function POST(req: Request) {
 
     try {
       const body = await req.json();
+      // 紫微追问走独立分支（服务端重算盘面）；缺省 discipline 保持八字原逻辑不变
+      if (body && typeof body === 'object' && (body as { discipline?: unknown }).discipline === 'ziwei') {
+        return handleZiweiCopilot(req, user, body);
+      }
       const parsed = RequestSchema.safeParse(body);
       if (!parsed.success) {
         return NextResponse.json(

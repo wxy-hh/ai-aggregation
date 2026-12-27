@@ -1,216 +1,169 @@
-/**
- * ziwei-session.test.ts —— 紫微斗数会话命令深模块契约测试 (TC08)
- */
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
-
 import { authFetch } from '@/lib/api/client';
+import { ziweiSession, _resetZiweiSessionForTest } from './ziwei-session';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
 import { createDefaultBaziFormData } from '@/app/destiny/_components/bazi-mappers';
-import { manualSseStream } from './testing/manual-sse-stream';
-import { ziweiSession, _resetZiweiSessionForTest } from './ziwei-session';
-import type {
-  DestinyReport,
-  ZiweiChartData,
-  ZiweiPalaceAnalysis,
-} from '@/app/destiny/_components/types';
+import type { ZiweiReport } from '@repo/shared';
 
+function mockReport(name: string): ZiweiReport {
+  return {
+    schemaVersion: 2,
+    profile: { name, genderLabel: '男', birthText: '', locationText: '' },
+    chartData: { palaces: [] } as unknown as ZiweiReport['chartData'],
+    patterns: [],
+    overviewModules: {
+      personality: { title: 'a', summary: 'b' }, career: { title: 'a', summary: 'b' }, wealth: { title: 'a', summary: 'b' },
+      love: { title: 'a', summary: 'b' }, health: { title: 'a', summary: 'b' },
+    },
+    palaceAnalysis: [{ key: 'soul', label: '命宫', summary: 's', suggestions: [], cautions: [] }],
+    timeline: [],
+    relations: { summary: '', opportunities: [], risks: [], actions: [] },
+  };
+}
 
-const authFetchMock = vi.mocked(authFetch);
-
-const MOCK_CHART_DATA = {
-  solarDate: '2026-11-13',
-  palaces: [],
-} as unknown as ZiweiChartData;
-
-const MOCK_REPORT = {
-  profile: { name: '张三', gender: 'male', solarDate: '2026-11-13', solarTime: '12:00' },
-  coreTone: {
-    tag: '天机星',
-    headline: '智慧过人',
-    description: '深思熟虑',
-  },
-  pillars: [],
-  tenGods: [],
-  elements: [],
-  balanceInsight: { score: 90, strongest: '木', weakest: '火', advice: '补火' },
-} as unknown as DestinyReport;
-
-describe('ziwei-session 会话命令深模块 (TC08)', () => {
+describe('ziweiSession（JSON 直出会话）', () => {
   beforeEach(() => {
-    authFetchMock.mockReset();
+    vi.mocked(authFetch).mockReset();
     useDestinyWorkspaceStore.getState().resetAllWorkspaces();
-    useHistoryStore.setState({ items: [] });
+    useHistoryStore.setState({ items: [], isInitialized: true });
     _resetZiweiSessionForTest();
   });
+  afterEach(() => _resetZiweiSessionForTest());
 
-  afterEach(() => {
-    _resetZiweiSessionForTest();
+  it('成功：单次请求直接拿到报告进入结果页并落盘档案', async () => {
+    vi.mocked(authFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify(mockReport('王五')), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    );
+    await ziweiSession.start({ ...createDefaultBaziFormData(), name: '王五' });
+    const z = useDestinyWorkspaceStore.getState().ziwei;
+    expect(z.step).toBe('result');
+    expect(z.report?.profile.name).toBe('王五');
+    const items = useHistoryStore.getState().items;
+    expect(items).toHaveLength(1);
+    expect(items[0].model).toBe('local-corpus');
   });
 
-  it('TC08-1: 共享流夹具依次推送 status/section-final/complete 后：streaming=false、streamStatus=null、report 为 complete 载荷，且宫位归一化', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = {
-      ...createDefaultBaziFormData(),
-      name: '王五',
-    };
-
-    const sessionPromise = ziweiSession.start(formData);
-
-    // 验证初始状态
-    const initialState = useDestinyWorkspaceStore.getState().ziwei;
-    expect(initialState.blockingLoading).toBe(true);
-    expect(initialState.streaming).toBe(true);
-    expect(initialState.streamStatus).toBe('queued');
-
-    // 1. 推送 status 帧
-    stream.push({ type: 'status', status: 'analyzing' });
-    await vi.waitFor(() => {
-      expect(useDestinyWorkspaceStore.getState().ziwei.streamStatus).toBe('analyzing');
-    });
-
-    // 2. 推送 section-final 帧（含需要归一化的宫位名，如 "父母宫"）
-    const unnormalizedPalaces: ZiweiPalaceAnalysis[] = [
-      {
-        key: 'parents',
-        label: '父母宫',
-        summary: '父母恩重',
-        suggestions: ['多尽孝道'],
-      },
-    ];
-
-    stream.push({
-      type: 'section-final',
-      sectionKey: 'palaceAnalysis',
-      payload: unnormalizedPalaces,
-    });
-    stream.push({
-      type: 'section-final',
-      sectionKey: 'chartData',
-      payload: MOCK_CHART_DATA,
-    });
-    await vi.waitFor(() => {
-      const midState = useDestinyWorkspaceStore.getState().ziwei;
-      expect(midState.blockingLoading).toBe(false);
-      expect(midState.hasResult).toBe(true);
-      expect(midState.chartData).toEqual(MOCK_CHART_DATA);
-      // 宫位归一化为 "父母"
-      expect(midState.activePalaceLabel).toBe('父母');
-      expect((midState.lockedSections.palaceAnalysis as ZiweiPalaceAnalysis[])[0].label).toBe('父母');
-    });
-
-    // 3. 推送 complete 帧并关闭流
-    stream.push({
-      type: 'complete',
-      report: MOCK_REPORT,
-    });
-    stream.close();
-
-    await sessionPromise;
-
-    const finalState = useDestinyWorkspaceStore.getState().ziwei;
-    expect(finalState.streaming).toBe(false);
-    expect(finalState.streamStatus).toBeNull();
-    expect(finalState.report).toEqual(MOCK_REPORT);
-    expect(finalState.step).toBe('result');
-    expect(finalState.lastView).toBe('result');
-
-    // 验证历史记录已恰好生成一条
-    const historyItems = useHistoryStore.getState().items;
-    expect(historyItems.length).toBe(1);
-    expect(historyItems[0].title).toBe('王五的紫微斗数命理报告');
+  it('400 参数错误：进入表单并展示服务端中文错误', async () => {
+    vi.mocked(authFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '2024 年没有闰月（2 月），请检查生辰' }), { status: 400 })
+    );
+    await ziweiSession.start({ ...createDefaultBaziFormData(), name: '测试' });
+    const z = useDestinyWorkspaceStore.getState().ziwei;
+    expect(z.step).toBe('form');
+    expect(z.error).toContain('请检查生辰');
+    expect(z.blockingLoading).toBe(false);
   });
 
-  it('cancel 静默取消在途流且保持 error 为 null', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = createDefaultBaziFormData();
-    const sessionPromise = ziweiSession.start(formData);
-
-    expect(useDestinyWorkspaceStore.getState().ziwei.blockingLoading).toBe(true);
-
-    ziweiSession.cancel();
-    stream.close();
-    await sessionPromise;
-
-    const state = useDestinyWorkspaceStore.getState().ziwei;
-    expect(state.blockingLoading).toBe(false);
-    expect(state.streaming).toBe(false);
-    expect(state.error).toBeNull();
-  });
-
-  it('reset 取消在途流并全量重置紫微工作区', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = createDefaultBaziFormData();
-    const sessionPromise = ziweiSession.start(formData);
-
-    ziweiSession.reset();
-    stream.close();
-    await sessionPromise;
-
-    const state = useDestinyWorkspaceStore.getState().ziwei;
-    expect(state.step).toBe('form');
-    expect(state.blockingLoading).toBe(false);
-    expect(state.streaming).toBe(false);
-    expect(state.hasResult).toBe(false);
-  });
-
-  it('restoreFromHistory 无损恢复且清理 URL 参数，不二次落盘', () => {
-    // 注入一条历史记录
+  it('恢复：新版 schemaVersion:2 成功；旧版记录拒绝恢复并回表单、清理 URL historyId', () => {
+    window.history.replaceState({}, '', '/destiny?tab=ziwei&historyId=old-1');
     useHistoryStore.setState({
+      items: [{
+        id: 'old-1', type: 'destiny', subType: 'ziwei', title: '旧', date: '', createdAt: '', updatedAt: '',
+        preview: '', model: 'deepseek-flash', formData: {}, reportData: { report: {} }, coreTone: '',
+      }],
       isInitialized: true,
-      items: [
-        {
-          id: 'hist-ziwei-888',
-          type: 'destiny',
-          subType: 'ziwei',
-          title: '历史命主紫微报告',
-          preview: '历史预览',
-          date: '刚刚',
-          createdAt: '2026-11-13T10:00:00.000Z',
-          updatedAt: '2026-11-13T10:00:00.000Z',
-          model: 'doubao-seed-2-0',
-          coreTone: '天机星',
-          formData: {
-            ...createDefaultBaziFormData(),
-            name: '历史命主',
-          },
-          reportData: {
-            report: MOCK_REPORT,
-            chartData: MOCK_CHART_DATA,
-            lockedSections: { chartData: MOCK_CHART_DATA },
-          },
-        },
-      ],
     });
+    expect(ziweiSession.restoreFromHistory('old-1')).toBe(false);
+    expect(new URL(window.location.href).searchParams.has('historyId')).toBe(false);
 
-    // 模拟 URL 中的 ?historyId=hist-ziwei-888
-    const originalHref = window.location.href;
-    window.history.replaceState({}, '', `${originalHref}?historyId=hist-ziwei-888`);
+    useHistoryStore.getState().addItem({
+      id: 'new-1', type: 'destiny', subType: 'ziwei', title: '新', date: '', createdAt: '', updatedAt: '',
+      preview: '', model: 'local-corpus', formData: { ...createDefaultBaziFormData(), name: '新版' },
+      reportData: { schemaVersion: 2, report: mockReport('新版') }, coreTone: '',
+    });
+    expect(ziweiSession.restoreFromHistory('new-1')).toBe(true);
+    expect(useDestinyWorkspaceStore.getState().ziwei.report?.profile.name).toBe('新版');
+  });
+});
 
-    const restored = ziweiSession.restoreFromHistory('hist-ziwei-888');
-    expect(restored).toBe(true);
+describe('ziweiSession 边界分支（变异击杀）', () => {
+  beforeEach(() => {
+    vi.mocked(authFetch).mockReset();
+    useDestinyWorkspaceStore.getState().resetAllWorkspaces();
+    useHistoryStore.setState({ items: [], isInitialized: true });
+    _resetZiweiSessionForTest();
+  });
 
-    const state = useDestinyWorkspaceStore.getState().ziwei;
-    expect(state.hasResult).toBe(true);
-    expect(state.step).toBe('result');
-    expect(state.report).toEqual(MOCK_REPORT);
-    expect(state.chartData).toEqual(MOCK_CHART_DATA);
-    expect(state.formData.name).toBe('历史命主');
+  it('500 无服务端文案时给出系统异常兜底，而非参数错误文案（kind=unknown）', async () => {
+    vi.mocked(authFetch).mockResolvedValueOnce(new Response('bad', { status: 500 }));
+    await ziweiSession.start(createDefaultBaziFormData());
+    const z = useDestinyWorkspaceStore.getState().ziwei;
+    expect(z.error).toContain('系统异常');
+    expect(z.errorKind).toBe('unknown');
+  });
 
-    // 检查 URL 中 historyId 参数已被移除
-    const currentParams = new URLSearchParams(window.location.search);
-    expect(currentParams.has('historyId')).toBe(false);
+  it('400 且无服务端 message 时走 validation 文案「请检查」；旧历史 subType=ziwei 但 reportData 为 null 返回 false', async () => {
+    vi.mocked(authFetch).mockResolvedValueOnce(new Response('not json', { status: 400 }));
+    await ziweiSession.start(createDefaultBaziFormData());
+    expect(useDestinyWorkspaceStore.getState().ziwei.error).toContain('参数错误');
 
-    // 确保历史记录没有被二次添加
-    expect(useHistoryStore.getState().items.length).toBe(1);
+    useHistoryStore.setState({
+      items: [{
+        id: 'null-rd', type: 'destiny', subType: 'ziwei', title: 't', date: '', createdAt: '', updatedAt: '',
+        preview: '', model: 'm', formData: {}, reportData: null, coreTone: '',
+      }],
+      isInitialized: true,
+    });
+    expect(ziweiSession.restoreFromHistory('null-rd')).toBe(false);
+    expect(ziweiSession.restoreFromHistory('never-exists-id')).toBe(false);
+  });
+
+  it('恢复不存在的 subType（如 bazi 记录）返回 false 不改写当前报告', () => {
+    useHistoryStore.setState({
+      items: [{
+        id: 'b1', type: 'destiny', subType: 'bazi', title: '八字', date: '', createdAt: '', updatedAt: '',
+        preview: '', model: 'm', formData: {}, reportData: { schemaVersion: 2, report: mockReport('八字冒充') }, coreTone: '',
+      }],
+      isInitialized: true,
+    });
+    expect(ziweiSession.restoreFromHistory('b1')).toBe(false);
+    expect(useDestinyWorkspaceStore.getState().ziwei.report).toBeNull();
+  });
+});
+
+describe('并发请求的 finally 保护（latestAbortController 归属判断）', () => {
+  beforeEach(() => {
+    vi.mocked(authFetch).mockReset();
+    useDestinyWorkspaceStore.getState().resetAllWorkspaces();
+    useHistoryStore.setState({ items: [], isInitialized: true });
+    _resetZiweiSessionForTest();
+  });
+
+  it('A 晚完成时其 finally 不会清掉 B 的 controller：随后 cancel 能真正 abort 掉在途的 B', async () => {
+    let releaseA!: (r: Response) => void;
+    let bSignal: AbortSignal | undefined;
+    const pA = new Promise<Response>((resolve) => { releaseA = resolve; });
+    const pB = new Promise<Response>((_resolve, reject) => {});
+    void pB;
+    vi.mocked(authFetch)
+      .mockImplementationOnce(() => pA)
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        bSignal = init?.signal as AbortSignal | undefined;
+        // 模拟真实 fetch 对 abort 信号的响应
+        return new Promise<Response>((_resolve, reject) => {
+          bSignal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      });
+
+    const runA = ziweiSession.start(createDefaultBaziFormData());
+    const runB = ziweiSession.start({ ...createDefaultBaziFormData(), name: 'B' });
+    expect(bSignal?.aborted).toBe(false);
+
+    // 让 A 先返回完成（此时 latestAbortController 是 B 的 controller）
+    releaseA(new Response(JSON.stringify(mockReport('A')), { status: 200 }));
+    await runA;
+    expect(bSignal?.aborted).toBe(false); // B 还没被 cancel，不该被 A 的完成 abort
+
+    // 若 A 的 finally 把 latestAbortController 错设成 null，则下面的 cancel 将不会调用 B.controller.abort()
+    ziweiSession.cancel();
+    expect(bSignal?.aborted).toBe(true);
+    await runB;
   });
 });

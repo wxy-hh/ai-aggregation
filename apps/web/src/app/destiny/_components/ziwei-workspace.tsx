@@ -13,6 +13,7 @@ import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
 import { ziweiSession } from '@/lib/destiny/ziwei-session';
 import { cn } from '@/lib/utils';
 import { BaziInputForm } from './bazi-input-form';
+import { ZiweiFollowUpDrawer, ZiweiAskChip, type ZiweiFollowUpLaunch } from '@/components/destiny/ziwei-follow-up-drawer';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { StarDecodeOverlay } from './onboarding/star-decode-overlay';
 import { NightSky } from './ziwei-night-sky';
@@ -23,13 +24,10 @@ import { GlossaryTooltip } from './ziwei-glossary';
 import type { BaziFormData } from './bazi-types';
 import type {
   DestinyModule,
-  DestinyReport,
-  DestinyStreamStatus,
-  PartialDestinyReport,
   ZiweiChartData,
-  ZiweiLockedSections,
   ZiweiPalaceAnalysis,
-  ZiweiSectionKey,
+  ZiweiReport,
+  ZiweiPattern,
 } from './types';
 
 // ─── 类型 ───
@@ -77,14 +75,6 @@ const summaryClass = cn(
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)]'
 );
 
-/** 流式状态 → 中文文案(服务端枚举为英文,不可直接渲染) */
-const STREAM_STATUS_TEXT: Record<DestinyStreamStatus, string> = {
-  queued: '排队等待中',
-  charting: '排布星盘中',
-  analyzing: 'AI 深度解读中',
-  finalizing: '生成定稿中',
-};
-
 const stepTransitionClass =
   'transition-all duration-300 motion-reduce:transition-opacity motion-reduce:duration-150';
 const stepTransitionStyle = {
@@ -108,12 +98,9 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
     formData,
     fieldErrors,
     blockingLoading,
-    streaming,
     error,
     report,
     chartData,
-    lockedSections,
-    streamStatus,
     tab,
     activePalaceLabel,
     setWorkspaceState,
@@ -129,6 +116,27 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
   // 主题解析：手动偏好 > 跟随系统（暗→夜幕 / 亮→白昼），仅作用于结果步
   const ziweiThemePref = useZiweiThemeStore((s) => s.pref);
   const clearZiweiThemePref = useZiweiThemeStore((s) => s.clearPref);
+  const legacyNoticeCount = useHistoryStore((s) => s.legacyCleanupNoticeCount);
+  const dismissLegacyNoticeStore = useHistoryStore((s) => s.dismissLegacyCleanupNotice);
+  // 已读标记持久化到 localStorage，避免用户点「知道了」后切换 tab 重挂载又看到同一次清理提示
+  const [legacyNoticeDismissedLocal, setLegacyNoticeDismissedLocal] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('ziwei:legacy-cleanup-notice-seen') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const showLegacyNotice = legacyNoticeCount > 0 && !legacyNoticeDismissedLocal;
+  const dismissLegacyNotice = () => {
+    setLegacyNoticeDismissedLocal(true);
+    dismissLegacyNoticeStore();
+    try {
+      localStorage.setItem('ziwei:legacy-cleanup-notice-seen', '1');
+    } catch {
+      // 隐私模式忽略持久化失败
+    }
+  };
   const systemResolvedTheme = useSettingsStore((s) => s.resolvedTheme);
   const ziweiTheme = resolveZiweiTheme(ziweiThemePref, systemResolvedTheme);
   const resultNight = step === 'result' && ziweiTheme === 'night';
@@ -166,7 +174,11 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
         const params = new URLSearchParams(window.location.search);
         const historyId = params.get('historyId');
         if (historyId && isZiweiHistoryInitialized) {
-          ziweiSession.restoreFromHistory(historyId);
+          const ok = ziweiSession.restoreFromHistory(historyId);
+          if (!ok) {
+            // 指向已清理或不存在档案的链接：回到表单，不报错
+            ziweiSession.reset();
+          }
         }
       }
     }
@@ -178,6 +190,14 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
       ziweiSession.cancel();
     };
   }, []);
+
+  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const [followUpLaunch, setFollowUpLaunch] = useState<ZiweiFollowUpLaunch | null>(null);
+
+  const handleOpenFollowUp = (launch: ZiweiFollowUpLaunch = {}) => {
+    setFollowUpLaunch(Object.keys(launch).length > 0 ? { ...launch, nonce: Date.now() } as ZiweiFollowUpLaunch & { nonce: number } : null);
+    setFollowUpOpen(true);
+  };
 
   const onChange = <K extends keyof BaziFormData>(key: K, next: BaziFormData[K]) => {
     setWorkspaceState('ziwei', (current) => ({
@@ -212,6 +232,22 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
     <DestinyPageScaffold withNavOffset tone="blue" night={resultNight}>
       <div className="relative h-full min-h-0 w-full overflow-hidden">
         <div className="relative flex h-full min-h-0 flex-col p-4 sm:p-6">
+          {showLegacyNotice && (
+            <div
+              data-testid="legacy-ziwei-notice"
+              role="status"
+              className="mb-3 flex shrink-0 items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-sm text-violet-900 dark:border-violet-500/30 dark:bg-violet-950/40 dark:text-violet-100"
+            >
+              <span>旧版紫微档案已清理，八字、合盘、奇门与星座档案不受影响。重新排盘即可获得新版免费解读。</span>
+              <button
+                type="button"
+                onClick={dismissLegacyNotice}
+                className="min-h-[44px] min-w-[44px] shrink-0 rounded-lg px-3 text-xs font-semibold underline"
+              >
+                知道了
+              </button>
+            </div>
+          )}
           {step === 'form' && (
             <header className="flex shrink-0 flex-col gap-2">
               <div className="flex items-start justify-between gap-3" data-testid="destiny-workspace-toolbar">
@@ -225,7 +261,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                 </div>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                填写生辰信息，系统将排布十二宫位并生成 AI 深度解读
+                填写生辰信息，本地即时排布十二宫位并生成断语解读
               </p>
             </header>
           )}
@@ -244,7 +280,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
             >
               <BaziInputForm
                 value={formData}
-                submitting={blockingLoading || streaming}
+                submitting={blockingLoading}
                 error={error}
                 fieldErrors={fieldErrors}
                 onChange={onChange}
@@ -286,25 +322,32 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                 </div>
               )}
               {/* 白昼结果：去掉暖纸实色底，透出 DestinyAmbientBackground 冷蓝浅底 + 光晕（对齐八字） */}
-              <ZiweiResultView
-                report={report}
-                chartData={chartData}
-                streaming={streaming}
-                streamStatus={streamStatus}
-                lockedSections={lockedSections}
-                tab={tab}
-                activePalaceLabel={activePalaceLabel}
-                formData={formData}
-                onTabChange={(t) => setWorkspaceState('ziwei', { tab: t })}
-                onPalaceLabelChange={(label) =>
-                  setWorkspaceState('ziwei', { activePalaceLabel: label })
-                }
-                onRecalculate={handleRecalculate}
-              />
+              {report && (
+                <ZiweiResultView
+                  report={report}
+                  chartData={chartData}
+                  tab={tab}
+                  activePalaceLabel={activePalaceLabel}
+                  formData={formData}
+                  onTabChange={(t) => setWorkspaceState('ziwei', { tab: t })}
+                  onPalaceLabelChange={(label) =>
+                    setWorkspaceState('ziwei', { activePalaceLabel: label })
+                  }
+                  onRecalculate={handleRecalculate}
+                  onAsk={handleOpenFollowUp}
+                />
+              )}
             </div>
           </div>
         </div>
       </div>
+
+      <ZiweiFollowUpDrawer
+        open={followUpOpen}
+        onOpenChange={setFollowUpOpen}
+        formData={formData}
+        launch={followUpLaunch}
+      />
 
       <StarDecodeOverlay open={blockingLoading} />
     </DestinyPageScaffold>
@@ -314,65 +357,32 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
 // ─── 结果视图 ───
 
 type ResultViewProps = {
-  report: DestinyReport | null;
+  report: ZiweiReport;
   chartData: ZiweiChartData | null;
-  streaming: boolean;
-  streamStatus: DestinyStreamStatus | null;
-  lockedSections: ZiweiLockedSections;
   tab: PanelTab;
   activePalaceLabel: string;
   formData: BaziFormData;
   onTabChange: (tab: PanelTab) => void;
   onPalaceLabelChange: (label: string) => void;
   onRecalculate: () => void;
+  onAsk?: (launch: ZiweiFollowUpLaunch) => void;
 };
 
 function ZiweiResultView({
   report,
   chartData,
-  streaming,
-  streamStatus,
-  lockedSections,
   tab,
   activePalaceLabel,
   formData,
   onTabChange,
   onPalaceLabelChange,
   onRecalculate,
+  onAsk,
 }: ResultViewProps) {
-  const palaceAnalyses = useMemo<ZiweiPalaceAnalysis[]>(() => {
-    return lockedSections.palaceAnalysis ?? [];
-  }, [lockedSections.palaceAnalysis]);
-
-  const timeline = useMemo(
-    () => lockedSections.timeline ?? report?.timeline ?? [],
-    [lockedSections.timeline, report?.timeline]
-  );
-  const relations = useMemo(() => lockedSections.relations, [lockedSections.relations]);
-
-  // 合并 overviewModules（personality/career/wealth）与 love/health 为完整的 5 模块数据
-  const allModules = useMemo(() => {
-    const ov = lockedSections.overviewModules;
-    const base = {
-      personality: ov?.personality,
-      career: ov?.career,
-      wealth: ov?.wealth,
-      love: lockedSections.love,
-      health: lockedSections.health,
-    };
-    // complete 事件后 report.modules 可作为兜底
-    if (report?.modules) {
-      return {
-        personality: base.personality ?? report.modules.personality,
-        career: base.career ?? report.modules.career,
-        wealth: base.wealth ?? report.modules.wealth,
-        love: base.love ?? report.modules.love,
-        health: base.health ?? report.modules.health,
-      };
-    }
-    return base;
-  }, [lockedSections.overviewModules, lockedSections.love, lockedSections.health, report]);
-
+  const palaceAnalyses = useMemo<ZiweiPalaceAnalysis[]>(() => report.palaceAnalysis, [report.palaceAnalysis]);
+  const timeline = report.timeline;
+  const relations = report.relations;
+  const allModules = report.overviewModules;
   const activeAnalysis = palaceAnalyses.find((p) => p.label === activePalaceLabel);
   const hasData = !!chartData;
 
@@ -387,12 +397,9 @@ function ZiweiResultView({
     onTabChange(next);
   };
 
-  const progressText =
-    streaming && chartData
-      ? `AI 正在解读星盘${streamStatus ? ` · ${STREAM_STATUS_TEXT[streamStatus] ?? ''}` : ''}`
-      : chartData
-        ? '基于精确星盘数据的 AI 深度人生轨迹分析'
-        : '正在计算紫微斗数星盘…';
+  const progressText = chartData
+    ? '基于精确星盘与本地断语库生成 · 不消耗 AI 配额'
+    : '正在计算紫微斗数星盘…';
 
   return (
     <div className="relative h-full w-full overflow-y-auto pr-1 custom-scrollbar ziwei-night-scrollbar">
@@ -409,18 +416,25 @@ function ZiweiResultView({
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <h1 className="zw-text-1 font-song text-2xl font-bold tracking-tight sm:text-3xl">
                 <GlossaryTooltip term="紫微" chartData={chartData ?? undefined}>
-                  AI 紫微斗数
+                  紫微斗数
                 </GlossaryTooltip>
               </h1>
               <span className="zw-violet-badge">星盘全景视图</span>
             </div>
             <div className="zw-text-3 mt-2 flex items-center gap-2 text-sm leading-relaxed">
-              {streaming && chartData && <span className="zw-pulse-dot animate-pulse" />}
               {progressText}
             </div>
           </div>
           <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-2 sm:pt-0.5">
             <ZiweiThemeToggle />
+            <button
+              type="button"
+              data-testid="ziwei-follow-up-entry"
+              onClick={() => onAsk?.({})}
+              className="zw-gold-btn min-h-[44px] min-w-[44px]"
+            >
+              AI 追问
+            </button>
             <button type="button" onClick={onRecalculate} className={goldBtnClass}>
               重新排盘
             </button>
@@ -454,6 +468,25 @@ function ZiweiResultView({
 
         {chartData && (
           <>
+            {/* 总论顶部：本命吉格卡片（仅吉格；未命中时温和提示，不硬凑） */}
+            <section
+              data-testid="ziwei-patterns"
+              aria-label="命格格局"
+              className="space-y-3"
+            >
+              {report.patterns.length > 0 ? (
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {report.patterns.map((pat) => (
+                    <PatternCard key={pat.name} pattern={pat} />
+                  ))}
+                </div>
+              ) : (
+                <div className="zw-panel p-4 text-xs text-[color:var(--zw-text-3,#64748b)]">
+                  本盘未单独标出典型吉格标签，以十二宫主星组合与四化配置综合解读为主。
+                </div>
+              )}
+            </section>
+
             {/* 命牒头部 */}
             <ZiweiChartHeader
               chart={chartData}
@@ -474,12 +507,37 @@ function ZiweiResultView({
                 />
 
                 {/* 五大模块卡片 */}
+                <div data-testid="ziwei-overview-modules">
                 <ModuleCards
                   modules={allModules}
                   palaceAnalyses={palaceAnalyses}
                   activePalaceLabel={activePalaceLabel}
-                  streaming={streaming}
+                  streaming={false}
                 />
+                </div>
+                {/* 十二宫逐宫断语（十二宫齐全，无需逐宫点击即可阅读） */}
+                <div data-testid="ziwei-palace-analysis" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {palaceAnalyses.map((pa) => (
+                    <article key={pa.label} data-palace={pa.label} className="zw-card p-4">
+                      <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label}宫</h3>
+                      {pa.borrowed && (
+                        <p className="zw-text-3 mt-1 text-xs">空宫借对宫（{pa.borrowed.oppositeLabel}）星曜：{pa.borrowed.stars.join('、')}</p>
+                      )}
+                      <p className="zw-text-2 mt-2 text-xs leading-relaxed">{pa.summary}</p>
+                      {(pa.cautions?.length ?? 0) > 0 && (
+                        <p className="zw-text-warn mt-2 text-xs">需留意：{pa.cautions!.slice(0, 1).join('')}</p>
+                      )}
+                      <ZiweiAskChip
+                        testId="ziwei-palace-ask"
+                        label={`追问${pa.label}`}
+                        onClick={() => onAsk?.({
+                          focusPalace: pa.label,
+                          question: `请重点解读我的${pa.label.endsWith('宫') ? pa.label : `${pa.label}宫`}，结合宫内星曜与四化分析对我的具体影响与建议。`,
+                        })}
+                      />
+                    </article>
+                  ))}
+                </div>
               </div>
 
               {/* 右侧面板(桌面端吸附跟随滚动) */}
@@ -491,12 +549,29 @@ function ZiweiResultView({
                   chartData={chartData}
                   timeline={timeline}
                   relations={relations}
-                  streaming={streaming}
+                  streaming={false}
                   palaceUnread={palaceUnread}
                   onTabChange={handleTabChange}
+                  onAsk={onAsk}
                 />
               </div>
             </div>
+
+            {/* 三年流年速览（含一键追问） */}
+            <section data-testid="ziwei-timeline-cards" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              {timeline.map((item) => (
+                <article key={item.year} className="zw-card p-4">
+                  <h3 className="zw-text-1 font-song text-sm font-bold">{item.year}年流年</h3>
+                  <p className="zw-text-3 mt-1 text-xs">{item.title}</p>
+                  <p className="zw-text-2 mt-2 line-clamp-3 text-xs leading-relaxed">{item.summary}</p>
+                  <ZiweiAskChip
+                    testId="ziwei-year-ask"
+                    label={`追问${item.year}年`}
+                    onClick={() => onAsk?.({ focusYear: item.year, question: `请详细分析我${item.year}年的流年走势与重点注意事项。` })}
+                  />
+                </article>
+              ))}
+            </section>
 
             {/* 免责声明 */}
             <Disclaimer />
@@ -504,6 +579,32 @@ function ZiweiResultView({
         )}
       </div>
     </div>
+  );
+}
+
+
+function PatternCard({ pattern }: { pattern: ZiweiPattern }) {
+  return (
+    <article data-testid="ziwei-pattern-card" data-pattern-name={pattern.name} className="zw-card relative overflow-hidden p-5">
+      <span className="zw-gold-divider-soft" aria-hidden />
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="zw-text-gold font-song text-base font-bold sm:text-lg">{pattern.name}</h2>
+        <span className="zw-violet-badge text-[11px]">{pattern.level === 'excellent' ? '上格' : '吉格'}</span>
+      </div>
+      <div className="space-y-2.5 text-xs leading-relaxed">
+        <p className="zw-text-2"><span className="zw-text-1 font-semibold">成立条件：</span>{pattern.condition}</p>
+        {pattern.bonus.length > 0 && (
+          <div>
+            <span className="zw-text-1 font-semibold">加分项：</span>
+            <ul className="mt-1 space-y-1">
+              {pattern.bonus.map((b, i) => <li key={i} className="zw-text-2">· {b}</li>)}
+            </ul>
+          </div>
+        )}
+        <p className="zw-text-3"><span className="zw-text-1 font-semibold">破格提示：</span>{pattern.breakHint}</p>
+        <p className="zw-text-4 border-t border-[color:var(--zw-border-subtle)] pt-2 text-[11px]">出处：{pattern.source}</p>
+      </div>
+    </article>
   );
 }
 
@@ -815,6 +916,7 @@ type RightPanelProps = {
   /** 宫位在其他 Tab 下被选中时,给「命理总论」挂未读金点 */
   palaceUnread: boolean;
   onTabChange: (tab: PanelTab) => void;
+  onAsk?: (launch: ZiweiFollowUpLaunch) => void;
 };
 
 function RightPanel({
@@ -827,6 +929,7 @@ function RightPanel({
   streaming,
   palaceUnread,
   onTabChange,
+  onAsk,
 }: RightPanelProps) {
   return (
     <section
@@ -878,7 +981,7 @@ function RightPanel({
             streaming={streaming}
           />
         )}
-        {tab === 'timeline' && <TimelineTab timeline={timeline} streaming={streaming} />}
+        {tab === 'timeline' && <TimelineTab timeline={timeline} streaming={streaming} onAskYear={onAsk ? (year: number) => onAsk({ focusYear: year, question: `请分析我${year}年流年运势的重点与应对建议。` }) : undefined} />}
         {tab === 'relations' && <RelationsTab relations={relations} streaming={streaming} />}
         {tab === 'glossary' && <GlossaryTab chartData={chartData} />}
       </div>
@@ -894,7 +997,7 @@ function OverviewTab({
   chartData,
   streaming,
 }: {
-  activeAnalysis: ZiweiPalaceAnalysis | undefined;
+  activeAnalysis?: ZiweiPalaceAnalysis & { cautions?: string[]; borrowed?: { oppositeLabel: string; stars: string[] } };
   activePalaceLabel: string;
   chartData: ZiweiChartData;
   streaming: boolean;
@@ -972,7 +1075,10 @@ function OverviewTab({
               </div>
             ))
           ) : (
-            <p className="zw-text-4 text-xs">本宫无主星,借对宫星曜为用</p>
+            <p className="zw-text-4 text-xs">
+              本宫无主星，借对宫（{activeAnalysis?.borrowed?.oppositeLabel || ''}）星曜为用
+              {activeAnalysis?.borrowed?.stars?.length ? `：${activeAnalysis.borrowed.stars.join('、')}` : ''}
+            </p>
           )}
         </div>
       </details>
@@ -1072,6 +1178,17 @@ function OverviewTab({
         </div>
       </details>
 
+      {((activeAnalysis as { cautions?: string[] } | undefined)?.cautions?.length ?? 0) > 0 && (
+        <details open data-testid="ziwei-palace-cautions" className={cn(detailPanelClass, 'border-l-4 border-l-amber-400')}>
+          <summary className={cn(summaryClass, 'zw-text-warn')}>需留意</summary>
+          <ul className="mt-2 space-y-1.5">
+            {((activeAnalysis as { cautions?: string[] } | undefined)?.cautions ?? []).map((item, i) => (
+              <li key={i} className="zw-text-2b text-xs leading-relaxed">{item}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+
       {suggestions.length > 0 && (
         <details open className={cn(detailPanelClass, 'border-l-4 border-l-emerald-400')}>
           <summary className={cn(summaryClass, 'zw-text-pos')}>行动建议</summary>
@@ -1134,7 +1251,7 @@ function getStarTypeLabel(type: string): string {
 
 // ─── 大限流年标签页 ───
 
-function TimelineTab({ timeline, streaming }: { timeline: unknown[]; streaming: boolean }) {
+function TimelineTab({ timeline, streaming, onAskYear }: { timeline: unknown[]; streaming: boolean; onAskYear?: (year: number) => void }) {
   const items = timeline as Array<{
     year?: number;
     title?: string;
@@ -1167,7 +1284,7 @@ function TimelineTab({ timeline, streaming }: { timeline: unknown[]; streaming: 
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-testid="ziwei-timeline">
       {items.map((item, idx) => (
         <details key={item.year ?? idx} open className={cn(detailPanelClass, 'p-4')}>
           <summary className={cn(summaryClass, 'py-0 sm:py-0')}>
@@ -1181,6 +1298,13 @@ function TimelineTab({ timeline, streaming }: { timeline: unknown[]; streaming: 
               <DetailBox type="risks" title="风险" items={item.detail.risks} />
               <DetailBox type="actions" title="行动" items={item.detail.actions} />
             </div>
+          )}
+          {onAskYear && typeof item.year === 'number' && (
+            <ZiweiAskChip
+              testId="ziwei-timeline-tab-ask"
+              label={`追问 ${item.year} 年`}
+              onClick={() => onAskYear(item.year!)}
+            />
           )}
         </details>
       ))}
@@ -1242,7 +1366,7 @@ function RelationsTab({ relations, streaming }: { relations: unknown; streaming:
     : '本次解析未生成六亲缘分内容,可查看命理总论与大限流年';
 
   return (
-    <>
+    <div data-testid="ziwei-relations" className="space-y-3">
       <div className="zw-text-1 font-song text-base font-bold">六亲关系建议</div>
       <p className="zw-text-2b text-sm leading-relaxed">{data?.summary || summaryFallback}</p>
 
@@ -1264,7 +1388,7 @@ function RelationsTab({ relations, streaming }: { relations: unknown; streaming:
         items={data?.actions}
         fallback="行动建议定稿后将在此显示。"
       />
-    </>
+    </div>
   );
 }
 

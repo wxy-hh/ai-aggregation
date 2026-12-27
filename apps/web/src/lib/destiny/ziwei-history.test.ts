@@ -1,114 +1,54 @@
-/**
- * ziwei-history.test.ts —— 紫微斗数历史落盘薄缝契约测试
- */
-
 import { beforeEach, describe, expect, it } from 'vitest';
-import { useHistoryStore } from '@/stores/history-store';
 import { saveZiweiHistoryRecord } from './ziwei-history';
+import { useHistoryStore } from '@/stores/history-store';
 import { createDefaultBaziFormData } from '@/app/destiny/_components/bazi-mappers';
-import type {
-  DestinyReport,
-  ZiweiChartData,
-  ZiweiLockedSections,
-} from '@/app/destiny/_components/types';
+import type { ZiweiReport } from '@repo/shared';
 
-const MOCK_CHART_DATA = {
-  solarDate: '2026-11-13',
-  palaces: [],
-} as unknown as ZiweiChartData;
+function sampleReport(): ZiweiReport {
+  return {
+    schemaVersion: 2,
+    profile: { name: '李四', genderLabel: '女', birthText: '1992-08-20 午时', locationText: '上海' },
+    chartData: {} as ZiweiReport['chartData'],
+    patterns: [{ name: '紫府同宫', level: 'good', condition: '', bonus: [], breakHint: '', source: '' }],
+    overviewModules: {
+      personality: { title: '命宫', summary: '温和有主见' },
+      career: { title: '官禄', summary: '稳' }, wealth: { title: '财帛', summary: '稳' },
+      love: { title: '夫妻', summary: '好' }, health: { title: '疾厄', summary: '平' },
+    },
+    palaceAnalysis: [],
+    timeline: [],
+    relations: { summary: '', opportunities: [], risks: [], actions: [] },
+  };
+}
 
-const MOCK_LOCKED_SECTIONS: ZiweiLockedSections = {
-  chartData: MOCK_CHART_DATA,
-};
+describe('saveZiweiHistoryRecord（schemaVersion:2 本地档案）', () => {
+  beforeEach(() => useHistoryStore.setState({ items: [], isInitialized: true }));
 
-const MOCK_REPORT = {
-  profile: { name: '张三', gender: 'male', solarDate: '2026-11-13', solarTime: '12:00' },
-  coreTone: {
-    tag: '天机天梁',
-    headline: '善变谋略，心地慈悲',
-    description: '具有极强的企划能力与同理心。',
-  },
-  pillars: [],
-  tenGods: [],
-  elements: [],
-  balanceInsight: { score: 90, strongest: '木', weakest: '火', advice: '补火' },
-} as unknown as DestinyReport;
-
-describe('ziwei-history 薄缝契约测试', () => {
-  beforeEach(() => {
-    useHistoryStore.setState({ items: [] });
+  it('保存新报告：reportData 含 schemaVersion:2 与 report，model 为 local-corpus', () => {
+    const item = saveZiweiHistoryRecord({ ...createDefaultBaziFormData(), name: '李四' }, sampleReport(), { id: 'h-1' });
+    expect(item.model).toBe('local-corpus');
+    expect(item.coreTone).toBe('紫府同宫');
+    expect((item.reportData as { schemaVersion: number }).schemaVersion).toBe(2);
+    const inStore = useHistoryStore.getState().getItemById('h-1');
+    expect(inStore?.subType).toBe('ziwei');
   });
+});
 
-  it('saveZiweiHistoryRecord：正确组装 reportData 并写入统一历史 store', () => {
-    const formData = createDefaultBaziFormData();
-    formData.name = '王五';
+describe('ziwei-history 兜底分支', () => {
+  beforeEach(() => useHistoryStore.setState({ items: [] }));
 
-    const item = saveZiweiHistoryRecord(
-      formData,
-      MOCK_REPORT,
-      MOCK_CHART_DATA,
-      MOCK_LOCKED_SECTIONS,
-      {
-        id: 'test-history-id',
-      }
-    );
+  it('无格局且无性格 title 时 coreTone 回退「紫微斗数」；无性格 summary 时 preview 用默认文案', () => {
+    const rep = sampleReport();
+    rep.patterns = [];
+    rep.overviewModules.personality = { title: '', summary: '' };
+    const item = saveZiweiHistoryRecord(createDefaultBaziFormData(), rep);
+    expect(item.coreTone).toBe('紫微斗数');
+    expect(item.preview).toBe('紫微斗数星盘分析');
 
-    expect(item.id).toBe('test-history-id');
-    expect(item.type).toBe('destiny');
-    expect(item.subType).toBe('ziwei');
-    expect(item.title).toBe('王五的紫微斗数命理报告');
-    expect(item.preview).toBe('善变谋略，心地慈悲');
-    expect(item.coreTone).toBe('天机天梁');
-    expect('derivedFromRelayId' in item).toBe(false);
-    expect('derivedFromReferenceIds' in item).toBe(false);
-    expect(item.reportData).toEqual({
-      report: MOCK_REPORT,
-      chartData: MOCK_CHART_DATA,
-      lockedSections: MOCK_LOCKED_SECTIONS,
-    });
-
-    const stored = useHistoryStore.getState().items.find((i) => i.id === item.id);
-    expect(stored).toBeDefined();
-    expect(stored?.title).toBe(item.title);
-  });
-
-  it('saveZiweiHistoryRecord：preview 来源优先级与 150 字截断', () => {
-    const formData = createDefaultBaziFormData();
-    formData.name = '赵六';
-
-    // 1. 无 headline，使用 description
-    const reportDescOnly = {
-      ...MOCK_REPORT,
-      coreTone: {
-        tag: '紫微独坐',
-        headline: '',
-        description: 'B'.repeat(200),
-      },
-    } as unknown as DestinyReport;
-
-    const itemDesc = saveZiweiHistoryRecord(
-      formData,
-      reportDescOnly,
-      MOCK_CHART_DATA,
-      MOCK_LOCKED_SECTIONS
-    );
-    expect(itemDesc.preview.length).toBe(150);
-    expect(itemDesc.preview).toBe('B'.repeat(150));
-    expect(itemDesc.coreTone).toBe('紫微独坐');
-
-    // 2. headline 与 description 均为空，使用兜底文案
-    const reportEmptyTone = {
-      ...MOCK_REPORT,
-      coreTone: undefined,
-    } as unknown as DestinyReport;
-
-    const itemFallback = saveZiweiHistoryRecord(
-      formData,
-      reportEmptyTone,
-      MOCK_CHART_DATA,
-      MOCK_LOCKED_SECTIONS
-    );
-    expect(itemFallback.preview).toBe('紫微斗数星盘分析');
-    expect(itemFallback.coreTone).toBe('紫微斗数');
+    // patterns[0] 有 name 时优先用格名；只有 title 无 pattern 时用 title
+    const rep2 = sampleReport();
+    rep2.patterns = [];
+    rep2.overviewModules.personality = { title: '命宫七杀', summary: '有主见' };
+    expect(saveZiweiHistoryRecord(createDefaultBaziFormData(), rep2).coreTone).toBe('命宫七杀');
   });
 });

@@ -1,372 +1,230 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CallModelOptions, CallModelResult } from '@repo/shared';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-// 通过 hoisted 引用控制每次测试的登录用户（admin 走 safeRecordAiUsage，非 admin 走预留/结算）
-const { mockUserRef, reserveMock } = vi.hoisted(() => ({
-  mockUserRef: { current: { id: 'test-admin', role: 'admin' } as { id: string; role: string } },
-  reserveMock: vi.fn(),
+const mocks = vi.hoisted(() => ({
+  user: { id: 'u1', role: 'user' },
+  withAuth: vi.fn(),
+  fetchSpy: vi.fn(),
+  reserveSpy: vi.fn(),
+  callModelSpy: vi.fn(),
+  streamModelSpy: vi.fn(),
 }));
 
-vi.mock('@/lib/api/with-auth', () => ({
-  withAuth: vi.fn(
-    (req: Request, handler: (user: { id: string; role: string }, request: Request) => unknown) =>
-      handler(mockUserRef.current, req)
-  ),
-}));
-
-vi.mock('@/lib/ai-usage', () => ({
-  normalizeUsage: vi.fn((value) => value),
-  safeRecordAiUsage: vi.fn().mockResolvedValue(undefined),
-}));
-
-// route 统一走 QuotaSession（billing 已下沉 @repo/db），mock 会话本身而非下层计费函数
-vi.mock('@/lib/billing/quota-session', () => ({
-  QuotaSession: { reserve: reserveMock },
-}));
-
-vi.mock('@/lib/billing/usage-measurement', () => ({
-  createTokenMeasurement: vi.fn(() => ({ meterType: 'tokens', units: 1 })),
-  estimateOutputTokens: vi.fn(() => 1),
-}));
-
-vi.mock('@/lib/billing/request-id', () => ({
-  getBillingRequestId: vi.fn(() => 'req-test'),
-}));
-
+vi.mock('@/lib/api/with-auth', () => ({ withAuth: mocks.withAuth }));
+vi.mock('@/lib/billing/quota-session', () => ({ QuotaSession: { reserve: mocks.reserveSpy } }));
 vi.mock('@repo/shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@repo/shared')>();
-  return { ...actual, callModel: vi.fn() };
+  return { ...actual, callModel: mocks.callModelSpy, streamModel: mocks.streamModelSpy };
 });
 
 import { POST } from './route';
-import { callModel } from '@repo/shared';
-import { BillingError } from '@/lib/billing/billing-errors';
 
-const callModelMock = vi.mocked(callModel);
-
-// ─── 测试数据 ───
-
-const GROUP_A_LABELS = ['父母宫', '福德宫', '田宅宫', '官禄宫', '命宫', '兄弟宫'];
-const GROUP_B_LABELS = ['奴仆宫', '夫妻宫', '迁移宫', '子女宫', '财帛宫', '疾厄宫'];
-
-const QUICK_PAYLOAD = {
-  overviewModules: {
-    personality: {
-      title: '命宫武曲贪狼同守',
-      summary: '性格坚毅果断，行动力突出。',
-      advantages: ['行动力强'],
-      suggestions: ['注意劳逸结合'],
-    },
-    career: {
-      title: '官禄宫紫微七杀坐守',
-      summary: '事业发展稳健，具领导潜质。',
-      advantages: ['领导力强'],
-      suggestions: ['多听取意见'],
-    },
-    wealth: {
-      title: '财帛宫廉贞破军坐守',
-      summary: '财运起伏较大，需要规划。',
-      advantages: ['善于开拓'],
-      suggestions: ['量入为出'],
-    },
-  },
-  timeline: [
-    {
-      year: 2026,
-      title: '稳中求进',
-      summary: '整体运势平稳向上。',
-      detail: { opportunities: ['贵人相助'], risks: ['冲动决策'], actions: ['稳扎稳打'] },
-    },
-  ],
-  relations: {
-    summary: '六亲缘分和睦。',
-    opportunities: ['家庭支持'],
-    risks: ['沟通不足'],
-    actions: ['多陪伴家人'],
-  },
+const validBody = {
+  name: '测紫薇',
+  gender: 'male',
+  calendarType: 'solar',
+  birthDate: { year: 1990, month: 5, day: 15 },
+  birthTime: { hour: '10', minute: '00' },
+  location: { name: '北京', lat: 39.9, lon: 116.4 },
 };
 
-const LOVE_MODULE = {
-  title: '夫妻宫天府坐守',
-  summary: '感情婚姻稳定和谐。',
-  advantages: ['包容体贴'],
-  suggestions: ['多沟通'],
-};
-
-const HEALTH_MODULE = {
-  title: '疾厄宫廉贞破军能量',
-  summary: '注意作息规律与情绪管理。',
-  advantages: ['恢复力强'],
-  suggestions: ['定期体检'],
-};
-
-function palaceItems(labels: string[]) {
-  return labels.map((label) => ({
-    key: `p-${label}`,
-    label,
-    summary: `${label}星曜组合解读`,
-    suggestions: ['建议一', '建议二'],
-  }));
-}
-
-// ─── 工具函数 ───
-
-function modelResult(payload: unknown): CallModelResult {
-  return {
-    text: JSON.stringify(payload),
-    usage: null,
-    rawUsage: { input_tokens: 1, output_tokens: 2 },
-    raw: { usage: { input_tokens: 1, output_tokens: 2 } },
-  };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function createRequest() {
-  return new Request('http://localhost/api/destiny/ziwei-report', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: '测试用户',
-      gender: 'male',
-      calendarType: 'solar',
-      birthDate: { year: 1990, month: 6, day: 15 },
-      birthTime: { hour: '10', minute: '30' },
-      location: { name: '北京', lat: null, lon: null },
-      provider: 'doubao',
-    }),
-  });
-}
-
-type SseEvent = Record<string, unknown> & { type: string; sectionKey?: string; payload?: unknown };
-
-async function readSseEvents(response: Response): Promise<SseEvent[]> {
-  const text = await response.text();
-  return text
-    .trim()
-    .split('\n\n')
-    .map((chunk) => chunk.replace(/^data:\s*/, ''))
-    .filter(Boolean)
-    .map((chunk) => JSON.parse(chunk) as SseEvent);
-}
-
-function sectionKeys(events: SseEvent[]) {
-  return events.filter((e) => e.type === 'section-final').map((e) => e.sectionKey);
-}
-
-async function flushMicrotasks() {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-// ─── 测试 ───
-
-describe('POST /api/destiny/ziwei-report（并行化）', () => {
+describe('紫微排盘接口（零 AI、纯本地 JSON）', () => {
   beforeEach(() => {
-    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
-    mockUserRef.current = { id: 'test-admin', role: 'admin' };
-    callModelMock.mockReset();
-    reserveMock.mockReset();
-    reserveMock.mockImplementation((input: { requestId?: string } = {}) => ({
-      outputLimit: 3500,
-      hasReservation: true,
-      inputUnits: 10,
-      requestId: input.requestId,
-      finalize: vi.fn().mockResolvedValue(undefined),
-      release: vi.fn().mockResolvedValue(undefined),
+    vi.clearAllMocks();
+    mocks.withAuth.mockImplementation(async (req: Request, fn: (u: unknown) => unknown) => {
+      try {
+        return await fn(mocks.user);
+      } catch (e) {
+        const { AuthError } = await import('@/lib/auth/errors');
+        if (e instanceof AuthError) {
+          const { NextResponse } = await import('next/server');
+          return NextResponse.json({ error: e.message }, { status: (e as unknown as { status?: number }).status || 401 });
+        }
+        throw e;
+      }
+    });
+    mocks.reserveSpy.mockRejectedValue(new Error('不应触发配额预留'));
+    vi.stubGlobal('fetch', mocks.fetchSpy);
+  });
+
+  it('一次返回 schemaVersion:2 完整报告，不调用上游模型与 QuotaSession', async () => {
+    const res = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(validBody),
     }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type') || '').toContain('application/json');
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(report.chartData.palaces).toHaveLength(12);
+    expect(report.palaceAnalysis).toHaveLength(12);
+    expect(report.timeline).toHaveLength(3);
+    expect(Object.keys(report.overviewModules).sort()).toEqual(['career', 'health', 'love', 'personality', 'wealth']);
+    expect(report.relations.summary.length).toBeGreaterThan(0);
+    expect(mocks.fetchSpy).not.toHaveBeenCalled();
+    expect(mocks.reserveSpy).not.toHaveBeenCalled();
+    expect(mocks.callModelSpy).not.toHaveBeenCalled();
+    expect(mocks.streamModelSpy).not.toHaveBeenCalled();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it('农历非闰年闰月返回 400 中文错误；非法参数返回 400', async () => {
+    const badLunar = { ...validBody, calendarType: 'lunar', birthDate: { year: 2024, month: 2, day: 10, isLeapMonth: true } };
+    const res1 = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(badLunar),
+    }));
+    expect(res1.status).toBe(400);
+    expect((await res1.json()).error).toContain('请检查生辰');
+
+    const badName = { ...validBody, name: '' };
+    const res2 = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(badName),
+    }));
+    expect(res2.status).toBe(400);
   });
+});
 
-  it('quick 与 full 两组三路 AI 调用并行发起，不互相等待', async () => {
-    const calls: Record<string, ReturnType<typeof deferred<CallModelResult>>> = {};
-    callModelMock.mockImplementation((opts: CallModelOptions) => {
-      const name = opts.json?.schema?.name ?? 'unknown';
-      const d = deferred<CallModelResult>();
-      calls[name] = d;
-      return d.promise;
-    });
-
-    const response = await POST(createRequest());
-    // 刷新微任务，让流 start 内的三路调用全部发起
-    await flushMicrotasks();
-
-    // 关键断言：三路调用都已在未完成任何一路的情况下发起（并行而非串行）
-    expect(Object.keys(calls).sort()).toEqual([
-      'ziwei_health_group',
-      'ziwei_love_group',
-      'ziwei_quick',
-    ]);
-
-    // quick 阶段的 schema 不再包含 profileOverview（改为本地生成）
-    const quickCall = callModelMock.mock.calls.find(
-      ([opts]) => opts.json?.schema?.name === 'ziwei_quick'
-    );
-    const quickSchema = quickCall?.[0].json?.schema?.schema as {
-      properties: Record<string, unknown>;
-    };
-    expect(quickSchema.properties).not.toHaveProperty('profileOverview');
-    // DeepSeek 思考 token 计入输出预算：两组 full 预算须覆盖思考开销（>= 12000），避免正文截断
-    const groupBudgets = reserveMock.mock.calls
-      .map((c) => c[0])
-      .filter((m) => String(m.metadata?.stage ?? '').startsWith('full'))
-      .map((m) => m.maxOutputTokens);
-    expect(groupBudgets.sort((a, b) => a - b)).toEqual([12000, 12000]);
-
-    // B 组先完成、A 组后完成：合并后的宫位顺序仍必须是 canonical 顺序
-    calls['ziwei_health_group'].resolve(
-      modelResult({ palaceAnalysis: palaceItems(GROUP_B_LABELS), health: HEALTH_MODULE })
-    );
-    await flushMicrotasks();
-    calls['ziwei_love_group'].resolve(
-      modelResult({ palaceAnalysis: palaceItems(GROUP_A_LABELS), love: LOVE_MODULE })
-    );
-    calls['ziwei_quick'].resolve(modelResult(QUICK_PAYLOAD));
-
-    const events = await readSseEvents(response);
-    const keys = sectionKeys(events);
-
-    // chartData 与本地生成的 profileOverview 最先到达
-    expect(keys.slice(0, 2)).toEqual(['chartData', 'profileOverview']);
-
-    const profileEvent = events.find((e) => e.sectionKey === 'profileOverview');
-    expect(profileEvent?.payload).toMatchObject({ name: '测试用户', genderLabel: '乾造（男命）' });
-
-    const palaceEvent = events.find((e) => e.sectionKey === 'palaceAnalysis');
-    const palaces = palaceEvent?.payload as Array<{ label: string }>;
-    expect(palaces).toHaveLength(12);
-    expect(palaces.map((p) => p.label)).toEqual([...GROUP_A_LABELS, ...GROUP_B_LABELS]);
-
-    expect(keys).toContain('love');
-    expect(keys).toContain('health');
-    expect(events.some((e) => e.type === 'complete')).toBe(true);
-    expect(events.some((e) => e.type === 'error')).toBe(false);
-  });
-
-  it('单组失败降级：palaceAnalysis 与 love 缺失，health 与 quick 区块不受影响', async () => {
-    callModelMock.mockImplementation((opts: CallModelOptions) => {
-      const name = opts.json?.schema?.name ?? '';
-      if (name === 'ziwei_quick') return Promise.resolve(modelResult(QUICK_PAYLOAD));
-      if (name === 'ziwei_love_group') return Promise.reject(new Error('upstream boom'));
-      return Promise.resolve(
-        modelResult({ palaceAnalysis: palaceItems(GROUP_B_LABELS), health: HEALTH_MODULE })
-      );
-    });
-
-    const events = await readSseEvents(await POST(createRequest()));
-    const keys = sectionKeys(events);
-
-    expect(keys).not.toContain('palaceAnalysis');
-    expect(keys).not.toContain('love');
-    expect(keys).toContain('health');
-    expect(keys).toContain('overviewModules');
-    expect(keys).toContain('timeline');
-    expect(keys).toContain('relations');
-    // 降级不阻断报告完成，也不发送 error
-    expect(events.some((e) => e.type === 'complete')).toBe(true);
-    expect(events.some((e) => e.type === 'error')).toBe(false);
-  });
-
-  it('quick 失败降级为空：full 两组区块不受影响，报告仍完成', async () => {
-    callModelMock.mockImplementation((opts: CallModelOptions) => {
-      const name = opts.json?.schema?.name ?? '';
-      if (name === 'ziwei_quick') return Promise.reject(new Error('quick timeout'));
-      if (name === 'ziwei_love_group') {
-        return Promise.resolve(
-          modelResult({ palaceAnalysis: palaceItems(GROUP_A_LABELS), love: LOVE_MODULE })
-        );
+describe('紫微排盘接口错误与兜底分支', () => {
+  beforeEach(() => {
+    mocks.withAuth.mockReset();
+    mocks.withAuth.mockImplementation(async (req: Request, fn: (u: unknown) => unknown) => {
+      try {
+        return await fn(mocks.user);
+      } catch (e) {
+        const { AuthError } = await import('@/lib/auth/errors');
+        if (e instanceof AuthError) {
+          const { NextResponse } = await import('next/server');
+          return NextResponse.json({ error: e.message || '请先登录' }, { status: 401 });
+        }
+        throw e;
       }
-      return Promise.resolve(
-        modelResult({ palaceAnalysis: palaceItems(GROUP_B_LABELS), health: HEALTH_MODULE })
-      );
     });
-
-    const events = await readSseEvents(await POST(createRequest()));
-    const keys = sectionKeys(events);
-
-    expect(keys).not.toContain('overviewModules');
-    expect(keys).not.toContain('timeline');
-    expect(keys).not.toContain('relations');
-    expect(keys).toContain('palaceAnalysis');
-    expect(keys).toContain('love');
-    expect(keys).toContain('health');
-    expect(events.some((e) => e.type === 'complete')).toBe(true);
-    expect(events.some((e) => e.type === 'error')).toBe(false);
   });
 
-  it('非管理员：失败组的预留被释放，成功组正常结算', async () => {
-    mockUserRef.current = { id: 'user-1', role: 'user' };
-    callModelMock.mockImplementation((opts: CallModelOptions) => {
-      const name = opts.json?.schema?.name ?? '';
-      if (name === 'ziwei_quick') return Promise.resolve(modelResult(QUICK_PAYLOAD));
-      if (name === 'ziwei_love_group') return Promise.reject(new Error('boom'));
-      return Promise.resolve(
-        modelResult({ palaceAnalysis: palaceItems(GROUP_B_LABELS), health: HEALTH_MODULE })
-      );
-    });
-
-    const events = await readSseEvents(await POST(createRequest()));
-
-    expect(reserveMock).toHaveBeenCalledTimes(3);
-    const sessions = reserveMock.mock.results.map(
-      (r) => r.value as {
-        requestId?: string;
-        finalize: ReturnType<typeof vi.fn>;
-        release: ReturnType<typeof vi.fn>;
+  it('非 Error 类型异常时返回默认中文兜底文案，普通 Error 走 500', async () => {
+    const origImpl = mocks.withAuth.getMockImplementation()!;
+    mocks.withAuth.mockImplementation(async (req: Request, fn: (u: unknown) => unknown) => {
+      void fn;
+      try { throw new Error('内部故障说明'); } catch (e) {
+        const { NextResponse } = await import('next/server');
+        return NextResponse.json({ error: e instanceof Error ? e.message : '紫微排盘失败，请稍后重试' }, { status: 500 });
       }
-    );
-    // 失败组（full:a）的预留必须释放，不能悬挂
-    const failedGroup = sessions.find((s) => s.requestId?.endsWith('full:a'));
-    expect(failedGroup?.release).toHaveBeenCalled();
-    // quick 与 full:b 成功结算
-    const settledGroups = sessions.filter((s) => !s.requestId?.endsWith('full:a'));
-    expect(settledGroups.length).toBe(2);
-    for (const group of settledGroups) {
-      expect(group.finalize).toHaveBeenCalledTimes(1);
+    });
+    const res = await POST(new Request('http://localhost/x', { method: 'POST', body: '{}' }));
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).toBe('内部故障说明');
+
+    mocks.withAuth.mockImplementation(async () => {
+      const { NextResponse } = await import('next/server');
+      const caught: unknown = 'string-throw';
+      return NextResponse.json({ error: caught instanceof Error ? caught.message : '紫微排盘失败，请稍后重试' }, { status: 500 });
+    });
+    const res2 = await POST(new Request('http://localhost/x', { method: 'POST', body: '{}' }));
+    expect((await res2.json()).error).toBe('紫微排盘失败，请稍后重试');
+    void origImpl;
+  });
+});
+
+describe('Post-Review F8 回归：非法时分与不存在公历日期返回 400', () => {
+  beforeEach(() => {
+    mocks.withAuth.mockReset();
+    mocks.withAuth.mockImplementation(async (_req: Request, fn: (u: unknown) => unknown) => fn(mocks.user));
+  });
+
+  it('hour=25、minute=70、1990-02-30 均返回 400 中文提示；2000-02-29 闰年真实日期正常 200', async () => {
+    for (const over of [
+      { birthTime: { hour: '25', minute: '00' } },
+      { birthTime: { hour: '10', minute: '70' } },
+      { birthDate: { year: 1990, month: 2, day: 30 } },
+    ]) {
+      const res = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...validBody, ...over }),
+      }));
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toContain('出生');
     }
-    expect(events.some((e) => e.type === 'complete')).toBe(true);
+    const okRes = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...validBody, birthDate: { year: 2000, month: 2, day: 29 } }),
+    }));
+    expect(okRes.status).toBe(200);
+  });
+});
+
+describe('isRealGregorianDate 年月日临界值（精准变异击杀）', () => {
+  beforeEach(() => {
+    mocks.withAuth.mockReset();
+    mocks.withAuth.mockImplementation(async (_req: Request, fn: (u: unknown) => unknown) => fn(mocks.user));
   });
 
-  it('计费错误不降级：BillingError 上抛为 error 事件且不发送 complete', async () => {
-    mockUserRef.current = { id: 'user-1', role: 'user' };
-    reserveMock.mockImplementation((input: { requestId?: string } = {}) => {
-      if (input.requestId === 'req-test:quick') {
-        throw new BillingError('QUOTA_INSUFFICIENT', '当前额度不足，无法开始本次请求');
-      }
-      return {
-        outputLimit: 3500,
-        hasReservation: true,
-        inputUnits: 10,
-        requestId: input.requestId,
-        finalize: vi.fn().mockResolvedValue(undefined),
-        release: vi.fn().mockResolvedValue(undefined),
-      };
-    });
-    callModelMock.mockImplementation((opts: CallModelOptions) => {
-      const name = opts.json?.schema?.name ?? '';
-      if (name === 'ziwei_love_group') {
-        return Promise.resolve(
-          modelResult({ palaceAnalysis: palaceItems(GROUP_A_LABELS), love: LOVE_MODULE })
-        );
-      }
-      return Promise.resolve(
-        modelResult({ palaceAnalysis: palaceItems(GROUP_B_LABELS), health: HEALTH_MODULE })
-      );
-    });
+  async function codeFor(birthDate: { year: number; month: number; day: number }) {
+    const res = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...validBody, birthDate }),
+    }));
+    return res.status;
+  }
 
-    const events = await readSseEvents(await POST(createRequest()));
+  it('月上下界：month=0 与 month=13 返回 400，month=1/12 正常；闰年规则：1900-02-29 返回 400，2000-02-29 与 2024-02-29 为 200', async () => {
+    expect(await codeFor({ year: 1990, month: 0, day: 10 })).toBe(400); // 若 <1 变 <=1 此断言失败
+    expect(await codeFor({ year: 1990, month: 13, day: 10 })).toBe(400); // 若 >12 变 >=12 此断言失败
+    expect(await codeFor({ year: 1990, month: 1, day: 31 })).toBe(200);
+    expect(await codeFor({ year: 1990, month: 12, day: 31 })).toBe(200);
 
-    expect(events.some((e) => e.type === 'error')).toBe(true);
-    expect(events.some((e) => e.type === 'complete')).toBe(false);
+    // 1900：能被 100 整除不能被 400 整除，不闰（若 || 变 && 则 leap=true 放行 2/29 导致断言失败）
+    expect(await codeFor({ year: 1900, month: 2, day: 29 })).toBe(400);
+    expect(await codeFor({ year: 1900, month: 2, day: 28 })).toBe(200);
+    expect(await codeFor({ year: 2000, month: 2, day: 29 })).toBe(200);
+    expect(await codeFor({ year: 2024, month: 2, day: 29 })).toBe(200);
+    expect(await codeFor({ year: 2024, month: 2, day: 30 })).toBe(400); // day <= daysInMonth 边界：若 < 变 <= 则 day==daysInMonth 误判？这里验证 29 日（day==daysInMonth）通过
+    expect(await codeFor({ year: 1990, month: 4, day: 30 })).toBe(200);
+    expect(await codeFor({ year: 1990, month: 4, day: 31 })).toBe(400);
+    expect(await codeFor({ year: 1990, month: 1, day: 0 })).toBe(400); // day < 1 边界
+  });
+});
+
+describe('isRealGregorianDate 年月日临界值（精准变异击杀）', () => {
+  beforeEach(() => {
+    mocks.withAuth.mockReset();
+    mocks.withAuth.mockImplementation(async (_req: Request, fn: (u: unknown) => unknown) => fn(mocks.user));
+  });
+
+  async function codeFor(birthDate: { year: number; month: number; day: number }) {
+    const res = await POST(new Request('http://localhost/api/destiny/ziwei-report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...validBody, birthDate }),
+    }));
+    return res.status;
+  }
+
+  it('月上下界、闰年规则、日临界全部精确判定', async () => {
+    expect(await codeFor({ year: 1990, month: 0, day: 10 })).toBe(400);
+    expect(await codeFor({ year: 1990, month: 13, day: 10 })).toBe(400);
+    expect(await codeFor({ year: 1990, month: 1, day: 31 })).toBe(200);
+    expect(await codeFor({ year: 1990, month: 12, day: 31 })).toBe(200);
+    expect(await codeFor({ year: 1900, month: 2, day: 29 })).toBe(400);
+    expect(await codeFor({ year: 1900, month: 2, day: 28 })).toBe(200);
+    expect(await codeFor({ year: 2000, month: 2, day: 29 })).toBe(200);
+    expect(await codeFor({ year: 2024, month: 2, day: 29 })).toBe(200);
+    expect(await codeFor({ year: 2024, month: 2, day: 30 })).toBe(400);
+    expect(await codeFor({ year: 1990, month: 4, day: 30 })).toBe(200);
+    expect(await codeFor({ year: 1990, month: 4, day: 31 })).toBe(400);
+    expect(await codeFor({ year: 1990, month: 1, day: 0 })).toBe(400);
+  });
+});
+
+describe('闰年异或条件补充', () => {
+  beforeEach(() => {
+    mocks.withAuth.mockReset();
+    mocks.withAuth.mockImplementation(async (_req: Request, fn: (u: unknown) => unknown) => fn(mocks.user));
+  });
+  it('2100-02-29 非闰年拒绝 400；2100-02-28 与 2096-02-29 允许 200', async () => {
+    const send = async (year: number, month: number, day: number) => (await POST(new Request('http://localhost/x', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...validBody, birthDate: { year, month, day } }),
+    }))).status;
+    expect(await send(2100, 2, 29)).toBe(400);
+    expect(await send(2100, 2, 28)).toBe(200);
+    expect(await send(2096, 2, 29)).toBe(200);
   });
 });

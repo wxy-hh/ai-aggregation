@@ -165,28 +165,6 @@ const callSpecs = [
     reply: '{"oneLiner":"合拍"}',
   },
   {
-    name: '紫微报告',
-    run: (extra: Record<string, unknown> = {}) =>
-      ziweiReportPost(
-        new Request('http://localhost/api/destiny/ziwei-report', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: '测试',
-            gender: 'male',
-            calendarType: 'solar',
-            birthDate: { year: 1993, month: 8, day: 16 },
-            birthTime: { hour: '09', minute: '30' },
-            location: { name: '杭州', lat: 30.27, lon: 120.16 },
-            ...extra,
-          }),
-        })
-      ),
-    expectSchema: true,
-    expectEffort: 'low',
-    nonStream: true,
-    reply: '{"overviewModules":{},"timeline":[],"relations":{}}',
-  },
-  {
     name: '八字追问',
     run: (extra: Record<string, unknown> = {}) =>
       baziCopilotPost(
@@ -286,6 +264,32 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
       }
     });
   }
+
+
+  it('紫微首屏报告（ADR-0091）：纯本地断语库产出，不调模型接口、不做配额预留结算', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const ziweiSpec = {
+      run: async (_extra: unknown) => {
+        const mod = await import('../ziwei-report/route');
+        return mod.POST(new Request('http://localhost/api/destiny/ziwei-report', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: '零AI测', gender: 'female', calendarType: 'solar',
+            birthDate: { year: 1992, month: 6, day: 18 }, birthTime: { hour: '09', minute: '00' },
+            location: { name: '杭州', lat: 30.25, lon: 120.17 },
+          }),
+        }));
+      },
+    };
+    const res = await ziweiSpec.run(null);
+    expect(res.status).toBe(200);
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
 
   it('星盘追问：effort=none、json_schema 强约束，旧 provider 字段被忽略', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {

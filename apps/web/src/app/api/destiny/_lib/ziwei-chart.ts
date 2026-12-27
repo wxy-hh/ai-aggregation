@@ -127,6 +127,11 @@ function formatStarsForPrompt(palaces: ZiweiChartPalace[]): string {
  * @returns 精确的星盘数据（已应用真太阳时修正）
  */
 export function computeZiweiChart(input: DestinyReportRequest): ZiweiChartData {
+  return computeZiweiAstrolabeAndChart(input).chartData;
+}
+
+/** 同时返回 iztro 原始盘面（供运限与格局判定使用）与精简盘面 JSON */
+export function computeZiweiAstrolabeAndChart(input: DestinyReportRequest): { chartData: ZiweiChartData; astrolabe: ReturnType<typeof astro.bySolar> } {
   const { birthDate, birthTime, gender, calendarType } = input;
 
   const hour = parseInt(birthTime.hour, 10);
@@ -192,7 +197,7 @@ export function computeZiweiChart(input: DestinyReportRequest): ZiweiChartData {
     ages: p.ages,
   }));
 
-  return {
+  const chartData: ZiweiChartData = {
     solarDate: astrolabe.solarDate,
     lunarDate: astrolabe.lunarDate,
     lunarBirthYear: lunarYearOfGregorianDate(year, month, day),
@@ -230,6 +235,7 @@ export function computeZiweiChart(input: DestinyReportRequest): ZiweiChartData {
       palaces,
     }),
   };
+  return { chartData, astrolabe };
 }
 
 /** 查找星曜所在的宫位名称 */

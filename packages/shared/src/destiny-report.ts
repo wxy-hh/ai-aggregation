@@ -125,13 +125,38 @@ export type ZiweiChartData = {
   personalizedGlossary?: Record<string, string>;
 };
 
-// AI 对每个宫位的解读（仅含解读，不含星曜数据）
 export type ZiweiPalaceAnalysis = {
   key: string;
   label: string;
   summary: string;
   suggestions: string[];
+  advantages?: string[];
+  cautions?: string[];
+  borrowed?: { oppositeLabel: string; stars: string[] };
+  mainStars?: string[];
 };
+
+export type ZiweiPattern = {
+  name: string;
+  level: 'excellent' | 'good';
+  condition: string;
+  bonus: string[];
+  breakHint: string;
+  source: string;
+  palaces?: string[];
+};
+
+export type ZiweiReport = {
+  schemaVersion: 2;
+  profile: DestinyProfile;
+  chartData: ZiweiChartData;
+  patterns: ZiweiPattern[];
+  overviewModules: Record<'personality' | 'career' | 'wealth' | 'love' | 'health', DestinyModule>;
+  palaceAnalysis: Array<ZiweiPalaceAnalysis & { cautions: string[] }>;
+  timeline: DestinyReport['timeline'];
+  relations: { summary: string; opportunities: string[]; risks: string[]; actions: string[] };
+};
+
 
 export type BaZiPillar = {
   stem: string;

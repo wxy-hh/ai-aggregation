@@ -13,7 +13,6 @@ import {
   encodeDestinyStreamEvent,
   type ChatStreamEvent,
   type BaziStreamEvent,
-  type ZiweiStreamEvent,
 } from '@repo/shared';
 
 const encoder = new TextEncoder();
@@ -34,11 +33,11 @@ export function encodeChatSseEvent(event: ChatStreamEvent): Uint8Array {
 }
 
 /**
- * destiny 报告流契约专用编码器：输入必须是 BaziStreamEvent/ZiweiStreamEvent
+ * destiny 报告流契约专用编码器：输入必须是 BaziStreamEvent
  * （@repo/shared destiny-stream-contract 定义），未在契约内的事件编译期拒绝。
  */
 export function encodeDestinySseEvent(
-  event: BaziStreamEvent | ZiweiStreamEvent
+  event: BaziStreamEvent
 ): Uint8Array {
   return encoder.encode(encodeDestinyStreamEvent(event));
 }
