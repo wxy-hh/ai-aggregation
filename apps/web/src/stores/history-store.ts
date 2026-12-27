@@ -170,6 +170,21 @@ export function cleanLegacyBaziItems<T extends { subType?: string; reportData?: 
   return { kept, removed: items.length - kept.length };
 }
 
+/**
+ * 纯函数：过滤出非「旧版八字合盘」记录（ADR-0093，负责人确认未上线可直接删除）。
+ * 判定标准：subType === 'bazi-compatibility' 且 reportData?.schemaVersion !== 2（含 reportData 为空或旧版直存对象）。
+ */
+export function cleanLegacyCompatibilityItems<T extends { subType?: string; reportData?: unknown }>(
+  items: T[]
+): { kept: T[]; removed: number } {
+  const kept = items.filter((item) => {
+    if (item.subType !== 'bazi-compatibility') return true;
+    const data = item.reportData as { schemaVersion?: unknown } | null | undefined;
+    return data != null && data.schemaVersion === 2;
+  });
+  return { kept, removed: items.length - kept.length };
+}
+
 // 在模块顶层保存 set 引用，用于 persist 中间件的 onRehydrateStorage 回调
 // onRehydrateStorage 在 useHistoryStore 赋值前执行，不能直接引用 useHistoryStore.setState
 let _storeSet: ((partial: Partial<HistoryState>) => void) | null = null;
@@ -294,9 +309,10 @@ export const useHistoryStore = create<HistoryState>()(
         if (!Array.isArray(persistedItems)) return baseState;
         const ziweiClean = cleanLegacyZiweiItems(persistedItems);
         const baziClean = cleanLegacyBaziItems(ziweiClean.kept);
-        const kept = baziClean.kept;
+        const compatClean = cleanLegacyCompatibilityItems(baziClean.kept);
+        const kept = compatClean.kept;
         const removedZiwei = ziweiClean.removed;
-        const removedTotal = removedZiwei + baziClean.removed;
+        const removedTotal = removedZiwei + baziClean.removed + compatClean.removed;
         const repaired = kept.map((item) => ensureHistoryItemIdentity(item));
         const identityPatched = repaired.some((item, index) => item !== kept[index]);
         if (removedTotal > 0) {

@@ -110,40 +110,6 @@ const BAZI_REPLY =
 
 const callSpecs = [
   {
-    name: '合盘报告',
-    run: (extra: Record<string, unknown> = {}) =>
-      compatibilityPost(
-        new Request('http://localhost/api/destiny/compatibility-report', {
-          method: 'POST',
-          body: JSON.stringify({
-            self: {
-              name: '小明',
-              gender: 'male',
-              calendarType: 'solar',
-              birthDate: { year: 1995, month: 10, day: 8 },
-              birthTime: { hour: '14', minute: '30' },
-              location: { name: '上海', lat: 31.23, lon: 121.47 },
-            },
-            partner: {
-              name: '小红',
-              gender: 'female',
-              calendarType: 'solar',
-              birthDate: { year: 1996, month: 5, day: 20 },
-              birthTime: { hour: '08', minute: '15' },
-              location: { name: '北京', lat: 39.9, lon: 116.4 },
-            },
-            relationType: 'romance',
-            consentConfirmed: true,
-            ...extra,
-          }),
-        })
-      ),
-    expectSchema: false,
-    expectEffort: 'low',
-    nonStream: false,
-    reply: '{"oneLiner":"合拍"}',
-  },
-  {
     name: '八字追问',
     run: (extra: Record<string, unknown> = {}) =>
       baziCopilotPost(
@@ -259,6 +225,31 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
     expect(mocks.finalize).not.toHaveBeenCalled();
     expect(mocks.release).not.toHaveBeenCalled();
   });
+
+  it('合盘首屏报告（ADR-0093）：纯本地排盘与断语库，四视角一次给全，不调模型、不做配额预留结算', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await compatibilityPost(
+      new Request('http://localhost/api/destiny/compatibility-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          self: { name: '小明', gender: 'male', birthDate: { year: 1995, month: 10, day: 8 }, birthTime: { hour: '14', minute: '30' }, location: { name: '上海', lat: 31.23, lon: 121.47 } },
+          partner: { name: '小红', gender: 'female', birthDate: { year: 1996, month: 5, day: 20 }, birthTime: { hour: '08', minute: '15' }, location: { name: '北京', lat: 39.9, lon: 116.4 } },
+          relationType: 'romance',
+          consentConfirmed: true,
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(Object.keys(report.views).sort()).toEqual(['friendship', 'marriage', 'partnership', 'romance']);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
 
   it('紫微首屏报告（ADR-0091）：纯本地断语库产出，不调模型接口、不做配额预留结算', async () => {
     const fetchMock = vi.fn();

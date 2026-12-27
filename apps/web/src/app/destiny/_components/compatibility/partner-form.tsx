@@ -116,7 +116,19 @@ export function CompatibilityPartnerForm({
     return searchBirthplaces(q, { limit: 20, scope: 'china' });
   }, [cityQuery]);
 
-  const hasExactLocation = value.location != null && value.location.lat != null && value.location.lon != null;
+  const hasExactLocation =
+    value.location != null &&
+    value.location.lat != null &&
+    Number.isFinite(value.location.lat) &&
+    value.location.lon != null &&
+    Number.isFinite(value.location.lon);
+  const hasBirthTime = Boolean(
+    value.birthTime?.hour?.trim() && value.birthTime?.minute?.trim()
+  );
+  const hasBirthDate = Boolean(
+    value.birthDate.year && value.birthDate.month && value.birthDate.day
+  );
+  const cityEdited = cityQuery.trim() !== (value.location?.name || '').trim();
 
   // 夏令时开关按公历日期判定：农历（含闰月）先转公历，非法日期回退原值
   const dstSolarDate = useMemo(() => {
@@ -133,22 +145,23 @@ export function CompatibilityPartnerForm({
 
   const canSubmit = useMemo(() => {
     if (!value.consentConfirmed) return false;
-    if (!value.birthDate.year || !value.birthDate.month || !value.birthDate.day) return false;
-    if (!value.locationSkipped && !value.location?.name?.trim()) return false;
+    if (!hasBirthDate || !hasBirthTime) return false;
+    if (!hasExactLocation || !value.location?.name?.trim()) return false;
+    if (cityEdited) return false;
     return true;
-  }, [value]);
+  }, [value, hasBirthDate, hasBirthTime, hasExactLocation, cityEdited]);
 
   const submitHint = useMemo(() => {
     if (canSubmit || submitting) return null;
-    if (!value.birthDate.year || !value.birthDate.month || !value.birthDate.day) {
-      return '请先选择出生日期';
+    if (!hasBirthDate) return '请先选择 TA 的出生日期';
+    if (!hasBirthTime) return '请填写 TA 的出生时间';
+    if (!value.location?.name?.trim() || !hasExactLocation) {
+      return '请从城市列表选定 TA 的出生地点';
     }
-    if (!value.locationSkipped && !value.location?.name?.trim()) {
-      return '请填写出生地点，或点「暂不提供地点」';
-    }
+    if (cityEdited) return '出生地点已改动，请重新从列表选定城市';
     if (!value.consentConfirmed) return '请勾选对方同意后再生成';
     return null;
-  }, [canSubmit, submitting, value]);
+  }, [canSubmit, submitting, hasBirthDate, hasBirthTime, hasExactLocation, cityEdited, value.location?.name, value.consentConfirmed]);
 
   return (
     <div className="h-full min-h-0 overflow-y-auto pr-1 custom-scrollbar">
@@ -371,7 +384,7 @@ export function CompatibilityPartnerForm({
                     </div>
                   </Field>
 
-                  <Field label="出生时间（推荐）">
+                  <Field label="出生时间（必填）">
                     {value.birthTime ? (
                       <div className="grid grid-cols-2 gap-2">
                         <select
@@ -384,6 +397,11 @@ export function CompatibilityPartnerForm({
                             })
                           }
                         >
+                          {value.birthTime.hour === '' ? (
+                            <option value="" disabled>
+                              选择小时
+                            </option>
+                          ) : null}
                           {HOURS.map((h) => (
                             <option key={h} value={h}>
                               {h}时
@@ -400,6 +418,11 @@ export function CompatibilityPartnerForm({
                             })
                           }
                         >
+                          {value.birthTime.minute === '' ? (
+                            <option value="" disabled>
+                              选择分钟
+                            </option>
+                          ) : null}
                           {MINUTES.map((m) => (
                             <option key={m} value={m}>
                               {m}分
@@ -408,22 +431,22 @@ export function CompatibilityPartnerForm({
                         </select>
                       </div>
                     ) : (
-                      <div className="rounded-xl border border-amber-200/60 bg-amber-50/70 px-3 py-2.5 text-xs leading-relaxed text-amber-800 dark:border-amber-500/20 dark:bg-amber-950/30 dark:text-amber-200">
-                        将不展示依赖时柱的细节，仍可生成基础关系解读。
-                      </div>
+                      <>
+                        <p className="rounded-xl border border-slate-200/60 bg-slate-50/70 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-white/10 dark:bg-slate-900/40 dark:text-slate-300">
+                          请填写对方准确的出生时间（用于时柱排盘），当前尚未填写出生时间
+                        </p>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          className="mt-2 inline-flex min-h-11 items-center text-xs font-medium text-blue-600 dark:text-blue-400"
+                          onClick={() =>
+                            onChange({ birthTime: { hour: '', minute: '' } })
+                          }
+                        >
+                          手动填写出生时间
+                        </button>
+                      </>
                     )}
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      className="mt-2 text-xs font-medium text-blue-600 dark:text-blue-400"
-                      onClick={() =>
-                        onChange({
-                          birthTime: value.birthTime ? null : { hour: '12', minute: '00' },
-                        })
-                      }
-                    >
-                      {value.birthTime ? '改为不清楚出生时间' : '我知道大概时间，手动填写'}
-                    </button>
                   </Field>
 
                   {value.birthTime && (
@@ -443,19 +466,18 @@ export function CompatibilityPartnerForm({
                     />
                   )}
 
-                  <Field label="出生地点（推荐，城市级）">
+                  <Field label="出生地点（必填，从城市列表选定）">
                     <Popover open={cityPopoverOpen} onOpenChange={setCityPopoverOpen}>
                       <PopoverTrigger asChild>
                         <button
                           type="button"
                           role="combobox"
                           aria-expanded={cityPopoverOpen}
-                          disabled={submitting || value.locationSkipped}
+                          disabled={submitting}
                           className={cn(
                             'flex h-11 w-full items-center justify-between px-3 text-left text-sm font-normal',
                             inputClass,
-                            !value.location?.name && 'text-slate-400 dark:text-slate-500',
-                            value.locationSkipped && 'opacity-50'
+                            !value.location?.name && 'text-slate-400 dark:text-slate-500'
                           )}
                         >
                           {value.location?.name || '搜索城市'}
@@ -516,24 +538,11 @@ export function CompatibilityPartnerForm({
                         </div>
                       </PopoverContent>
                     </Popover>
-                    {hasExactLocation ? (
+                    {hasExactLocation && !cityEdited ? (
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         坐标 {value.location!.lat!.toFixed(2)}, {value.location!.lon!.toFixed(2)} · 用于真太阳时校准
                       </p>
                     ) : null}
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      className="mt-1 text-xs font-medium text-blue-600 dark:text-blue-400"
-                      onClick={() =>
-                        onChange({
-                          locationSkipped: !value.locationSkipped,
-                          location: value.locationSkipped ? value.location : null,
-                        })
-                      }
-                    >
-                      {value.locationSkipped ? '改为填写地点' : '暂不提供地点'}
-                    </button>
                   </Field>
                 </div>
 
@@ -542,7 +551,7 @@ export function CompatibilityPartnerForm({
                   <button
                     type="button"
                     onClick={() => setFocusOpen((v) => !v)}
-                    className="text-xs font-medium text-blue-600 dark:text-blue-400"
+                    className="inline-flex min-h-11 items-center text-xs font-medium text-blue-600 dark:text-blue-400"
                   >
                     {focusOpen ? '收起关心的事' : '添加你想了解的事（可选）'}
                   </button>
@@ -561,7 +570,7 @@ export function CompatibilityPartnerForm({
                               onChange({ focusTags: next });
                             }}
                             className={cn(
-                              'rounded-full border px-3 py-1.5 text-xs font-medium transition',
+                              'min-h-11 rounded-full border px-3 py-1.5 text-xs font-medium transition',
                               on
                                 ? 'border-blue-500 bg-blue-500 text-white'
                                 : 'border-slate-200/60 bg-white/80 text-slate-600 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300'
@@ -612,7 +621,7 @@ export function CompatibilityPartnerForm({
                   <li>· 该关系视角下的六维图谱与本周行动</li>
                 </ul>
                 <p className="mt-3 text-[11px] leading-relaxed text-slate-400">
-                  出生时间缺失时，仍可生成基础关系解读，结果页会标明边界。
+                  双方均需准确出生时间与出生地点，用于时柱排盘与真太阳时校准。
                 </p>
               </section>
 
@@ -642,12 +651,18 @@ export function CompatibilityPartnerForm({
 
           {/* 错误 / 提示：与八字表单同位置语义 */}
           {error ? (
-            <div className="mt-6 rounded-2xl border border-rose-500/30 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+            <div
+              role="alert"
+              className="mt-6 rounded-2xl border border-rose-500/30 bg-rose-50/80 px-4 py-3 text-sm text-rose-700 dark:bg-rose-950/40 dark:text-rose-300"
+            >
               {error}
             </div>
           ) : null}
           {submitHint ? (
-            <div className="mt-6 rounded-2xl border border-amber-200/60 bg-amber-50/70 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/20 dark:bg-amber-950/30 dark:text-amber-200">
+            <div
+              role="alert"
+              className="mt-6 rounded-2xl border border-rose-500/20 bg-rose-50/60 px-4 py-3 text-xs font-medium text-rose-600 dark:bg-rose-950/30 dark:text-rose-300"
+            >
               {submitHint}
             </div>
           ) : null}
@@ -663,7 +678,11 @@ export function CompatibilityPartnerForm({
                 返回我的八字
               </button>
               <p className="text-center text-xs text-slate-500 dark:text-slate-400 xl:text-left">
-                内容仅供传统文化参考 · 资料仅用于本次合盘解读
+                {submitHint ? (
+                  <span className="font-medium text-rose-600 dark:text-rose-300">{submitHint}</span>
+                ) : (
+                  '内容仅供传统文化参考 · 资料仅用于本次合盘解读'
+                )}
               </p>
             </div>
             <button

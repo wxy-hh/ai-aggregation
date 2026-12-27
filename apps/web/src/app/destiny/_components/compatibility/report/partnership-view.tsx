@@ -18,28 +18,12 @@ import {
   RelationHero,
   RelationViewProps,
   RhythmTimeline,
-  DEFAULT_DIMENSION_TONE,
-  DIMENSION_ICONS,
-  DIMENSION_TONES,
+  DimensionLevelBadge,
   buildScoreHintText,
-  dimensionLevelClass,
-  dimensionLevelLabel,
-  dimensionTileBaseClass,
   reportCardClass,
   reportHeroRowClass,
 } from './shared';
-import { calibrateScore } from '../score';
 import { cn } from '@/lib/utils';
-
-/** 合作仪表盘优先维度 */
-const MATRIX_ORDER = [
-  'alignment',
-  'decision',
-  'execution',
-  'feedback',
-  'risk',
-  'credit',
-] as const;
 
 /**
  * 合作视角：专业决策 + 风险共识
@@ -68,11 +52,8 @@ export function PartnershipView({
     facts.scoreHints
   );
 
-  const ordered = [...view.dimensions].sort((a, b) => {
-    const ai = MATRIX_ORDER.indexOf(a.key as (typeof MATRIX_ORDER)[number]);
-    const bi = MATRIX_ORDER.indexOf(b.key as (typeof MATRIX_ORDER)[number]);
-    return (ai === -1 ? 99 : ai) - (bi === -1 ? 99 : bi);
-  });
+  // 服务端已按当前关心排前：只在与服务端排序不同的 key 上保持稳定顺序
+  const ordered = view.dimensions;
 
   const topRisk = view.frictions[0];
   const topStrength = view.attractions[0];
@@ -109,6 +90,8 @@ export function PartnershipView({
               score={scoreShown}
               selfLabel="我"
               partnerLabel={partnerLabel.slice(0, 2)}
+              selfPillar={facts.self.pillars.find((x) => x.label === '日柱')?.name}
+              partnerPillar={facts.partner.pillars.find((x) => x.label === '日柱')?.name}
               scoreLabel="协作指数"
               baseScore={baseScore}
             />
@@ -168,69 +151,22 @@ export function PartnershipView({
             目标 · 决策 · 执行 · 反馈 · 风险 · 信用
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {ordered.map((d) => {
-            const Icon = DIMENSION_ICONS[d.key] ?? Sparkles;
-            const tone = DIMENSION_TONES[d.key] ?? DEFAULT_DIMENSION_TONE;
-            const calibrated = calibrateScore(d.value);
             return (
               <div
                 key={d.key}
-                className={cn(
-                  dimensionTileBaseClass,
-                  tone.tile,
-                  // 有 note 时左对齐便于阅读说明；无 note 保持仪表盘居中
-                  d.note ? 'flex flex-col text-left' : 'flex flex-col items-center text-center'
-                )}
+                data-testid={`dim-tile-${d.key}`}
+                className="rounded-2xl border border-slate-200/75 bg-white/85 p-4 dark:border-white/10 dark:bg-slate-900/70"
               >
-                <span
-                  className={cn(
-                    'flex h-9 w-9 items-center justify-center rounded-xl',
-                    tone.iconWrap,
-                    d.note && 'self-start'
-                  )}
-                >
-                  <Icon className="h-4 w-4" />
-                </span>
-                <div
-                  className={cn(
-                    'mt-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300',
-                    d.note && 'w-full'
-                  )}
-                >
-                  {d.label}
-                </div>
-                <div
-                  className={cn(
-                    'mt-1 flex items-baseline gap-1.5',
-                    d.note ? 'justify-start' : 'justify-center'
-                  )}
-                >
-                  <span className={cn('text-2xl font-black tabular-nums', tone.score)}>
-                    {calibrated}
-                  </span>
-                  <span
-                    className={cn(
-                      'rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
-                      dimensionLevelClass(calibrated)
-                    )}
-                  >
-                    {dimensionLevelLabel(calibrated)}
-                  </span>
-                </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/55 dark:bg-slate-700/70">
-                  <div
-                    className={cn(
-                      'h-full rounded-full bg-gradient-to-r transition-[width] duration-500 ease-out',
-                      tone.bar
-                    )}
-                    style={{
-                      width: `${calibrated}%`,
-                    }}
-                  />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    {d.label}
+                  </div>
+                  <DimensionLevelBadge level={d.level} dimKey={d.key} />
                 </div>
                 {d.note ? (
-                  <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                     {d.note}
                   </p>
                 ) : null}

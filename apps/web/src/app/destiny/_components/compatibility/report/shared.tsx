@@ -18,9 +18,9 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { GlassCard } from '../../layout/glass-card';
-import { calibrateScore } from '../score';
 import type {
   CompatibilityChartFacts,
+  CompatibilityDimension,
   CompatibilityViewPayload,
   CompatibilityWeeklyAction,
 } from '../types';
@@ -33,6 +33,52 @@ export const reportCardClass = cn(
   'dark:hover:border-white/20 dark:hover:shadow-[0_16px_36px_-12px_rgba(0,0,0,0.35)]',
   'md:hover:-translate-y-0.5'
 );
+
+/** 双方用神参考卡：只展示用神与身强弱，标「子平扶抑调候口径，仅供参考」，不写喜神忌神与互补 */
+export function UsefulReferenceCard({ facts }: { facts: CompatibilityChartFacts }) {
+  if (!facts.self.analysis && !facts.partner.analysis) return null;
+  const rows = [
+    { label: '我', name: facts.self.name, item: facts.self.analysis, pillars: facts.self.pillars.map((p) => p.name).join(' · ') },
+    { label: 'TA', name: facts.partner.name, item: facts.partner.analysis, pillars: facts.partner.pillars.map((p) => p.name).join(' · ') },
+  ];
+  return (
+    <GlassCard
+      variant="standard"
+      className={cn(reportCardClass, 'col-span-12 xl:col-span-4')}
+      data-testid="compat-useful-card"
+    >
+      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">双方用神参考</h3>
+        <span className="text-xs text-slate-500 dark:text-slate-400">子平扶抑调候口径，仅供参考</span>
+      </div>
+      <div className="space-y-2.5">
+        {rows.map((row, i) =>
+          row.item ? (
+            <div
+              key={row.label}
+              className="rounded-2xl border border-slate-200/70 bg-slate-50/80 px-4 py-3 dark:border-white/10 dark:bg-slate-950/35"
+            >
+              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span>
+                  {row.label}（{row.name}）
+                </span>
+                <span>{row.item.strength}</span>
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span className="text-2xl font-bold text-slate-900 dark:text-slate-50">{row.item.useful}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">用神（参考）</span>
+              </div>
+              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">{row.pillars}</p>
+            </div>
+          ) : null
+        )}
+      </div>
+      <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+        用神只帮你看懂各自日常行事的节奏与习惯，不用来判断两人关系好坏。
+      </p>
+    </GlassCard>
+  );
+}
 
 /** 摘要条 / 次级玻璃条 */
 export const reportBarClass = cn(
@@ -348,13 +394,11 @@ export function rhythmIconColor(tone: 'warm' | 'patience' | 'advance') {
   return 'text-amber-600';
 }
 
-/** 评分依据（由壳层按当前视角集中计算后下发） */
+/** 评分依据（由壳层按当前视角集中计算后下发；不含六维加权） */
 export type ScoreBasis = {
   /** 命盘底分（展示口径，四视角共用） */
   basePart: number;
-  /** 六维加权均分（展示口径；无维度时 null） */
-  dimPart: number | null;
-  /** 三段式解释文案：底分构成 / 六维加权 / 视角修正 */
+  /** 三段式解释文案：底分构成 / 视角适配值 / 展示分标尺映射 */
   basisLines: string[];
 };
 
@@ -376,6 +420,9 @@ export type RelationViewProps = {
   onToggleAction: (actionId: string) => void;
   /** 总分评分依据：三段式来源拆解，供「为什么是这个分数」展示 */
   scoreBasis?: ScoreBasis;
+  /** 当前关心的标签（驱动内容排序与预填） */
+  activeFocusTags?: string[];
+  onToggleFocusTag?: (tag: string) => void;
 };
 
 export function buildScoreHintText(bandHint: string, scoreHints: string[]) {
@@ -554,7 +601,7 @@ function WhyScoreToggle({
               ))}
             </div>
             <p className="mt-3 border-t border-slate-200/70 pt-2.5 text-[11px] text-slate-400 dark:border-slate-700/60">
-              总分 ≈ 命盘底分 ×32% + 本视角维度表现 ×68%（含视角修正）；确定性算法可复现，非关系判决。
+              六维三档仅作相处参考，不参与总分加减；总分由确定性算法生成，不是关系判决。
             </p>
           </div>
         ) : (
@@ -775,6 +822,8 @@ export function RelationDuoScoreVisual({
   partnerLabel,
   scoreLabel,
   baseScore,
+  selfPillar,
+  partnerPillar,
 }: {
   theme: DuoScoreTheme;
   score: number;
@@ -784,6 +833,9 @@ export function RelationDuoScoreVisual({
   scoreLabel?: string;
   /** 命盘底分（可选，展示在中心环副文案） */
   baseScore?: number;
+  /** 日柱干支（如「乙卯」「壬申」，有值时球内显示「我 / 干支」两行，贴合原型） */
+  selfPillar?: string;
+  partnerPillar?: string;
 }) {
   const t = DUO_SCORE_THEMES[theme];
   const uid = React.useId().replace(/:/g, '');
@@ -1122,14 +1174,21 @@ export function RelationDuoScoreVisual({
       >
         <div
           className={cn(
-            'flex h-[4.75rem] w-[4.75rem] items-center justify-center rounded-full bg-gradient-to-br text-lg font-bold text-white sm:h-[5.5rem] sm:w-[5.5rem] sm:text-xl',
+            'flex h-[4.75rem] w-[4.75rem] flex-col items-center justify-center rounded-full bg-gradient-to-br text-lg font-bold text-white sm:h-[5.5rem] sm:w-[5.5rem] sm:text-xl',
             t.selfShadow
           )}
           style={{
             backgroundImage: `linear-gradient(to bottom right, ${t.selfFrom}, ${t.selfTo})`,
           }}
         >
-          {selfLabel}
+          {selfPillar ? (
+            <>
+              <span className="text-[11px] font-medium text-white/85">我</span>
+              <span className="text-base font-bold leading-tight">{selfPillar}</span>
+            </>
+          ) : (
+            selfLabel
+          )}
         </div>
       </div>
 
@@ -1190,14 +1249,21 @@ export function RelationDuoScoreVisual({
       >
         <div
           className={cn(
-            'flex h-[4.75rem] w-[4.75rem] items-center justify-center rounded-full bg-gradient-to-br text-lg font-bold text-white sm:h-[5.5rem] sm:w-[5.5rem] sm:text-xl',
+            'flex h-[4.75rem] w-[4.75rem] flex-col items-center justify-center rounded-full bg-gradient-to-br text-lg font-bold text-white sm:h-[5.5rem] sm:w-[5.5rem] sm:text-xl',
             t.partnerShadow
           )}
           style={{
             backgroundImage: `linear-gradient(to bottom right, ${t.partnerFrom}, ${t.partnerTo})`,
           }}
         >
-          {partnerLabel}
+          {partnerPillar ? (
+            <>
+              <span className="text-[11px] font-medium text-white/85">TA</span>
+              <span className="text-base font-bold leading-tight">{partnerPillar}</span>
+            </>
+          ) : (
+            partnerLabel
+          )}
         </div>
       </div>
     </div>
@@ -1297,42 +1363,57 @@ export function NeedsColumn({
   );
 }
 
-/** 子分档位描述：展示口径下偏高/均衡/偏低（与主分同口径） */
-export function dimensionLevelLabel(calibrated: number): '偏高' | '均衡' | '偏低' {
-  return calibrated >= 75 ? '偏高' : calibrated >= 55 ? '均衡' : '偏低';
+/** 三档中文标签 */
+function levelTextLabel(level: CompatibilityDimension['level']): '较强' | '平稳' | '需留意' {
+  if (level === 'strong') return '较强';
+  if (level === 'caution') return '需留意';
+  return '平稳';
 }
 
-/** 子分档位徽章色 */
-export function dimensionLevelClass(calibrated: number): string {
-  if (calibrated >= 75) {
-    return 'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300';
+/** 三档徽章配色：较强翡翠、平稳品牌蓝、需留意温和琥珀（不用刺眼红） */
+function levelBadgeClass(level: CompatibilityDimension['level']): string {
+  if (level === 'strong') {
+    return 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300';
   }
-  if (calibrated >= 55) {
-    return 'bg-slate-500/10 text-slate-500 dark:bg-slate-400/15 dark:text-slate-300';
+  if (level === 'caution') {
+    return 'bg-amber-500/15 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300';
   }
-  return 'bg-amber-500/10 text-amber-600 dark:bg-amber-400/15 dark:text-amber-300';
+  return 'bg-blue-500/10 text-blue-700 dark:bg-blue-400/15 dark:text-blue-300';
 }
 
-/** 六维网格：各视角共用，可覆盖列数与是否展示 note */
+/** 单个三档徽章（四视角共用，统一 testid） */
+export function DimensionLevelBadge({ level, dimKey }: { level: CompatibilityDimension['level']; dimKey: string }) {
+  return (
+    <span
+      data-testid={`dim-level-${dimKey}`}
+      className={cn('rounded-full px-2.5 py-0.5 text-xs font-semibold', levelBadgeClass(level))}
+    >
+      {levelTextLabel(level)}
+    </span>
+  );
+}
+
+/** 六维三档网格：只显示维度名 + 三档徽章 + 一句依据，无分数无进度条 */
 export function DimensionGrid({
   dimensions,
-  columnsClass = 'grid-cols-2 sm:grid-cols-3',
-  showNote = false,
+  columnsClass = 'grid-cols-1 sm:grid-cols-2',
 }: {
   dimensions: CompatibilityViewPayload['dimensions'];
   columnsClass?: string;
   showNote?: boolean;
 }) {
   return (
-    <div className={cn('grid gap-3', columnsClass)}>
+    <div className={cn('grid gap-3', columnsClass)} data-testid="compat-dim-grid">
       {dimensions.map((d) => {
         const Icon = DIMENSION_ICONS[d.key] ?? Sparkles;
         const tone = DIMENSION_TONES[d.key] ?? DEFAULT_DIMENSION_TONE;
-        const calibrated = calibrateScore(d.value);
-        const levelLabel = dimensionLevelLabel(calibrated);
         return (
-          <div key={d.key} className={cn(dimensionTileBaseClass, tone.tile)}>
-            <div className="flex items-start justify-between gap-2">
+          <div
+            key={d.key}
+            data-testid={`dim-tile-${d.key}`}
+            className="rounded-2xl border border-slate-200/75 bg-white/85 p-4 dark:border-white/10 dark:bg-slate-900/70"
+          >
+            <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <span
                   className={cn(
@@ -1342,35 +1423,14 @@ export function DimensionGrid({
                 >
                   <Icon className="h-3.5 w-3.5" />
                 </span>
-                <span className="truncate text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <span className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">
                   {d.label}
                 </span>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <span className={cn('text-base font-bold tabular-nums', tone.score)}>
-                  {calibrated}
-                </span>
-                <span
-                  className={cn(
-                    'rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
-                    dimensionLevelClass(calibrated)
-                  )}
-                >
-                  {levelLabel}
-                </span>
-              </div>
+              <DimensionLevelBadge level={d.level} dimKey={d.key} />
             </div>
-            <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-200/55 dark:bg-slate-700/70">
-              <div
-                className={cn(
-                  'h-full rounded-full bg-gradient-to-r transition-[width] duration-500 ease-out',
-                  tone.bar
-                )}
-                style={{ width: `${calibrated}%` }}
-              />
-            </div>
-            {showNote && d.note ? (
-              <p className="mt-2 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+            {d.note ? (
+              <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                 {d.note}
               </p>
             ) : null}
@@ -1507,7 +1567,7 @@ export function AttractionsList({
   );
 }
 
-/** 摩擦列表：trigger → action 结构 */
+/** 摩擦列表：触发场景 → 惯性反应 → 可做动作 三段齐全 */
 export function FrictionsList({
   frictions,
   whyOpen,
@@ -1522,30 +1582,30 @@ export function FrictionsList({
   iconBClass?: string;
 }) {
   return (
-    <ul className="space-y-4">
+    <ul className="space-y-3">
       {frictions.map((f, i) => (
-        <li key={i} className="flex gap-3">
-          <span
-            className={cn(
-              'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl',
-              i % 2 === 0 ? iconAClass : iconBClass
-            )}
-          >
-            {i % 2 === 0 ? (
-              <MessageCircle className="h-3.5 w-3.5" />
-            ) : (
-              <Heart className="h-3.5 w-3.5" />
-            )}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-              {f.trigger}
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              {f.action || f.reaction}
-            </p>
-            <WhyNote id={`fric-${i}`} why={f.why} whyOpen={whyOpen} onToggle={onToggleWhy} />
+        <li
+          key={i}
+          className="rounded-2xl border border-slate-200/70 bg-slate-50/75 p-3.5 dark:border-white/10 dark:bg-slate-950/35"
+        >
+          <div className="flex items-center gap-2">
+            <span className={cn('flex h-6 w-6 shrink-0 items-center justify-center rounded-lg', i % 2 === 0 ? iconAClass : iconBClass)}>
+              {i % 2 === 0 ? <MessageCircle className="h-3 w-3" /> : <Heart className="h-3 w-3" />}
+            </span>
+            <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">触发场景</span>
+            <span className="text-sm font-semibold text-slate-800 dark:text-slate-100">{f.trigger}</span>
           </div>
+          {f.reaction ? (
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              <span className="font-medium text-slate-600 dark:text-slate-300">惯性反应：</span>
+              {f.reaction}
+            </p>
+          ) : null}
+          <div className="mt-2 rounded-xl bg-emerald-50/80 px-3 py-2 dark:bg-emerald-500/10">
+            <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">可做动作：</span>
+            <span className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">{f.action}</span>
+          </div>
+          <WhyNote id={`fric-${i}`} why={f.why} whyOpen={whyOpen} onToggle={onToggleWhy} />
         </li>
       ))}
     </ul>

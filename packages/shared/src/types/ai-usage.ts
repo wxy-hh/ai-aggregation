@@ -9,7 +9,7 @@ export type ReserveFeature = AiUsageFeature;
 
 export type AiUsageAction =
   | 'destiny-report'
-  /** 八字合盘（含首开与补生成视角） */
+  /** 八字合盘旧版首屏动作（ADR-0093 后首屏零 AI 不再产生；仅保留用于历史用量只读展示） */
   | 'destiny-compatibility-report'
   | 'destiny-ziwei-report'
   | 'destiny-copilot'

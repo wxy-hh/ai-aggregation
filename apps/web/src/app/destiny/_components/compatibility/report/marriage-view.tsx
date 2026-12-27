@@ -13,8 +13,7 @@ import { RELATION_HERO_TITLE } from '../constants';
 import {
   AttractionsList,
   DimensionGrid,
-  dimensionLevelClass,
-  dimensionLevelLabel,
+  DimensionLevelBadge,
   FrictionsList,
   NeedsColumn,
   PrimaryActionBanner,
@@ -27,7 +26,6 @@ import {
   reportHeroRowClass,
   reportSideCardClass,
 } from './shared';
-import { calibrateScore } from '../score';
 import { cn } from '@/lib/utils';
 
 /** 婚姻看板优先展示的维度 key（分工 / 财务 / 边界） */
@@ -69,7 +67,6 @@ export function MarriageView({
   const boardDims = view.dimensions.filter((d) => BOARD_KEYS.has(d.key));
   const otherDims = view.dimensions.filter((d) => !BOARD_KEYS.has(d.key));
   const otherOrAll = otherDims.length > 0 ? otherDims : view.dimensions;
-  const hasOtherDimensionNotes = otherOrAll.some((d) => Boolean(d.note));
 
   return (
     <div className="grid grid-cols-12 gap-4 sm:gap-5">
@@ -103,6 +100,8 @@ export function MarriageView({
               score={scoreShown}
               selfLabel="我"
               partnerLabel={partnerLabel.slice(0, 2)}
+              selfPillar={facts.self.pillars.find((x) => x.label === '日柱')?.name}
+              partnerPillar={facts.partner.pillars.find((x) => x.label === '日柱')?.name}
               scoreLabel="经营稳度"
               baseScore={baseScore}
             />
@@ -122,7 +121,7 @@ export function MarriageView({
         </GlassCard>
       </div>
 
-      {/* 看板：日常分工 / 财务 / 边界 */}
+      {/* 看板：日常分工 / 财务 / 边界（三档徽章 + 一句依据） */}
       <section className="col-span-12">
         <div className="mb-3 flex items-center gap-2 px-0.5">
           <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">
@@ -134,7 +133,6 @@ export function MarriageView({
           {(boardDims.length > 0 ? boardDims : view.dimensions.slice(0, 3)).map(
             (d) => {
               const Icon = BOARD_ICON[d.key] ?? Sparkles;
-              const calibrated = calibrateScore(d.value);
               return (
                 <GlassCard
                   key={d.key}
@@ -156,37 +154,13 @@ export function MarriageView({
                         <div className="text-[11px] text-slate-400">经营重点</div>
                       </div>
                     </div>
-                    <div className="flex shrink-0 flex-col items-end gap-1">
-                      <span className="text-xl font-black tabular-nums text-indigo-600 dark:text-indigo-300">
-                        {calibrated}
-                      </span>
-                      <span
-                        className={cn(
-                          'rounded-full px-1.5 py-0.5 text-[10px] font-semibold',
-                          dimensionLevelClass(calibrated)
-                        )}
-                      >
-                        {dimensionLevelLabel(calibrated)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="mt-3 h-2 overflow-hidden rounded-full bg-indigo-100/70 dark:bg-indigo-950/50">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-indigo-400 to-amber-400 transition-[width] duration-500 ease-out"
-                      style={{
-                        width: `${calibrated}%`,
-                      }}
-                    />
+                    <DimensionLevelBadge level={d.level} dimKey={d.key} />
                   </div>
                   {d.note ? (
-                    <p className="mt-2.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    <p className="mt-3 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
                       {d.note}
                     </p>
-                  ) : (
-                    <p className="mt-2.5 text-xs leading-relaxed text-slate-400">
-                      把这项放进日常规则，比临时协商更稳。
-                    </p>
-                  )}
+                  ) : null}
                 </GlassCard>
               );
             }
@@ -204,8 +178,7 @@ export function MarriageView({
         </h3>
         <DimensionGrid
           dimensions={otherOrAll}
-          columnsClass="grid-cols-2 sm:grid-cols-3"
-          showNote={hasOtherDimensionNotes}
+          columnsClass="grid-cols-1 sm:grid-cols-2"
         />
       </GlassCard>
 

@@ -1,314 +1,238 @@
-import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { CompatibilityReportView } from './compatibility-report';
-import type {
-  CompatibilityReport,
-  CompatibilityViewPayload,
-  RelationType,
-} from '../types';
+import { composeCompatibilityReport } from '@/app/api/destiny/_lib/compatibility/compose-report';
+import type { CompatibilityReport } from '../types';
 
-vi.mock('@/hooks/use-reduced-motion', () => ({
-  useReducedMotion: () => true,
+vi.mock('../share/compatibility-share-entry', () => ({
+  CompatibilityShareEntry: () => <button type="button">生成缘分卡</button>,
 }));
 
-function makeView(
-  relationType: RelationType,
-  overrides?: Partial<CompatibilityViewPayload>
-): CompatibilityViewPayload {
-  return {
-    relationType,
-    oneLiner: `${relationType} 一句话总结`,
-    needs: {
-      self: [{ text: `${relationType}-我需求`, why: 'why-self' }],
-      partner: [{ text: `${relationType}-TA需求`, why: 'why-partner' }],
-    },
-    attractions: [
-      { title: `${relationType}-吸引`, detail: '吸引细节', why: 'why-attr' },
-    ],
-    frictions: [
-      {
-        trigger: `${relationType}-摩擦触发`,
-        reaction: '反应',
-        action: '行动建议',
-        why: 'why-fric',
-      },
-    ],
-    dimensions: [
-      { key: 'expression', label: '情感表达', value: 72 },
-      { key: 'pace', label: '沟通节奏', value: 65 },
-      { key: 'intimacy', label: '亲密需求', value: 58 },
-      { key: 'practical', label: '现实协作', value: 61 },
-      { key: 'repair', label: '冲突修复', value: 70 },
-      { key: 'stability', label: '关系稳定感', value: 68 },
-      { key: 'chores', label: '日常分工', value: 55 },
-      { key: 'finance', label: '财务协作', value: 60 },
-      { key: 'boundary', label: '家庭边界', value: 63 },
-      { key: 'bond', label: '情感连接', value: 66 },
-      { key: 'vision', label: '共同愿景', value: 64 },
-      { key: 'trust', label: '信任感', value: 71 },
-      { key: 'contact', label: '联系节奏', value: 59 },
-      { key: 'support', label: '情绪支持', value: 62 },
-      { key: 'interest', label: '共同兴趣', value: 57 },
-      { key: 'alignment', label: '目标对齐', value: 74 },
-      { key: 'decision', label: '决策节奏', value: 69 },
-      { key: 'execution', label: '执行推进', value: 73 },
-      { key: 'feedback', label: '反馈方式', value: 56 },
-      { key: 'risk', label: '风险共识', value: 52 },
-      { key: 'credit', label: '利益与信用边界', value: 67 },
-    ],
-    rhythm: [
-      { when: '近 3 个月', tone: 'warm', advice: '升温期建议' },
-      { when: '3–9 个月', tone: 'patience', advice: '耐心期建议' },
-      { when: '9–12 个月', tone: 'advance', advice: '推进期建议' },
-    ],
-    weeklyActions: [{ id: `${relationType}-act-1`, text: `${relationType} 本周动作` }],
-    disclaimers: ['仅供传统文化参考'],
-    ...overrides,
-  };
-}
+const SELF = {
+  name: '明轩',
+  gender: 'male' as const,
+  calendarType: 'solar' as const,
+  birthDate: { year: 1993, month: 10, day: 1 },
+  birthTime: { hour: '09', minute: '31' },
+  location: { name: '上海', lat: 31.23, lon: 121.47 },
+};
+const PARTNER = {
+  name: '晚晴',
+  gender: 'female' as const,
+  calendarType: 'solar' as const,
+  birthDate: { year: 1995, month: 10, day: 8 },
+  birthTime: { hour: '14', minute: '30' },
+  location: { name: '杭州', lat: 30.27, lon: 120.15 },
+};
 
-function makeReport(
-  views: Partial<Record<RelationType, CompatibilityViewPayload>>
-): CompatibilityReport {
-  return {
-    id: 'test-report',
-    relationType: 'romance',
-    focusTags: ['如何靠近'],
-    partnerDisplayName: '小雨',
-    createdAt: '2026-07-28T00:00:00.000Z',
-    chartFacts: {
-      self: {
-        name: '我',
-        dayMaster: '甲',
-        dayMasterElement: 'wood',
-        pillars: [],
-        elements: [],
-      },
-      partner: {
-        name: '小雨',
-        dayMaster: '庚',
-        dayMasterElement: 'metal',
-        pillars: [],
-        elements: [],
-        hasHourPillar: true,
-      },
-      completeness: {
-        self: 'full',
-        partner: 'full',
-        labels: [],
-      },
-      score: 78,
-      scoreBand: 'high',
-      scoreHints: ['日主 complementary'],
-    },
-    views,
-  };
+let cachedReport: CompatibilityReport | null = null;
+function makeReport(focusTags: string[] = []): CompatibilityReport {
+  if (!cachedReport) {
+    cachedReport = composeCompatibilityReport({ self: SELF, partner: PARTNER }) as CompatibilityReport;
+  }
+  return { ...cachedReport, focusTags };
 }
 
 const noop = () => undefined;
 
-describe('CompatibilityReportView 四类关系差异化', () => {
-  it('恋爱视角展示心跳节奏与靠近方式文案', () => {
-    render(
-      <CompatibilityReportView
-        report={makeReport({ romance: makeView('romance') })}
-        activeRelation="romance"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
+function renderView(extraProps: Partial<React.ComponentProps<typeof CompatibilityReportView>> = {}) {
+  return render(
+    <CompatibilityReportView
+      report={makeReport()}
+      activeRelation="romance"
+      onBack={noop}
+      onOpenMyBazi={noop}
+      onRelationChange={noop}
+      onToggleAction={noop}
+      onRefill={noop}
+      {...extraProps}
+    />
+  );
+}
 
-    expect(screen.getByText('恋爱靠近方式')).toBeInTheDocument();
-    expect(screen.getByText('靠近节奏心跳')).toBeInTheDocument();
-    expect(screen.getByText('恋爱默契图谱')).toBeInTheDocument();
-    expect(screen.getByText('你们如何感到被爱')).toBeInTheDocument();
-    expect(screen.getByText('今天就能靠近一点')).toBeInTheDocument();
-    expect(screen.getByText('romance 一句话总结')).toBeInTheDocument();
-    // 方案 B：中心展示适配标签 + 命盘底分（禁止「手感」）
-    expect(screen.getByText('合拍指数')).toBeInTheDocument();
-    expect(screen.getByLabelText(/命盘底分 80/)).toBeInTheDocument();
-    // 子分同口径标定：冲突修复 raw 70 → 展示 77；raw 低值 52 不再直接出现
-    expect(screen.getByText('77')).toBeInTheDocument();
-    expect(screen.queryByText('52')).not.toBeInTheDocument();
+describe('CompatibilityReportView（ADR-0093 零 AI 三档与四视角）', () => {
+  beforeEach(() => {
+    // 关闭动画滚动依赖
+    window.matchMedia = window.matchMedia || ((query: string) => ({
+      matches: false, media: query, onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
   });
+  afterEach(cleanup);
 
-  it('婚姻视角展示经营看板与中长期节奏', () => {
-    render(
-      <CompatibilityReportView
-        report={makeReport({ marriage: makeView('marriage') })}
-        activeRelation="marriage"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-
-    expect(screen.getByText('共同生活经营')).toBeInTheDocument();
-    expect(screen.getByText('生活经营看板')).toBeInTheDocument();
-    expect(screen.getByText('中长期生活节奏')).toBeInTheDocument();
-    expect(screen.getByText('你们怎样把日子过顺')).toBeInTheDocument();
-    expect(screen.getByText('容易卡住的日常')).toBeInTheDocument();
-    expect(screen.getByText('本周可落地的一件家事')).toBeInTheDocument();
-  });
-
-  it('朋友视角展示社交卡片与边界语感', () => {
-    render(
-      <CompatibilityReportView
-        report={makeReport({ friendship: makeView('friendship') })}
-        activeRelation="friendship"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-
-    expect(screen.getByText(/轻松相处/)).toBeInTheDocument();
-    expect(screen.getByText('为什么合得来')).toBeInTheDocument();
-    expect(screen.getByText('联系与充电节奏')).toBeInTheDocument();
-    expect(screen.getByText('别把友谊处成负担')).toBeInTheDocument();
-    expect(screen.getByText('本周轻松联系一次')).toBeInTheDocument();
-  });
-
-  it('合作视角展示矩阵仪表盘与 KPI 摘要', () => {
-    render(
-      <CompatibilityReportView
-        report={makeReport({ partnership: makeView('partnership') })}
-        activeRelation="partnership"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-
-    expect(screen.getByText('协作决策台')).toBeInTheDocument();
-    expect(screen.getByText('协作能力矩阵')).toBeInTheDocument();
-    expect(screen.getAllByText('互补战力').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('首要风险边界')).toBeInTheDocument();
-    expect(screen.getByText('谁更适合负责什么')).toBeInTheDocument();
-    expect(screen.getByText('本周可推进的协作动作')).toBeInTheDocument();
-  });
-
-  it('未缓存视角点击后直接回调 onRelationChange，无二次确认条', () => {
+  it('四视角标签全部可点且即时调用 onRelationChange，无二次确认、无 loading 转圈文案', () => {
     const onRelationChange = vi.fn();
-    render(
-      <CompatibilityReportView
-        report={makeReport({ romance: makeView('romance') })}
-        activeRelation="romance"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={onRelationChange}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-
-    const tablist = screen.getByRole('tablist');
+    renderView({ onRelationChange });
+    const tablist = screen.getByRole('tablist', { name: '关系视角' });
+    for (const label of ['恋爱', '婚姻', '朋友', '合作']) {
+      expect(within(tablist).getByRole('tab', { name: label })).toBeEnabled();
+    }
     fireEvent.click(within(tablist).getByRole('tab', { name: '婚姻' }));
-
     expect(onRelationChange).toHaveBeenCalledWith('marriage');
-    expect(
-      screen.queryByText(/以「婚姻」视角重新组织你们已有命盘/)
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/重新组织你们已有命盘/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '确认生成' })).not.toBeInTheDocument();
   });
 
-  it('loadingView 时展示目标视角特色 loading', () => {
-    render(
-      <CompatibilityReportView
-        report={makeReport({ romance: makeView('romance') })}
-        activeRelation="friendship"
-        loadingView
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-
-    expect(screen.getByRole('status')).toBeInTheDocument();
-    expect(screen.getByText('正在整理相处舒适度')).toBeInTheDocument();
-    expect(screen.queryByText(/不额外扣费/)).not.toBeInTheDocument();
-    expect(screen.getByText(/朋友 · 视角切换/)).toBeInTheDocument();
+  it('四个视角各自渲染内容，六维只显示三档徽章与依据、无数值分数', () => {
+    const r = makeReport();
+    for (const rel of ['romance', 'marriage', 'friendship', 'partnership'] as const) {
+      const { unmount } = renderView({ activeRelation: rel, report: r });
+      expect(screen.getByTestId(`compat-view-${rel}`)).toBeInTheDocument();
+      for (const d of r.views[rel].dimensions) {
+        const badges = screen.getAllByTestId(`dim-level-${d.key}`);
+        expect(badges.length).toBeGreaterThan(0);
+        for (const b of badges) {
+          expect(['较强', '平稳', '需留意']).toContain(b.textContent);
+        }
+      }
+      // 当前视角第一条六维依据可见（看板或图谱区）
+      const firstNote = r.views[rel].dimensions[0].note;
+      if (firstNote) expect(screen.getAllByText(firstNote).length).toBeGreaterThan(0);
+      expect(document.body.textContent).not.toContain('六维加权');
+      expect(document.body.textContent).not.toContain('喜神');
+      expect(document.body.textContent).not.toContain('忌神');
+      unmount();
+    }
   });
 
-  it('已缓存视角点击直接切换', () => {
-    const onRelationChange = vi.fn();
-    render(
-      <CompatibilityReportView
-        report={makeReport({
-          romance: makeView('romance'),
-          marriage: makeView('marriage'),
-        })}
-        activeRelation="romance"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={onRelationChange}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-
-    const tablist = screen.getByRole('tablist');
-    fireEvent.click(within(tablist).getByRole('tab', { name: '婚姻' }));
-
-    expect(onRelationChange).toHaveBeenCalledWith('marriage');
+  it('「为什么是这个分数」展开后只含底分、适配值、展示分映射，不含维度加权', () => {
+    renderView();
+    fireEvent.click(screen.getByRole('button', { name: /这个分数怎么来的/ }));
+    const text = document.body.textContent || '';
+    expect(text).toContain('命盘底分');
+    expect(text).toContain('视角适配值');
+    expect(text).toContain('六维三档仅作相处参考，不参与总分加减');
+    expect(text).not.toContain('32%');
+    expect(text).not.toContain('68%');
   });
 
-  it('方案 B：同一底分下不同视角展示差异化适配标签与底分对照', () => {
-    const romance = render(
-      <CompatibilityReportView
-        report={makeReport({ romance: makeView('romance') })}
-        activeRelation="romance"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-    expect(screen.getByText('合拍指数')).toBeInTheDocument();
-    expect(screen.getByLabelText(/命盘底分 80/)).toBeInTheDocument();
-    romance.unmount();
+  it('双方用神参考卡展示双方用神与「子平扶抑调候口径，仅供参考」', () => {
+    renderView();
+    const card = screen.getByTestId('compat-useful-card');
+    expect(card.textContent).toContain('子平扶抑调候口径，仅供参考');
+    const r = makeReport();
+    expect(card.textContent).toContain(r.chartFacts.self.analysis!.useful);
+    expect(card.textContent).toContain(r.chartFacts.partner.analysis!.useful);
+  });
 
-    const friendship = render(
-      <CompatibilityReportView
-        report={makeReport({ friendship: makeView('friendship') })}
-        activeRelation="friendship"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-    expect(screen.getByText('相处舒适度')).toBeInTheDocument();
-    expect(screen.getByLabelText(/命盘底分 80/)).toBeInTheDocument();
-    friendship.unmount();
+  it('勾选第 4 个「当前关心」标签后对应内容排第一，标签热区 ≥44px（min-h-11）', () => {
+    const r = makeReport();
+    const baseView = r.views.romance;
+    const firstTag = baseView.needs.self[3].tag!;
+    expect(firstTag).toBeTruthy();
 
-    render(
-      <CompatibilityReportView
-        report={makeReport({ partnership: makeView('partnership') })}
-        activeRelation="partnership"
-        onBack={noop}
-        onOpenMyBazi={noop}
-        onRelationChange={noop}
-        onToggleAction={noop}
-        onRefill={noop}
-      />
-    );
-    expect(screen.getByText('协作指数')).toBeInTheDocument();
-    expect(screen.getByLabelText(/命盘底分 80/)).toBeInTheDocument();
+    const onToggleFocusTag = vi.fn();
+    const { rerender } = renderView({
+      report: makeReport([firstTag]),
+      onToggleFocusTag,
+      focusTagsByRelation: { romance: [firstTag] },
+    });
+
+    const chip = screen.getByRole('button', { name: firstTag });
+    expect(chip).toHaveAttribute('aria-pressed', 'true');
+    expect(chip.className).toContain('min-h-11');
+    expect(screen.getByTestId('compat-focus-tip').textContent).toContain(firstTag);
+
+    const expectedFirst = baseView.needs.self.find((n) => n.tag === firstTag)?.text;
+    expect(expectedFirst).toBeTruthy();
+    expect(screen.getAllByText(expectedFirst!).length).toBeGreaterThan(0);
+
+    fireEvent.click(chip);
+    expect(onToggleFocusTag).toHaveBeenCalledWith('romance', firstTag);
+    rerender(<CompatibilityReportView
+      report={r}
+      activeRelation="romance"
+      onBack={noop}
+      onOpenMyBazi={noop}
+      onRelationChange={noop}
+      onToggleAction={noop}
+      onRefill={noop}
+      focusTagsByRelation={{ romance: [] }}
+      onToggleFocusTag={onToggleFocusTag}
+    />);
+    expect(screen.getByRole('button', { name: firstTag })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('「问命理顾问」按钮可点击并回调 onOpenCopilot，缘分卡入口存在', () => {
+    const onOpenCopilot = vi.fn();
+    renderView({ onOpenCopilot });
+    fireEvent.click(screen.getByTestId('compat-open-copilot'));
+    expect(onOpenCopilot).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '生成缘分卡' })).toBeInTheDocument();
+  });
+});
+
+describe('CompatibilityReportView 本地兜底关心状态与六维排序', () => {
+  it('不传 focusTagsByRelation（本地受控兜底）时，点击标签按最近状态重排并更新 aria-pressed', () => {
+    const r = makeReport();
+    const firstInitialTag = r.views.romance.needs.self[0].tag!;
+    renderView({ report: { ...r, focusTags: [firstInitialTag] }, focusTagsByRelation: undefined });
+    const tags = r.views.romance.needs.self.map((n) => n.tag!).filter(Boolean);
+    const targetTag = tags[tags.length - 1];
+
+    const chipBefore = screen.getByRole('button', { name: targetTag });
+    fireEvent.click(chipBefore);
+
+    const chipAfter = screen.getByRole('button', { name: targetTag });
+    expect(chipAfter).toHaveAttribute('aria-pressed', 'true');
+    const firstChip = screen.getByRole('button', { name: firstInitialTag });
+    expect(firstChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('compat-focus-tip').textContent).toContain(targetTag);
+
+    // 再点一次取消：回退到上一次关心的首标签
+    fireEvent.click(chipAfter);
+    expect(screen.getByRole('button', { name: targetTag })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('compat-focus-tip').textContent).toContain(firstInitialTag);
+  });
+
+  it('六维按当前关心标签重排：恋爱视角勾选「日常分工」对应的「现实协作」维度排在第一格', () => {
+    const r = makeReport();
+    renderView({ report: r, activeRelation: 'romance', focusTagsByRelation: { romance: ['日常分工'] } });
+    const grid = screen.getByTestId('compat-dim-grid');
+    const firstTile = grid.firstElementChild as HTMLElement;
+    expect(firstTile.getAttribute('data-testid')).toBe('dim-tile-practical');
+  });
+
+  it('focusTags 中包含未在映射表里的自定义标签时不报错，且受控 undefined 数组回退为默认序', () => {
+    const r = { ...makeReport(), focusTags: ['自定义关心点'] };
+    renderView({ report: r, focusTagsByRelation: undefined });
+    expect(screen.getByTestId('compat-report-root')).toBeInTheDocument();
+    expect(screen.getByTestId('compat-focus-tip').textContent).toContain('自定义关心点');
+  });
+});
+
+describe('CompatibilityReportView 聚焦标签受控分支边界', () => {
+  it('focusTagsByRelation 某视角值为空数组时按空标签处理；baseView 为 undefined 时不渲染内容区也不报错', () => {
+    const r = makeReport();
+    renderView({ report: r, activeRelation: 'romance', focusTagsByRelation: { romance: [] } });
+    expect(screen.queryByTestId('compat-focus-tip')).toBeNull();
+
+    // baseView 缺失时不崩溃（运行时容错）
+    const incomplete = { ...r, views: { ...r.views, romance: undefined as never } };
+    cleanup();
+    renderView({ report: incomplete, activeRelation: 'romance', focusTagsByRelation: { romance: [] } });
+    expect(screen.queryByTestId('compat-view-romance')).toBeNull();
+  });
+
+  it('custom focusTag（不在关心标签选项里）被选中时回退展示当前视角第一条摩擦提示，且清空受控标签后仍可切换', () => {
+    const r = makeReport();
+    renderView({ report: { ...r, focusTags: [] }, focusTagsByRelation: undefined });
+    // 空标签时不显示提示框，点击「总是误会」后再点自定义场景
+    fireEvent.click(screen.getByRole('button', { name: '总是误会' }));
+    expect(screen.getByTestId('compat-focus-tip').textContent).toContain('总是误会');
+  });
+});
+
+describe('CompatibilityReportView focusTagsByRelation 空值边界精确测试', () => {
+  it('focusTagsByRelation[activeRelation] 为 undefined（键存在但值为 undefined）时回退空标签数组、不显示提示框；为非空数组时正常显示', () => {
+    const r = makeReport();
+    renderView({ report: r, activeRelation: 'romance', focusTagsByRelation: { romance: undefined as unknown as string[] } });
+    expect(screen.queryByTestId('compat-focus-tip')).toBeNull();
+
+    cleanup();
+    const tag = r.views.romance.needs.self[0].tag!;
+    renderView({ report: r, activeRelation: 'romance', focusTagsByRelation: { romance: [tag] } });
+    expect(screen.getByTestId('compat-focus-tip').textContent).toContain(tag);
   });
 });

@@ -10,6 +10,13 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ThinkingParticles } from './thinking-particles';
 import { readCopilotMemory, writeCopilotMemory, type CopilotMemoryMsg } from '@/lib/destiny/bazi-copilot-memory';
+import {
+  buildCompatFocusQuestion,
+  type CompatibilityCopilotConfig,
+} from './compat-copilot-config';
+import { RELATION_LABEL } from '../compatibility/constants';
+
+export type { CompatibilityCopilotConfig } from './compat-copilot-config';
 
 type MsgStatus = 'complete' | 'thinking' | 'typing';
 type Msg = CopilotMemoryMsg;
@@ -58,8 +65,11 @@ export function buildCopilotContext(report: DestinyReport) {
     .join('；');
 }
 
-function initialMessages(): Msg[] {
-  return [{ id: 'm0', role: 'assistant', content: WELCOME_MESSAGE, status: 'complete' }];
+const COMPAT_WELCOME_MESSAGE =
+  '你好，我是你的命理顾问。你和 TA 的四柱与关系特点我已了解，可以直接问我关于你们相处的问题。';
+
+function initialMessages(compatMode: boolean): Msg[] {
+  return [{ id: 'm0', role: 'assistant', content: compatMode ? COMPAT_WELCOME_MESSAGE : WELCOME_MESSAGE, status: 'complete' }];
 }
 
 export function AICoPilotConversation({
@@ -75,9 +85,11 @@ export function AICoPilotConversation({
   onExternalDraftSent,
   onSendingChange,
   className,
+  compatConfig = null,
 }: {
-  report: DestinyReport;
+  report: DestinyReport | null;
   sessionKey: string;
+  compatConfig?: CompatibilityCopilotConfig | null;
   focusDecadeName?: string;
   focusYear?: number;
   focusModule?: 'personality' | 'career' | 'love' | 'wealth' | 'health';
@@ -94,11 +106,12 @@ export function AICoPilotConversation({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 绑定 sessionKey 的状态结构：避免切换会话时旧 messages 被写进新 key（React 派生状态模式）
+  const compatMode = compatConfig !== null;
   const [msgState, setMsgState] = useState<{ key: string; list: Msg[] }>(() => ({
     key: sessionKey,
-    list: readCopilotMemory(sessionKey) || initialMessages(),
+    list: readCopilotMemory(sessionKey) || initialMessages(compatMode),
   }));
-  const messages: Msg[] = msgState.key === sessionKey ? msgState.list : readCopilotMemory(sessionKey) || initialMessages();
+  const messages: Msg[] = msgState.key === sessionKey ? msgState.list : readCopilotMemory(sessionKey) || initialMessages(compatMode);
   const setMessages = (updater: Msg[] | ((prev: Msg[]) => Msg[])) => {
     setMsgState((prev) => {
       const base = prev.key === sessionKey ? prev.list : messages;
@@ -120,7 +133,11 @@ export function AICoPilotConversation({
   const prevSessionKeyRef = useRef(sessionKey);
 
   const canSend = input.trim().length > 0;
-  const ctxSummary = useMemo(() => buildCopilotContext(report), [report]);
+  // 合盘模式不读取个人报告结构（合盘报告无 report.pillars/elements）
+  const ctxSummary = useMemo(() => (compatMode || !report ? '' : buildCopilotContext(report)), [compatMode, report]);
+  // 发送时始终读取最新 compatConfig（切换视角/关心标签后下一轮请求立即生效）
+  const compatConfigRef = useRef<CompatibilityCopilotConfig | null>(compatConfig);
+  compatConfigRef.current = compatConfig;
 
   useEffect(() => {
     sendingRef.current = sending;
@@ -219,7 +236,7 @@ export function AICoPilotConversation({
         .slice(-20)
         .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
 
-      const birthSource = report.baziBasis?.originalInput;
+      const birthSource = report?.baziBasis?.originalInput;
       const birthParams = birthSource
         ? {
             name: birthSource.name,
@@ -237,17 +254,30 @@ export function AICoPilotConversation({
         ...(focusModule ? { module: focusModule } : {}),
       };
 
+      const activeCompat = compatConfigRef.current;
+      const requestBody = activeCompat
+        ? {
+            discipline: 'bazi-compatibility',
+            self: activeCompat.selfBirth,
+            partner: activeCompat.partnerBirth,
+            relationType: activeCompat.relationType,
+            focusTags: activeCompat.focusTags,
+            question: q,
+            history: priorTurns,
+          }
+        : {
+            discipline: 'bazi',
+            ...birthParams,
+            question: q,
+            history: priorTurns,
+            ...(focus.decadeName ? { focusDecadeName: focus.decadeName } : {}),
+            ...(focus.year ? { focusYear: focus.year } : {}),
+            ...(focus.module ? { focusModule: focus.module } : {}),
+          };
+
       const response = await authFetch('/api/destiny/copilot', {
         method: 'POST',
-        body: JSON.stringify({
-          discipline: 'bazi',
-          ...birthParams,
-          question: q,
-          history: priorTurns,
-          ...(focus.decadeName ? { focusDecadeName: focus.decadeName } : {}),
-          ...(focus.year ? { focusYear: focus.year } : {}),
-          ...(focus.module ? { focusModule: focus.module } : {}),
-        }),
+        body: JSON.stringify(requestBody),
       });
 
       if (!response.ok) {
@@ -388,6 +418,29 @@ export function AICoPilotConversation({
       <div className="shrink-0 border-t border-slate-200/60 bg-white p-3 sm:p-4 dark:border-white/10 dark:bg-slate-950">
         {error ? (
           <div className="mb-2 text-[11px] sm:text-xs leading-relaxed text-red-500 break-words">{error}</div>
+        ) : null}
+        {compatConfig && compatConfig.focusTags.length >= 1 ? (
+          <div className="mb-2">
+            <div className="mb-1.5 text-[11px] font-medium text-muted-foreground sm:text-xs">当前关心（点击追问）</div>
+            <div className="flex flex-wrap gap-2">
+              {compatConfig.focusTags.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  data-testid="compat-focus-prefill-chip"
+                  disabled={sending}
+                  onClick={() =>
+                    void sendQuestion(
+                      buildCompatFocusQuestion(tag, RELATION_LABEL[compatConfig.relationType])
+                    )
+                  }
+                  className="h-11 min-h-11 rounded-full border border-border bg-muted/50 px-3 text-xs font-semibold text-foreground transition-colors hover:bg-accent disabled:opacity-50"
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+          </div>
         ) : null}
         {/* 单行 flex：输入与发送同属一个圆角容器，避免 absolute 在侧栏里错位 */}
         <div

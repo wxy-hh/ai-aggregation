@@ -127,11 +127,9 @@ describe('F2：合盘提交 payload 透传伴侣 timezone', () => {
   });
 
   it('香港伴侣的 timezone 随 partner.location 一起提交', async () => {
-    const sse = [
-      `data: ${JSON.stringify({ type: 'complete', report: { id: 'r1', relationType: 'romance', partnerDisplayName: '阿香', views: { romance: { oneLiner: '好' } } } })}\n\n`,
-    ].join('');
+    const reportJson = { id: 'r1', relationType: 'romance', partnerDisplayName: '阿香', views: { romance: { oneLiner: '好' } } };
     mocks.authFetch.mockResolvedValue(
-      new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      new Response(JSON.stringify(reportJson), { status: 200, headers: { 'Content-Type': 'application/json' } })
     );
 
     type FlowArgs = Parameters<ReturnType<typeof useCompatibilityFlow>['generate']>[0];
@@ -152,7 +150,6 @@ describe('F2：合盘提交 payload 透传伴侣 timezone', () => {
         selfForm: createDefaultBaziFormData(),
         partnerForm: partner,
         relationType: 'romance',
-        onStatus: () => {},
         onReport: () => {},
         onError: (m) => { throw new Error(m); },
       });

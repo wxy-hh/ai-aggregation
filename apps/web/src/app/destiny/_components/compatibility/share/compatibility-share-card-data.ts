@@ -61,7 +61,7 @@ export function buildCompatibilityShareCardData(
   const facts = report.chartFacts;
   if (!facts) return null;
 
-  const feel = computeRelationFeelScore(facts, activeRelation, view.dimensions);
+  const feel = computeRelationFeelScore(facts, activeRelation);
   const bandTitle = SCORE_BAND_COPY[feel.scoreBand].title;
   const relationLabel = RELATION_LABEL[activeRelation];
   const partnerRaw = (report.partnerDisplayName || 'TA').trim() || 'TA';

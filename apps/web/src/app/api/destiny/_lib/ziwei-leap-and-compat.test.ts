@@ -28,11 +28,7 @@ describe('合盘空值兼容与奇门 mapper', () => {
       partner: { name: 'TA', gender: 'female', calendarType: 'solar', birthDate: { year: 1992, month: 1, day: 1 }, birthTime: { hour: '12', minute: '00' }, location: { name: '上海', lat: 31, lon: 121 } },
     });
     expect(facts.completeness.self).toBe('full');
-    const partnerLon = buildCompatibilityChartFacts({
-      self: { name: '我', gender: 'male', calendarType: 'solar', birthDate: { year: 1990, month: 1, day: 1 }, birthTime: { hour: '12', minute: '00' }, location: { name: 'A', lat: null, lon: null } },
-      partner: { name: 'TA', gender: 'female', calendarType: 'solar', birthDate: { year: 1992, month: 1, day: 1 }, birthTime: { hour: '12', minute: '00' }, location: { name: 'B', lat: null, lon: null } },
-    });
-    expect(partnerLon.completeness.self).toBe('full');
+    expect(facts.self.pillars).toHaveLength(4);
   });
 
   it('奇门 mapper 缺 timezone 时省略字段、有 timezone 时透传', () => {

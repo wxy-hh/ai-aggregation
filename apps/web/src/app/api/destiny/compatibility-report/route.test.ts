@@ -1,18 +1,15 @@
 /**
- * compatibility-report/route.test.ts —— 八字合盘标准报告工厂与流式计费集成测试
+ * compatibility-report/route.test.ts —— 合盘首屏零 AI JSON 接口测试（ADR-0093）
  *
- * 锁定的外部契约：
- * - 参数校验：缺少姓名、未勾选知情同意（consentConfirmed=false）返回 400；
- * - 完整流式生命周期：按序推送 validating ➔ charting ➔ chartFacts ➔ analyzing ➔ view ➔ finalizing ➔ complete；
- * - 计费管道：正常完成时自动结算为 success；
- * - 异常容错与保护：流中断但有文本时 partial 结算，零文本报错时整额释放预留并推送 error 事件。
+ * 锁定：
+ * - 一次返回完整 JSON（schemaVersion: 2、views 四视角齐全），Content-Type 为 application/json；
+ * - 任何情况下不调用上游模型与 QuotaSession（不预留、不结算、不释放）；
+ * - 缺时辰、缺经纬度、非法时辰、未同意均返回 400。
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const reserveMock = vi.fn();
-const finalizeMock = vi.fn();
-const releaseMock = vi.fn();
 
 vi.mock('@/lib/api/with-auth', () => ({
   withAuth: vi.fn(
@@ -31,10 +28,6 @@ vi.mock('@repo/shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@repo/shared')>();
   return {
     ...actual,
-    resolveModelConfig: vi.fn().mockReturnValue({
-      provider: 'doubao',
-      model: 'doubao-pro-4k',
-    }),
     streamModel: vi.fn(),
   };
 });
@@ -62,184 +55,145 @@ const VALID_REQUEST_BODY = {
     location: { name: '北京', lat: 39.9, lon: 116.4 },
   },
   relationType: 'romance' as const,
-  focusTags: ['默契度', '沟通'],
-  provider: 'doubao' as const,
+  focusTags: ['总是误会', '如何靠近'],
   consentConfirmed: true as const,
 };
 
-async function readSseEvents(response: Response) {
-  const text = await response.text();
-  return text
-    .trim()
-    .split('\n\n')
-    .map((chunk) => chunk.replace(/^data:\s*/, ''))
-    .filter(Boolean)
-    .map((chunk) => JSON.parse(chunk) as Record<string, unknown>);
+function post(body: unknown) {
+  return POST(
+    new Request('http://localhost/api/destiny/compatibility-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  );
 }
 
-describe('POST /api/destiny/compatibility-report', () => {
+describe('POST /api/destiny/compatibility-report（零 AI 首屏）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    reserveMock.mockResolvedValue({
-      outputLimit: 8000,
-      finalize: finalizeMock,
-      release: releaseMock,
-    });
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it('一次返回 JSON：schemaVersion 为 2，views 四个视角齐全，六维为 level 三档且无 value', async () => {
+    const res = await post(VALID_REQUEST_BODY);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toContain('application/json');
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(report.relationType).toBe('romance');
+    expect(report.partnerDisplayName).toBe('小红');
+    expect(report.focusTags).toEqual(['总是误会', '如何靠近']);
+    expect(Object.keys(report.views).sort()).toEqual(['friendship', 'marriage', 'partnership', 'romance']);
+    for (const key of ['romance', 'marriage', 'friendship', 'partnership']) {
+      const v = report.views[key];
+      expect(v.oneLiner.length).toBeGreaterThan(10);
+      expect(v.dimensions).toHaveLength(6);
+      for (const d of v.dimensions) {
+        expect(['strong', 'steady', 'caution']).toContain(d.level);
+        expect(d.note.length).toBeGreaterThanOrEqual(18);
+        expect('value' in d).toBe(false);
+      }
+      expect(v.chartFacts).toBeUndefined();
+      // 关心标签排前：若该视角关心池含 focusTags 中的标签，对应条目必须排第一
+      const hasMatchingTag = VALID_REQUEST_BODY.focusTags.some((t) => v.needs.self.some((n: { tag?: string }) => n.tag === t));
+      if (hasMatchingTag) {
+        expect(VALID_REQUEST_BODY.focusTags).toContain(v.needs.self[0].tag);
+      }
+    }
+    // 双方都展示用神与身强弱参考
+    expect(report.chartFacts.self.analysis.useful).toBeTruthy();
+    expect(report.chartFacts.partner.analysis.useful).toBeTruthy();
   });
 
-  it('参数校验拦截：未勾选知情同意（consentConfirmed=false）返回 400', async () => {
-    const req = new Request('http://localhost/api/destiny/compatibility-report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...VALID_REQUEST_BODY, consentConfirmed: false }),
-    });
+  it('零模型、零配额：任何情况下不调用 streamModel 与 QuotaSession.reserve', async () => {
+    const res = await post(VALID_REQUEST_BODY);
+    expect(res.status).toBe(200);
+    await res.json();
+    expect(streamModelMock).not.toHaveBeenCalled();
+    expect(reserveMock).not.toHaveBeenCalled();
+  });
 
-    const res = await POST(req);
+  it('同一生辰重复提交内容完全一致（确定性）', async () => {
+    const r1 = await (await post(VALID_REQUEST_BODY)).json();
+    const r2 = await (await post(VALID_REQUEST_BODY)).json();
+    expect({ ...r1, createdAt: '' }).toEqual({ ...r2, createdAt: '' });
+  });
+
+  it('未勾选知情同意或缺少本人称呼返回 400', async () => {
+    const r1 = await post({ ...VALID_REQUEST_BODY, consentConfirmed: false });
+    expect(r1.status).toBe(400);
+    const d1 = (await r1.json()) as { details: Array<{ message: string }> };
+    expect(d1.details.some((x) => x.message.includes('请确认已获得对方同意'))).toBe(true);
+
+    const r2 = await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, name: '' } });
+    expect(r2.status).toBe(400);
+    const d2 = (await r2.json()) as { details: Array<{ message: string }> };
+    expect(d2.details.some((x) => x.message.includes('我的称呼不能为空'))).toBe(true);
+    expect(reserveMock).not.toHaveBeenCalled();
+  });
+
+  it('任一方缺 birthTime、null、缺 hour、小时 24、分钟 60 均返回 400 且不预留配额', async () => {
+    for (const side of ['self', 'partner'] as const) {
+      const badTimes: unknown[] = [null, { minute: '00' }, { hour: '24', minute: '00' }, { hour: '10', minute: '60' }];
+      for (const bt of badTimes) {
+        const sideBody: Record<string, unknown> = { ...VALID_REQUEST_BODY[side], birthTime: bt };
+        if (bt === undefined) delete sideBody.birthTime;
+        const res = await post({ ...VALID_REQUEST_BODY, [side]: sideBody });
+        expect(res.status).toBe(400);
+      }
+      const sideWithout = { ...VALID_REQUEST_BODY[side] } as Record<string, unknown>;
+      delete sideWithout.birthTime;
+      const res = await post({ ...VALID_REQUEST_BODY, [side]: sideWithout });
+      expect(res.status).toBe(400);
+    }
+    expect(reserveMock).not.toHaveBeenCalled();
+    expect(streamModelMock).not.toHaveBeenCalled();
+  });
+
+  it('任一方缺 location、缺经纬度或经纬度非有限数均返回 400', async () => {
+    for (const side of ['self', 'partner'] as const) {
+      const baseLoc = VALID_REQUEST_BODY[side].location;
+      const badLocations: unknown[] = [
+        null,
+        { ...baseLoc, lat: null },
+        { ...baseLoc, lon: null },
+        { ...baseLoc, lat: Infinity },
+      ];
+      for (const location of badLocations) {
+        const res = await post({ ...VALID_REQUEST_BODY, [side]: { ...VALID_REQUEST_BODY[side], location } });
+        expect(res.status).toBe(400);
+      }
+      const noLoc = { ...VALID_REQUEST_BODY[side] } as Record<string, unknown>;
+      delete noLoc.location;
+      const res = await post({ ...VALID_REQUEST_BODY, [side]: noLoc });
+      expect(res.status).toBe(400);
+    }
+    expect(reserveMock).not.toHaveBeenCalled();
+  });
+
+  it('公历不存在的日期（如 2 月 30 日）返回 400，不补时柱降级', async () => {
+    const res = await post({
+      ...VALID_REQUEST_BODY,
+      partner: { ...VALID_REQUEST_BODY.partner, birthDate: { year: 1996, month: 2, day: 30 } },
+    });
     expect(res.status).toBe(400);
-    const data = (await res.json()) as { error: string; details: Array<{ message: string }> };
-    expect(data.error).toBe('请求参数错误');
-    expect(data.details[0]?.message).toContain('请确认已获得对方同意');
-  });
-
-  it('参数校验拦截：缺少本人称呼返回 400', async () => {
-    const req = new Request('http://localhost/api/destiny/compatibility-report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...VALID_REQUEST_BODY,
-        self: { ...VALID_REQUEST_BODY.self, name: '' },
-      }),
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(400);
-    const data = (await res.json()) as { error: string; details: Array<{ message: string }> };
-    expect(data.error).toBe('请求参数错误');
-    expect(data.details[0]?.message).toContain('我的称呼不能为空');
-  });
-
-  it('完整流式协议：按序推送各状态与分区，最终推送 complete 并完成 success 结算', async () => {
-    const mockModelOutput = {
-      oneLiner: '相得益彰，水木清华。',
-      needs: {
-        self: [{ text: '需要精神共鸣' }],
-        partner: [{ text: '需要行动落实' }],
-      },
-      attractions: [{ title: '性格互补', detail: '彼此欣赏对方的专注。' }],
-      frictions: [{ trigger: '作息差异', reaction: '情绪沉默', action: '坦诚表达' }],
-      dimensions: [{ key: 'tacit', label: '默契', value: 88 }],
-      rhythm: [{ when: '近期', tone: 'warm', advice: '多安排共处时光' }],
-      weeklyActions: [{ id: 'w1', text: '共同散步一次' }],
-      disclaimers: ['以上测算仅供参考'],
-    };
-
-    streamModelMock.mockReturnValue(
-      (async function* () {
-        yield { type: 'text-delta', text: JSON.stringify(mockModelOutput) };
-        yield { type: 'done', rawUsage: { prompt_tokens: 120, completion_tokens: 350 } };
-      })() as ReturnType<typeof streamModel>
-    );
-
-    const req = new Request('http://localhost/api/destiny/compatibility-report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(VALID_REQUEST_BODY),
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('Content-Type')).toContain('text/event-stream');
-
-    const events = await readSseEvents(res);
-
-    // 校验事件时序
-    expect(events[0]).toMatchObject({ type: 'status', status: 'validating' });
-    expect(events[1]).toMatchObject({ type: 'status', status: 'charting' });
-    expect(events[2]).toMatchObject({ type: 'section-final', sectionKey: 'chartFacts' });
-    expect(events[3]).toMatchObject({ type: 'status', status: 'analyzing' });
-    expect(events[4]).toMatchObject({ type: 'section-final', sectionKey: 'view' });
-    expect(events[5]).toMatchObject({ type: 'status', status: 'finalizing' });
-    expect(events[6]).toMatchObject({
-      type: 'complete',
-      report: expect.objectContaining({
-        relationType: 'romance',
-        partnerDisplayName: '小红',
-      }),
-    });
-
-    // 校验配额结算为 success
-    expect(finalizeMock).toHaveBeenCalledWith(
-      'success',
-      expect.objectContaining({
-        action: 'destiny-compatibility-report',
-        endpoint: '/api/destiny/compatibility-report',
-        usage: { prompt_tokens: 120, completion_tokens: 350 },
-      })
-    );
-  });
-
-  it('模型完全失败未产生任何文本：流内推送 error 事件，全额释放预留额度', async () => {
-    streamModelMock.mockReturnValue(
-      (async function* () {
-        yield { type: 'error', error: '上游模型调用超时' };
-      })() as ReturnType<typeof streamModel>
-    );
-
-    const req = new Request('http://localhost/api/destiny/compatibility-report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(VALID_REQUEST_BODY),
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-    const events = await readSseEvents(res);
-
-    // 包含错误事件
-    const errorEvent = events.find((e) => e.type === 'error');
-    expect(errorEvent).toBeTruthy();
-
-    // 零文本输出：必须判定为 failed 并释放预留额度
-    expect(finalizeMock).toHaveBeenCalledWith(
-      'failed',
-      expect.objectContaining({
-        action: 'destiny-compatibility-report',
-      })
-    );
-  });
-
-  it('模型中途异常但已吐出部分文本：流内推送 error 事件，平台承担成本按 failed 结算释放预留', async () => {
-    streamModelMock.mockReturnValue(
-      (async function* () {
-        yield { type: 'text-delta', text: '{"oneLiner":"一部分内容' };
-        yield { type: 'error', error: '模型连接异常中断' };
-      })() as ReturnType<typeof streamModel>
-    );
-
-    const req = new Request('http://localhost/api/destiny/compatibility-report', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(VALID_REQUEST_BODY),
-    });
-
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-    const events = await readSseEvents(res);
-
-    expect(events.some((e) => e.type === 'error')).toBe(true);
-
-    // 用户只看到错误卡：必须按 failed 结算并释放预留额度（平台承担上游成本）
-    expect(finalizeMock).toHaveBeenCalledWith(
-      'failed',
-      expect.objectContaining({
-        action: 'destiny-compatibility-report',
-        outputText: '{"oneLiner":"一部分内容',
-      })
-    );
+    expect(reserveMock).not.toHaveBeenCalled();
   });
 });
 
+describe('compatibility-report 日期与时辰精确边界', () => {
+  it('闰年规则：2000-02-29（400 年整除）200，1900-02-29（非闰年）400，2024-02-29 200，2023-02-29 400', async () => {
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 2000, month: 2, day: 29 } } })).status).toBe(200);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 1900, month: 2, day: 29 } } })).status).toBe(400);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 2024, month: 2, day: 29 } } })).status).toBe(200);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 2023, month: 2, day: 29 } } })).status).toBe(400);
+  });
+
+  it('月末边界：1 月 31 日与大月 31 日合法、4 月 31 日非法；时辰 23:59 合法、23:60 非法', async () => {
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 1995, month: 1, day: 31 } } })).status).toBe(200);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 1995, month: 12, day: 31 } } })).status).toBe(200);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthDate: { year: 1995, month: 4, day: 31 } } })).status).toBe(400);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthTime: { hour: '23', minute: '59' } } })).status).toBe(200);
+    expect((await post({ ...VALID_REQUEST_BODY, self: { ...VALID_REQUEST_BODY.self, birthTime: { hour: '23', minute: '60' } } })).status).toBe(400);
+  });
+});

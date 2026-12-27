@@ -7,7 +7,7 @@
 
 export type {
   RelationType,
-  CompatibilityStreamStatus,
+  CompatibilityDimensionLevel,
   CompatibilityCompleteness,
   CompatibilityNeedItem,
   CompatibilityAttraction,
@@ -17,9 +17,9 @@ export type {
   CompatibilityWeeklyAction,
   CompatibilityViewPayload,
   CompatibilityPillarSummary,
+  CompatibilityPersonAnalysisSummary,
   CompatibilityChartFacts,
   CompatibilityReport,
-  CompatibilityStreamEvent,
 } from '@repo/shared';
 
 /** 前端交互流程阶段 */
@@ -34,7 +34,8 @@ export type PartnerProfileForm = {
   /** 空值表示不清楚出生时间，禁止默填 12:00 */
   birthTime: { hour: string; minute: string; isStandardTime?: boolean } | null;
   location: { name: string; lat: number | null; lon: number | null; timezone?: string | null } | null;
-  locationSkipped: boolean;
+  /** 旧流程遗留字段，出生地点现已必填，仅作可选兼容保留 */
+  locationSkipped?: boolean;
   consentConfirmed: boolean;
   focusTags: string[];
 };

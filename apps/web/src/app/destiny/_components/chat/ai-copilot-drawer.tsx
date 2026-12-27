@@ -14,6 +14,12 @@ import {
   type QueuedQuestion,
 } from './ai-copilot-conversation';
 import type { DestinyCopilotDecadeFocus } from './destiny-copilot-types';
+import {
+  buildCompatDrawerSummary,
+  buildCompatQuickAsks,
+  buildCompatSessionKey,
+  type CompatibilityCopilotConfig,
+} from './compat-copilot-config';
 
 function buildQuickAsks(year: number) {
   return [
@@ -47,10 +53,11 @@ export function AICoPilotDrawer({
   externalDraft = null,
   onExternalDraftHandled,
   onExternalDraftSent,
+  compatConfig = null,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  report: DestinyReport;
+  report: DestinyReport | null;
   /** 从十年大运弹层进入时，展示聚焦步运 */
   focusDecade?: DestinyCopilotDecadeFocus | null;
   queuedQuestion?: QueuedQuestion | null;
@@ -60,15 +67,29 @@ export function AICoPilotDrawer({
   onExternalDraftHandled?: (id: string) => void;
   /** 外部预填草稿内容发送成功后触发 */
   onExternalDraftSent?: (id: string) => void;
+  compatConfig?: CompatibilityCopilotConfig | null;
 }) {
   const [localQueuedQuestion, setLocalQueuedQuestion] = useState<QueuedQuestion | null>(null);
   const queuedQuestion = queuedQuestionProp ?? localQueuedQuestion;
   const [sending, setSending] = useState(false);
   const reduceMotion = useReducedMotion();
 
-  const summary = useMemo(() => buildCopilotContext(report), [report]);
-  const sessionKey = useMemo(() => reportSessionKey(report), [report]);
-  const quickAsks = useMemo(() => buildQuickAsks(new Date().getFullYear()), []);
+  const summary = useMemo(
+    () => (compatConfig ? buildCompatDrawerSummary(compatConfig) : report ? buildCopilotContext(report) : ''),
+    [compatConfig, report]
+  );
+  const sessionKey = useMemo(
+    () => (compatConfig ? buildCompatSessionKey(compatConfig) : report ? reportSessionKey(report) : 'empty'),
+    [compatConfig, report]
+  );
+  const compatRelationType = compatConfig?.relationType;
+  const quickAsks = useMemo(
+    () =>
+      compatRelationType
+        ? buildCompatQuickAsks(compatRelationType)
+        : buildQuickAsks(new Date().getFullYear()),
+    [compatRelationType]
+  );
 
   const overlayTransition = reduceMotion
     ? { duration: 0.01 }
@@ -190,6 +211,7 @@ export function AICoPilotDrawer({
                   <AICoPilotConversation
                     report={report}
                     sessionKey={sessionKey}
+                    compatConfig={compatConfig}
                     focusDecadeName={focusDecade?.decadeName}
                     queuedQuestion={queuedQuestion}
                     onQueuedQuestionHandled={(id) => {

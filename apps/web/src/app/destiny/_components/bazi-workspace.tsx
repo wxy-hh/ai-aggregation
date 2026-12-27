@@ -9,6 +9,9 @@ import { clearCopilotMemory } from '@/lib/destiny/bazi-copilot-memory';
 import { cn } from '@/lib/utils';
 import type { DestinyHistoryItem } from '@/types/history';
 import { BaziInputForm } from './bazi-input-form';
+import { AICoPilotDrawer } from './chat/ai-copilot-drawer';
+import type { QueuedQuestion } from './chat/ai-copilot-conversation';
+import type { CompatibilityCopilotConfig } from './chat/compat-copilot-config';
 import { DestinyShell } from './layout/destiny-shell';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { StarDecodeOverlay } from './onboarding/star-decode-overlay';
@@ -18,15 +21,13 @@ import type {
   PartialDestinyReport,
 } from './types';
 import type { DestinyModuleKey } from './layout/left-nav';
-import { createDefaultPartnerForm } from './compatibility/constants';
+import { createDefaultPartnerForm, RELATION_OPTIONS } from './compatibility/constants';
 import { CompatibilityPartnerForm } from './compatibility/partner-form';
-import { CompatibilityGeneratingView } from './compatibility/generating-view';
 import { CompatibilityReportView } from './compatibility/report/compatibility-report';
-import { useCompatibilityFlow } from './compatibility/hooks/use-compatibility-flow';
+import { useCompatibilityFlow, unwrapCompatibilityReport } from './compatibility/hooks/use-compatibility-flow';
 import type {
   CompatibilityFlowStep,
   CompatibilityReport,
-  CompatibilityStreamStatus,
   PartnerProfileForm,
   RelationType,
 } from './compatibility/types';
@@ -40,7 +41,7 @@ function partnerFormFromHistory(item: DestinyHistoryItem): PartnerProfileForm {
       calendarType?: 'lunar' | 'solar';
       birthDate?: PartnerProfileForm['birthDate'];
       birthTime?: PartnerProfileForm['birthTime'];
-      location?: { name: string; lat?: number | null; lon?: number | null } | null;
+      location?: { name?: string; lat?: number | null; lon?: number | null; timezone?: string } | null;
     };
     focusTags?: string[];
   };
@@ -56,14 +57,15 @@ function partnerFormFromHistory(item: DestinyHistoryItem): PartnerProfileForm {
     calendarType: partner.calendarType || 'solar',
     birthDate: partner.birthDate || defaults.birthDate,
     birthTime: partner.birthTime ?? null,
-    location: partner.location
+    location: partner.location?.name
       ? {
           name: partner.location.name,
           lat: partner.location.lat ?? null,
           lon: partner.location.lon ?? null,
+          timezone: partner.location.timezone,
         }
       : null,
-    locationSkipped: !partner.location?.name,
+    locationSkipped: false,
     consentConfirmed: true,
     focusTags: form.focusTags || [],
   };
@@ -91,7 +93,7 @@ function findRelatedCompatibilityItem(
 
   if (opts.sourceBaziHistoryId) {
     const linked = byUpdated.find((item) => {
-      const report = item.reportData as CompatibilityReport | null;
+      const report = unwrapCompatibilityReport(item.reportData);
       return report?.sourceBaziHistoryId === opts.sourceBaziHistoryId;
     });
     if (linked) return linked;
@@ -160,14 +162,16 @@ export function BaziWorkspace({
   // ─── 八字合盘本地流程状态（与个人报告 step 分离，独立占满主内容区） ───
   // 必须放在 submit / 历史恢复 effect 之前声明，保证闭包与 hooks 顺序稳定
   const [compatStep, setCompatStep] = useState<CompatibilityFlowStep>('idle');
+  const [compatSubmitting, setCompatSubmitting] = useState(false);
   const [compatRelation, setCompatRelation] = useState<RelationType>('romance');
   const [partnerForm, setPartnerForm] = useState<PartnerProfileForm>(() =>
     createDefaultPartnerForm()
   );
   const [compatReport, setCompatReport] = useState<CompatibilityReport | null>(null);
-  const [compatStatus, setCompatStatus] = useState<CompatibilityStreamStatus | null>(null);
   const [compatError, setCompatError] = useState<string | null>(null);
-  const [compatLoadingView, setCompatLoadingView] = useState(false);
+  const [focusTagsByRel, setFocusTagsByRel] = useState<Partial<Record<RelationType, string[]>>>({});
+  const [compatDrawerOpen, setCompatDrawerOpen] = useState(false);
+  const [compatQueuedQuestion, setCompatQueuedQuestion] = useState<QueuedQuestion | null>(null);
   const { generate: generateCompatibility, abort: abortCompatibility } =
     useCompatibilityFlow();
 
@@ -175,10 +179,10 @@ export function BaziWorkspace({
   const resetLocalCompatibilityState = useCallback(() => {
     abortCompatibility();
     setCompatStep('idle');
+    setCompatSubmitting(false);
     setCompatReport(null);
-    setCompatStatus(null);
     setCompatError(null);
-    setCompatLoadingView(false);
+    setFocusTagsByRel({});
     setPartnerForm(createDefaultPartnerForm());
     setCompatRelation('romance');
   }, [abortCompatibility]);
@@ -219,10 +223,17 @@ export function BaziWorkspace({
 
     // 合盘档案：直接进入独立合盘报告层
     if (historyItem.subType === 'bazi-compatibility') {
-      // 已处于合盘流程（含切 tab 后保留下来的流程态）时不再重复恢复。
-      // 恢复写入的是本地组件状态（compatStep 等），StrictMode/重挂载会丢失该状态，
-      // 因此这里保留 URL 的 historyId，待退出合盘层时统一清理（见 backFromCompatibility）。
       if (compatStep !== 'idle') return;
+      const restoredReport = unwrapCompatibilityReport(historyItem.reportData);
+      if (!restoredReport) {
+        // 已删除的旧版合盘记录：干净回到表单并清掉 URL 参数，不报错、不提示
+        setWorkspaceState('bazi', { step: 'form', lastView: 'form', hasResult: false, error: null });
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('historyId');
+        window.history.replaceState({}, '', cleanUrl.toString());
+        setCompatStep('idle');
+        return;
+      }
       const form = historyItem.formData as {
         self?: BaziFormData;
         partner?: {
@@ -231,14 +242,12 @@ export function BaziWorkspace({
           calendarType?: 'lunar' | 'solar';
           birthDate?: PartnerProfileForm['birthDate'];
           birthTime?: PartnerProfileForm['birthTime'];
-          location?: { name: string; lat?: number | null; lon?: number | null } | null;
+          location?: { name?: string; lat?: number | null; lon?: number | null; timezone?: string } | null;
         };
         relationType?: RelationType;
         focusTags?: string[];
       };
-      const reportData = historyItem.reportData as CompatibilityReport | null;
       if (form.self) {
-        // 仅回填「我」的表单，不覆盖已有个人报告
         setWorkspaceState('bazi', {
           formData: form.self,
           fieldErrors: {},
@@ -256,26 +265,26 @@ export function BaziWorkspace({
           calendarType: form.partner.calendarType || 'solar',
           birthDate: form.partner.birthDate || createDefaultPartnerForm().birthDate,
           birthTime: form.partner.birthTime ?? null,
-          location: form.partner.location
+          location: form.partner.location?.name
             ? {
                 name: form.partner.location.name,
                 lat: form.partner.location.lat ?? null,
                 lon: form.partner.location.lon ?? null,
+                timezone: form.partner.location.timezone,
               }
             : null,
-          locationSkipped: !form.partner.location?.name,
+          locationSkipped: false,
           consentConfirmed: true,
           focusTags: form.focusTags || [],
         });
       }
-      if (form.relationType) setCompatRelation(form.relationType);
-      if (reportData?.chartFacts && reportData?.views) {
-        setCompatReport(reportData);
-        setCompatRelation(reportData.relationType || form.relationType || 'romance');
-        setCompatStep('report');
-      } else {
-        setCompatStep('partner-form');
-      }
+      const rel = restoredReport.relationType || form.relationType || 'romance';
+      setFocusTagsByRel({
+        [rel]: restoredReport.focusTags ?? [],
+      });
+      setCompatReport(restoredReport);
+      setCompatRelation(rel);
+      setCompatStep('report');
       return;
     }
 
@@ -296,7 +305,7 @@ export function BaziWorkspace({
       selfName: (historyItem.formData as BaziFormData | undefined)?.name,
     });
     if (linkedCompat) {
-      const compatData = linkedCompat.reportData as CompatibilityReport | null;
+      const compatData = unwrapCompatibilityReport(linkedCompat.reportData);
       if (compatData?.chartFacts && compatData.views) {
         setCompatReport(compatData);
         setPartnerForm(partnerFormFromHistory(linkedCompat));
@@ -314,11 +323,14 @@ export function BaziWorkspace({
     };
   }, []);
 
-  // 工作区常驻挂载仅靠显隐切换：切离八字 tab（去紫微/奇门/星座）视同离开页面，清空追问记忆
+
+  // 工作区常驻挂载仅靠显隐切换：切离八字 tab（去紫微/奇门/星座）视同离开页面，清空追问记忆并关合盘抽屉
   const prevActiveRef = useRef(isActive);
   useEffect(() => {
     if (prevActiveRef.current && !isActive) {
       clearCopilotMemory();
+      setCompatDrawerOpen(false);
+      setCompatQueuedQuestion(null);
     }
     prevActiveRef.current = isActive;
   }, [isActive]);
@@ -367,7 +379,7 @@ export function BaziWorkspace({
   useEffect(() => {
     if (compatReport?.chartFacts && compatReport.views) return;
     if (!relatedCompatHistory) return;
-    const reportData = relatedCompatHistory.reportData as CompatibilityReport | null;
+    const reportData = unwrapCompatibilityReport(relatedCompatHistory.reportData);
     if (!reportData?.chartFacts || !reportData.views) return;
 
     setCompatReport(reportData);
@@ -376,8 +388,9 @@ export function BaziWorkspace({
     setCompatRelation(reportData.relationType || form.relationType || 'romance');
   }, [relatedCompatHistory, compatReport?.chartFacts, compatReport?.views]);
 
-  const historyCompatReport =
-    (relatedCompatHistory?.reportData as CompatibilityReport | null) ?? null;
+  const historyCompatReport = relatedCompatHistory
+    ? unwrapCompatibilityReport(relatedCompatHistory.reportData)
+    : null;
 
   const hasExistingCompatibility = Boolean(
     (compatReport?.chartFacts &&
@@ -412,6 +425,45 @@ export function BaziWorkspace({
     };
   }, [formData]);
 
+  // 合盘追问抽屉所需的双方生辰参数（全部服务端重算，不取前端报告内容）
+  const compatDrawerConfig: CompatibilityCopilotConfig | null = useMemo(() => {
+    if (!partnerForm.birthTime || !partnerForm.location) return null;
+    const sLat = formData.location?.lat;
+    const sLon = formData.location?.lon;
+    const pLat = partnerForm.location.lat;
+    const pLon = partnerForm.location.lon;
+    if (
+      sLat == null || !Number.isFinite(sLat) || sLon == null || !Number.isFinite(sLon) ||
+      pLat == null || !Number.isFinite(pLat) || pLon == null || !Number.isFinite(pLon)
+    ) {
+      return null;
+    }
+    const selfBirth = {
+      name: formData.name || '我',
+      gender: formData.gender as 'male' | 'female',
+      calendarType: formData.calendarType,
+      birthDate: formData.birthDate,
+      birthTime: formData.birthTime,
+      location: { name: formData.location.name, lat: sLat, lon: sLon, timezone: formData.location.timezone ?? undefined },
+    };
+    const partnerBirth = {
+      name: partnerForm.displayName.trim() || 'TA',
+      gender: partnerForm.gender === 'unspecified' ? null : partnerForm.gender,
+      calendarType: partnerForm.calendarType,
+      birthDate: partnerForm.birthDate,
+      birthTime: partnerForm.birthTime,
+      location: { name: partnerForm.location.name, lat: pLat, lon: pLon, timezone: partnerForm.location.timezone ?? undefined },
+    };
+    return {
+      selfBirth,
+      partnerBirth,
+      relationType: compatRelation,
+      focusTags: focusTagsByRel[compatRelation] ?? [],
+      selfDisplayName: selfBirth.name,
+      partnerDisplayName: partnerBirth.name,
+    };
+  }, [formData, partnerForm, compatRelation, focusTagsByRel]);
+
   /**
    * 开启 / 重新测算合盘：进入对方资料表单。
    * 不清空已有报告与对方资料，方便从八字结果页再次进入后编辑重算；
@@ -419,8 +471,7 @@ export function BaziWorkspace({
    */
   const startCompatibility = useCallback(() => {
     setCompatError(null);
-    setCompatStatus(null);
-    setCompatLoadingView(false);
+    setCompatSubmitting(false);
     setPartnerForm((prev) => {
       // 已有对方资料（含上次合盘）则保留，避免无效重填
       if (prev.displayName.trim() || prev.consentConfirmed || compatReport) {
@@ -435,7 +486,7 @@ export function BaziWorkspace({
   const resumeCompatibilityReport = useCallback(() => {
     if (!compatReport?.chartFacts || !compatReport.views) {
       if (!relatedCompatHistory) return;
-      const fromHistory = relatedCompatHistory.reportData as CompatibilityReport | null;
+      const fromHistory = unwrapCompatibilityReport(relatedCompatHistory.reportData);
       if (!fromHistory?.chartFacts || !fromHistory.views) return;
       setCompatReport(fromHistory);
       setPartnerForm(partnerFormFromHistory(relatedCompatHistory));
@@ -443,8 +494,7 @@ export function BaziWorkspace({
       setCompatRelation(fromHistory.relationType || form.relationType || 'romance');
     }
     setCompatError(null);
-    setCompatStatus(null);
-    setCompatLoadingView(false);
+    setCompatSubmitting(false);
     setCompatStep('report');
   }, [compatReport, relatedCompatHistory]);
 
@@ -454,9 +504,10 @@ export function BaziWorkspace({
    */
   const backFromCompatibility = useCallback(() => {
     abortCompatibility();
+    setCompatDrawerOpen(false);
+    setCompatQueuedQuestion(null);
     setCompatStep('idle');
-    setCompatStatus(null);
-    setCompatLoadingView(false);
+    setCompatSubmitting(false);
     // 合盘恢复依赖 URL 的 historyId（重挂载后重放），退出合盘层时清理，避免下次进入八字时误恢复
     const url = new URL(window.location.href);
     if (url.searchParams.has('historyId')) {
@@ -473,75 +524,75 @@ export function BaziWorkspace({
     }
   }, [abortCompatibility, report, setWorkspaceState]);
 
-  const submitCompatibility = async (
-    relationOverride?: RelationType,
-    viewOnly = false,
-    rollbackRelation?: RelationType
-  ) => {
+  const submitCompatibility = async () => {
     if (!partnerForm.consentConfirmed) {
       setCompatError('请先确认已获得对方同意');
       return;
     }
-    const relation = relationOverride ?? compatRelation;
+    // 合盘双方出生时间与出生地经纬度必填：任一缺失时停留在资料表单并给出明确提示
+    const hasSelfTime = Boolean(
+      formData.birthTime?.hour?.trim() && formData.birthTime?.minute?.trim()
+    );
+    const hasSelfLocation =
+      formData.location?.lat != null &&
+      Number.isFinite(formData.location.lat) &&
+      formData.location?.lon != null &&
+      Number.isFinite(formData.location.lon);
+    if (!hasSelfTime || !hasSelfLocation) {
+      setCompatError('发起合盘前，请先在我的八字资料中补全出生时间和出生地经纬度');
+      setCompatStep('partner-form');
+      return;
+    }
+    const hasPartnerTime = Boolean(
+      partnerForm.birthTime?.hour?.trim() && partnerForm.birthTime?.minute?.trim()
+    );
+    const hasPartnerLocation =
+      partnerForm.location?.lat != null &&
+      Number.isFinite(partnerForm.location.lat) &&
+      partnerForm.location?.lon != null &&
+      Number.isFinite(partnerForm.location.lon);
+    if (!hasPartnerTime || !hasPartnerLocation) {
+      setCompatError('请先补全对方的出生时间，并从城市列表选定出生地点');
+      setCompatStep('partner-form');
+      return;
+    }
     setCompatError(null);
-    if (!viewOnly) setCompatStep('generating');
-    else setCompatLoadingView(true);
+    setCompatSubmitting(true);
 
     await generateCompatibility({
       selfForm: formData,
       partnerForm,
-      relationType: relation,
+      relationType: compatRelation,
       sourceBaziHistoryId: activeReportHistoryId,
-      existingReportId: compatReport?.id,
-      viewOnly,
-      onStatus: setCompatStatus,
       onReport: (next) => {
-        setCompatReport((prev) => {
-          if (!prev) return next;
-          return {
-            ...next,
-            views: { ...prev.views, ...next.views },
-            id: prev.id || next.id,
-            sourceBaziHistoryId:
-              next.sourceBaziHistoryId ??
-              prev.sourceBaziHistoryId ??
-              activeReportHistoryId,
-          };
-        });
-        setCompatRelation(relation);
+        setCompatReport(next);
+        setFocusTagsByRel((prev) => ({
+          ...prev,
+          ...Object.fromEntries(
+            RELATION_OPTIONS.map((o) => [
+              o.key,
+              o.key === compatRelation ? (partnerForm.focusTags ?? []) : (prev[o.key] ?? []),
+            ])
+          ),
+        }));
+        setCompatRelation(compatRelation);
         setCompatStep('report');
-        setCompatLoadingView(false);
+        setCompatSubmitting(false);
       },
       onError: (message) => {
-        // 额度不足由全局 QuotaExhaustedDialog 承接；不写页内 error，已缓存视角仍可看
-        const isQuota =
-          /额度不足|不足以处理|不足以开始|QUOTA_INSUFFICIENT|QUOTA_LIMIT_REACHED/i.test(
-            message
-          );
-        setCompatError(isQuota ? null : message);
-        if (!viewOnly) setCompatStep('partner-form');
-        else if (rollbackRelation) setCompatRelation(rollbackRelation);
-        setCompatLoadingView(false);
+        setCompatError(message);
+        setCompatStep('partner-form');
+        setCompatSubmitting(false);
       },
     });
+    setCompatSubmitting(false);
   };
 
-  /**
-   * Tab 切换：已有缓存直接切；未缓存则立即切到目标 tab 并 viewOnly 请求，
-   * 由结果页主题化 loading 承接，无二次确认。
-   */
+  /** 四个视角一次已给全：Tab 切换只做本地状态切换，零请求、零等待 */
   const handleCompatRelationChange = (next: RelationType) => {
     if (next === compatRelation) return;
-    if (compatLoadingView) return;
-    if (compatReport?.views[next]) {
-      setCompatError(null);
-      setCompatRelation(next);
-      return;
-    }
-    const previous = compatRelation;
-    // 先切 activeRelation，确保 loading 展示目标视角主题
+    setCompatError(null);
     setCompatRelation(next);
-    void submitCompatibility(next, true, previous);
   };
 
   const stepTransitionClass =
@@ -569,7 +620,7 @@ export function BaziWorkspace({
                 </div>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                填写生辰时空信息，AI 将基于真实模型生成完整命理解读
+                填写生辰时空信息，本地为你生成完整命理解读
               </p>
             </header>
           )}
@@ -583,7 +634,7 @@ export function BaziWorkspace({
                     selfSummary={selfSummary}
                     value={partnerForm}
                     relationType={compatRelation}
-                    submitting={false}
+                    submitting={compatSubmitting}
                     error={compatError}
                     onRelationChange={setCompatRelation}
                     onChange={(patch) => setPartnerForm((prev) => ({ ...prev, ...patch }))}
@@ -593,28 +644,30 @@ export function BaziWorkspace({
                     }}
                   />
                 )}
-                {compatStep === 'generating' && (
-                  <div className="min-h-0 flex-1 overflow-y-auto pr-1 custom-scrollbar">
-                    <CompatibilityGeneratingView
-                      status={compatStatus}
-                      partnerName={partnerForm.displayName || 'TA'}
-                      onCancel={() => {
-                        abortCompatibility();
-                        setCompatStatus(null);
-                        setCompatStep('partner-form');
-                      }}
-                    />
-                  </div>
-                )}
                 {compatStep === 'report' && compatReport && (
                   <CompatibilityReportView
                     report={compatReport}
                     activeRelation={compatRelation}
-                    loadingView={compatLoadingView}
                     error={compatError}
                     onBack={backFromCompatibility}
                     onOpenMyBazi={backFromCompatibility}
                     onRelationChange={handleCompatRelationChange}
+                    focusTagsByRelation={focusTagsByRel}
+                    onToggleFocusTag={(rel, tag) => {
+                      setFocusTagsByRel((prev) => {
+                        const cur = prev[rel] ?? [];
+                        return {
+                          ...prev,
+                          [rel]: cur.includes(tag) ? cur.filter((t) => t !== tag) : [tag, ...cur],
+                        };
+                      });
+                    }}
+                    onOpenCopilot={(preset) => {
+                      setCompatDrawerOpen(true);
+                      if (preset) {
+                        setCompatQueuedQuestion({ id: Date.now(), text: preset });
+                      }
+                    }}
                     onToggleAction={(actionId) => {
                       setCompatReport((prev) => {
                         if (!prev) return prev;
@@ -700,6 +753,17 @@ export function BaziWorkspace({
       </div>
 
       <StarDecodeOverlay open={blockingLoading} />
+
+      {compatReport && compatDrawerConfig ? (
+        <AICoPilotDrawer
+          open={compatDrawerOpen}
+          onOpenChange={setCompatDrawerOpen}
+          report={null}
+          compatConfig={compatDrawerConfig}
+          queuedQuestion={compatQueuedQuestion}
+          onQueuedQuestionHandled={() => setCompatQueuedQuestion(null)}
+        />
+      ) : null}
     </DestinyPageScaffold>
   );
 }

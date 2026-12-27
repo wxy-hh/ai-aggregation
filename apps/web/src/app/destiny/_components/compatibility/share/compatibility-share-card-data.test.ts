@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeRelationFeelScore } from '../score';
 import {
   buildCompatibilityShareCardData,
   buildCompatibilityShareUrl,
@@ -15,12 +16,12 @@ function createView(
     attractions: [],
     frictions: [],
     dimensions: [
-      { key: 'expression', label: '情感表达', value: 72 },
-      { key: 'pace', label: '沟通节奏', value: 68 },
-      { key: 'intimacy', label: '亲密需求', value: 75 },
-      { key: 'practical', label: '现实协作', value: 60 },
-      { key: 'repair', label: '冲突修复', value: 70 },
-      { key: 'stability', label: '关系稳定感', value: 66 },
+      { key: 'expression', label: '情感表达', level: 'strong', note: '心里话愿意说' },
+      { key: 'pace', label: '沟通节奏', level: 'steady', note: '节奏有快有慢' },
+      { key: 'intimacy', label: '亲密需求', level: 'strong', note: '陪伴感较足' },
+      { key: 'practical', label: '现实协作', level: 'caution', note: '开销先商量' },
+      { key: 'repair', label: '冲突修复', level: 'steady', note: '愿意递台阶' },
+      { key: 'stability', label: '关系稳定感', level: 'strong', note: '说到能做到' },
     ],
     rhythm: [],
     weeklyActions: [{ id: 'a1', text: '本周主动约一次轻松短聊' }],
@@ -61,6 +62,9 @@ function createReport(
     },
     views: {
       romance: createView(),
+      marriage: createView({ relationType: 'marriage' }),
+      friendship: createView({ relationType: 'friendship' }),
+      partnership: createView({ relationType: 'partnership' }),
     },
     ...overrides,
   };
@@ -88,6 +92,9 @@ describe('buildCompatibilityShareCardData', () => {
     expect(data!.weeklyAction).toContain('短聊');
     expect(data!.score).toBeGreaterThan(0);
     expect(data!.bandTitle.length).toBeGreaterThan(0);
+    // 分数只用底分 + 视角修正，与六维数值无关（六维已无 value）
+    const expectedScore = computeRelationFeelScore(createReport().chartFacts, 'romance').score;
+    expect(data!.score).toBe(expectedScore);
     expect(data!.shareUrl).toContain('bazi_compatibility');
     expect(data!.shareText).toContain('恋爱');
     expect(data!.shareText).not.toContain('命盘底分');
@@ -101,7 +108,7 @@ describe('buildCompatibilityShareCardData', () => {
   });
 
   it('当前视角无 view 时返回 null', () => {
-    const report = createReport({ views: {} });
+    const report = createReport({ views: {} as unknown as CompatibilityReport['views'] });
     expect(
       buildCompatibilityShareCardData(report, 'marriage', {
         origin: 'https://example.com',
@@ -111,7 +118,7 @@ describe('buildCompatibilityShareCardData', () => {
 
   it('oneLiner 为空时返回 null', () => {
     const report = createReport({
-      views: { romance: createView({ oneLiner: '  ' }) },
+      views: { ...createReport().views, romance: createView({ oneLiner: '  ' }) },
     });
     expect(
       buildCompatibilityShareCardData(report, 'romance', {
@@ -122,7 +129,7 @@ describe('buildCompatibilityShareCardData', () => {
 
   it('无 weeklyActions 时 weeklyAction 为 null 仍可构建', () => {
     const report = createReport({
-      views: { romance: createView({ weeklyActions: [] }) },
+      views: { ...createReport().views, romance: createView({ weeklyActions: [] }) },
     });
     const data = buildCompatibilityShareCardData(report, 'romance', {
       origin: 'https://example.com',

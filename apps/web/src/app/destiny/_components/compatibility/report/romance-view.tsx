@@ -81,6 +81,8 @@ export function RomanceView({
               score={scoreShown}
               selfLabel="我"
               partnerLabel={partnerLabel.slice(0, 2)}
+              selfPillar={facts.self.pillars.find((x) => x.label === '日柱')?.name}
+              partnerPillar={facts.partner.pillars.find((x) => x.label === '日柱')?.name}
               scoreLabel="合拍指数"
               baseScore={baseScore}
             />

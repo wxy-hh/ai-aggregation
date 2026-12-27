@@ -9,7 +9,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useHistoryStore, cleanLegacyZiweiItems, cleanLegacyBaziItems } from './history-store';
+import { useHistoryStore, cleanLegacyZiweiItems, cleanLegacyBaziItems, cleanLegacyCompatibilityItems } from './history-store';
 import type { HistoryItem } from '@/types/history';
 
 function baseItem(overrides: Partial<HistoryItem> = {}) {
@@ -117,7 +117,7 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
     } as unknown as HistoryItem;
   }
 
-  it('merge 删除 schemaVersion !== 2 的紫微与八字旧记录；八字清理不置提示计数，合盘/奇门/星盘/v2 全保留', () => {
+  it('merge 删除 schemaVersion !== 2 的紫微、八字与旧版合盘记录；合盘与八字清理不置提示计数，奇门/星盘/v2 全保留', () => {
     const legacy1 = itemOf('ziwei', { report: {} }, 'z-old-1');
     const legacy2 = itemOf('ziwei', { schemaVersion: 1, report: {} }, 'z-old-2');
     const fresh = itemOf('ziwei', { schemaVersion: 2, report: {} }, 'z-new');
@@ -136,8 +136,8 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
     const current = useHistoryStore.getState();
     const merged = persistApi.getOptions().merge({ items: all }, current);
 
-    expect(merged.items.map((i) => i.id).sort()).toEqual(['a1', 'b-new', 'c1', 'c2', 'q1', 'z-new'].sort());
-    expect(merged.legacyCleanupNoticeCount).toBe(1); // 只因旧紫微置 1
+    expect(merged.items.map((i) => i.id).sort()).toEqual(['a1', 'b-new', 'q1', 'z-new'].sort());
+    expect(merged.legacyCleanupNoticeCount).toBe(1); // 只因旧紫微置 1，合盘删除静默
 
     const mergedAgain = persistApi.getOptions().merge({ items: merged.items }, current);
     expect(mergedAgain.legacyCleanupNoticeCount).toBe(0);
@@ -145,17 +145,24 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
     expect(cleanLegacyZiweiItems(all).removed).toBe(2);
   });
 
-  it('仅删旧版八字记录时 legacyCleanupNoticeCount 保持 0（不提示）且合盘完全不动', () => {
+  it('仅删旧版八字与旧版合盘记录时 legacyCleanupNoticeCount 保持 0（不提示）且新 v2 与其他学科不动', () => {
     const items = [
       itemOf('bazi', { report: {} }, 'old-b'),
       itemOf('bazi', { schemaVersion: 2, report: {} }, 'new-b'),
-      itemOf('bazi-compatibility', {}, 'compat'),
+      itemOf('bazi-compatibility', {}, 'compat-old-1'),
+      itemOf('bazi-compatibility', { views: { romance: {} } }, 'compat-old-2'),
+      itemOf('bazi-compatibility', { schemaVersion: 1, report: {} }, 'compat-old-3'),
+      itemOf('bazi-compatibility', { schemaVersion: 2, report: {} }, 'compat-v2'),
+      itemOf('ziwei', { schemaVersion: 2, report: {} }, 'zw-v2'),
+      itemOf('qimen', { schemaVersion: 2 }, 'qm-1'),
+      itemOf('astrology', {}, 'as-1'),
     ];
     const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[]; legacyCleanupNoticeCount: number } } } }).persist;
     const merged = persistApi.getOptions().merge({ items }, useHistoryStore.getState());
-    expect(merged.items.map((i) => i.id)).toEqual(['new-b', 'compat']);
+    expect(merged.items.map((i) => i.id).sort()).toEqual(['as-1', 'compat-v2', 'new-b', 'qm-1', 'zw-v2'].sort());
     expect(merged.legacyCleanupNoticeCount).toBe(0);
     expect(cleanLegacyBaziItems(items).removed).toBe(1);
+    expect(cleanLegacyCompatibilityItems(items).removed).toBe(3);
   });
 });
 
@@ -240,3 +247,4 @@ describe('onRehydrateStorage 回写守卫（精确观察 repairedOnHydrate 三�
     expect(res.wroteItems).toBe(true);
   });
 });
+

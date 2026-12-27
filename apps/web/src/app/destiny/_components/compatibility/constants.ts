@@ -103,18 +103,6 @@ export const RELATION_HERO_TITLE: Record<RelationType, string> = {
   partnership: '优势互补，规则先行',
 };
 
-export const FORBIDDEN_PHRASES = [
-  '注定',
-  '绝配',
-  '必然分开',
-  '正缘',
-  '劫缘',
-  '一定会结婚',
-  '一定会分手',
-  '天生一对',
-  '相克不宜来往',
-];
-
 export function createDefaultPartnerForm(): import('./types').PartnerProfileForm {
   const now = new Date();
   return {
