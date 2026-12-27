@@ -51,19 +51,12 @@ const TAB_OPTIONS: Array<{ key: PanelTab; label: string }> = [
 /** 大面板壳(解析面板/占位卡)，双主题语义类见 ziwei-theme.css */
 const panelClass = 'zw-panel';
 
-/** 表单步沿用明亮玻璃(输入阶段是白昼) */
-const daylightPanelClass = cn(
-  'relative overflow-hidden rounded-3xl border border-slate-200/50',
-  'bg-white/85 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.04),0_2px_6px_-1px_rgba(15,23,42,0.03)]',
-  'dark:border-white/10 dark:bg-slate-900/85 lg:dark:bg-slate-900/90'
-);
-
 /** 模块卡(五大模块)，双主题语义类(内边距沿用原 p-5) */
 const moduleCardClass = 'zw-card p-5';
 
 /** 页头主行动（AI 追问）：与表单页「开始测算」同一套品牌蓝紫渐变 */
 const primaryCtaClass = cn(
-  'min-h-11 min-w-[44px] rounded-full px-5 text-sm font-semibold text-white',
+  'min-h-11 min-w-[44px] rounded-full px-3 text-sm font-semibold text-white sm:px-5',
   'bg-gradient-to-r from-blue-600 to-indigo-600',
   'shadow-[0_12px_20px_-8px_rgba(15,23,42,0.08),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
   'transition-[background-color,border-color,box-shadow,transform] duration-200 ease-out',
@@ -73,7 +66,7 @@ const primaryCtaClass = cn(
 
 /** 页头次级按钮（修改生辰等）：描边中性色，不与主行动争权重 */
 const secondaryCtaClass = cn(
-  'min-h-11 min-w-[44px] rounded-full border border-[color:var(--zw-border-20)] bg-[color:var(--zw-surface-3)] px-5 text-sm font-semibold',
+  'min-h-11 min-w-[44px] rounded-full border border-[color:var(--zw-border-20)] bg-[color:var(--zw-surface-3)] px-3 text-sm font-semibold sm:px-5',
   'text-[color:var(--zw-text-1b)] transition-colors duration-200',
   'hover:border-[color:var(--zw-violet-a50)]',
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)] focus-visible:ring-offset-2'
@@ -281,7 +274,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                     紫微斗数星盘
                   </h1>
                   <span className="inline-flex items-center rounded-full bg-violet-500/10 px-3 py-1 text-xs font-semibold text-violet-600 dark:bg-violet-500/15 dark:text-violet-400">
-                    信息输入
+                    本地免费排盘
                   </span>
                 </div>
               </div>
@@ -315,17 +308,8 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                 }}
                 onReset={reset}
                 requireExactLocation
+                showStepBadge={false}
               />
-              <div
-                className={cn(
-                  daylightPanelClass,
-                  'mt-6 border-amber-500/20 bg-amber-50/80 p-4 dark:border-amber-500/25 dark:bg-amber-950/30'
-                )}
-              >
-                <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
-                  性别至关重要，男女大运走向完全相反。出生时间精确到分钟最佳，若只知道大致时辰，结果仅供参考。建议提供出生地点（精确到市），用于校正真太阳时。
-                </p>
-              </div>
             </div>
 
             <div
@@ -437,40 +421,38 @@ function ZiweiResultView({
   return (
     <div className="relative h-full w-full overflow-y-auto pr-1 custom-scrollbar ziwei-night-scrollbar">
       <div className="flex flex-col gap-4 sm:gap-6">
-        {/* 结果页头(紫微专属,不复用共享 DestinyResultHeader) */}
-        <header
-          className={cn(
-            panelClass,
-            'flex shrink-0 flex-col gap-3 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6'
-          )}
-        >
+        {/* 结果页头(紫微专属,沿用共享页头的布局骨架;走 zw-* 令牌以同时支持白昼与夜幕) */}
+        <header className={cn(panelClass, 'flex shrink-0 flex-col px-3 py-2.5 sm:px-6 sm:py-4')}>
           <span className="zw-gold-divider" aria-hidden />
-          <div className="relative z-10 min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-              <h1 className="zw-text-1 font-song text-2xl font-bold tracking-tight sm:text-3xl">
-                <GlossaryTooltip term="紫微" chartData={chartData ?? undefined}>
-                  紫微斗数
-                </GlossaryTooltip>
-              </h1>
-              <span className="zw-violet-badge">星盘全景视图</span>
+          {/* 移动端：第一行「标题 + 三个操作」，第二行配额说明；桌面 sm 起同一行左文右钮 */}
+          <div className="relative z-10 flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 sm:flex-nowrap sm:gap-3">
+            <div className="contents sm:flex sm:min-w-0 sm:flex-row sm:items-center sm:gap-3">
+              <div className="flex shrink-0 items-center gap-2">
+                <h1 className="zw-text-1 shrink-0 whitespace-nowrap font-song text-base font-bold tracking-tight sm:text-3xl">
+                  <GlossaryTooltip term="紫微" chartData={chartData ?? undefined}>
+                    紫微斗数
+                  </GlossaryTooltip>
+                </h1>
+                <span className="zw-violet-badge max-sm:!hidden">星盘全景视图</span>
+              </div>
+              <div className="zw-text-3 order-3 w-full text-[11px] leading-snug sm:order-none sm:mt-2 sm:w-auto sm:text-sm sm:leading-relaxed">
+                {progressText}
+              </div>
             </div>
-            <div className="zw-text-3 mt-2 flex items-center gap-2 text-sm leading-relaxed">
-              {progressText}
+            <div className="order-2 flex shrink-0 flex-nowrap items-center gap-1.5 sm:order-none sm:gap-2 sm:pt-0.5">
+              <ZiweiThemeToggle />
+              <button
+                type="button"
+                data-testid="ziwei-follow-up-entry"
+                onClick={() => onAsk?.({})}
+                className={primaryCtaClass}
+              >
+                AI 追问
+              </button>
+              <button type="button" onClick={onEditBirth} className={secondaryCtaClass}>
+                修改生辰
+              </button>
             </div>
-          </div>
-          <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-2 sm:pt-0.5">
-            <ZiweiThemeToggle />
-            <button
-              type="button"
-              data-testid="ziwei-follow-up-entry"
-              onClick={() => onAsk?.({})}
-              className={primaryCtaClass}
-            >
-              AI 追问
-            </button>
-            <button type="button" onClick={onEditBirth} className={secondaryCtaClass}>
-              修改生辰
-            </button>
           </div>
         </header>
 

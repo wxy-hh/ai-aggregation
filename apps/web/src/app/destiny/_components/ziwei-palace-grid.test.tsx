@@ -165,3 +165,19 @@ describe('ZiweiPalaceGrid 宫卡交互语义（兄弟透明按钮 + 主星词条
     expect(fuqiCard.querySelectorAll('button')).toHaveLength(2);
   });
 });
+
+describe('第③档 T3-1：盘面只保留一次性入场，无无限呼吸与流星动画', () => {
+  it('选中宫与三方宫的内联 animation 均不含 infinite，盘面内不渲染 animateMotion', () => {
+    const { container } = render(
+      <ZiweiPalaceGrid chart={makeChart(2000)} activePalaceLabel="命宫" onPalaceSelect={() => {}} />
+    );
+    const articles = Array.from(container.querySelectorAll('article'));
+    expect(articles.length).toBe(12);
+    for (const a of articles) {
+      const anim = a.style.animation || '';
+      expect(anim).toContain('ziwei-palace-enter');
+      expect(anim).not.toContain('infinite');
+    }
+    expect(container.querySelectorAll('animateMotion').length).toBe(0);
+  });
+});

@@ -232,7 +232,7 @@ export function ZiweiFollowUpDrawer({
       <DialogContent
         showClose={false}
         data-testid="ziwei-follow-up-drawer"
-        className="zw-dialog fixed inset-y-0 right-0 left-auto top-0 flex h-full w-[min(560px,calc(100vw-1rem))] max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none border-l border-[color:var(--zw-panel-border)] p-0 shadow-2xl"
+        className="zw-dialog fixed inset-y-0 right-0 left-auto top-0 flex h-full w-full max-w-none translate-x-0 translate-y-0 lg:w-[560px] flex-col gap-0 rounded-none border-l border-[color:var(--zw-panel-border)] p-0 shadow-2xl"
       >
         <div className="flex items-start justify-between gap-3 border-b border-[color:var(--zw-border-subtle)] px-4 py-4">
           <div>
@@ -337,10 +337,10 @@ export function ZiweiFollowUpDrawer({
             aria-label="输入紫微追问问题"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="输入你想问的紫微问题（1000字以内）…"
+            placeholder="输入你的问题（1000 字以内）"
             maxLength={1000}
             rows={2}
-            className="min-h-[44px] flex-1 resize-none rounded-xl border border-[color:var(--zw-border-subtle)] bg-[color:var(--zw-surface-3)] px-3 py-2.5 text-sm text-[color:var(--zw-text-1)] outline-none placeholder:text-[color:var(--zw-text-4)] focus:border-[color:var(--zw-violet-a50)]"
+            className="min-h-[44px] flex-1 resize-none rounded-xl border border-[color:var(--zw-border-subtle)] bg-[color:var(--zw-surface-3)] px-3 py-2.5 text-base text-[color:var(--zw-text-1)] outline-none lg:text-sm placeholder:text-[color:var(--zw-text-4)] focus:border-[color:var(--zw-violet-a50)]"
           />
           {sending ? (
             <button type="button" aria-label="停止生成" onClick={() => abortRef.current?.abort()} className="zw-gold-btn">

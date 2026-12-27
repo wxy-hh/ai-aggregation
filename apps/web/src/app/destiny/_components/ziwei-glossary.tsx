@@ -1,7 +1,10 @@
 'use client';
 
-import React from 'react';
+import React, { useRef, useState } from 'react';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { useIsMobile } from '@/hooks/use-is-mobile';
+import { cn } from '@/lib/utils';
 import type { ZiweiChartData } from './types';
 
 // ─── 专业词汇解释映射表 ───
@@ -127,6 +130,9 @@ export function GlossaryTooltip({
   triggerClassName,
 }: GlossaryTooltipProps) {
   const description = lookupDescription(term, chartData);
+  const isMobile = useIsMobile();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   if (!description) {
     return <>{children}</>;
@@ -134,6 +140,83 @@ export function GlossaryTooltip({
 
   const triggerClass = triggerClassName ? `zw-tooltip-trigger ${triggerClassName}` : 'zw-tooltip-trigger';
 
+  // 移动端：320px 浮层会盖住相邻 2–3 个宫位，改为底部弹层，不挡盘面
+  if (isMobile) {
+    const openSheet = () => setSheetOpen(true);
+    const triggerNode =
+      trigger === 'button' ? (
+        <button
+          ref={(el) => { triggerRef.current = el; }}
+          type="button"
+          className={triggerClass}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={openSheet}
+        >
+          {children}
+        </button>
+      ) : (
+        <span
+          ref={(el) => { triggerRef.current = el; }}
+          role="button"
+          tabIndex={0}
+          className={triggerClass}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={(e) => {
+            // 触发器在可点击星卡内时，不冒泡触发外层选中
+            e.stopPropagation();
+            openSheet();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              e.stopPropagation();
+              openSheet();
+            }
+          }}
+        >
+          {children}
+        </span>
+      );
+
+    return (
+      <>
+        {triggerNode}
+        <Dialog open={sheetOpen} onOpenChange={setSheetOpen}>
+          <DialogContent
+            contentAnimation="none"
+            data-testid="ziwei-glossary-sheet"
+            onCloseAutoFocus={(e) => {
+              e.preventDefault();
+              triggerRef.current?.focus();
+            }}
+            className={cn(
+              'zw-dialog inset-x-0 bottom-0 top-auto left-0 mx-auto max-h-[70dvh] w-full max-w-none translate-x-0 translate-y-0 gap-0 overflow-y-auto rounded-b-none rounded-t-[28px]',
+              'border border-[color:var(--zw-border-subtle)] p-0 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[color:var(--zw-text-1)]',
+              'data-[state=open]:animate-in data-[state=open]:slide-in-from-bottom'
+            )}
+          >
+            {/* 抓手 */}
+            <div className="flex justify-center pt-2.5" aria-hidden>
+              <span className="h-1.5 w-10 rounded-full bg-[color:var(--zw-border-20)]" />
+            </div>
+            <div className="px-5 pt-3">
+              <span className="zw-gold-divider-soft" aria-hidden />
+              <DialogTitle className="zw-text-gold font-song text-sm font-bold">
+                {term}
+              </DialogTitle>
+              <DialogDescription className="mt-2 text-sm leading-relaxed text-[color:var(--zw-text-1b)]">
+                {description}
+              </DialogDescription>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
+  // 桌面：沿用浮层
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -151,6 +234,7 @@ export function GlossaryTooltip({
         side={side}
         align="start"
         sideOffset={8}
+        collisionPadding={16}
         className="zw-tooltip max-w-[320px]"
       >
         {/* 顶部鎏金切线,与大面板体系一致(双主题) */}

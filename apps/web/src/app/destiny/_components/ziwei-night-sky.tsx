@@ -1,6 +1,5 @@
 'use client';
 
-import { useMemo } from 'react';
 import { cn } from '@/lib/utils';
 
 // ═══════════════════════════════════════════════════════════════
@@ -78,13 +77,9 @@ type NightSkyProps = {
   nebula?: boolean;
 };
 
-/** 深空星幕:星点闪烁 + 紫微色星云呼吸,absolute 铺满足级容器 */
+/** 深空星幕:星点闪烁 + 静态紫微色星云,absolute 铺满足级容器 */
 export function NightSky({ density = 'page', className, nebula = true }: NightSkyProps) {
   const stars = density === 'page' ? STARS_PAGE : STARS_PANEL;
-  const breatheStyle = useMemo(
-    () => ({ animation: 'ziwei-breathe 14s ease-in-out infinite' }) as const,
-    []
-  );
 
   return (
     <div className={cn('pointer-events-none absolute inset-0 overflow-hidden', className)} aria-hidden>
@@ -96,16 +91,14 @@ export function NightSky({ density = 'page', className, nebula = true }: NightSk
             style={{
               background:
                 'radial-gradient(circle, rgba(139,92,246,0.22) 0%, rgba(99,60,200,0.08) 45%, transparent 70%)',
-              ...breatheStyle,
             }}
           />
-          {/* 鎏金星云(右下,延迟反向相位) */}
+          {/* 鎏金星云(右下) */}
           <div
             className="absolute -bottom-40 -right-24 h-[28rem] w-[28rem] rounded-full blur-3xl"
             style={{
               background:
                 'radial-gradient(circle, rgba(231,200,115,0.10) 0%, rgba(180,140,60,0.05) 45%, transparent 70%)',
-              animation: 'ziwei-breathe 18s ease-in-out 4s infinite',
             }}
           />
           {/* 靛蓝深空星云(中部偏右) */}
@@ -114,7 +107,6 @@ export function NightSky({ density = 'page', className, nebula = true }: NightSk
             style={{
               background:
                 'radial-gradient(circle, rgba(76,99,210,0.14) 0%, rgba(50,60,140,0.06) 50%, transparent 75%)',
-              animation: 'ziwei-breathe 22s ease-in-out 8s infinite',
             }}
           />
         </>

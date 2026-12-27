@@ -328,8 +328,8 @@ function AstrolabeRing({ activeBranch }: { activeBranch?: string }) {
         );
       })}
 
-      {/* 中环:六十刻度(顺时针缓旋 120s) */}
-      <g style={{ transformOrigin: '50px 50px', animation: 'ziwei-spin-slow 120s linear infinite' }}>
+      {/* 中环:六十刻度(静止) */}
+      <g>
         {Array.from({ length: 60 }, (_, i) => {
           const angle = ((i * 6) * Math.PI) / 180;
           const isMajor = i % 5 === 0;
@@ -350,8 +350,8 @@ function AstrolabeRing({ activeBranch }: { activeBranch?: string }) {
         })}
       </g>
 
-      {/* 内环:虚线 + 四正方位点(逆时针缓旋 90s) */}
-      <g style={{ transformOrigin: '50px 50px', animation: 'ziwei-spin-rev 90s linear infinite' }}>
+      {/* 内环:虚线 + 四正方位点(静止) */}
+      <g>
         <circle
           cx="50" cy="50" r="30" fill="none"
           style={{ stroke: 'var(--zw-violet)' }} strokeOpacity="0.25" strokeWidth="0.25" strokeDasharray="0.8 2.4"
@@ -456,8 +456,6 @@ function ConstellationLayer({
       </defs>
       {segments.map((s, i) => {
         const path = `M ${s.x1} ${s.y1} L ${s.x2} ${s.y2}`;
-        // 三条轨各有节奏,避免机械同步
-        const dur = [2.2, 2.8, 3.4][i % 3];
         return (
           <g key={s.key}>
             {/* 底层宽辉光 */}
@@ -465,12 +463,11 @@ function ConstellationLayer({
               x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2}
               stroke="url(#ziwei-star-track)" strokeWidth="6" strokeOpacity="0.13" strokeLinecap="round"
             />
-            {/* 流光主线(虚线流动) */}
+            {/* 主线(静态虚线) */}
             <line
               x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2}
               stroke="url(#ziwei-star-track)" strokeWidth="1.6" strokeOpacity="0.9" strokeLinecap="round"
               strokeDasharray="3 7"
-              style={{ animation: 'ziwei-dash-flow 1.4s linear infinite' }}
             />
             {/* 起点星芒(本宫,紫微紫) */}
             <circle cx={s.x1} cy={s.y1} r="3.2" style={{ fill: 'var(--zw-violet)' }} opacity="0.25" />
@@ -478,16 +475,6 @@ function ConstellationLayer({
             {/* 终点星芒(联动宫,鎏金) */}
             <circle cx={s.x2} cy={s.y2} r="3.2" style={{ fill: 'var(--zw-gold)' }} opacity="0.3" />
             <circle cx={s.x2} cy={s.y2} r="1.6" style={{ fill: 'var(--zw-gold-soft)' }} opacity="0.95" filter="url(#ziwei-comet-glow)" />
-            {/* 彗星粒子沿轨运行(主星 + 两级尾迹) */}
-            <circle r="1.8" style={{ fill: 'var(--zw-comet)' }} filter="url(#ziwei-comet-glow)" className="ziwei-comet">
-              <animateMotion dur={`${dur}s`} repeatCount="indefinite" path={path} />
-            </circle>
-            <circle r="1.1" style={{ fill: 'var(--zw-comet)' }} opacity="0.5" className="ziwei-comet">
-              <animateMotion dur={`${dur}s`} begin="-0.12s" repeatCount="indefinite" path={path} />
-            </circle>
-            <circle r="0.6" style={{ fill: 'var(--zw-comet)' }} opacity="0.3" className="ziwei-comet">
-              <animateMotion dur={`${dur}s`} begin="-0.24s" repeatCount="indefinite" path={path} />
-            </circle>
           </g>
         );
       })}
@@ -546,19 +533,14 @@ function PalaceCard({
   // 命宫:鎏金描边 + 金光渐变底(双主题语义类)
   const mingClass = isMing ? 'zw-palace-ming' : '';
 
-  // 三方四正联动宫:鎏金高亮 + 呼吸光晕(见 style 中的 ziwei-related-glow)
+  // 三方四正联动宫:鎏金描边 + 底色(静态,见 .zw-palace-related)
   const relatedClass = isRelated && !isActive ? 'zw-palace-related' : '';
 
-  // 选中宫:紫微紫 aura + 呼吸光晕(见 style 中的 ziwei-active-glow)
+  // 选中宫:紫微紫描边 + 静态柔光(见 .zw-palace-active)
   const activeClass = isActive ? 'zw-palace-active' : '';
 
-  // 入场动画与光晕呼吸叠加(延迟内联进简写,不与 animationDelay 混用;光晕延迟到入场完成后启动)
+  // 只有一次性入场动画;选中宫与三方宫不跑无限呼吸,避免盖住「入夜」这个主叙事时刻
   const animList = [`ziwei-palace-enter 0.55s cubic-bezier(0.2,0.8,0.2,1) ${index * 40}ms both`];
-  if (isActive) {
-    animList.push('ziwei-active-glow 3s ease-in-out 1s infinite');
-  } else if (isRelated) {
-    animList.push('ziwei-related-glow 2.6s ease-in-out 1s infinite');
-  }
 
   return (
     <article
@@ -657,7 +639,7 @@ function PalaceCard({
               chartData={chart}
               side="right"
               trigger="button"
-              triggerClassName="pointer-events-auto"
+              triggerClassName="pointer-events-auto -my-1 px-0.5 py-1"
             >
               {dominantStar!.name}
             </GlossaryTooltip>
@@ -765,14 +747,13 @@ function CenterPanel({
     </div>
   );
 
-  /** 中央呼吸光晕 */
+  /** 中央静态光晕 */
   const glowLayer = (
     <span
       className="pointer-events-none absolute left-1/2 top-1/2 h-40 w-40 -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl"
       style={{
         background:
           'radial-gradient(circle, var(--zw-violet-a15) 0%, var(--zw-gold-a06) 55%, transparent 75%)',
-        animation: 'ziwei-breathe 10s ease-in-out infinite',
       }}
       aria-hidden
     />

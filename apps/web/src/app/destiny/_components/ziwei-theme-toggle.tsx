@@ -72,7 +72,7 @@ export function ZiweiThemeToggle() {
         aria-label={label}
         title={label}
         className={cn(
-          'flex min-h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-4 text-sm font-semibold',
+          'flex min-h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-full px-3 text-sm font-semibold sm:px-4',
           'border border-[color:var(--zw-border-20)] bg-[color:var(--zw-surface-3)] text-[color:var(--zw-text-1b)] transition-colors duration-200',
           'hover:border-[color:var(--zw-violet-a50)]',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)] focus-visible:ring-offset-2',
@@ -80,7 +80,7 @@ export function ZiweiThemeToggle() {
         )}
       >
         <Icon className="h-4 w-4" strokeWidth={2} />
-        <span className="hidden sm:inline">{isNight ? '白昼' : '夜幕观星'}</span>
+        <span>{isNight ? '白昼' : <><span className="sm:hidden">夜幕</span><span className="hidden sm:inline">夜幕观星</span></>}</span>
       </button>
 
       {/* 首次邀请气泡（仅一次）：鎏金描边 + 小箭头指向按钮 */}

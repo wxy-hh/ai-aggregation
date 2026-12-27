@@ -30,6 +30,8 @@ type BaziInputFormProps = {
   onReset: () => void;
   /** 八字开启：出生地必须从列表选定（带经纬度），否则禁止提交；紫微复用时保持默认 false */
   requireExactLocation?: boolean;
+  /** 是否显示「1/2」步骤徽章；紫微没有第 2 步，传 false 隐藏，八字保持默认 true */
+  showStepBadge?: boolean;
 };
 
 // 生成年份选项（最近 100 年）
@@ -118,6 +120,7 @@ export function BaziInputForm({
   onSubmit,
   onReset,
   requireExactLocation = false,
+  showStepBadge = true,
 }: BaziInputFormProps) {
   const instanceId = useId();
   const nameLength = value.name.trim().length;
@@ -235,9 +238,11 @@ export function BaziInputForm({
             请准确填写出生信息，系统将为你生成完整命理解读
           </p>
         </div>
-        <span className="inline-flex shrink-0 items-center rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:border-blue-500/25 dark:bg-blue-500/15 dark:text-blue-400">
-          1/2
-        </span>
+        {showStepBadge && (
+          <span className="inline-flex shrink-0 items-center rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:border-blue-500/25 dark:bg-blue-500/15 dark:text-blue-400">
+            1/2
+          </span>
+        )}
       </div>
 
       <div className="relative mt-6 grid grid-cols-1 items-stretch gap-4 xl:grid-cols-2">
@@ -501,7 +506,7 @@ export function BaziInputForm({
               </div>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              出生时间用于精准排盘，请尽量准确填写
+              出生时间用于精准排盘，请尽量准确填写；若只知大致时辰，解读仅供参考
             </p>
             <DstSwitch
               year={dstSolarDate.year}

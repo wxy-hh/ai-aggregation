@@ -250,3 +250,28 @@ describe('BaziInputForm 提交提示与无障碍关联', () => {
     expect(screen.getByText('未找到匹配城市，试试输入城市简称（如「北京」「上海」）')).toBeInTheDocument();
   });
 });
+
+describe('BaziInputForm 步骤徽章开关（第③档 T3-4）', () => {
+  it('默认渲染「1/2」徽章（八字保持原样）', () => {
+    setupForm();
+    expect(screen.getByText('1/2')).toHaveTextContent('1/2');
+  });
+
+  it('showStepBadge={false} 时不渲染「1/2」，出生时间说明包含「仅供参考」', () => {
+    const base = createDefaultBaziFormData();
+    render(
+      <BaziInputForm
+        value={{ ...base, name: '测试用户' }}
+        submitting={false}
+        error={null}
+        fieldErrors={{}}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+        showStepBadge={false}
+      />
+    );
+    expect(screen.queryByText('1/2')).not.toBeInTheDocument();
+    expect(screen.getByText(/出生时间用于精准排盘/)).toHaveTextContent('仅供参考');
+  });
+});
