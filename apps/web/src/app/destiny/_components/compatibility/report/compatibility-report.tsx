@@ -107,7 +107,7 @@ function applyFocusToView(
 /**
  * 合盘结果壳层（ADR-0093 零 AI）：
  * - 四个视角一次给全，点击标签即时切换，不发请求、不显示分视角 loading
- * - 总分走 computeRelationFeelScore(facts, relationType, [])（底分 + 视角修正），不含六维加权
+ * - 总分走 computeRelationFeelScore(facts, relationType)（底分 + 视角修正），不含六维加权
  * - 六维只显示三档徽章与一句依据
  */
 export function CompatibilityReportView({

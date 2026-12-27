@@ -53,7 +53,6 @@ export function FriendshipView({
     view.attractions.length >= 3
       ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
       : 'grid-cols-1 sm:grid-cols-2';
-  const hasDimensionNotes = view.dimensions.some((d) => Boolean(d.note));
 
   return (
     <div className="grid grid-cols-12 gap-4 sm:gap-5">
@@ -174,7 +173,6 @@ export function FriendshipView({
         <DimensionGrid
           dimensions={view.dimensions}
           columnsClass="grid-cols-2 sm:grid-cols-3"
-          showNote={hasDimensionNotes}
         />
       </GlassCard>
 

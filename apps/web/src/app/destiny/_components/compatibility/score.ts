@@ -235,10 +235,8 @@ export function computeRelationFeelScore(
     CompatibilityChartFacts,
     'score' | 'self' | 'partner' | 'completeness'
   >,
-  relationType: RelationType,
-  _dimensions?: ReadonlyArray<unknown>
+  relationType: RelationType
 ): RelationFeelScoreResult {
-  void _dimensions;
   const base = Math.max(0, Math.min(100, Number(facts.score) || 0));
   const signals = extractChartSignals(facts);
   const bias = amplifyRelationBias(

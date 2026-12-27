@@ -6,9 +6,11 @@ import {
   ModelUpstreamError,
   resolveModelConfig,
   streamModel,
+  type CompatibilityPillarSummary,
   type ModelMessage,
   type RelationType,
 } from '@repo/shared';
+import { computeGanZhiRelations } from '@repo/shared/bazi-analysis';
 import { encodeChatSseEvent, SSE_HEADERS } from '@/lib/utils/sse';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
@@ -127,6 +129,25 @@ function toPersonInput(
   };
 }
 
+/** 按四柱干支本地计算各自原局刑冲合害（与个人八字追问同一判定口径，不含大运流年） */
+function natalRelationsText(pillars: CompatibilityPillarSummary[]): string {
+  const pick = (label: string) => {
+    const p = pillars.find((item) => item.label === label);
+    return p ? { stem: p.stem, branch: p.branch } : null;
+  };
+  const year = pick('年柱');
+  const month = pick('月柱');
+  const day = pick('日柱');
+  const hour = pick('时柱');
+  if (!year || !month || !day || !hour) return '原局四柱之间无明显刑冲合害';
+  const natal = computeGanZhiRelations({ natal: { year, month, day, hour } }).filter(
+    (r) => r.scope === '原局'
+  );
+  return natal.length
+    ? natal.map((r) => `${r.text}（${r.positions.join('')}）`).join('、')
+    : '原局四柱之间无明显刑冲合害';
+}
+
 /** 组装合盘追问消息：系统约束 → 双方重算事实与当前视角断语 → 固定承接 → 历史按序 → 最新问题 */
 function buildCompatCopilotMessages(args: {
   report: ReturnType<typeof composeCompatibilityReport>;
@@ -148,6 +169,7 @@ function buildCompatCopilotMessages(args: {
     return [
       `${label}（${info.name}）：日主 ${info.dayMaster}（${info.dayMasterElement}）`,
       `四柱：${pillars}`,
+      `原局刑冲合害：${natalRelationsText(info.pillars)}`,
       analysisText,
       `五行分布：${info.elements.map((e) => `${e.label}${e.value}`).join('、')}`,
     ].join('\n');
@@ -155,7 +177,7 @@ function buildCompatCopilotMessages(args: {
 
   const systemPrompt = [
     '你是命理顾问，精通子平八字与合盘相处分析。请严格基于提供的双方命盘事实与本地确定性判定结果回答追问，不得脱离命盘编造干支或十神。',
-    '盘面中的身强弱、八字格局与用神已经由本地算法确定，你不得重新计算或改写它们。',
+    '盘面中的身强弱、八字格局、原局刑冲合害与用神已经由本地算法确定，你不得重新计算或改写它们。',
     '双方用神只作参考（子平扶抑调候口径，仅供参考）。不做两人喜忌互补的判断，不使用喜神、忌神、仇神等说法，也不说一方旺另一方或克另一方。',
     '不下顺逆结论：不主动判断或断言大运、流年、关系走势的顺逆吉凶（不说走好运/坏运/吉年/凶年/大吉/大凶）。',
     '不做婚姻成败或关系结局判断：不说会不会结婚、会不会离婚、必然分开、绝配、正缘、劫缘、天生一对。',

@@ -63,10 +63,11 @@ describe('computeRelationFeelScore（ADR-0093 不含六维加权）', () => {
     }
   });
 
-  it('同输入完全确定；不依赖第三参（忽略任何传入的维度分）', () => {
+  it('同输入完全确定；即使 facts 额外携带 dimensions 字段也不影响分数', () => {
     const facts = makeFacts(66);
+    const withExtra = { ...facts, dimensions: [{ key: 'alignment', value: 99 }] };
     const a = computeRelationFeelScore(facts, 'partnership');
-    const b = computeRelationFeelScore(facts, 'partnership', [{ key: 'alignment', value: 99 }]);
+    const b = computeRelationFeelScore(withExtra, 'partnership');
     expect(a).toEqual(b);
   });
 

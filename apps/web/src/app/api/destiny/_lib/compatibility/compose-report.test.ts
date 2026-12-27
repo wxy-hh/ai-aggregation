@@ -159,7 +159,7 @@ describe('合盘报告本地合成器 composeCompatibilityReport', () => {
     expect(report.chartFacts.self.pillars.map((p) => p.name).join(' ')).toBe('癸酉 辛酉 乙卯 辛巳');
     const baseScore = report.chartFacts.score;
     for (const rel of RELATIONS) {
-      const feel = computeRelationFeelScore(report.chartFacts, rel, []);
+      const feel = computeRelationFeelScore(report.chartFacts, rel);
       expect(report.chartFacts.score).toBe(baseScore);
       expect(report.views[rel].oneLiner).toBe(COMPAT_CORPUS.lib[rel].oneLiner[feel.scoreBand]);
     }

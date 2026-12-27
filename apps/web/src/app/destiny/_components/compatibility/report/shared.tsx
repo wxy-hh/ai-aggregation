@@ -1400,7 +1400,6 @@ export function DimensionGrid({
 }: {
   dimensions: CompatibilityViewPayload['dimensions'];
   columnsClass?: string;
-  showNote?: boolean;
 }) {
   return (
     <div className={cn('grid gap-3', columnsClass)} data-testid="compat-dim-grid">

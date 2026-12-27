@@ -21,12 +21,11 @@ import { COMPAT_CORPUS } from './corpus';
 import type {
   CompatDimension,
   CompatDimensionLevel,
+  CompatReport,
   CompatViewPayload,
 } from './types';
-import type { CompatibilityReport } from '@repo/shared';
 
-/** 服务端内部合成的 v2 报告类型与共享权威契约结构兼容 */
-export type CompatReport = CompatibilityReport;
+export type { CompatReport } from './types';
 
 const RELATIONS: RelationType[] = ['romance', 'marriage', 'friendship', 'partnership'];
 const DEFAULT_CREATED_AT = '2026-01-01T00:00:00.000Z';
@@ -346,7 +345,7 @@ export function composeCompatibilityReport(args: ComposeCompatibilityReportArgs)
   const views = {} as Record<RelationType, CompatViewPayload>;
   for (const rel of RELATIONS) {
     const pool = COMPAT_CORPUS.lib[rel];
-    const feel = computeRelationFeelScore(chartFacts, rel, []);
+    const feel = computeRelationFeelScore(chartFacts, rel);
     const needsSorted = orderByFocusTags(pool.needsPool, focusTags);
     const attrSorted = orderByFocusTags(pool.attractionsPool, focusTags);
     const fricSorted = orderByFocusTags(pool.frictionsPool, focusTags);

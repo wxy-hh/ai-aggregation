@@ -159,6 +159,23 @@ describe('合盘追问接口（服务端重算、忽略伪造盘面、隐私保�
     expect(fact).toContain('乙卯');
     expect(fact).toContain('乙亥');
     expect(fact).toContain('壬申');
+    // 双方各自的原局刑冲合害由服务端本地计算注入，与判定层口径一致
+    expect(fact).toContain('酉酉自刑（年月）');
+    expect(fact).toContain('酉卯相冲（年日）');
+    expect(sys).toContain('原局刑冲合害');
+
+    // 原局无刑冲合害时给出明确兜底文案，不留空
+    const noRelRes = await POST(
+      makeReq(
+        baseBody({
+          partner: { ...partner, birthDate: { year: 1990, month: 5, day: 4 }, birthTime: { hour: '10', minute: '20' } },
+          question: '看看对方原局',
+        })
+      )
+    );
+    expect(noRelRes.status).toBe(200);
+    await readEvents(noRelRes);
+    expect(state.lastMessages[1].content).toContain('原局刑冲合害：原局四柱之间无明显刑冲合害');
 
     const reserveArg = state.reserve.mock.calls[0][0];
     const metadataJson = JSON.stringify(reserveArg.metadata);

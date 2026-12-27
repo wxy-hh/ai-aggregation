@@ -47,7 +47,6 @@ export function RomanceView({
     `${band.hint}（命盘底分 ${baseScore}）`,
     facts.scoreHints
   );
-  const hasDimensionNotes = view.dimensions.some((d) => Boolean(d.note));
 
   return (
     <div className="grid grid-cols-12 gap-4 sm:gap-5">
@@ -119,7 +118,6 @@ export function RomanceView({
         <DimensionGrid
           dimensions={view.dimensions}
           columnsClass="grid-cols-2 sm:grid-cols-3"
-          showNote={hasDimensionNotes}
         />
       </GlassCard>
 
