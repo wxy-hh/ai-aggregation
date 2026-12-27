@@ -15,6 +15,7 @@ import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
 import { computeZiweiAstrolabeAndChart } from '../ziwei-chart';
+import { detectAndAdapt } from './patterns';
 import { ZiweiBirthRequestSchema } from './request-schema';
 
 export const ZIWEI_COPILOT_TIMEOUT_MS = 100000;
@@ -86,23 +87,32 @@ export function buildZiweiCopilotMessages(args: {
   const palaceSummary = chartData.palaces
     .map((p) => {
       const stars = p.majorStars.map((s) => `${s.name}${s.brightness ? `[${s.brightness}]` : ''}`).join('、') || '空宫（借对宫主星）';
-      return `${p.name}(${p.heavenlyStem}${p.earthlyBranch})${p.isBodyPalace ? '[身宫]' : ''}：${stars}`;
+      const minorNames = p.minorStars.map((s) => s.name).filter(Boolean);
+      const minorSuffix = minorNames.length > 0 ? `（辅煞：${minorNames.join('、')}）` : '';
+      return `${p.name}(${p.heavenlyStem}${p.earthlyBranch})${p.isBodyPalace ? '[身宫]' : ''}：${stars}${minorSuffix}`;
     })
     .join('；');
 
   const sihuaText = `本命四化：${chartData.sihua.lu}化禄、${chartData.sihua.quan}化权、${chartData.sihua.ke}化科、${chartData.sihua.ji}化忌`;
+  const adapted = detectAndAdapt(astrolabe);
+  const patternText = adapted.patterns.length > 0
+    ? `命盘吉格（本地算法判定）：${adapted.patterns.map((p) => `${p.name}（${p.level === 'excellent' ? '上格' : '吉格'}，关联${p.palaces.join('、')}；留意：${p.breakHint}）`).join('；')}`
+    : '命盘吉格（本地算法判定）：未命中明显古籍正格（按本命星曜与四化综合解读）';
+  const cautionText = adapted.cautions.length > 0
+    ? `\n需留意格局提示：${adapted.cautions.map((c) => `${c.palaces.join('、')}：${c.text}`).join('；')}`
+    : '';
 
   const messages: ModelMessage[] = [
     {
       role: 'system',
       content:
-        '你是专业的紫微斗数命理顾问。请严格基于下方提供的本命盘事实（已按出生地真太阳时排定）回答用户追问，不得脱离命盘编造星曜或四化，也不要引用未提供的他派口径。回答语气温暖、具体、可操作，结合用户所问宫位或流年的主星与四化展开，避免绝对化断语、医疗或投资承诺。本对话仅发生在当前页面会话内。',
+        '你是专业的紫微斗数命理顾问。请严格基于下方提供的本命盘事实与本地算法判定的命盘格局（已按出生地真太阳时排定）回答用户追问，不得脱离命盘编造星曜、四化或格局，也不要引用未提供的他派口径。回答语气温暖、具体、可操作，优先结合命中格局及用户所问宫位或流年的主星、辅煞星与四化展开，避免绝对化断语、医疗或投资承诺。本对话仅发生在当前页面会话内。',
     },
     {
       role: 'user',
-      content: `【本命盘事实（服务端重算）】\n出生信息：${chartData.solarDate}（农历 ${chartData.lunarDate}）${chartData.time}（${chartData.timeRange}），生肖${chartData.zodiac}，五行局${chartData.fiveElementsClass}\n四柱：${chartData.chineseDate}\n命主/身主：${chartData.soul}/${chartData.body}；命宫地支${chartData.soulPalaceBranch}，身宫地支${chartData.bodyPalaceBranch}\n${sihuaText}\n十二宫：${palaceSummary}\n时间修正：${chartData.solarCorrection || '按原始时间'}`,
+      content: `【本命盘事实（服务端重算）】\n出生信息：${chartData.solarDate}（农历 ${chartData.lunarDate}）${chartData.time}（${chartData.timeRange}），生肖${chartData.zodiac}，五行局${chartData.fiveElementsClass}\n四柱：${chartData.chineseDate}\n命主/身主：${chartData.soul}/${chartData.body}；命宫地支${chartData.soulPalaceBranch}，身宫地支${chartData.bodyPalaceBranch}\n${sihuaText}\n${patternText}${cautionText}\n十二宫：${palaceSummary}\n时间修正：${chartData.solarCorrection || '按原始时间'}`,
     },
-    { role: 'assistant', content: '已收到你的紫微命盘事实。请告诉我你想了解的方向，我会围绕本命星曜与四化为你具体分析。' },
+    { role: 'assistant', content: '已收到你的紫微命盘事实与格局判定。请告诉我你想了解的方向，我会围绕本命星曜、格局与四化为你具体分析。' },
   ];
 
   for (const m of args.history ?? []) { // qa-mutate-ignore: history 为数组（truthy）或 undefined/null；仅在后三种 nullish 情况下触发 ?? 回退，|| 回退结果同为 []

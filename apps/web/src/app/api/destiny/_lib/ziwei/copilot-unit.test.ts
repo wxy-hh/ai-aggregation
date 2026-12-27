@@ -117,3 +117,17 @@ describe('focusPalace 四化引动精确匹配（击杀 s.name === sihua[k] 变�
     expect(last).not.toContain('本宫未直接坐生年四化');
   });
 });
+
+describe('紫微追问上下文注入命盘格局与各宫辅煞星（回归）', () => {
+  it('不传 focusPalace 时，本命盘事实上下文也包含本地判定的命盘吉格与各宫辅煞星', () => {
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart({
+      name: '格局回归', gender: 'male', calendarType: 'solar',
+      birthDate: { year: 1990, month: 5, day: 15 }, birthTime: { hour: '10', minute: '00' },
+      location: { name: '北京', lat: 39.9, lon: 116.4 },
+    });
+    const msgs = buildZiweiCopilotMessages({ chartData, astrolabe, question: '综合看看我的格局和事业' });
+    const ctx = msgs[1].content;
+    expect(ctx).toContain('命盘吉格（本地算法判定）：');
+    expect(ctx).toContain('辅煞：');
+  });
+});

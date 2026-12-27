@@ -320,29 +320,31 @@ export function composeZiweiReport(args: {
     };
   });
 
-  const modulesDef: Array<{ key: 'personality' | 'career' | 'wealth' | 'love' | 'health'; label: string; palace: PalaceName; fallbackStars: string[] }> = [
-    { key: 'personality', label: '性格特质', palace: '命宫', fallbackStars: ['天同'] },
-    { key: 'career', label: '事业发展', palace: '官禄', fallbackStars: ['天相'] },
-    { key: 'wealth', label: '财运运势', palace: '财帛', fallbackStars: ['天府'] },
-    { key: 'love', label: '感情婚姻', palace: '夫妻', fallbackStars: ['太阴'] },
-    { key: 'health', label: '健康运势', palace: '疾厄', fallbackStars: ['天梁'] },
+  const palaceAnalysisByName = new Map(palaceAnalysis.map((pa) => [pa.label, pa]));
+
+  const modulesDef: Array<{ key: 'personality' | 'career' | 'wealth' | 'love' | 'health'; label: string; palace: PalaceName }> = [
+    { key: 'personality', label: '性格特质', palace: '命宫' },
+    { key: 'career', label: '事业发展', palace: '官禄' },
+    { key: 'wealth', label: '财运运势', palace: '财帛' },
+    { key: 'love', label: '感情婚姻', palace: '夫妻' },
+    { key: 'health', label: '健康运势', palace: '疾厄' },
   ];
 
   const overviewModules = {} as ZiweiReport['overviewModules'];
   for (const m of modulesDef) {
-    const p = palaceByName.get(m.palace);
-    const mainStars = p ? p.majorStars.filter(isMainStar).map((s) => s.name) : [];
-    const stars: MainStarName[] = mainStars.length > 0 ? (mainStars as MainStarName[]) : [m.fallbackStars[0] as MainStarName];
-    const starLabel = mainStars.length > 0 ? joinPhrase(mainStars) : `${m.fallbackStars[0]}（借星参考）`;
-    const merged = mergeStarSummaries(stars, m.palace);
-    const adv = uniq(merged.entries.flatMap((e) => e.advantages)).slice(0, 3);
-    const sug = uniq(merged.entries.flatMap((e) => e.suggestions)).slice(0, 3);
-    const cautions = p ? buildCautions(p, chartData.sihua) : [];
+    const pa = palaceAnalysisByName.get(m.palace);
+    const mainStars = pa?.mainStars ?? [];
+    const borrowed = pa?.borrowed;
+    const title = mainStars.length > 0
+      ? `${m.palace}主星 · ${joinPhrase(mainStars)}`
+      : borrowed && borrowed.stars.length > 0
+        ? `${m.palace}空宫 · 借${borrowed.oppositeLabel}${joinPhrase(borrowed.stars)}`
+        : `${m.palace}空宫 · 星曜清淡`;
     overviewModules[m.key] = {
-      title: `${m.palace}主星 · ${starLabel}`,
-      summary: merged.text,
-      advantages: adv,
-      suggestions: sug.slice(0, 3),
+      title,
+      summary: pa?.summary ?? `${m.palace}宫信息暂缺，可结合星盘宫位查看。`,
+      advantages: pa?.advantages ?? [],
+      suggestions: (pa?.suggestions ?? []).slice(0, 3),
     } as DestinyModule;
   }
 

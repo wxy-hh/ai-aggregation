@@ -241,3 +241,31 @@ describe('buildCautions 煞星数量临界值（1 颗 vs 2 颗）', () => {
     expect(bro.cautions.some((c) => c.includes('煞星稍多'))).toBe(false);
   });
 });
+
+describe('overviewModules 空宫真实借对宫主星（回归）', () => {
+  it('命宫为空宫、迁移宫为七杀时，personality 卡片借迁移七杀，不再硬塞天同；双宫均空时显示星曜清淡', () => {
+    const input = {
+      name: '空宫回归', gender: 'male' as const, calendarType: 'solar' as const,
+      birthDate: { year: 1991, month: 11, day: 20 }, birthTime: { hour: '10', minute: '00' },
+      location: { name: '北京', lat: 39.9, lon: 116.4 },
+    };
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(input);
+    const palaces = chartData.palaces.map((p) => {
+      if (p.name === '命宫') return { ...p, majorStars: [], minorStars: [] };
+      if (p.name === '迁移') return { ...p, majorStars: [{ name: '七杀', type: 'major', brightness: '庙' }], minorStars: [] };
+      if (p.name === '财帛' || p.name === '福德') return { ...p, majorStars: [], minorStars: [] };
+      return p;
+    });
+    const rep = composeZiweiReport({
+      input,
+      chartData: { ...chartData, palaces },
+      astrolabe,
+      referenceDate: new Date('2026-06-01T12:00:00'),
+    });
+    expect(rep.overviewModules.personality.title).toBe('命宫空宫 · 借迁移七杀');
+    expect(rep.overviewModules.personality.title).not.toContain('天同');
+    expect(rep.overviewModules.personality.summary).toContain('借对宫（迁移）的七杀');
+    expect(rep.overviewModules.wealth.title).toBe('财帛空宫 · 星曜清淡');
+    expect(rep.overviewModules.wealth.title).not.toContain('天府');
+  });
+});
