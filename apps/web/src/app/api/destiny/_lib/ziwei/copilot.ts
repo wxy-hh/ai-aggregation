@@ -96,7 +96,7 @@ export function buildZiweiCopilotMessages(args: {
   const sihuaText = `本命四化：${chartData.sihua.lu}化禄、${chartData.sihua.quan}化权、${chartData.sihua.ke}化科、${chartData.sihua.ji}化忌`;
   const adapted = detectAndAdapt(astrolabe);
   const patternText = adapted.patterns.length > 0
-    ? `命盘吉格（本地算法判定）：${adapted.patterns.map((p) => `${p.name}（${p.level === 'excellent' ? '上格' : '吉格'}，关联${p.palaces.join('、')}；留意：${p.breakHint}）`).join('；')}`
+    ? `命盘吉格（本地算法判定）：${adapted.patterns.map((p) => `${p.name}（${p.level === 'excellent' ? '上格' : '吉格'}，关联${(p.palaces ?? []).join('、')}；留意：${p.breakHint}）`).join('；')}`
     : '命盘吉格（本地算法判定）：未命中明显古籍正格（按本命星曜与四化综合解读）';
   const cautionText = adapted.cautions.length > 0
     ? `\n需留意格局提示：${adapted.cautions.map((c) => `${c.palaces.join('、')}：${c.text}`).join('；')}`

@@ -291,7 +291,7 @@ export function composeZiweiReport(args: {
   // 特殊格局提示（如双忌叠加等）后续在 patterns.ts 扩展；当前按四化落宫给各宫「需留意」
   const palaceByName = new Map(chartData.palaces.map((p) => [p.name, p]));
   const adapted = detectAndAdapt(astrolabe);
-  const palaceAnalysis = PALACE_ORDER.map((palaceName) => {
+  const palaceAnalysis = PALACE_ORDER.map((palaceName): ZiweiReport['palaceAnalysis'][number] => {
     const p = palaceByName.get(palaceName);
     if (!p) {
       return {
