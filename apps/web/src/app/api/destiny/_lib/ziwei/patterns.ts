@@ -277,13 +277,31 @@ export function detectAndAdapt(astrolabe: AstrolabeLike): AdaptedPatterns {
     // neutral 不展示
   }
 
+  // 恒共现格局合并：严格版是宽松版的子集，同盘只会同时命中，保留宽松版一张卡
+  const hitNames = new Set(patterns.map((p) => p.name));
+  const merged = patterns.filter((p) => {
+    const counterpart = CO_OCCURRING_COUNTERPART.get(p.name);
+    return !(counterpart && hitNames.has(counterpart));
+  });
+
   // 同名吉格去重（严格表与宽松版合并后仍可能同名）
   const dedupMap = new Map<string, ZiweiPattern>();
-  for (const p of patterns) {
+  for (const p of merged) {
     if (!dedupMap.has(p.name)) dedupMap.set(p.name, p);
   }
   return { patterns: [...dedupMap.values()], cautions };
 }
+
+/**
+ * 恒共现格局：安星法上严格版必然同时命中宽松版（同盘 100% 共现），两张卡讲的是同一结构。
+ * 键为被合并掉的严格版格名，值为保留的宽松版格名。参考判定逻辑不动，只在展示层合并。
+ */
+const CO_OCCURRING_COUNTERPART = new Map<string, string>([
+  ['日月同临', '日月同宫'],
+  ['科权禄拱', '三奇加会'],
+  ['明禄暗禄', '双禄朝垣'],
+  ['贪火相逢', '火贪格'],
+]);
 
 /** 禁出卡片古名集合：或带武职杀伐凶名，或虽列贵局但古名带刑/刃（如刑囚夹印、羊刃入庙） */
 const BANNED_AS_CARD_NAMES = new Set([

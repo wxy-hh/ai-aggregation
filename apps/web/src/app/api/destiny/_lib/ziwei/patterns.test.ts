@@ -351,3 +351,41 @@ describe('第②档 D4：吉格文案按格名定制', () => {
     }
   }, 120000);
 });
+
+describe('恒共现格局合并（同盘只出一张卡）', () => {
+  const PAIRS: Array<[string, string]> = [
+    ['日月同临', '日月同宫'],
+    ['科权禄拱', '三奇加会'],
+    ['明禄暗禄', '双禄朝垣'],
+    ['贪火相逢', '火贪格'],
+  ];
+
+  it('真实盘面：严格版命中时宽松版必同时命中；展示层同盘只保留宽松版一张卡', () => {
+    const looseSeen = new Map<string, number>();
+    let strictRawHits = 0;
+    for (let y = 1970; y <= 1999; y++) {
+      for (const m of [1, 4, 7, 10]) {
+        for (const h of [1, 7, 13, 19]) {
+          const { astrolabe } = computeZiweiAstrolabeAndChart({
+            name: '共现', gender: 'male', calendarType: 'solar',
+            birthDate: { year: y, month: m, day: 18 }, birthTime: { hour: String(h).padStart(2, '0'), minute: '30' },
+            location: { name: '北京', lat: 39.9, lon: 116.4 },
+          });
+          const rawNames = new Set(detectPatterns(toReferenceChart(astrolabe)).map((p) => p.name));
+          const shownNames = new Set(detectAndAdapt(astrolabe).patterns.map((p) => p.name));
+          for (const [strict, loose] of PAIRS) {
+            if (rawNames.has(strict)) {
+              strictRawHits += 1;
+              expect(rawNames.has(loose), `参考判定里 ${strict} 命中时 ${loose} 应同时命中`).toBe(true);
+            }
+            expect(shownNames.has(strict) && shownNames.has(loose), `展示层 ${strict} 与 ${loose} 同盘出现`).toBe(false);
+            expect(shownNames.has(strict), `展示层不应再出现被合并的 ${strict}`).toBe(false);
+            if (shownNames.has(loose)) looseSeen.set(loose, (looseSeen.get(loose) ?? 0) + 1);
+          }
+        }
+      }
+    }
+    expect(strictRawHits, '扫描里应至少有一张盘命中严格版').toBeGreaterThan(0);
+    for (const [, loose] of PAIRS) expect(looseSeen.get(loose) ?? 0, `${loose} 应被扫到`).toBeGreaterThan(0);
+  }, 120000);
+});
