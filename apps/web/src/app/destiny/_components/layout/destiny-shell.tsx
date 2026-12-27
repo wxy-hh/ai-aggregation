@@ -109,8 +109,8 @@ export function DestinyShell({
   );
 
   const handleAskModule = useCallback(
-    (module: 'career' | 'love' | 'wealth' | 'health') => {
-      const labelMap = { career: '事业', love: '感情', wealth: '财运', health: '健康' } as const;
+    (module: 'personality' | 'career' | 'love' | 'wealth' | 'health') => {
+      const labelMap = { personality: '性格', career: '事业', love: '感情', wealth: '财运', health: '健康' } as const;
       openCopilot({
         queuedQuestion: {
           id: Date.now(),

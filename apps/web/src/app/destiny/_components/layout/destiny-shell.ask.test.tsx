@@ -1,0 +1,57 @@
+import React from 'react';
+import '@testing-library/jest-dom/vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { DestinyShell } from './destiny-shell';
+import type { DestinyReport } from '../types';
+
+const mockDrawerProps: Array<Record<string, unknown>> = [];
+
+vi.mock('../chat/ai-copilot-drawer', () => ({
+  AICoPilotDrawer: (props: Record<string, unknown>) => {
+    mockDrawerProps.push(props);
+    return null;
+  },
+}));
+vi.mock('../visualization/chart-center-panel', () => ({
+  ChartCenterPanel: () => <div data-testid="mock-center" />,
+}));
+
+const report = {
+  profile: { name: '张三', genderLabel: '乾造（男命）', birthText: '1993年10月1日 09:31', locationText: '上海' },
+  coreTone: { tag: '核心命理定调', chartSummary: '乾造：癸酉 辛酉 乙卯 辛巳', headline: '标题', description: '说明' },
+  pillars: [
+    { label: '年柱', stem: '癸', branch: '酉', element: 'water', tooltip: '' },
+    { label: '月柱', stem: '辛', branch: '酉', element: 'metal', tooltip: '' },
+    { label: '日柱', stem: '乙', branch: '卯', element: 'wood', tooltip: '' },
+    { label: '时柱', stem: '辛', branch: '巳', element: 'metal', tooltip: '' },
+  ],
+  elements: [{ key: 'metal', label: '金', value: 40 }],
+  modules: {
+    personality: { title: '性格题', summary: '性格摘要', advantages: ['a'], suggestions: ['b'] },
+    career: { title: '事业题', summary: '事业摘要', advantages: ['a'], suggestions: ['b'] },
+    love: { title: '感情题', summary: '感情摘要', advantages: ['a'], suggestions: ['b'] },
+    wealth: { title: '财富题', summary: '财富摘要', advantages: ['a'], suggestions: ['b'] },
+    health: { title: '健康题', summary: '健康摘要', advantages: ['a'], suggestions: ['b'] },
+  },
+  timeline: [{ year: 2026, title: '流年', summary: 's', detail: { opportunities: ['o'], risks: ['r'], actions: ['a'] } }],
+} as unknown as DestinyReport;
+
+describe('DestinyShell 性格模块一键追问透传（US-1）', () => {
+  afterEach(() => cleanup());
+
+  it('点性格 Tab 的「追问性格」后，传给抽屉的 queuedQuestion 携带 focus.module="personality" 与性格文案', () => {
+    render(<DestinyShell report={report} activeModule="bazi" onModuleChange={vi.fn()} />);
+    const personalityTab = screen.getByRole('tab', { name: '性格' });
+    fireEvent.mouseDown(personalityTab, { button: 0 });
+    fireEvent.pointerDown(personalityTab, { button: 0 });
+    fireEvent.click(personalityTab);
+
+    fireEvent.click(screen.getByRole('button', { name: '追问性格' }));
+    const lastProps = mockDrawerProps[mockDrawerProps.length - 1];
+    const q = lastProps?.queuedQuestion as { text: string; focus?: { module?: string } } | undefined;
+    expect(q).toBeTruthy();
+    expect(q!.focus?.module).toBe('personality');
+    expect(q!.text).toContain('【性格】');
+  });
+});

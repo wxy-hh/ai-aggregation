@@ -146,4 +146,22 @@ describe('BaziInputForm 出生地必须从列表选定（US-6 / 工单 02）', (
     );
     expect((screen.getByRole('button', { name: '开始测算' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('表单文案符合首屏零 AI 口径：不出现「AI 将生成」或「AI 命理推算」', () => {
+    render(
+      <BaziInputForm
+        value={createDefaultBaziFormData()}
+        submitting={false}
+        error={null}
+        fieldErrors={{}}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+      />
+    );
+    expect(document.body.textContent).not.toContain('AI 将生成');
+    expect(document.body.textContent).not.toContain('AI 命理推算');
+    expect(document.body.textContent).toContain('系统将为你生成完整命理解读');
+  });
+
 });

@@ -32,8 +32,8 @@ describe('ReportRightRail 性格 Tab 与模块追问入口（审查修复 F-4）
     fireEvent.pointerDown(personalityTab, { button: 0 });
     fireEvent.click(personalityTab);
     expect(screen.getByText('性格模块摘要正文用于测试展示。')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '就性格提问' }));
-    expect(onOpenCopilot).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '追问性格' }));
+    expect(onAskModule).toHaveBeenCalledWith('personality');
 
     // 流年卡展开后点「追问 2026 年」
     fireEvent.click(screen.getByRole('button', { name: /2026/ }));

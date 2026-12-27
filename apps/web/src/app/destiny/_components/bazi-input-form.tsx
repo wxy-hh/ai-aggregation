@@ -212,7 +212,7 @@ export function BaziInputForm({
             生辰信息输入
           </h2>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-            请准确填写出生信息，AI 将生成完整命理解读
+            请准确填写出生信息，系统将为你生成完整命理解读
           </p>
         </div>
         <span className="inline-flex shrink-0 items-center rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:border-blue-500/25 dark:bg-blue-500/15 dark:text-blue-400">
@@ -630,7 +630,7 @@ export function BaziInputForm({
       </div>
 
       <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
-        您的个人信息仅用于 AI 命理推算，我们不会向第三方泄露
+        您的出生信息仅用于本地排盘与命理顾问追问，我们不会向第三方泄露
       </p>
     </div>
   );

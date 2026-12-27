@@ -33,7 +33,7 @@ export function ReportRightRail({
   streaming?: boolean;
   streamError?: string | null;
   onOpenCopilot?: () => void;
-  onAskModule?: (module: 'career' | 'love' | 'wealth' | 'health') => void;
+  onAskModule?: (module: 'personality' | 'career' | 'love' | 'wealth' | 'health') => void;
   onAskYear?: (year: number) => void;
 }) {
   const [tab, setTab] = useState<TabKey>('career');
@@ -271,16 +271,10 @@ export function ReportRightRail({
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (tab === 'personality') {
-                      onOpenCopilot?.();
-                    } else {
-                      onAskModule?.(tab);
-                    }
-                  }}
+                  onClick={() => onAskModule?.(tab)}
                   className="mt-3 inline-flex min-h-[44px] items-center rounded-full border border-[#5D7CFA]/30 bg-[#5D7CFA]/10 px-3 text-xs font-semibold text-[#3C58D8] hover:bg-[#5D7CFA]/15 dark:text-[#9BADFF]"
                 >
-                  {tab === 'personality' ? '就性格提问' : `追问${tabMeta[tab].label}`}
+                  {`追问${tabMeta[tab].label}`}
                 </button>
               </div>
             </div>

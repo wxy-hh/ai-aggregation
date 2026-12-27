@@ -92,7 +92,7 @@ export function AICoPilotDrawer({
           'pointer-events-none data-[state=open]:pointer-events-auto'
         )}
       >
-        <DialogTitle className="sr-only">AI Co-Pilot 追问</DialogTitle>
+        <DialogTitle className="sr-only">命理顾问追问</DialogTitle>
         <DialogDescription className="sr-only">根据当前测算报告进行多轮追问。</DialogDescription>
 
         <AnimatePresence>
@@ -147,9 +147,10 @@ export function AICoPilotDrawer({
                       </div>
                       <button
                         type="button"
+                        aria-label="关闭追问抽屉"
                         onClick={() => onOpenChange(false)}
                         className={cn(
-                          'rounded-xl p-2 text-slate-400/90 transition-colors duration-200',
+                          'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400/90 transition-colors duration-200',
                           'hover:bg-slate-100/80 hover:text-slate-600',
                           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4969E9]/25',
                           'dark:hover:bg-slate-800/80 dark:hover:text-slate-200'
