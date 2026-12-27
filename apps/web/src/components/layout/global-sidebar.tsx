@@ -18,9 +18,7 @@ import { cn } from '@/lib/utils';
 import { ThemeToggle } from '../theme/theme-toggle';
 import { useAuthStore } from '@/stores/auth-store';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { useSettingsStore } from '@/stores/settings-store';
-import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
-import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
+import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { SidebarAppLogo } from '@/components/layout/sidebar-app-logo';
 import type { DestinyModuleKey } from '@/app/destiny/_components/layout/left-nav';
@@ -137,10 +135,7 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
   const storeActiveModule = useDestinyWorkspaceStore((s) => s.activeModule);
   const setActiveModule = useDestinyWorkspaceStore((s) => s.setActiveModule);
 
-  const ziweiInResult = useDestinyWorkspaceStore((s) => s.ziwei.step === 'result');
-  const ziweiThemePref = useZiweiThemeStore((s) => s.pref);
-  const systemResolvedTheme = useSettingsStore((s) => s.resolvedTheme);
-  const ziweiTheme = resolveZiweiTheme(ziweiThemePref, systemResolvedTheme);
+  const pageTheme = usePageEffectiveTheme();
 
   const astrologyNightScene = useDestinyWorkspaceStore(
     (s) =>
@@ -161,11 +156,11 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
     storeActiveModule ?? tabFromUrl ?? 'bazi';
 
   const night =
-    isDestinyRoute &&
-    ((currentDestinyModule === 'ziwei' && ziweiInResult && ziweiTheme === 'night') ||
-      (currentDestinyModule === 'astrology' &&
-        astrologyNightScene &&
-        astrologyNightResolved === 'night'));
+    (pageTheme === 'night') ||
+    (isDestinyRoute &&
+      currentDestinyModule === 'astrology' &&
+      astrologyNightScene &&
+      astrologyNightResolved === 'night');
 
   return (
     <aside

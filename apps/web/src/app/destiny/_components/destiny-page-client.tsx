@@ -9,9 +9,7 @@ import { AstrologyWorkspace } from './astrology-workspace';
 import { QimenLoadingAnimation } from './qimen-loading-animation';
 import type { DestinyModuleKey } from './layout/left-nav';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { useSettingsStore } from '@/stores/settings-store';
-import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
-import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
+import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { cn } from '@/lib/utils';
 import { useBreakpoint } from '@/hooks/use-breakpoint';
@@ -53,12 +51,8 @@ export function DestinyPageClient({ initialTab }: { initialTab?: string }) {
   const isFormStep = useDestinyWorkspaceStore(
     (s) => s[activeModule].step === 'form' && !s[activeModule].compatActive
   );
-  // 紫微结果态:仅夜幕主题时移动端分段控件入夜;白昼与八字/奇门一致
-  const ziweiInResult = useDestinyWorkspaceStore((s) => s.ziwei.step === 'result');
-  const ziweiThemePref = useZiweiThemeStore((s) => s.pref);
-  const systemResolvedTheme = useSettingsStore((s) => s.resolvedTheme);
-  const ziweiTheme = resolveZiweiTheme(ziweiThemePref, systemResolvedTheme);
-  const isZiweiNight = activeModule === 'ziwei' && ziweiInResult && ziweiTheme === 'night';
+  // 移动端分段控件随紫微结果步有效主题（切去其他学科时 hook 返回 null，自动恢复全局）
+  const isZiweiNight = usePageEffectiveTheme() === 'night';
   // 星座寰宇「夜幕观星」同理：结果页与失败恢复卡入夜时，分段控件同步入夜保持可读
   const astrologyNightScene = useDestinyWorkspaceStore(
     (s) =>

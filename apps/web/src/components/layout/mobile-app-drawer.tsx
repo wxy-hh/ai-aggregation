@@ -7,6 +7,7 @@ import { ChevronRight, CircleUserRound, Clock3, Compass, Palette, ShieldCheck } 
 import { cn } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/stores/auth-store';
+import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
 
 interface MobileAppDrawerProps {
   open: boolean;
@@ -24,13 +25,19 @@ export function MobileAppDrawer({ open, onOpenChange }: MobileAppDrawerProps) {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
   const isAdmin = user?.role === 'admin';
+  const isPageNight = usePageEffectiveTheme() === 'night';
   const links = QUICK_LINKS.filter((item) => item.href !== '/admin/users' || isAdmin);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showClose={false}
-        className="inset-x-0 bottom-0 top-auto flex max-h-[min(78dvh,720px)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-t-[32px] rounded-b-none border border-white/70 bg-white/95 p-0 shadow-2xl dark:border-white/10 dark:bg-slate-900/95"
+        className={cn(
+          'inset-x-0 bottom-0 top-auto flex max-h-[min(78dvh,720px)] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-t-[32px] rounded-b-none border p-0 shadow-2xl',
+          isPageNight
+            ? 'dark border-[#E7C873]/15 bg-[#0C1128]/95'
+            : 'border-white/70 bg-white/95 dark:border-white/10 dark:bg-slate-900/95'
+        )}
       >
         <div className="flex justify-center px-4 pb-2 pt-3">
           <div className="h-1.5 w-12 rounded-full bg-slate-200 dark:bg-slate-700" />

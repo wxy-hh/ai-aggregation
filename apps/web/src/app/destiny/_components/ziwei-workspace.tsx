@@ -162,19 +162,25 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
 
   // 紫微结果步:按解析主题给 <html> 挂昼/夜标记——窗口级滚动条与 --zw-* 令牌随之切换
   // (Portal 渲染的 Popover/Dialog 在 body 下,根作用域使其天然继承主题)
+  // 四个学科工作区只做 CSS 隐藏不卸载，因此只有当前激活学科是紫微时才允许改 <html> 的类与亮色覆盖；
+  // 切去八字/奇门或离开命理页时必须立即释放，否则全局暗色下切走会把别的学科也染成白昼（D5）
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.toggle('ziwei-night-root', resultNight);
-    root.classList.toggle('ziwei-day-root', step === 'result' && !resultNight);
+    const activeResult = isActive && step === 'result';
+    root.classList.toggle('ziwei-night-root', activeResult && resultNight);
+    root.classList.toggle('ziwei-day-root', activeResult && !resultNight);
     return () => root.classList.remove('ziwei-night-root', 'ziwei-day-root');
-  }, [step, resultNight]);
+  }, [isActive, step, resultNight]);
 
-  // 全局暗色下手动切到页内白昼：整页（含环境底与全局 chrome）按亮色渲染，离开结果步恢复跟随全局
+  // 全局暗色下手动切到页内白昼：整页（含环境底与全局 chrome）按亮色渲染，切走/离开结果步立即恢复跟随全局
   const setPageLightOverride = useSettingsStore((s) => s.setPageLightOverride);
   useEffect(() => {
-    setPageLightOverride(step === 'result' && ziweiTheme === 'day');
-    return () => setPageLightOverride(false);
-  }, [step, ziweiTheme, setPageLightOverride]);
+    const shouldOverride = isActive && step === 'result' && ziweiTheme === 'day';
+    setPageLightOverride(shouldOverride);
+    return () => {
+      if (useSettingsStore.getState().pageLightOverride) setPageLightOverride(false);
+    };
+  }, [isActive, step, ziweiTheme, setPageLightOverride]);
 
   // 历史库水合完成后才允许 URL 恢复：冷启动时 IndexedDB 水合异步，过早读取会静默失败且不重试
   const isZiweiHistoryInitialized = useHistoryStore((state) => state.isInitialized);

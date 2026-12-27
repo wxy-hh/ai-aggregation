@@ -5,9 +5,7 @@ import Link from 'next/link';
 import { Clock, Compass, MoreHorizontal, User } from 'lucide-react';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
-import { useSettingsStore } from '@/stores/settings-store';
-import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
-import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
+import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
 import { cn } from '@/lib/utils';
 
 interface MobileBottomNavProps {
@@ -27,12 +25,7 @@ function isActive(pathname: string, href: string) {
 
 export function MobileBottomNav({ pathname, onMoreClick }: MobileBottomNavProps) {
   // 紫微结果态:底栏随场景入夜；须尊重解析后的昼/夜——白昼态结果页是亮玻璃,底栏不能入夜
-  const ziweiNightInStore = useDestinyWorkspaceStore(
-    (s) => s.activeModule === 'ziwei' && s.ziwei.step === 'result'
-  );
-  const ziweiThemePref = useZiweiThemeStore((s) => s.pref);
-  const systemResolvedTheme = useSettingsStore((s) => s.resolvedTheme);
-  const ziweiNight = ziweiNightInStore && resolveZiweiTheme(ziweiThemePref, systemResolvedTheme) === 'night';
+  const ziweiNight = usePageEffectiveTheme() === 'night';
   const astrologyNightScene = useDestinyWorkspaceStore(
     (s) =>
       s.activeModule === 'astrology' &&

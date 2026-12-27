@@ -4,9 +4,7 @@ import React from 'react';
 import { Sparkles } from 'lucide-react';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
-import { useSettingsStore } from '@/stores/settings-store';
-import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
-import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
+import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
 import { cn } from '@/lib/utils';
 
 interface MobileHeaderProps {
@@ -26,14 +24,8 @@ function getPageTitle(pathname: string) {
 }
 
 export function MobileHeader({ pathname }: MobileHeaderProps) {
-  // 紫微结果态:顶栏随场景入夜(移动端唯一的全局 chrome,全宽白带会直接切断沉浸)
-  // 须尊重解析后的昼/夜——白昼态结果页是亮玻璃,chrome 不能入夜(与桌面左栏同一判据)
-  const ziweiNightInStore = useDestinyWorkspaceStore(
-    (s) => s.activeModule === 'ziwei' && s.ziwei.step === 'result'
-  );
-  const ziweiThemePref = useZiweiThemeStore((s) => s.pref);
-  const systemResolvedTheme = useSettingsStore((s) => s.resolvedTheme);
-  const ziweiNight = ziweiNightInStore && resolveZiweiTheme(ziweiThemePref, systemResolvedTheme) === 'night';
+  // 紫微结果态：外层框架统一经 usePageEffectiveTheme 判定；非紫微激活时返回 null，自动恢复全局主题
+  const ziweiNight = usePageEffectiveTheme() === 'night';
   // 星座寰宇「夜幕观星」同理，但须尊重解析后的昼/夜——白昼态结果页是亮玻璃，chrome 不能入夜
   const astrologyNightScene = useDestinyWorkspaceStore(
     (s) =>

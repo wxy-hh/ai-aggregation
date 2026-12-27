@@ -6,9 +6,7 @@ import { LeftNav, type DestinyModuleKey } from './left-nav';
 import { destinyG3ShellClass } from './destiny-result-header';
 import { DESTINY_NAV_LEFT_PX, DESTINY_NAV_WIDTH_PX, useDestinyNav } from './destiny-nav-context';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { useSettingsStore } from '@/stores/settings-store';
-import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
-import { resolveZiweiTheme } from '@/lib/utils/ziwei-theme';
+import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
 import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
 import { cn } from '@/lib/utils';
 
@@ -52,11 +50,8 @@ export function DestinyDesktopNav({
 }) {
   const { collapsed, toggleCollapsed } = useDestinyNav();
   const reduceMotion = useReducedMotion();
-  // 紫微结果态:仅「夜幕观星」时子导航入夜;白昼主题与八字/奇门同亮玻璃
-  const ziweiInResult = useDestinyWorkspaceStore((s) => s.ziwei.step === 'result');
-  const ziweiThemePref = useZiweiThemeStore((s) => s.pref);
-  const systemResolvedTheme = useSettingsStore((s) => s.resolvedTheme);
-  const ziweiTheme = resolveZiweiTheme(ziweiThemePref, systemResolvedTheme);
+  // 紫微结果态：外层框架统一经 usePageEffectiveTheme 判定（仅紫微激活且处于结果步时返回昼/夜）
+  const ziweiNight = usePageEffectiveTheme() === 'night';
   // 星座寰宇「夜幕观星」同理：结果页与失败恢复卡入夜时，导航玻璃同步入夜保持文字可读
   const astrologyNightScene = useDestinyWorkspaceStore(
     (s) =>
@@ -68,8 +63,7 @@ export function DestinyDesktopNav({
     activeModule === 'astrology' &&
     astrologyNightScene &&
     astrologyNightResolved === 'night';
-  const night =
-    (activeModule === 'ziwei' && ziweiInResult && ziweiTheme === 'night') || astrologyNight;
+  const night = ziweiNight || astrologyNight;
 
   const panelTransition = reduceMotion
     ? { duration: 0.01 }
