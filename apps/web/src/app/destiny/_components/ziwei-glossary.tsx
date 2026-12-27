@@ -102,6 +102,12 @@ type GlossaryTooltipProps = {
   side?: 'top' | 'right' | 'bottom' | 'left';
   /** 命盘数据，传入后会优先使用 personalizedGlossary 中的个性化解释 */
   chartData?: ZiweiChartData;
+  /**
+   * 触发器元素：默认 span（纯展示场景）；需要键盘可达时传 'button'。
+   * 触发器外层若在可点击容器内（pointer-events-none 的内容层），用 triggerClassName 恢复点击。
+   */
+  trigger?: 'span' | 'button';
+  triggerClassName?: string;
 };
 
 /** 查找词汇解释：优先 personalizedGlossary，其次本地基础词表 */
@@ -112,19 +118,34 @@ function lookupDescription(term: string, chartData?: ZiweiChartData): string | u
   return GLOSSARY[term] ?? (term.endsWith('宫') ? undefined : GLOSSARY[`${term}宫`]);
 }
 
-export function GlossaryTooltip({ term, children, side = 'top', chartData }: GlossaryTooltipProps) {
+export function GlossaryTooltip({
+  term,
+  children,
+  side = 'top',
+  chartData,
+  trigger = 'span',
+  triggerClassName,
+}: GlossaryTooltipProps) {
   const description = lookupDescription(term, chartData);
 
   if (!description) {
     return <>{children}</>;
   }
 
+  const triggerClass = triggerClassName ? `zw-tooltip-trigger ${triggerClassName}` : 'zw-tooltip-trigger';
+
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <span className="zw-tooltip-trigger">
-          {children}
-        </span>
+        {trigger === 'button' ? (
+          <button type="button" className={triggerClass}>
+            {children}
+          </button>
+        ) : (
+          <span className={triggerClass}>
+            {children}
+          </span>
+        )}
       </PopoverTrigger>
       <PopoverContent
         side={side}

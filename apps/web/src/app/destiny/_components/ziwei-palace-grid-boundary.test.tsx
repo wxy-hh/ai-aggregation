@@ -21,7 +21,7 @@ describe('ZiweiPalaceGrid 大限首尾虚岁均包含', () => {
       })),
     };
     const { container } = render(<ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />);
-    const decades = Array.from(container.querySelectorAll('button')).filter((b) => (b.textContent || '').includes('· 当前大限'));
+    const decades = Array.from(container.querySelectorAll('article')).filter((b) => (b.textContent || '').includes('· 当前大限'));
     expect(decades.length).toBe(2);
   });
 });

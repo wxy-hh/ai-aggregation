@@ -15,7 +15,6 @@ import { cn } from '@/lib/utils';
 import { BaziInputForm } from './bazi-input-form';
 import { ZiweiFollowUpDrawer, ZiweiAskChip, type ZiweiFollowUpLaunch } from '@/components/destiny/ziwei-follow-up-drawer';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
-import { StarDecodeOverlay } from './onboarding/star-decode-overlay';
 import { NightSky } from './ziwei-night-sky';
 import { ZiweiChartHeader } from './ziwei-chart-header';
 import { ZiweiPalaceGrid } from './ziwei-palace-grid';
@@ -69,9 +68,9 @@ const goldBtnClass = 'zw-gold-btn';
 /** 详情折叠面板，双主题语义类 */
 const detailPanelClass = 'zw-detail';
 
-/** 折叠面板 summary:双主题焦点环 + 移动端 44px 热区 */
+/** 折叠面板 summary:双主题焦点环 + 44px 热区（桌面与移动一致）；箭头由 .zw-detail 的 CSS 统一绘制 */
 const summaryClass = cn(
-  'cursor-pointer rounded-lg py-3 sm:py-1.5 text-xs font-bold',
+  'min-h-11 cursor-pointer rounded-lg px-1 py-2 text-xs font-bold',
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)]'
 );
 
@@ -163,6 +162,13 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
     return () => root.classList.remove('ziwei-night-root', 'ziwei-day-root');
   }, [step, resultNight]);
 
+  // 全局暗色下手动切到页内白昼：整页（含环境底与全局 chrome）按亮色渲染，离开结果步恢复跟随全局
+  const setPageLightOverride = useSettingsStore((s) => s.setPageLightOverride);
+  useEffect(() => {
+    setPageLightOverride(step === 'result' && ziweiTheme === 'day');
+    return () => setPageLightOverride(false);
+  }, [step, ziweiTheme, setPageLightOverride]);
+
   // 历史库水合完成后才允许 URL 恢复：冷启动时 IndexedDB 水合异步，过早读取会静默失败且不重试
   const isZiweiHistoryInitialized = useHistoryStore((state) => state.isInitialized);
 
@@ -193,6 +199,10 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
 
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const [followUpLaunch, setFollowUpLaunch] = useState<ZiweiFollowUpLaunch | null>(null);
+  // 追问对话只属于当前这张盘：生辰或报告一变就重挂载抽屉，避免上一盘的对话随新生辰发给模型
+  const followUpKey = report
+    ? `${formData.name}|${formData.birthDate.year}-${formData.birthDate.month}-${formData.birthDate.day}|${formData.birthTime.hour}:${formData.birthTime.minute}|${chartData?.chineseDate ?? ''}`
+    : 'form';
 
   const handleOpenFollowUp = (launch: ZiweiFollowUpLaunch = {}) => {
     setFollowUpLaunch(Object.keys(launch).length > 0 ? { ...launch, nonce: Date.now() } as ZiweiFollowUpLaunch & { nonce: number } : null);
@@ -224,8 +234,9 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
     ziweiSession.reset();
   };
 
-  const handleRecalculate = () => {
-    ziweiSession.reset();
+  // 修改生辰：回到表单并保留已填生辰，不做全量重置（真清空留给表单页的「重置表单」）
+  const handleEditBirth = () => {
+    ziweiSession.backToForm();
   };
 
   return (
@@ -277,6 +288,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'form'}
+              inert={step !== 'form'}
             >
               <BaziInputForm
                 value={formData}
@@ -288,6 +300,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                   void submit();
                 }}
                 onReset={reset}
+                requireExactLocation
               />
               <div
                 className={cn(
@@ -311,6 +324,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'result'}
+              inert={step !== 'result'}
               data-testid="ziwei-report"
             >
               {/* 主题背景层:夜幕铺星点(白昼问命,夜幕观星);白昼铺暖纸渐变,
@@ -333,7 +347,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                   onPalaceLabelChange={(label) =>
                     setWorkspaceState('ziwei', { activePalaceLabel: label })
                   }
-                  onRecalculate={handleRecalculate}
+                  onEditBirth={handleEditBirth}
                   onAsk={handleOpenFollowUp}
                 />
               )}
@@ -343,13 +357,12 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
       </div>
 
       <ZiweiFollowUpDrawer
+        key={followUpKey}
         open={followUpOpen}
         onOpenChange={setFollowUpOpen}
         formData={formData}
         launch={followUpLaunch}
       />
-
-      <StarDecodeOverlay open={blockingLoading} />
     </DestinyPageScaffold>
   );
 }
@@ -364,7 +377,7 @@ type ResultViewProps = {
   formData: BaziFormData;
   onTabChange: (tab: PanelTab) => void;
   onPalaceLabelChange: (label: string) => void;
-  onRecalculate: () => void;
+  onEditBirth: () => void;
   onAsk?: (launch: ZiweiFollowUpLaunch) => void;
 };
 
@@ -376,7 +389,7 @@ function ZiweiResultView({
   formData,
   onTabChange,
   onPalaceLabelChange,
-  onRecalculate,
+  onEditBirth,
   onAsk,
 }: ResultViewProps) {
   const palaceAnalyses = useMemo<ZiweiPalaceAnalysis[]>(() => report.palaceAnalysis, [report.palaceAnalysis]);
@@ -386,15 +399,16 @@ function ZiweiResultView({
   const activeAnalysis = palaceAnalyses.find((p) => p.label === activePalaceLabel);
   const hasData = !!chartData;
 
-  // 宫位在非「命理总论」Tab 下被选中时,给总论 Tab 挂未读金点,避免联动无感知
-  const [palaceUnread, setPalaceUnread] = useState(false);
+  // 右栏容器：窄屏（<xl）下点宫格后把解读滚到可见位置
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const handlePalaceSelect = (label: string) => {
-    if (tab !== 'overview') setPalaceUnread(true);
     onPalaceLabelChange(label);
-  };
-  const handleTabChange = (next: PanelTab) => {
-    if (next === 'overview') setPalaceUnread(false);
-    onTabChange(next);
+    // 点宫格的目的就是看这一宫的解读：切回本宫详解，窄屏再把面板滚进视口
+    if (tab !== 'overview') onTabChange('overview');
+    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 1279.98px)').matches) {
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      panelRef.current?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    }
   };
 
   const progressText = chartData
@@ -435,8 +449,8 @@ function ZiweiResultView({
             >
               AI 追问
             </button>
-            <button type="button" onClick={onRecalculate} className={goldBtnClass}>
-              重新排盘
+            <button type="button" onClick={onEditBirth} className={goldBtnClass}>
+              修改生辰
             </button>
           </div>
         </header>
@@ -495,53 +509,23 @@ function ZiweiResultView({
               onSelectPalace={handlePalaceSelect}
             />
 
-            {/* 主体:星盘 + 右侧面板 */}
+            {/* 主体:星盘 + 右侧面板。DOM 顺序为 星盘 → 右栏 → 模块 → 宫断语：
+                窄屏下右栏紧跟星盘（点宫格后 1 屏内见解读），xl 起按显式行列恢复左右分栏 */}
             <div className="grid grid-cols-12 gap-4 sm:gap-6">
-              {/* 左侧:星盘网格 + 模块卡片 */}
-              <div className="col-span-12 xl:col-span-8 flex flex-col gap-6">
-                {/* 星盘网格 */}
+              {/* 星盘网格 */}
+              <div className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-1">
                 <ZiweiPalaceGrid
                   chart={chartData}
                   activePalaceLabel={activePalaceLabel}
                   onPalaceSelect={handlePalaceSelect}
                 />
-
-                {/* 五大模块卡片 */}
-                <div data-testid="ziwei-overview-modules">
-                <ModuleCards
-                  modules={allModules}
-                  palaceAnalyses={palaceAnalyses}
-                  activePalaceLabel={activePalaceLabel}
-                  streaming={false}
-                />
-                </div>
-                {/* 十二宫逐宫断语（十二宫齐全，无需逐宫点击即可阅读） */}
-                <div data-testid="ziwei-palace-analysis" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {palaceAnalyses.map((pa) => (
-                    <article key={pa.label} data-palace={pa.label} className="zw-card p-4">
-                      <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label}宫</h3>
-                      {pa.borrowed && (
-                        <p className="zw-text-3 mt-1 text-xs">空宫借对宫（{pa.borrowed.oppositeLabel}）星曜：{pa.borrowed.stars.join('、')}</p>
-                      )}
-                      <p className="zw-text-2 mt-2 text-xs leading-relaxed">{pa.summary}</p>
-                      {(pa.cautions?.length ?? 0) > 0 && (
-                        <p className="zw-text-warn mt-2 text-xs">需留意：{pa.cautions!.slice(0, 1).join('')}</p>
-                      )}
-                      <ZiweiAskChip
-                        testId="ziwei-palace-ask"
-                        label={`追问${pa.label}`}
-                        onClick={() => onAsk?.({
-                          focusPalace: pa.label,
-                          question: `请重点解读我的${pa.label.endsWith('宫') ? pa.label : `${pa.label}宫`}，结合宫内星曜与四化分析对我的具体影响与建议。`,
-                        })}
-                      />
-                    </article>
-                  ))}
-                </div>
               </div>
 
               {/* 右侧面板(桌面端吸附跟随滚动) */}
-              <div className="col-span-12 xl:col-span-4 xl:self-start xl:sticky xl:top-0">
+              <div
+                ref={panelRef}
+                className="col-span-12 xl:col-span-4 xl:col-start-9 xl:row-start-1 xl:row-span-3 xl:self-start xl:sticky xl:top-0"
+              >
                 <RightPanel
                   tab={tab}
                   activePalaceLabel={activePalaceLabel}
@@ -550,10 +534,42 @@ function ZiweiResultView({
                   timeline={timeline}
                   relations={relations}
                   streaming={false}
-                  palaceUnread={palaceUnread}
-                  onTabChange={handleTabChange}
+                  onTabChange={onTabChange}
                   onAsk={onAsk}
                 />
+              </div>
+
+              {/* 五大模块卡片 */}
+              <div data-testid="ziwei-overview-modules" className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-2">
+                <ModuleCards
+                  modules={allModules}
+                  palaceAnalyses={palaceAnalyses}
+                  activePalaceLabel={activePalaceLabel}
+                  streaming={false}
+                />
+              </div>
+              {/* 十二宫逐宫断语（十二宫齐全，无需逐宫点击即可阅读） */}
+              <div data-testid="ziwei-palace-analysis" className="col-span-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-8 xl:col-start-1 xl:row-start-3">
+                {palaceAnalyses.map((pa) => (
+                  <article key={pa.label} data-palace={pa.label} className="zw-card p-4">
+                    <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label}宫</h3>
+                    {pa.borrowed && (
+                      <p className="zw-text-3 mt-1 text-xs">空宫借对宫（{pa.borrowed.oppositeLabel}）星曜：{pa.borrowed.stars.join('、')}</p>
+                    )}
+                    <p className="zw-text-2 mt-2 text-xs leading-relaxed">{pa.summary}</p>
+                    {(pa.cautions?.length ?? 0) > 0 && (
+                      <p className="zw-text-warn mt-2 text-xs">需留意：{pa.cautions!.slice(0, 1).join('')}</p>
+                    )}
+                    <ZiweiAskChip
+                      testId="ziwei-palace-ask"
+                      label={`追问${pa.label}`}
+                      onClick={() => onAsk?.({
+                        focusPalace: pa.label,
+                        question: `请重点解读我的${pa.label.endsWith('宫') ? pa.label : `${pa.label}宫`}，结合宫内星曜与四化分析对我的具体影响与建议。`,
+                      })}
+                    />
+                  </article>
+                ))}
               </div>
             </div>
 
@@ -913,8 +929,6 @@ type RightPanelProps = {
   timeline: unknown[];
   relations: unknown;
   streaming: boolean;
-  /** 宫位在其他 Tab 下被选中时,给「命理总论」挂未读金点 */
-  palaceUnread: boolean;
   onTabChange: (tab: PanelTab) => void;
   onAsk?: (launch: ZiweiFollowUpLaunch) => void;
 };
@@ -927,10 +941,10 @@ function RightPanel({
   timeline,
   relations,
   streaming,
-  palaceUnread,
   onTabChange,
   onAsk,
 }: RightPanelProps) {
+  const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
   return (
     <section
       className={cn(
@@ -942,19 +956,39 @@ function RightPanel({
     >
       <span className="zw-gold-divider" aria-hidden />
 
-      {/* 鎏金下划线 Tab 栏(替代白底胶囊,修复 data-state 激活态失效问题) */}
+      {/* 鎏金下划线 Tab 栏(替代白底胶囊,修复 data-state 激活态失效问题)；键盘按 WAI-ARIA Tabs 模式支持方向键与 Home/End */}
       <div
         className="flex shrink-0 items-end border-b border-[color:var(--zw-border-subtle)] px-2"
         role="tablist"
+        aria-label="命盘解读"
+        onKeyDown={(e) => {
+          const idx = TAB_OPTIONS.findIndex((o) => o.key === tab);
+          let next = -1;
+          if (e.key === 'ArrowRight') next = (idx + 1) % TAB_OPTIONS.length;
+          else if (e.key === 'ArrowLeft') next = (idx - 1 + TAB_OPTIONS.length) % TAB_OPTIONS.length;
+          else if (e.key === 'Home') next = 0;
+          else if (e.key === 'End') next = TAB_OPTIONS.length - 1;
+          if (next < 0) return;
+          e.preventDefault();
+          const key = TAB_OPTIONS[next].key;
+          onTabChange(key);
+          tabRefs.current[key]?.focus();
+        }}
       >
         {TAB_OPTIONS.map((option) => {
           const active = tab === option.key;
           return (
             <button
               key={option.key}
+              ref={(el) => {
+                tabRefs.current[option.key] = el;
+              }}
+              id={`ziwei-tab-${option.key}`}
               type="button"
               role="tab"
               aria-selected={active}
+              aria-controls="ziwei-right-panel"
+              tabIndex={active ? 0 : -1}
               onClick={() => onTabChange(option.key)}
               className={cn(
                 'relative rounded-t-lg px-3 pb-3 pt-4 font-song text-[13px] font-bold transition-colors duration-200',
@@ -963,16 +997,18 @@ function RightPanel({
               )}
             >
               {option.label}
-              {option.key === 'overview' && palaceUnread && (
-                <span className="zw-unread-dot" aria-label="宫位解析已更新" />
-              )}
               {active && <span className="zw-tab-underline" aria-hidden />}
             </button>
           );
         })}
       </div>
 
-      <div className="custom-scrollbar ziwei-night-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
+      <div
+        id="ziwei-right-panel"
+        role="tabpanel"
+        aria-labelledby={`ziwei-tab-${tab}`}
+        className="custom-scrollbar ziwei-night-scrollbar min-h-0 flex-1 space-y-3 overflow-y-auto p-4 sm:p-5"
+      >
         {tab === 'overview' && (
           <OverviewTab
             activeAnalysis={activeAnalysis}
@@ -1054,7 +1090,7 @@ function OverviewTab({
       <div className="zw-text-gold font-song text-xs font-bold tracking-wide">
         当前宫位 · {activePalaceLabel}
       </div>
-      <div className="zw-text-1 font-song text-base font-bold">AI 紫微格局深度解析</div>
+      <div className="zw-text-1 font-song text-base font-bold">紫微格局深度解析</div>
 
       <details open className={cn(detailPanelClass, 'border-l-4 border-l-emerald-400')}>
         <summary className={cn(summaryClass, 'zw-text-pos')}>宫位概述</summary>
@@ -1867,8 +1903,8 @@ function Disclaimer() {
   return (
     <div className={cn(panelClass, 'mt-8 p-5 text-center')}>
       <p className="zw-text-3 mx-auto max-w-2xl text-xs leading-relaxed">
-        本网站基于传统紫微斗数理论与 AI
-        大模型生成内容，仅供娱乐消遣之用。命运掌握在自己手中，人生的成败取决于个人的选择和努力。请理性看待，切勿迷信。本网站不提供医疗、法律、投资等专业领域的决策建议。
+        本报告首屏解读基于传统紫微斗数理论与本地断语库生成；主动发起的命理顾问追问由 AI
+        大模型生成。内容仅供自我探索与娱乐参考，请理性看待，切勿迷信。本网站不提供医疗、法律、投资等专业领域的决策建议。
       </p>
     </div>
   );

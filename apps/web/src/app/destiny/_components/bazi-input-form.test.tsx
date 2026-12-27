@@ -165,3 +165,88 @@ describe('BaziInputForm 出生地必须从列表选定（US-6 / 工单 02）', (
   });
 
 });
+
+describe('BaziInputForm 提交提示与无障碍关联', () => {
+  it('按钮禁用时在下方说明缺什么，且 aria-describedby 指向该提示', () => {
+    const { button } = setupForm({ name: '', location: { name: '', lat: null, lon: null } });
+    expect(button).toBeDisabled();
+    const hintId = button.getAttribute('aria-describedby');
+    expect(hintId).toMatch(/submit-hint$/);
+    expect(document.getElementById(hintId!)).toHaveTextContent('请填写姓名和出生地点后再开始测算');
+  });
+
+  it('只缺姓名 / 只缺地点 / 地点未点选，各自给出对应提示', () => {
+    setupForm({ name: '   ' });
+    expect(screen.getByText('请填写姓名后再开始测算')).toBeInTheDocument();
+    cleanup();
+
+    setupForm({ location: { name: '', lat: null, lon: null } }, false);
+    expect(screen.getByText('请填写出生地点后再开始测算')).toBeInTheDocument();
+    cleanup();
+
+    setupForm({ location: { name: '北京市', lat: null, lon: null } });
+    // 城市区的警示与提交提示是同一句话
+    expect(screen.getAllByText('请从城市列表中点选一个城市，以获取经纬度用于真太阳时校准')).toHaveLength(2);
+  });
+
+  it('可提交时提示为空且按钮不挂 aria-describedby', () => {
+    const { button } = setupForm();
+    expect(button).toBeEnabled();
+    expect(button.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('姓名、年月日时分与城市触发器都有可访问名；两个表单同时挂载时 id 不重复', () => {
+    render(
+      <>
+        <BaziInputForm
+          value={createDefaultBaziFormData()}
+          submitting={false}
+          error={null}
+          fieldErrors={{}}
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          onReset={vi.fn()}
+        />
+        <BaziInputForm
+          value={createDefaultBaziFormData()}
+          submitting={false}
+          error={null}
+          fieldErrors={{}}
+          onChange={vi.fn()}
+          onSubmit={vi.fn()}
+          onReset={vi.fn()}
+        />
+      </>
+    );
+    const names = screen.getAllByLabelText('姓名') as HTMLInputElement[];
+    expect(names).toHaveLength(2);
+    expect(new Set(names.map((el) => el.id)).size).toBe(2);
+    for (const label of ['年', '月', '日', '时', '分', '城市或地区']) {
+      expect(screen.getAllByLabelText(label)).toHaveLength(2);
+    }
+  });
+
+  it('字段错误标 aria-invalid 并由 aria-describedby 指向错误文案', () => {
+    render(
+      <BaziInputForm
+        value={{ ...createDefaultBaziFormData(), name: '张三' }}
+        submitting={false}
+        error={null}
+        fieldErrors={{ name: '姓名有误' }}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+      />
+    );
+    const input = screen.getByLabelText('姓名');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+    expect(document.getElementById(input.getAttribute('aria-describedby')!)).toHaveTextContent('姓名有误');
+  });
+
+  it('城市搜索无结果时提示改用城市简称', () => {
+    setupForm();
+    fireEvent.click(screen.getByLabelText('城市或地区'));
+    fireEvent.change(screen.getByPlaceholderText(/输入城市或地区名称/), { target: { value: '不存在的地方xyz' } });
+    expect(screen.getByText('未找到匹配城市，试试输入城市简称（如「北京」「上海」）')).toBeInTheDocument();
+  });
+});

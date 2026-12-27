@@ -123,10 +123,14 @@ describe('紫微追问接口（/api/destiny/copilot discipline=ziwei）', () => 
     expect(contents[5]).toContain('用户本轮聚焦宫位】财帛');
     expect(contents[5]).toContain('用户本轮聚焦流年】2027');
     expect(contents[5]).toContain('用户问题：这一年适合谈合作吗');
+    expect(contents[5].startsWith('【时间锚点】')).toBe(true);
 
-    // 不指定聚焦时最新消息不含聚焦展开
+    // 不指定聚焦时最新消息不含聚焦展开，但带时间锚点
     await POST(makeReq({ discipline: 'ziwei', birth, question: '随便聊聊' }));
-    expect(state.lastMessages.at(-1)?.content).toBe('随便聊聊');
+    const plain = state.lastMessages.at(-1)?.content ?? '';
+    expect(plain).toContain('【时间锚点】');
+    expect(plain).toContain('用户问题：随便聊聊');
+    expect(plain).not.toContain('聚焦');
   });
 
   it('超限参数返回 400 且不预留配额：超 1000 字问题、超 20 条历史、超 4000 字单条历史', async () => {

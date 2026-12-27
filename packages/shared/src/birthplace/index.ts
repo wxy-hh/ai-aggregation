@@ -41,7 +41,8 @@ const POPULAR_NAMES = [
  * 搜索出生城市。
  * - scope='china'（默认）：只返回中国大陆、香港、澳门、台湾城市，不返回海外城市。
  * - scope='all'：包含星座可用的海外城市。
- * 支持中文名/全名包含匹配（自动忽略末尾「市」后缀）与拼音/英文别名前缀匹配。
+ * 支持中文名/全名包含匹配（自动忽略末尾「市」后缀）与拼音/英文别名前缀匹配；
+ * 严格匹配一个都没有时走宽松兜底（「北京东城」「北京 东城」→ 北京市北京城区东城区）。
  */
 export function searchBirthplaces(
   query: string,
@@ -75,7 +76,40 @@ export function searchBirthplaces(
     }
     if (matches.length >= limit) break;
   }
+  // 3. 宽松兜底：严格匹配一个都没有时才启用，避免稀释精确结果
+  if (matches.length === 0) {
+    const loose = normalizeLoose(raw);
+    for (const p of pool) {
+      if (isLooseMatch(loose, p.fullName)) {
+        matches.push(p);
+        if (matches.length >= limit) break;
+      }
+    }
+  }
   return matches;
+}
+
+const ADMIN_WORD_RE = /(特别行政区|自治州|自治区|自治县|地区|省|市|区|县)/g;
+
+/** 去掉行政后缀与空白，供宽松匹配使用 */
+function normalizeLoose(text: string): string {
+  return text.toLowerCase().replace(ADMIN_WORD_RE, '').replace(/\s+/g, '');
+}
+
+/**
+ * 宽松匹配：query 的字符按顺序出现在 fullName 中，且开头两字连续。
+ * 开头连续这一条用来挡住「京东」误命中「北京东城区」这类乱序结果。
+ */
+function isLooseMatch(query: string, fullName: string): boolean {
+  if (query.length < 2) return false;
+  const target = normalizeLoose(fullName);
+  if (!target.includes(query.slice(0, 2))) return false;
+  let i = 0;
+  for (const ch of target) {
+    if (ch === query[i]) i += 1;
+    if (i === query.length) return true;
+  }
+  return false;
 }
 
 export function getPopularBirthplaces(): Birthplace[] {

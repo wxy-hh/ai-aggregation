@@ -87,6 +87,14 @@ function reset(): void {
   useDestinyWorkspaceStore.getState().resetWorkspace('ziwei');
 }
 
+/** 从结果页回到表单修改生辰：中止在途请求，保留已填生辰，丢弃当前报告 */
+function backToForm(): void {
+  latestAbortController?.abort();
+  latestAbortController = null;
+  latestRunId += 1;
+  useDestinyWorkspaceStore.getState().returnZiweiToForm();
+}
+
 /**
  * 从历史档案恢复紫微工作区。
  * 只接受 schemaVersion === 2 的新版记录；旧版或不存在记录返回 false，由调用方回到表单并清 URL。
@@ -131,5 +139,6 @@ export const ziweiSession = {
   start,
   cancel,
   reset,
+  backToForm,
   restoreFromHistory,
 };

@@ -16,6 +16,19 @@ function sseResponse(chunks: string[]) {
   return new Response(text, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 }
 
+/** 先吐一段后保持连接；signal abort 时让 reader.read() 抛 AbortError（模拟真实 fetch 的中断行为） */
+function streamingResponse(signal: AbortSignal | null, firstChunk: string) {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'text-delta', text: firstChunk })}\n\n`));
+      signal?.addEventListener('abort', () => {
+        controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+      });
+    },
+  });
+  return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+}
+
 afterEach(cleanup);
 
 describe('ZiweiFollowUpDrawer（紫微结果页追问抽屉）', () => {
@@ -174,7 +187,7 @@ describe('drawer 精确边界：q.length>1000、sending 并发锁与 20 条历�
 describe('drawer sending 状态精确断言（击杀 setSending 与 sendingRef 变异）', () => {
   beforeEach(() => mocks.authFetch.mockReset());
 
-  it('请求未结束前预设按钮与发送按钮 disabled 为 true；sendingRef 拦截同 tick 第二次发送', async () => {
+  it('请求未结束前预设按钮 disabled、发送按钮换成可点的「停止生成」；sendingRef 拦截同 tick 第二次发送', async () => {
     let release!: (r: Response) => void;
     mocks.authFetch.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
     render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
@@ -192,12 +205,155 @@ describe('drawer sending 状态精确断言（击杀 setSending 与 sendingRef �
     await waitFor(() => expect(mocks.authFetch).toHaveBeenCalledTimes(1));
     const presetBtn = screen.getAllByTestId('ziwei-follow-up-preset')[0] as HTMLButtonElement;
     await waitFor(() => expect(presetBtn.disabled).toBe(true));
-    const input = screen.getByLabelText('输入紫微追问问题') as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: '中途输入' } });
-    expect((screen.getByRole('button', { name: /发送/ }) as HTMLButtonElement).disabled).toBe(true);
+    // 生成中：发送按钮被「停止生成」取代，且停止按钮可点（不是 disabled）
+    expect(screen.queryByRole('button', { name: /发送/ })).toBeNull();
+    expect((screen.getByRole('button', { name: '停止生成' }) as HTMLButtonElement).disabled).toBe(false);
 
     release(sseResponse(['完成']));
     await waitFor(() => expect(presetBtn.disabled).toBe(false));
+    expect(screen.queryByRole('button', { name: '停止生成' })).toBeNull();
+    expect(screen.getByRole('button', { name: /发送/ })).not.toBeNull();
+  });
+});
+
+describe('追问回答排版、停止生成与聚焦徽标', () => {
+  beforeEach(() => {
+    mocks.authFetch.mockReset();
+    mocks.addItem.mockReset();
+  });
+
+  it('助手回答按 Markdown 渲染：加粗与列表成标签、不出现字面 **；原始 HTML 不执行；用户气泡保持纯文本', async () => {
+    mocks.authFetch.mockImplementation(() =>
+      Promise.resolve(sseResponse(['## 标题\n\n- **重点**\n\n<img src=x onerror="window.__x=1">']))
+    );
+    render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    const input = screen.getByLabelText('输入紫微追问问题');
+    fireEvent.change(input, { target: { value: '**用户原话**' } });
+    fireEvent.click(screen.getByRole('button', { name: /发送/ }));
+
+    const userBubble = screen.getByTestId('ziwei-follow-up-user');
+    expect(userBubble.textContent).toBe('**用户原话**');
+    expect(userBubble.querySelector('strong')).toBeNull();
+
+    const bubble = (await screen.findAllByTestId('ziwei-follow-up-assistant'))[0];
+    await waitFor(() => expect(bubble.querySelector('strong')).not.toBeNull());
+    expect(bubble.querySelector('strong')?.textContent).toBe('重点');
+    expect(bubble.querySelector('ul li')).not.toBeNull();
+    expect(bubble.textContent).not.toContain('**');
+    expect(bubble.textContent).not.toContain('##');
+    expect(bubble.querySelector('img')).toBeNull();
+    expect(bubble.textContent).toContain('<img');
+  });
+
+  it('生成中点「停止生成」：请求被 abort，已生成文字保留并标注「已停止生成」', async () => {
+    let capturedSignal!: AbortSignal | null;
+    mocks.authFetch.mockImplementation((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? null;
+      return Promise.resolve(streamingResponse(capturedSignal, '半句'));
+    });
+    render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    fireEvent.click(screen.getAllByTestId('ziwei-follow-up-preset')[0]);
+
+    await screen.findByRole('button', { name: '停止生成' });
+    const bubble = screen.getByTestId('ziwei-follow-up-assistant');
+    await waitFor(() => expect(bubble.textContent).toContain('半句'));
+    fireEvent.click(screen.getByRole('button', { name: '停止生成' }));
+
+    await waitFor(() => expect(capturedSignal!.aborted).toBe(true));
+    expect((await screen.findAllByText('已停止生成')).length).toBeGreaterThan(0);
+    expect(screen.getByTestId('ziwei-follow-up-assistant').textContent).toContain('半句');
+    expect(screen.queryByRole('button', { name: '停止生成' })).toBeNull();
+    expect(screen.getByRole('button', { name: /发送/ })).not.toBeNull();
+  });
+
+  it('一个字都没生成就停止：移除空气泡并提示「已停止生成」', async () => {
+    mocks.authFetch.mockImplementation(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+        })
+    );
+    render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    fireEvent.click(screen.getAllByTestId('ziwei-follow-up-preset')[0]);
+    await screen.findByRole('button', { name: '停止生成' });
+    fireEvent.click(screen.getByRole('button', { name: '停止生成' }));
+
+    expect((await screen.findAllByText('已停止生成')).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('ziwei-follow-up-assistant')).toBeNull();
+    expect(screen.getByTestId('ziwei-follow-up-user')).not.toBeNull();
+  });
+
+  it('流式中途收到 error 事件：展示中文错误，部分文字结束流式态（不留光标）', async () => {
+    const errStream = `data: ${JSON.stringify({ type: 'text-delta', text: '半截' })}\n\ndata: ${JSON.stringify({ type: 'error', error: '模型服务暂时不可用，请稍后重试' })}\n\ndata: ${JSON.stringify({ type: 'done' })}\n\n`;
+    mocks.authFetch.mockResolvedValueOnce(new Response(errStream, { status: 200 }));
+    render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    fireEvent.click(screen.getAllByTestId('ziwei-follow-up-preset')[2]);
+    expect((await screen.findAllByText('模型服务暂时不可用，请稍后重试')).length).toBeGreaterThan(0);
+    const bubble = screen.getByTestId('ziwei-follow-up-assistant');
+    expect(bubble.textContent).toContain('半截');
+    expect(bubble.querySelector('.animate-pulse')).toBeNull();
+  });
+
+  it('流式中途加粗只到一半时不露出字面 **；闭合后渲染为加粗', async () => {
+    let push!: (text: string) => void;
+    let close!: () => void;
+    mocks.authFetch.mockImplementation(() => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          push = (t) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'text-delta', text: t })}\n\n`));
+          close = () => {
+            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`));
+            controller.close();
+          };
+        },
+      });
+      return Promise.resolve(new Response(stream, { status: 200 }));
+    });
+    render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    fireEvent.click(screen.getAllByTestId('ziwei-follow-up-preset')[0]);
+    await screen.findByRole('button', { name: '停止生成' });
+
+    push('结论：**重点');
+    const bubble = screen.getByTestId('ziwei-follow-up-assistant');
+    await waitFor(() => expect(bubble.textContent).toBe('结论：重点'));
+    expect(bubble.textContent).not.toContain('**');
+    expect(bubble.querySelector('strong')).toBeNull();
+
+    push('**收尾');
+    await waitFor(() => expect(bubble.querySelector('strong')?.textContent).toBe('重点'));
+    expect(bubble.textContent).not.toContain('**');
+
+    close();
+    await waitFor(() => expect(screen.getByRole('button', { name: /发送/ })).not.toBeNull());
+  });
+
+  it('聚焦徽标只跟随带聚焦的那条问题；未发问前不显示', async () => {
+    mocks.authFetch.mockImplementation(() => Promise.resolve(sseResponse(['答：', '星盘建议。'])));
+    const { rerender } = render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    expect(screen.queryByTestId('ziwei-follow-up-focus-badge')).toBeNull();
+
+    rerender(
+      <ZiweiFollowUpDrawer
+        open
+        onOpenChange={() => {}}
+        formData={createDefaultBaziFormData()}
+        launch={{ question: '解读财帛宫', focusPalace: '财帛' }}
+      />
+    );
+    await waitFor(() => expect(mocks.authFetch).toHaveBeenCalledTimes(1));
+    await screen.findAllByText('答：星盘建议。');
+    expect(screen.getAllByTestId('ziwei-follow-up-focus-badge')).toHaveLength(1);
+    expect(screen.getByTestId('ziwei-follow-up-focus-badge').textContent).toContain('财帛');
+
+    const input = screen.getByLabelText('输入紫微追问问题');
+    fireEvent.change(input, { target: { value: '手打问题' } });
+    fireEvent.click(screen.getByRole('button', { name: /发送/ }));
+    await waitFor(() => expect(mocks.authFetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getAllByTestId('ziwei-follow-up-user')).toHaveLength(2));
+    // 手打问题不带聚焦：徽标仍只有一条，且属于第一条问题
+    expect(screen.getAllByTestId('ziwei-follow-up-focus-badge')).toHaveLength(1);
+    const secondBody = JSON.parse((mocks.authFetch.mock.calls[1][1] as { body: string }).body);
+    expect(secondBody.focusPalace).toBeUndefined();
   });
 });
 

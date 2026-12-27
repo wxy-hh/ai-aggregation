@@ -286,6 +286,8 @@ type DestinyWorkspaceStore = DestinyWorkspaceCacheState & {
   failZiweiSession: (message: string, kind: ZiweiErrorKind) => void;
   /** 紫微：安静取消（仅释放运行时标志，绝不写入 error） */
   abortZiweiSession: () => void;
+  /** 紫微：从结果页回到表单修改生辰（保留已填生辰，丢弃当前报告） */
+  returnZiweiToForm: () => void;
   /** 紫微：从历史记录无损恢复工作区 */
   restoreZiweiWorkspace: (payload: RestoreZiweiWorkspacePayload) => void;
   /** 发起全新测算或重试真值：进入加载仪式态并重置解读为待就绪 */
@@ -765,6 +767,25 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             blockingLoading: false,
             error: null,
             errorKind: null,
+          },
+        })),
+
+      // 紫微：回到表单修改生辰。保留 formData，丢弃当前报告；hasResult 置 false 后，
+      // 切到别的学科再切回时 restoreWorkspace 仍停在表单，不会把用户拉回已放弃的报告
+      returnZiweiToForm: () =>
+        set((state) => ({
+          ...state,
+          ziwei: {
+            ...state.ziwei,
+            step: 'form',
+            lastView: 'form',
+            hasResult: false,
+            blockingLoading: false,
+            error: null,
+            errorKind: null,
+            report: null,
+            chartData: null,
+            fieldErrors: {},
           },
         })),
 

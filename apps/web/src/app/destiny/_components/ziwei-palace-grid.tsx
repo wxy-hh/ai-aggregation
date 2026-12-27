@@ -561,10 +561,7 @@ function PalaceCard({
   }
 
   return (
-    <button
-      type="button"
-      ref={(el) => registerRef(palace.name, el)}
-      onClick={onClick}
+    <article
       className={[
         !isMobile && GRID_AREAS[index],
         'min-h-[140px] sm:min-h-0 flex flex-col justify-between',
@@ -575,12 +572,21 @@ function PalaceCard({
       ].join(' ')}
       style={{ animation: animList.join(', ') }}
     >
+      {/* 整卡点击：兄弟节点透明按钮（DESIGN §8.3），内容层不拦截点击；焦点环画在按钮上，不受卡片光晕动画影响 */}
+      <button
+        type="button"
+        ref={(el) => registerRef(palace.name, el)}
+        onClick={onClick}
+        aria-pressed={isActive}
+        aria-label={`查看${palace.name}解读`}
+        className="absolute inset-0 z-0 rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[color:var(--zw-violet)]"
+      />
       <span
         className={isRelated && !isActive ? 'zw-card-divider-gold' : 'zw-card-divider'}
         aria-hidden
       />
       {/* 顶部:天干 + 宫位名 + 标签 + 四化 + 来因 */}
-      <div className="relative">
+      <div className="relative z-10 pointer-events-none">
         {/* 第一行:天干 + 宫位名 + 各种徽章 */}
         <div className="flex items-center gap-1.5 flex-wrap">
           {/* 天干(五行色) */}
@@ -597,21 +603,20 @@ function PalaceCard({
               aria-hidden
             />
             {isMing && <Crown className="zw-text-gold h-3.5 w-3.5" strokeWidth={2} />}
-            <GlossaryTooltip term={palace.name} chartData={chart} side="right">
-              <span
-                className={`font-song font-bold ${
-                  isMing || (isRelated && !isActive) ? 'zw-text-gold-soft' : 'zw-text-1b'
-                }`}
-              >
-                {palace.name}
-              </span>
-            </GlossaryTooltip>
+            {/* 宫位名纯展示：词条解释收口到右栏与主星入口，避免宫卡内多处可点区域互相干扰 */}
+            <span
+              className={`font-song font-bold ${
+                isMing || (isRelated && !isActive) ? 'zw-text-gold-soft' : 'zw-text-1b'
+              }`}
+            >
+              {palace.name}
+            </span>
           </span>
 
           {/* 身宫标签 */}
           {isShen && (
             <span className="zw-text-gold rounded-md border border-[color:var(--zw-gold-a40)] bg-[color:var(--zw-gold-a10)] px-1 py-px font-song text-[10px] font-bold">
-              <GlossaryTooltip term="身宫" chartData={chart}>身宫</GlossaryTooltip>
+              身宫
             </span>
           )}
 
@@ -638,10 +643,15 @@ function PalaceCard({
         {/* 主星大字(宋体) */}
         <div className={`mt-1 break-words font-song text-lg font-bold leading-tight tracking-tight sm:text-xl ${starColorClass}`}>
           {hasMainStar ? (
-            <GlossaryTooltip term={dominantStar!.name} chartData={chart} side="right">
-              <span className="cursor-help border-b border-dotted border-[color:var(--zw-gold-a30)]">
-                {dominantStar!.name}
-              </span>
+            /* 每张卡只保留主星一个词条入口：真按钮，键盘可达，点击不再冒泡改选宫位 */
+            <GlossaryTooltip
+              term={dominantStar!.name}
+              chartData={chart}
+              side="right"
+              trigger="button"
+              triggerClassName="pointer-events-auto"
+            >
+              {dominantStar!.name}
             </GlossaryTooltip>
           ) : (
             <span className="zw-text-4 text-base font-medium italic">
@@ -664,9 +674,7 @@ function PalaceCard({
           <div className="zw-text-2b mt-0.5 break-words text-[10px] leading-snug line-clamp-1">
             {mainStars.slice(1, 3).map((s) => (
               <span key={s.name} className="mr-1.5">
-                <GlossaryTooltip term={s.name} chartData={chart} side="right">
-                  <span className="cursor-help border-b border-dotted border-[color:var(--zw-border-15)]">{s.name}</span>
-                </GlossaryTooltip>
+                {s.name}
                 {s.brightness && (
                   <span className={`text-[8px] ${getBrightnessColor(s.brightness)}`}>[{s.brightness}]</span>
                 )}
@@ -701,7 +709,7 @@ function PalaceCard({
       </div>
 
       {/* 底部:地支 + 大限年龄 */}
-      <div className="mt-2 flex items-center justify-between gap-2">
+      <div className="relative z-10 pointer-events-none mt-2 flex items-center justify-between gap-2">
         <span className="zw-text-2b font-song text-xs font-medium">
           {palace.earthlyBranch}
         </span>
@@ -718,7 +726,7 @@ function PalaceCard({
           )}
         </span>
       </div>
-    </button>
+    </article>
   );
 }
 

@@ -44,3 +44,24 @@ describe('DstSwitch 边界输入', () => {
     expect(sw.getAttribute('data-state')).toBe('unchecked');
   });
 });
+
+describe('DstSwitch 实际排盘时刻提示', () => {
+  afterEach(cleanup);
+
+  it('开关开启时提示按扣减 1 小时后的时刻排盘；关闭后不提示', () => {
+    const { rerender } = render(
+      <DstSwitch year={1988} month={7} day={1} hour="10" minute="30" onChange={() => {}} />
+    );
+    expect(screen.getByText(/提交时将按/).textContent).toContain('09:30（10:30 扣减 1 小时）');
+
+    rerender(
+      <DstSwitch year={1988} month={7} day={1} hour="10" minute="30" isStandardTime onChange={() => {}} />
+    );
+    expect(screen.queryByText(/提交时将按/)).toBeNull();
+  });
+
+  it('跨零点：00:30 扣减后显示 23:30', () => {
+    render(<DstSwitch year={1988} month={7} day={1} hour="0" minute="30" onChange={() => {}} />);
+    expect(screen.getByText(/提交时将按/).textContent).toContain('23:30（00:30 扣减 1 小时）');
+  });
+});

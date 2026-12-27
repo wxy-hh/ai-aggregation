@@ -504,6 +504,33 @@
   background: var(--zw-detail-bg);
   padding: 1rem;
 }
+/* 折叠面板 summary：隐藏原生三角，统一在右侧自绘箭头，展开时翻转 */
+.zw-detail > summary {
+  list-style: none;
+}
+.zw-detail > summary::-webkit-details-marker {
+  display: none;
+}
+.zw-detail > summary::after {
+  content: '';
+  float: right;
+  width: 0.4rem;
+  height: 0.4rem;
+  margin-top: 0.3em;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  opacity: 0.55;
+  transform: rotate(45deg);
+  transition: transform 0.2s;
+}
+.zw-detail[open] > summary::after {
+  transform: rotate(-135deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .zw-detail > summary::after {
+    transition: none;
+  }
+}
 
 /* 鎏金主按钮 */
 .zw-gold-btn {
@@ -535,6 +562,27 @@
 .zw-gold-btn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--zw-gold-a60);
+}
+
+/* 追问抽屉：用户气泡（深紫底白字；昼夜同色，白字对比 ≥7:1，夜幕的 --zw-violet 太浅不能用） */
+.zw-bubble-user {
+  background-color: #6d28d9;
+  color: #ffffff;
+}
+
+/* 一键追问胶囊（宫位卡 / 流年卡），随昼夜令牌切换 */
+.zw-ask-chip {
+  border: 1px solid var(--zw-violet-a40);
+  background: var(--zw-violet-a10);
+  color: var(--zw-violet-soft);
+  transition: all 0.2s;
+}
+.zw-ask-chip:hover {
+  background: var(--zw-violet-a15);
+}
+.zw-ask-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--zw-violet-a50);
 }
 
 /* 鎏金顶部切线（强/弱两档） */

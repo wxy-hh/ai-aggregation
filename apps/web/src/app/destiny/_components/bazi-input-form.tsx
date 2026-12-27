@@ -89,7 +89,8 @@ const primaryBtnClass = cn(
   'transition-[background-color,border-color,box-shadow,transform] duration-200 ease-out',
   'hover:shadow-[0_12px_20px_-8px_rgba(59,130,246,0.25)]',
   'active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950',
-  'disabled:opacity-40 disabled:pointer-events-none'
+  // 禁用态：实底灰 + 深灰字（各自对比达标），不再整钮半透明成看不出字形的「幽灵按钮」
+  'disabled:pointer-events-none disabled:bg-none disabled:bg-slate-200 disabled:text-slate-600 disabled:opacity-100 disabled:shadow-none dark:disabled:bg-slate-800 dark:disabled:text-slate-400'
 );
 
 const secondaryBtnClass = cn(
@@ -154,6 +155,25 @@ export function BaziInputForm({
     : cityQueryEdited
       ? '出生地已改动，请在城市列表中重新选定后再测算（用于经纬度校正）'
       : '';
+  // 提交按钮禁用时说明缺什么（常驻文字，不依赖 hover）
+  const submitHint = canSubmit
+    ? ''
+    : nameLength === 0
+      ? locationLength === 0
+        ? '请填写姓名和出生地点后再开始测算'
+        : '请填写姓名后再开始测算'
+      : mustSelectCity
+        ? locationHint
+        : '请填写出生地点后再开始测算';
+  const nameId = `${instanceId}-name`;
+  const yearLabelId = `${instanceId}-year-label`;
+  const monthLabelId = `${instanceId}-month-label`;
+  const dayLabelId = `${instanceId}-day-label`;
+  const hourLabelId = `${instanceId}-hour-label`;
+  const minuteLabelId = `${instanceId}-minute-label`;
+  const cityLabelId = `${instanceId}-city-label`;
+  const cityHintId = `${instanceId}-city-hint`;
+  const submitHintId = `${instanceId}-submit-hint`;
 
   // 农历闰月检测
   const leapMonth = useMemo(() => {
@@ -229,18 +249,20 @@ export function BaziInputForm({
           </h3>
           <div className="mt-4 space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="bazi-name" className={labelClass}>
+              <Label htmlFor={nameId} className={labelClass}>
                 姓名
               </Label>
               <Input
-                id="bazi-name"
+                id={nameId}
                 value={value.name}
                 onChange={(e) => onChange('name', e.target.value)}
                 placeholder="请输入您的姓名"
                 className={inputClass}
                 disabled={submitting}
+                aria-invalid={Boolean(fieldErrors.name)}
+                aria-describedby={fieldErrors.name ? `${nameId}-error` : undefined}
               />
-              {fieldErrors.name && <p className="text-xs text-rose-500">{fieldErrors.name}</p>}
+              {fieldErrors.name && <p id={`${nameId}-error`} className="text-xs text-rose-500">{fieldErrors.name}</p>}
             </div>
 
             <div className="space-y-2">
@@ -339,13 +361,13 @@ export function BaziInputForm({
 
             <div className="grid grid-cols-3 gap-3">
               <div className="space-y-2">
-                <Label className={labelClass}>年</Label>
+                <Label id={yearLabelId} className={labelClass}>年</Label>
                 <Select
                   value={String(value.birthDate.year)}
                   onValueChange={(next) => handleYearChange(Number(next))}
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass}>
+                  <SelectTrigger className={inputClass} aria-labelledby={yearLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -359,13 +381,13 @@ export function BaziInputForm({
               </div>
 
               <div className="space-y-2">
-                <Label className={labelClass}>月</Label>
+                <Label id={monthLabelId} className={labelClass}>月</Label>
                 <Select
                   value={String(value.birthDate.month)}
                   onValueChange={(next) => handleMonthChange(Number(next))}
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass}>
+                  <SelectTrigger className={inputClass} aria-labelledby={monthLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -379,7 +401,7 @@ export function BaziInputForm({
               </div>
 
               <div className="space-y-2">
-                <Label className={labelClass}>日</Label>
+                <Label id={dayLabelId} className={labelClass}>日</Label>
                 <Select
                   value={String(value.birthDate.day)}
                   onValueChange={(next) =>
@@ -387,7 +409,7 @@ export function BaziInputForm({
                   }
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass}>
+                  <SelectTrigger className={inputClass} aria-labelledby={dayLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -435,7 +457,7 @@ export function BaziInputForm({
           <div className="mt-4 space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
-                <Label className={labelClass}>时</Label>
+                <Label id={hourLabelId} className={labelClass}>时</Label>
                 <Select
                   value={value.birthTime.hour}
                   onValueChange={(next) =>
@@ -443,7 +465,7 @@ export function BaziInputForm({
                   }
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass}>
+                  <SelectTrigger className={inputClass} aria-labelledby={hourLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -457,7 +479,7 @@ export function BaziInputForm({
               </div>
 
               <div className="space-y-2">
-                <Label className={labelClass}>分</Label>
+                <Label id={minuteLabelId} className={labelClass}>分</Label>
                 <Select
                   value={value.birthTime.minute}
                   onValueChange={(next) =>
@@ -465,7 +487,7 @@ export function BaziInputForm({
                   }
                   disabled={submitting}
                 >
-                  <SelectTrigger className={inputClass}>
+                  <SelectTrigger className={inputClass} aria-labelledby={minuteLabelId}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentClass}>
@@ -505,13 +527,16 @@ export function BaziInputForm({
           </h3>
           <div className="mt-4 space-y-4">
             <div className="space-y-2">
-              <Label className={labelClass}>城市或地区</Label>
+              <Label id={cityLabelId} className={labelClass}>城市或地区</Label>
               <Popover open={cityPopoverOpen} onOpenChange={setCityPopoverOpen}>
                 <PopoverTrigger asChild>
                   <Button
                     variant="outline"
                     role="combobox"
                     aria-expanded={cityPopoverOpen}
+                    aria-labelledby={cityLabelId}
+                    aria-describedby={cityHintId}
+                    aria-invalid={Boolean(fieldErrors.location) || mustSelectCity}
                     className={cn(
                       'h-11 w-full justify-between font-normal',
                       inputClass,
@@ -580,8 +605,8 @@ export function BaziInputForm({
                           );
                         })
                       ) : (
-                        <p className="px-3 py-6 text-center text-sm text-slate-400">
-                          未找到匹配的城市
+                        <p className="px-3 py-6 text-center text-sm text-slate-500 dark:text-slate-400">
+                          未找到匹配城市，试试输入城市简称（如「北京」「上海」）
                         </p>
                       )}
                     </div>
@@ -589,13 +614,13 @@ export function BaziInputForm({
                 </PopoverContent>
               </Popover>
               {mustSelectCity ? (
-                <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-300">
+                <p id={cityHintId} role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-300">
                   {locationHint}
                 </p>
               ) : fieldErrors.location ? (
-                <p className="text-xs text-rose-500">{fieldErrors.location}</p>
+                <p id={cityHintId} className="text-xs text-rose-500">{fieldErrors.location}</p>
               ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p id={cityHintId} className="text-xs text-slate-500 dark:text-slate-400">
                   {hasExactLocation
                     ? `坐标 ${value.location.lat?.toFixed(2)}, ${value.location.lon?.toFixed(2)}`
                     : '输入城市名称搜索，用于真太阳时校准'}
@@ -613,7 +638,13 @@ export function BaziInputForm({
       )}
 
       <div className="mt-6 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
-        <Button type="button" className={primaryBtnClass} onClick={onSubmit} disabled={submitting || !canSubmit}>
+        <Button
+          type="button"
+          className={primaryBtnClass}
+          onClick={onSubmit}
+          disabled={submitting || !canSubmit}
+          aria-describedby={!canSubmit ? submitHintId : undefined}
+        >
           <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-white/20" aria-hidden />
           {submitting ? '测算中...' : '开始测算'}
         </Button>
@@ -628,6 +659,10 @@ export function BaziInputForm({
           重置表单
         </Button>
       </div>
+
+      <p id={submitHintId} className="mt-2 min-h-4 text-center text-xs text-slate-500 dark:text-slate-400">
+        {submitHint}
+      </p>
 
       <p className="mt-4 text-center text-xs text-slate-500 dark:text-slate-400">
         您的出生信息仅用于本地排盘与命理顾问追问，我们不会向第三方泄露

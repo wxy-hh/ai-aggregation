@@ -38,6 +38,14 @@ export interface SettingsState {
     setThinkingMode: (enabled: boolean) => void;
     toggleThinkingMode: () => void;
 
+    /**
+     * 页面级「强制亮色」覆盖（不持久化）。紫微结果页在全局暗色下手动切到白昼时置真：
+     * 整页（含环境底与全局 chrome）按亮色渲染，离开该页后恢复跟随全局设置。
+     * 只影响 DOM 上的 dark 类，不改用户的主题设置本身。
+     */
+    pageLightOverride: boolean;
+    setPageLightOverride: (override: boolean) => void;
+
     // 内部方法
     _initializeTheme: () => void;
     _applyTheme: (resolvedTheme: 'light' | 'dark') => void;
@@ -86,6 +94,7 @@ export const useSettingsStore = create<SettingsState>()(
             fontSize: 'medium',
             agentModeEnabled: false,
             thinkingModeEnabled: false,
+            pageLightOverride: false,
 
             // 设置主题
             setTheme: (theme) => {
@@ -156,11 +165,18 @@ export const useSettingsStore = create<SettingsState>()(
                 }
             },
 
+            // 页面级强制亮色覆盖：只摘掉 DOM 上的 dark 类，不改用户的主题设置
+            setPageLightOverride: (override) => {
+                if (get().pageLightOverride === override) return;
+                set({ pageLightOverride: override });
+                get()._applyTheme(get().resolvedTheme);
+            },
+
             // 应用主题到 DOM
             _applyTheme: (resolvedTheme) => {
                 if (typeof document === 'undefined') return;
 
-                if (resolvedTheme === 'dark') {
+                if (resolvedTheme === 'dark' && !get().pageLightOverride) {
                     document.documentElement.classList.add('dark');
                 } else {
                     document.documentElement.classList.remove('dark');

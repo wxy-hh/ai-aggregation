@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import { ZiweiPalaceGrid } from './ziwei-palace-grid';
 import type { ZiweiChartData } from '@/app/destiny/_components/types';
 
@@ -56,7 +56,7 @@ describe('ZiweiPalaceGrid 大限与流年标记', () => {
     expect(container.textContent).toContain('· 流年');
     // 午宫的 stageRange[0]=3+4*10=43，27 岁落在「寅」宫（stageRange 3-12）？按序号 0 为 3-12，idx=2 辰为 23-32 含 27
     expect(container.textContent).toContain('· 当前大限');
-    const cards = Array.from(container.querySelectorAll('button'));
+    const cards = Array.from(container.querySelectorAll('article'));
     const yearCard = cards.find((c) => (c.textContent || '').includes('· 流年'));
     expect(yearCard?.textContent).toContain('午');
     const decadeCard = cards.find((c) => (c.textContent || '').includes('· 当前大限'));
@@ -89,16 +89,16 @@ describe('ZiweiPalaceGrid 三方四正与对宫借星展示（覆盖原有辅助
     const { container, rerender } = render(
       <ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />
     );
-    const buttons = Array.from(container.querySelectorAll('button'));
-    const relatedCards = buttons.filter((b) => b.className.includes('zw-palace-related'));
+    const cards = Array.from(container.querySelectorAll('article'));
+    const relatedCards = cards.filter((b) => b.className.includes('zw-palace-related'));
     // 命宫自身不是 related；非三方四正（如兄弟宫）不是 related；迁移/财帛/官禄三张卡是 related
     expect(relatedCards.some((b) => (b.textContent || '').includes('命宫'))).toBe(false);
     expect(relatedCards.some((b) => (b.textContent || '').includes('兄弟'))).toBe(false);
     expect(relatedCards.length).toBe(3);
 
     // 命宫为空宫（上面已清空 majorStars），对宫迁移有贪狼 → 借星区显示贪狼
-    const mingBtn = buttons.find((b) => (b.textContent || '').includes('命宫'))!;
-    expect(mingBtn.textContent).toContain('贪狼');
+    const mingCard = cards.find((b) => (b.textContent || '').includes('命宫'))!;
+    expect(mingCard.textContent).toContain('贪狼');
 
     // 对宫地支找不到对应宫时 getOppositePalace 返回 null（?? null 分支）
     movePal.name = '迁移';
@@ -126,5 +126,42 @@ describe('STEM_COLORS 与借星兜底精确断言', () => {
     const noOpp = { ...chart, palaces: chart.palaces.filter((_, i) => i !== 6) };
     rr2(<ZiweiPalaceGrid chart={noOpp} activePalaceLabel="不存在的宫名" onPalaceSelect={() => {}} />);
     rerender(<div />);
+  });
+});
+
+describe('ZiweiPalaceGrid 宫卡交互语义（兄弟透明按钮 + 主星词条）', () => {
+  afterEach(cleanup);
+
+  it('整卡是 article，透明兄弟按钮带可访问名与 aria-pressed，点击选宫', () => {
+    const chart = makeChart(1990);
+    const onPalaceSelect = vi.fn();
+    render(<ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={onPalaceSelect} />);
+    const mingBtn = screen.getByRole('button', { name: '查看命宫解读' });
+    expect(mingBtn.getAttribute('aria-pressed')).toBe('true');
+    const xiongBtn = screen.getByRole('button', { name: '查看兄弟解读' });
+    expect(xiongBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(xiongBtn);
+    expect(onPalaceSelect).toHaveBeenCalledTimes(1);
+    expect(onPalaceSelect).toHaveBeenCalledWith('兄弟');
+  });
+
+  it('主星是真按钮：点击只开词条、不改选宫位；宫卡内只有整卡按钮与主星词条两个按钮', async () => {
+    const chart = makeChart(1990);
+    const fuqi = chart.palaces.find((p) => p.name === '夫妻')!;
+    fuqi.majorStars = [{ name: '天同', type: 'major', brightness: '庙' }];
+    fuqi.isBodyPalace = true;
+    const onPalaceSelect = vi.fn();
+    render(<ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={onPalaceSelect} />);
+
+    const starBtn = screen.getByRole('button', { name: '天同' });
+    expect(starBtn.tagName).toBe('BUTTON');
+    fireEvent.click(starBtn);
+    expect(onPalaceSelect).not.toHaveBeenCalled();
+    // 词条弹层出现（天同词条含「福星」）
+    expect((await screen.findAllByText(/福星/)).length).toBeGreaterThan(0);
+
+    // 用整卡按钮定位夫妻宫（对宫官禄的借星文案里也含「夫妻」，不能按文本找）
+    const fuqiCard = screen.getByRole('button', { name: '查看夫妻解读' }).closest('article')!;
+    expect(fuqiCard.querySelectorAll('button')).toHaveLength(2);
   });
 });

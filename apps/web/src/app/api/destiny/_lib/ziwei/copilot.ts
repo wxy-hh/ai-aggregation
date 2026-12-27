@@ -74,6 +74,22 @@ export function parseZiweiBirthParams(
 
 type Astrolabe = ReturnType<typeof computeZiweiAstrolabeAndChart>['astrolabe'];
 
+/**
+ * 当前时间锚点：公历日期（按中国时区）+ 当前流年干支，让「今年 / 明年」这类说法有明确指向。
+ * 只放进最新一条用户消息，不进 system 与盘面事实消息，保持前缀稳定（ADR-0091 的前缀缓存约定）。
+ */
+function currentTimeAnchor(astrolabe: Astrolabe): string {
+  const now = new Date();
+  const solarDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  const yearly = astrolabe.horoscope(solarDate).yearly;
+  return `【时间锚点】当前公历日期 ${solarDate}；当前流年干支 ${yearly.heavenlyStem}${yearly.earthlyBranch}。用户所说的「今年」即指该流年。`;
+}
+
 /** 组装紫微追问消息：系统约束与盘面事实在前保持不变 → 历史按序追加 → 最新用户消息内嵌聚焦展开 */
 export function buildZiweiCopilotMessages(args: {
   chartData: ReturnType<typeof computeZiweiAstrolabeAndChart>['chartData'];
@@ -106,7 +122,7 @@ export function buildZiweiCopilotMessages(args: {
     {
       role: 'system',
       content:
-        '你是专业的紫微斗数命理顾问。请严格基于下方提供的本命盘事实与本地算法判定的命盘格局（已按出生地真太阳时排定）回答用户追问，不得脱离命盘编造星曜、四化或格局，也不要引用未提供的他派口径。回答语气温暖、具体、可操作，优先结合命中格局及用户所问宫位或流年的主星、辅煞星与四化展开，避免绝对化断语、医疗或投资承诺。本对话仅发生在当前页面会话内。',
+        '你是专业的紫微斗数命理顾问。请严格基于下方提供的本命盘事实与本地算法判定的命盘格局（已按出生地真太阳时排定）回答用户追问，不得脱离命盘编造星曜、四化或格局，也不要引用未提供的他派口径。回答语气温暖、具体、可操作，优先结合命中格局及用户所问宫位或流年的主星、辅煞星与四化展开，避免绝对化断语、医疗或投资承诺。回答控制在 400–600 字，先给一句结论，再用 2–3 个短要点展开，少用大标题。本对话仅发生在当前页面会话内。',
     },
     {
       role: 'user',
@@ -157,9 +173,13 @@ export function buildZiweiCopilotMessages(args: {
     );
   }
 
+  const timeAnchor = currentTimeAnchor(astrolabe);
   messages.push({
     role: 'user',
-    content: focusBlocks.length > 0 ? `${focusBlocks.join('\n')}\n\n用户问题：${args.question}` : args.question,
+    content:
+      focusBlocks.length > 0
+        ? `${timeAnchor}\n${focusBlocks.join('\n')}\n\n用户问题：${args.question}`
+        : `${timeAnchor}\n\n用户问题：${args.question}`,
   });
 
   return messages;

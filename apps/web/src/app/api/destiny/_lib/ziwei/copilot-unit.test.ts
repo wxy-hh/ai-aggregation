@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computeZiweiAstrolabeAndChart } from '../ziwei-chart';
 import {
   ZIWEI_COPILOT_TIMEOUT_MS,
@@ -129,5 +129,63 @@ describe('紫微追问上下文注入命盘格局与各宫辅煞星（回归）'
     const ctx = msgs[1].content;
     expect(ctx).toContain('命盘吉格（本地算法判定）：');
     expect(ctx).toContain('辅煞：');
+  });
+});
+
+describe('时间锚点与回答长度约束', () => {
+  const birth = {
+    name: '锚点', gender: 'male' as const, calendarType: 'solar' as const,
+    birthDate: { year: 1990, month: 5, day: 15 }, birthTime: { hour: '10', minute: '00' },
+    location: { name: '北京', lat: 39.9, lon: 116.4 },
+  };
+
+  it('时间锚点只出现在最新用户消息：含中国时区公历日期与当前流年干支；system 与盘面事实不含日期；历史顺序不变', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T20:00:00+08:00'));
+    try {
+      const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+      const msgs = buildZiweiCopilotMessages({
+        chartData, astrolabe, question: '今年运势如何？',
+        history: [{ role: 'user', content: 'H1' }, { role: 'assistant', content: 'A1' }],
+      });
+      expect(msgs).toHaveLength(6);
+      expect(msgs[0].content).not.toContain('时间锚点');
+      expect(msgs[1].content).not.toContain('时间锚点');
+      expect(msgs[3].content).toBe('H1');
+      expect(msgs[4].content).toBe('A1');
+      const last = msgs.at(-1)!.content;
+      expect(last).toContain('【时间锚点】当前公历日期 2026-12-27；当前流年干支 丙午。');
+      expect(last).toContain('用户问题：今年运势如何？');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('中国时区跨日：北京时间已是新的一天时，锚点用中国日期而不是 UTC 日期', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-27T18:00:00Z')); // 北京时间 2026-12-28 02:00
+    try {
+      const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+      const last = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q' }).at(-1)!.content;
+      expect(last).toContain('当前公历日期 2026-12-28');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('带宫位聚焦时锚点仍在最前，聚焦展开与用户问题保持原有顺序', () => {
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+    const last = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q', focusPalace: '命宫' }).at(-1)!.content;
+    expect(last.startsWith('【时间锚点】')).toBe(true);
+    expect(last.indexOf('【用户本轮聚焦宫位】')).toBeGreaterThan(0);
+    expect(last.endsWith('用户问题：Q')).toBe(true);
+  });
+
+  it('system 消息含回答长度与结构约束', () => {
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+    const sys = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q' })[0];
+    expect(sys.role).toBe('system');
+    expect(sys.content).toContain('400–600 字');
+    expect(sys.content).toContain('先给一句结论');
   });
 });

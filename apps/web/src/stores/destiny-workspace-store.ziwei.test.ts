@@ -70,6 +70,53 @@ describe('紫微工作区具名状态动作（本地 JSON 契约）', () => {
     // @ts-expect-error report 属于受保护字段，不允许匿名 patch 写入
     useDestinyWorkspaceStore.getState().setWorkspaceState('ziwei', { report: null });
   });
+
+  it('returnZiweiToForm 保留已填生辰、丢弃当前报告；切学科再切回仍停在表单，可重新提交', () => {
+    const form = {
+      ...createDefaultBaziFormData(),
+      name: '林见微',
+      location: { name: '北京市北京城区东城区', lat: 39.93, lon: 116.42 },
+    };
+    useDestinyWorkspaceStore.getState().restoreZiweiWorkspace({ report: makeReport('林见微'), formData: form });
+    useDestinyWorkspaceStore.getState().setWorkspaceState('ziwei', {
+      error: '上一轮的旧错误',
+      errorKind: 'validation',
+      fieldErrors: { name: '姓名有误' },
+    });
+
+    useDestinyWorkspaceStore.getState().returnZiweiToForm();
+    const z = useDestinyWorkspaceStore.getState().ziwei;
+    expect(z.step).toBe('form');
+    expect(z.lastView).toBe('form');
+    expect(z.hasResult).toBe(false);
+    expect(z.report).toBeNull();
+    expect(z.chartData).toBeNull();
+    expect(z.error).toBeNull();
+    expect(z.errorKind).toBeNull();
+    expect(z.blockingLoading).toBe(false);
+    expect(z.fieldErrors).toEqual({});
+    expect(z.formData).toEqual(form); // 生辰原样保留
+
+    // 切到别的学科再切回：restoreWorkspace 按 hasResult=false 停在表单，不会跳回已放弃的报告
+    useDestinyWorkspaceStore.getState().restoreWorkspace('ziwei');
+    expect(useDestinyWorkspaceStore.getState().ziwei.step).toBe('form');
+    expect(useDestinyWorkspaceStore.getState().ziwei.formData.name).toBe('林见微');
+
+    // 重新提交后正常进入结果页
+    useDestinyWorkspaceStore.getState().beginZiweiSession();
+    useDestinyWorkspaceStore.getState().applyZiweiReport(makeReport('新'));
+    expect(useDestinyWorkspaceStore.getState().ziwei.step).toBe('result');
+  });
+
+  it('对照：resetWorkspace（重置表单）才清空生辰', () => {
+    const form = { ...createDefaultBaziFormData(), name: '林见微' };
+    useDestinyWorkspaceStore.getState().restoreZiweiWorkspace({ report: makeReport('林见微'), formData: form });
+    useDestinyWorkspaceStore.getState().resetWorkspace('ziwei');
+    const z = useDestinyWorkspaceStore.getState().ziwei;
+    expect(z.step).toBe('form');
+    expect(z.formData.name).toBe('');
+    expect(z.hasResult).toBe(false);
+  });
 });
 
 describe('紫微 store 空 palaceAnalysis 兜底', () => {

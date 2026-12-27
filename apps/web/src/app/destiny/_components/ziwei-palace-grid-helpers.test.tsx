@@ -35,15 +35,15 @@ describe('ziwei-palace-grid 辅助函数与样式分支精确断言', () => {
     expect(stemSpan?.className).toBe('text-xs font-bold zw-stem-metal');
 
     // 命宫的借星区在 命宫 卡片内展示贪狼（对宫迁移主星贪狼）
-    const buttons = Array.from(container.querySelectorAll('button'));
-    const mingBtn = buttons.find((b) => (b.textContent || '').includes('命宫'))!;
-    expect(mingBtn.textContent).toContain('贪狼');
+    const cards = Array.from(container.querySelectorAll('article'));
+    const mingCard = cards.find((b) => (b.textContent || '').includes('命宫'))!;
+    expect(mingCard.textContent).toContain('贪狼');
 
     // 把对宫（name 为「迁移」的那一项）从 palaces 中删掉 → getOppositePalace 找不到 → 借星不显示贪狼
     const withoutMove = { ...chart, palaces: chart.palaces.filter((p) => p.name !== '迁移') };
     rerender(<ZiweiPalaceGrid chart={withoutMove} activePalaceLabel="命宫" onPalaceSelect={() => {}} />);
-    const buttons2 = Array.from(container.querySelectorAll('button'));
-    const mingBtn2 = buttons2.find((b) => (b.textContent || '').includes('命宫'))!;
-    expect(mingBtn2.textContent).not.toContain('贪狼');
+    const cards2 = Array.from(container.querySelectorAll('article'));
+    const mingCard2 = cards2.find((b) => (b.textContent || '').includes('命宫'))!;
+    expect(mingCard2.textContent).not.toContain('贪狼');
   });
 });
