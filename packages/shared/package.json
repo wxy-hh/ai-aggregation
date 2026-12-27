@@ -17,6 +17,10 @@
     "./bazi-analysis": {
       "types": "./src/bazi-analysis/index.ts",
       "default": "./src/bazi-analysis/index.ts"
+    },
+    "./bazi-analysis-types": {
+      "types": "./src/bazi-analysis-types.ts",
+      "default": "./src/bazi-analysis-types.ts"
     }
   },
   "scripts": {

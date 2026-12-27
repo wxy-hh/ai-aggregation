@@ -5,15 +5,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import timelineIcon from '@/assets/image/timeline.svg';
 import { cn } from '@/lib/utils';
-import type { BaziLockedSections, DestinyStreamStatus, PartialDestinyReport } from '../types';
+import type { PartialDestinyReport } from '../types';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
-import { Briefcase, ChevronDown, Heart, Sparkles, Stethoscope, Wallet } from 'lucide-react';
+import { Briefcase, ChevronDown, Heart, Sparkles, Stethoscope, User, Wallet } from 'lucide-react';
 // 跨模态接力：报告稳定段落作为来源（REQ-012）
 
-type TabKey = 'career' | 'love' | 'wealth' | 'health';
+type TabKey = 'personality' | 'career' | 'love' | 'wealth' | 'health';
 
 const TAB_LABEL: Record<TabKey, string> = {
+  personality: '性格',
   career: '事业',
   love: '感情',
   wealth: '财运',
@@ -23,17 +24,17 @@ const TAB_LABEL: Record<TabKey, string> = {
 export function ReportRightRail({
   report,
   streaming = false,
-  lockedSections,
-  streamStatus,
   streamError,
   onOpenCopilot,
+  onAskModule,
+  onAskYear,
 }: {
   report: PartialDestinyReport;
   streaming?: boolean;
-  lockedSections?: BaziLockedSections;
-  streamStatus?: DestinyStreamStatus | null;
   streamError?: string | null;
   onOpenCopilot?: () => void;
+  onAskModule?: (module: 'career' | 'love' | 'wealth' | 'health') => void;
+  onAskYear?: (year: number) => void;
 }) {
   const [tab, setTab] = useState<TabKey>('career');
   /** 默认收起，避免首屏在矮容器里撑出无效滚动 */
@@ -91,10 +92,7 @@ export function ReportRightRail({
   const module = useMemo(() => {
     const m = report.modules;
     if (!m) return null;
-    if (tab === 'career') return m.career;
-    if (tab === 'love') return m.love;
-    if (tab === 'wealth') return m.wealth;
-    return m.health;
+    return m[tab];
   }, [report.modules, tab]);
 
   const moduleLabel = useMemo(() => {
@@ -114,19 +112,8 @@ export function ReportRightRail({
   const statusLabel = useMemo(() => {
     if (streamError) return `生成中断：${streamError}`;
     if (!streaming) return '卡片化结构 · 可追问 · 可验证';
-    if (
-      !lockedSections?.profileOverview ||
-      !lockedSections?.coreDestinyTone ||
-      !lockedSections?.pillars ||
-      !lockedSections?.elementsAndTenGods
-    ) {
-      return `正在生成基础盘面${streamStatus ? ` · ${streamStatus}` : ''}`;
-    }
-    if (!lockedSections?.timeline) {
-      return `正在生成核心解读与年度趋势${streamStatus ? ` · ${streamStatus}` : ''}`;
-    }
-    return `正在收尾校验${streamStatus ? ` · ${streamStatus}` : ''}`;
-  }, [lockedSections, streamError, streamStatus, streaming]);
+    return '正在生成命盘报告';
+  }, [streamError, streaming]);
 
   const statusTone = useMemo(() => {
     if (streamError) return 'text-[#E54350]';
@@ -138,6 +125,7 @@ export function ReportRightRail({
     TabKey,
     { label: string; Icon: React.ComponentType<{ className?: string }> }
   > = {
+    personality: { label: '性格', Icon: User },
     career: { label: '事业', Icon: Briefcase },
     love: { label: '感情', Icon: Heart },
     wealth: { label: '财运', Icon: Wallet },
@@ -168,7 +156,7 @@ export function ReportRightRail({
               onClick={() => onOpenCopilot?.()}
               disabled={!onOpenCopilot}
               className={cn(
-                'ml-auto min-h-9 rounded-full px-3 text-xs font-bold',
+                'ml-auto min-h-11 rounded-full px-3 text-xs font-bold',
                 'bg-gradient-to-r from-[#4969E9] to-[#7B8FFF] text-white shadow-[0_6px_16px_rgba(93,124,250,0.28)]',
                 'hover:brightness-[1.03] focus-visible:ring-2 focus-visible:ring-[#5D7CFA]/30'
               )}
@@ -196,7 +184,7 @@ export function ReportRightRail({
           {/* 模块 Tab + 解读：高度随内容自适应，不再限高内滚 */}
           <div className={cn('flex shrink-0 flex-col', sectionShellClass)}>
             <Tabs value={tab} onValueChange={(v) => setTab(v as TabKey)}>
-              <TabsList className="grid h-9 grid-cols-4 rounded-xl bg-slate-200/45 p-1 sm:h-11 dark:bg-slate-800/55">
+              <TabsList className="grid h-11 grid-cols-5 rounded-xl bg-slate-200/45 p-1 sm:h-11 dark:bg-slate-800/55">
                 {(Object.entries(tabMeta) as [TabKey, (typeof tabMeta)[TabKey]][]).map(
                   ([key, meta]) => (
                     <TabsTrigger
@@ -237,7 +225,7 @@ export function ReportRightRail({
 
                 <div className="mt-3 border-t border-slate-200/55 pt-3 sm:mt-4 sm:pt-4 dark:border-white/10">
                   <div className="text-[11px] font-bold text-[#3C58D8] sm:text-xs dark:text-[#9BADFF]">
-                    AI 核心建议
+                    断语建议
                   </div>
                   {hasModuleBullets ? (
                     <ul className="mt-2 space-y-2 text-xs sm:text-sm text-slate-700">
@@ -281,6 +269,19 @@ export function ReportRightRail({
                     </div>
                   )}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (tab === 'personality') {
+                      onOpenCopilot?.();
+                    } else {
+                      onAskModule?.(tab);
+                    }
+                  }}
+                  className="mt-3 inline-flex min-h-[44px] items-center rounded-full border border-[#5D7CFA]/30 bg-[#5D7CFA]/10 px-3 text-xs font-semibold text-[#3C58D8] hover:bg-[#5D7CFA]/15 dark:text-[#9BADFF]"
+                >
+                  {tab === 'personality' ? '就性格提问' : `追问${tabMeta[tab].label}`}
+                </button>
               </div>
             </div>
           </div>
@@ -386,7 +387,7 @@ export function ReportRightRail({
                             </div>
                             <div className="rounded-lg border-l-2 border-l-amber-400/45 bg-amber-50/45 py-2 pl-2.5 pr-2 sm:py-2.5 sm:pl-3 dark:bg-amber-950/[0.18]">
                               <div className="text-[11px] font-extrabold text-amber-700 sm:text-xs dark:text-amber-300">
-                                风险
+                                需留意
                               </div>
                               <ul className="mt-1.5 sm:mt-2 space-y-1">
                                 {t.detail.risks.map((item) => (
@@ -416,6 +417,13 @@ export function ReportRightRail({
                                 ))}
                               </ul>
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => onAskYear?.(t.year)}
+                              className="inline-flex min-h-[44px] items-center rounded-full border border-[#5D7CFA]/30 bg-[#5D7CFA]/10 px-3 text-xs font-semibold text-[#3C58D8] hover:bg-[#5D7CFA]/15 dark:text-[#9BADFF]"
+                            >
+                              追问 {t.year} 年
+                            </button>
                           </div>
                         )}
                       </div>

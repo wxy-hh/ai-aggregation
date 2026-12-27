@@ -1,0 +1,43 @@
+import React from 'react';
+import '@testing-library/jest-dom/vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { ReportRightRail } from './report-right-rail';
+import type { PartialDestinyReport } from '../types';
+
+vi.mock('@/assets/image/timeline.svg', () => ({ default: { src: '/t.svg' } }));
+
+const report: PartialDestinyReport = {
+  modules: {
+    personality: { title: '温和里带着主见', summary: '性格模块摘要正文用于测试展示。', advantages: ['看得准场合'], suggestions: ['有意见趁早说'] },
+    career: { title: '事业主题', summary: '事业模块摘要正文用于测试展示。', advantages: ['抗压'], suggestions: ['聚焦'] },
+    love: { title: '感情主题', summary: '感情模块摘要正文用于测试展示。', advantages: ['重承诺'], suggestions: ['多表达'] },
+    wealth: { title: '财运主题', summary: '财运模块摘要正文用于测试展示。', advantages: ['有数'], suggestions: ['先储蓄'] },
+    health: { title: '健康主题', summary: '健康模块摘要正文用于测试展示。', advantages: ['执行好'], suggestions: ['勤活动'] },
+  },
+  timeline: [
+    { year: 2026, title: '今年主题', summary: '今年摘要', detail: { opportunities: ['机会'], risks: ['需留意'], actions: ['行动'] } },
+  ],
+};
+
+describe('ReportRightRail 性格 Tab 与模块追问入口（审查修复 F-4）', () => {
+  it('右侧报告栏有「性格」Tab，点击后显示性格模块摘要并可一键触发 onAskModule("personality")；流年可触发 onAskYear', () => {
+    const onAskModule = vi.fn();
+    const onAskYear = vi.fn();
+    const onOpenCopilot = vi.fn();
+    render(<ReportRightRail report={report} onAskModule={onAskModule} onAskYear={onAskYear} onOpenCopilot={onOpenCopilot} />);
+
+    const personalityTab = screen.getByRole('tab', { name: '性格' });
+    fireEvent.mouseDown(personalityTab, { button: 0 });
+    fireEvent.pointerDown(personalityTab, { button: 0 });
+    fireEvent.click(personalityTab);
+    expect(screen.getByText('性格模块摘要正文用于测试展示。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '就性格提问' }));
+    expect(onOpenCopilot).toHaveBeenCalledTimes(1);
+
+    // 流年卡展开后点「追问 2026 年」
+    fireEvent.click(screen.getByRole('button', { name: /2026/ }));
+    fireEvent.click(screen.getByRole('button', { name: /追问 2026 年/ }));
+    expect(onAskYear).toHaveBeenCalledWith(2026);
+  });
+});

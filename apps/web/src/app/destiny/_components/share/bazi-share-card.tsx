@@ -184,25 +184,28 @@ export const BaziShareCard = forwardRef<
           </p>
         </div>
 
-        {/* 人生五维：在剩余空间内垂直居中，平衡上下留白 */}
+        {/* 人生五维：只显示三档文字，不显示分数 */}
         <div className="mt-5 flex flex-1 flex-col justify-center">
           <p className="text-[9px] font-bold tracking-[0.24em] text-slate-400">
-            人生五维 · 相对指数
+            人生五维 · 三档倾向
           </p>
-          <div className="mt-3 space-y-3.5">
+          <div className="mt-3 space-y-3">
             {data.dimensions.map((dimension) => (
-              <div key={dimension.key} className="flex items-center gap-2.5">
+              <div key={dimension.key} className="flex items-center justify-between gap-2.5">
                 <span className="w-8 shrink-0 whitespace-nowrap text-[11px] font-bold text-slate-500">
                   {dimension.label}
                 </span>
-                <div className="h-[6px] min-w-0 flex-1 overflow-hidden rounded-full bg-slate-900/[0.06]">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#93AAFC] to-[#4969E9]"
-                    style={{ width: `${Math.max(4, Math.min(100, dimension.value))}%` }}
-                  />
-                </div>
-                <span className="w-6 shrink-0 text-right text-[11px] font-extrabold tabular-nums text-[#3C58D8]">
-                  {dimension.value}
+                <span
+                  data-testid={`share-dim-level-${dimension.key}`}
+                  className={
+                    dimension.level === 'strong'
+                      ? 'rounded-full bg-[#EEF2FF] px-2.5 py-1 text-[11px] font-extrabold text-[#3C58D8]'
+                      : dimension.level === 'caution'
+                        ? 'rounded-full bg-amber-100/90 px-2.5 py-1 text-[11px] font-extrabold text-amber-800'
+                        : 'rounded-full bg-sky-50 px-2.5 py-1 text-[11px] font-extrabold text-sky-700'
+                  }
+                >
+                  {dimension.level === 'strong' ? '较强' : dimension.level === 'caution' ? '需留意' : '平稳'}
                 </span>
               </div>
             ))}

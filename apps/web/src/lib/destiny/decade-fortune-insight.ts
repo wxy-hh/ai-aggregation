@@ -1,65 +1,6 @@
-import {
-  buildDecadeFortuneFacts,
-  computeStemTenGod,
-  mergeDecadeFortuneInsights,
-  type BaziChartBasis,
-  type BaziChartDecadeFortune,
-  type BaziDecadeFortuneInsight,
-  type BaziDecadeFortuneInsightDraft,
-} from '@repo/shared';
+import type { BaziChartBasis, BaziChartDecadeFortune } from '@repo/shared';
 
-export type DecadeFortuneInsight = BaziDecadeFortuneInsight;
-
-export { computeStemTenGod, mergeDecadeFortuneInsights };
-
-/** 规则兜底：模型未返回或字段为空时使用（保证 UI 可展示） */
-export function fillDecadeFortuneInsightFallbacks(
-  basis: BaziChartBasis,
-  insights: BaziDecadeFortuneInsight[],
-): BaziDecadeFortuneInsight[] {
-  const facts = buildDecadeFortuneFacts(basis);
-
-  return insights.map((item, index) => {
-    const fact = facts[index];
-    if (!fact) return item;
-
-    const summary =
-      item.summary.trim() ||
-      buildFallbackSummary(basis, fact.stemTenGod, fact.branchMainTenGod, fact.natalNotes);
-    const stemPhase = item.stemPhase.trim() || buildFallbackStemPhase(fact.stemTenGod);
-    const branchPhase = item.branchPhase.trim() || buildFallbackBranchPhase(fact.branchMainTenGod);
-
-    return {
-      ...item,
-      summary,
-      stemPhase,
-      branchPhase,
-      natalNotes: item.natalNotes.length > 0 ? item.natalNotes : fact.natalNotes,
-    };
-  });
-}
-
-/** 完全离线兜底（无模型分区时） */
-export function buildDecadeFortuneInsights(basis: BaziChartBasis): BaziDecadeFortuneInsight[] {
-  const facts = buildDecadeFortuneFacts(basis);
-  const drafts: BaziDecadeFortuneInsightDraft[] = facts.map((fact) => ({
-    name: fact.name,
-    summary: buildFallbackSummary(basis, fact.stemTenGod, fact.branchMainTenGod, fact.natalNotes),
-    stemPhase: buildFallbackStemPhase(fact.stemTenGod),
-    branchPhase: buildFallbackBranchPhase(fact.branchMainTenGod),
-    natalNotes: fact.natalNotes,
-  }));
-  return mergeDecadeFortuneInsights(basis, drafts);
-}
-
-export function buildDecadeFortuneInsight(
-  basis: BaziChartBasis,
-  decade: BaziChartDecadeFortune,
-): DecadeFortuneInsight {
-  const all = buildDecadeFortuneInsights(basis);
-  return all[decade.index] ?? all[0]!;
-}
-
+/** 大运阶段标签（纯展示辅助；断语文案由服务端断语库统一产出） */
 export function getDecadePhaseLabel(
   decade: BaziChartDecadeFortune,
   currentAge: number | null,

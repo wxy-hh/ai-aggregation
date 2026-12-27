@@ -5,7 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
 import { baziSession } from '@/lib/destiny/bazi-session';
-import { buildPartialReport } from '@/lib/destiny/bazi-report-merge';
+import { clearCopilotMemory } from '@/lib/destiny/bazi-copilot-memory';
 import { cn } from '@/lib/utils';
 import type { DestinyHistoryItem } from '@/types/history';
 import { BaziInputForm } from './bazi-input-form';
@@ -14,7 +14,6 @@ import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { StarDecodeOverlay } from './onboarding/star-decode-overlay';
 import type { BaziFormData } from './bazi-types';
 import type {
-  BaziLockedSections,
   DestinyReport,
   PartialDestinyReport,
 } from './types';
@@ -126,6 +125,8 @@ function validateForm(formData: BaziFormData): Partial<Record<keyof BaziFormData
   }
   if (!formData.location.name.trim()) {
     errors.location = '请填写出生地点';
+  } else if (formData.location.lat == null || formData.location.lon == null) {
+    errors.location = '请从城市列表中选定出生地点，以获取经纬度';
   }
 
   return errors;
@@ -145,8 +146,6 @@ export function BaziWorkspace({
     streaming,
     error,
     report,
-    lockedSections,
-    streamStatus,
     activeReportHistoryId,
     setWorkspaceState,
     restoreWorkspace,
@@ -281,7 +280,15 @@ export function BaziWorkspace({
     }
 
     if (historyItem.subType !== 'bazi') return;
-    baziSession.restoreFromHistory(historyId);
+    const restored = baziSession.restoreFromHistory(historyId);
+    if (!restored) {
+      // 已删除的旧版八字记录：清掉 URL 参数并留在表单页，不报错
+      setWorkspaceState('bazi', { step: 'form', lastView: 'form', hasResult: false, error: null });
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('historyId');
+      window.history.replaceState({}, '', cleanUrl.toString());
+      return;
+    }
 
     // 恢复个人八字时，若存在关联合盘，预填以便结果页展示「查看合盘」
     const linkedCompat = findRelatedCompatibilityItem(useHistoryStore.getState().items, {
@@ -303,8 +310,18 @@ export function BaziWorkspace({
   useEffect(() => {
     return () => {
       baziSession.cancel();
+      clearCopilotMemory();
     };
   }, []);
+
+  // 工作区常驻挂载仅靠显隐切换：切离八字 tab（去紫微/奇门/星座）视同离开页面，清空追问记忆
+  const prevActiveRef = useRef(isActive);
+  useEffect(() => {
+    if (prevActiveRef.current && !isActive) {
+      clearCopilotMemory();
+    }
+    prevActiveRef.current = isActive;
+  }, [isActive]);
 
   const onChange = <K extends keyof BaziFormData>(key: K, next: BaziFormData[K]) => {
     setWorkspaceState('bazi', (current) => ({
@@ -337,7 +354,6 @@ export function BaziWorkspace({
     baziSession.reset();
   };
 
-  const partialReport = useMemo(() => buildPartialReport(lockedSections), [lockedSections]);
 
   const relatedCompatHistory = useMemo(() => {
     if (!isHistoryReady) return null;
@@ -448,14 +464,14 @@ export function BaziWorkspace({
       window.history.replaceState({}, '', url.toString());
     }
     // 若个人报告已就绪，确保落在结果步，避免返回后只剩表单
-    if (report || Object.keys(lockedSections || {}).length > 0) {
+    if (report) {
       setWorkspaceState('bazi', {
         step: 'result',
         lastView: 'result',
         hasResult: true,
       });
     }
-  }, [abortCompatibility, report, lockedSections, setWorkspaceState]);
+  }, [abortCompatibility, report, setWorkspaceState]);
 
   const submitCompatibility = async (
     relationOverride?: RelationType,
@@ -646,6 +662,7 @@ export function BaziWorkspace({
                   void submit();
                 }}
                 onReset={reset}
+                requireExactLocation
               />
             </div>
 
@@ -665,11 +682,8 @@ export function BaziWorkspace({
 
               <DestinyShell
                 report={report}
-                partialReport={partialReport}
                 streaming={streaming}
-                streamStatus={streamStatus}
                 streamError={error}
-                lockedSections={lockedSections}
                 activeModule={activeModule}
                 title="AI 命理大师"
                 subtitleTag="八字格局精批"

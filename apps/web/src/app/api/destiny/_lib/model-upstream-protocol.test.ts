@@ -110,27 +110,6 @@ const BAZI_REPLY =
 
 const callSpecs = [
   {
-    name: '八字报告',
-    run: (extra: Record<string, unknown> = {}) =>
-      baziReportPost(
-        new Request('http://localhost/api/destiny/report', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: '测试',
-            gender: 'male',
-            birthDate: { year: 1993, month: 8, day: 16 },
-            birthTime: { hour: '09', minute: '30' },
-            location: { name: '杭州', lat: 30.27, lon: 120.16 },
-            ...extra,
-          }),
-        })
-      ),
-    expectSchema: true,
-    expectEffort: 'low',
-    nonStream: false,
-    reply: BAZI_REPLY,
-  },
-  {
     name: '合盘报告',
     run: (extra: Record<string, unknown> = {}) =>
       compatibilityPost(
@@ -171,17 +150,13 @@ const callSpecs = [
         new Request('http://localhost/api/destiny/copilot', {
           method: 'POST',
           body: JSON.stringify({
-            report: {
-              profile: {
-                name: '张三',
-                genderLabel: '乾造（男）',
-                birthText: '1990年5月10日 08:30',
-                locationText: '北京市',
-              },
-              pillars: [{ stem: '庚', branch: '午', label: '年柱', element: 'metal', tooltip: '祖上' }],
-              tenGods: [{ key: 'self', label: '比劫', value: 20, tooltip: '自我' }],
-              elements: [{ key: 'metal', label: '金', value: 35 }],
-            },
+            discipline: 'bazi',
+            name: '测试',
+            gender: 'male',
+            calendarType: 'solar',
+            birthDate: { year: 1993, month: 8, day: 16 },
+            birthTime: { hour: '09', minute: '30' },
+            location: { name: '杭州', lat: 30.27, lon: 120.16 },
             question: '我今年适合换工作吗？',
             ...extra,
           }),
@@ -266,6 +241,25 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
   }
 
 
+  it('八字首屏报告（ADR-0093）：纯本地排盘与断语库，不调模型接口、不做配额预留结算', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await baziReportPost(new Request('http://localhost/api/destiny/report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '零AI八字', gender: 'male', calendarType: 'solar',
+        birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' },
+        location: { name: '上海', lat: 31.23, lon: 121.47 },
+      }),
+    }));
+    expect(res.status).toBe(200);
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
   it('紫微首屏报告（ADR-0091）：纯本地断语库产出，不调模型接口、不做配额预留结算', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -349,4 +343,134 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
     }
     expect('provider' in mocks.baseAdd.mock.calls[0][1]).toBe(false);
   });
+});
+
+describe('八字追问消息面精确断言（经真实 POST + 上游 fetchMock 检查 messages）', () => {
+  it('history 顺序、focusYear/focusModule 只放最后一条 user 消息、系统消息含不下顺逆与不改写判定', async () => {
+    process.env.DEEPSEEK_MODEL = 'ds-fetch-key';
+    process.env.DEEPSEEK_BASE_URL = BASE_URL;
+    let capturedMessages: Array<{ role: string; content: string }> = [];
+    const fetchMock = vi.fn(async (_u: unknown, init?: RequestInit) => {
+      const b = JSON.parse(String(init?.body || '{}'));
+      capturedMessages = b.input || [];
+      return sseFrames('测试回答');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await baziCopilotPost(new Request('http://localhost/api/destiny/copilot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        discipline: 'bazi',
+        name: '张三', gender: 'male',
+        birthDate: { year: 1993, month: 10, day: 1 },
+        birthTime: { hour: '09', minute: '31' },
+        location: { name: '上海', lat: 31.23, lon: 121.47 },
+        question: '聚焦提问内容',
+        history: [{ role: 'user', content: '历史问题甲' }, { role: 'assistant', content: '历史回答乙' }],
+        focusYear: 2027,
+        focusModule: 'career',
+      }),
+    }));
+    expect(res.status).toBe(200);
+    await res.text();
+    expect(capturedMessages.length).toBe(6);
+    expect(capturedMessages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'user']);
+    expect(capturedMessages[3].content).toBe('历史问题甲');
+    expect(capturedMessages[4].content).toBe('历史回答乙');
+    const last = capturedMessages[5].content;
+    expect(last).toContain('【本轮聚焦流年：2027年】');
+    expect(last).toContain('【本轮聚焦模块：事业】');
+    expect(capturedMessages[1].content).not.toContain('【本轮聚焦流年');
+    expect(capturedMessages[1].content).toContain('癸酉');
+    expect(capturedMessages[0].content).toContain('不下顺逆结论');
+    expect(capturedMessages[0].content).toContain('不得重新计算或改写');
+  });
+
+  it('嵌套 birth 缺经纬度时返回 400 且 details 非空；正常 factContext 包含农历文本与身强弱中文档位', async () => {
+    const bad = await baziCopilotPost(new Request('http://localhost/api/destiny/copilot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        discipline: 'bazi',
+        birth: { name: '张三', gender: 'male', calendarType: 'solar', birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' }, location: { name: '上海' } },
+        question: '嵌套坏参',
+      }),
+    }));
+    expect(bad.status).toBe(400);
+    const badJson = await bad.json();
+    expect(Array.isArray(badJson.details)).toBe(true);
+    expect(badJson.details.length).toBeGreaterThan(0);
+
+    process.env.DEEPSEEK_MODEL = 'ds-fetch-key';
+    process.env.DEEPSEEK_BASE_URL = BASE_URL;
+    let captured: Array<{ role: string; content: string }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: unknown, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body || '{}')).input || [];
+      return sseFrames('ok');
+    }));
+    const res = await baziCopilotPost(new Request('http://localhost/api/destiny/copilot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '张三', gender: 'male', calendarType: 'solar',
+        birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' },
+        location: { name: '上海', lat: 31.23, lon: 121.47 },
+        question: '正常问题',
+      }),
+    }));
+    expect(res.status).toBe(200);
+    await res.text();
+    const fact = captured.find((m) => m.content.includes('【本命盘事实'))!.content;
+    expect(fact).toContain('农历');
+    expect(/身强|身偏强|平和|身偏弱|身弱/.test(fact)).toBe(true);
+    const { computeBaziChart } = await import('@repo/shared');
+    const { analyzeBaziChart } = await import('@repo/shared/bazi-analysis');
+    const rawB = computeBaziChart({ name: '张三', gender: 'male', calendarType: 'solar', birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' }, location: { name: '上海', lat: 31.23, lon: 121.47 } });
+    const aB = analyzeBaziChart(rawB);
+    const lvlZh: Record<string, string> = { strong: '身强', slightlyStrong: '身偏强', balanced: '平和', slightlyWeak: '身偏弱', weak: '身弱' };
+    expect(fact).toContain('身强弱：' + lvlZh[aB.strength.level]);
+    // 断言大运断语文本确实进入上下文（杀掉 insights 被清空的变异）
+    expect(fact).toContain(rawB.decadeFortunes[0].name);
+    expect(fact).toContain('总述「');
+    expect(fact).toContain('人生五维三档：事业');
+    expect(fact).not.toContain('事业（）'); // summary 非空
+
+    // 测 ok:false 分支（parsed.success === false 时返回对象 ok 必须 false）：顶层缺少出生日期返回 400
+    const badFlat = await baziCopilotPost(new Request('http://localhost/api/destiny/copilot', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: '缺生日', name: '张三', gender: 'male', location: { name: '上海', lat: 31.23, lon: 121.47 } }),
+    }));
+    expect(badFlat.status).toBe(400);
+
+  });
+
+  it('focusDecadeName 命中大运时聚焦块含本地断语与天干十神；focusYear 命中 timeline 时含本地流年参考详情', async () => {
+    process.env.DEEPSEEK_MODEL = 'ds-fetch-key';
+    process.env.DEEPSEEK_BASE_URL = BASE_URL;
+    let captured: Array<{ role: string; content: string }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: unknown, init?: RequestInit) => {
+      captured = JSON.parse(String(init?.body || '{}')).input || [];
+      return sseFrames('ok');
+    }));
+    const { composeBaziReport } = await import('../_lib/bazi/compose-report');
+    const input: import('@repo/shared').DestinyReportRequest = { name: '张三', gender: 'male', calendarType: 'solar' as const, birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' }, location: { name: '上海', lat: 31.23, lon: 121.47 } };
+    const report = composeBaziReport({ input });
+    const decadeName = report.baziBasis!.decadeFortunes[0].name;
+    const insight = report.baziBasis!.decadeFortuneInsights![0];
+    const tlYear = report.timeline[0].year;
+
+    const res = await baziCopilotPost(new Request('http://localhost/api/destiny/copilot', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, question: '聚焦大运流年', focusDecadeName: decadeName, focusYear: tlYear }),
+    }));
+    expect(res.status).toBe(200);
+    await res.text();
+    const last = captured[captured.length - 1].content;
+    expect(last).toContain(`【本轮聚焦大运：${decadeName}`);
+    expect(last).toContain(`本地断语参考：总述「${insight.summary}」`);
+    expect(/天干十神参考(比肩|劫财|食神|伤官|正财|偏财|正官|七杀|正印|偏印)。/.test(last)).toBe(true);
+    expect(last).toContain(`${report.timeline[0].title}。本地流年参考：${report.timeline[0].summary}`);
+  });
+
 });

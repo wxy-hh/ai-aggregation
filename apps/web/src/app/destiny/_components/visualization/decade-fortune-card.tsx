@@ -4,10 +4,7 @@ import React, { useMemo, useState, type CSSProperties } from 'react';
 import { Sparkles } from 'lucide-react';
 import dayunIcon from '@/assets/image/xingge.svg';
 import { cn } from '@/lib/utils';
-import {
-  buildDecadeFortuneInsights,
-  getDecadePhaseLabel,
-} from '@/lib/destiny/decade-fortune-insight';
+import { getDecadePhaseLabel } from '@/lib/destiny/decade-fortune-insight';
 import type { PartialDestinyReport } from '../types';
 import { GlassCard } from '../layout/glass-card';
 import { Button } from '@/components/ui/button';
@@ -41,12 +38,7 @@ export function DecadeFortuneCard({
 
   const hasAiInsights = Boolean(baziBasis.decadeFortuneInsights?.length);
 
-  const decadeInsights = useMemo(() => {
-    if (hasAiInsights) {
-      return baziBasis.decadeFortuneInsights!;
-    }
-    return buildDecadeFortuneInsights(baziBasis);
-  }, [baziBasis, hasAiInsights]);
+  const decadeInsights = useMemo(() => baziBasis.decadeFortuneInsights ?? [], [baziBasis]);
 
   const activeInsight = activeIndex >= 0 ? decadeInsights[activeIndex] : null;
   const activePhase = activeDecade ? getDecadePhaseLabel(activeDecade, currentAge) : null;
@@ -120,7 +112,7 @@ export function DecadeFortuneCard({
               )}
               {hasAiInsights ? <AiExclusiveBadge /> : null}
             </div>
-            {hasAiInsights && onAskDecadeFortune && activeDecade ? (
+            {onAskDecadeFortune && activeDecade ? (
               <Button
                 type="button"
                 size="sm"
@@ -269,7 +261,7 @@ export function DecadeFortuneCard({
                     )}
                   </div>
 
-                  {hasAiInsights && onAskDecadeFortune ? (
+                  {onAskDecadeFortune ? (
                     <Button
                       type="button"
                       size="sm"
@@ -326,7 +318,7 @@ function AiExclusiveBadge({ className }: { className?: string }) {
       )}
     >
       <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden />
-      AI 专属
+      断语解读
     </span>
   );
 }

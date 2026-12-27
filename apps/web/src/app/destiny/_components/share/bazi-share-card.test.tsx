@@ -17,11 +17,11 @@ function createCardData(): BaziShareCardData {
       { stem: '庚', branch: '申', label: '时柱', element: 'metal' },
     ],
     dimensions: [
-      { key: 'career', label: '事业', value: 88 },
-      { key: 'love', label: '感情', value: 54 },
-      { key: 'wealth', label: '财运', value: 44 },
-      { key: 'wisdom', label: '智慧', value: 44 },
-      { key: 'health', label: '健康', value: 59 },
+      { key: 'career', label: '事业', level: 'strong' },
+      { key: 'love', label: '感情', level: 'caution' },
+      { key: 'wealth', label: '财运', level: 'steady' },
+      { key: 'wisdom', label: '智慧', level: 'steady' },
+      { key: 'health', label: '健康', level: 'steady' },
     ],
     shareUrl: 'https://example.com/destiny?utm_source=share_card&utm_medium=qrcode&utm_campaign=bazi',
   };
@@ -37,8 +37,10 @@ describe('BaziShareCard', () => {
     expect(screen.getByText('日主')).toBeInTheDocument();
     expect(screen.getByText('年柱')).toBeInTheDocument();
     expect(screen.getByText('时柱')).toBeInTheDocument();
-    // 五维指数
-    expect(screen.getByText('88')).toBeInTheDocument();
+    // 五维三档（不显示分数）
+    expect(screen.queryByText('88')).not.toBeInTheDocument();
+    expect(screen.getByText('较强')).toBeInTheDocument();
+    expect(screen.getByText('需留意')).toBeInTheDocument();
     expect(screen.getByText('事业')).toBeInTheDocument();
     // 二维码
     expect(screen.getByAltText('扫码测算八字')).toHaveAttribute(
@@ -54,4 +56,14 @@ describe('BaziShareCard', () => {
     // 卡片为纯展示组件，不接受 profile；此处防御性确认渲染结果无隐私字样
     expect(container.textContent).not.toMatch(/出生|农历|地点|男命|女命/);
   });
+
+  it('三档颜色样式各自独立：strong 蓝、steady 青、caution 琥珀', () => {
+    const d = createCardData();
+    render(<BaziShareCard data={d} qrDataUrl="data:image/png;base64,qr" />);
+    expect(screen.getByTestId('share-dim-level-career').className).toContain('bg-[#EEF2FF]');
+    expect(screen.getByTestId('share-dim-level-wealth').className).toContain('bg-sky-50');
+    expect(screen.getByTestId('share-dim-level-love').className).toContain('bg-amber-100');
+    expect(screen.getByTestId('share-dim-level-wisdom').textContent).toBe('平稳');
+  });
+
 });

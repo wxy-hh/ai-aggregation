@@ -9,19 +9,21 @@ import type { DestinyReport } from '../types';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ThinkingParticles } from './thinking-particles';
+import { readCopilotMemory, writeCopilotMemory, type CopilotMemoryMsg } from '@/lib/destiny/bazi-copilot-memory';
 
 type MsgStatus = 'complete' | 'thinking' | 'typing';
-type Msg = {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-  status?: MsgStatus;
-  displayedContent?: string;
+type Msg = CopilotMemoryMsg;
+
+export type CopilotFocus = {
+  decadeName?: string;
+  year?: number;
+  module?: 'personality' | 'career' | 'love' | 'wealth' | 'health';
 };
 
 export type QueuedQuestion = {
   id: number;
   text: string;
+  focus?: CopilotFocus;
 };
 
 /** 外部预填草稿：仅入输入框，绝不自动发送 */
@@ -31,13 +33,13 @@ export type ExternalDraft = {
 };
 
 const WELCOME_MESSAGE =
-  '我是你的专属 AI 顾问。你可以直接追问报告里的任何一句话，例如：\n“报告说我今年适合变动，具体几月份最稳？”';
+  '我是你的命理顾问。四柱、身强弱、用神与神煞已由算法确定，你可以直接追问某方面运势、某步大运或具体年份怎么安排。';
 
 export function buildCopilotContext(report: DestinyReport) {
   const pillars = report.pillars.map((p) => `${p.label}:${p.stem}${p.branch}`).join('，');
   const elements = report.elements.map((e) => `${e.label}${e.value}`).join('，');
   const lifeDimensions = report.lifeDimensions?.length
-    ? report.lifeDimensions.map((item) => `${item.label}${item.value}`).join('，')
+    ? report.lifeDimensions.map((item) => `${item.label}${item.level === 'strong' ? '较强' : item.level === 'caution' ? '需留意' : '平稳'}`).join('，')
     : '';
   const tenGodDomains = report.tenGodDomains?.length
     ? report.tenGodDomains.map((item) => `${item.label}${item.value}`).join('，')
@@ -64,6 +66,8 @@ export function AICoPilotConversation({
   report,
   sessionKey,
   focusDecadeName,
+  focusYear,
+  focusModule,
   queuedQuestion,
   onQueuedQuestionHandled,
   externalDraft,
@@ -75,6 +79,8 @@ export function AICoPilotConversation({
   report: DestinyReport;
   sessionKey: string;
   focusDecadeName?: string;
+  focusYear?: number;
+  focusModule?: 'personality' | 'career' | 'love' | 'wealth' | 'health';
   queuedQuestion?: QueuedQuestion | null;
   onQueuedQuestionHandled?: (id: number) => void;
   externalDraft?: ExternalDraft | null;
@@ -87,7 +93,20 @@ export function AICoPilotConversation({
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Msg[]>(() => initialMessages());
+  // 绑定 sessionKey 的状态结构：避免切换会话时旧 messages 被写进新 key（React 派生状态模式）
+  const [msgState, setMsgState] = useState<{ key: string; list: Msg[] }>(() => ({
+    key: sessionKey,
+    list: readCopilotMemory(sessionKey) || initialMessages(),
+  }));
+  const messages: Msg[] = msgState.key === sessionKey ? msgState.list : readCopilotMemory(sessionKey) || initialMessages();
+  const setMessages = (updater: Msg[] | ((prev: Msg[]) => Msg[])) => {
+    setMsgState((prev) => {
+      const base = prev.key === sessionKey ? prev.list : messages;
+      const next = typeof updater === 'function' ? (updater as (p: Msg[]) => Msg[])(base) : updater;
+      writeCopilotMemory(sessionKey, next);
+      return { key: sessionKey, list: next };
+    });
+  };
   const sendingRef = useRef(false);
   const messagesRef = useRef<Msg[]>(messages);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -108,9 +127,7 @@ export function AICoPilotConversation({
     onSendingChange?.(sending);
   }, [onSendingChange, sending]);
 
-  useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
+
 
   useEffect(() => {
     // 仅在 sessionKey 真正变化时才重置会话（避免 report 引用变化触发误重置）
@@ -118,10 +135,13 @@ export function AICoPilotConversation({
     prevSessionKeyRef.current = sessionKey;
     setInput('');
     setError(null);
-    setMessages(initialMessages());
     setSending(false);
     sendingRef.current = false;
   }, [sessionKey]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
 
   const scrollToBottom = () => {
     queueMicrotask(() =>
@@ -169,8 +189,8 @@ export function AICoPilotConversation({
     );
   };
 
-  const sendQuestion = async (rawQuestion?: string) => {
-    const q = (rawQuestion ?? input).trim();
+  const sendQuestion = async (rawQuestion?: string, explicitFocus?: CopilotFocus) => {
+    const q = (rawQuestion ?? input).trim().slice(0, 1000);
     if (!q || sendingRef.current) return;
 
     // 判定本次发送是否源自外部预填草稿
@@ -193,12 +213,40 @@ export function AICoPilotConversation({
     scrollToBottom();
 
     try {
+      // 历史只带已完成的对话（最近 10 轮 = 20 条），不带刚发出的本轮问题与空的 thinking 占位
+      const priorTurns = messagesRef.current
+        .filter((m) => m.id !== 'm0' && (m.status === 'complete' || !m.status) && m.content.trim())
+        .slice(-20)
+        .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
+
+      const birthSource = report.baziBasis?.originalInput;
+      const birthParams = birthSource
+        ? {
+            name: birthSource.name,
+            gender: birthSource.gender,
+            calendarType: birthSource.calendarType,
+            birthDate: birthSource.birthDate,
+            birthTime: birthSource.birthTime,
+            location: birthSource.location,
+          }
+        : {};
+
+      const focus = explicitFocus ?? {
+        ...(focusDecadeName ? { decadeName: focusDecadeName } : {}),
+        ...(focusYear ? { year: focusYear } : {}),
+        ...(focusModule ? { module: focusModule } : {}),
+      };
+
       const response = await authFetch('/api/destiny/copilot', {
         method: 'POST',
         body: JSON.stringify({
-          report,
+          discipline: 'bazi',
+          ...birthParams,
           question: q,
-          ...(focusDecadeName ? { focusDecadeName } : {}),
+          history: priorTurns,
+          ...(focus.decadeName ? { focusDecadeName: focus.decadeName } : {}),
+          ...(focus.year ? { focusYear: focus.year } : {}),
+          ...(focus.module ? { focusModule: focus.module } : {}),
         }),
       });
 
@@ -281,7 +329,7 @@ export function AICoPilotConversation({
     // 防止 React 18 StrictMode 重复触发同一问题的发送
     if (queuedQuestionSentRef.current === queuedQuestion.id) return;
     queuedQuestionSentRef.current = queuedQuestion.id;
-    void sendQuestion(queuedQuestion.text);
+    void sendQuestion(queuedQuestion.text, queuedQuestion.focus);
     onQueuedQuestionHandled?.(queuedQuestion.id);
     // sessionKey 变化会重置会话后再消费新的快捷问题
   }, [queuedQuestion?.id, sessionKey]);

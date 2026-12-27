@@ -6,10 +6,12 @@ import type { PartialDestinyReport } from '../types';
 import { CoreToneCard } from './core-tone-card';
 import { PillarsCard } from './pillars-card';
 import { BaziBasisCard } from './bazi-basis-card';
+import { BaziAnalysisCard } from './bazi-analysis-card';
 import { DataOverviewCard } from './data-overview-card';
 import { DecadeFortuneCard } from './decade-fortune-card';
 import { PersonalityDashboardCard } from './personality-dashboard-card';
 import { LifeSummaryCard } from './life-summary-card';
+import { resolveLifeDimensionsForDisplay } from './life-dimension-meta';
 import { SectionReveal, SectionBlockSkeleton } from './section-reveal';
 import { BAZI_SECTION_IDS } from './chart-section-nav';
 import { CompatibilityEntryCard } from '../compatibility/compatibility-entry-card';
@@ -49,12 +51,7 @@ export function ChartCenterPanel({
   const hasPillars = pillars.length > 0 && pillars.every((p) => 'stem' in p && p.stem);
   const hasTenGodDomains =
     tenGodDomains.length === 5 && tenGodDomains.every((item) => Boolean(item.description?.trim()));
-  const hasLifeSummary =
-    (lifeDimensions.length > 0 && lifeDimensions.some((d) => d.value > 0)) ||
-    Boolean(
-      lifeDimensionHighlights?.strength?.trim() || lifeDimensionHighlights?.caution?.trim()
-    ) ||
-    Boolean(personalityModule?.summary?.trim());
+  const hasLifeSummary = Boolean(resolveLifeDimensionsForDisplay(lifeDimensions));
 
   return (
     <div className={cn('flex flex-col gap-4 sm:gap-6', className)}>
@@ -104,7 +101,12 @@ export function ChartCenterPanel({
           delayIndex={2}
           skeleton={<SectionBlockSkeleton lines={2} />}
         >
-          {baziBasis ? <BaziBasisCard baziBasis={baziBasis} /> : null}
+          {baziBasis ? (
+            <div className="flex flex-col gap-4 sm:gap-6">
+              <BaziBasisCard baziBasis={baziBasis} />
+              <BaziAnalysisCard baziBasis={baziBasis} />
+            </div>
+          ) : null}
         </SectionReveal>
       </div>
 

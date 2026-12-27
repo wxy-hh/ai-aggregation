@@ -42,11 +42,14 @@ export type DestinyPatternInsight = {
   tooltip: string;
 };
 
+export type LifeDimensionLevel = 'strong' | 'steady' | 'caution';
+
 export type DestinyLifeDimension = {
   key: LifeDimensionKey;
   label: string;
-  value: number;
-  /** 大白话：该维在用户命局中的倾向（AI 生成，可选） */
+  /** 三档倾向（ADR-0093）：较强 / 平稳 / 需留意，不显示分数 */
+  level: LifeDimensionLevel;
+  /** 该维在当前命局的倾向依据（18–32 字） */
   summary?: string;
 };
 
@@ -197,6 +200,7 @@ export type ZiweiPalace = {
 };
 
 export type DestinyReport = {
+  schemaVersion?: 2;
   profile: DestinyProfile;
   coreTone: DestinyCoreTone;
   baziBasis?: BaziChartBasis;

@@ -2,24 +2,16 @@ import { useHistoryStore } from '@/stores/history-store';
 import { createDestinyHistoryItem } from '@/lib/utils/history-helpers';
 import type { DestinyHistoryItem } from '@/types/history';
 import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
-import type {
-  BaziLockedSections,
-  DestinyReport,
-} from '@/app/destiny/_components/types';
+import type { DestinyReport } from '@/app/destiny/_components/types';
 
 export type SaveBaziHistoryOptions = {
   id?: string;
 };
 
-/**
- * 八字命理历史记录落盘薄缝
- *
- * 组装八字个人报告与锁定分区的完整数据载荷并写入统一历史 Store，实现历史落盘单点收口。
- */
+/** 八字 v2 档案落盘：reportData = { schemaVersion: 2, report }，model 记为 local-corpus */
 export function saveBaziHistoryRecord(
   formData: BaziFormData,
   report: DestinyReport,
-  lockedSections: BaziLockedSections,
   options?: SaveBaziHistoryOptions
 ): DestinyHistoryItem {
   const headline = report?.coreTone?.headline?.trim();
@@ -30,15 +22,15 @@ export function saveBaziHistoryRecord(
   const coreTone = report?.coreTone?.tag?.trim() || '八字命理';
 
   const reportData = {
-    report,
-    lockedSections,
+    schemaVersion: 2,
+    report: { ...report, schemaVersion: 2 },
   };
 
   const item = createDestinyHistoryItem(
     'bazi',
     { ...formData } as unknown as Record<string, unknown>,
     reportData as unknown as Record<string, unknown>,
-    'deepseek-flash',
+    'local-corpus',
     {
       id: options?.id,
       title,

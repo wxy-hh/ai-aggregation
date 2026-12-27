@@ -7,6 +7,14 @@ import type { FiveElementKey, PartialDestinyReport, TenGodDomainKey } from '../t
 import { GlassCard } from '../layout/glass-card';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
+const STRENGTH_LABEL: Record<string, string> = {
+  strong: '身强',
+  slightlyStrong: '身偏强',
+  balanced: '平和',
+  slightlyWeak: '身偏弱',
+  weak: '身弱',
+};
+
 const ELEMENT_LABELS: Record<FiveElementKey, string> = {
   metal: '金',
   wood: '木',
@@ -210,37 +218,6 @@ const DOMAIN_MEANINGS: Record<string, string> = {
   资源支持: '正印与偏印的能量占比。反映你的学习吸收力、贵人缘与自我修复力，数值越高越能靠积累站稳',
 };
 
-function producedBy(el: FiveElementKey): FiveElementKey[] {
-  const map: Record<FiveElementKey, FiveElementKey[]> = {
-    metal: ['earth'],
-    wood: ['water'],
-    water: ['metal'],
-    fire: ['wood'],
-    earth: ['fire'],
-  };
-  return map[el];
-}
-function overcomes(el: FiveElementKey): FiveElementKey[] {
-  const map: Record<FiveElementKey, FiveElementKey[]> = {
-    metal: ['wood'],
-    wood: ['earth'],
-    water: ['fire'],
-    fire: ['metal'],
-    earth: ['water'],
-  };
-  return map[el];
-}
-function overcomeBy(el: FiveElementKey): FiveElementKey[] {
-  const map: Record<FiveElementKey, FiveElementKey[]> = {
-    metal: ['fire'],
-    wood: ['metal'],
-    water: ['earth'],
-    fire: ['water'],
-    earth: ['wood'],
-  };
-  return map[el];
-}
-
 export function DataOverviewCard({
   baziBasis,
   className,
@@ -261,29 +238,9 @@ export function DataOverviewCard({
     [elementStats]
   );
 
-  const { favorable, unfavorable, favorableReason } = useMemo(() => {
-    const totalValue = elementStats.reduce((s, e) => s + e.value, 0);
-    const avgValue = totalValue / elementStats.length;
-    const aboveAvg = elementStats.filter((e) => e.value > avgValue).map((e) => e.key);
-    const belowAvg = elementStats.filter((e) => e.value < avgValue).map((e) => e.key);
-
-    const supporting = [dayMasterElement, ...producedBy(dayMasterElement)];
-    const favorableEls = supporting.filter((k) => belowAvg.includes(k) || !aboveAvg.includes(k));
-
-    const restraining = [...overcomes(dayMasterElement), ...overcomeBy(dayMasterElement)];
-    const highRestraining = aboveAvg.filter((k) => restraining.includes(k));
-    const unfavEls = highRestraining.length > 0 ? highRestraining : restraining.slice(0, 1);
-
-    const dayElLabel = ELEMENT_LABELS[dayMasterElement];
-    const supportNames = favorableEls.map((k) => ELEMENT_LABELS[k]).join('、');
-    const reason = `日主${dayStem}属${dayElLabel}，${supportNames}能生扶${dayElLabel}且当前盘面中不过旺，可作为补益方向`;
-
-    return {
-      favorable: [...new Set(favorableEls)],
-      unfavorable: [...new Set(unfavEls)],
-      favorableReason: reason,
-    };
-  }, [elementStats, dayMasterElement, dayStem]);
+  const analysis = baziBasis.analysis;
+  const usefulElement = analysis?.useful.element;
+  const strengthLabel = analysis ? STRENGTH_LABEL[analysis.strength.level] : undefined;
 
   const mergedTenGods = useMemo(() => mergeTenGods(tenGodStats), [tenGodStats]);
 
@@ -298,15 +255,6 @@ export function DataOverviewCard({
     setShowFavorableIntro(false);
     setShowTenGodDetail(false);
   }, [baziBasis]);
-
-  const dayMasterStrength = useMemo(() => {
-    const dmStat = elementStats.find((e) => e.key === dayMasterElement);
-    const val = dmStat?.value ?? 0;
-    const avg = elementStats.reduce((s, e) => s + e.value, 0) / elementStats.length;
-    if (val > avg * 1.3) return '偏强，主动出击型';
-    if (val < avg * 0.7) return '偏弱，宜借力合作';
-    return '中和，刚柔并济';
-  }, [elementStats, dayMasterElement]);
 
   const tenGodMax = Math.max(
     ...mergedTenGods.map((g) => g.value),
@@ -336,68 +284,66 @@ export function DataOverviewCard({
             </h3>
             <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
               日主{dayStem}
-              {ELEMENT_LABELS[dayMasterElement]} · {dayMasterStrength}
+              {ELEMENT_LABELS[dayMasterElement]}
+              {strengthLabel ? ` · ${strengthLabel}` : ''}
             </p>
           </div>
         </div>
       </div>
 
-      {/* 喜用神条：G-2 实体底 + 边框高光 */}
-      <div
-        className={cn(
-          'relative mt-4 rounded-2xl border px-3 py-3 sm:px-4',
-          'border-white/60 bg-white/75 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.05)]',
-          'dark:border-white/10 dark:bg-slate-900/55',
-          'ring-1 ring-inset ring-white/40 dark:ring-white/5'
-        )}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <FavorableGroup
-              label="喜用神"
-              labelClass="text-emerald-700 dark:text-emerald-300"
-              elements={favorable}
-              emptyText="五行均衡"
-            />
-            {unfavorable.length > 0 ? (
-              <span className="hidden h-4 w-px bg-slate-200 sm:block dark:bg-slate-700" aria-hidden />
-            ) : null}
-            {unfavorable.length > 0 ? (
-              <FavorableGroup
-                label="忌神"
-                labelClass="text-amber-700 dark:text-amber-300"
-                elements={unfavorable}
-              />
-            ) : null}
+      {/* 用神条：只展示服务端判定的用神，标明参考口径 */}
+      {analysis && usefulElement ? (
+        <div
+          data-testid="bazi-useful-element"
+          className={cn(
+            'relative mt-4 rounded-2xl border px-3 py-3 sm:px-4',
+            'border-white/60 bg-white/75 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.05)]',
+            'dark:border-white/10 dark:bg-slate-900/55',
+            'ring-1 ring-inset ring-white/40 dark:ring-white/5'
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">用神</span>
+              <span
+                className={cn(
+                  'inline-flex h-7 min-w-[1.75rem] items-center justify-center rounded-lg px-2 text-xs font-black ring-1',
+                  ELEMENT_COLORS[usefulElement].chip,
+                  ELEMENT_COLORS[usefulElement].text
+                )}
+              >
+                {ELEMENT_LABELS[usefulElement]}
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                子平扶抑调候口径，仅供参考
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowFavorableIntro((v) => !v)}
+              className={cn(
+                'inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border px-3 text-[11px] font-bold transition-colors',
+                'border-slate-200/80 bg-slate-50/90 text-slate-500',
+                'hover:border-[#5D7CFA]/30 hover:text-[#5D7CFA]',
+                'dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:text-[#9BADFF]'
+              )}
+            >
+              <HelpCircle className="h-3.5 w-3.5" aria-hidden />
+              {showFavorableIntro ? '收起说明' : '是什么？'}
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowFavorableIntro((v) => !v)}
-            className={cn(
-              'inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-bold transition-colors',
-              'border-slate-200/80 bg-slate-50/90 text-slate-500',
-              'hover:border-[#5D7CFA]/30 hover:text-[#5D7CFA]',
-              'dark:border-white/10 dark:bg-slate-800/80 dark:text-slate-400 dark:hover:text-[#9BADFF]'
-            )}
-          >
-            <HelpCircle className="h-3.5 w-3.5" aria-hidden />
-            {showFavorableIntro ? '收起说明' : '是什么？'}
-          </button>
+          {showFavorableIntro ? (
+            <div className="mt-3 border-t border-slate-100 pt-3 text-[11px] leading-5 text-slate-500 dark:border-white/5 dark:text-slate-400">
+              <p>
+                <span className="font-bold text-emerald-700 dark:text-emerald-300">用神</span>
+                ：传统取法中用来调和命局的一个五行。本结果按
+                {analysis.useful.method}
+                口径算出，各家流派取法不同，仅作参考，不据此判断吉凶顺逆。
+              </p>
+            </div>
+          ) : null}
         </div>
-        {showFavorableIntro ? (
-          <div className="mt-3 border-t border-slate-100 pt-3 text-[11px] leading-5 text-slate-500 dark:border-white/5 dark:text-slate-400">
-            <p>
-              <span className="font-bold text-emerald-700 dark:text-emerald-300">喜用神</span>
-              ：能平衡命局的五行，可多接触对应颜色、方位与行业。
-              {favorableReason}
-            </p>
-            <p className="mt-1.5">
-              <span className="font-bold text-amber-700 dark:text-amber-300">忌神</span>
-              ：过旺且克制日主的五行，宜留意压力来源，旺亦可化为行动力。
-            </p>
-          </div>
-        ) : null}
-      </div>
+      ) : null}
 
       <div className="relative mt-4 grid gap-3 sm:mt-5 sm:gap-4 lg:grid-cols-2 lg:items-stretch">
         <MetricPanel title="五行分布" subtitle="命局元素强弱">
@@ -706,40 +652,6 @@ function DistributionRow({
           />
         </div>
       </div>
-    </div>
-  );
-}
-
-function FavorableGroup({
-  label,
-  labelClass,
-  elements,
-  emptyText,
-}: {
-  label: string;
-  labelClass: string;
-  elements: FiveElementKey[];
-  emptyText?: string;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <span className={cn('text-xs font-bold', labelClass)}>{label}</span>
-      {elements.length > 0 ? (
-        elements.map((k) => (
-          <span
-            key={k}
-            className={cn(
-              'inline-flex h-7 min-w-[1.75rem] items-center justify-center rounded-lg px-2 text-xs font-black ring-1',
-              ELEMENT_COLORS[k].chip,
-              ELEMENT_COLORS[k].text
-            )}
-          >
-            {ELEMENT_LABELS[k]}
-          </span>
-        ))
-      ) : emptyText ? (
-        <span className="text-xs text-slate-500 dark:text-slate-400">{emptyText}</span>
-      ) : null}
     </div>
   );
 }

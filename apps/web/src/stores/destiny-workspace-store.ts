@@ -17,9 +17,7 @@ import type {
   QimenSectionStatus,
 } from '@/app/destiny/_components/qimen-types';
 import type {
-  BaziLockedSections,
   DestinyReport,
-  DestinyStreamStatus,
   ZiweiChartData,
   ZiweiReport,
 } from '@/app/destiny/_components/types';
@@ -32,7 +30,6 @@ import type {
   ModuleReading,
 } from '@/lib/astrology/interpretation';
 import type { DestinyModuleKey } from '@/app/destiny/_components/layout/left-nav';
-import { mergeLockedSectionsIntoReport } from '@/lib/destiny/bazi-report-merge';
 
 export type DestinyWorkspaceStep = 'form' | 'result';
 export type DestinyWorkspaceLastView = DestinyWorkspaceStep;
@@ -103,7 +100,6 @@ export type QimenSectionOutcome<K extends QimenAsyncSectionKey = QimenAsyncSecti
 export type RestoreBaziWorkspacePayload = {
   historyId: string;
   report: DestinyReport | null;
-  lockedSections: BaziLockedSections;
   formData: BaziFormData;
 };
 
@@ -151,9 +147,7 @@ export type BaziWorkspaceCache = BaseWorkspaceCache<
 > & {
   streaming: boolean;
   report: DestinyReport | null;
-  lockedSections: BaziLockedSections;
-  streamStatus: DestinyStreamStatus | null;
-  /** 当前激活报告档案 id（S-J1：新测算 run 档案 / 历史恢复档案；合盘关联以此为准） */
+  /** 当前激活报告档案 id（新测算 run 档案 / 历史恢复档案；合盘关联以此为准） */
   activeReportHistoryId: string | null;
 };
 
@@ -253,16 +247,9 @@ type DestinyWorkspaceStore = DestinyWorkspaceCacheState & {
   restoreWorkspace: (module: DestinyModuleKey) => void;
   markResultReady: (module: DestinyModuleKey) => void;
   resetAllWorkspaces: () => void;
-  /** 八字：发起全新会话（全量重置并进入表单加载态）。historyId 必须为本次 run 的历史落盘档案 id（两者同源，TC03-1 守卫） */
+  /** 八字：发起全新会话（全量重置并进入加载态）。historyId 与本次 run 的历史落盘档案 id 同源 */
   beginBaziSession: (historyId: string) => void;
-  /** 八字：更新流状态 */
-  applyBaziStreamStatus: (status: DestinyStreamStatus) => void;
-  /** 八字：分区结果到达（迟到保护、首次出现可展示分区原子推进结果态） */
-  applyBaziSection: <K extends keyof BaziLockedSections>(
-    key: K,
-    payload: BaziLockedSections[K]
-  ) => void;
-  /** 八字：报告定稿完成（与锁定分区权威合并、释放流状态与阻塞加载，落盘报告） */
+  /** 八字：本地报告生成完成（一次性写入完整报告并进入结果页） */
   applyBaziComplete: (report: DestinyReport) => void;
   /** 八字：会话失败（落盘错误并释放流状态与阻塞加载） */
   failBaziSession: (message: string, kind: BaziErrorKind) => void;
@@ -333,8 +320,6 @@ function createDefaultBaziWorkspaceCache(): BaziWorkspaceCache {
     error: null,
     errorKind: null,
     report: null,
-    lockedSections: {},
-    streamStatus: null,
     compatActive: false,
     activeReportHistoryId: null,
   };
@@ -646,7 +631,7 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
           };
         }),
 
-      // 八字：发起全新会话（全量重置并进入表单加载态）；historyId 与本次 run 的历史落盘档案 id 同源
+      // 八字：发起全新会话（本地排盘请求，一次性返回完整报告）
       beginBaziSession: (historyId) =>
         set((state) => ({
           ...state,
@@ -660,69 +645,26 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             error: null,
             errorKind: null,
             report: null,
-            lockedSections: {},
-            streamStatus: 'queued',
             activeReportHistoryId: historyId,
           },
         })),
 
-      // 八字：更新流状态
-      applyBaziStreamStatus: (status) =>
+      applyBaziComplete: (report) =>
         set((state) => ({
           ...state,
           bazi: {
             ...state.bazi,
-            streamStatus: status,
+            report,
+            streaming: false,
+            blockingLoading: false,
+            hasResult: true,
+            step: 'result',
+            lastView: 'result',
+            error: null,
+            errorKind: null,
           },
         })),
 
-      // 八字：分区结果到达（迟到保护、首次出现可展示分区原子推进结果态）
-      applyBaziSection: (key, payload) =>
-        set((state) => {
-          const current = state.bazi;
-          if (current.lockedSections[key]) {
-            return state;
-          }
-
-          const nextLockedSections: BaziLockedSections = {
-            ...current.lockedSections,
-            [key]: payload,
-          };
-
-          return {
-            ...state,
-            bazi: {
-              ...current,
-              lockedSections: nextLockedSections,
-              blockingLoading: false,
-              hasResult: true,
-              step: 'result',
-              lastView: 'result',
-            },
-          };
-        }),
-
-      // 八字：报告定稿完成（与锁定分区权威合并、释放流状态与阻塞加载，落盘报告）
-      applyBaziComplete: (report) =>
-        set((state) => {
-          const current = state.bazi;
-          const mergedReport = mergeLockedSectionsIntoReport(report, current.lockedSections);
-          return {
-            ...state,
-            bazi: {
-              ...current,
-              report: mergedReport,
-              streaming: false,
-              streamStatus: null,
-              blockingLoading: false,
-              hasResult: true,
-              step: 'result',
-              lastView: 'result',
-            },
-          };
-        }),
-
-      // 八字：会话失败（落盘错误并释放流状态与阻塞加载）
       failBaziSession: (message, kind) =>
         set((state) => ({
           ...state,
@@ -732,11 +674,9 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             errorKind: kind,
             blockingLoading: false,
             streaming: false,
-            streamStatus: null,
           },
         })),
 
-      // 八字：安静取消（仅释放运行时标志，绝不写入 error）
       abortBaziSession: () =>
         set((state) => ({
           ...state,
@@ -744,13 +684,11 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             ...state.bazi,
             blockingLoading: false,
             streaming: false,
-            streamStatus: null,
             error: null,
             errorKind: null,
           },
         })),
 
-      // 八字：从历史记录无损恢复工作区
       restoreBaziWorkspace: (payload) =>
         set((state) => ({
           ...state,
@@ -763,9 +701,7 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             streaming: false,
             error: null,
             errorKind: null,
-            streamStatus: null,
             report: payload.report,
-            lockedSections: payload.lockedSections,
             formData: payload.formData,
             fieldErrors: {},
             activeReportHistoryId: payload.historyId,

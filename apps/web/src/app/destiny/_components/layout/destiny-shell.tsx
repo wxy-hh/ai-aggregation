@@ -9,7 +9,6 @@ import {
   destinySecondaryBtnClass,
 } from './destiny-result-header';
 import type {
-  BaziLockedSections,
   DestinyReport,
   DestinyStreamStatus,
   PartialDestinyReport,
@@ -35,7 +34,6 @@ export function DestinyShell({
   streaming = false,
   streamStatus = null,
   streamError = null,
-  lockedSections,
   activeModule = 'bazi',
   title = 'AI 命理大师',
   subtitleTag = '专业分析视图',
@@ -51,7 +49,6 @@ export function DestinyShell({
   streaming?: boolean;
   streamStatus?: DestinyStreamStatus | null;
   streamError?: string | null;
-  lockedSections?: BaziLockedSections;
   activeModule?: DestinyModuleKey;
   title?: string;
   subtitleTag?: string;
@@ -104,6 +101,34 @@ export function DestinyShell({
         queuedQuestion: {
           id: Date.now(),
           text: buildDecadeFortuneAskQuestion(decade),
+          focus: { decadeName: decade.name },
+        },
+      });
+    },
+    [openCopilot]
+  );
+
+  const handleAskModule = useCallback(
+    (module: 'career' | 'love' | 'wealth' | 'health') => {
+      const labelMap = { career: '事业', love: '感情', wealth: '财运', health: '健康' } as const;
+      openCopilot({
+        queuedQuestion: {
+          id: Date.now(),
+          text: `请围绕我命盘的【${labelMap[module]}】这一方面展开，说明主要倾向和我可以多做的一件事。`,
+          focus: { module },
+        },
+      });
+    },
+    [openCopilot]
+  );
+
+  const handleAskYear = useCallback(
+    (year: number) => {
+      openCopilot({
+        queuedQuestion: {
+          id: Date.now(),
+          text: `请结合本命盘与当前大运，讲一讲 ${year} 年的主题和安排建议。`,
+          focus: { year },
         },
       });
     },
@@ -213,10 +238,10 @@ export function DestinyShell({
               <ReportRightRail
                 report={displayReport}
                 streaming={streaming}
-                lockedSections={lockedSections}
-                streamStatus={streamStatus}
                 streamError={streamError}
                 onOpenCopilot={handleOpenCopilotGeneral}
+                onAskModule={handleAskModule}
+                onAskYear={handleAskYear}
               />
             ) : (
               <div className="flex h-full items-center justify-center text-sm text-slate-500 dark:text-slate-300">
@@ -253,10 +278,10 @@ export function DestinyShell({
                 <ReportRightRail
                   report={displayReport}
                   streaming={streaming}
-                  lockedSections={lockedSections}
-                  streamStatus={streamStatus}
                   streamError={streamError}
                   onOpenCopilot={handleOpenCopilotGeneral}
+                  onAskModule={handleAskModule}
+                  onAskYear={handleAskYear}
                 />
               ) : (
                 <div className="flex min-h-48 items-center justify-center text-sm text-slate-500 dark:text-slate-300">

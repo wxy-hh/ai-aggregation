@@ -20,5 +20,5 @@ export function buildDecadeFortuneAskQuestion(decade: {
   startAge: number;
   endAge: number;
 }): string {
-  return `请只围绕【${decade.name}大运】（${decade.startAge}-${decade.endAge}岁）报告中的 AI 专属解读，结合我的命盘说明这十年与我的关系，并分别给出前五年、后五年各一条可执行建议。`;
+  return `请围绕【${decade.name}大运】（${decade.startAge}-${decade.endAge}岁）结合我的命盘讲这十年的生活与做事主题，并分别给出前五年、后五年各一条可执行建议。`;
 }

@@ -426,21 +426,11 @@ describe('ChartCenterPanel', () => {
     const report: PartialDestinyReport = {
       ...createBaseReport(),
       lifeDimensions: [
-        {
-          key: 'career',
-          label: '事业',
-          value: 72,
-          summary: '事业节奏偏快，适合主动争取窗口期。',
-        },
-        { key: 'wealth', label: '财运', value: 68, summary: '求财宜稳，适合长期配置。' },
-        { key: 'health', label: '健康', value: 61, summary: '精力中等，注意作息恢复。' },
-        { key: 'love', label: '感情', value: 56, summary: '情感表达偏内敛，宜慢慢建立信任。' },
-        {
-          key: 'wisdom',
-          label: '智慧/创造',
-          value: 74,
-          summary: '学习与复盘能力不错，越做越稳。',
-        },
+        { key: 'career', label: '事业', level: 'strong', summary: '官星有根，推进职责型事务更顺手。' },
+        { key: 'wealth', label: '财运', level: 'steady', summary: '正财藏支，收入靠慢慢积累。' },
+        { key: 'health', label: '健康', level: 'steady', summary: '五行匀称，保持规律作息即可。' },
+        { key: 'love', label: '感情', level: 'caution', summary: '日支逢冲，亲近时说话别太直。' },
+        { key: 'wisdom', label: '智慧/创造', level: 'strong', summary: '印星有力，学习吸收比较快。' },
       ],
       lifeDimensionHighlights: {
         strength: '印星与官星配合得稳，做事抗风险、能沉住气，越到后期越容易靠积累见成效。',
@@ -488,22 +478,53 @@ describe('ChartCenterPanel', () => {
     render(<ChartCenterPanel report={report} />);
 
     expect(screen.getByText('人生五维')).toBeInTheDocument();
-    expect(screen.getByText(/怎么读数字/)).toBeInTheDocument();
-    expect(screen.getByText(/事业节奏偏快/)).toBeInTheDocument();
+    expect(screen.getAllByText('较强').length).toBeGreaterThan(0);
+    expect(screen.getByText('需留意')).toBeInTheDocument();
+    expect(screen.getByText(/官星有根，推进职责型事务更顺手/)).toBeInTheDocument();
     expect(screen.getByText('十神能量结构')).toBeInTheDocument();
-    expect(screen.getByText(/上方「十神」看做事习惯/)).toBeInTheDocument();
     expect(screen.queryByText(/五维小结 · 优势/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/印星与官星配合得稳/)).not.toBeInTheDocument();
+    expect(screen.getByText(/印星与官星配合得稳/)).toBeInTheDocument();
     expect(screen.getByText(/自我与社交/)).toBeInTheDocument();
     expect(screen.getAllByText('智慧/创造').length).toBeGreaterThan(0);
   });
 
-  it('缺失正式五维与五域数据时保持骨架态', () => {
-    render(<ChartCenterPanel report={createBaseReport()} />);
-
-    expect(screen.getByTestId('life-dimensions-skeleton')).toBeInTheDocument();
-    expect(screen.getByTestId('ten-god-domains-skeleton')).toBeInTheDocument();
+  it('缺失正式三档五维数据时不渲染旧分数五维卡', () => {
+    render(<ChartCenterPanel report={createBaseReport()} streaming={false} />);
+    expect(screen.queryByText('人生五维')).not.toBeInTheDocument();
     expect(screen.queryByText('自我与社交')).not.toBeInTheDocument();
+  });
+
+
+  it('人生五维三档判定边界：恰好 5 个维度且每个都有合法 level 才渲染；4 个或无 level 时不渲染五维', () => {
+    const full = createBaseReport();
+    const four = { ...full, lifeDimensions: [
+      { key: 'career' as const, label: '事业', level: 'strong' as const },
+      { key: 'wealth' as const, label: '财运', level: 'steady' as const },
+      { key: 'health' as const, label: '健康', level: 'caution' as const },
+      { key: 'love' as const, label: '感情', level: 'steady' as const },
+    ] };
+    const { rerender } = render(<ChartCenterPanel report={four} streaming={false} />);
+    expect(screen.queryByText('人生五维')).not.toBeInTheDocument();
+
+    const missingLevel = { ...full, lifeDimensions: [
+      { key: 'career' as const, label: '事业', level: 'strong' as const },
+      { key: 'wealth' as const, label: '财运', level: 'steady' as const },
+      { key: 'health' as const, label: '健康', level: 'caution' as const },
+      { key: 'love' as const, label: '感情', level: 'steady' as const },
+      { key: 'wisdom' as const, label: '智慧/创造', level: '' as never },
+    ] };
+    rerender(<ChartCenterPanel report={missingLevel} streaming={false} />);
+    expect(screen.queryByText('人生五维')).not.toBeInTheDocument();
+
+    const goodFive = { ...full, lifeDimensions: [
+      { key: 'career' as const, label: '事业', level: 'strong' as const },
+      { key: 'wealth' as const, label: '财运', level: 'steady' as const },
+      { key: 'health' as const, label: '健康', level: 'caution' as const },
+      { key: 'love' as const, label: '感情', level: 'steady' as const },
+      { key: 'wisdom' as const, label: '智慧/创造', level: 'strong' as const },
+    ] };
+    rerender(<ChartCenterPanel report={goodFive} streaming={false} />);
+    expect(screen.getByText('人生五维')).toBeInTheDocument();
   });
 
   it('存在 baziBasis 时默认紧凑展示并可展开校正与藏干明细', () => {

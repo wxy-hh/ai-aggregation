@@ -34,11 +34,11 @@ function createFullReport(): DestinyReport {
     balanceInsight: { title: '', value: '', tooltip: '' },
     patternHighlights: [],
     lifeDimensions: [
-      { key: 'career', label: '事业', value: 88 },
-      { key: 'love', label: '感情', value: 54 },
-      { key: 'wealth', label: '财运', value: 44 },
-      { key: 'wisdom', label: '智慧', value: 44 },
-      { key: 'health', label: '健康', value: 59 },
+      { key: 'career', label: '事业', level: 'strong' },
+      { key: 'love', label: '感情', level: 'caution' },
+      { key: 'wealth', label: '财运', level: 'steady' },
+      { key: 'wisdom', label: '智慧/创造', level: 'steady' },
+      { key: 'health', label: '健康', level: 'steady' },
     ],
     modules: {
       career: { title: '', summary: '' },
@@ -105,20 +105,20 @@ describe('buildBaziShareCardData', () => {
   it('五维标签统一为短标签，忽略报告中的长文案（避免分享卡标签列换行）', () => {
     const report = createFullReport();
     report.lifeDimensions = [
-      { key: 'career', label: '事业发展', value: 88 },
-      { key: 'love', label: '感情人际', value: 54 },
-      { key: 'wealth', label: '财富积累', value: 44 },
-      { key: 'wisdom', label: '智慧学习', value: 44 },
-      { key: 'health', label: '健康状态', value: 59 },
+      { key: 'career', label: '事业发展', level: 'strong' },
+      { key: 'love', label: '感情人际', level: 'steady' },
+      { key: 'wealth', label: '财富积累', level: 'caution' },
+      { key: 'wisdom', label: '智慧学习', level: 'strong' },
+      { key: 'health', label: '健康状态', level: 'steady' },
     ];
     const data = buildBaziShareCardData(report, { origin: 'https://example.com' });
     expect(data).not.toBeNull();
-    expect(data!.dimensions.map((d) => d.label)).toEqual([
-      '事业',
-      '感情',
-      '财运',
-      '智慧',
-      '健康',
+    expect(data!.dimensions).toEqual([
+      { key: 'career', label: '事业', level: 'strong' },
+      { key: 'wealth', label: '财运', level: 'caution' },
+      { key: 'health', label: '健康', level: 'steady' },
+      { key: 'love', label: '感情', level: 'steady' },
+      { key: 'wisdom', label: '智慧', level: 'strong' },
     ]);
   });
 

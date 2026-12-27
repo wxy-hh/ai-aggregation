@@ -154,6 +154,22 @@ export function cleanLegacyZiweiItems<T extends { subType?: string; reportData?:
   return { kept, removed: items.length - kept.length };
 }
 
+/**
+ * 纯函数：过滤出非「旧版个人八字」记录（ADR-0093，工作台未上线直接删除）。
+ * 判定标准：subType === 'bazi' 且 reportData.schemaVersion !== 2 即为旧版记录；
+ * 不影响 bazi-compatibility（合盘）与其他学科记录。
+ */
+export function cleanLegacyBaziItems<T extends { subType?: string; reportData?: unknown }>(
+  items: T[]
+): { kept: T[]; removed: number } {
+  const kept = items.filter((item) => {
+    if (item.subType !== 'bazi') return true;
+    const data = item.reportData as { schemaVersion?: unknown } | null | undefined;
+    return data != null && data.schemaVersion === 2;
+  });
+  return { kept, removed: items.length - kept.length };
+}
+
 // 在模块顶层保存 set 引用，用于 persist 中间件的 onRehydrateStorage 回调
 // onRehydrateStorage 在 useHistoryStore 赋值前执行，不能直接引用 useHistoryStore.setState
 let _storeSet: ((partial: Partial<HistoryState>) => void) | null = null;
@@ -276,10 +292,14 @@ export const useHistoryStore = create<HistoryState>()(
         const persistedItems = persisted?.items;
         const baseState = { ...currentState, ...persisted, legacyCleanupNoticeCount: 0 } as HistoryState;
         if (!Array.isArray(persistedItems)) return baseState;
-        const { kept, removed } = cleanLegacyZiweiItems(persistedItems);
+        const ziweiClean = cleanLegacyZiweiItems(persistedItems);
+        const baziClean = cleanLegacyBaziItems(ziweiClean.kept);
+        const kept = baziClean.kept;
+        const removedZiwei = ziweiClean.removed;
+        const removedTotal = removedZiwei + baziClean.removed;
         const repaired = kept.map((item) => ensureHistoryItemIdentity(item));
         const identityPatched = repaired.some((item, index) => item !== kept[index]);
-        if (removed > 0) {
+        if (removedTotal > 0) {
           repairedOnHydrate = true;
         } else {
           repairedOnHydrate = identityPatched;
@@ -287,7 +307,8 @@ export const useHistoryStore = create<HistoryState>()(
         return {
           ...baseState,
           items: repaired,
-          legacyCleanupNoticeCount: removed > 0 ? 1 : 0,
+          // 提示计数只反映旧紫微清理；旧版八字删除完全静默，不提示
+          legacyCleanupNoticeCount: removedZiwei > 0 ? 1 : 0,
         };
       },
       // IndexedDB 数据水合完成后标记为已初始化，确保 historyId 恢复能在刷新后正常触发

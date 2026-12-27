@@ -1,5 +1,5 @@
 import type { DestinyReport, FiveElementKey, LifeDimensionKey } from '../types';
-import { resolveLifeDimensionsForDisplay } from '../visualization/life-dimension-scores';
+import { resolveLifeDimensionsForDisplay } from '../visualization/life-dimension-meta';
 import { LIFE_DIMENSION_META } from '../visualization/life-dimension-meta';
 
 /**
@@ -20,11 +20,11 @@ export type BaziShareCardData = {
     label: string;
     element: FiveElementKey;
   }>;
-  /** 人生五维相对指数 */
+  /** 人生五维三档（不显示分数） */
   dimensions: Array<{
     key: LifeDimensionKey;
     label: string;
-    value: number;
+    level: 'strong' | 'steady' | 'caution';
   }>;
   /** 二维码指向的落地地址（含 UTM 追踪参数） */
   shareUrl: string;
@@ -87,16 +87,20 @@ export function buildBaziShareCardData(
   }));
   if (pillars.length !== 4) return null;
 
-  const resolvedDimensions = resolveLifeDimensionsForDisplay({
-    lifeDimensions: report.lifeDimensions,
-    baziBasis: report.baziBasis,
-  });
+  const resolvedDimensions = resolveLifeDimensionsForDisplay(report.lifeDimensions);
   if (!resolvedDimensions || resolvedDimensions.length !== 5) return null;
   // 分享卡标签列固定两字宽（w-8），必须用短标签；报告里的「事业发展」等长文案会换行撑破布局
+  const shortLabels: Record<LifeDimensionKey, string> = {
+    career: '事业',
+    wealth: '财运',
+    health: '健康',
+    love: '感情',
+    wisdom: '智慧',
+  };
   const dimensions = resolvedDimensions.map((dimension) => ({
     key: dimension.key,
-    label: LIFE_DIMENSION_META[dimension.key].label,
-    value: dimension.value,
+    label: shortLabels[dimension.key],
+    level: dimension.level,
   }));
 
   return {

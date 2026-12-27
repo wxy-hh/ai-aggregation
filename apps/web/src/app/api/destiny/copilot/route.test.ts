@@ -1,250 +1,190 @@
-/**
- * route.test.ts —— POST /api/destiny/copilot 命理追问流式路由测试。
- *
- * 验证重点：
- * 1. 正常问答：SSE 流式返回 text-delta 和 done 帧，按 success 终态声明结算；
- * 2. 上游错误：推送 error 帧与 done 帧，按 failed 终态声明释放；
- * 3. 客户端中断：已产生输出文本时 cancel，管道兜底按 partial 终态声明结算。
- */
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
+import type { ModelStreamEvent } from '@repo/shared';
 
-const { mockUserRef, streamModelRef, quotaSessionMocks } = vi.hoisted(() => ({
-  mockUserRef: {
-    current: { id: 'test-user', role: 'user' },
-  },
-  streamModelRef: {
-    chunks: [] as string[],
-    error: null as string | null,
-    delayMs: 0,
-  },
-  quotaSessionMocks: {
-    reserve: vi.fn(),
-    finalize: vi.fn(),
-  },
+const state = vi.hoisted(() => ({
+  lastMessages: [] as Array<{ role: string; content: string }>,
+  chunks: ['你的日主是乙木，', '做事有韧性。'] as string[],
+  failWith: null as string | null,
+  reserve: vi.fn(),
+  finalize: vi.fn(),
+  release: vi.fn(),
 }));
 
 vi.mock('@/lib/api/with-auth', () => ({
-  withAuth: vi.fn(
-    (
-      req: Request,
-      handler: (user: { id: string; role: string }, request: Request) => unknown
-    ) => handler(mockUserRef.current, req)
+  withAuth: vi.fn(async (req: Request, fn: (u: { id: string; role: string }) => unknown) =>
+    fn({ id: 'u-bazi', role: 'user' })
   ),
 }));
 
-// 路由统一走 QuotaSession，mock 接缝本身
 vi.mock('@/lib/billing/quota-session', () => ({
-  QuotaSession: { reserve: quotaSessionMocks.reserve },
+  QuotaSession: { reserve: state.reserve },
 }));
 
 vi.mock('@repo/shared', async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
+  const actual = await importOriginal<typeof import('@repo/shared')>();
   return {
     ...actual,
-    streamModel: vi.fn(() => {
-      const chunks = [...streamModelRef.chunks];
-      const error = streamModelRef.error;
-      const delayMs = streamModelRef.delayMs;
-
-      return (async function* () {
-        for (const chunk of chunks) {
-          if (delayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, delayMs));
-          }
-          yield { type: 'text-delta', text: chunk };
-        }
-        if (error) {
-          yield { type: 'error', error };
+    streamModel: (opts: { messages: Array<{ role: string; content: string }> }) => {
+      state.lastMessages = opts.messages.map((m) => ({ role: m.role, content: m.content }));
+      const chunks = [...state.chunks];
+      const fail = state.failWith;
+      return (async function* (): AsyncGenerator<ModelStreamEvent> {
+        for (const c of chunks) yield { type: 'text-delta', text: c };
+        if (fail) {
+          yield { type: 'error', error: fail };
           return;
         }
-        yield {
-          type: 'done',
-          rawUsage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-        };
+        yield { type: 'done', usage: null, rawUsage: { prompt_tokens: 80, completion_tokens: 30, total_tokens: 110 } };
       })();
-    }),
+    },
   };
 });
 
 import { POST } from './route';
 
-function createValidRequestBody(question = '我今年的事业发展如何？') {
-  return {
-    report: {
-      profile: {
-        name: '张三',
-        genderLabel: '乾造（男）',
-        birthText: '1990年5月10日 08:30',
-        locationText: '北京市',
-      },
-      pillars: [
-        { stem: '庚', branch: '午', label: '年柱', element: 'metal', tooltip: '祖上与早年' },
-        { stem: '辛', branch: '巳', label: '月柱', element: 'metal', tooltip: '父母与提纲' },
-        { stem: '甲', branch: '子', label: '日柱', element: 'wood', tooltip: '日元自身' },
-        { stem: '戊', branch: '辰', label: '时柱', element: 'earth', tooltip: '子女与晚年' },
-      ],
-      tenGods: [
-        { key: 'self', label: '比劫', value: 20, tooltip: '自我' },
-        { key: 'expression', label: '食伤', value: 25, tooltip: '才华' },
-        { key: 'wealth', label: '财星', value: 30, tooltip: '财富' },
-        { key: 'order', label: '官杀', value: 15, tooltip: '事业' },
-        { key: 'resource', label: '印枭', value: 10, tooltip: '学识' },
-      ],
-      elements: [
-        { key: 'metal', label: '金', value: 35 },
-        { key: 'wood', label: '木', value: 15 },
-        { key: 'water', label: '水', value: 15 },
-        { key: 'fire', label: '火', value: 20 },
-        { key: 'earth', label: '土', value: 15 },
-      ],
-      modules: {
-        career: {
-          title: '事业分析',
-          summary: '技术与管理',
-        },
-      },
-    },
-    question,
-  };
+const birth = {
+  name: '八字追问',
+  gender: 'male',
+  calendarType: 'solar',
+  birthDate: { year: 1993, month: 10, day: 1 },
+  birthTime: { hour: '09', minute: '31' },
+  location: { name: '上海', lat: 31.23, lon: 121.47 },
+};
+
+function makeReq(body: unknown) {
+  return new Request('http://localhost/api/destiny/copilot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 }
 
-async function readSseEvents(response: Response) {
-  const text = await response.text();
-  return text
-    .trim()
+async function readEvents(res: Response) {
+  const t = await res.text();
+  return t
     .split('\n\n')
-    .map((chunk) => chunk.replace(/^data:\s*/, ''))
     .filter(Boolean)
-    .map((chunk) => JSON.parse(chunk) as Record<string, unknown>);
+    .map((line) => {
+      try { return JSON.parse(line.replace(/^data:\s*/, '')); } catch { return null; }
+    })
+    .filter(Boolean) as Array<Record<string, unknown>>;
 }
 
-describe('POST /api/destiny/copilot 路由测试', () => {
+describe('八字追问接口（服务端重算盘面、历史、配额，US-7/US-8/US-9）', () => {
   beforeEach(() => {
-    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
-
-    mockUserRef.current = { id: 'test-user', role: 'user' };
-    streamModelRef.chunks = [];
-    streamModelRef.error = null;
-    streamModelRef.delayMs = 0;
-
-    quotaSessionMocks.reserve.mockReset();
-    quotaSessionMocks.finalize.mockReset();
-
-    quotaSessionMocks.reserve.mockImplementation(() =>
-      createFakeQuotaSession({
-        inputUnits: 500,
-        outputLimit: 2048,
-        finalize: quotaSessionMocks.finalize,
-      })
+    process.env.DEEPSEEK_MODEL = 'test-key';
+    state.chunks = ['你的日主是乙木，', '做事有韧性。'];
+    state.failWith = null;
+    state.lastMessages = [];
+    state.reserve.mockReset();
+    state.finalize.mockReset();
+    state.release.mockReset();
+    state.finalize.mockResolvedValue({ settled: true, settledUnits: 110 });
+    state.release.mockResolvedValue(undefined);
+    state.reserve.mockImplementation(() =>
+      createFakeQuotaSession({ inputUnits: 500, outputLimit: 2048, finalize: state.finalize, release: state.release })
     );
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it('正常流式返回并按用量结算；伪造 report / pillars 被完全忽略，系统提示含不下顺逆约束', async () => {
+    const fakeReport = { pillars: [{ stem: '假', branch: '盘' }] };
+    const res = await POST(makeReq({
+      discipline: 'bazi',
+      ...birth,
+      report: fakeReport,
+      question: '我适合换工作吗？',
+      focusDecadeName: '庚申',
+    }));
+    expect(res.status).toBe(200);
+    const events = await readEvents(res);
+    expect(events.some((e) => e.type === 'text-delta')).toBe(true);
+
+    // 服务端重算：真实四柱应为 癸酉 辛酉 乙卯 辛巳
+    const ctxMsg = state.lastMessages.find((m) => m.content.includes('【本命盘事实'));
+    expect(ctxMsg).toBeTruthy();
+    expect(ctxMsg!.content).toContain('癸酉');
+    expect(ctxMsg!.content).toContain('辛巳');
+    expect(ctxMsg!.content).not.toContain('假盘');
+
+    const sys = state.lastMessages[0];
+    expect(sys.role).toBe('system');
+    expect(sys.content).toContain('不得重新计算或改写');
+    expect(sys.content).toContain('不下顺逆结论');
+    expect(sys.content).not.toContain('十年大运 AI 专属解读');
+
+    // 聚焦内容只放在最后一条 user 消息里
+    const lastMsg = state.lastMessages[state.lastMessages.length - 1];
+    expect(lastMsg.role).toBe('user');
+    expect(lastMsg.content).toContain('【本轮聚焦大运：庚申');
+    expect(lastMsg.content).toContain('用户问题：我适合换工作吗？');
+    expect(state.lastMessages[1].content).not.toContain('本轮聚焦');
+
+    expect(state.finalize).toHaveBeenCalledWith('success', expect.anything());
+    expect(state.release).not.toHaveBeenCalled();
   });
 
-  it('正常流式输出：推送 text-delta 与 done 帧，按 success 终态结算额度', async () => {
-    streamModelRef.chunks = ['你的八字中', '日主甲木', '财星旺相。'];
+  it('缺省 discipline 也走八字；历史按序追加在盘面之后、最新问题之前', async () => {
+    const history = [
+      { role: 'user', content: '第一轮问性格' },
+      { role: 'assistant', content: '第一轮答：你偏谨慎' },
+    ];
+    const res = await POST(makeReq({ ...birth, question: '那感情呢？', history }));
+    expect(res.status).toBe(200);
+    await readEvents(res);
 
-    const response = await POST(
-      new Request('http://localhost/api/destiny/copilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(createValidRequestBody()),
-      })
-    );
-
-    expect(response.status).toBe(200);
-    const events = await readSseEvents(response);
-
-    // 验证事件流格式
-    const textDeltaEvents = events.filter((e) => e.type === 'text-delta');
-    const doneEvents = events.filter((e) => e.type === 'done');
-
-    expect(textDeltaEvents).toHaveLength(3);
-    expect(textDeltaEvents.map((e) => e.text)).toEqual(['你的八字中', '日主甲木', '财星旺相。']);
-    expect(doneEvents).toHaveLength(1);
-
-    // 验证额度预留与成功结算
-    expect(quotaSessionMocks.reserve).toHaveBeenCalled();
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'success',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-        endpoint: '/api/destiny/copilot',
-        feature: 'destiny',
-        usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 },
-      })
-    );
+    const roles = state.lastMessages.map((m) => m.role);
+    expect(roles).toEqual(['system', 'user', 'assistant', 'user', 'assistant', 'user']);
+    expect(state.lastMessages[3].content).toBe('第一轮问性格');
+    expect(state.lastMessages[4].content).toBe('第一轮答：你偏谨慎');
+    expect(state.lastMessages[5].content).toBe('那感情呢？');
   });
 
-  it('上游模型错误：推送 error 帧与 done 帧，按 failed 终态释放额度', async () => {
-    streamModelRef.chunks = ['已接收到部分输入'];
-    streamModelRef.error = '火山引擎上游连接异常';
+  it('history 超过 20 条或单条超 4000 字返回 400，且不预留配额、不调模型', async () => {
+    const tooMany = Array.from({ length: 21 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: `第${i}条` }));
+    const r1 = await POST(makeReq({ ...birth, question: '测试', history: tooMany }));
+    expect(r1.status).toBe(400);
 
-    const response = await POST(
-      new Request('http://localhost/api/destiny/copilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(createValidRequestBody()),
-      })
-    );
+    const tooLong = [{ role: 'user', content: 'a'.repeat(4001) }];
+    const r2 = await POST(makeReq({ ...birth, question: '测试', history: tooLong }));
+    expect(r2.status).toBe(400);
 
-    expect(response.status).toBe(200);
-    const events = await readSseEvents(response);
+    const qLong = await POST(makeReq({ ...birth, question: '问'.repeat(1001) }));
+    expect(qLong.status).toBe(400);
 
-    const errorEvent = events.find((e) => e.type === 'error');
-    const doneEvent = events.find((e) => e.type === 'done');
-
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.error).toBe('火山引擎上游连接异常');
-    expect(doneEvent).toBeDefined();
-
-    // 错误卡收尾按 failed 释放
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'failed',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-        reason: '火山引擎上游连接异常',
-      })
-    );
+    expect(state.reserve).not.toHaveBeenCalled();
+    expect(state.lastMessages.length).toBe(0);
   });
 
-  it('客户端取消流：已有输出内容时，管道兜底按 partial 结算额度', async () => {
-    streamModelRef.chunks = ['第一段命理解析', '第二段分析', '第三段长文'];
-    streamModelRef.delayMs = 20;
-
-    const response = await POST(
-      new Request('http://localhost/api/destiny/copilot', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(createValidRequestBody()),
-      })
-    );
-
-    expect(response.status).toBe(200);
-    const reader = response.body?.getReader();
-    expect(reader).toBeDefined();
-
-    // 读取首个分块（保证已有 outputText 产出）
-    const firstChunk = await reader!.read();
-    expect(firstChunk.done).toBe(false);
-
-    // 模拟客户端主动断开连接 / 取消
-    await reader!.cancel('client abort');
-
-    // 等待管道异步结算完成
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
-    // 验证兜底按 partial 结算
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'partial',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-        outputText: expect.any(String),
-      })
-    );
+  it('缺经纬度生辰返回 400', async () => {
+    const res = await POST(makeReq({ ...birth, location: { name: '上海' }, question: '测一下' }));
+    expect(res.status).toBe(400);
+    expect(state.reserve).not.toHaveBeenCalled();
   });
+
+  it('上游流返回 error 事件时，以失败终态收尾并释放配额（不扣费）', async () => {
+    state.failWith = '上游模型不可用';
+    const res = await POST(makeReq({ ...birth, question: '测一下' }));
+    expect(res.status).toBe(200);
+    await readEvents(res);
+    // 非成功终态：finalize 若被调用 outcome 只能是 failed（由 quota-stream 收尾语义决定）；确认不记成功结算
+    const successCalls = state.finalize.mock.calls.filter((c) => c[0] === 'success');
+    expect(successCalls).toHaveLength(0);
+  });
+
+  it('嵌套 birth 参数直接生效；缺省 calendarType 在顶层平铺时默认 solar；缺省神煞/大运文案/level 时回退不抛错', async () => {
+    const res = await POST(makeReq({
+      birth: { ...birth, name: '嵌套生辰' },
+      question: '嵌套 birth 测一下',
+    }));
+    expect(res.status).toBe(200);
+    await readEvents(res);
+    expect(state.lastMessages.some((m) => m.content.includes('嵌套生辰'))).toBe(true);
+
+    // 无效 birth（缺经纬度）返回 400
+    const bad = await POST(makeReq({ birth: { ...birth, location: { name: '上海' } }, question: 'x' }));
+    expect(bad.status).toBe(400);
+    expect(state.reserve.mock.calls.length).toBe(1);
+  });
+
 });

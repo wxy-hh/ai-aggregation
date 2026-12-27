@@ -28,6 +28,8 @@ type BaziInputFormProps = {
   onChange: <K extends keyof BaziFormData>(key: K, next: BaziFormData[K]) => void;
   onSubmit: () => void;
   onReset: () => void;
+  /** 八字开启：出生地必须从列表选定（带经纬度），否则禁止提交；紫微复用时保持默认 false */
+  requireExactLocation?: boolean;
 };
 
 // 生成年份选项（最近 100 年）
@@ -114,14 +116,11 @@ export function BaziInputForm({
   onChange,
   onSubmit,
   onReset,
+  requireExactLocation = false,
 }: BaziInputFormProps) {
   const instanceId = useId();
   const nameLength = value.name.trim().length;
   const locationLength = value.location.name.trim().length;
-
-  const canSubmit = useMemo(() => {
-    return nameLength > 0 && locationLength > 0;
-  }, [nameLength, locationLength]);
 
   // 城市搜索：Popover 开关 + 搜索结果
   const [cityPopoverOpen, setCityPopoverOpen] = useState(false);
@@ -147,6 +146,14 @@ export function BaziInputForm({
   }, [cityQuery]);
 
   const hasExactLocation = value.location.lat != null && value.location.lon != null;
+  const cityQueryEdited = cityQuery.trim() !== value.location.name.trim();
+  const mustSelectCity = requireExactLocation && (!hasExactLocation || cityQueryEdited);
+  const canSubmit = nameLength > 0 && locationLength > 0 && !mustSelectCity;
+  const locationHint = !hasExactLocation
+    ? '请从城市列表中点选一个城市，以获取经纬度用于真太阳时校准'
+    : cityQueryEdited
+      ? '出生地已改动，请在城市列表中重新选定后再测算（用于经纬度校正）'
+      : '';
 
   // 农历闰月检测
   const leapMonth = useMemo(() => {
@@ -581,7 +588,11 @@ export function BaziInputForm({
                   </div>
                 </PopoverContent>
               </Popover>
-              {fieldErrors.location ? (
+              {mustSelectCity ? (
+                <p role="alert" className="text-xs font-medium text-rose-600 dark:text-rose-300">
+                  {locationHint}
+                </p>
+              ) : fieldErrors.location ? (
                 <p className="text-xs text-rose-500">{fieldErrors.location}</p>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400">

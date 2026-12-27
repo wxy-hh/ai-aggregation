@@ -11,6 +11,7 @@ import {
   YinYang,
 } from 'tyme4ts';
 import { resolveBirthTime } from './birthplace/birth-time';
+import type { BaziAnalysis } from './bazi-analysis-types';
 
 export type FiveElementKey = 'metal' | 'wood' | 'water' | 'fire' | 'earth';
 export type TenGodDomainKey = 'self' | 'expression' | 'wealth' | 'order' | 'resource';
@@ -173,12 +174,14 @@ export type BaziChartBasis = {
     yinYang: 'yin' | 'yang';
   };
   pillars: BaziChartPillar[];
+  /** 服务端判定层结果（由 @repo/shared/bazi-analysis 计算后挂载，可选以便纯排盘场景复用） */
+  analysis?: BaziAnalysis;
   solarTerms: BaziChartSolarTermContext;
   elementStats: BaziChartElementStat[];
   tenGodStats: BaziChartTenGodStat[];
   childLimit: BaziChartChildLimit;
   decadeFortunes: BaziChartDecadeFortune[];
-  /** AI 生成的各步大运解读（与 decadeFortunes 一一对应） */
+  /** 各步大运解读（本地断语或模型生成，与 decadeFortunes 一一对应） */
   decadeFortuneInsights?: BaziDecadeFortuneInsight[];
   annualCycles: BaziChartAnnualCycle[];
   reportSeed: {
@@ -497,7 +500,7 @@ function buildReportSeed(
     timeline: annualCycles.map((item) => ({
       year: item.year,
       title: `${item.yearCycle}年 · 运势解读`,
-      summary: `当前处于${item.decadeFortune}大运，AI 正在结合流年 ${item.yearCycle} 与岁运关系生成详细解读。`,
+      summary: `当前处于${item.decadeFortune}大运，可结合流年 ${item.yearCycle} 与岁运关系查看详细解读。`,
       detail: {
         opportunities: [`结合 ${item.decadeFortune} 大运观察年度放大机会`],
         risks: [`注意 ${item.annualFortune} 对节奏与压力感的牵引`],

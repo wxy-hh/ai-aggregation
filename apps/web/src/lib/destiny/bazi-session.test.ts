@@ -1,7 +1,3 @@
-/**
- * bazi-session.test.ts —— 八字会话命令深模块契约测试 (TC11 & 会话规范)
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
@@ -10,244 +6,111 @@ import { authFetch } from '@/lib/api/client';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
 import { createDefaultBaziFormData } from '@/app/destiny/_components/bazi-mappers';
-import { manualSseStream } from './testing/manual-sse-stream';
 import { baziSession, _resetBaziSessionForTest } from './bazi-session';
-import type {
-  DestinyCoreTone,
-  DestinyReport,
-} from '@/app/destiny/_components/types';
-
+import type { DestinyReport } from '@/app/destiny/_components/types';
 
 const authFetchMock = vi.mocked(authFetch);
 
-const MOCK_CORE_TONE: DestinyCoreTone = {
-  tag: '伤官生财',
-  chartSummary: '日坐食伤',
-  headline: '才华横溢，财源广进',
-  description: '善于把握商机，富有创造力。',
-};
+function makeReport(): DestinyReport {
+  return {
+    schemaVersion: 2,
+    profile: { name: '张三', genderLabel: '乾造（男命）', birthText: '1993年10月1日 09:31', locationText: '上海' },
+    coreTone: { tag: '核心命理定调', chartSummary: '乾造：癸酉 辛酉 乙卯 辛巳', headline: '有主见也能听劝', description: '做事稳当，有节奏。' },
+    pillars: [
+      { label: '年柱', stem: '癸', branch: '酉', element: 'water', tooltip: '' },
+      { label: '月柱', stem: '辛', branch: '酉', element: 'metal', tooltip: '' },
+      { label: '日柱', stem: '乙', branch: '卯', element: 'wood', tooltip: '' },
+      { label: '时柱', stem: '辛', branch: '巳', element: 'metal', tooltip: '' },
+    ],
+    elements: [],
+    tenGods: [],
+    balanceInsight: { title: '五行', value: '金', tooltip: '说明' },
+    patternHighlights: [],
+    lifeDimensions: [
+      { key: 'career', label: '事业', level: 'strong', summary: '官星清透' },
+      { key: 'wealth', label: '财运', level: 'steady', summary: '正财藏支' },
+      { key: 'health', label: '健康', level: 'steady', summary: '作息规律' },
+      { key: 'love', label: '感情', level: 'caution', summary: '日支逢冲' },
+      { key: 'wisdom', label: '智慧/创造', level: 'strong', summary: '印星有力' },
+    ],
+    modules: {
+      personality: { title: '稳', summary: 's' },
+      career: { title: '进', summary: 's' },
+      love: { title: '暖', summary: 's' },
+      wealth: { title: '明', summary: 's' },
+      health: { title: '养', summary: 's' },
+    },
+    timeline: [],
+  };
+}
 
-const MOCK_REPORT = {
-  profile: { name: '张三', gender: 'male', solarDate: '1990-05-01', solarTime: '12:00' },
-  coreTone: MOCK_CORE_TONE,
-  pillars: [],
-  tenGods: [],
-  elements: [],
-  balanceInsight: { score: 88, strongest: '土', weakest: '水', advice: '补水' },
-  modules: {
-    personality: { score: 90, summary: '极具才华', advice: '厚积薄发' },
-    career: { score: 85, summary: '开拓进取', advice: '团队协作' },
-    love: { score: 80, summary: '情投意合', advice: '多倾听' },
-    wealth: { score: 92, summary: '财运亨通', advice: '分散投资' },
-    health: { score: 78, summary: '劳逸结合', advice: '规律作息' },
-  },
-} as unknown as DestinyReport;
+function formData() {
+  return {
+    ...createDefaultBaziFormData(),
+    name: '张三',
+    calendarType: 'solar' as const,
+    birthDate: { year: 1993, month: 10, day: 1 },
+    birthTime: { hour: '09', minute: '31' },
+    location: { name: '上海', lat: 31.23, lon: 121.47 },
+  };
+}
 
-
-describe('bazi-session 会话命令深模块 (TC11 & 会话规范)', () => {
+describe('baziSession（首屏零 AI 单次 JSON）', () => {
   beforeEach(() => {
     authFetchMock.mockReset();
     useDestinyWorkspaceStore.getState().resetAllWorkspaces();
     useHistoryStore.setState({ items: [] });
     _resetBaziSessionForTest();
   });
+  afterEach(() => _resetBaziSessionForTest());
 
-  afterEach(() => {
-    _resetBaziSessionForTest();
+  it('一次 POST 返回 JSON 即进入结果页并落盘 v2 档案（local-corpus）', async () => {
+    authFetchMock.mockResolvedValueOnce(new Response(JSON.stringify(makeReport()), { status: 200 }));
+    await baziSession.start(formData());
+
+    const st = useDestinyWorkspaceStore.getState().bazi;
+    expect(st.step).toBe('result');
+    expect(st.report?.schemaVersion).toBe(2);
+    expect(st.report?.pillars[0].stem).toBe('癸');
+    expect(st.blockingLoading).toBe(false);
+    expect(st.streaming).toBe(false);
+    expect(st.error).toBeNull();
+
+    const items = useHistoryStore.getState().items.filter((i) => i.subType === 'bazi');
+    expect(items).toHaveLength(1);
+    expect(items[0].model).toBe('local-corpus');
+    expect((items[0].reportData as { schemaVersion?: number }).schemaVersion).toBe(2);
   });
 
-  it('SSE 流式推进：依次推送 status/section-final/complete 正确流转终态并落盘历史', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = {
-      ...createDefaultBaziFormData(),
-      name: '流式测试命主',
-    };
-
-    const sessionPromise = baziSession.start(formData);
-
-    // 初始状态
-    const init = useDestinyWorkspaceStore.getState().bazi;
-    expect(init.blockingLoading).toBe(true);
-    expect(init.streaming).toBe(true);
-    expect(init.streamStatus).toBe('queued');
-
-    // 1. status 帧
-    stream.push({ type: 'status', status: 'calculating' });
-    await vi.waitFor(() => {
-      expect(useDestinyWorkspaceStore.getState().bazi.streamStatus).toBe('calculating');
-    });
-
-    // 2. section-final 帧
-    stream.push({
-      type: 'section-final',
-      sectionKey: 'coreDestinyTone',
-      payload: MOCK_CORE_TONE,
-    });
-    await vi.waitFor(() => {
-      const mid = useDestinyWorkspaceStore.getState().bazi;
-      expect(mid.blockingLoading).toBe(false);
-      expect(mid.hasResult).toBe(true);
-      expect(mid.lockedSections.coreDestinyTone).toEqual(MOCK_CORE_TONE);
-    });
-
-    // 3. complete 帧
-    stream.push({ type: 'complete', report: MOCK_REPORT });
-    stream.close();
-    await sessionPromise;
-
-    const finalState = useDestinyWorkspaceStore.getState().bazi;
-    expect(finalState.streaming).toBe(false);
-    expect(finalState.streamStatus).toBeNull();
-    expect(finalState.report).toBeDefined();
-    expect(finalState.step).toBe('result');
-    expect(finalState.lastView).toBe('result');
-
-    // 恰好落盘一条历史
-    const history = useHistoryStore.getState().items;
-    expect(history.length).toBe(1);
-    expect(history[0].title).toBe('流式测试命主的八字命理报告');
-  });
-
-  it('cancel 静默取消在途流且保持 error 为 null', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = createDefaultBaziFormData();
-    const sessionPromise = baziSession.start(formData);
-
-    expect(useDestinyWorkspaceStore.getState().bazi.blockingLoading).toBe(true);
-
-    baziSession.cancel();
-    stream.close();
-    await sessionPromise;
-
-    const state = useDestinyWorkspaceStore.getState().bazi;
-    expect(state.blockingLoading).toBe(false);
-    expect(state.streaming).toBe(false);
-    expect(state.error).toBeNull();
-  });
-
-  it('restoreFromHistory 无损恢复且清理 URL 参数', () => {
-    const formData = {
-      ...createDefaultBaziFormData(),
-      name: '历史恢复命主',
-    };
-
-    useHistoryStore.setState({
-      items: [
-        {
-          id: 'hist-bazi-1',
-          type: 'destiny',
-          subType: 'bazi',
-          title: '历史恢复命主的八字命理报告',
-          preview: '预览文本',
-          date: '刚刚',
-          model: 'doubao-seed-2-0',
-          coreTone: '伤官生财',
-          formData: formData as unknown as Record<string, unknown>,
-          reportData: {
-            report: MOCK_REPORT,
-            lockedSections: { coreDestinyTone: MOCK_CORE_TONE },
-          },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-      ],
-    });
-
-    // 模拟 URL 中的 ?historyId=hist-bazi-1
-    const originalHref = window.location.href;
-    window.history.replaceState({}, '', `${originalHref}?historyId=hist-bazi-1`);
-
-    const success = baziSession.restoreFromHistory('hist-bazi-1');
-    expect(success).toBe(true);
-
-    const state = useDestinyWorkspaceStore.getState().bazi;
-    expect(state.step).toBe('result');
-    expect(state.lastView).toBe('result');
-    expect(state.hasResult).toBe(true);
-    expect(state.formData.name).toBe('历史恢复命主');
-    expect(state.report).toEqual(MOCK_REPORT);
-    expect(state.lockedSections.coreDestinyTone).toEqual(MOCK_CORE_TONE);
-
-    // URL 中的 historyId 被清理
-    const url = new URL(window.location.href);
-    expect(url.searchParams.has('historyId')).toBe(false);
-  });
-});
-
-describe('bazi-session 激活档案同源（S-J1 修复轮 TC03）', () => {
-  beforeEach(() => {
-    authFetchMock.mockReset();
-    useDestinyWorkspaceStore.getState().resetAllWorkspaces();
-    useHistoryStore.setState({ items: [] });
-    _resetBaziSessionForTest();
-  });
-
-  afterEach(() => {
-    _resetBaziSessionForTest();
-  });
-
-  it('TC03-1: start() 流式完成后历史落盘档案 id 与激活档案字段同源', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-
-    const formData = {
-      ...createDefaultBaziFormData(),
-      name: '同源命主',
-    };
-
-    const sessionPromise = baziSession.start(formData);
-    stream.push({ type: 'section-final', sectionKey: 'coreDestinyTone', payload: MOCK_CORE_TONE });
-    stream.push({ type: 'complete', report: MOCK_REPORT });
-    stream.close();
-    await sessionPromise;
-
-    const historyItems = useHistoryStore.getState().items;
-    expect(historyItems.length).toBe(1);
-    expect(useDestinyWorkspaceStore.getState().bazi.activeReportHistoryId).toBe(historyItems[0].id);
-  });
-
-  it('TC03-2: restoreFromHistory 后激活档案字段等于该档案 id 且不产生新历史', () => {
-    useHistoryStore.setState({
-      items: [
-        {
-          id: 'hist-bazi-active-1',
-          type: 'destiny',
-          subType: 'bazi',
-          title: '激活档案命主的八字命理报告',
-          preview: '预览文本',
-          date: '刚刚',
-          model: 'doubao-seed-2-0',
-          coreTone: '食神格',
-          formData: { ...createDefaultBaziFormData(), name: '激活档案命主' } as unknown as Record<string, unknown>,
-          reportData: {
-            report: MOCK_REPORT,
-            lockedSections: { coreDestinyTone: MOCK_CORE_TONE },
-          },
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-      ],
-    });
-
-    const success = baziSession.restoreFromHistory('hist-bazi-active-1');
-    expect(success).toBe(true);
-    expect(useDestinyWorkspaceStore.getState().bazi.activeReportHistoryId).toBe('hist-bazi-active-1');
-    expect(useHistoryStore.getState().items.length).toBe(1);
-  });
-
-  it('流结束但未收到 complete 事件时执行安静 abort 且不写入历史', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stream.response);
-    const p = baziSession.start(createDefaultBaziFormData());
-    stream.push({ type: 'status', status: 'streaming' });
-    stream.close();
-    await p;
-    expect(useDestinyWorkspaceStore.getState().bazi.error).toBeNull();
+  it('HTTP 400（如缺经纬度）时显示服务端中文错误且不写档案', async () => {
+    authFetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '请从城市列表中选定出生地' }), { status: 400 })
+    );
+    await baziSession.start(formData());
+    const st = useDestinyWorkspaceStore.getState().bazi;
+    expect(st.report).toBeNull();
+    expect(st.error).toContain('城市列表');
     expect(useHistoryStore.getState().items).toHaveLength(0);
   });
-});
 
+  it('restoreFromHistory 只恢复 v2 档案；旧版记录返回 false 不改状态', () => {
+    const saved = makeReport();
+    const v2Item = {
+      id: 'h2', type: 'destiny', subType: 'bazi', title: 't', preview: '', date: '', createdAt: 'c', updatedAt: 'u',
+      model: 'local-corpus', formData: formData(), reportData: { schemaVersion: 2, report: saved }, coreTone: 't',
+    };
+    const oldItem = { ...v2Item, id: 'h1', reportData: { report: saved } };
+    useHistoryStore.setState({ items: [v2Item, oldItem] as never });
+
+    expect(baziSession.restoreFromHistory('h1')).toBe(false);
+    expect(baziSession.restoreFromHistory('h2')).toBe(true);
+    expect(useDestinyWorkspaceStore.getState().bazi.report?.coreTone.headline).toBe('有主见也能听劝');
+  });
+
+  it('非 JSON 响应（response.json() 返回非字符串 error 字段）时回退中文默认错误', async () => {
+    authFetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: 123 }), { status: 500 }));
+    await baziSession.start(formData());
+    expect(useDestinyWorkspaceStore.getState().bazi.error).toContain('系统异常');
+  });
+
+});

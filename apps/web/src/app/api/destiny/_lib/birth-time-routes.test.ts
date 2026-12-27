@@ -57,18 +57,16 @@ describe('八字与紫微接口的出生时间契约（工单 02、03）', () =>
   it('默认（未传 isStandardTime）对 1988-07-01 扣减 60 分钟夏令时并写入修正说明', async () => {
     const res = await baziPost(new Request('http://localhost/api/destiny/report', { method: 'POST', body: JSON.stringify(baziBase) }));
     expect(res.status).toBe(200);
-    const txt = await res.text();
-    const basisEvt = txt.split('\n\n').map((l) => { try { return JSON.parse(l.replace(/^data:\s*/, '')); } catch { return null; } }).find((e) => e?.sectionKey === 'baziBasis');
-    expect(basisEvt.payload.correction.dstMinutes).toBe(60);
-    expect(basisEvt.payload.correction.summary).toContain('60');
+    const report = await res.json();
+    expect(report.baziBasis.correction.dstMinutes).toBe(60);
+    expect(report.baziBasis.correction.summary).toContain('60');
   });
 
   it('isStandardTime=true 时不扣减；非法时区返回 400', async () => {
     const res = await baziPost(new Request('http://localhost/api/destiny/report', { method: 'POST', body: JSON.stringify({ ...baziBase, birthTime: { hour: '12', minute: '00', isStandardTime: true } }) }));
     expect(res.status).toBe(200);
-    const txt = await res.text();
-    const basisEvt = txt.split('\n\n').map((l) => { try { return JSON.parse(l.replace(/^data:\s*/, '')); } catch { return null; } }).find((e) => e?.sectionKey === 'baziBasis');
-    expect(basisEvt.payload.correction.dstMinutes).toBe(0);
+    const report = await res.json();
+    expect(report.baziBasis.correction.dstMinutes).toBe(0);
 
     const bad = await baziPost(new Request('http://localhost/api/destiny/report', { method: 'POST', body: JSON.stringify({ ...baziBase, location: { ...baziBase.location, timezone: 'America/New_York' } }) }));
     expect(bad.status).toBe(400);

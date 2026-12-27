@@ -9,7 +9,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useHistoryStore, cleanLegacyZiweiItems } from './history-store';
+import { useHistoryStore, cleanLegacyZiweiItems, cleanLegacyBaziItems } from './history-store';
 import type { HistoryItem } from '@/types/history';
 
 function baseItem(overrides: Partial<HistoryItem> = {}) {
@@ -117,30 +117,45 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
     } as unknown as HistoryItem;
   }
 
-  it('merge 时仅删 schemaVersion !== 2 的紫微记录，八字/合盘/奇门/星盘与新版紫微全保留', () => {
+  it('merge 删除 schemaVersion !== 2 的紫微与八字旧记录；八字清理不置提示计数，合盘/奇门/星盘/v2 全保留', () => {
     const legacy1 = itemOf('ziwei', { report: {} }, 'z-old-1');
     const legacy2 = itemOf('ziwei', { schemaVersion: 1, report: {} }, 'z-old-2');
     const fresh = itemOf('ziwei', { schemaVersion: 2, report: {} }, 'z-new');
     const others = [
-      itemOf('bazi', null, 'b1'), itemOf('bazi-compatibility', {}, 'c1'),
+      itemOf('bazi', null, 'b-old1'),
+      itemOf('bazi', { schemaVersion: 1, report: {} }, 'b-old2'),
+      itemOf('bazi', { report: {} }, 'b-old3'),
+      itemOf('bazi-compatibility', {}, 'c1'),
+      itemOf('bazi-compatibility', { report: { totalScore: 80 } }, 'c2'),
       itemOf('qimen', {}, 'q1'), itemOf('astrology', {}, 'a1'),
+      itemOf('bazi', { schemaVersion: 2, report: {} }, 'b-new'),
     ];
     const all = [legacy1, legacy2, fresh, ...others];
 
-    // 直接调用 persist options 内部的 merge 逻辑（通过 zustand persist api）
     const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[]; legacyCleanupNoticeCount: number } } } }).persist;
     const current = useHistoryStore.getState();
     const merged = persistApi.getOptions().merge({ items: all }, current);
 
-    expect(merged.items.map((i) => i.id).sort()).toEqual(['a1', 'b1', 'c1', 'q1', 'z-new'].sort());
-    expect(merged.legacyCleanupNoticeCount).toBe(1);
+    expect(merged.items.map((i) => i.id).sort()).toEqual(['a1', 'b-new', 'c1', 'c2', 'q1', 'z-new'].sort());
+    expect(merged.legacyCleanupNoticeCount).toBe(1); // 只因旧紫微置 1
 
-    // 再次水合（已清理状态）：无旧紫微，提示计数不再新增
     const mergedAgain = persistApi.getOptions().merge({ items: merged.items }, current);
     expect(mergedAgain.legacyCleanupNoticeCount).toBe(0);
 
-    // 纯函数导出检查
     expect(cleanLegacyZiweiItems(all).removed).toBe(2);
+  });
+
+  it('仅删旧版八字记录时 legacyCleanupNoticeCount 保持 0（不提示）且合盘完全不动', () => {
+    const items = [
+      itemOf('bazi', { report: {} }, 'old-b'),
+      itemOf('bazi', { schemaVersion: 2, report: {} }, 'new-b'),
+      itemOf('bazi-compatibility', {}, 'compat'),
+    ];
+    const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[]; legacyCleanupNoticeCount: number } } } }).persist;
+    const merged = persistApi.getOptions().merge({ items }, useHistoryStore.getState());
+    expect(merged.items.map((i) => i.id)).toEqual(['new-b', 'compat']);
+    expect(merged.legacyCleanupNoticeCount).toBe(0);
+    expect(cleanLegacyBaziItems(items).removed).toBe(1);
   });
 });
 
@@ -166,14 +181,14 @@ describe('history-store merge 回写触发精确判定', () => {
 });
 
 function itemOfBazi(id: string) {
-  return { id, type: 'destiny', subType: 'bazi', title: 't', preview: '', date: '', createdAt: 'c', updatedAt: 'u', model: 'm', formData: {}, reportData: null, coreTone: '' } as unknown as HistoryItem;
+  return { id, type: 'destiny', subType: 'bazi', title: 't', preview: '', date: '', createdAt: 'c', updatedAt: 'u', model: 'm', formData: {}, reportData: { schemaVersion: 2, report: {} }, coreTone: '' } as unknown as HistoryItem;
 }
 
 
 describe('merge 的 identityPatched 与回写标记（变异的精确覆盖）', () => {
   it('无旧紫微但 item 引用未变时 merge 不改 items 身份；缺 id 的旧八字项被补齐身份时引用改变', () => {
     const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[] } } } }).persist;
-    const clean = [{ id: 'x1', type: 'destiny', subType: 'bazi', title: 't', date: '', createdAt: '2026-01-01', updatedAt: '2026-01-01', preview: '', model: 'm', formData: {}, reportData: null, coreTone: '' } as HistoryItem];
+    const clean = [{ id: 'x1', type: 'destiny', subType: 'bazi', title: 't', date: '', createdAt: '2026-01-01', updatedAt: '2026-01-01', preview: '', model: 'm', formData: {}, reportData: { schemaVersion: 2, report: {} }, coreTone: '' } as HistoryItem];
     const m1 = persistApi.getOptions().merge({ items: clean }, useHistoryStore.getState());
     expect(m1.items[0]).toBe(clean[0]); // 原引用保持，未替换
     const m2 = persistApi.getOptions().merge({ items: [{ ...clean[0], id: '' }] }, useHistoryStore.getState());
@@ -205,7 +220,7 @@ describe('onRehydrateStorage 回写守卫（精确观察 repairedOnHydrate 三�
 
   const validItem = (over: Record<string, unknown> = {}) => ({
     id: 'k1', type: 'destiny', subType: 'bazi', title: 't', date: '', createdAt: '2026-01-01', updatedAt: '2026-01-01',
-    preview: '', model: 'm', formData: {}, reportData: null, coreTone: '', ...over,
+    preview: '', model: 'm', formData: {}, reportData: { schemaVersion: 2, report: {} }, coreTone: '', ...over,
   }) as unknown as HistoryItem;
 
   it('分支1：完全干净数据（无旧紫微、身份完整）→ 不回写 items', () => {

@@ -13,6 +13,7 @@ export type {
   FiveElementKey,
   TenGodDomainKey,
   LifeDimensionKey,
+  LifeDimensionLevel,
   DestinyProfile,
   DestinyCoreTone,
   DestinyBalanceInsight,

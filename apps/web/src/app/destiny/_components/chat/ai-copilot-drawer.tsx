@@ -15,39 +15,26 @@ import {
 } from './ai-copilot-conversation';
 import type { DestinyCopilotDecadeFocus } from './destiny-copilot-types';
 
-const QUICK_ASKS = [
-  {
-    key: 'career',
-    label: '事业',
-    question: '请基于我的当前盘面与报告，聚焦接下来三个月的事业走势，给出机会、风险和行动建议。',
-  },
-  {
-    key: 'love',
-    label: '爱情',
-    question: '请基于我的当前盘面与报告，聚焦接下来三个月的感情走势，给出机会、风险和行动建议。',
-  },
-  {
-    key: 'wealth',
-    label: '财运',
-    question: '请基于我的当前盘面与报告，聚焦接下来三个月的财运走势，给出机会、风险和行动建议。',
-  },
-  {
-    key: 'health',
-    label: '健康',
-    question: '请基于我的当前盘面与报告，聚焦接下来三个月的健康走势，给出机会、风险和行动建议。',
-  },
-] as const;
+function buildQuickAsks(year: number) {
+  return [
+    { key: 'overview', label: '性格底色', question: '结合我的四柱和身强弱，我的性格里最核心的优势和容易卡住自己的地方是什么？' },
+    { key: 'career', label: `${year}年事业`, question: `结合本命盘与当前大运，${year}年我的事业和工作重点适合怎么安排？` },
+    { key: 'love', label: '感情相处', question: '结合我的日支与十神特点，我在亲密关系里容易怎样相处，可以多做哪些具体的事？' },
+    { key: 'wealth', label: '收支规划', question: '结合我的财星与比劫特点，我在日常收支、储蓄和人情开销上要注意什么？' },
+    { key: 'health', label: '作息精力', question: '结合我的五行偏性与身强弱，我平时怎样安排作息和节奏更容易保持精力？' },
+  ];
+}
 
 const PANEL_EASE = [0.32, 0.72, 0, 1] as const;
 
-function reportSessionKey(report: DestinyReport, focusDecadeName?: string | null) {
+function reportSessionKey(report: DestinyReport) {
   const pillars = report.pillars.map((p) => `${p.label}:${p.stem}${p.branch}`).join('|');
   const elements = report.elements.map((e) => `${e.key}:${e.value}`).join('|');
   const lifeDimensions =
-    report.lifeDimensions?.map((item) => `${item.key}:${item.value}`).join('|') || '';
+    report.lifeDimensions?.map((item) => `${item.key}:${item.level}`).join('|') || '';
   const tenGodDomains =
     report.tenGodDomains?.map((item) => `${item.key}:${item.value}`).join('|') || '';
-  return `${report.profile.birthText}|${report.profile.locationText}|${pillars}|${elements}|${lifeDimensions}|${tenGodDomains}|focus:${focusDecadeName ?? 'general'}`;
+  return `${report.profile.birthText}|${report.profile.locationText}|${pillars}|${elements}|${lifeDimensions}|${tenGodDomains}|bazi-local-v2`;
 }
 
 export function AICoPilotDrawer({
@@ -80,10 +67,8 @@ export function AICoPilotDrawer({
   const reduceMotion = useReducedMotion();
 
   const summary = useMemo(() => buildCopilotContext(report), [report]);
-  const sessionKey = useMemo(
-    () => reportSessionKey(report, focusDecade?.decadeName),
-    [report, focusDecade?.decadeName]
-  );
+  const sessionKey = useMemo(() => reportSessionKey(report), [report]);
+  const quickAsks = useMemo(() => buildQuickAsks(new Date().getFullYear()), []);
 
   const overlayTransition = reduceMotion
     ? { duration: 0.01 }
@@ -148,7 +133,7 @@ export function AICoPilotDrawer({
                           id="copilot-drawer-title"
                           className="text-sm font-extrabold text-slate-900 dark:text-slate-100"
                         >
-                          AI Co-Pilot 追问
+                          命理顾问追问
                         </div>
                         <div className="mt-1 break-words pr-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                           {summary}
@@ -176,7 +161,7 @@ export function AICoPilotDrawer({
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {QUICK_ASKS.map((item, idx) => (
+                      {quickAsks.map((item, idx) => (
                         <Button
                           key={item.key}
                           type="button"
@@ -190,7 +175,7 @@ export function AICoPilotDrawer({
                             })
                           }
                           className={cn(
-                            'h-9 min-h-[36px] rounded-full px-3 text-xs font-bold',
+                            'h-11 min-h-[44px] rounded-full px-3 text-xs font-bold',
                             'border-slate-200/80 bg-white text-slate-700 hover:bg-slate-50',
                             'dark:border-white/10 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                           )}
