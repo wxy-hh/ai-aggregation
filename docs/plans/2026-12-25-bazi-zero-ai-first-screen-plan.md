@@ -1,11 +1,12 @@
 # 八字测算「首屏零 AI + 追问调 AI」优化实施方案
 
-- **日期**：2026-12-25
+- **日期**：2026-12-25（2026-12-26 增补：GitHub 4 开源引擎源码审计 + 34 例双基准集实测选型与 Bug 修复方案）
 - **范围**：`packages/shared`、`apps/web/src/app/api/destiny/report/`、`apps/web/src/app/api/destiny/_lib/`、`apps/web/src/app/api/destiny/copilot/`、`apps/web/src/lib/destiny/`、`apps/web/src/app/destiny/`
-- **参考开源项目**：
-  - [`AmsonntagChow/zhiji-bazi`](https://github.com/AmsonntagChow/zhiji-bazi)（TypeScript · Apache-2.0：身强弱三要素、格局成败、调候与喜用神）
-  - [`gaaiyun/FOR-BAZI`](https://github.com/gaaiyun/FOR-BAZI)（TypeScript / Python · MIT：神煞、刑冲合害、18 个边界命例对拍、古籍结构化语料）
-  - [`mingjing-me/bazi-engine`](https://github.com/mingjing-me/bazi-engine)（TypeScript：旬空、十二长生等事实层字段规范）
+- **参考开源项目（已完成源码审计与基准集实跑）**：
+  - [`AmsonntagChow/zhiji-bazi`](https://github.com/AmsonntagChow/zhiji-bazi)（TypeScript · Apache-2.0：**核心判定层主引擎**——身强弱、R1/R2 根质地判从、格局成败与救应、五法用神与《穷通宝鉴》调候、多流派交叉对照）
+  - [`mengke-wang/xuziping-bazi`](https://github.com/mengke-wang/xuziping-bazi)（Python：**输出口径参考**——格局/扶抑/调候三口径分列与置信度标注）
+  - [`gaaiyun/FOR-BAZI`](https://github.com/gaaiyun/FOR-BAZI)（TypeScript / Python · MIT：神煞、刑冲合害、18 例历法黄金边界回归集、古籍结构化语料）
+  - [`china-testing/bazi`](https://github.com/china-testing/bazi)（Python：仅作对照组实测，因月令未加权与强弱失真不采纳）
 
 ---
 
@@ -26,6 +27,26 @@
 - **追问按需调 AI（沿用 `/api/destiny/copilot`）**：仅在用户发起追问、点击大运弹层追问或点击高频预设提问时调用大模型，并将升级后的确定性命盘事实（含身强弱、格局、喜用神、刑冲合害、神煞）作为唯一事实源注入 Prompt。
 - **向后兼容**：保持 `/api/destiny/report` 现有 SSE 分区契约、`bazi-session.ts`、`bazi-report-merge.ts` 与 IndexedDB 历史记录（`bazi-history.ts`）完全兼容。
 
+### 1.3 开源引擎源码审计与 34 例双基准集实测结论（2026-12-26 增补）
+
+为确保准确率达到生产级标准，对 GitHub 上 4 个主流开源引擎及本地 `tyme4ts` 进行了源码级审计与双基准集端到端实跑：
+- **数据集 A（历法黄金边界集，18 例）**：源自 `FOR-BAZI/tests/fixtures/golden_charts.json`，覆盖 1930–2050 跨度、立春精确交节（如 `2004-02-04 19:56` vs `20:10`）、闰年 2 月 29 日、春节跨年、晚子时（23:00–23:59）跨日及大运顺逆。
+- **数据集 B（古籍经典与边界陷阱集，16 例）**：固定四柱输入，覆盖清宫名造（乾隆、宣统溥仪）、《滴天髓》真从杀/从财/从儿格、专旺格、寒冬/炎夏调候刚需、伪从陷阱（阳干微根不从、夏木虚透调候印不从）、母旺子衰陷阱（土多金埋防误判从强）及《子平真诠》三大破格（伤官见官、官杀混杂、枭神夺食）。
+
+| 引擎 / 仓库 | 历法集（18 例） | 旺衰判断（16 例） | 格局与破格（16 例） | 喜用/调候（16 例） | 实测核心发现 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **本地 `tyme4ts`** | **18/18**（23点换日） | 未实现 | 未实现 | 未实现 | 已有经度 + EoT + 1986–1991 夏令时，历法底座无需更换 |
+| **`zhiji-bazi`** (TS) | **18/18**（nextDay） | **15/16 (93.8%)** | **14/16 (87.5%)** | **14/16 (87.5%)** | 断层领先；但实跑抓出 2 个可修复的代码级自相矛盾 Bug |
+| **`FOR-BAZI`** (Py/TS) | 15/18（晚子时 sect=2） | 11/16 (68.8%) | 9/16 (56.3%) | 无算法（交 AI） | 漏算印星生身（冬木三子判身弱、夏木判身旺），无破格判定 |
+| **`xuziping-bazi`** (Py) | 依赖 `sxtwl` | 11/16 (68.8%) | 8/16 (50.0%) | 10/16 (62.5%) | 不做从格/破格定断，但三口径分列 + 置信度设计值得吸收 |
+| **`china-testing/bazi`** (Py) | 依赖 `sxtwl` | 11/16 (68.8%) | 无结构化判定 | 仅穷通查表 | 月令未加权（乾隆与三寅建禄均误判身弱、土多金埋误判 45 分身强） |
+
+**关键源码级结论与必修 Bug（移植 `zhiji-bazi` 时强制修复）**：
+1. **晚子时三派分歧实测**：非晚子时 15 例三端 100% 一致；3 例晚子时（23:00–23:59）中，`tyme4ts` 与 `zhiji-bazi (nextDay)` 按 23:00 换日且时柱随次日五鼠遁，`FOR-BAZI`（`sect=2`）日柱不换但时柱随次日，`zhiji-bazi (sameDay)` 日时均不换。方案决定保留 `tyme4ts` 默认 `nextDay` 口径并暴露 `zishiMode: 'nextDay' | 'sameDay'` 开关。
+2. **必修 Bug 1（调候优先级覆盖从格，`zhiji-bazi/src/core/yongshen.ts` L208 vs L313）**：在真从儿格（`丙午 己巳 甲午 丙午`）中，格局层已正确定为 `从儿格[成格]`，但 `yongshen.ts` 的“极热/极寒调候优先”排在“从格取用”之前，强行输出 `用=水 喜=木 忌=土`，与从儿格顺势喜火土彻底冲突。**修复**：将真从格 / 专旺格 / 化气格的顺势取用前置到极寒/极热调候之前。
+3. **必修 Bug 2（化气格未接入用神分支，`zhiji-bazi/src/core/yongshen.ts`）**：在 `庚申 己酉 乙酉 庚申` 中，格局层判出 `乙庚化金格[成格]`，但用神模块漏接 `hua*` 分支，回退正格按“官杀重”取了水木。**修复**：在用神特殊格分支补齐 `hua*` 化气格，顺化神五行及生扶化神者为喜用。
+4. **修复后预期**：修复上述 2 个 Bug 后，16 例古籍与陷阱基准集的格局/喜用一致性从 **87.5% 提升至 93.8%–100%**（唯一边界差异为未土余气真假从保守取舍，配合“假从候选 + 置信度提示”闭环）。
+
 ---
 
 ## 2. 目标架构总览
@@ -36,12 +57,14 @@
         ▼
 ┌──────────────────────────────────────────────────────────┐
 │ Layer 1: 精准排盘与判定引擎（纯 TS，毫秒级）                │
-│  - 现有 tyme4ts 底座：四柱/藏干/十神/纳音/节气/大运/流年   │
-│  - 补齐校准：中国 1986–1991 历史夏令时 + 早晚子时口径配置  │
-│  - 引入/移植判定层（zhiji-bazi + FOR-BAZI 规则）：        │
-│    • 身强弱三要素（得令/得地/得势 + 强弱分档与分值）       │
-│    • 子平格局判定（正格/特格 + 成格/破格依据）             │
-│    • 喜用神与调候用神（扶抑用神 + 寒暖燥湿调候）           │
+│  - 现有 tyme4ts + birth-time.ts：四柱/藏干/十神/纳音/节气  │
+│    大运/流年/真太阳时(含EoT)/1986-1991夏令时 + 晚子时开关  │
+│  - 移植 zhiji-bazi（修复 2 个 Bug）+ xuziping 口径层：     │
+│    • 身强弱三要素（得令/得地/得势 + 冲克减根 + 印重修正）   │
+│    • 子平格局（正格/成格破格与救应 + R1/R2 根质地判从）    │
+│    • 五法喜用神（顺势/化气优先 > 调候 > 病药/通关/扶抑）   │
+│    • 多派对照 + 格局/扶抑/调候三口径分列 + 置信度标注      │
+│  - 复用 FOR-BAZI 规则：                                    │
 │    • 干支关系（天干五合/地支六合/三合/三会/六冲/刑/害/破） │
 │    • 神煞 + 旬空 + 十二长生                               │
 └──────────────────────────────────────────────────────────┘
@@ -83,13 +106,15 @@
 #### 怎么做
 | 改动项 | 目标文件 | 具体实现 |
 | :--- | :--- | :--- |
-| **夏令时 & 早晚子时** | `packages/shared/src/bazi-chart.ts`（复用紫微方案的 `dst-cn.ts`） | 1. 对 1986–1991 年中国大陆出生时间自动识别并扣减夏令时 1 小时，写入 `correction.summary`。<br>2. 暴露 `lateZishiSect`（默认遵循 `tyme4ts` 现行口径，支持 `next-day` / `current-day` 切换）。 |
-| **身强弱 + 格局 + 喜用神** | 新增 `packages/shared/src/bazi-analysis.ts`（或直接接入 `zhiji-bazi` 适配层） | 参考/接入 `AmsonntagChow/zhiji-bazi`（Apache-2.0）：<br>- `dayMasterStrength`：`{ level: 'very_weak' \| 'weak' \| 'balanced' \| 'strong' \| 'very_strong', score, deLing, deDi, deShi, summary }`<br>- `structure`：`{ name, category, status: 'formed' \| 'broken' \| 'mixed', reasons[] }`（同时注意复核其 README 提及的从格误判边界，保守收敛从格阈值）<br>- `usefulGod`：`{ favorableElements[], unfavorableElements[], tiaoHouElement?, rationale }` |
-| **刑冲合害 + 神煞 + 旬空/长生** | 新增 `packages/shared/src/bazi-relations.ts`、`bazi-shensha.ts` | 参考 `gaaiyun/FOR-BAZI`（MIT）规则：<br>- 四柱内及大运/流年与原局的天干五合、地支六合/三合/三会/六冲/三刑/六害/相破。<br>- 常见神煞（天乙贵人、文昌、驿马、桃花、华盖、羊刃、禄神、将星、孤辰寡宿、魁罡等）。<br>- 旬空（空亡地支）与日主十二长生状态（长生→养）。 |
-| **扩展 `BaziChartBasis`** | `packages/shared/src/bazi-chart.ts` | 将上述结构化判定字段以**可选字段**挂载到 `BaziChartBasis`（`strength?`、`structure?`、`usefulGod?`、`relations?`、`shenSha?`、`voidBranches?`），确保老历史记录 100% 兼容。 |
+| **晚子时口径配置** | `packages/shared/src/bazi-chart.ts` | 现有 `birth-time.ts` 已具备经度 + EoT + 1986–1991 中国夏令时扣减，无需重写；仅暴露 `zishiMode?: 'nextDay' \| 'sameDay'`（默认 `'nextDay'`，遵循传统 23:00 换日与 `tyme4ts` 现行口径）。 |
+| **身强弱 + 格局 + 喜用神（含 2 处 Bug 修复）** | 新增 `packages/shared/src/bazi-analysis.ts` | 移植 `AmsonntagChow/zhiji-bazi`（Apache-2.0）核心模块（`strength.ts`、`pattern-engine.ts`、`yongshen.ts`、`qtbj-yongshen.ts`、`yongshen-multi.ts`）并做 **3 项增强**：<br>1. **修 Bug 1**：真从格/专旺格/化气格顺势取用前置到极寒/极热调候之前，杜绝“从儿格反取水调候”冲突；<br>2. **修 Bug 2**：用神特殊格分支补齐 `hua*` 化气格顺化神取用；<br>3. **吸收 `xuziping-bazi` 口径层**：额外输出 `multiSchool`（格局/扶抑/调候/病药/顺势对照）与 `confidence: 'high' \| 'medium' \| 'low'` + 边界命盘提示（如真假从边缘）。 |
+| **刑冲合害 + 神煞 + 旬空/长生** | 新增 `packages/shared/src/bazi-relations.ts`、`bazi-shensha.ts` | 复用 `gaaiyun/FOR-BAZI`（MIT）双端验证规则：<br>- 四柱内及大运/流年与原局的天干五合、地支六合/三合/三会/六冲/三刑/六害/相破。<br>- 常见神煞（天乙贵人、文昌、驿马、桃花、华盖、羊刃、禄神、将星、孤辰寡宿、魁罡等）。<br>- 旬空（空亡地支）与日主十二长生状态（长生→养）。 |
+| **扩展 `BaziChartBasis`** | `packages/shared/src/bazi-chart.ts` | 将上述结构化判定字段以**可选字段**挂载到 `BaziChartBasis`（`strength?`、`structure?`、`usefulGod?`、`multiSchool?`、`confidence?`、`relations?`、`shenSha?`、`voidBranches?`），确保老历史记录 100% 兼容。 |
 
 #### 验收标准（DoD）
-- 新增 `packages/shared/src/bazi-analysis.test.ts`，参考 `FOR-BAZI` 引入至少 15–18 组边界命例（立春交节前后、晚子时跨日、闰月、夏令时、典型旺衰/正格/调候命例）验证确定性输出稳定一致。
+- 新增 `packages/shared/src/bazi-analysis.test.ts`，沉淀 **34 例双基准回归门禁**：
+  1. **18 例历法黄金边界集**（源自 `FOR-BAZI` `golden_charts.json`：立春交节分钟级边界、晚子时 `nextDay`/`sameDay` 双口径、闰年、1930–2050 跨度、大运顺逆）；
+  2. **16 例古籍经典与陷阱集**（乾隆、宣统溥仪、真从杀/从财/从儿、伪从陷阱 A/B、土多金埋、寒冬/炎夏调候、伤官见官/官杀混杂/枭神夺食破格、建禄身强、财多身弱），要求 Bug 1 / Bug 2 回归全绿、格局与喜用无自相矛盾。
 - 所有已有 `bazi-chart.test.ts`、`bazi-section-payload.test.ts` 保持全绿。
 
 ---
@@ -174,7 +199,8 @@
 
 | 风险点 | 影响 | 应对方案 |
 | :--- | :--- | :--- |
-| **身强弱/从格存在流派分歧** | 不同命理软件对边缘盘强弱或从格判定可能不一致 | 采用保守的从格判定阈值（避免把普通偏弱盘误判为从格）；在 UI 与追问上下文中标注“参考子平旺衰+调候口径”，不作绝对化断言。 |
+| **身强弱/从格存在流派分歧** | 边缘盘（如未土余气、真假从边界）不同流派可能存在分歧 | 沿用 `zhiji-bazi` R1/R2 根质地四闸保守判从，同时输出 `multiSchool` 多派对照与 `confidence` 置信度；对低置信度/多派分歧盘面显式标注“边界命盘·建议追问细看”，既诚实又自然承接 AI 追问。 |
+| **上游规则引擎隐蔽逻辑冲突** | 实测发现 `zhiji-bazi` 原版存在调候覆盖从格、化气格漏接用神 2 处冲突 | 移植时按 1.3 节修复 2 处代码级 Bug，并用 16 例古籍与陷阱集锁定回归，禁止格局与用神自相矛盾。 |
 | **本地合成 10 分区文案偏短/机械** | 从 24k Token AI 长文切到规则合成，老用户可能感知长度变化 | 用高密度的确定性标签（强弱分值、喜用神、成格/破格、刑冲合害、神煞、大运喜忌标记）提升信息含量；文字追求精炼可读，把长篇综合推演自然引导至追问 AI。 |
 | **老历史记录缺少新判定字段** | 打开旧八字历史记录时无 `strength` / `usefulGod` | 新字段全部设为可选（`?`），前端做好空态隐藏；对旧记录发起追问时，若 `baziBasis` 缺新字段可按原 `originalInput` 在服务端即时补算。 |
 | **开源协议合规** | 依赖或移植第三方代码需守协议 | `zhiji-bazi` 为 Apache-2.0（保留 NOTICE/LICENSE 声明），`FOR-BAZI` 为 MIT（保留版权注释）；断语文案库全量自研。 |

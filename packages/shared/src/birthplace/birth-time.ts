@@ -141,12 +141,20 @@ export type ResolveBirthTimeInput = {
 };
 
 export type ResolvedBirthTime = {
-  /** 最终用于排盘的公历日期与时刻 */
+  /** 最终用于排盘的公历日期与时刻（已扣夏令时并完成真太阳时修正） */
   year: number;
   month: number;
   day: number;
   hour: number;
   minute: number;
+  /** 扣夏令时之后、真太阳时修正之前的北京时间（用于年柱、月柱、起运等节气判定） */
+  standard: {
+    year: number;
+    month: number;
+    day: number;
+    hour: number;
+    minute: number;
+  };
   /** 本次实际扣减的夏令时分钟数（0 表示未扣减） */
   dstMinutes: number;
   /** 输入墙上时刻是否处于当地夏令时时段（决定 UI 是否展示开关） */
@@ -236,6 +244,7 @@ export function resolveBirthTime(input: ResolveBirthTimeInput): ResolvedBirthTim
     day: d,
     hour: h,
     minute: min,
+    standard: { year: y1, month: m1, day: d1, hour: h1, minute: min1 },
     dstMinutes,
     dstInZone,
     solarOffsetSeconds: correction.applied ? correction.offsetSeconds : 0,

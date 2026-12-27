@@ -269,6 +269,14 @@ export function computeBaziChart(
   });
 
   const standardSolarTime = SolarTime.fromYmdHms(
+    resolvedTime.standard.year,
+    resolvedTime.standard.month,
+    resolvedTime.standard.day,
+    resolvedTime.standard.hour,
+    resolvedTime.standard.minute,
+    0
+  );
+  const correctedSolarTime = SolarTime.fromYmdHms(
     resolvedTime.year,
     resolvedTime.month,
     resolvedTime.day,
@@ -276,7 +284,6 @@ export function computeBaziChart(
     resolvedTime.minute,
     0
   );
-  const correctedSolarTime = standardSolarTime;
   const correction: BaziChartSolarCorrection = {
     applied: resolvedTime.solarOffsetSeconds !== 0 || resolvedTime.dstMinutes !== 0,
     dstMinutes: resolvedTime.dstMinutes,
@@ -291,24 +298,30 @@ export function computeBaziChart(
     summary: resolvedTime.summary,
   };
 
-  const eightChar = SixtyCycleHour.fromSolarTime(correctedSolarTime).getEightChar();
-  const dayMasterStem = eightChar.getDay().getHeavenStem();
-  const pillars = [
-    eightChar.getYear(),
-    eightChar.getMonth(),
-    eightChar.getDay(),
-    eightChar.getHour(),
-  ].map((cycle, index) => buildPillar(PILLAR_LABELS[index], cycle, dayMasterStem));
+  // 节气时刻是北京时间：年柱、月柱与起运、大运、节气上下文、流年虚岁用扣夏令时后的北京时间；
+  // 日柱、时柱仍按出生地真太阳时（ADR-0093，取代 ADR-0092 第 5 条的换算顺序）
+  const standardEightChar = SixtyCycleHour.fromSolarTime(standardSolarTime).getEightChar();
+  const correctedEightChar = SixtyCycleHour.fromSolarTime(correctedSolarTime).getEightChar();
+  const dayMasterStem = correctedEightChar.getDay().getHeavenStem();
+  const pillarCycles = [
+    standardEightChar.getYear(),
+    standardEightChar.getMonth(),
+    correctedEightChar.getDay(),
+    correctedEightChar.getHour(),
+  ];
+  const pillars = pillarCycles.map((cycle, index) =>
+    buildPillar(PILLAR_LABELS[index], cycle, dayMasterStem)
+  );
 
   const elementStats = buildElementStats(pillars);
   const tenGodStats = buildTenGodStats(pillars, dayMasterStem.getName());
   const childLimit = ChildLimit.fromSolarTime(
-    correctedSolarTime,
+    standardSolarTime,
     input.gender === 'female' ? Gender.WOMAN : Gender.MAN
   );
-  const solarTerms = buildSolarTerms(correctedSolarTime);
+  const solarTerms = buildSolarTerms(standardSolarTime);
   const decadeFortunes = buildDecadeFortunes(childLimit, referenceYear);
-  const annualCycles = buildAnnualCycles(correctedSolarTime, childLimit, referenceYear);
+  const annualCycles = buildAnnualCycles(standardSolarTime, childLimit, referenceYear);
   const genderLabel = input.gender === 'female' ? '坤造（女命）' : '乾造（男命）';
   const locationText =
     input.location.name && input.location.lat != null && input.location.lon != null
@@ -316,18 +329,25 @@ export function computeBaziChart(
       : input.location.name || '出生地待确认';
   const birthText = `${input.birthDate.year}年${input.birthDate.month}月${input.birthDate.day}日 ${input.birthTime.hour}:${input.birthTime.minute}`;
 
-  // 根据历法类型生成农历文本
+  // 农历文本按换算前的实际生辰生成：农历输入月份需带符号（闰月为负）才会输出「闰」；公历输入按原日期转农历
   const lunarText =
     input.calendarType === 'lunar'
       ? LunarHour.fromYmdHms(
+          input.birthDate.year,
+          input.birthDate.isLeapMonth ? -input.birthDate.month : input.birthDate.month,
+          input.birthDate.day,
+          Number(input.birthTime.hour),
+          Number(input.birthTime.minute),
+          0
+        ).toString()
+      : SolarTime.fromYmdHms(
           input.birthDate.year,
           input.birthDate.month,
           input.birthDate.day,
           Number(input.birthTime.hour),
           Number(input.birthTime.minute),
           0
-        ).toString()
-      : standardSolarTime.getLunarHour().toString();
+        ).getLunarHour().toString();
 
   const chartSummary = `${genderLabel.startsWith('坤') ? '坤造' : '乾造'}：${pillars
     .map((pillar) => pillar.name)

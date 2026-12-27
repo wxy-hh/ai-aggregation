@@ -212,7 +212,7 @@ export function BaziBasisCard({
         />
       </div>
 
-      {/* 录入 → 标准时 → 真太阳时 时间轴 */}
+      {/* 录入 → 北京时间 → 真太阳时 时间链 */}
       <div className="relative mt-4 rounded-2xl border border-white/50 bg-white/55 px-3 py-3 dark:border-white/5 dark:bg-slate-800/40 sm:px-4">
         <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-slate-400 dark:text-slate-500">
           排盘时间链
@@ -221,7 +221,7 @@ export function BaziBasisCard({
           <TimeChainNode label="录入" value={baziBasis.profile.birthText} muted />
           <TimeChainArrow />
           <TimeChainNode
-            label="标准时"
+            label={(correction.dstMinutes || 0) > 0 ? '北京时间（已扣夏令时）' : '北京时间'}
             value={baziBasis.solarTime.standard.text}
             muted
           />
