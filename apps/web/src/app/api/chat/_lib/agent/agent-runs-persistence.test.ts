@@ -104,16 +104,35 @@ describe('agent-runs 事务落盘集成测试 (ADR-0015 / 工单 02)', () => {
       getAdapter: () => ({ name: 'doubao', stream: vi.fn() as any }),
     });
 
-    // mock 决策步与收尾步
-    streamTextMock.mockReturnValueOnce({
+    const makeTextStreamResult = (
+      text: string,
+      usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+    ) => ({
       fullStream: (async function* () {
-        yield { type: 'text-delta', text: '已为您调研完毕，生成报告。' };
+        yield { type: 'text-delta', text };
       })(),
       toolCalls: Promise.resolve([]),
-      usage: Promise.resolve({ inputTokens: 100, outputTokens: 200, totalTokens: 300 }),
+      usage: Promise.resolve(usage),
       finishReason: Promise.resolve('stop'),
       response: Promise.resolve({ messages: [] }),
     });
+
+    // 模拟 deep-research 阶段推进协议（ADR-0103）：
+    // 1. 检索阶段 1 首轮无工具文本 → 触发零进展提示
+    // 2. 检索阶段 1 次轮无工具文本 → 跳过剩余检索阶段并激活末步交付
+    // 3. 末步交付决策无工具文本 → 转入独立无工具收尾步
+    // 4. 无工具收尾步流式输出最终报告正文
+    streamTextMock
+      .mockReturnValueOnce(makeTextStreamResult('正在评估检索需求。'))
+      .mockReturnValueOnce(makeTextStreamResult('当前信息已足够，进入汇总。'))
+      .mockReturnValueOnce(makeTextStreamResult('资料整理完毕，开始撰写报告。'))
+      .mockReturnValueOnce(
+        makeTextStreamResult('已为您调研完毕，生成报告。', {
+          inputTokens: 100,
+          outputTokens: 200,
+          totalTokens: 300,
+        })
+      );
 
     // 伪造 quotaSessionReserve
     mocks.quotaSessionReserveMock.mockResolvedValueOnce(fakeSession);
