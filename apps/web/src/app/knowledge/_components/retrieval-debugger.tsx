@@ -30,7 +30,51 @@ import type {
   RetrievedChunk,
   DocumentChunkDenseMatchView,
   DocumentChunkLexicalMatchView,
+  PerKnowledgeBaseExecutionFact,
+  RetrievalExecutionStatus,
 } from '@repo/shared';
+
+interface DebuggerExecutionFact extends PerKnowledgeBaseExecutionFact {
+  overallStatus?: RetrievalExecutionStatus;
+  hasCompetingFaqs?: boolean;
+}
+
+interface RetrievalDebuggerResult extends HybridRetrievalResult {
+  degradationReasons?: string[];
+  relaxedInferredFilter?: boolean;
+  relaxationNotice?: string;
+  executionFact?: DebuggerExecutionFact;
+}
+
+const EXECUTION_STATUS_META: Record<
+  RetrievalExecutionStatus,
+  { label: string; className: string }
+> = {
+  ok: {
+    label: '正常命中',
+    className: 'border-primary/40 text-primary bg-primary/10',
+  },
+  empty: {
+    label: '正常零命中',
+    className: 'border-border text-muted-foreground bg-muted/40',
+  },
+  not_queried: {
+    label: '未查询',
+    className: 'border-border text-muted-foreground bg-muted/30',
+  },
+  partial_failed: {
+    label: '部分失败',
+    className: 'border-destructive/40 text-destructive bg-destructive/10',
+  },
+  all_failed: {
+    label: '全部失败',
+    className: 'border-destructive/60 text-destructive bg-destructive/15',
+  },
+  scope_invalid: {
+    label: '范围失效',
+    className: 'border-destructive/40 text-destructive bg-destructive/10',
+  },
+};
 import {
   Search,
   Zap,
@@ -58,9 +102,12 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
   const [topK, setTopK] = React.useState(20);
   const [enableRerank, setEnableRerank] = React.useState(true);
   const [tagFilterInput, setTagFilterInput] = React.useState('');
+  const [inferredTagInput, setInferredTagInput] = React.useState('');
+  const [documentIdInput, setDocumentIdInput] = React.useState('');
+  const [documentVersionInput, setDocumentVersionInput] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [result, setResult] = React.useState<HybridRetrievalResult | null>(null);
+  const [result, setResult] = React.useState<RetrievalDebuggerResult | null>(null);
   const [expandedChunkIds, setExpandedChunkIds] = React.useState<Set<string>>(new Set());
 
   // 文档全文预览抽屉状态
@@ -196,12 +243,21 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
         .split(/[,，\s]+/)
         .map((t) => t.trim())
         .filter(Boolean);
+      const inferredTags = inferredTagInput
+        .split(/[,，\s]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const trimmedDocId = documentIdInput.trim();
+      const parsedDocVersion = Number(documentVersionInput.trim());
 
       const requestPayload: {
         query: string;
         topK: number;
         enableRerank: boolean;
         filter?: { tags?: string[] };
+        inferredFilter?: { tags?: string[] };
+        documentId?: string;
+        documentVersion?: number;
       } = {
         query: targetQuery,
         topK,
@@ -211,6 +267,21 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
         requestPayload.filter = {
           tags: filterTags,
         };
+      }
+      if (inferredTags.length > 0) {
+        requestPayload.inferredFilter = {
+          tags: inferredTags,
+        };
+      }
+      if (trimmedDocId) {
+        requestPayload.documentId = trimmedDocId;
+      }
+      if (
+        documentVersionInput.trim() &&
+        Number.isInteger(parsedDocVersion) &&
+        parsedDocVersion > 0
+      ) {
+        requestPayload.documentVersion = parsedDocVersion;
       }
 
       const res = await fetchWithAuth(
@@ -328,15 +399,15 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
             </div>
           </div>
 
-          {/* 前置标签过滤器输入行 (ADR-0032 / KB-META-FILTER) */}
-          <div className="flex items-center space-x-2">
+          {/* 前置标签过滤器输入行 (ADR-0032 / ADR-0105) */}
+          <div className="flex flex-col gap-2">
             <div className="flex items-center space-x-2 flex-1 border border-border/60 rounded-xl px-3 min-h-[44px] h-11 bg-muted/20">
               <Tag className="w-4 h-4 text-muted-foreground shrink-0" />
               <Input
                 value={tagFilterInput}
                 onChange={(e) => setTagFilterInput(e.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="可选前置标签过滤（多个标签用逗号或空格分隔，如：财务, 2026）"
+                placeholder="可选明确标签过滤（零命中不自动放宽，多个标签用逗号或空格分隔）"
                 className="min-h-[44px] h-11 border-0 bg-transparent text-xs p-0 focus-visible:ring-0 shadow-none text-foreground placeholder:text-muted-foreground/60"
                 disabled={loading}
                 data-testid="retrieval-tag-filter-input"
@@ -345,11 +416,42 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
                 <button
                   type="button"
                   onClick={() => setTagFilterInput('')}
-                  className="text-muted-foreground hover:text-foreground text-xs px-1"
+                  className="min-h-[44px] min-w-[44px] text-muted-foreground hover:text-foreground text-xs px-2 flex items-center justify-center"
                 >
                   清空
                 </button>
               )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <Input
+                value={documentIdInput}
+                onChange={(e) => setDocumentIdInput(e.target.value)}
+                onKeyDown={onKeyDown}
+                placeholder="可选限定文档 ID"
+                className="min-h-[44px] h-11 text-xs rounded-xl bg-muted/20 border-border/60"
+                disabled={loading}
+                data-testid="retrieval-document-id-input"
+              />
+              <Input
+                value={documentVersionInput}
+                onChange={(e) => setDocumentVersionInput(e.target.value)}
+                onKeyDown={onKeyDown}
+                inputMode="numeric"
+                placeholder="可选限定文档版本（如 2）"
+                className="min-h-[44px] h-11 text-xs rounded-xl bg-muted/20 border-border/60"
+                disabled={loading}
+                data-testid="retrieval-document-version-input"
+              />
+              <Input
+                value={inferredTagInput}
+                onChange={(e) => setInferredTagInput(e.target.value)}
+                onKeyDown={onKeyDown}
+                placeholder="可选推断标签（正常零命中可放宽）"
+                className="min-h-[44px] h-11 text-xs rounded-xl bg-muted/20 border-border/60"
+                disabled={loading}
+                data-testid="retrieval-inferred-tags-input"
+              />
             </div>
           </div>
 
@@ -469,6 +571,72 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
         </div>
       )}
 
+      {/* 分库执行状态与降级说明（工单 16 / ADR-0105） */}
+      {result && !loading && result.executionFact && (
+        <Card className="border border-border/60 shadow-none bg-card">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center flex-wrap gap-2">
+                <span className="text-sm font-semibold text-foreground">
+                  分库执行事实
+                </span>
+                {result.executionFact.knowledgeBaseName && (
+                  <span className="text-xs text-muted-foreground">
+                    {result.executionFact.knowledgeBaseName}
+                  </span>
+                )}
+                <Badge
+                  variant="outline"
+                  data-testid="kb-execution-status-badge"
+                  className={EXECUTION_STATUS_META[result.executionFact.status].className}
+                >
+                  {EXECUTION_STATUS_META[result.executionFact.status].label}
+                </Badge>
+                {result.executionFact.degradationReasons.length > 0 && (
+                  <Badge
+                    variant="outline"
+                    data-testid="kb-degraded-badge"
+                    className="border-destructive/40 text-destructive bg-destructive/5"
+                  >
+                    已降级
+                  </Badge>
+                )}
+                {result.executionFact.hasCompetingFaqs && (
+                  <Badge
+                    variant="outline"
+                    className="border-destructive/40 text-destructive bg-destructive/10"
+                  >
+                    存在可能冲突的合格条目
+                  </Badge>
+                )}
+              </div>
+              <span className="text-xs text-muted-foreground">
+                调试查询不增加采用次数
+              </span>
+            </div>
+
+            {result.executionFact.errorReason && (
+              <div className="p-2.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs break-words">
+                {result.executionFact.errorReason}
+              </div>
+            )}
+
+            {result.executionFact.degradationReasons.length > 0 && (
+              <div className="p-2.5 rounded-xl bg-muted/40 border border-border/60 text-xs text-foreground space-y-1">
+                <div className="font-medium">降级说明</div>
+                <ul className="list-disc pl-4 space-y-0.5 text-muted-foreground">
+                  {result.executionFact.degradationReasons.map((reason, idx) => (
+                    <li key={`deg_${idx}`} className="break-words">
+                      {reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* 结果呈现三栏区域（桌面端 3 列，移动端纵向堆叠，杜绝横向滚动） */}
       {result && !loading && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 w-full">
@@ -492,7 +660,7 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
                     Rerank 降级为 RRF
                   </Badge>
                 )}
-                {result.isFilterRelaxed && (
+                {(result.isFilterRelaxed || result.relaxedInferredFilter || result.executionFact?.relaxedInferredFilter) && (
                   <Badge
                     variant="outline"
                     data-testid="filter-relaxed-badge"
@@ -512,13 +680,17 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
               </span>
             </div>
 
-            {result.isFilterRelaxed && (
+            {(result.isFilterRelaxed || result.relaxedInferredFilter || result.executionFact?.relaxedInferredFilter) && (
               <div
                 data-testid="relaxed-filter-banner"
                 className="p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 text-xs flex items-center space-x-2"
               >
                 <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
-                <span>指定前置标签在库中无匹配切片，系统已自动放宽限制，兜底召回全库最相关内容。</span>
+                <span>
+                  {result.executionFact?.relaxationNotice ||
+                    result.relaxationNotice ||
+                    '指定前置标签在库中无匹配切片，系统已自动放宽限制，兜底召回全库最相关内容。'}
+                </span>
               </div>
             )}
 
@@ -604,6 +776,107 @@ export function RetrievalDebugger({ knowledgeBaseId }: RetrievalDebuggerProps) {
             )}
           </div>
         </div>
+      )}
+
+      {/* 标准问答（FAQ）资格与候选分区（工单 16 / ADR-0105） */}
+      {result && !loading && result.executionFact && (
+        <Card
+          data-testid="faq-eligibility-section"
+          className="border border-border/60 shadow-none bg-card w-full overflow-hidden"
+        >
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base font-semibold flex items-center justify-between flex-wrap gap-2 text-foreground">
+              <span className="flex items-center space-x-2">
+                <BookOpen className="w-4 h-4 text-primary" />
+                <span>标准问答（FAQ）资格与候选</span>
+              </span>
+              <span className="text-xs font-normal text-muted-foreground">
+                合格 {result.executionFact.eligibleFaqs.length} 条 · 已跳过 {result.executionFact.skippedFaqs.length} 条
+              </span>
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {result.executionFact.eligibleFaqs.length === 0 &&
+            result.executionFact.skippedFaqs.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground border border-dashed rounded-xl bg-muted/10">
+                本轮未召回标准问答候选
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-foreground">
+                    合格候选（保留全部可能冲突条目）
+                  </div>
+                  {result.executionFact.eligibleFaqs.length === 0 ? (
+                    <div className="p-4 text-xs text-muted-foreground border border-dashed rounded-xl bg-muted/10">
+                      无满足本轮资格要求的合格标准问答
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {result.executionFact.eligibleFaqs.map((faq) => (
+                        <div
+                          key={`faq_ok_${faq.faqId}`}
+                          className="p-3 rounded-xl border border-border/60 bg-muted/20 space-y-1.5 break-words"
+                        >
+                          <div className="flex items-center justify-between flex-wrap gap-1.5">
+                            <span className="text-xs font-semibold text-foreground">
+                              {faq.question}
+                            </span>
+                            <Badge variant="secondary" className="text-[11px] px-1.5 py-0">
+                              相似度 {faq.similarity.toFixed(3)}
+                            </Badge>
+                          </div>
+                          <div className="text-xs text-foreground/90 leading-relaxed whitespace-pre-wrap">
+                            {faq.answer}
+                          </div>
+                          <div className="flex items-center flex-wrap gap-1.5 text-[11px] text-muted-foreground">
+                            <span>
+                              {faq.isIndependent
+                                ? '独立条目'
+                                : `来源文档：${faq.sourceDocumentId ?? '未知'}${
+                                    faq.sourceDocumentVersion !== null &&
+                                    faq.sourceDocumentVersion !== undefined
+                                      ? ` v${faq.sourceDocumentVersion}`
+                                      : ''
+                                  }`}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-foreground">
+                    本轮跳过条目及原因（不修改启停与复核状态）
+                  </div>
+                  {result.executionFact.skippedFaqs.length === 0 ? (
+                    <div className="p-4 text-xs text-muted-foreground border border-dashed rounded-xl bg-muted/10">
+                      本轮无被跳过的标准问答条目
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {result.executionFact.skippedFaqs.map((faq) => (
+                        <div
+                          key={`faq_skip_${faq.faqId}`}
+                          className="p-3 rounded-xl border border-border/60 bg-muted/10 space-y-1 break-words"
+                        >
+                          <div className="text-xs font-medium text-foreground">
+                            {faq.question}
+                          </div>
+                          <div className="text-xs text-destructive">
+                            跳过原因：{faq.skipReason}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
       )}
 
       {/* 文档全文预览滑动抽屉 */}

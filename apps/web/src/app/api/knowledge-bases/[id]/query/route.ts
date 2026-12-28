@@ -1,17 +1,27 @@
 /**
- * 知识库混合检索调试 API 路由（工单 06 / RAG 混合检索与调试台）
+ * 知识库混合检索调试 API 路由（工单 06 / 工单 16 / ADR-0105）
  *
  * 接口契约：
  * - POST /api/knowledge-bases/[id]/query
- *   - 入参：{ query: string, topK?: number }
- *   - 鉴权：严格校验用户登录态与知识库属主（越权/不存在统一返回 404）
- *   - 逻辑：调用 hybridRetrieval 执行向量化、两路并行召回、RRF 排名融合与耗时统计
- *   - 返回：两路 Top-20 原始明细、RRF 融合列表（统一含 CitationAnchor 来源锚点）与耗时统计
+ *   - 入参：{
+ *       query: string,
+ *       topK?: number,
+ *       enableRerank?: boolean,
+ *       filter?: MetadataFilter,
+ *       explicitFilter?: MetadataFilter,
+ *       inferredFilter?: MetadataFilter,
+ *       documentId?: string,
+ *       documentVersion?: number,
+ *       includeFaqs?: boolean
+ *     }
+ *   - 鉴权：严格校验用户登录态与知识库属主（越权/不存在统一返回 404，归档返回 409）
+ *   - 逻辑：复用 executeScopedKnowledgeRetrieval（固定 isDebugQuery: true，严禁递增 FAQ hitCount）
+ *   - 返回：兼容全部既有混合检索字段，并附带分库执行事实 executionFact
  */
 
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@repo/db';
+import { prisma, type MetadataFilter } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import {
@@ -21,7 +31,15 @@ import {
   createSuccessResponse,
   handleAuthError,
 } from '@/lib/api/responses';
-import { hybridRetrieval } from '@/lib/rag/hybrid-retrieval';
+import { executeScopedKnowledgeRetrieval } from '@/lib/rag/scoped-retrieval-executor';
+
+// 元数据过滤入参校验模式
+const filterSchema = z
+  .object({
+    tags: z.union([z.array(z.string()), z.record(z.unknown())]).optional(),
+    year: z.union([z.number(), z.string(), z.record(z.unknown())]).optional(),
+  })
+  .passthrough();
 
 // 查询入参校验模式
 const querySchema = z.object({
@@ -38,18 +56,28 @@ const querySchema = z.object({
     .optional()
     .default(20),
   enableRerank: z.boolean().optional(),
-  filter: z
-    .object({
-      tags: z.array(z.string()).optional(),
-      year: z.union([z.number(), z.string()]).optional(),
-    })
-    .passthrough()
+  documentId: z.string().trim().min(1, '文档 ID 不能为空').optional(),
+  documentVersion: z
+    .number()
+    .int('版本号必须为整数')
+    .positive('版本号必须为正整数')
     .optional(),
+  filter: filterSchema.optional(),
+  explicitFilter: filterSchema.optional(),
+  inferredFilter: filterSchema.optional(),
+  includeFaqs: z.boolean().optional().default(true),
 });
-
 
 interface RouteContext {
   params: Promise<{ id: string }>;
+}
+
+function mergeExplicitFilter(
+  legacyFilter?: Record<string, unknown>,
+  explicitFilter?: Record<string, unknown>
+): MetadataFilter | undefined {
+  if (!legacyFilter && !explicitFilter) return undefined;
+  return { ...(legacyFilter ?? {}), ...(explicitFilter ?? {}) } as MetadataFilter;
 }
 
 export async function POST(req: NextRequest, context: RouteContext) {
@@ -58,7 +86,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const user = await getCurrentUser(req);
     const { id: knowledgeBaseId } = await context.params;
 
-    // 2. 校验知识库归属（越权或不存在返回 404）
+    // 2. 校验知识库归属（越权或不存在返回 404，归档返回 409）
     const kb = await prisma.knowledgeBase.findUnique({
       where: { id: knowledgeBaseId },
     });
@@ -89,17 +117,70 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return ApiError.badRequest(firstError || '检索参数错误');
     }
 
-    // 4. 调用混合检索深模块
-    const result = await hybridRetrieval({
-      userId: user.id,
-      knowledgeBaseId,
-      query: parsed.data.query,
-      topK: parsed.data.topK,
-      enableRerank: parsed.data.enableRerank,
-      filter: parsed.data.filter,
-    });
+    const mergedExplicitFilter = mergeExplicitFilter(
+      parsed.data.filter,
+      parsed.data.explicitFilter
+    );
 
-    return createSuccessResponse(result, '检索执行成功');
+    // 4. 复用统一分库查询与 FAQ 资格执行器（调试模式严禁递增 hitCount）
+    const scopedResult = await executeScopedKnowledgeRetrieval(
+      {
+        userId: user.id,
+        knowledgeBaseIds: [knowledgeBaseId],
+        query: parsed.data.query,
+        topK: parsed.data.topK,
+        enableRerank: parsed.data.enableRerank,
+        documentId: parsed.data.documentId,
+        documentVersion: parsed.data.documentVersion,
+        explicitFilter: mergedExplicitFilter,
+        inferredFilter: parsed.data.inferredFilter as MetadataFilter | undefined,
+        includeFaqs: parsed.data.includeFaqs,
+        isDebugQuery: true,
+      },
+      {
+        findKnowledgeBase: async () => ({
+          id: kb.id,
+          userId: kb.userId,
+          name: (kb as { name?: string }).name,
+          status: (kb as { status?: string }).status ?? 'active',
+        }),
+      }
+    );
+
+    const kbFact = scopedResult.perKnowledgeBase[0];
+    const kbHybridResult = scopedResult.perKnowledgeBaseResults[knowledgeBaseId];
+
+    // 若底层正文与可用结果全部失败且无有效回退，保持 500 语义
+    if (!kbHybridResult && (!kbFact || kbFact.status === 'all_failed')) {
+      console.error('[knowledge-bases/query] 混合检索执行异常:', kbFact?.errorReason);
+      return ApiError.internalError('混合检索执行异常，请稍后重试');
+    }
+
+    const responseData = {
+      ...(kbHybridResult ?? {
+        query: parsed.data.query,
+        preparedLexicalQuery: '',
+        topK: parsed.data.topK,
+        chunks: [],
+        denseMatches: [],
+        lexicalMatches: [],
+        durationMs: kbFact?.durationMs ?? 0,
+        stats: {
+          embeddingDurationMs: 0,
+          denseDurationMs: 0,
+          lexicalDurationMs: 0,
+          fusionDurationMs: 0,
+          totalDurationMs: kbFact?.durationMs ?? 0,
+        },
+      }),
+      executionFact: {
+        ...kbFact,
+        overallStatus: scopedResult.overallStatus,
+        hasCompetingFaqs: scopedResult.hasCompetingFaqs,
+      },
+    };
+
+    return createSuccessResponse(responseData, '检索执行成功');
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);

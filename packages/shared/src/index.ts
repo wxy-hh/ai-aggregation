@@ -62,6 +62,7 @@ export {
 } from './document-status';
 export * from './rag-outline';
 export * from './rag-retrieval';
+export * from './rag-scoped-retrieval';
 export * from './rag-chunk-metadata';
 export * from './security/url-guard';
 export * from './channels';

@@ -249,4 +249,65 @@ describe('FAQStore 数据访问与向量检索测试 (TC06 / ADR-0027)', () => {
     expect(after.hitCount).toBe(before + 1);
   });
 
+  it('工单 16: searchFaqsDense 透出 sourceMetadataSnapshot（绑定来源返回快照对象，独立条目返回 null）', async () => {
+    const snapshot = { tags: ['财务', '2026'], metadata: { year: 2026, dept: 'finance' } };
+    const snapKb = await prisma.knowledgeBase.create({
+      data: { userId: userAId, name: '快照测试库' },
+    });
+    const snapDoc = await prisma.document.create({
+      data: {
+        knowledgeBaseId: snapKb.id,
+        userId: userAId,
+        name: 'reimburse-2026.md',
+        storageKey: `docs/${userAId}/${snapKb.id}/reimburse-2026.md`,
+        status: 'ready',
+        version: 2,
+        servingVersion: 2,
+        tags: ['财务', '2026'],
+        metadata: { year: 2026, dept: 'finance' },
+      },
+    });
+
+    const boundFaq = await insertFaqWithQuestions({
+      userId: userAId,
+      knowledgeBaseId: snapKb.id,
+      question: '2026 年报销限额是多少？',
+      answer: '每天 500 元。',
+      provenance: {
+        sourceKnowledgeBaseId: snapKb.id,
+        sourceDocumentId: snapDoc.id,
+        sourceDocumentVersion: 2,
+        sourceContentHash: 'hash_2026',
+        sourceMetadataSnapshot: snapshot,
+      },
+      embedFn: mockEmbed,
+      tokenizeFn: mockTokenize,
+    });
+
+    const independentFaq = await insertFaqWithQuestions({
+      userId: userAId,
+      knowledgeBaseId: snapKb.id,
+      question: '独立报销通用说明？',
+      answer: '请参考最新制度。',
+      embedFn: mockEmbed,
+      tokenizeFn: mockTokenize,
+    });
+
+    const matches = await searchFaqsDense({
+      userId: userAId,
+      knowledgeBaseIds: [snapKb.id],
+      queryVector: createTestVector(1, 1.0),
+      topK: 10,
+    });
+
+    const boundMatch = matches.find((m) => m.faqId === boundFaq.id);
+    const independentMatch = matches.find((m) => m.faqId === independentFaq.id);
+    expect(boundMatch).toBeDefined();
+    expect(boundMatch?.sourceDocumentId).toBe(snapDoc.id);
+    expect(boundMatch?.sourceDocumentVersion).toBe(2);
+    expect(boundMatch?.sourceMetadataSnapshot).toEqual(snapshot);
+    expect(independentMatch).toBeDefined();
+    expect(independentMatch?.sourceMetadataSnapshot).toBeNull();
+  });
+
 });

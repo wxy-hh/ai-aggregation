@@ -546,5 +546,96 @@ describe('RetrievalDebugger 检索调试台组件测试', () => {
       );
     });
   });
+
+  it('9. 工单 16: 展示分库执行状态徽标、降级/放宽说明及 FAQ 合格候选（含冲突）与跳过原因', async () => {
+    const user = userEvent.setup();
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          query: '退款期限',
+          preparedLexicalQuery: '退款 期限',
+          topK: 20,
+          isReranked: false,
+          isDegraded: true,
+          relaxedInferredFilter: true,
+          relaxationNotice: '双路正常零命中，已自动放宽系统推断条件（tags），保留全部明确条件与库/文档/版本边界',
+          chunks: [],
+          denseMatches: [],
+          lexicalMatches: [],
+          durationMs: 42,
+          stats: {
+            embeddingDurationMs: 10,
+            denseDurationMs: 12,
+            lexicalDurationMs: 10,
+            fusionDurationMs: 2,
+            totalDurationMs: 42,
+          },
+          executionFact: {
+            knowledgeBaseId: 'kb_test_123',
+            knowledgeBaseName: '客服库',
+            status: 'partial_failed',
+            overallStatus: 'partial_failed',
+            hasCompetingFaqs: true,
+            degradationReasons: ['语义重排服务异常，已降级为 RRF 融合排序'],
+            relaxedInferredFilter: true,
+            relaxationNotice: '双路正常零命中，已自动放宽系统推断条件（tags），保留全部明确条件与库/文档/版本边界',
+            denseCandidateCount: 0,
+            lexicalCandidateCount: 0,
+            returnedChunkCount: 0,
+            durationMs: 42,
+            eligibleFaqs: [
+              {
+                faqId: 'faq-1',
+                knowledgeBaseId: 'kb_test_123',
+                question: '退款期限是多少？',
+                answer: '7 天内无理由退款。',
+                matchedQuestionText: '退款期限是多少？',
+                similarity: 0.96,
+                isIndependent: true,
+              },
+              {
+                faqId: 'faq-2',
+                knowledgeBaseId: 'kb_test_123',
+                question: '退款期限是多少？',
+                answer: '14 天内可申请退款。',
+                matchedQuestionText: '退款期限？',
+                similarity: 0.93,
+                isIndependent: false,
+                sourceDocumentId: 'doc_1',
+                sourceDocumentVersion: 2,
+              },
+            ],
+            skippedFaqs: [
+              {
+                faqId: 'faq-skip-1',
+                knowledgeBaseId: 'kb_test_123',
+                question: '2025 年退款规则？',
+                skipReason: '该标准问答来源版本（v1）与本轮指定版本（v2）不一致',
+              },
+            ],
+          },
+        },
+      }),
+    });
+
+    render(<RetrievalDebugger knowledgeBaseId="kb_test_123" />);
+    const input = screen.getByPlaceholderText(/输入查询测试混合检索/);
+    await user.type(input, '退款期限');
+    await user.click(screen.getByRole('button', { name: /测试检索/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-execution-status-badge')).toHaveTextContent('部分失败');
+      expect(screen.getByTestId('faq-eligibility-section')).toBeInTheDocument();
+      expect(screen.getByText(/存在可能冲突的合格条目/)).toBeInTheDocument();
+      expect(screen.getByText('7 天内无理由退款。')).toBeInTheDocument();
+      expect(screen.getByText('14 天内可申请退款。')).toBeInTheDocument();
+      expect(screen.getByText(/该标准问答来源版本（v1）与本轮指定版本（v2）不一致/)).toBeInTheDocument();
+      expect(screen.getByText(/语义重排服务异常，已降级为 RRF 融合排序/)).toBeInTheDocument();
+      expect(screen.getByTestId('relaxed-filter-banner')).toHaveTextContent('已自动放宽系统推断条件');
+    });
+  });
 });
 

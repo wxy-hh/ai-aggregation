@@ -1,5 +1,9 @@
 import { RAG_FAQ_CONFIG } from '@repo/shared';
-import type { ChatScene, WireMessage } from '@repo/shared';
+import type { ChatScene, MetadataFilterLoose, SkippedFaqCandidate, WireMessage } from '@repo/shared';
+import {
+  detectCompetingFaqs,
+  evaluateFaqEligibility,
+} from '@/lib/rag/scoped-retrieval-executor';
 
 export interface FaqKnowledgeBaseFact {
   id: string;
@@ -22,6 +26,7 @@ export interface FaqCandidateFact {
   sourceDocumentId?: string | null;
   sourceDocumentVersion?: number | null;
   sourceKnowledgeBaseId?: string | null;
+  sourceMetadataSnapshot?: Record<string, unknown> | null;
   editRevision?: number;
   knowledgeBaseUpdatedAt: Date;
 }
@@ -40,6 +45,14 @@ export type FaqMatchFacts =
       query: string;
       /** 显式指定知识库；缺省按 FaqMatchScope 默认范围选取 */
       knowledgeBaseId?: string;
+      /** 可选限定文档 ID（指定时要求 FAQ 非独立且源自该文档） */
+      documentId?: string | null;
+      /** 可选限定文档版本（指定时要求来源版本严格一致） */
+      documentVersion?: number | null;
+      /** 可选明确筛选条件（需全部由来源元数据快照证明满足） */
+      explicitFilter?: MetadataFilterLoose;
+      /** 是否在采用时递增命中次数（默认 true；调试/预检可设 false） */
+      recordHit?: boolean;
       /** Agent 请求不参与直出匹配（ADR-0055 §8） */
       agent: boolean;
       chatScene: ChatScene;
@@ -53,6 +66,14 @@ export type FaqMatchFacts =
       userId: string;
       query: string;
       knowledgeBaseId?: string;
+      /** 可选限定文档 ID */
+      documentId?: string | null;
+      /** 可选限定文档版本 */
+      documentVersion?: number | null;
+      /** 可选明确筛选条件 */
+      explicitFilter?: MetadataFilterLoose;
+      /** 是否在采用时递增命中次数（默认 true；调试/预检可设 false） */
+      recordHit?: boolean;
     };
 
 export type NoMatchReason =
@@ -68,6 +89,7 @@ export type NoMatchReason =
   | 'no-scope'
   | 'no-candidate'
   | 'below-threshold'
+  | 'competing-conflict'
   | 'lookup-failed';
 
 export interface KnowledgeFaqMatchFact {
@@ -80,9 +102,24 @@ export interface KnowledgeFaqMatchFact {
 }
 
 export type KnowledgeFaqMatchDecision =
-  | { kind: 'short-circuit'; faq: KnowledgeFaqMatchFact }
-  | { kind: 'ground-truth'; faq: KnowledgeFaqMatchFact }
-  | { kind: 'no-match'; reason: NoMatchReason };
+  | {
+      kind: 'short-circuit';
+      faq: KnowledgeFaqMatchFact;
+      competingFaqs?: KnowledgeFaqMatchFact[];
+      skippedFaqs?: SkippedFaqCandidate[];
+    }
+  | {
+      kind: 'ground-truth';
+      faq: KnowledgeFaqMatchFact;
+      competingFaqs?: KnowledgeFaqMatchFact[];
+      skippedFaqs?: SkippedFaqCandidate[];
+    }
+  | {
+      kind: 'no-match';
+      reason: NoMatchReason;
+      competingFaqs?: KnowledgeFaqMatchFact[];
+      skippedFaqs?: SkippedFaqCandidate[];
+    };
 
 export interface KnowledgeFaqPolicyDeps {
   findActiveKnowledgeBases: (userId: string, limit: number) => Promise<FaqKnowledgeBaseFact[]>;
@@ -113,12 +150,15 @@ function compareCandidates(a: FaqCandidateFact, b: FaqCandidateFact): number {
 
 export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
   function adopt(
-    decision: Extract<KnowledgeFaqMatchDecision, { kind: 'short-circuit' | 'ground-truth' }>
+    decision: Extract<KnowledgeFaqMatchDecision, { kind: 'short-circuit' | 'ground-truth' }>,
+    recordHit = true
   ): KnowledgeFaqMatchDecision {
-    try {
-      void Promise.resolve(deps.incrementHitCount(decision.faq.faqId)).catch(() => {});
-    } catch {
-      // 计数是尽力而为的辅助副作用，不得改变已作出的匹配决策
+    if (recordHit) {
+      try {
+        void Promise.resolve(deps.incrementHitCount(decision.faq.faqId)).catch(() => {});
+      } catch {
+        // 计数是尽力而为的辅助副作用，不得改变已作出的匹配决策
+      }
     }
     return decision;
   }
@@ -187,25 +227,57 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
 
       const queryVector = await deps.embedQuery(trimmed);
       const allowedBases = new Set(knowledgeBaseIds);
-      const candidates = (
-        await deps.findCandidates({
-          userId: input.userId,
-          knowledgeBaseIds,
-          queryVector,
-          limit: CANDIDATE_LIMIT,
-        })
-      )
-        .filter(
-          (candidate) =>
-            candidate.userId === input.userId &&
-            candidate.enabled &&
-            (!candidate.reviewStatus || candidate.reviewStatus === 'approved') &&
-            allowedBases.has(candidate.knowledgeBaseId)
-        )
-        .sort(compareCandidates);
+      const rawCandidates = await deps.findCandidates({
+        userId: input.userId,
+        knowledgeBaseIds,
+        queryVector,
+        limit: CANDIDATE_LIMIT,
+      });
+
+      const eligibleCandidates: FaqCandidateFact[] = [];
+      const skippedFaqs: SkippedFaqCandidate[] = [];
+
+      for (const candidate of rawCandidates) {
+        if (candidate.userId !== input.userId || !allowedBases.has(candidate.knowledgeBaseId)) {
+          continue;
+        }
+        const verdict = evaluateFaqEligibility(
+          {
+            faqId: candidate.faqId,
+            knowledgeBaseId: candidate.knowledgeBaseId,
+            question: candidate.question,
+            answer: candidate.answer,
+            matchedQuestionText: candidate.matchedQuestionText,
+            similarity: candidate.similarity,
+            enabled: candidate.enabled,
+            // 缺省 reviewStatus 按 approved 兼容存量调用方
+            reviewStatus: candidate.reviewStatus ?? 'approved',
+            isIndependent: candidate.isIndependent ?? false,
+            sourceDocumentId: candidate.sourceDocumentId ?? null,
+            sourceDocumentVersion: candidate.sourceDocumentVersion ?? null,
+            sourceMetadataSnapshot: candidate.sourceMetadataSnapshot ?? null,
+          },
+          {
+            documentId: input.documentId,
+            documentVersion: input.documentVersion,
+            explicitFilter: input.explicitFilter,
+          }
+        );
+        if (verdict.eligible) {
+          eligibleCandidates.push(candidate);
+        } else {
+          skippedFaqs.push(verdict.skipped);
+        }
+      }
+
+      const candidates = eligibleCandidates.sort(compareCandidates);
 
       const best = candidates[0];
-      if (!best) return noMatch('no-candidate');
+      if (!best) {
+        return skippedFaqs.length > 0
+          ? { kind: 'no-match', reason: 'no-candidate', skippedFaqs }
+          : noMatch('no-candidate');
+      }
 
       // 直出形态用短路阈值；口径注入形态用权威口径阈值（ADR-0055 §2）
       const threshold =
@@ -213,12 +285,59 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
           ? RAG_FAQ_CONFIG.shortCircuitThreshold
           : RAG_FAQ_CONFIG.groundTruthThreshold;
 
-      if (best.similarity < threshold) return noMatch('below-threshold');
+      const qualifying = candidates.filter((candidate) => candidate.similarity >= threshold);
+      if (qualifying.length === 0) {
+        return skippedFaqs.length > 0
+          ? { kind: 'no-match', reason: 'below-threshold', skippedFaqs }
+          : noMatch('below-threshold');
+      }
+
+      // 冲突检测覆盖全部达标合格候选（绝不只保留最高分，ADR-0105）
+      const hasConflict = detectCompetingFaqs(
+        qualifying.map((c) => ({
+          faqId: c.faqId,
+          knowledgeBaseId: c.knowledgeBaseId,
+          question: c.question,
+          answer: c.answer,
+          matchedQuestionText: c.matchedQuestionText,
+          similarity: c.similarity,
+          isIndependent: c.isIndependent ?? false,
+          sourceDocumentId: c.sourceDocumentId ?? null,
+          sourceDocumentVersion: c.sourceDocumentVersion ?? null,
+          sourceMetadataSnapshot: c.sourceMetadataSnapshot ?? null,
+        }))
+      );
+      const competingFaqs = hasConflict ? qualifying.map(toFact) : undefined;
+      const shouldRecordHit = input.recordHit !== false;
 
       if (input.form === 'direct-answer') {
-        return adopt({ kind: 'short-circuit', faq: toFact(best) });
+        if (hasConflict) {
+          return {
+            kind: 'no-match',
+            reason: 'competing-conflict',
+            competingFaqs,
+            ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+          };
+        }
+        return adopt(
+          {
+            kind: 'short-circuit',
+            faq: toFact(best),
+            ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+          },
+          shouldRecordHit
+        );
       }
-      return adopt({ kind: 'ground-truth', faq: toFact(best) });
+
+      return adopt(
+        {
+          kind: 'ground-truth',
+          faq: toFact(best),
+          ...(competingFaqs ? { competingFaqs } : {}),
+          ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        },
+        shouldRecordHit
+      );
     } catch (error) {
       deps.warn('[faq-match-policy] 匹配失败，按无 FAQ 降级', error);
       return noMatch('lookup-failed');

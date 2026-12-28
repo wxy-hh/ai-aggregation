@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => {
     currentUser: { id: 'user_1', username: 'testuser' } as { id: string; username: string } | null,
     kbFindUnique: vi.fn(),
     hybridRetrieval: vi.fn(),
+    searchFaqsDense: vi.fn(),
+    incrementFaqHitCount: vi.fn(),
+    embedText: vi.fn(),
   };
 });
 
@@ -25,6 +28,12 @@ vi.mock('@repo/db', () => ({
       findUnique: mocks.kbFindUnique,
     },
   },
+  searchFaqsDense: mocks.searchFaqsDense,
+  incrementFaqHitCount: mocks.incrementFaqHitCount,
+}));
+
+vi.mock('@repo/text', () => ({
+  embedText: mocks.embedText,
 }));
 
 vi.mock('@/lib/rag/hybrid-retrieval', () => ({
@@ -41,7 +50,10 @@ describe('POST /api/knowledge-bases/[id]/query 检索调试接口测试', () => 
       id: 'kb_1',
       userId: 'user_1',
       name: '研发知识库',
+      status: 'active',
     });
+    mocks.embedText.mockResolvedValue([1, 0, 0]);
+    mocks.searchFaqsDense.mockResolvedValue([]);
     mocks.hybridRetrieval.mockResolvedValue({
       query: '连败熔断',
       preparedLexicalQuery: '连败 熔断',
@@ -167,13 +179,16 @@ describe('POST /api/knowledge-bases/[id]/query 检索调试接口测试', () => 
     expect(data.data.lexicalMatches.length).toBe(1);
     expect(data.data.stats).toBeDefined();
 
-    expect(mocks.hybridRetrieval).toHaveBeenCalledWith({
-      userId: 'user_1',
-      knowledgeBaseId: 'kb_1',
-      query: '连败熔断',
-      topK: 10,
-      enableRerank: undefined,
-    });
+    expect(mocks.hybridRetrieval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user_1',
+        knowledgeBaseId: 'kb_1',
+        query: '连败熔断',
+        topK: 10,
+        enableRerank: undefined,
+      })
+    );
+    expect(mocks.incrementFaqHitCount).not.toHaveBeenCalled();
   });
 
   it('5. 传递 enableRerank: true 时透传至混合检索深模块', async () => {
@@ -185,13 +200,15 @@ describe('POST /api/knowledge-bases/[id]/query 检索调试接口测试', () => 
     const res = await POST(req, { params: Promise.resolve({ id: 'kb_1' }) });
     expect(res.status).toBe(200);
 
-    expect(mocks.hybridRetrieval).toHaveBeenCalledWith({
-      userId: 'user_1',
-      knowledgeBaseId: 'kb_1',
-      query: '连败熔断',
-      topK: 10,
-      enableRerank: true,
-    });
+    expect(mocks.hybridRetrieval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user_1',
+        knowledgeBaseId: 'kb_1',
+        query: '连败熔断',
+        topK: 10,
+        enableRerank: true,
+      })
+    );
   });
 
   it('6. 检索底层抛出未知异常返回 500', async () => {
@@ -227,5 +244,40 @@ describe('POST /api/knowledge-bases/[id]/query 检索调试接口测试', () => 
     const data = await res.json();
     expect(data.error).toContain('归档');
     expect(mocks.hybridRetrieval).not.toHaveBeenCalled();
+  });
+
+  it('8. 工单 16: 支持 documentId/documentVersion/explicitFilter/inferredFilter/includeFaqs 并返回 executionFact 且不递增 hitCount', async () => {
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/query', {
+      method: 'POST',
+      body: JSON.stringify({
+        query: '连败熔断',
+        topK: 10,
+        documentId: 'doc_1',
+        documentVersion: 2,
+        explicitFilter: { year: 2026 },
+        inferredFilter: { tags: ['财务'] },
+        includeFaqs: false,
+      }),
+    });
+
+    const res = await POST(req, { params: Promise.resolve({ id: 'kb_1' }) });
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.success).toBe(true);
+    expect(data.data.executionFact).toBeDefined();
+    expect(data.data.executionFact.status).toBe('ok');
+    expect(data.data.executionFact.overallStatus).toBe('ok');
+    expect(mocks.hybridRetrieval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user_1',
+        knowledgeBaseId: 'kb_1',
+        query: '连败熔断',
+        topK: 10,
+        documentId: 'doc_1',
+        documentVersion: 2,
+        explicitFilter: { year: 2026 },
+        inferredFilter: { tags: ['财务'] },
+      })
+    );
   });
 });

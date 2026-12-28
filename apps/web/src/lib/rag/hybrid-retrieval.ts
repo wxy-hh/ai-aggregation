@@ -60,9 +60,32 @@ export interface HybridRetrievalOptions {
   query: string;
   topK?: number;
   enableRerank?: boolean; // 显式开关覆盖（默认回退至 isRagRerankEnabled()）
-  filter?: MetadataFilter; // 前置元数据与标签过滤条件 (ADR-0032)
+  /** 兼容旧版前置元数据与标签过滤条件（按明确条件处理，零命中时严禁自动放宽） */
+  filter?: MetadataFilter;
+  /** 用户在界面或提问中明确指定的过滤条件（零命中时严禁自动放宽） */
+  explicitFilter?: MetadataFilter;
+  /** 系统自行推断的过滤条件（仅双路均正常返回且零命中时允许自动放宽） */
+  inferredFilter?: MetadataFilter;
   headingPath?: string | null; // 章节目录路径前缀收敛 (ADR-0036)
   documentId?: string | null; // 特定文档 ID 下钻 (ADR-0036)
+  /** 可选显式指定检索版本（透传至双路检索，防止返回错误版本切片） */
+  documentVersion?: number | null;
+}
+
+/**
+ * 混合检索扩展结果（在共享基础契约上附加降级与明确/推断放宽事实，避免改动独占共享文件）
+ */
+export interface HybridRetrievalExtendedResult extends HybridRetrievalResult {
+  /** 本轮实际发生的降级原因列表 */
+  degradationReasons?: string[];
+  /** 实际应用的明确条件 */
+  explicitFilterApplied?: MetadataFilterLoose;
+  /** 最终实际应用的推断条件（放宽后为 undefined） */
+  inferredFilterApplied?: MetadataFilterLoose;
+  /** 是否因双路正常零命中自动放宽了系统推断条件 */
+  relaxedInferredFilter?: boolean;
+  /** 放宽系统推断条件的中文说明 */
+  relaxationNotice?: string;
 }
 
 /**
@@ -100,12 +123,40 @@ function isSequentialChapterQuery(query: string, headingPath?: string | null): b
 }
 
 /**
+ * 规范化非空元数据过滤对象（剔除 undefined/null 键，无有效键则返回 undefined）
+ */
+function normalizeFilterObject(filter?: MetadataFilter): MetadataFilter | undefined {
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
+    return undefined;
+  }
+  const normalized: MetadataFilter = {};
+  let hasEntry = false;
+  for (const [key, value] of Object.entries(filter)) {
+    if (value === undefined || value === null) continue;
+    normalized[key] = value;
+    hasEntry = true;
+  }
+  return hasEntry ? normalized : undefined;
+}
+
+/**
+ * 合并多组过滤条件（后者覆盖前者同名键）
+ */
+function mergeFilters(
+  base?: MetadataFilter,
+  override?: MetadataFilter
+): MetadataFilter | undefined {
+  if (!base && !override) return undefined;
+  return normalizeFilterObject({ ...(base ?? {}), ...(override ?? {}) });
+}
+
+/**
  * RAG 混合检索执行主入口
  */
 export async function hybridRetrieval(
   options: HybridRetrievalOptions,
   deps: HybridRetrievalDeps = {}
-): Promise<HybridRetrievalResult> {
+): Promise<HybridRetrievalExtendedResult> {
   const totalStartTime = performance.now();
   const {
     userId,
@@ -187,9 +238,20 @@ export async function hybridRetrieval(
   const searchDense = deps.searchDenseFn || searchDocumentChunksDense;
   const searchLexical = deps.searchLexicalFn || searchDocumentChunksLexical;
 
-  // 1. 生成词法检索查询词；分词不可用时跳过词法路
+  const degradationReasons: string[] = [];
+  // 合并旧 filter 与 explicitFilter 作为明确条件（严禁自动放宽）；同名键以 explicitFilter 优先
+  const effectiveExplicitFilter = mergeFilters(
+    normalizeFilterObject(options.filter),
+    normalizeFilterObject(options.explicitFilter)
+  );
+  const effectiveInferredFilter = normalizeFilterObject(options.inferredFilter);
+  // 首轮过滤条件：明确条件优先于系统推断条件
+  const initialFilter = mergeFilters(effectiveInferredFilter, effectiveExplicitFilter);
+
+  // 1. 生成词法检索查询词；分词不可用时跳过词法路并记录降级原因
   const preparedLexicalQuery = segmentQuery(query);
   if (preparedLexicalQuery === null) {
+    degradationReasons.push('分词服务不可用，已跳过词法全文检索并降级为纯向量检索');
     logger.warn('[hybrid-retrieval] 分词不可用，跳过词法召回并降级为纯向量检索', {
       feature: 'rag-lexical-degraded',
       knowledgeBaseId,
@@ -209,6 +271,7 @@ export async function hybridRetrieval(
     embeddingDurationMs = Math.round(performance.now() - embedStartTime);
   } catch (err: unknown) {
     embeddingDurationMs = Math.round(performance.now() - embedStartTime);
+    degradationReasons.push('向量化服务异常，已跳过稠密向量检索并降级为纯词法全文检索');
     logger.warn('[hybrid-retrieval] 向量化服务异常，自动降级为纯词法全文检索', {
       feature: 'rag-embedding-fallback',
       knowledgeBaseId,
@@ -217,85 +280,171 @@ export async function hybridRetrieval(
     });
   }
 
-  // 3. 并行调用稠密向量检索与词法全文检索（支持前置 filter 与 headingPath 前缀收敛）
+  // 3. 并行调用稠密向量检索与词法全文检索（支持明确/推断过滤、章节前缀收敛与指定版本）
+  let denseFailed = false;
+  let lexicalFailed = false;
+  let denseError: unknown = null;
+  let lexicalError: unknown = null;
+
   let [denseResults, lexicalResults] = await Promise.all([
     (async () => {
       if (!queryVector) return [];
       const start = performance.now();
-      const res = await searchDense({
-        userId,
-        knowledgeBaseId,
-        queryVector,
-        topK,
-        filter: options.filter,
-        headingPath: options.headingPath,
-        documentId: options.documentId,
-      });
-      denseDurationMs = Math.round(performance.now() - start);
-      return res;
-    })(),
-    (async () => {
-      if (!preparedLexicalQuery) return [];
-      const start = performance.now();
-      const res = await searchLexical({
-        userId,
-        knowledgeBaseId,
-        query: preparedLexicalQuery,
-        topK,
-        filter: options.filter,
-        headingPath: options.headingPath,
-        documentId: options.documentId,
-      });
-      lexicalDurationMs = Math.round(performance.now() - start);
-      return res;
-    })(),
-  ]);
-
-  // 3.1 零命中过滤放宽兜底 (Filter Relaxation Fallback, ADR-0032)
-  let isFilterRelaxed = false;
-  const hasFilter = options.filter && Object.keys(options.filter).length > 0;
-  if (hasFilter && denseResults.length === 0 && lexicalResults.length === 0) {
-    const [relaxedDense, relaxedLexical] = await Promise.all([
-      (async () => {
-        if (!queryVector) return [];
-        const start = performance.now();
+      try {
         const res = await searchDense({
           userId,
           knowledgeBaseId,
           queryVector,
           topK,
+          filter: initialFilter,
           headingPath: options.headingPath,
           documentId: options.documentId,
+          ...(options.documentVersion !== undefined ? { documentVersion: options.documentVersion } : {}),
         });
-        denseDurationMs += Math.round(performance.now() - start);
+        denseDurationMs = Math.round(performance.now() - start);
         return res;
-      })(),
-      (async () => {
-        if (!preparedLexicalQuery) return [];
-        const start = performance.now();
+      } catch (err: unknown) {
+        denseDurationMs = Math.round(performance.now() - start);
+        denseFailed = true;
+        denseError = err;
+        degradationReasons.push('稠密向量检索失败，本轮仅使用词法全文检索结果');
+        logger.warn('[hybrid-retrieval] 稠密向量检索失败', {
+          feature: 'rag-dense-failed',
+          knowledgeBaseId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return [];
+      }
+    })(),
+    (async () => {
+      if (!preparedLexicalQuery) return [];
+      const start = performance.now();
+      try {
         const res = await searchLexical({
           userId,
           knowledgeBaseId,
           query: preparedLexicalQuery,
           topK,
+          filter: initialFilter,
           headingPath: options.headingPath,
           documentId: options.documentId,
+          ...(options.documentVersion !== undefined ? { documentVersion: options.documentVersion } : {}),
         });
-        lexicalDurationMs += Math.round(performance.now() - start);
+        lexicalDurationMs = Math.round(performance.now() - start);
         return res;
+      } catch (err: unknown) {
+        lexicalDurationMs = Math.round(performance.now() - start);
+        lexicalFailed = true;
+        lexicalError = err;
+        degradationReasons.push('词法全文检索失败，本轮仅使用稠密向量检索结果');
+        logger.warn('[hybrid-retrieval] 词法全文检索失败', {
+          feature: 'rag-lexical-failed',
+          knowledgeBaseId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return [];
+      }
+    })(),
+  ]);
+
+  // 若所有实际发起的检索路全部失败，向上抛出错误供上层判定该库失败
+  const denseAttempted = Boolean(queryVector);
+  const lexicalAttempted = Boolean(preparedLexicalQuery);
+  const allAttemptedFailed =
+    (denseAttempted || lexicalAttempted) &&
+    (!denseAttempted || denseFailed) &&
+    (!lexicalAttempted || lexicalFailed);
+  if (allAttemptedFailed) {
+    throw denseError ?? lexicalError ?? new Error('混合检索全部通道执行失败');
+  }
+
+  // 3.1 严格放宽边界 (ADR-0105)：仅当两路均正常返回且零命中，且存在系统推断条件时才允许移除推断条件重跑一次；
+  // 严禁移除任何明确条件，严禁越过 knowledgeBaseId / documentId / documentVersion 边界。
+  let relaxedInferredFilter = false;
+  let relaxationNotice: string | undefined;
+  let appliedFilterFinal: MetadataFilter | undefined = initialFilter;
+  let inferredFilterApplied: MetadataFilter | undefined = effectiveInferredFilter;
+
+  const bothChannelsSucceeded =
+    queryVector !== null &&
+    preparedLexicalQuery !== null &&
+    !denseFailed &&
+    !lexicalFailed;
+
+  if (
+    bothChannelsSucceeded &&
+    effectiveInferredFilter &&
+    denseResults.length === 0 &&
+    lexicalResults.length === 0
+  ) {
+    const relaxedKeys = Object.keys(effectiveInferredFilter);
+    const [relaxedDense, relaxedLexical] = await Promise.all([
+      (async () => {
+        const start = performance.now();
+        try {
+          const res = await searchDense({
+            userId,
+            knowledgeBaseId,
+            queryVector: queryVector!,
+            topK,
+            filter: effectiveExplicitFilter,
+            headingPath: options.headingPath,
+            documentId: options.documentId,
+            ...(options.documentVersion !== undefined ? { documentVersion: options.documentVersion } : {}),
+          });
+          denseDurationMs += Math.round(performance.now() - start);
+          return res;
+        } catch (err: unknown) {
+          denseDurationMs += Math.round(performance.now() - start);
+          degradationReasons.push('放宽推断条件后稠密向量检索失败');
+          logger.warn('[hybrid-retrieval] 放宽重跑稠密向量检索失败', {
+            feature: 'rag-relaxed-dense-failed',
+            knowledgeBaseId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return [];
+        }
+      })(),
+      (async () => {
+        const start = performance.now();
+        try {
+          const res = await searchLexical({
+            userId,
+            knowledgeBaseId,
+            query: preparedLexicalQuery!,
+            topK,
+            filter: effectiveExplicitFilter,
+            headingPath: options.headingPath,
+            documentId: options.documentId,
+            ...(options.documentVersion !== undefined ? { documentVersion: options.documentVersion } : {}),
+          });
+          lexicalDurationMs += Math.round(performance.now() - start);
+          return res;
+        } catch (err: unknown) {
+          lexicalDurationMs += Math.round(performance.now() - start);
+          degradationReasons.push('放宽推断条件后词法全文检索失败');
+          logger.warn('[hybrid-retrieval] 放宽重跑词法全文检索失败', {
+            feature: 'rag-relaxed-lexical-failed',
+            knowledgeBaseId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return [];
+        }
       })(),
     ]);
 
-    if (relaxedDense.length > 0 || relaxedLexical.length > 0) {
-      isFilterRelaxed = true;
-      denseResults = relaxedDense;
-      lexicalResults = relaxedLexical;
-      logger.info('[hybrid-retrieval] 过滤条件零召回，自动触发全库放宽兜底检索', {
-        feature: 'rag-metadata-filter',
-        filter: options.filter,
-        relaxedCount: relaxedDense.length + relaxedLexical.length,
-      });
-    }
+    relaxedInferredFilter = true;
+    inferredFilterApplied = undefined;
+    appliedFilterFinal = effectiveExplicitFilter;
+    denseResults = relaxedDense;
+    lexicalResults = relaxedLexical;
+    relaxationNotice = `双路正常零命中，已自动放宽系统推断条件（${relaxedKeys.join('、')}），保留全部明确条件与知识库/文档/版本边界`;
+    logger.info('[hybrid-retrieval] 双路正常零命中，自动放宽系统推断条件重跑', {
+      feature: 'rag-metadata-filter',
+      relaxedKeys,
+      hasExplicitFilter: Boolean(effectiveExplicitFilter),
+      relaxedCount: relaxedDense.length + relaxedLexical.length,
+    });
   }
 
   // 为两路各自附加原始排名 (1-based) 并映射为纯净的展示投影（剔除存储私有字段）
@@ -382,6 +531,10 @@ export async function hybridRetrieval(
     rerankProvider: deps.rerankProvider,
   });
 
+  if (rerankOutcome.isDegraded) {
+    degradationReasons.push('语义重排服务异常，已降级为 RRF 融合排序');
+  }
+
   const totalDurationMs = Math.round(performance.now() - totalStartTime);
 
   return {
@@ -393,10 +546,20 @@ export async function hybridRetrieval(
     lexicalMatches: lexicalMatchesWithRank,
     durationMs: totalDurationMs,
     isReranked: rerankOutcome.isReranked,
-    isDegraded: rerankOutcome.isDegraded || !queryVector,
+    isDegraded:
+      rerankOutcome.isDegraded ||
+      !queryVector ||
+      preparedLexicalQuery === null ||
+      denseFailed ||
+      lexicalFailed,
     filteredLowScoreCount: rerankOutcome.filteredLowScoreCount,
-    isFilterRelaxed,
-    appliedFilter: options.filter as MetadataFilterLoose | undefined,
+    isFilterRelaxed: relaxedInferredFilter,
+    relaxedInferredFilter,
+    relaxationNotice,
+    degradationReasons,
+    appliedFilter: appliedFilterFinal as MetadataFilterLoose | undefined,
+    explicitFilterApplied: effectiveExplicitFilter as MetadataFilterLoose | undefined,
+    inferredFilterApplied: inferredFilterApplied as MetadataFilterLoose | undefined,
     stats: {
       embeddingDurationMs,
       denseDurationMs,

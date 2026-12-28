@@ -681,35 +681,9 @@ describe('RAG 混合检索深模块 (hybrid-retrieval) 单元测试', () => {
     expect(result.appliedFilter).toEqual({ tags: ['财务'], year: 2026 });
   });
 
-  it('10. 过滤条件 0 命中时自动触发 Relaxed Fallback 全库保底召回 (TC05 / ADR-0032)', async () => {
-    const mockFallbackChunk: DocumentChunkDenseMatch = {
-      id: 'chunk_fallback',
-      documentId: 'doc_old',
-      documentName: 'general-guide.md',
-      knowledgeBaseId: 'kb_123',
-      userId: 'user_123',
-      documentVersion: 1,
-      chunkIndex: 0,
-      content: '通用企业制度指南',
-      contentSegmented: '通用 企业 制度 指南',
-      headingPath: null,
-      pageNumber: 1,
-      tokenCount: 12,
-      metadata: { tags: ['通用'] },
-      createdAt: new Date(),
-      similarity: 0.85,
-    };
-
-    // 第一次调用（带 filter）返回空；第二次调用（无 filter，放宽兜底）返回保底切片
-    const searchDenseMock = vi
-      .fn()
-      .mockResolvedValueOnce([]) // 带 filter：0 命中
-      .mockResolvedValueOnce([mockFallbackChunk]); // 放宽兜底：命中保底切片
-
-    const searchLexicalMock = vi
-      .fn()
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([]);
+  it('10. 过滤条件边界 (ADR-0105)：旧 filter 与 explicitFilter 零命中绝不自动放宽', async () => {
+    const searchDenseMock = vi.fn().mockResolvedValue([]);
+    const searchLexicalMock = vi.fn().mockResolvedValue([]);
 
     const result = await hybridRetrieval(
       {
@@ -726,16 +700,227 @@ describe('RAG 混合检索深模块 (hybrid-retrieval) 单元测试', () => {
       }
     );
 
-    // 验证调用了两次 searchDense，第一次带 filter，第二次无 filter
-    expect(searchDenseMock).toHaveBeenCalledTimes(2);
+    // 仅传明确条件时，两路均只调用一次，严禁自动放宽
+    expect(searchDenseMock).toHaveBeenCalledTimes(1);
+    expect(searchLexicalMock).toHaveBeenCalledTimes(1);
     expect(searchDenseMock.mock.calls[0][0].filter).toEqual({ tags: ['不存在的标签999'] });
-    expect(searchDenseMock.mock.calls[1][0].filter).toBeUndefined();
-
-    // 验证返回结果标记了 isFilterRelaxed = true，并成功召回保底切片
-    expect(result.isFilterRelaxed).toBe(true);
-    expect(result.chunks.length).toBe(1);
-    expect(result.chunks[0].chunkId).toBe('chunk_fallback');
+    expect(result.chunks).toEqual([]);
+    expect(result.isFilterRelaxed).toBe(false);
+    expect((result as { relaxedInferredFilter?: boolean }).relaxedInferredFilter).toBe(false);
     expect(result.appliedFilter).toEqual({ tags: ['不存在的标签999'] });
+  });
+
+  it('10.1 严格放宽边界：explicitFilter + inferredFilter 双路正常零命中时，仅移除推断条件并保留明确条件与文档/版本边界', async () => {
+    const mockMatchedChunk: DocumentChunkDenseMatch = {
+      id: 'chunk_2026_v2',
+      documentId: 'doc_2026',
+      documentName: 'policy-2026.md',
+      knowledgeBaseId: 'kb_123',
+      userId: 'user_123',
+      documentVersion: 2,
+      chunkIndex: 0,
+      content: '2026 年差旅报销标准',
+      contentSegmented: '2026 年 差旅 报销 标准',
+      headingPath: null,
+      pageNumber: 1,
+      tokenCount: 12,
+      metadata: { year: 2026 },
+      createdAt: new Date(),
+      similarity: 0.91,
+    };
+
+    const searchDenseMock = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([mockMatchedChunk]);
+    const searchLexicalMock = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([]);
+
+    const result = await hybridRetrieval(
+      {
+        userId: 'user_123',
+        knowledgeBaseId: 'kb_123',
+        query: '报销政策',
+        documentId: 'doc_2026',
+        documentVersion: 2,
+        enableRerank: false,
+        explicitFilter: { year: 2026 },
+        inferredFilter: { tags: ['财务'] },
+      } as Parameters<typeof hybridRetrieval>[0],
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: searchDenseMock,
+        searchLexicalFn: searchLexicalMock,
+      }
+    );
+
+    expect(searchDenseMock).toHaveBeenCalledTimes(2);
+    expect(searchLexicalMock).toHaveBeenCalledTimes(2);
+    expect(searchDenseMock.mock.calls[0][0]).toMatchObject({
+      knowledgeBaseId: 'kb_123',
+      documentId: 'doc_2026',
+      documentVersion: 2,
+      filter: { year: 2026, tags: ['财务'] },
+    });
+    expect(searchDenseMock.mock.calls[1][0]).toMatchObject({
+      knowledgeBaseId: 'kb_123',
+      documentId: 'doc_2026',
+      documentVersion: 2,
+      filter: { year: 2026 },
+    });
+
+    const extended = result as typeof result & {
+      relaxedInferredFilter?: boolean;
+      relaxationNotice?: string;
+      explicitFilterApplied?: Record<string, unknown>;
+      inferredFilterApplied?: Record<string, unknown>;
+    };
+    expect(extended.relaxedInferredFilter).toBe(true);
+    expect(extended.relaxationNotice).toContain('推断');
+    expect(extended.explicitFilterApplied).toEqual({ year: 2026 });
+    expect(extended.inferredFilterApplied).toBeUndefined();
+    expect(result.chunks.map((c) => c.chunkId)).toEqual(['chunk_2026_v2']);
+  });
+
+  it('10.2 故障或单路跳过时禁止放宽推断条件，并在 degradationReasons 如实记录降级原因', async () => {
+    const searchDenseMock = vi.fn().mockResolvedValue([]);
+    const searchLexicalMock = vi.fn().mockResolvedValue([]);
+
+    // 场景 A：分词不可用（词法路未正常执行）
+    const lexicalSkipped = await hybridRetrieval(
+      {
+        userId: 'user_123',
+        knowledgeBaseId: 'kb_123',
+        query: '报销政策',
+        enableRerank: false,
+        explicitFilter: { year: 2026 },
+        inferredFilter: { tags: ['财务'] },
+      } as Parameters<typeof hybridRetrieval>[0],
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        segmentQueryFn: () => null,
+        searchDenseFn: searchDenseMock,
+        searchLexicalFn: searchLexicalMock,
+      }
+    );
+
+    expect(searchDenseMock).toHaveBeenCalledTimes(1);
+    const lexicalExt = lexicalSkipped as typeof lexicalSkipped & {
+      relaxedInferredFilter?: boolean;
+      degradationReasons?: string[];
+    };
+    expect(lexicalExt.relaxedInferredFilter).toBe(false);
+    expect(lexicalExt.degradationReasons?.some((r) => r.includes('分词'))).toBe(true);
+
+    // 场景 B：向量化失败（向量路未正常执行）
+    searchLexicalMock.mockClear();
+    const embedFailed = await hybridRetrieval(
+      {
+        userId: 'user_123',
+        knowledgeBaseId: 'kb_123',
+        query: '报销政策',
+        enableRerank: false,
+        inferredFilter: { tags: ['财务'] },
+      } as Parameters<typeof hybridRetrieval>[0],
+      {
+        embedQueryFn: async () => {
+          throw new Error('embedding timeout');
+        },
+        searchDenseFn: searchDenseMock,
+        searchLexicalFn: searchLexicalMock,
+      }
+    );
+
+    expect(searchLexicalMock).toHaveBeenCalledTimes(1);
+    const embedExt = embedFailed as typeof embedFailed & {
+      relaxedInferredFilter?: boolean;
+      degradationReasons?: string[];
+    };
+    expect(embedExt.relaxedInferredFilter).toBe(false);
+    expect(embedExt.degradationReasons?.some((r) => r.includes('向量化'))).toBe(true);
+
+    // 场景 C：单路数据库查询抛错，降级到另一路且禁止放宽
+    const partialFailDense = vi.fn().mockRejectedValue(new Error('pgvector timeout'));
+    const partialFailLexical = vi.fn().mockResolvedValue([]);
+    const partialResult = await hybridRetrieval(
+      {
+        userId: 'user_123',
+        knowledgeBaseId: 'kb_123',
+        query: '报销政策',
+        enableRerank: false,
+        inferredFilter: { tags: ['财务'] },
+      } as Parameters<typeof hybridRetrieval>[0],
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: partialFailDense,
+        searchLexicalFn: partialFailLexical,
+      }
+    );
+
+    expect(partialFailDense).toHaveBeenCalledTimes(1);
+    expect(partialFailLexical).toHaveBeenCalledTimes(1);
+    const partialExt = partialResult as typeof partialResult & {
+      relaxedInferredFilter?: boolean;
+      degradationReasons?: string[];
+    };
+    expect(partialExt.relaxedInferredFilter).toBe(false);
+    expect(partialExt.degradationReasons?.some((r) => r.includes('向量检索'))).toBe(true);
+    expect(partialResult.isDegraded).toBe(true);
+  });
+
+  it('10.3 documentVersion 与 Rerank 降级原因透传验证', async () => {
+    const chunkV2: DocumentChunkDenseMatch = {
+      id: 'chunk_v2',
+      documentId: 'doc_v',
+      documentName: 'spec.md',
+      knowledgeBaseId: 'kb_123',
+      userId: 'user_123',
+      documentVersion: 2,
+      chunkIndex: 0,
+      content: '第二版规范',
+      contentSegmented: '第二版 规范',
+      headingPath: null,
+      pageNumber: 1,
+      tokenCount: 8,
+      metadata: {},
+      createdAt: new Date(),
+      similarity: 0.9,
+    };
+
+    const searchDenseMock = vi.fn().mockResolvedValue([chunkV2]);
+    const searchLexicalMock = vi.fn().mockResolvedValue([]);
+
+    const result = await hybridRetrieval(
+      {
+        userId: 'user_123',
+        knowledgeBaseId: 'kb_123',
+        query: '规范',
+        documentId: 'doc_v',
+        documentVersion: 2,
+        enableRerank: true,
+      } as Parameters<typeof hybridRetrieval>[0],
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: searchDenseMock,
+        searchLexicalFn: searchLexicalMock,
+        rerankProvider: {
+          name: 'mock',
+          model: 'mock',
+          rerank: vi.fn().mockRejectedValue(new Error('rerank down')),
+        },
+      }
+    );
+
+    expect(searchDenseMock).toHaveBeenCalledWith(
+      expect.objectContaining({ documentId: 'doc_v', documentVersion: 2 })
+    );
+    expect(searchLexicalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ documentId: 'doc_v', documentVersion: 2 })
+    );
+    const ext = result as typeof result & { degradationReasons?: string[] };
+    expect(ext.degradationReasons?.some((r) => r.includes('重排'))).toBe(true);
   });
 
   it('11. headingPath 章节前缀过滤透传 (TC05-1 / ADR-0036)', async () => {
