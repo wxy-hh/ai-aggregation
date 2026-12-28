@@ -17,6 +17,7 @@ export * from './usage-normalize';
 export * from './token-estimate';
 export * from './model-json';
 export * from './rag-config';
+export * from './rag-cutover-policy';
 // DocumentStorageLayout 纯契约；deriveParsedContentKey 与 C1 转出口为同一定义
 export {
   ALLOWED_DOCUMENT_ASSET_EXTS,

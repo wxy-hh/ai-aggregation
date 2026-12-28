@@ -9,6 +9,7 @@
 
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
+import { sanitizeCitationAnchor, sanitizeCitationRecord, type CitationAnchor } from '@repo/shared';
 import { createSseResponse } from './sse';
 import {
   createRunSubscriptionStream,
@@ -19,14 +20,62 @@ import { getDefaultRunRegistry, type RunRegistry } from './agent/run-registry';
 
 const RUN_UNAVAILABLE = '任务已不可用，可重新执行';
 const RUN_UNRECOVERABLE = '原任务不可恢复，已保留已接收内容，请重新生成';
+const frameDecoder = new TextDecoder();
+
+/** 生成引用锚点去重键 */
+function buildAnchorKey(anchor: CitationAnchor): string {
+  return `${anchor.knowledgeBaseId ?? ''}|${anchor.documentId}|${anchor.documentVersion}`;
+}
+
+/** 从历史 SSE 帧中提取所有唯一引用锚点，供重挂前并发联网核验 */
+function extractCitationAnchorsFromFrames(frames: Uint8Array[]): CitationAnchor[] {
+  const unique = new Map<string, CitationAnchor>();
+  for (const frame of frames) {
+    const rawText = frameDecoder.decode(frame);
+    for (const block of rawText.split('\n\n')) {
+      const dataLines = block
+        .split('\n')
+        .filter((line) => line.trimStart().startsWith('data:'));
+      if (dataLines.length === 0) continue;
+      const jsonText = dataLines.map((line) => line.trimStart().slice(5).trimStart()).join('\n');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(jsonText);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const record = parsed as Record<string, unknown>;
+      if (record.citations && typeof record.citations === 'object' && !Array.isArray(record.citations)) {
+        const sanitized = sanitizeCitationRecord(record.citations as Record<string, unknown>);
+        if (sanitized) {
+          for (const anchor of Object.values(sanitized)) {
+            unique.set(buildAnchorKey(anchor), anchor);
+          }
+        }
+      }
+      if (
+        record.citationAnchor &&
+        typeof record.citationAnchor === 'object' &&
+        !Array.isArray(record.citationAnchor)
+      ) {
+        const anchor = sanitizeCitationAnchor(record.citationAnchor as Record<string, unknown>);
+        unique.set(buildAnchorKey(anchor), anchor);
+      }
+    }
+  }
+  return [...unique.values()];
+}
 
 export interface AgentResumeHandlerConfig {
   /** 运行注册表注入点；缺省使用进程内单例 */
   runRegistry?: RunRegistry;
   /** 鉴权注入点（测试用）；缺省使用 getCurrentUser */
   getUser?: (req: Request) => Promise<{ id: string }>;
-  /** 可选来源存活性与权限核验函数（重放路径过滤已删/失权来源引用） */
+  /** 可选同步来源存活性与权限核验函数（重放路径过滤已删/失权来源引用） */
   isSourceActive?: ReplaySanitizeOptions['isSourceActive'];
+  /** 可选异步来源存活性与权限核验函数（重挂前并发查库核验，失败 fail-closed） */
+  resolveSourceAvailability?: (userId: string, anchor: CitationAnchor) => Promise<boolean>;
 }
 
 function jsonResponse(data: Record<string, unknown>, status: number): Response {
@@ -75,8 +124,32 @@ export function createAgentResumeHandler(config: AgentResumeHandlerConfig = {}) 
 
     // 预检重放历史帧安全性：损坏或无法安全剥离时禁止原样重放，按不可恢复返回 410（工单 12 / ADR-0106）
     const snapshot = registry.peekFrames?.(runId, user.id);
+    let effectiveIsSourceActive = config.isSourceActive;
+    if (snapshot && config.resolveSourceAvailability) {
+      const anchors = extractCitationAnchorsFromFrames(snapshot);
+      if (anchors.length > 0) {
+        const activeMap = new Map<string, boolean>();
+        await Promise.all(
+          anchors.map(async (anchor) => {
+            const key = buildAnchorKey(anchor);
+            try {
+              const allowed = await config.resolveSourceAvailability!(user.id, anchor);
+              activeMap.set(key, Boolean(allowed));
+            } catch {
+              activeMap.set(key, false);
+            }
+          })
+        );
+        const baseCheck = config.isSourceActive;
+        effectiveIsSourceActive = (anchor: CitationAnchor) => {
+          if (baseCheck && !baseCheck(anchor)) return false;
+          return activeMap.get(buildAnchorKey(anchor)) === true;
+        };
+      }
+    }
+
     if (snapshot) {
-      const check = sanitizeReplayFrames(snapshot, { isSourceActive: config.isSourceActive });
+      const check = sanitizeReplayFrames(snapshot, { isSourceActive: effectiveIsSourceActive });
       if (!check.ok) {
         return jsonResponse({ error: RUN_UNRECOVERABLE, code: 'RUN_UNRECOVERABLE' }, 410);
       }
@@ -88,7 +161,7 @@ export function createAgentResumeHandler(config: AgentResumeHandlerConfig = {}) 
       userId: user.id,
       resumed: true,
       unavailableError: RUN_UNAVAILABLE,
-      isSourceActive: config.isSourceActive,
+      isSourceActive: effectiveIsSourceActive,
     });
     return createSseResponse(stream);
   };
