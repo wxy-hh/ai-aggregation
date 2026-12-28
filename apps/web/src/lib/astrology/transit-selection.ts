@@ -1,98 +1,101 @@
 /**
- * transit-selection.ts —— 星座寰宇 · 本周行运筛选（03 工单）
+ * transit-selection.ts —— 星座寰宇 · 本周行运筛选（ADR-0095 D3）
  *
- * 为什么需要筛选：一个自然周的行运事实可达 50 条以上（T1 标注），全量进提示词会稀释
- * 模型的注意力、也让「本周行动三角」失去焦点；解读层的行运引用必须是筛后集合。
+ * 行运事实层已给出真实最小偏差 minOrb（黄金分割精搜）与 peakAt 峰值时刻，
+ * 本模块只按真实 minOrb 排序、去重与控制月亮席位，不再用「时长 × 日均运动」估算。
  *
- * 紧密度口径（行运事实层没有 orb 字段，这里用可复现的估算代理指标）：
- *   扫过角度 ≈ 在容许度内的时长（天）× 该星体日均运动（度/天）
- *   估算最小偏差 ≈ 容许度上限 − 扫过角度 ÷ 2
- * 依据：相位偏差随时间近似线性变化，落在容许度内的时段以精确成相时刻为中心对称，
- * 因此「在容许度内扫过的角度」越大，本周内的最小偏差越小（0 = 本周内精确成相）。
- * 两端被自然周窗口截断的行运（整周都在容许度内）无法据此估算，按「整周持续」标注，
- * 排序时沿用其截断时长——不臆造精确度，也不把它伪装成本周事件。
+ * 排序规则：
+ * - 主排序 minOrb 升序（越接近精确越靠前）；
+ * - minOrb 差 ≤0.3° 时：慢行星（木/土/天/海/冥）优先于个人星，非月亮优先于月亮。
+ * 席位规则：
+ * - selectActiveTransits(facts, { limit })：供提示词取前 limit 条（默认 8），月亮最多 2 条；
+ * - selectDisplayTransits(facts)：供首屏展示取 Top 5，月亮最多 1 席
+ *   （先取非月亮前 4 席 + 最紧的 1 条月亮，无月亮则取非月亮前 5 席），合并后按主排序重排。
  */
 
-import { ORB_TABLE, type AstrologyChartFacts, type PlanetBody, type TransitFact } from './chart-facts';
+import type { AstrologyChartFacts, PlanetBody, TransitFact } from './chart-facts';
 import { transitRefKey } from './interpretation';
 
-/** 十星体日均运动（度/天，近似平运动，仅用于紧密度估算） */
-export const TRANSIT_DAILY_MOTION: Record<PlanetBody, number> = {
-  sun: 0.9856,
-  moon: 13.1764,
-  mercury: 1.383,
-  venus: 1.2,
-  mars: 0.524,
-  jupiter: 0.0831,
-  saturn: 0.0335,
-  uranus: 0.0117,
-  neptune: 0.006,
-  pluto: 0.0039,
-};
-
-/** 单条入选行运（含估算紧密度与引用键） */
+/** 单条入选行运（携带完整 TransitFact 与引用键） */
 export interface SelectedTransit {
   refKey: string;
   fact: TransitFact;
-  /** 估算最小偏差（度）：0 = 本周内精确成相（或整周都在容许度内） */
+  /** 本周内最接近精确成相的最小偏差（度，来自事实层 minOrb） */
   orb: number;
-  /** 两端被自然周窗口截断：整周都在容许度内的持续性行运 */
-  coversWeek: boolean;
 }
 
-/** 提示词里最多带入的行运条数（工单建议 ≤8 条） */
+/** 提示词里最多带入的行运条数 */
 export const MAX_PROMPT_TRANSITS = 8;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** 首屏展示最多带入的行运条数 */
+const MAX_DISPLAY_TRANSITS = 5;
 
-/** 单条行运的紧密度与持续性估算（纯函数，便于单测） */
-export function estimateTransitTightness(
-  fact: TransitFact,
-  window: { weekStartMs: number; weekEndMs: number }
-): { orb: number; coversWeek: boolean } {
-  const rawStart = Date.parse(fact.startsAt);
-  const rawEnd = Date.parse(fact.endsAt);
-  const start = Number.isFinite(rawStart) ? Math.max(rawStart, window.weekStartMs) : window.weekStartMs;
-  const end = Number.isFinite(rawEnd) ? Math.min(rawEnd, window.weekEndMs) : window.weekEndMs;
-  const spanDays = Math.max(0, end - start) / DAY_MS;
-  const swept = spanDays * TRANSIT_DAILY_MOTION[fact.transitingBody];
-  const orbLimit = ORB_TABLE[fact.aspect];
-  return {
-    orb: Math.max(0, orbLimit - swept / 2),
-    coversWeek: rawStart <= window.weekStartMs && rawEnd >= window.weekEndMs,
-  };
+const SLOW_BODIES = new Set<PlanetBody>(['jupiter', 'saturn', 'uranus', 'neptune', 'pluto']);
+
+/** 主排序：minOrb 升序；差 ≤0.3° 时慢行星优先、非月亮优先；再按 refKey 字典序稳定收尾 */
+function compareSelected(a: SelectedTransit, b: SelectedTransit): number {
+  if (Math.abs(a.orb - b.orb) <= 0.3) {
+    const aSlow = SLOW_BODIES.has(a.fact.transitingBody);
+    const bSlow = SLOW_BODIES.has(b.fact.transitingBody);
+    if (aSlow !== bSlow) return aSlow ? -1 : 1;
+    const aMoon = a.fact.transitingBody === 'moon';
+    const bMoon = b.fact.transitingBody === 'moon';
+    if (aMoon !== bMoon) return aMoon ? 1 : -1;
+  }
+  if (a.orb !== b.orb) return a.orb - b.orb;
+  return a.refKey < b.refKey ? -1 : a.refKey > b.refKey ? 1 : 0; // qa-mutate-ignore: refKey 已经 Map 去重两两不等，不等字符串比较中 < 与 <=、> 与 >= 等价
 }
 
-/**
- * 本周行运筛选：按估算紧密度升序（越紧越前）取前 limit 条，同一行运键只保留最紧的一条。
- * 排序完全由事实层与常数决定，同一份真值必得同一份筛选结果（可复现）。
- */
-export function selectActiveTransits(
-  facts: AstrologyChartFacts,
-  options: { weekStartMs: number; weekEndMs: number; limit?: number }
-): SelectedTransit[] {
-  const limit = Math.max(0, options.limit ?? MAX_PROMPT_TRANSITS);
+/** 按 refKey 去重保留 minOrb 最小的一条并按主排序排列 */
+function dedupeAndSort(facts: AstrologyChartFacts): SelectedTransit[] {
   const deduped = new Map<string, SelectedTransit>();
   for (const fact of facts.transits) {
     const refKey = transitRefKey(fact);
-    const tightness = estimateTransitTightness(fact, options);
     const existing = deduped.get(refKey);
-    if (existing && existing.orb <= tightness.orb) {
-      existing.coversWeek = existing.coversWeek || tightness.coversWeek;
-      continue;
+    if (!existing || fact.minOrb < existing.orb) {
+      deduped.set(refKey, { refKey, fact, orb: fact.minOrb });
     }
-    deduped.set(refKey, {
-      refKey,
-      fact,
-      orb: tightness.orb,
-      coversWeek: existing?.coversWeek === true || tightness.coversWeek,
-    });
   }
-  return [...deduped.values()]
-    .sort((a, b) => {
-      if (a.orb !== b.orb) return a.orb - b.orb;
-      if (a.fact.startsAt !== b.fact.startsAt) return a.fact.startsAt < b.fact.startsAt ? -1 : 1;
-      return a.refKey < b.refKey ? -1 : a.refKey > b.refKey ? 1 : 0;
-    })
-    .slice(0, limit);
+  return [...deduped.values()].sort(compareSelected);
+}
+
+/** 提示词筛选：同键去重 + 主排序 + 前 limit 条（月亮最多 2 席，缺额由其余星体补足到 limit） */
+export function selectActiveTransits(
+  facts: AstrologyChartFacts,
+  options: { limit?: number } = {}
+): SelectedTransit[] {
+  const limit = Math.max(0, options.limit ?? MAX_PROMPT_TRANSITS);
+  if (limit === 0) return [];
+  const sorted = dedupeAndSort(facts);
+  const nonMoon = sorted.filter((s) => s.fact.transitingBody !== 'moon');
+  const moon = sorted.filter((s) => s.fact.transitingBody === 'moon');
+  // 月亮最多占 2 席：先取 moon 前 2 条与非月亮合并，再按主排序截断到 limit（仍保证月亮 ≤2）
+  const moonPool = moon.slice(0, Math.min(2, limit));
+  const picked: SelectedTransit[] = [];
+  const moonKeys = new Set(moonPool.map((m) => m.refKey));
+  let moonCount = 0;
+  // 候选全集为 nonMoon + 允许的 moonPool，按主排序依次拿，直到拿满 limit 且月亮 ≤2
+  const pool = [...nonMoon, ...moonPool].sort(compareSelected);
+  for (const item of pool) {
+    if (picked.length >= limit) break;
+    if (item.fact.transitingBody === 'moon') {
+      if (moonCount >= 2 || !moonKeys.has(item.refKey)) continue;
+      moonCount++;
+    }
+    picked.push(item);
+  }
+  // 若 limit > 非月亮+2 导致 moonPool 不足，已由 pool 内全部 moonPool 补足
+  return picked.slice(0, limit);
+}
+
+/** 首屏展示 Top 5：非月亮前 4 条 + 最紧的 1 条月亮（无月亮则非月亮补足 5 条），合并后按主排序重排 */
+export function selectDisplayTransits(facts: AstrologyChartFacts): SelectedTransit[] {
+  const sorted = dedupeAndSort(facts);
+  const nonMoon = sorted.filter((s) => s.fact.transitingBody !== 'moon');
+  const moon = sorted.filter((s) => s.fact.transitingBody === 'moon');
+  if (moon.length === 0) {
+    return nonMoon.slice(0, MAX_DISPLAY_TRANSITS).sort(compareSelected);
+  }
+  const merged = [...nonMoon.slice(0, MAX_DISPLAY_TRANSITS - 1), moon[0]];
+  return merged.sort(compareSelected);
 }

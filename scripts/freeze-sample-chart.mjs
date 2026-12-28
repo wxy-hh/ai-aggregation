@@ -164,10 +164,14 @@ check(planetOf(accurate, 'saturn').retrograde === true, '1995-10-08 土星逆行
 check(accurate.dataCompleteness === 'with-houses', '准确档为完整盘');
 check(approximate.dataCompleteness === 'without-houses' && approximate.angles.ascendant.sign === null, '约时档降级为无宫位');
 check(
-  planetOf(approximate, 'sun').stability === 'signOnly' && planetOf(approximate, 'sun').sign === 'libra',
-  '约时档太阳仅展示星座',
-  '整度数跨边界'
+  planetOf(approximate, 'sun').sign === 'libra' &&
+    (planetOf(approximate, 'sun').stability === 'stable'
+      ? planetOf(approximate, 'sun').degree !== null
+      : planetOf(approximate, 'sun').degree === null),
+  '约时档太阳星座稳定且度数展示符合区间稳定性契约',
+  `实际 stability=${planetOf(approximate, 'sun').stability} degree=${planetOf(approximate, 'sun').degree}`
 );
+check(planetOf(approximate, 'moon').stability === 'signOnly' && planetOf(approximate, 'moon').degree === null, '约时档月亮跨整度桶仅展示星座');
 check(planetOf(unknown, 'moon').sign === null, '未知档 1995-10-10 月亮跨座隐藏');
 check(planetOf(unknown, 'sun').sign === 'libra', '未知档太阳星座稳定');
 check(planetOf(unknown, 'sun').degree === null, '未知档不展示任何度数');

@@ -122,7 +122,8 @@ describe('冻结示例盘：准确到分钟（1995-10-08 14:30 上海）', () =>
       const sep = separation(absoluteLongitude(planetOf(facts, aspect.source)), absoluteLongitude(planetOf(facts, aspect.target)));
       expect(Math.abs(sep - ASPECT_IDEAL[aspect.type])).toBeLessThanOrEqual(ORB_TABLE[aspect.type]);
       expect(aspect.orb).toBeCloseTo(Math.abs(sep - ASPECT_IDEAL[aspect.type]), 3);
-      expect(aspect.strength).toBeCloseTo(1 - aspect.orb! / ORB_TABLE[aspect.type], 3);
+      // strength 与 orb 均只保留 3 位小数，舍入叠加后容差取 0.005
+      expect(aspect.strength).toBeCloseTo(1 - aspect.orb! / ORB_TABLE[aspect.type], 2);
       expect(aspect.stability).toBe('stable');
     }
     // 金样：日月对冲（容许度 8° 内）、天王-海王合相
@@ -147,8 +148,9 @@ describe('冻结示例盘：大约时段与时间未知降级', () => {
     expect(facts.angles.ascendant.longitude).toBeNull();
     expect(facts.factStability.angles.reason).toBe('unstable-in-range');
     expect(facts.factStability.note).toContain('约时');
-    expect(planetOf(facts, 'sun')).toMatchObject({ sign: 'libra', degree: null, stability: 'signOnly' });
-    expect(planetOf(facts, 'mercury')).toMatchObject({ sign: 'libra', degree: 8, stability: 'stable' });
+    expect(planetOf(facts, 'moon')).toMatchObject({ sign: 'aries', degree: null, stability: 'signOnly' });
+    expect(planetOf(facts, 'sun')).toMatchObject({ sign: 'libra', degree: 14, stability: 'stable' });
+    expect(planetOf(facts, 'mercury')).toMatchObject({ sign: 'libra', degree: 7, stability: 'stable' });
     for (const planet of facts.planets) {
       if (planet.stability === 'stable') expect(planet.degree).not.toBeNull();
       else expect(planet.degree).toBeNull();
@@ -219,10 +221,13 @@ describe('deriveAspects orb 表边界（合成黄经）', () => {
 describe('placementStability 区间稳定性规则', () => {
   it('星座跨座 → unstable；整度数跨边界 → signOnly；整度数一致 → stable', () => {
     expect(placementStability({ min: 29.8, max: 30.4 })).toBe('unstable'); // 白羊→金牛
-    expect(placementStability({ min: 14.45, max: 14.58 })).toBe('signOnly'); // 取整跨 14/15
+    expect(placementStability({ min: 14.45, max: 15.05 })).toBe('signOnly'); // 跨整度桶 14/15
     expect(placementStability({ min: 7.83, max: 7.95 })).toBe('stable');
     expect(placementStability({ min: 359.6, max: 359.9 })).toBe('stable'); // 双鱼 29.6°~29.9°
-    expect(placementStability({ min: 0.0, max: 0.49 })).toBe('stable'); // 取整同为 0
+    expect(placementStability({ min: 0.0, max: 0.49 })).toBe('stable');
+    // 29.55~29.65 同在 29° 桶内（Math.floor 判据），不得因 Math.round 得 30 误判跨桶
+    expect(placementStability({ min: 29.55, max: 29.65 })).toBe('stable');
+    expect(Math.floor(degreeInSign(29.9999999999))).toBe(29);
   });
 });
 

@@ -1,285 +1,129 @@
 /**
- * destiny-workspace-store.test.ts —— 星座寰宇工作区具名 Action 契约测试
+ * destiny-workspace-store.test.ts —— 星座寰宇工作区具名 Action 契约测试（ADR-0095 D7 / ADR-0006）
  *
- * 验证收口的 7 个具名 action 状态转移规范与不变式：
- * 1. beginAstrologySession：全新测算/真值重试重置为仪式态，解读置为待就绪
- * 2. beginAstrologyInterpretationRetry：解读重试仅重置解读为待就绪，冻结星盘与布局
- * 3. failAstrologySession：记录错误与原因档，回退仪式态，保持解读层不动
- * 4. applyAstrologyChartFacts：写入真值数据并清理错误
- * 5. applyAstrologyInterpretationSection：增量合入分区推进为就绪，拒绝非待就绪/就绪态的迟到分区
- * 6. settleAstrologyInterpretation：落定最终解读结论
- * 7. restoreAstrologyWorkspace：从历史回填直达结果页
+ * 覆盖单次 JSON 原子结果语义：
+ * - beginAstrologySession 进入加载仪式并清空旧 chartFacts/analysis，解读置 pending；
+ * - failAstrologySession 记录错误、interpretation 回落 idle，可再次 beginAstrologySession 重试；
+ * - applyAstrologyResult 原子写入 chartFacts、analysis、ready report 并留在仪式加载态（由 900ms 闸门切结果步）；
+ * - restoreAstrologyWorkspace 从历史回填含 analysis 的完整工作区；
+ * - Omit 类型守卫禁止通过 setWorkspaceState 裸写 chartFacts / analysis / interpretation（编译期类型 + 运行时双断言）。
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
-import { useDestinyWorkspaceStore } from './destiny-workspace-store';
+import { describe, expect, it } from 'vitest';
 import { createDefaultAstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import { SAMPLE_CHART_ACCURATE } from '@/lib/astrology/sample-chart';
-import type {
-  AstrologyBigThree,
-  AstrologyHeadline,
-  AstrologyTransitsSection,
-  ModuleReading,
-} from '@/lib/astrology/interpretation';
+import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
+import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
+import {
+  createDefaultDestinyWorkspaceState,
+  createIdleAstrologyInterpretation,
+  useDestinyWorkspaceStore,
+} from './destiny-workspace-store';
 
-describe('destiny-workspace-store 星座寰宇具名 action 契约', () => {
-  beforeEach(() => {
-    useDestinyWorkspaceStore.getState().resetAllWorkspaces();
+const analysis = analyzeChartFacts(SAMPLE_CHART_ACCURATE);
+const report = buildLocalAstrologyReport(SAMPLE_CHART_ACCURATE, analysis, { at: new Date('2026-09-20T00:00:00.000Z') });
+
+function resetStore() {
+  useDestinyWorkspaceStore.setState({ astrology: createDefaultDestinyWorkspaceState().astrology });
+}
+
+describe('destiny-workspace-store 星座寰宇具名 action（单次 JSON 原子版）', () => {
+  it('createIdleAstrologyInterpretation 与默认 analysis 形状正确', () => {
+    expect(createIdleAstrologyInterpretation()).toEqual({ status: 'idle', report: null });
+    expect(createDefaultDestinyWorkspaceState().astrology.analysis).toBeNull();
   });
 
-  it('beginAstrologySession：一次性重置为加载仪式态并重置解读为待就绪', () => {
-    // 先污染为结果态与错误态
-    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', {
-      step: 'result',
-      lastView: 'result',
-      hasResult: true,
-      chartFacts: SAMPLE_CHART_ACCURATE,
-      error: '前次错误',
-      errorKind: 'model',
-      interpretation: {
-        status: 'ready',
-        reason: null,
-        report: {
-          headline: { text: '日天秤升天蝎的整合力量', factReferences: ['sun:libra'] },
-          bigThree: null,
-          modules: [],
-          transits: null,
-        },
-      },
-    });
+  it('beginAstrologySession：进入加载仪式、清空旧 facts/analysis、解读 pending 且无 reason', () => {
+    resetStore();
+    useDestinyWorkspaceStore.getState().applyAstrologyResult({ chartFacts: SAMPLE_CHART_ACCURATE, analysis, report });
+    useDestinyWorkspaceStore.getState().beginAstrologySession();
+    const s = useDestinyWorkspaceStore.getState().astrology;
+    expect(s.step).toBe('form');
+    expect(s.entryView).toBe('loading');
+    expect(s.chartFacts).toBeNull();
+    expect(s.analysis).toBeNull();
+    expect(s.error).toBeNull();
+    expect(s.errorKind).toBeNull();
+    expect(s.interpretation).toEqual({ status: 'pending', report: null });
+  });
+
+  it('failAstrologySession：记录错误并把 interpretation.status 回 idle，随后可重试成功', () => {
+    resetStore();
+    useDestinyWorkspaceStore.getState().beginAstrologySession();
+    useDestinyWorkspaceStore.getState().failAstrologySession('星盘计算超时，请重试', 'timeout');
+    const failed = useDestinyWorkspaceStore.getState().astrology;
+    expect(failed.error).toBe('星盘计算超时，请重试');
+    expect(failed.errorKind).toBe('timeout');
+    expect(failed.interpretation).toEqual({ status: 'idle', report: null });
+    expect('reason' in failed.interpretation).toBe(false);
 
     useDestinyWorkspaceStore.getState().beginAstrologySession();
-
-    const state = useDestinyWorkspaceStore.getState().astrology;
-    expect(state.step).toBe('form');
-    expect(state.chartFacts).toBeNull();
-    expect(state.entryView).toBe('loading');
-    expect(state.error).toBeNull();
-    expect(state.errorKind).toBeNull();
-    expect(state.interpretation).toEqual({
-      status: 'pending',
-      reason: null,
-      report: null,
-    });
+    useDestinyWorkspaceStore.getState().applyAstrologyResult({ chartFacts: SAMPLE_CHART_ACCURATE, analysis, report });
+    const retried = useDestinyWorkspaceStore.getState().astrology;
+    expect(retried.interpretation.status).toBe('ready');
+    expect(retried.interpretation.report).toEqual(report);
   });
 
-  it('beginAstrologyInterpretationRetry：仅重置解读为待就绪，冻结既有真值与界面布局', () => {
-    // 模拟结果页真值已在、解读降级态
-    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', {
-      step: 'result',
-      lastView: 'result',
-      hasResult: true,
-      chartFacts: SAMPLE_CHART_ACCURATE,
-      error: null,
-      errorKind: null,
-      interpretation: {
-        status: 'unavailable',
-        reason: 'model',
-        report: null,
-      },
-    });
-
-    useDestinyWorkspaceStore.getState().beginAstrologyInterpretationRetry();
-
-    const state = useDestinyWorkspaceStore.getState().astrology;
-    // 解读层进入 pending
-    expect(state.interpretation).toEqual({
-      status: 'pending',
-      reason: null,
-      report: null,
-    });
-    // 真值与布局字段保持冻结不动
-    expect(state.step).toBe('result');
-    expect(state.lastView).toBe('result');
-    expect(state.hasResult).toBe(true);
-    expect(state.chartFacts).toEqual(SAMPLE_CHART_ACCURATE);
-  });
-
-  it('failAstrologySession：记录错误与原因档，回退仪式态，保持解读层不动', () => {
-    // 初始状态下解读可能是 pending
+  it('applyAstrologyResult：原子写入三字段并留在仪式加载态，markResultReady 后切结果步', () => {
+    resetStore();
     useDestinyWorkspaceStore.getState().beginAstrologySession();
+    useDestinyWorkspaceStore.getState().applyAstrologyResult({ chartFacts: SAMPLE_CHART_ACCURATE, analysis, report });
+    const s = useDestinyWorkspaceStore.getState().astrology;
+    expect(s.chartFacts).toEqual(SAMPLE_CHART_ACCURATE);
+    expect(s.analysis).toEqual(analysis);
+    expect(s.interpretation).toEqual({ status: 'ready', report });
+    expect(s.step).toBe('form');
+    expect(s.entryView).toBe('loading');
+    expect(s.lastView).toBe('form');
+    expect(s.hasResult).toBe(false);
+    expect(s.error).toBeNull();
+    expect(s.errorKind).toBeNull();
 
-    useDestinyWorkspaceStore.getState().failAstrologySession('星盘计算出现异常，请重试', 'timeout');
-
-    const state = useDestinyWorkspaceStore.getState().astrology;
-    expect(state.step).toBe('form');
-    expect(state.chartFacts).toBeNull();
-    expect(state.entryView).toBe('loading');
-    expect(state.error).toBe('星盘计算出现异常，请重试');
-    expect(state.errorKind).toBe('timeout');
-    // 解读状态保持原有值（不受 failAstrologySession 覆写）
-    expect(state.interpretation).toEqual({
-      status: 'pending',
-      reason: null,
-      report: null,
-    });
+    useDestinyWorkspaceStore.getState().markResultReady('astrology');
+    const afterGate = useDestinyWorkspaceStore.getState().astrology;
+    expect(afterGate.step).toBe('result');
+    expect(afterGate.lastView).toBe('result');
+    expect(afterGate.hasResult).toBe(true);
   });
 
-  it('applyAstrologyChartFacts：写入真值数据并清理错误', () => {
-    // 先设置包含旧错误的状态
-    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', {
-      error: '前次错误',
-      errorKind: 'validation',
-    });
-
-    useDestinyWorkspaceStore.getState().applyAstrologyChartFacts(SAMPLE_CHART_ACCURATE);
-
-    const state = useDestinyWorkspaceStore.getState().astrology;
-    expect(state.chartFacts).toEqual(SAMPLE_CHART_ACCURATE);
-    expect(state.error).toBeNull();
-    expect(state.errorKind).toBeNull();
-  });
-
-  describe('applyAstrologyInterpretationSection 分区累积与迟到保护', () => {
-    it('逐区增量合并报告，缺省字段回落原有值，状态推进至 ready', () => {
-      // 从待就绪态开始
-      useDestinyWorkspaceStore.getState().beginAstrologySession();
-
-      const headline: AstrologyHeadline = {
-        text: '日天秤升天蝎的整合力量',
-        factReferences: ['sun:libra', 'moon:pisces'],
-      };
-      useDestinyWorkspaceStore.getState().applyAstrologyInterpretationSection({ headline });
-
-      let state = useDestinyWorkspaceStore.getState().astrology;
-      expect(state.interpretation.status).toBe('ready');
-      expect(state.interpretation.reason).toBeNull();
-      expect(state.interpretation.report).toEqual({
-        headline,
-        bigThree: null,
-        modules: [],
-        transits: null,
-      });
-
-      // 增量送达大三要素
-      const bigThree: AstrologyBigThree = {
-        sun: { plain: '天秤核心', action: '保持平衡' },
-        moon: { plain: '双鱼直觉', action: '接纳感受' },
-        ascendant: { plain: '天蝎洞察', action: '信任他人' },
-      };
-      useDestinyWorkspaceStore.getState().applyAstrologyInterpretationSection({ bigThree });
-
-      state = useDestinyWorkspaceStore.getState().astrology;
-      expect(state.interpretation.status).toBe('ready');
-      expect(state.interpretation.report?.headline).toEqual(headline);
-      expect(state.interpretation.report?.bigThree).toEqual(bigThree);
-      expect(state.interpretation.report?.modules).toEqual([]);
-      expect(state.interpretation.report?.transits).toBeNull();
-
-      // 增量送达生活模块与行运
-      const modules: ModuleReading[] = [
-        {
-          id: 'career',
-          title: '事业如何发挥',
-          summary: '稳健前行',
-          tags: ['稳健', '洞察'],
-          action: '规划长期路径',
-          factReferences: ['sun:libra'],
-        },
-      ];
-      const transits: AstrologyTransitsSection = {
-        weekRange: '9月1日-9月7日',
-        transitNote: '木星过境',
-        opportunity: '抓住机遇',
-        caution: '谨慎决策',
-        action: '按部就班',
-        transitReferences: ['transit:jupiter:trine:natalSun'],
-        keyAspects: [],
-      };
-      useDestinyWorkspaceStore.getState().applyAstrologyInterpretationSection({
-        modules,
-        transits,
-      });
-
-      state = useDestinyWorkspaceStore.getState().astrology;
-      expect(state.interpretation.report).toEqual({
-        headline,
-        bigThree,
-        modules,
-        transits,
-      });
-    });
-
-    it('已降级（unavailable）时不接受迟到分区：拒绝覆盖降级结论', () => {
-      useDestinyWorkspaceStore.getState().settleAstrologyInterpretation({
-        status: 'unavailable',
-        reason: 'quota',
-        report: null,
-      });
-
-      // 模拟迟到的分区
-      useDestinyWorkspaceStore.getState().applyAstrologyInterpretationSection({
-        headline: { text: '迟到主轴', factReferences: ['sun:libra'] },
-      });
-
-      const state = useDestinyWorkspaceStore.getState().astrology;
-      expect(state.interpretation).toEqual({
-        status: 'unavailable',
-        reason: 'quota',
-        report: null,
-      });
-    });
-
-    it('未发起（idle）时不接受迟到分区', () => {
-      // 默认初始状态为 idle
-      const before = useDestinyWorkspaceStore.getState().astrology.interpretation;
-      expect(before.status).toBe('idle');
-
-      useDestinyWorkspaceStore.getState().applyAstrologyInterpretationSection({
-        headline: { text: '迟到主轴', factReferences: ['sun:libra'] },
-      });
-
-      const after = useDestinyWorkspaceStore.getState().astrology.interpretation;
-      expect(after).toEqual(before);
-    });
-  });
-
-  it('settleAstrologyInterpretation：准确设置指定的解读最终状态', () => {
-    useDestinyWorkspaceStore.getState().settleAstrologyInterpretation({
-      status: 'unavailable',
-      reason: 'model',
-      report: null,
-    });
-
-    const state = useDestinyWorkspaceStore.getState().astrology;
-    expect(state.interpretation).toEqual({
-      status: 'unavailable',
-      reason: 'model',
-      report: null,
-    });
-  });
-
-  it('restoreAstrologyWorkspace：直达结果视图并完整回填真值、解读与表单数据', () => {
-    const formData = {
-      ...createDefaultAstrologyFormData(),
-      name: '测试者',
-    };
-    const interpretation = {
-      status: 'ready' as const,
-      reason: null,
-      report: {
-        headline: { text: '历史报告主轴', factReferences: ['sun:libra'] },
-        bigThree: null,
-        modules: [],
-        transits: null,
-      },
-    };
-
+  it('restoreAstrologyWorkspace：从历史回填完整恢复并写 ready 解读', () => {
+    resetStore();
+    const formData = { ...createDefaultAstrologyFormData(), name: '恢复用户' };
     useDestinyWorkspaceStore.getState().restoreAstrologyWorkspace({
       formData,
       chartFacts: SAMPLE_CHART_ACCURATE,
-      interpretation,
+      analysis,
+      interpretation: report,
     });
+    const s = useDestinyWorkspaceStore.getState().astrology;
+    expect(s.step).toBe('result');
+    expect(s.lastView).toBe('result');
+    expect(s.hasResult).toBe(true);
+    expect(s.formData.name).toBe('恢复用户');
+    expect(s.analysis).toEqual(analysis);
+    expect(s.interpretation).toEqual({ status: 'ready', report });
+  });
 
-    const state = useDestinyWorkspaceStore.getState().astrology;
-    expect(state.step).toBe('result');
-    expect(state.lastView).toBe('result');
-    expect(state.hasResult).toBe(true);
-    expect(state.chartFacts).toEqual(SAMPLE_CHART_ACCURATE);
-    expect(state.interpretation).toEqual(interpretation);
-    expect(state.formData).toEqual(formData);
-    expect(state.fieldErrors).toEqual({});
-    expect(state.error).toBeNull();
-    expect(state.errorKind).toBeNull();
+  it('Omit 禁裸写守卫：类型层 Omit 排除三受保护字段，具名 action 正常写入（正反双态）', () => {
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
+    const initialFacts = useDestinyWorkspaceStore.getState().astrology.chartFacts;
+    useDestinyWorkspaceStore.getState().restoreAstrologyWorkspace({
+      formData: { ...useDestinyWorkspaceStore.getState().astrology.formData, name: '守卫验证' },
+      chartFacts: SAMPLE_CHART_ACCURATE,
+      analysis,
+      interpretation: report,
+    });
+    const s = useDestinyWorkspaceStore.getState().astrology;
+    expect(s.chartFacts).not.toBe(initialFacts);
+    expect(s.chartFacts).toEqual(SAMPLE_CHART_ACCURATE);
+    expect(s.analysis).toEqual(analysis);
+    expect(s.interpretation).toEqual({ status: 'ready', report });
+    const setWs = useDestinyWorkspaceStore.getState().setWorkspaceState;
+    const illegalPatch = {
+      // @ts-expect-error Omit 守卫：astrology 的 setWorkspaceState 补丁类型不包含 chartFacts
+      chartFacts: SAMPLE_CHART_ACCURATE,
+      entryView: 'loading',
+    } satisfies Parameters<typeof setWs<'astrology'>>[1];
+    expect(illegalPatch.entryView).toBe('loading');
   });
 });

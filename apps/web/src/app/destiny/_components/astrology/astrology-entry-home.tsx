@@ -17,7 +17,6 @@ import { ArrowRight, Crosshair, MessageCircle, ShieldCheck, Sparkles, X } from '
 import { DestinyPageScaffold } from '../layout/destiny-page-scaffold';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useHistoryStore } from '@/stores/history-store';
-import { useAstrologyTempRecordStore } from '@/stores/astrology-temp-record';
 import { restoreAstrologyFromHistory } from '@/lib/astrology/history';
 import { SAMPLE_CHART_ACCURATE } from '@/lib/astrology/sample-chart';
 import { PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
@@ -80,11 +79,13 @@ export function AstrologyEntryHome({ onStart }: { onStart: () => void }) {
   const sampleFacts = SAMPLE_CHART_ACCURATE;
 
   /** 低敏最近记录卡：统一历史里的最新星座寰宇记录；匿名会话的临时记录也算（仅当前会话可见） */
-  const historyRecord = useHistoryStore((s) =>
-    s.items.find((i) => i.type === 'destiny' && i.subType === 'astrology')
+  const recentRecord = useHistoryStore((s) =>
+    s.items.find((i) => {
+      if (i.type !== 'destiny' || i.subType !== 'astrology') return false;
+      const data = i.reportData as { schemaVersion?: unknown } | null | undefined;
+      return data != null && data.schemaVersion === 2;
+    })
   );
-  const tempRecord = useAstrologyTempRecordStore((s) => s.tempRecord);
-  const recentRecord = historyRecord ?? tempRecord;
 
   const enter = (delay: number) =>
     reduceMotion

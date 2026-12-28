@@ -33,15 +33,26 @@ import {
 } from './astrology-chart-wheel';
 import { AstrologyPassportHeader } from './astrology-passport-header';
 import { placementTermLine } from '@/lib/astrology/presentation';
-import { AstrologyInterpretationNotice } from './astrology-interpretation-notice';
 import { TypewriterHeadline } from './astrology-typewriter-headline';
 import {
   BigThreeSkeleton,
   HeadlineSkeleton,
   SkeletonBlock,
 } from './astrology-skeletons';
-import type { AstrologyInterpretationReason } from '@/stores/destiny-workspace-store';
 import type { AstrologyFormData } from '../astrology-types';
+
+const PATTERN_SLUG_LABEL: Record<string, string> = {
+  stellium: '群星汇聚',
+  'grand-trine': '大三角',
+  't-square': 'T 三角',
+  'grand-cross': '大十字',
+};
+
+const EXTRA_POINT_LABEL: Record<string, string> = {
+  chiron: '凯龙',
+  northNode: '北交点',
+  southNode: '南交点',
+};
 
 /** 主轴真值引用键 → 中文依据标签（「依据：太阳天秤 × 月亮巨蟹」） */
 function refLabel(ref: string, facts: AstrologyChartFacts): string {
@@ -54,7 +65,25 @@ function refLabel(ref: string, facts: AstrologyChartFacts): string {
     return placement?.sign ? `${name}${ZODIAC_CN[placement.sign]}` : name;
   }
   if (parts[0] === 'angle') {
+    if (parts[1] === 'midheaven') {
+      return facts.angles.midheaven.sign ? `天顶${ZODIAC_CN[facts.angles.midheaven.sign]}` : '天顶';
+    }
     return facts.angles.ascendant.sign ? `上升${ZODIAC_CN[facts.angles.ascendant.sign]}` : '上升';
+  }
+  if (parts[0] === 'point') {
+    const label = EXTRA_POINT_LABEL[parts[1]] ?? parts[1];
+    const pt = facts.extraPoints?.[parts[1] as keyof NonNullable<AstrologyChartFacts['extraPoints']>];
+    return pt?.sign ? `${label}${ZODIAC_CN[pt.sign]}` : label;
+  }
+  if (parts[0] === 'ruler') {
+    if (parts[1] === 'ascendant') return '命主星';
+    return `${parts[1]} 宫主`;
+  }
+  if (parts[0] === 'pattern') {
+    return PATTERN_SLUG_LABEL[parts[1]] ?? parts[1];
+  }
+  if (parts[0] === 'house') {
+    return `第 ${parts[1]} 宫`;
   }
   if (parts[0] === 'aspect') {
     const [, source, type, target] = parts;
@@ -68,15 +97,31 @@ function refLabel(ref: string, facts: AstrologyChartFacts): string {
   return ref;
 }
 
+/** 点击依据片：优先定位带同名 data-ref-key 的核心结构卡，否则回退星盘轮星体定位 */
+function followRef(ref: string, onLocateBody: (body: PlanetBody | null) => void, button: HTMLElement) {
+  const container = button.closest('[data-testid="astrology-result"]') ?? document;
+  const targets = Array.from(container.querySelectorAll<HTMLElement>('[data-ref-key]')).filter(
+    (el) => el.getAttribute('data-ref-key') === ref
+  );
+  const target = targets.find((el) => el !== button && !button.contains(el)) ?? targets.find((el) => el !== button);
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  const parts = ref.split(':');
+  if (parts[0] === 'planet') {
+    onLocateBody(parts[1] as PlanetBody);
+  } else {
+    onLocateBody(null);
+  }
+}
+
 export type AstrologySummarySectionProps = {
   formData: AstrologyFormData;
   chartFacts: AstrologyChartFacts;
   interpretation: AstrologyInterpretationReport | null;
-  interpretationUnavailable: boolean;
-  interpretationReason: AstrologyInterpretationReason | null;
   modules: ModuleReading[];
   reduceMotion: boolean | null;
-  onRetryInterpretation: () => void;
   onLocateBody: (body: PlanetBody | null) => void;
   onLocateModule: (id: ModuleId) => void;
 };
@@ -85,11 +130,8 @@ export function AstrologySummarySection({
   formData,
   chartFacts,
   interpretation,
-  interpretationUnavailable,
-  interpretationReason,
   modules,
   reduceMotion,
-  onRetryInterpretation,
   onLocateBody,
   onLocateModule,
 }: AstrologySummarySectionProps) {
@@ -165,44 +207,34 @@ export function AstrologySummarySection({
         reduceMotion={Boolean(reduceMotion)}
       />
 
-      {/* ── 2. 一句主轴（阅读焦点；逐字浮现，≥2 项真值依据标注）。
-              解读降级：诚实的「解读暂不可用」卡 + 重试解读（真值不重算）；
-              分区未到：按金句档位预留 min-height 的呼吸骨架 ── */}
-      {interpretationUnavailable ? (
-        <div className="mt-12">
-          <AstrologyInterpretationNotice
-            reason={interpretationReason}
-            onRetry={onRetryInterpretation}
-          />
-        </div>
-      ) : headlineReading ? (
+      {/* ── 2. 一句主轴（阅读焦点；逐字浮现，依据标签立即可点定位） ── */}
+      {headlineReading ? (
         <section className="mt-12" aria-label="你的核心主题">
-          {/* 逐字机自持状态与定时器（隔离 34ms/字的高频重渲染），落定后回调一次驱动下方依据与三卡。
-                移动端降到 text-xl（字重与琥珀金渐变由组件内部保留），sm 起恢复 clamp(40px,4vw,56px) 原档位 */}
           <div className="max-sm:[&_h2]:text-xl max-sm:[&_h2]:leading-[1.25]">
             <TypewriterHeadline text={fullHeadline} onDone={handleHeadlineDone} />
           </div>
-          {headlineDone && (
-            <motion.div
-              initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: reduceMotion ? 0.01 : 0.3 }}
-              className="mt-4 flex flex-wrap items-center gap-2"
-            >
-              <span className="text-[11px] font-semibold tracking-wider text-day-muted dark:text-night-faint">
-                依据
-              </span>
-              {headlineReading.factReferences.map((r) => (
-                <span
-                  key={r}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-xs dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200"
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500/80 dark:bg-amber-300" />
-                  {refLabel(r, chartFacts)}
-                </span>
-              ))}
-            </motion.div>
-          )}
+          <motion.div
+            initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: reduceMotion ? 0.01 : 0.3 }}
+            className="mt-4 flex flex-wrap items-center gap-2"
+          >
+            <span className="text-[11px] font-semibold tracking-wider text-day-muted dark:text-night-faint">
+              依据
+            </span>
+            {headlineReading.factReferences.map((r) => (
+              <button
+                key={r}
+                type="button"
+                data-ref-key={r}
+                onClick={(e) => followRef(r, onLocateBody, e.currentTarget)}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/80 px-3 text-xs font-medium text-slate-700 shadow-xs transition-colors hover:border-indigo-300 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500/80 dark:bg-amber-300" aria-hidden />
+                {refLabel(r, chartFacts)}
+              </button>
+            ))}
+          </motion.div>
         </section>
       ) : (
         <section className="mt-12" aria-label="你的核心主题">
@@ -210,56 +242,46 @@ export function AstrologySummarySection({
         </section>
       )}
 
-      {/* ── 3. 大三要素（主轴落定后 40ms 间隔上浮；时间未知切「核心要素」）。
-              解读降级时不占据篇幅：事实层说明与星盘轮已完整呈现盘面，解读区由上方的诚实卡统一说明。
-              解读在途：三卡位骨架（完整盘口径）；解读到达即由真实卡替换（含降级档的栏数自适应） ── */}
-      {interpretationUnavailable ? null : (
-        <section className="mt-12" aria-label={withHouses ? '大三要素' : '核心要素'}>
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h3 className="font-heading text-lg font-bold text-slate-900 dark:text-white">
-              {withHouses ? '大三要素' : '核心要素'}
-            </h3>
-            <span className="text-xs text-day-muted dark:text-night-faint">
-              {withHouses ? '太阳 · 月亮 · 上升' : '只展示可计算且稳定的要素'}
-            </span>
-          </div>
-          {!withHouses && (
-            <p className="mt-2 rounded-2xl border border-violet-300/40 bg-violet-50/70 px-4 py-2.5 text-xs leading-relaxed text-violet-700 dark:border-violet-300/20 dark:bg-violet-400/[0.08] dark:text-violet-200">
-              {degradeReason === 'unstable-in-range'
-                ? '所选时段内上升与宫位不稳定，已按无宫位范围展示——以下结论只基于区间内稳定的事实，不取中点、不补算。'
-                : '出生时间未知，上升与宫位已隐藏——以下结论只基于整日内稳定的事实，不猜测、不补算。'}
-            </p>
-          )}
-          {/* 分区未到：三卡位骨架（完整盘口径）；分区到达即由真实卡替换（含降级档的栏数自适应） */}
-          {bigThree === null ? (
-            <BigThreeSkeleton />
-          ) : (
-            <div className={cn('mt-4 grid gap-3', bigThreeCols)}>
-              {bigThreeCards.map((card, i) => (
-                <motion.article
-                  key={card.key}
-                  initial={reduceMotion || !headlineDone ? false : { opacity: 0, y: 14 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={
-                    reduceMotion
-                      ? { duration: 0.01 }
-                      : {
-                          duration: 0.4,
-                          delay: headlineDone ? i * 0.04 + 0.05 : 0,
-                          ease: 'easeOut',
-                        }
-                  }
-                  className={cn(
-                    'group relative rounded-2xl border bg-white p-4 transition-all duration-300 hover:-translate-y-0.5 dark:bg-[#0D1226]',
-                    // 太阳为天生主角：鎏金描边 + 金色光晕；其余星卡保持靛紫体系
-                    card.key === 'sun'
-                      ? 'border-amber-300/70 shadow-[0_10px_30px_-14px_rgba(180,133,42,0.35)] hover:shadow-[0_20px_44px_-14px_rgba(180,133,42,0.45)] dark:border-[#E7C873]/35 dark:shadow-[0_12px_36px_-14px_rgba(231,200,115,0.30)] dark:hover:shadow-[0_22px_50px_-14px_rgba(231,200,115,0.40)]'
-                      : 'border-slate-200/80 shadow-[0_10px_30px_-18px_rgba(30,41,82,0.25)] hover:shadow-[0_20px_44px_-18px_rgba(73,105,233,0.35)] dark:border-white/10 dark:hover:border-indigo-300/25',
-                    !headlineDone && !reduceMotion && 'opacity-0',
-                    // 单卡聚光：横向排版（左识别区 + 右解读区），不留空栅格
-                    bigThreeSolo && 'sm:flex sm:items-start sm:gap-6 sm:p-6'
-                  )}
-                >
+      {/* ── 3. 大三要素（时间未知切「核心要素」，只展示区间内稳定要素） ── */}
+      <section className="mt-12" aria-label={withHouses ? '大三要素' : '核心要素'}>
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h3 className="font-heading text-lg font-bold text-slate-900 dark:text-white">
+            {withHouses ? '大三要素' : '核心要素'}
+          </h3>
+          <span className="text-xs text-day-muted dark:text-night-faint">
+            {withHouses ? '太阳 · 月亮 · 上升' : '只展示可计算且稳定的要素'}
+          </span>
+        </div>
+        {!withHouses && (
+          <p className="mt-2 rounded-2xl border border-violet-300/40 bg-violet-50/70 px-4 py-2.5 text-xs leading-relaxed text-violet-700 dark:border-violet-300/20 dark:bg-violet-400/[0.08] dark:text-violet-200">
+            {degradeReason === 'unstable-in-range'
+              ? '所选时段内四轴与宫位不稳定，已按无宫位范围展示——以下结论只基于区间内稳定的事实，不取中点、不补算。'
+              : '出生时间未知，四轴与宫位已隐藏——以下结论只基于整日内稳定的事实，不猜测、不补算。'}
+          </p>
+        )}
+        {bigThree === null ? (
+          <BigThreeSkeleton />
+        ) : (
+          <div className={cn('mt-4 grid gap-3', bigThreeCols)}>
+            {bigThreeCards.map((card, i) => (
+              <motion.article
+                key={card.key}
+                initial={reduceMotion ? false : { opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={
+                  reduceMotion
+                    ? { duration: 0.01 }
+                    : { duration: 0.4, delay: i * 0.04 + 0.05, ease: 'easeOut' }
+                }
+                className={cn(
+                  'group relative rounded-2xl border bg-white p-4 transition-all duration-300 hover:-translate-y-0.5 dark:bg-[#0D1226]',
+                  card.key === 'sun'
+                    ? 'border-amber-300/70 shadow-[0_10px_30px_-14px_rgba(180,133,42,0.35)] hover:shadow-[0_20px_44px_-14px_rgba(180,133,42,0.45)] dark:border-[#E7C873]/35 dark:shadow-[0_12px_36px_-14px_rgba(231,200,115,0.30)] dark:hover:shadow-[0_22px_50px_-14px_rgba(231,200,115,0.40)]'
+                    : 'border-slate-200/80 shadow-[0_10px_30px_-18px_rgba(30,41,82,0.25)] hover:shadow-[0_20px_44px_-18px_rgba(73,105,233,0.35)] dark:border-white/10 dark:hover:border-indigo-300/25',
+                  // 单卡聚光：横向排版（左识别区 + 右解读区），不留空栅格
+                  bigThreeSolo && 'sm:flex sm:items-start sm:gap-6 sm:p-6'
+                )}
+              >
                   <div className={cn(bigThreeSolo && 'sm:w-44 sm:shrink-0')}>
                     <div className="flex items-center gap-2">
                       <span
@@ -305,24 +327,21 @@ export function AstrologySummarySection({
                       {card.reading.action}
                     </p>
                   </div>
-                  {/* 整卡可点：卡面上浮即承诺可点，点击在星盘轮上定位这颗星体；上升不是可选星体，只滚到轮盘区不选中 */}
-                  <button
-                    type="button"
-                    onClick={() => onLocateBody(card.key === 'ascendant' ? null : card.key)}
-                    aria-label={`在星盘轮上查看${card.title}`}
-                    className="absolute inset-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
-                  />
-                </motion.article>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+                {/* 整卡可点：点击在星盘轮上定位这颗星体；上升不是可选星体，只滚到轮盘区不选中 */}
+                <button
+                  type="button"
+                  onClick={() => onLocateBody(card.key === 'ascendant' ? null : card.key)}
+                  aria-label={`在星盘轮上查看${card.title}`}
+                  className="absolute inset-0 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent"
+                />
+              </motion.article>
+            ))}
+          </div>
+        )}
+      </section>
 
-      {/* ── 3.5 本周行动入口（仅移动端 <xl；设计文档 §6.5 移动端顺序：护照 → 主轴 → 大三要素 → 本周行动入口，星盘轮位于首屏下方。
-              点击展开并定位到下方「本周宇宙提示」模块的行动三角；行运不可用时整块隐藏，不假装有数据。
-              解读在途：同高档位骨架占位，避免星盘轮章节带随入口出现而整体下移；解读降级：整块隐藏 ── */}
-      {interpretationUnavailable ? null : weeklyAction ? (
+      {/* ── 3.5 本周行动入口（仅移动端 <xl）：点击展开并定位到下方「本周宇宙提示」模块的行动三角 ── */}
+      {weeklyAction ? (
         <button
           type="button"
           onClick={() => onLocateModule('week')}

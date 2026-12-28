@@ -10,6 +10,7 @@
  * - 时间精度仅三档；时间选择器不默认当前时刻、12:00 或任何推测值
  */
 
+import { resolveLocalWallTime, utcOffsetMinutesAt, type WallClock } from '@/lib/astrology/timezone';
 import type { AstroBirthProfile } from '@/lib/astrology/chart-facts';
 import type { AstrologyFormData } from '../astrology-types';
 
@@ -25,29 +26,48 @@ export const APPROXIMATE_SLOTS: Array<{ value: string; label: string; rangeHint:
   { value: '21:00-24:00', label: '21:00–24:00', rangeHint: '21:00 至 23:59' },
 ];
 
-/** 小数度 → 度分格式：14.5 → 14°30′（结果页与深度区共用） */
+/** 小数度 → 度分格式：14.5 → 14°30′（结果页与深度区共用）；29.999 进位满 30° 时归零为 0°，杜绝 29°60′ */
 export function formatDegreeMinute(deg: number): string {
-  const d = Math.floor(deg);
-  const m = Math.round((deg - d) * 60);
+  const normalized = ((deg % 30) + 30) % 30;
+  const totalMinutes = Math.round(normalized * 60);
+  const wrapped = totalMinutes >= 30 * 60 ? 0 : totalMinutes;
+  const d = Math.floor(wrapped / 60);
+  const m = wrapped % 60;
   return m === 0 ? `${d}°` : `${d}°${String(m).padStart(2, '0')}′`;
 }
 
 /** 某时刻某 IANA 时区的 UTC 偏移（分钟）：浏览器 Intl 自带历史 tzdb（含历史夏令时） */
 export function utcOffsetMinutesFor(timezone: string, at: Date): number {
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-  const parts = dtf.formatToParts(at);
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  const asUTC = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
-  return Math.round((asUTC - at.getTime()) / 60000);
+  return utcOffsetMinutesAt(timezone, at);
+}
+
+/** 解析当地民用时刻；若落在夏令时拨快缺口，顺延到拨快后首个真实存在的分钟（不抛错，供约时区间使用） */
+function resolveCivilWallOrNextValid(
+  wall: WallClock,
+  timezone: string,
+  disambiguation: 'first' | 'second' | null
+): { utcMs: number; offsetMinutes: number; ambiguous: boolean; wall: WallClock } {
+  const first = resolveLocalWallTime(wall, timezone, { disambiguation });
+  if (!first.nonexistent) {
+    return { ...first, wall };
+  }
+  // 以原分钟整数为基准逐分钟后移，直到找到第一个非缺口民用时刻（上限 180 分钟覆盖常见跳变）
+  const baseMs = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, 0);
+  for (let step = 1; step <= 180; step++) {
+    const next = new Date(baseMs + step * 60000);
+    const candidate: WallClock = {
+      year: next.getUTCFullYear(),
+      month: next.getUTCMonth() + 1,
+      day: next.getUTCDate(),
+      hour: next.getUTCHours(),
+      minute: next.getUTCMinutes(),
+    };
+    const resolved = resolveLocalWallTime(candidate, timezone, { disambiguation });
+    if (!resolved.nonexistent) {
+      return { ...resolved, wall: candidate };
+    }
+  }
+  return { ...first, wall };
 }
 
 /** UTC 偏移分钟 → 可读串（如 UTC+8 / UTC-4） */
@@ -91,6 +111,19 @@ export function validateAstrologyStep2(formData: AstrologyFormData): Partial<Rec
   if (formData.timePrecision === 'accurate') {
     if (formData.birthTime.hour === '' || formData.birthTime.minute === '') {
       errors.birthTime = '请选择出生时刻（时与分）';
+    } else if (isValidBirthDate(formData.birthDate) && formData.location.timezone) {
+      const hour = Number(formData.birthTime.hour);
+      const minute = Number(formData.birthTime.minute);
+      if (Number.isInteger(hour) && Number.isInteger(minute) && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+        const res = resolveLocalWallTime(
+          { ...formData.birthDate!, hour, minute },
+          formData.location.timezone,
+          { disambiguation: formData.localTimeDisambiguation || 'first' }
+        );
+        if (res.nonexistent) {
+          errors.birthTime = '该时刻因夏令时拨快而不存在，请核对或改选其他时间';
+        }
+      }
     }
   } else if (formData.timePrecision === 'approximate') {
     if (!formData.approximateSlot) {
@@ -121,9 +154,7 @@ export function mapFormToAstroProfile(formData: AstrologyFormData): AstroBirthPr
   const { name, location } = formData;
   if (location.lat === null || location.lon === null || !location.timezone) return null;
 
-  // 以当地正午近似取该日 UTC 偏移（历史夏令时由浏览器 tzdb 换算）
-  const noonLocalAsUTC = new Date(Date.UTC(year, month - 1, day, 4, 0, 0));
-  const offset = utcOffsetMinutesFor(location.timezone, noonLocalAsUTC);
+  const disambiguation = formData.localTimeDisambiguation || 'first';
 
   const base = {
     name: name.trim() || null,
@@ -132,9 +163,6 @@ export function mapFormToAstroProfile(formData: AstrologyFormData): AstroBirthPr
     latitude: location.lat,
     longitude: location.lon,
     timezone: location.timezone,
-    // 夏令时重复时刻歧义选择：基础表单未提供选择器，测试期为 null（真实域落地时补交互界面）
-    localTimeDisambiguation: null,
-    // 时区数据库版本：测试期以浏览器国际化接口口径标识
     tzdbVersion: 'browser-intl',
   };
 
@@ -144,41 +172,58 @@ export function mapFormToAstroProfile(formData: AstrologyFormData): AstroBirthPr
     if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
       return null;
     }
+    const wall: WallClock = { year, month, day, hour, minute };
+    const resolved = resolveLocalWallTime(wall, location.timezone, { disambiguation });
+    if (resolved.nonexistent) return null;
     return {
       ...base,
       timePrecision: 'accurate',
       birthTime: { hour, minute },
       timeRange: null,
-      utcOffsetMinutes: offset,
+      utcOffsetMinutes: resolved.offsetMinutes,
+      localTimeDisambiguation: resolved.ambiguous ? disambiguation : null,
     };
   }
 
   if (formData.timePrecision === 'approximate') {
     const slot = APPROXIMATE_SLOTS.find((s) => s.value === formData.approximateSlot);
     if (!slot) return null;
-    const [start, end] = slot.value.split('-');
-    const suffix = isoOffset(offset);
-    // 原始半开区间 [localStart, localEnd) 原样保存（文档 §9.2）；24:00 由日期进位为次日 00:00
+    const [startStr, endStr] = slot.value.split('-');
+    const [sh, sm] = startStr.split(':').map(Number);
     const nextDay = new Date(Date.UTC(year, month - 1, day + 1));
-    const localEnd =
-      end === '24:00'
-        ? `${nextDay.getUTCFullYear()}-${pad2(nextDay.getUTCMonth() + 1)}-${pad2(nextDay.getUTCDate())}T00:00:00${suffix}`
-        : `${year}-${pad2(month)}-${pad2(day)}T${end}:00${suffix}`;
+    const endWallInput: WallClock =
+      endStr === '24:00'
+        ? { year: nextDay.getUTCFullYear(), month: nextDay.getUTCMonth() + 1, day: nextDay.getUTCDate(), hour: 0, minute: 0 }
+        : (() => {
+            const [eh, em] = endStr.split(':').map(Number);
+            return { year, month, day, hour: eh, minute: em };
+          })();
+    const startRes = resolveCivilWallOrNextValid({ year, month, day, hour: sh, minute: sm }, location.timezone, disambiguation);
+    const endRes = resolveCivilWallOrNextValid(endWallInput, location.timezone, disambiguation);
+    const toIso = (w: WallClock, offsetMinutes: number) =>
+      `${w.year}-${pad2(w.month)}-${pad2(w.day)}T${pad2(w.hour)}:${pad2(w.minute)}:00${isoOffset(offsetMinutes)}`;
     return {
       ...base,
       timePrecision: 'approximate',
       birthTime: null,
-      timeRange: { localStart: `${year}-${pad2(month)}-${pad2(day)}T${start}:00${suffix}`, localEnd, timezone: location.timezone },
-      utcOffsetMinutes: offset,
+      timeRange: {
+        localStart: toIso(startRes.wall, startRes.offsetMinutes),
+        localEnd: toIso(endRes.wall, endRes.offsetMinutes),
+        timezone: location.timezone,
+      },
+      utcOffsetMinutes: startRes.offsetMinutes,
+      localTimeDisambiguation: startRes.ambiguous ? disambiguation : null,
     };
   }
 
-  // 完全未知：不填任何时刻，绝不用中点或 12:00 补算
+  // 完全未知：不填任何单独时刻，区间由引擎按当地民用日 [00:00, 次日 00:00) 展开
+  const midnight = resolveCivilWallOrNextValid({ year, month, day, hour: 0, minute: 0 }, location.timezone, disambiguation);
   return {
     ...base,
     timePrecision: 'unknown',
     birthTime: null,
     timeRange: null,
-    utcOffsetMinutes: null,
+    utcOffsetMinutes: midnight.offsetMinutes,
+    localTimeDisambiguation: midnight.ambiguous ? disambiguation : null,
   };
 }

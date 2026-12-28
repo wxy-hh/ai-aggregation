@@ -1,24 +1,23 @@
 /**
- * qa-request.ts —— 星座寰宇 · 星语问答调用侧守则（04 工单接缝切换）
+ * qa-request.ts —— 星座寰宇 · 星语问答调用侧接缝（ADR-0095 D9）
  *
- * 面板/抽屉（astrology-qa.tsx）只通过本模块提问，避免多处各写一遍时序、失败映射与文案：
- * - 请求体为报告上下文（盘面事实 + 生活模块）+ 用户问题；不设每报告次数上限，
- *   次数由账号额度（服务端计费）约束；
+ * 面板/抽屉（astrology-qa.tsx）只通过本模块提问：
+ * - 请求体只发生辰原始字段（从 store formData 映射，含 localTimeDisambiguation）+ question + history；
+ *   绝不发送 report / facts / modules（事实由服务端重新计算）；
+ * - history 由 buildAstrologyQaHistory 清洗：剔除安全拦截气泡与空文本，取末尾 20 条、单条 ≤2000 字；
  * - 正文增量经 onDelta 回调（气泡内逐字浮现），answer 帧给出完整回答（kind / text / citations）；
- * - 令牌单调递增：新提问让位旧请求（旧的增量与结论一律丢弃，调用方按令牌过滤可见状态）；
- * - 中断：流意外关闭按失败收口，绝不把半句正文当成答案；
- * - 失败映射：额度不足 'quota'（authFetch 同时唤起全局额度弹框）、鉴权 'auth'、
- *   请求体不合法 'validation'、服务端失败 'model'、被取代 'aborted'，其余 'unknown'。
+ * - 令牌单调递增：新提问让位旧请求（旧的增量与结论一律丢弃，旧 Promise 立即以 aborted 收口）；
+ * - 中断：流意外关闭（未收到 answer 帧）按失败收口，绝不把半句正文当成答案；
+ * - 失败映射：额度不足 'quota'、鉴权 'auth'、请求体不合法 'validation'、服务端失败 'model'、被取代 'aborted'，其余 'unknown'。
  *
  * 服务端口径见 app/api/destiny/astrology/copilot/route.ts（协议见 ./qa-events.ts）。
  */
 
 import { authFetch } from '@/lib/api/client';
+import { takeSseFrames } from '@/lib/utils/sse';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import type { AstrologyChartFacts, TimePrecision } from './chart-facts';
-import type { ModuleReading } from './interpretation';
+import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import type { AstrologyQaAnswer, AstrologyQaEvent } from './qa-events';
-import { takeSseFrames } from './chart-request';
 
 /** 问答端点（协议见 ./qa-events.ts） */
 export const ASTROLOGY_QA_ENDPOINT = '/api/destiny/astrology/copilot';
@@ -61,6 +60,21 @@ export type AstrologyQaRequestOptions = {
   onDelta?: (text: string) => void;
 };
 
+export interface AstrologyQaHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+/** 本地气泡 → 发送给服务端的多轮历史（过滤 blocked 与空白气泡，末尾 20 条、单条 ≤2000 字） */
+export function buildAstrologyQaHistory(
+  messages: Array<{ role: 'user' | 'assistant'; text: string; kind?: 'answer' | 'blocked' }>
+): AstrologyQaHistoryMessage[] {
+  return messages
+    .filter((m) => m.kind !== 'blocked' && typeof m.text === 'string' && m.text.trim().length > 0)
+    .map((m) => ({ role: m.role, content: m.text.trim().slice(0, 2000) }))
+    .slice(-20);
+}
+
 /** 最近一次提问的令牌：只有最新请求的响应允许送达调用方 */
 let latestToken = 0;
 /** 最近一次提问的连接：新提问让位时中止旧流 */
@@ -75,9 +89,8 @@ let latestPending: Deferred<AstrologyQaAnswer> | null = null;
  */
 export function startAstrologyQaRequest(
   question: string,
-  facts: AstrologyChartFacts,
-  modules: ModuleReading[],
-  options: AstrologyQaRequestOptions
+  history: AstrologyQaHistoryMessage[],
+  options: AstrologyQaRequestOptions = {}
 ): { token: number; result: Promise<AstrologyQaAnswer> } {
   const token = ++latestToken;
 
@@ -95,8 +108,7 @@ export function startAstrologyQaRequest(
     controller,
     deferred,
     question,
-    facts,
-    modules,
+    history,
     onDelta: options.onDelta,
   });
 
@@ -110,23 +122,24 @@ export function isLatestAstrologyQaRequest(token: number): boolean {
 
 /**
  * 取消当前在途提问（组件卸载 / 离开结果页时调用）：
- * 连接中止、在途 Promise 以「已取消」收口，避免用户已离开还继续为答案消耗额度；
- * 令牌一并推进——被取消请求的迟到帧同样按「过期响应」丢弃。
+ * 连接中止、在途 Promise 以「已取消」收口；令牌一并推进，迟到帧同样按过期响应丢弃。
  */
 export function abortAstrologyQaRequest(): void {
   latestToken += 1;
+  const pending = latestPending;
+  latestPending = null;
   latestAbort?.abort();
-  latestPending?.reject(new AstrologyQaRequestError('aborted', QA_ABORTED_MESSAGE));
+  latestAbort = null;
+  pending?.reject(new AstrologyQaRequestError('aborted', QA_ABORTED_MESSAGE));
 }
 
 /** 提问便捷入口：只要回答（面板调用，界面状态由调用方按令牌守则写回） */
 export function requestAstrologyAnswer(
   question: string,
-  facts: AstrologyChartFacts,
-  modules: ModuleReading[],
-  options: AstrologyQaRequestOptions
+  history: AstrologyQaHistoryMessage[],
+  options: AstrologyQaRequestOptions = {}
 ): Promise<AstrologyQaAnswer> {
-  return startAstrologyQaRequest(question, facts, modules, options).result;
+  return startAstrologyQaRequest(question, history, options).result;
 }
 
 /* ---------- 流消费 ---------- */
@@ -141,12 +154,15 @@ type Deferred<T> = {
 function createDeferred<T>(): Deferred<T> {
   let resolveFn!: (value: T) => void;
   let rejectFn!: (error: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+  // 兜底挂接空 catch：避免调用方未在微任务内挂载 catch 时触发运行时 unhandledRejection 噪声（原 promise 仍保持拒绝态）
+  promise.catch(() => {});
   const deferred: Deferred<T> = {
+    promise,
     settled: false,
-    promise: new Promise<T>((resolve, reject) => {
-      resolveFn = resolve;
-      rejectFn = reject;
-    }),
     resolve: (value) => {
       if (deferred.settled) return;
       deferred.settled = true;
@@ -161,9 +177,17 @@ function createDeferred<T>(): Deferred<T> {
   return deferred;
 }
 
-/** 当前报告的出生时间精度（提示词降级口径与服务端一致） */
-function currentTimePrecision(): TimePrecision {
-  return useDestinyWorkspaceStore.getState().astrology.formData.timePrecision ?? 'accurate';
+function toBirthBody(formData: AstrologyFormData): Record<string, unknown> {
+  return {
+    name: formData.name,
+    birthDate: formData.birthDate,
+    topic: formData.topic,
+    timePrecision: formData.timePrecision,
+    birthTime: formData.birthTime,
+    approximateSlot: formData.approximateSlot,
+    location: formData.location,
+    localTimeDisambiguation: formData.localTimeDisambiguation || 'first',
+  };
 }
 
 /**
@@ -175,19 +199,22 @@ async function consumeQaStream(context: {
   controller: AbortController;
   deferred: Deferred<AstrologyQaAnswer>;
   question: string;
-  facts: AstrologyChartFacts;
-  modules: ModuleReading[];
+  history: AstrologyQaHistoryMessage[];
   onDelta?: (text: string) => void;
 }): Promise<void> {
   const { token, controller, deferred } = context;
 
   try {
+    const formData = useDestinyWorkspaceStore.getState().astrology.formData;
+    const cleanHistory = buildAstrologyQaHistory(
+      context.history.map((h) => ({ role: h.role, text: h.content }))
+    );
     const response = await authFetch(ASTROLOGY_QA_ENDPOINT, {
       method: 'POST',
       body: JSON.stringify({
-        report: { facts: context.facts, modules: context.modules },
+        ...toBirthBody(formData),
         question: context.question,
-        timePrecision: currentTimePrecision(),
+        history: cleanHistory,
       }),
       signal: controller.signal,
     });
@@ -271,7 +298,7 @@ async function requestErrorFromResponse(response: Response): Promise<AstrologyQa
   return new AstrologyQaRequestError(kind, message);
 }
 
-/** 单帧 → 问答流事件（只看 data 行；解析失败按未知帧丢弃） */
+/** 单帧 → 问答流事件（只看 data 行；未知 type 或结构不符按未知帧忽略） */
 function parseQaFrame(frame: string): AstrologyQaEvent | null {
   const dataLines = frame
     .split(/\r?\n/)
@@ -279,7 +306,18 @@ function parseQaFrame(frame: string): AstrologyQaEvent | null {
     .map((line) => line.slice(5).trimStart());
   if (dataLines.length === 0) return null;
   try {
-    return JSON.parse(dataLines.join('\n')) as AstrologyQaEvent;
+    const raw = JSON.parse(dataLines.join('\n')) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== 'object') return null; // qa-mutate-ignore: JSON.parse 结果非对象真值时读取 .type 得 undefined 最终仍 return null，与提前返回等价
+    if (raw.type === 'text-delta' && typeof raw.text === 'string') {
+      return { type: 'text-delta', text: raw.text };
+    }
+    if (raw.type === 'answer' && raw.answer && typeof (raw.answer as AstrologyQaAnswer).text === 'string') {
+      return { type: 'answer', answer: raw.answer as AstrologyQaAnswer };
+    }
+    if (raw.type === 'error' && typeof raw.error === 'string') {
+      return { type: 'error', error: raw.error };
+    }
+    return null;
   } catch {
     return null;
   }

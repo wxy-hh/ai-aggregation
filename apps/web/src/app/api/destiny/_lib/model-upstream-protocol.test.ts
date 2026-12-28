@@ -71,8 +71,6 @@ import { POST as baziCopilotPost } from '../copilot/route';
 import { POST as astrologyReportPost } from '../astrology/report/route';
 import { POST as astrologyQaPost } from '../astrology/copilot/route';
 import { POST as qimenStartPost } from '../qimen/analyze/start/route';
-import { computeChartFacts } from '@/lib/astrology/chart-engine';
-import { SAMPLE_PROFILE_ACCURATE } from '@/lib/astrology/sample-chart';
 
 const BASE_URL = 'https://deepseek.test.local';
 
@@ -132,29 +130,6 @@ const callSpecs = [
     expectEffort: 'low',
     nonStream: false,
     reply: '今年适合先稳住节奏，再考虑变动。',
-  },
-  {
-    name: '星盘报告',
-    run: (extra: Record<string, unknown> = {}) =>
-      astrologyReportPost(
-        new Request('http://localhost/api/destiny/astrology/report', {
-          method: 'POST',
-          body: JSON.stringify({
-            name: '小宇',
-            birthDate: { year: 1995, month: 10, day: 8 },
-            topic: 'self',
-            timePrecision: 'accurate',
-            birthTime: { hour: '14', minute: '30' },
-            approximateSlot: '',
-            location: { name: '上海', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' },
-            ...extra,
-          }),
-        })
-      ),
-    expectSchema: true,
-    expectEffort: 'none',
-    nonStream: false,
-    reply: '{}',
   },
 ];
 
@@ -276,7 +251,33 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
     expect(mocks.release).not.toHaveBeenCalled();
   });
 
-  it('星盘追问：effort=none、json_schema 强约束，旧 provider 字段被忽略', async () => {
+  it('星盘首屏报告（ADR-0095）：纯本地排盘与断语库，不调模型接口、不做配额预留结算', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await astrologyReportPost(
+      new Request('http://localhost/api/destiny/astrology/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: '小宇',
+          birthDate: { year: 1995, month: 10, day: 8 },
+          topic: 'self',
+          timePrecision: 'accurate',
+          birthTime: { hour: '14', minute: '30' },
+          approximateSlot: '',
+          location: { name: '上海', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' },
+        }),
+      })
+    );
+    expect(res.status).toBe(200);
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
+
+  it('星盘追问：effort=none、json_schema 强约束，走 DeepSeek Flash /responses', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}'));
       expect(body.model).toBe('deepseek-flash');
@@ -287,14 +288,19 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    const facts = computeChartFacts(SAMPLE_PROFILE_ACCURATE);
     const res = await astrologyQaPost(
       new Request('http://localhost/api/destiny/astrology/copilot', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          report: { facts, modules: [] },
+          name: '小宇',
+          birthDate: { year: 1995, month: 10, day: 8 },
+          topic: 'self',
+          timePrecision: 'accurate',
+          birthTime: { hour: '14', minute: '30' },
+          approximateSlot: '',
+          location: { name: '上海', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' },
           question: '我今年适合换工作吗？',
-          provider: 'doubao',
         }),
       })
     );

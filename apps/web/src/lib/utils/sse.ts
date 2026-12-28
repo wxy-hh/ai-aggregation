@@ -58,3 +58,13 @@ export function createSseResponse(stream: ReadableStream<Uint8Array>): Response 
     headers: SSE_HEADERS,
   });
 }
+
+/**
+ * 切出完整 SSE 帧（兼容 CRLF）；返回残段供下一块续接。
+ * 全仓唯一的 SSE 分帧工具（ADR-0095 D7 从原 chart-request.ts 平移至此）。
+ */
+export function takeSseFrames(buffer: string): { frames: string[]; rest: string } {
+  const chunks = buffer.split(/\r?\n\r?\n/);
+  const rest = chunks.pop() || '';
+  return { frames: chunks, rest };
+}

@@ -185,6 +185,21 @@ export function cleanLegacyCompatibilityItems<T extends { subType?: string; repo
   return { kept, removed: items.length - kept.length };
 }
 
+/**
+ * 纯函数：过滤掉旧版（非 schemaVersion 2）星座寰宇记录（ADR-0095，负责人确认未上线可静默清理）。
+ * 不增加 legacyCleanupNoticeCount（该提示只属于旧紫微）。
+ */
+export function cleanLegacyAstrologyItems<T extends { subType?: string; reportData?: unknown }>(
+  items: T[]
+): { kept: T[]; removed: number } {
+  const kept = items.filter((item) => {
+    if (item.subType !== 'astrology') return true;
+    const data = item.reportData as { schemaVersion?: unknown } | null | undefined;
+    return data != null && data.schemaVersion === 2;
+  });
+  return { kept, removed: items.length - kept.length };
+}
+
 // 在模块顶层保存 set 引用，用于 persist 中间件的 onRehydrateStorage 回调
 // onRehydrateStorage 在 useHistoryStore 赋值前执行，不能直接引用 useHistoryStore.setState
 let _storeSet: ((partial: Partial<HistoryState>) => void) | null = null;
@@ -310,9 +325,10 @@ export const useHistoryStore = create<HistoryState>()(
         const ziweiClean = cleanLegacyZiweiItems(persistedItems);
         const baziClean = cleanLegacyBaziItems(ziweiClean.kept);
         const compatClean = cleanLegacyCompatibilityItems(baziClean.kept);
-        const kept = compatClean.kept;
+        const astroClean = cleanLegacyAstrologyItems(compatClean.kept);
+        const kept = astroClean.kept;
         const removedZiwei = ziweiClean.removed;
-        const removedTotal = removedZiwei + baziClean.removed + compatClean.removed;
+        const removedTotal = removedZiwei + baziClean.removed + compatClean.removed + astroClean.removed;
         const repaired = kept.map((item) => ensureHistoryItemIdentity(item));
         const identityPatched = repaired.some((item, index) => item !== kept[index]);
         if (removedTotal > 0) {

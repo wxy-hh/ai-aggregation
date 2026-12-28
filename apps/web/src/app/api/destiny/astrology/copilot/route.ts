@@ -1,28 +1,21 @@
 /**
- * route.ts —— POST /api/destiny/astrology/copilot（星语问答，SSE）
+ * route.ts —— POST /api/destiny/astrology/copilot（星语问答，SSE；ADR-0095 D9）
  *
- * 报告完成后的追问：请求携带报告上下文（盘面事实 + 生活模块）与用户问题，服务端按解读同一份
- * 事实层口径组装提示词，流式返回答案与引用（协议见 lib/astrology/qa-events.ts）。
+ * 服务端重算口径（不信任客户端传来的盘面或报告）：
+ * - 请求体只收原始生辰字段（与首屏 report 请求同基座 strict schema）+ question + history；
+ * - 严格前置顺序：
+ *   ① AstrologyQaRequestSchema.safeParse（失败 400，不进敏感检测/模型/配额）
+ *   → ② 敏感话题（医疗/财务/法律）确定性拦截：只推一帧 { type:'answer', answer: blocked }，
+ *        0 resolveModelConfig、0 QuotaSession.reserve、0 streamModel；
+ *   → ③ 服务端重算：buildProfileFromRequestBody + computeChartFactsAt + analyzeChartFacts +
+ *        buildLocalAstrologyReport + selectActiveTransits + startOfNaturalWeekLocal，
+ *        计算异常返回 400/500 中文 JSON，不进模型不扣配额；
+ *   → ④ resolveModelConfig（缺失 500）→ ⑤ QuotaSession.reserve（不足 402）。
  *
- * 事件顺序：
+ * 事件顺序（协议见 lib/astrology/qa-events.ts）：
  *   正常回答：text-delta…（正文增量）→ answer（完整回答 + 白名单收敛后的引用）
- *   敏感拦截：answer（kind='blocked'，安全话术与自我观察方向）——确定性规则命中，不过 LLM、不计费
+ *   敏感拦截：answer（kind='blocked'，安全话术与自我观察方向）
  *   失败：error（中文说明，此后流关闭）
- *
- * 前置拦截顺序（铁律）：
- * 1. 请求体校验（400）→ 2. 敏感话题（医疗/财务/法律）确定性拦截（不预留额度、不调用模型）
- *    → 3. 模型配置 → 4. 额度预留 → 5. 流式回答。
- * 次数不设每报告上限：能问几次只由账号额度决定（额度不足即下面的 402，前端弹既有额度对话框）。
- *
- * 额度与生命周期（收敛至 QuotaSession 统一决策表与 quota-stream 管道）：
- * - 提问前由 QuotaSession.reserve 预留配额（管理员跳过，免预留）；
- * - 成功按真实 usage 结算；流失败或截断按显式声明结算，未产出正文整额释放；
- * - 预留不足（BillingError QUOTA_INSUFFICIENT）按既有口径返回 402，由前端唤起额度引导。
- *
- * 回答质量与合规：
- * - citations 只认事实层白名单与报告里确实存在的模块（编造键一律丢弃，界面引用片可点）；
- * - 降级档（无宫位盘）被隐藏的上升/天顶/宫位/不稳定行星不进提示词（与解读同一事实层负载）；
- * - 不绝对化：提示词禁止「一定/必然/注定/绝对/永远」与确定性预测，模板文案永不冒充产出。
  */
 
 import {
@@ -36,9 +29,14 @@ import { NextResponse } from 'next/server';
 import { withAuth } from '@/lib/api/with-auth';
 import { AuthError } from '@/lib/auth/errors';
 import { encodeSseEvent, SSE_HEADERS } from '@/lib/utils/sse';
-import { buildFactReferenceKeys } from '@/lib/astrology/interpretation';
+import { computeChartFactsAt, startOfNaturalWeekLocal } from '@/lib/astrology/chart-engine';
+import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
+import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
+import { ASTROLOGY_MODULE_TITLE, type ModuleId } from '@/lib/astrology/interpretation';
+import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
+import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
+import type { ModuleReading } from '@/lib/astrology/interpretation';
 import { buildQaCitations } from '@/lib/astrology/qa-events';
-import { startOfNaturalWeekUtc } from '@/lib/astrology/chart-engine';
 import { selectActiveTransits } from '@/lib/astrology/transit-selection';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { getBillingRequestId } from '@/lib/billing/request-id';
@@ -61,33 +59,36 @@ import {
   buildAstrologyQaSystemPrompt,
   buildAstrologyQaUserPrompt,
 } from '../_lib/astrology-qa-prompt';
+import { AstrologyQaRequestSchema } from '../_lib/astrology-qa-request';
 import {
-  AstrologyQaRequestSchema,
-  resolveQaTimePrecision,
-  type AstrologyQaRequestBody,
-} from '../_lib/astrology-qa-request';
+  AstrologyReportRequestError,
+  buildProfileFromRequestBody,
+} from '../_lib/astrology-report-request';
 import { buildBlockedAnswer, detectSensitiveTopic } from '../_lib/astrology-qa-safety';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-/**
- * 问答调参（与八字 copilot 同档；不做导出——Next.js 的 route 文件只允许导出约定成员，
- * 测试按行为断言）。
- */
+/** 问答超时上限（毫秒） */
 const ASTROLOGY_QA_TIMEOUT_MS = 55_000;
-/** 输出上限（工单起步值 2048；余额不足时由预留返回的 outputLimit 收紧） */
+/** 输出上限（tokens；余额不足时由预留返回的 outputLimit 收紧） */
 const ASTROLOGY_QA_MAX_OUTPUT_TOKENS = 2048;
-/** 问答温度偏低：保事实忠实（与报告解读 0.7 分档，工单要求） */
+/** 问答温度偏低：保事实忠实 */
 const ASTROLOGY_QA_TEMPERATURE = 0.3;
+
+/** 本地安全话术模块偏好列表（拦截发生在服务端重算之前，无需跑星历即可给出真实模块定位） */
+const BLOCKED_FALLBACK_MODULES: Array<{ id: ModuleId; title: string }> = (
+  ['who', 'week', 'love'] as ModuleId[]
+).map((id) => ({ id, title: ASTROLOGY_MODULE_TITLE[id] }));
 
 export async function POST(req: Request) {
   return withAuth(req, async (user) => {
     let session: QuotaSession | null = null;
 
     try {
-      const body = await req.json();
-      const parsed = AstrologyQaRequestSchema.safeParse(body);
+      // ① 请求体 strict 校验（携带 report/facts/modules/provider 等额外字段直接 400）
+      const rawBody = await req.json().catch(() => null);
+      const parsed = AstrologyQaRequestSchema.safeParse(rawBody);
       if (!parsed.success) {
         return NextResponse.json(
           {
@@ -101,17 +102,54 @@ export async function POST(req: Request) {
         );
       }
 
-      const { report, question } = parsed.data;
+      const { question, history } = parsed.data;
 
-      // 次数只受账号额度约束（下方额度预留），不再设每报告上限
-
-      // 敏感话题（医疗 / 财务 / 法律）确定性前置拦截：不过 LLM、不预留额度、不计费
+      // ② 敏感话题确定性前置拦截：不过 LLM、不解析模型配置、不预留额度
       const sensitiveTopic = detectSensitiveTopic(question);
       if (sensitiveTopic) {
-        const answer = buildBlockedAnswer(sensitiveTopic, report.modules);
+        const answer = buildBlockedAnswer(sensitiveTopic, BLOCKED_FALLBACK_MODULES);
         return new Response(createBlockedStream(answer), { headers: SSE_HEADERS });
       }
 
+      // ③ 服务端重算星盘与本地报告（不信任客户端盘面）
+      let profile;
+      try {
+        profile = buildProfileFromRequestBody(parsed.data);
+      } catch (error) {
+        if (error instanceof AstrologyReportRequestError) {
+          return NextResponse.json({ error: error.message }, { status: 400 });
+        }
+        console.error('[astrology/copilot] 出生资料换算失败:', error);
+        return NextResponse.json({ error: '出生资料换算失败，请核对后重试' }, { status: 500 });
+      }
+
+      let facts: AstrologyChartFacts;
+      let analysis: AstrologyChartAnalysis;
+      let reportModules: ModuleReading[];
+      let weekWindow: { startMs: number; endMs: number };
+      let selectedTransits;
+      try {
+        const at = new Date();
+        facts = computeChartFactsAt(profile, at);
+        analysis = analyzeChartFacts(facts);
+        reportModules = buildLocalAstrologyReport(facts, analysis, { topic: parsed.data.topic, at }).modules;
+        weekWindow = startOfNaturalWeekLocal(profile.timezone, at);
+        selectedTransits = selectActiveTransits(facts, { limit: 8 });
+      } catch (error) {
+        console.error('[astrology/copilot] 服务端星盘重算失败:', error);
+        return NextResponse.json({ error: '星盘重算失败，请稍后重试' }, { status: 500 });
+      }
+
+      const payload = buildAstrologyPromptPayload(facts, {
+        timePrecision: profile.timePrecision,
+        selectedTransits,
+        analysis,
+        transitsWindow: { startMs: weekWindow.startMs, endMs: weekWindow.endMs },
+        timeZone: profile.timezone,
+      });
+      const allowedRefs = new Set(Object.keys(payload.factReferenceKeys));
+
+      // ④ 模型配置解析
       let config: ModelConfig;
       try {
         config = resolveModelConfig();
@@ -122,42 +160,29 @@ export async function POST(req: Request) {
         throw error;
       }
 
-      // 事实层负载与解读同源：降级档被隐藏的字段不进提示词
-      const timePrecision = resolveQaTimePrecision(parsed.data);
-      const week = startOfNaturalWeekUtc(Date.now());
-      const selectedTransits = selectActiveTransits(report.facts, {
-        weekStartMs: week.startMs,
-        weekEndMs: week.endMs,
-      });
-      const payload = buildAstrologyPromptPayload(report.facts, {
-        timePrecision,
-        selectedTransits,
-      });
-      const allowedRefs = new Set(
-        buildFactReferenceKeys(report.facts, {
-          transitRefKeys: selectedTransits.map((item) => item.refKey),
-        })
-      );
-      const messages = [
-        { role: 'system' as const, content: buildAstrologyQaSystemPrompt() },
+      // history 展开在 system 与最终 user 之间，保持多轮上下文顺序
+      const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+        { role: 'system', content: buildAstrologyQaSystemPrompt() },
+        ...history.slice(-20).map((m) => ({ role: m.role, content: m.content })),
         {
-          role: 'user' as const,
+          role: 'user',
           content: buildAstrologyQaUserPrompt({
             question,
             payload,
-            modules: report.modules.map((module) => ({
+            modules: reportModules.map((module) => ({
               id: module.id,
               title: module.title,
               summary: module.summary,
               action: module.action,
             })),
+            allowedRefs: [...allowedRefs],
           }),
         },
       ];
 
-      const requestId = getBillingRequestId(req, body as Record<string, unknown>);
+      const requestId = getBillingRequestId(req, rawBody as Record<string, unknown>);
 
-      // 额度预留（管理员跳过扣费，保留用量会话归档）
+      // ⑤ 额度预留（管理员免扣逻辑由 QuotaSession 决策表承担）
       session = await QuotaSession.reserve(
         {
           userId: user.id,
@@ -194,8 +219,9 @@ export async function POST(req: Request) {
       const rawStream = createQaStream({
         config,
         messages,
-        facts: report.facts,
-        modules: report.modules,
+        facts,
+        analysis,
+        modules: reportModules.map((m) => ({ id: m.id, title: m.title })),
         allowedRefs,
         outputLimit: session.outputLimit,
         control,
@@ -242,15 +268,17 @@ function createQaStream({
   config,
   messages,
   facts,
+  analysis,
   modules,
   allowedRefs,
   outputLimit,
   control,
 }: {
   config: ModelConfig;
-  messages: Array<{ role: 'system' | 'user'; content: string }>;
-  facts: AstrologyQaRequestBody['report']['facts'];
-  modules: AstrologyQaRequestBody['report']['modules'];
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  facts: AstrologyChartFacts;
+  analysis: AstrologyChartAnalysis;
+  modules: Array<{ id: ModuleId; title: string }>;
   allowedRefs: Set<string>;
   outputLimit: number;
   control: QuotaStreamControl;
@@ -267,7 +295,7 @@ function createQaStream({
           temperature: ASTROLOGY_QA_TEMPERATURE,
           maxTokens: outputLimit,
           timeoutMs: ASTROLOGY_QA_TIMEOUT_MS,
-          // 同报告路由：问答取「引用事实后作答」，不需要深推理，推理摘要会挤掉正文预算
+          // 问答取「引用事实后作答」，不需要深推理，推理摘要会挤掉正文预算
           reasoningEffort: 'none',
           json: {
             schema: { name: ASTROLOGY_QA_SCHEMA_NAME, schema: ASTROLOGY_QA_JSON_SCHEMA },
@@ -293,7 +321,8 @@ function createQaStream({
         const citations = buildQaCitations(parsed.citations, {
           facts,
           allowedRefs,
-          modules: modules.map((module) => ({ id: module.id, title: module.title })),
+          modules,
+          patterns: analysis.patterns,
         });
         streamController.enqueue(
           encodeSseEvent({

@@ -3,7 +3,7 @@
 > 本文件是 Agent 行为规则的**单一事实源**；`AGENTS.md` 是指向本文件的符号链接（Claude Code 读 CLAUDE.md，Kimi Code 读 AGENTS.md），修改只动本文件。
 > 参考资料（快速开始、常用命令、目录结构、技术栈、环境变量明细、FAQ、移动端细则、CodeGraph）见 `docs/project-guide.md`，按需阅读，不要凭记忆引用。
 
-基于 pnpm Workspace + Turborepo 的 Monorepo **命理工作台**（八字含合盘、紫微斗数、奇门遁甲、星座寰宇四学科，内嵌命理顾问追问）。模型上游仅接入 **DeepSeek Flash**（`deepseek-flash`，走 `/responses`，见 ADR-0090）。紫微（ADR-0091）、个人八字与八字合盘（ADR-0093）首屏为本地排盘 + 断语库确定性生成（不调用模型、不扣配额），追问才调用 DeepSeek；奇门与星座仍按各自链路。通用对话、Agent、RAG 知识库、语音、图像与视频业务已于 2026-12-25 物理下线（见 `docs/adr/0060-mingli-only-product-convergence.md`）。结构：`apps/web`（Next.js 15 主应用）+ `apps/worker`（BullMQ 奇门与令牌维护队列）+ `packages/*`（shared/db/queue/redis/logger/redis/config-*）。
+基于 pnpm Workspace + Turborepo 的 Monorepo **命理工作台**（八字含合盘、紫微斗数、奇门遁甲、星座寰宇四学科，内嵌命理顾问追问）。模型上游仅接入 **DeepSeek Flash**（`deepseek-flash`，走 `/responses`，见 ADR-0090）。紫微（ADR-0091）、个人八字与八字合盘（ADR-0093）首屏为本地排盘 + 断语库确定性生成（不调用模型、不扣配额），追问才调用 DeepSeek；奇门（ADR-0094）首屏同为本地排盘 + 断语库确定性生成（不调用模型、不扣配额），追问才调用 DeepSeek；星座寰宇（ADR-0095）首屏同为本地排盘 + 断语库确定性生成（不调用模型、不扣配额），追问才调用 DeepSeek。通用对话、Agent、RAG 知识库、语音、图像与视频业务已于 2026-12-25 物理下线（见 `docs/adr/0060-mingli-only-product-convergence.md`）。结构：`apps/web`（Next.js 15 主应用）+ `apps/worker`（BullMQ 奇门与令牌维护队列）+ `packages/*`（shared/db/queue/redis/logger/redis/config-*）。
 
 ## 数据库迁移纪律（强制，ADR-0060）
 

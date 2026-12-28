@@ -16,6 +16,8 @@
 
 import type { AspectType, AstrologyChartFacts, PlanetBody } from './chart-facts';
 import type { ModuleId } from './interpretation';
+import { CLASSICAL_RULER } from './chart-analysis';
+import type { ChartPattern } from './chart-analysis';
 import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from './zh-names';
 
 /**
@@ -42,6 +44,8 @@ export interface QaCitation {
   body?: PlanetBody | null;
   /** 事实引用键（白名单内；模块引用无此字段） */
   refKey?: string;
+  /** 通用定位键（angle/point/ruler/pattern 等引用片优先据此平滑定位对应卡或锚点） */
+  ref?: string;
 }
 
 /** 回答档位：普通回答 / 敏感话题安全话术（界面用琥珀色气泡区分，措辞同样不绝对化） */
@@ -75,7 +79,23 @@ export interface QaCitationContext {
   allowedRefs: Set<string>;
   /** 报告里存在的生活模块（id + 模型给出的标题） */
   modules: Array<{ id: ModuleId; title: string }>;
+  /** 命盘分析格局列表（用于 pattern:<id> 引用标签） */
+  patterns?: ChartPattern[];
 }
+
+/** pattern.id 使用连字符 slug（pattern:grand-trine:…），此处键与真实 id 分段对齐 */
+const PATTERN_SLUG_CN: Record<string, string> = {
+  'grand-cross': '大十字格局',
+  't-square': 'T 三角格局',
+  'grand-trine': '大三角格局',
+  stellium: '群星汇聚',
+};
+
+const EXTRA_POINT_CN: Record<string, string> = {
+  chiron: '凯龙',
+  northNode: '北交点',
+  southNode: '南交点',
+};
 
 /** 事实引用键 → 引用片（键不在白名单内或无法定位时返回 null） */
 function factCitation(ref: string, ctx: QaCitationContext): QaCitation | null {
@@ -83,11 +103,12 @@ function factCitation(ref: string, ctx: QaCitationContext): QaCitation | null {
   const parts = ref.split(':');
   if (parts[0] === 'planet') {
     const body = parts[1] as PlanetBody;
+    if (!(body in PLANET_CN)) return null;
     const placement = ctx.facts.planets.find((p) => p.body === body);
     const base = PLANET_CN[body] ?? body;
-    if (parts[2] === 'retrograde') return { label: `${base} 逆行`, body, refKey: ref };
+    if (parts[2] === 'retrograde') return { label: `${base} 逆行`, body, refKey: ref, ref };
     if (!placement?.sign) return null;
-    return { label: `${base} · ${ZODIAC_CN[placement.sign]}`, body, refKey: ref };
+    return { label: `${base} · ${ZODIAC_CN[placement.sign]}`, body, refKey: ref, ref };
   }
   if (parts[0] === 'aspect') {
     const [, source, type, target] = parts;
@@ -95,25 +116,61 @@ function factCitation(ref: string, ctx: QaCitationContext): QaCitation | null {
       label: `${PLANET_CN[source as PlanetBody] ?? source} ${ASPECT_CN[type as AspectType] ?? type} ${PLANET_CN[target as PlanetBody] ?? target}`,
       body: source as PlanetBody,
       refKey: ref,
+      ref,
     };
   }
   if (parts[0] === 'transit') {
     const [, transiting, type, natalTarget] = parts;
-    // 定位目标取本命被行运的星体：行运星体不在本命轮上
     return {
       label: `行运${PLANET_CN[transiting as PlanetBody] ?? transiting} ${ASPECT_CN[type as AspectType] ?? type} 本命${PLANET_CN[natalTarget as PlanetBody] ?? natalTarget}`,
       body: natalTarget as PlanetBody,
       refKey: ref,
+      ref,
     };
   }
   if (parts[0] === 'house') {
     const house = ctx.facts.houses.find((h) => h.number === Number(parts[1]));
     if (!house) return null;
-    // 宫位引用只作展示标签（无宫位档不会进入白名单）
-    return { label: `第 ${house.number} 宫 · ${ZODIAC_CN[house.sign]}`, body: null, refKey: ref };
+    return { label: `第 ${house.number} 宫 · ${ZODIAC_CN[house.sign]}`, body: null, refKey: ref, ref };
   }
-  // angle 等其余键：白名单内但不作为问答引用片（与星盘轮的定位口径一致）
+  if (parts[0] === 'angle') {
+    const isAsc = parts[1] === 'ascendant';
+    if (!isAsc && parts[1] !== 'midheaven') return null;
+    const angle = isAsc ? ctx.facts.angles.ascendant : ctx.facts.angles.midheaven;
+    if (!angle.sign) return null;
+    const base = isAsc ? '上升' : '天顶';
+    return { label: `${base} · ${ZODIAC_CN[angle.sign]}`, body: null, refKey: ref, ref };
+  }
+  if (parts[0] === 'point') {
+    const label = EXTRA_POINT_CN[parts[1]];
+    const pt = factsPointOf(ctx.facts, parts[1]);
+    if (!label || !pt?.sign) return null;
+    return { label: `${label} · ${ZODIAC_CN[pt.sign]}`, body: null, refKey: ref, ref };
+  }
+  if (parts[0] === 'ruler') {
+    const tag = parts[1];
+    const houseNum = tag === 'ascendant' ? 1 : tag === '7' ? 7 : tag === '10' ? 10 : null;
+    if (houseNum === null) return null;
+    const house = ctx.facts.houses.find((h) => h.number === houseNum);
+    if (!house || house.stability !== 'stable') return null;
+    const ruler = CLASSICAL_RULER[house.sign];
+    const placement = ctx.facts.planets.find((p) => p.body === ruler);
+    if (!placement?.sign) return null;
+    const prefix = houseNum === 1 ? '命主星' : `${houseNum} 宫主`;
+    return { label: `${prefix} ${PLANET_CN[ruler]}`, body: ruler, refKey: ref, ref };
+  }
+  if (parts[0] === 'pattern') {
+    const label = PATTERN_SLUG_CN[parts[1]];
+    if (!label) return null;
+    return { label, body: null, refKey: ref, ref };
+  }
   return null;
+}
+
+function factsPointOf(facts: AstrologyChartFacts, id: string) {
+  if (!facts.extraPoints) return undefined;
+  if (id === 'chiron' || id === 'northNode' || id === 'southNode') return facts.extraPoints[id];
+  return undefined;
 }
 
 /** 单条引用键 → 引用片：module:<id> 或事实键；非法键返回 null（由调用方丢弃） */

@@ -9,18 +9,16 @@
  * （减少动态时退化为交叉淡入）。结果相位由 AstrologyResultView 承载（06：护照/主轴/三卡/交互轮），
  * 星盘轮由深模块自主承载并经 AstrologyWheelTransition 共享元素转场。
  *
- * 诚实性约束（02 工单起由真实报告流事件驱动；03 工单按设计文档 §6.4 调整转场口径）：
- * - 真值（chart-facts 帧）由报告流在仪式窗内送达：提交即进本组件，四段视觉节奏照常播放，
- *   但第四段（解读层）只在真值到达后才揭幕——真值未到时进度停在第三段「进行中」，
- *   不亮第四段、也不宣称算完（chart-facts 是前三段唯一的完成证据）；
- * - 转场条件是「仪式窗已走满 **且** 真值已就位」：真值锁定即离开加载页进入结果页，**不等待 AI 全文**
- *   （设计文档 §6.4：结果页先渲染星盘轮与骨架，主轴与各模块文案流式浮现；加载页第四阶段仅代表
- *   「解读请求已发出」）。解读到达 / 降级 / 超时都在结果页由分区事件与诚实失败卡承接；
- * - 仪式窗走满而真值未到（真实计算域慢时）：停在第三阶段，并如实加一行「最后校准中…」，
- *   真值一到立即推进。
- * - 失败时呈现安静恢复卡：资料已保留 + 失败类型 + 重新计算 / 返回修改资料，不再自动转场。
- * - 无宫位盘第三阶段文案固定为「系统正在整理行星位置与关键相位」，不播放十二宫动画再隐藏。
- * - 跳过按钮语义为「跳过动画」：真值已就位才可直达（未就位时无结果可看，置灰并给出 aria 说明）。
+ * 诚实性约束（ADR-0095 D8：首屏本地排盘 + 断语库确定性生成，单次 JSON 同到同出）：
+ * - 首屏只请求一次本地报告接口，真值（chartFacts）、结构分析（analysis）与完整报告（report）
+ *   原子写入 store：未齐时进度停在第三段，不宣称已整理完成；
+ * - 三段进度文案全部为系统本地计算口径（不出现「AI 正在」）：
+ *   第 1 段校准出生地与当地时区，第 2 段定位行星与月亮，第 3 段基于星盘事实整理宇宙重点；
+ * - 转场条件是「900ms 仪式窗已走满 **且** 真值就位 **且** 报告 status === 'ready'」，
+ *   满足后照旧经 <AstrologyWheelTransition /> 共享元素转场进入结果页；
+ * - 仪式窗走满而单次结果未到（本地计算或网络慢时）：如实显示「最后校准中…」，齐活后立即推进；
+ * - 失败时呈现安静恢复卡：资料已保留 + 失败类型 + 重新计算 / 返回修改资料，不再自动转场；
+ * - 跳过按钮语义为「跳过动画」：真值与完整报告均就位才可直达（未就位置灰并给出 aria 说明）。
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -46,37 +44,28 @@ import { resetAstrologyScroll } from './astrology-scroll';
 import type { AstrologyFormData } from '../astrology-types';
 import { birthSummary } from '@/lib/astrology/presentation';
 
-/* ---------- 仪式节奏（最小仪式窗 3.2s，落在 2.5–4s 区间） ---------- */
+/* ---------- 仪式节奏（最小仪式窗 900ms，三段各约 300ms） ---------- */
 
-/** 仪式四段节奏与最小仪式窗（毫秒）：导出供测试对齐同一来源，改动节奏时测试不会静默失真 */
+/** 仪式三段节奏与最小仪式窗（毫秒）：导出供测试对齐同一来源，改动节奏时测试不会静默失真 */
 export const ASTROLOGY_RITUAL_TIMING = {
-  STAGE_2_AT: 800, // 行星依序点亮
-  STAGE_3_AT: 1800, // 宫位线与相位生长（无宫位：整理相位）
-  STAGE_4_AT: 2700, // 几何静止，宇宙重点已整理完成
-  WINDOW_END_AT: 3200, // 最小仪式窗走满 → 真值若已就位即转场（未就位则进等待室）
+  STAGE_2_AT: 300, // 行星依序点亮
+  STAGE_3_AT: 600, // 整理宇宙重点
+  WINDOW_END_AT: 900, // 最小仪式窗走满 → 真值与完整报告均就位才转场（未齐则留等待态）
 } as const;
 
-const { STAGE_2_AT, STAGE_3_AT, STAGE_4_AT, WINDOW_END_AT } = ASTROLOGY_RITUAL_TIMING;
+const { STAGE_2_AT, STAGE_3_AT, WINDOW_END_AT } = ASTROLOGY_RITUAL_TIMING;
 
-type RitualStage = 1 | 2 | 3 | 4;
+type RitualStage = 1 | 2 | 3;
 
-/* ---------- 四段真实进度清单：前三段主语「系统」，第四段为解读层（AI 整理） ---------- */
+/* ---------- 三段本地计算进度清单：主语统一为「系统」，第 3 段为星盘事实整理口径 ---------- */
 
-function stageCopy(
-  withHouses: boolean,
-  interpretationUnavailable: boolean
-): Array<{ doing: string; done: string }> {
+function stageCopy(withHouses: boolean): Array<{ doing: string; done: string }> {
   return [
     { doing: '系统正在校准出生地与当地时区', done: '系统已校准出生地与当地时区' },
     { doing: '系统正在定位行星与月亮', done: '系统已定位行星与月亮' },
     {
-      doing: withHouses ? '系统正在绘制十二宫与关键相位' : '系统正在整理行星位置与关键相位',
-      done: withHouses ? '系统已绘制十二宫与关键相位' : '系统已整理行星位置与关键相位',
-    },
-    {
-      doing: 'AI 正在基于星盘事实整理宇宙重点',
-      // 解读降级（本票 LLM 未接入 / 额度不足）时如实收尾，不写「已整理完成」
-      done: interpretationUnavailable ? '宇宙重点整理暂不可用' : '宇宙重点已整理完成',
+      doing: '正在基于星盘事实整理你的宇宙重点',
+      done: withHouses ? '宇宙重点已整理完成' : '宇宙重点已整理完成（无宫位行星盘）',
     },
   ];
 }
@@ -335,60 +324,43 @@ export function AstrologyRitualResult() {
   const isNight = useAstrologyNightResolved() === 'night';
   /** 时间轴节奏（视觉推进）：只决定第几段被点亮，是否算完成由真实事件说了算 */
   const [timelineStage, setTimelineStage] = useState<RitualStage>(1);
-  /** 最小仪式窗是否已走满（3.2s 到点置真）；转场还要求真值与解读结论都已就位 */
+  /** 最小仪式窗是否已走满（900ms 到点置真）；转场还要求真值与完整报告都已就位 */
   const [windowElapsed, setWindowElapsed] = useState(false);
 
-  /** 真值是否已到手：null 表示在途（等待室期间既不是失败、也不是可展示的结果） */
+  /** 真值是否已到手：null 表示在途（未齐期间既不是失败、也不是可展示的结果） */
   const factsReady = chartFacts !== null;
-  /** 解读层是否已有结论（unavailable 或 ready）：仅用于第四段的完成态文案，不再是转场条件 */
-  const interpretationSettled =
-    interpretation.status === 'unavailable' || interpretation.status === 'ready';
-  const interpretationUnavailable = interpretation.status === 'unavailable';
-  /** 含宫位与否取自事实层；真值在途时未知，第三阶段文案先用中性的「整理行星位置与关键相位」，
-   *  真值一到即按真实盘面口径纠正 */
+  /** 本地完整报告是否已原子落盘：单次 JSON 报告 ready 才可转场 */
+  const reportReady = interpretation.status === 'ready' && interpretation.report !== null;
   const withHouses = chartFacts?.dataCompleteness === 'with-houses';
-  const stages = useMemo(
-    () => stageCopy(Boolean(withHouses), interpretationUnavailable),
-    [withHouses, interpretationUnavailable]
-  );
-  /**
-   * 展示阶段 = 时间轴节奏 ∩ 真实事件：真值未到时不亮起第四段（解读层还没有真值可基于），
-   * 第三段保持「进行中」直到 chart-facts 到达；chart-facts 一到，前三段即视为完成
-   * （服务端校准时区 / 定位行星 / 绘制宫位三步在同一请求内完成，只有这一帧是它们的完成证据）。
-   */
-  const stage: RitualStage = factsReady
-    ? timelineStage
-    : (Math.min(timelineStage, 3) as RitualStage);
-  /** 某一段是否已完成：第四段额外要求解读结论收口（且必须已经走到第四段，避免结论先到时抢跑） */
+  const stages = useMemo(() => stageCopy(Boolean(withHouses)), [withHouses]);
+  /** 展示阶段：三段节奏恒在 1–3 内推进，第 3 段完成勾仅在真值与报告齐活后点亮 */
+  const stage: RitualStage = timelineStage;
+  /** 某一段是否已完成：第 3 段必须等真值与本地报告都就位才算完成 */
   const stageDone = (num: RitualStage) =>
-    stage > num || (num === 4 && stage === 4 && interpretationSettled);
-  /** 等待室：仪式窗已满而真值未到——如实说明在等最后一环，不假装已完成 */
-  const waitingForFacts = windowElapsed && !factsReady;
-  /** 阶段推进：四段节奏不变（800/1800/2700ms），第 3200ms 只标记「仪式窗已走满」，
-   *  转场由下方闸门判定（避免窗口一到就带着在途真值进结果页）。
-   *  减少动态：同样的真实节奏，只是盘面各层静态出现、转场退化为交叉淡入。
-   *  cleanup 依赖 phase：跳过按钮把 phase 提前切到 result 时，四个定时器一并清掉。 */
+    stage > num || (num === 3 && stage === 3 && factsReady && reportReady);
+  /** 等待态：仪式窗已满而真值或报告未到——如实说明在等最后一环，不假装已完成 */
+  const waitingForFacts = windowElapsed && !(factsReady && reportReady);
+  /** 阶段推进：三段节奏（300/600ms），第 900ms 只标记「仪式窗已走满」，转场由下方闸门判定。 */
   useEffect(() => {
     if (phase !== 'ritual' || error) return;
     const timers = [
       setTimeout(() => setTimelineStage(2), STAGE_2_AT),
       setTimeout(() => setTimelineStage(3), STAGE_3_AT),
-      setTimeout(() => setTimelineStage(4), STAGE_4_AT),
       setTimeout(() => setWindowElapsed(true), WINDOW_END_AT),
     ];
     return () => timers.forEach(clearTimeout);
   }, [phase, error]);
 
   /**
-   * 转场闸门（等待室语义）：仪式窗走满 **且** 真值已就位即转场（设计文档 §6.4：不等待 AI 全文）。
-   * - 真值先到（真实路由约百毫秒级）：按原节奏在窗满那一瞬转场，解读文案在结果页流式浮现；
-   * - 仪式窗先满：停在等待室并如实说明在等真值，真值一到立即转场；
-   * - 失败：error 非空时不转场，由既有失败恢复卡接管。
+   * 转场闸门：900ms 仪式窗走满 **且** 真值就位 **且** 本地报告 ready 才转场。
+   * - 本地 JSON 先于 900ms 返回：在窗满那一瞬经共享元素转场进结果页；
+   * - 窗口先满：停在最后校准中，结果一到立即转场；
+   * - 失败：error 非空时不转场，由失败恢复卡接管。
    */
   useEffect(() => {
-    if (phase !== 'ritual' || error || !windowElapsed || !factsReady) return;
+    if (phase !== 'ritual' || error || !windowElapsed || !factsReady || !reportReady) return;
     markResultReady('astrology');
-  }, [phase, error, windowElapsed, factsReady, markResultReady]);
+  }, [phase, error, windowElapsed, factsReady, reportReady, markResultReady]);
 
   /** 相位切换时复位滚动：表单页滚到底提交后残留的 scrollTop 会把仪式摘要行与结果首屏顶出视口 */
   useEffect(() => {
@@ -400,23 +372,17 @@ export function AstrologyRitualResult() {
     preloadWheelScene();
   }, []);
 
-  /** 失败恢复：重新计算只重走已缺失的环节——真值在则只重播仪式，不在才重新请求。
-   *  step 一律回落 form：失败卡可能停在结果步，不回落则重算后 phase 仍是 result，直接跳过仪式 */
+  /** 失败恢复：单次 JSON 失败即代表没有完整结果，无论 chartFacts 是否在都整单重新提交 */
   const retry = () => {
     setTimelineStage(1);
     setWindowElapsed(false);
-    if (chartFacts) {
-      // 真值已在：只重播仪式（entryView 回到 loading，确保工作区把仪式树留在前台）
-      setWorkspaceState('astrology', {
-        step: 'form',
-        entryView: 'loading',
-        error: null,
-        errorKind: null,
-      });
-      return;
-    }
-    // 真值仍缺：由深模块自闭环发起真值重试流与历史落盘
-    void astrologySession.retryFacts(formData).catch(() => {});
+    setWorkspaceState('astrology', {
+      step: 'form',
+      entryView: 'loading',
+      error: null,
+      errorKind: null,
+    });
+    void astrologySession.submit(formData).catch(() => {});
   };
 
   /** 返回修改资料：中止在途流并回落 form，否则工作区分发仍停在结果页，按钮点了没反应 */
@@ -430,10 +396,9 @@ export function AstrologyRitualResult() {
     });
   };
 
-  /** 跳过动画：真值已就位才可直达（未就位时无结果可看，按钮置灰并给出 aria 说明）；
-   *  phase 随之变 result，进度定时器由推进 effect 的 cleanup（依赖 [phase]）自动清掉，不会重复转场 */
+  /** 跳过动画：真值与完整报告均就位才可直达（未就位时按钮置灰并给出 aria 说明） */
   const skipRitual = () => {
-    if (!factsReady) return;
+    if (!factsReady || !reportReady) return;
     markResultReady('astrology');
   };
 
@@ -511,7 +476,7 @@ export function AstrologyRitualResult() {
         /* ---------- 加载仪式相位 ---------- */
         <DestinyPageScaffold withNavOffset tone="cosmos">
           <AstrologyStarfield />
-          <div className="relative z-10 h-full min-h-0 overflow-y-auto custom-scrollbar">
+          <div data-testid="astrology-ritual" className="relative z-10 h-full min-h-0 overflow-y-auto custom-scrollbar">
             <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-5 pb-[calc(7rem+env(safe-area-inset-bottom))] pt-6 sm:px-8 xl:justify-center xl:pb-10">
               {/* 顶部：出生资料摘要行 */}
               <p className="text-center text-xs font-medium tracking-wide text-slate-500 dark:text-night-muted">
@@ -556,7 +521,7 @@ export function AstrologyRitualResult() {
                   )}
                 </div>
 
-                {/* 左列（移动端下方）：四段真实进度清单（阶段切换由上方常驻活体区宣布） */}
+                {/* 左列（移动端下方）：三段真实计算进度清单（阶段切换由上方常驻活体区宣布） */}
                 <div className="mx-auto w-full max-w-md xl:mx-0">
                   <h1 className="text-center font-heading text-xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-2xl xl:text-left">
                     正在绘制你的星盘
@@ -607,8 +572,7 @@ export function AstrologyRitualResult() {
                       );
                     })}
                   </ol>
-                  {/* 等待室：仪式窗已走满而真值未到（真实计算域慢时）——如实说明在等哪一环。
-                      解读层层不在此等待：真值锁定即转场，解读文案在结果页分区涌现（设计文档 §6.4） */}
+                  {/* 等待态：仪式窗已走满而单次结果未到——如实说明仍在整理，结果齐后立即转场 */}
                   {waitingForFacts && (
                     <p className="mt-5 text-center text-xs font-medium leading-relaxed text-indigo-600 dark:text-indigo-300 xl:text-left">
                       最后校准中…
@@ -623,13 +587,12 @@ export function AstrologyRitualResult() {
           </div>
 
           {/* 跳过动画：低调文字钮固定在右下角（移动端抬到全局底栏之上，桌面端贴视口右下）；
-              只在真值已就位时可直达——未就位时无结果可看，按钮置灰并由 aria-label 说明原因；
-              热区 ≥44px，减少动态下同样保留 */}
+              只在真值与报告都就位时可直达，热区 ≥44px */}
           <button
             type="button"
             onClick={skipRitual}
-            disabled={!factsReady}
-            aria-label={factsReady ? '跳过动画，直接查看结果' : '星盘仍在计算，稍后才能跳过动画'}
+            disabled={!factsReady || !reportReady}
+            aria-label={factsReady && reportReady ? '跳过动画，直接查看结果' : '星盘仍在计算，稍后才能跳过动画'}
             className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-20 inline-flex min-h-11 min-w-11 items-center justify-center px-3 text-xs font-medium text-day-muted transition-colors hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:pointer-events-none disabled:opacity-40 lg:bottom-6 lg:right-6 dark:text-night-faint dark:hover:text-indigo-200"
           >
             跳过动画

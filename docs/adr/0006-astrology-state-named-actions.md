@@ -51,3 +51,14 @@
 - **接口即测试面**：7 个 action 的契约测试零 mock 直断言状态迁移；`chart-request.ts` 的流消费逻辑不再夹带状态迁移规则。
 - **回潮防线**：新增数据字段写入路径时，先在 store 加具名 action，再调通用 patch 即视为违反本 ADR。
 - 已知让步：通用 `setWorkspaceState` 在类型上仍能写数据字段（未做 `Omit` 收紧），约定依赖评审维持。
+
+---
+
+## 附注（2026-12-28，依 ADR-0095 更新）
+
+星座寰宇首屏改为「本地星历排盘 + 断语库确定性合成，单次 JSON 一次性返回」（ADR-0095），原 SSE 流式分区解读链路已物理下线：
+
+- 原 7 个 action 中的 `beginAstrologyInterpretationRetry`、`applyAstrologyChartFacts`、`applyAstrologyInterpretationSection`、`settleAstrologyInterpretation` 已删除，由 `applyAstrologyResult({ chartFacts, analysis, report })` 原子落定单次 JSON 结果取代。
+- 新增/保留的具名 action：`beginAstrologySession()`（发起或整单重试首屏）、`applyAstrologyResult(...)`（结果落定并进入结果页）、`failAstrologySession(error, errorKind)`（会话失败落档）、`restoreAstrologyWorkspace({ formData, chartFacts, analysis, interpretation })`（历史恢复直达结果页），以及基于既有工作区方法的 `markResultReady('astrology')`（仪式窗口结束后且结果就绪时触发转场）。
+- 类型层面已补上 `Omit` 强制守卫：`chartFacts`、`analysis`、`interpretation` 禁止调用方通过裸 `setWorkspaceState('astrology', ...)` 写入，编译期直接报错（测试 setup 直改 store state 除外）；UI 状态字段仍走 `setWorkspaceState`。
+

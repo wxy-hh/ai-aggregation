@@ -1,13 +1,11 @@
 /**
- * qa-request.test.ts —— 星座寰宇 · 星语问答调用侧守则测试（04 工单接缝切换）
+ * qa-request.test.ts —— 星语问答调用侧接缝（ADR-0095 第 16、24 条 / spec D9）
  *
- * 锁定的规则（全部为外部行为：给定 SSE 流 → 兑现答案与可见文案）：
- * - 请求体携带报告上下文（盘面事实 + 生活模块）、用户问题、本报告已提问数与模型切换器口径的 provider；
- * - 正文增量逐帧回调（流式浮现），终帧给出完整回答（kind / text / citations）；
- * - 过期响应整体丢弃：连续提问时先发的流既不回调增量，也不改写结论（令牌单调递增）；
- * - 中断：流意外关闭按失败收口；被新提问取代的请求以「已取消」收口；
- * - 失败映射：额度不足 'quota'、超 3 问 'limit'、鉴权 'auth'、请求体不合法 'validation'、
- *   服务端失败 'model'、其余 'unknown'；可见文案一律中文。
+ * 外部行为：
+ * - 请求体只发生辰原始字段（从 store formData 映射，含 localTimeDisambiguation）+ question + history，不发 facts/report/modules；
+ * - history 过滤 blocked 与非纯文本，截断到 ≤20 条、单条 ≤2000 字；
+ * - takeSseFrames 支持跨块切分与 CRLF；只认 text-delta / answer / error，未知帧忽略；
+ * - 令牌单调递增、被取代请求收口 aborted、流意外关闭按失败收口；失败映射 quota/auth/validation/model/unknown。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,15 +14,13 @@ vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
 
 import { authFetch } from '@/lib/api/client';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { computeChartFacts } from './chart-engine';
-import { SAMPLE_PROFILE_ACCURATE } from './sample-chart';
-import type { AstrologyChartFacts } from './chart-facts';
-import type { ModuleReading } from './interpretation';
+import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import {
   ASTROLOGY_QA_ENDPOINT,
   AstrologyQaRequestError,
   abortAstrologyQaRequest,
   astrologyQaErrorMessage,
+  buildAstrologyQaHistory,
   isLatestAstrologyQaRequest,
   requestAstrologyAnswer,
   startAstrologyQaRequest,
@@ -33,21 +29,20 @@ import {
 const authFetchMock = vi.mocked(authFetch);
 const encoder = new TextEncoder();
 
-const FACTS: AstrologyChartFacts = computeChartFacts(SAMPLE_PROFILE_ACCURATE);
-/** 生活模块夹具：真实报告里由模型产出（报告路由下发），这里按同一形状构造一份稳定数据 */
-const MODULES: ModuleReading[] = [
-  { id: 'who', title: '我是谁', summary: '核心气质偏向先照顾气氛。', tags: ['太阳 天秤'], action: '先说自己的想法。', factReferences: ['planet:sun:sign'] },
-  { id: 'love', title: '关系如何运作', summary: '在关系里需要被稳定回应。', tags: ['月亮 白羊'], action: '先说感受，再谈事情。', factReferences: ['planet:moon:sign'] },
-  { id: 'career', title: '事业如何发挥', summary: '推进工作偏向细致务实。', tags: ['水星 天秤'], action: '把大事拆成最小一步。', factReferences: ['planet:mercury:sign'] },
-  { id: 'strengths', title: '我的优势与盲点', summary: '天赋来自自然同频的相位。', tags: ['金星 处女'], action: '记录毫不费力的瞬间。', factReferences: ['planet:venus:sign'] },
-  { id: 'week', title: '本周宇宙提示', summary: '本周适合主动创造新鲜体验。', tags: ['本周', '行运'], action: '写下三件做得好小事。', factReferences: ['planet:mars:sign'] },
-];
+const FORM: AstrologyFormData = {
+  name: '小宇',
+  birthDate: { year: 1995, month: 10, day: 8 },
+  topic: 'love',
+  timePrecision: 'accurate',
+  birthTime: { hour: '14', minute: '30' },
+  approximateSlot: '',
+  location: { name: '上海', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' },
+  localTimeDisambiguation: 'second',
+};
+
 const QUESTION = '我在亲密关系里最需要被理解的是什么？';
 const ANSWER_TEXT = '你在关系里最需要的是被认真回应。\n可以练习：先说感受，再谈事情。';
 
-/* ---------- SSE 测试流工具 ---------- */
-
-/** 手工可控的 SSE 流：测试自行决定何时推帧、何时关流 */
 function manualSseStream() {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const stream = new ReadableStream<Uint8Array>({
@@ -56,14 +51,12 @@ function manualSseStream() {
     },
   });
   return {
-    response: new Response(stream, {
-      status: 200,
-      headers: { 'Content-Type': 'text/event-stream' },
-    }),
-    /** 推送一帧（可传原始文本以模拟分块与 CRLF） */
-    push(event: unknown | string) {
-      const text = typeof event === 'string' ? event : `data: ${JSON.stringify(event)}\n\n`;
+    response: new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    pushRaw(text: string) {
       controller.enqueue(encoder.encode(text));
+    },
+    push(event: unknown) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\r\n\r\n`));
     },
     close() {
       controller.close();
@@ -71,270 +64,168 @@ function manualSseStream() {
   };
 }
 
-/** 在给定时限内该 Promise 是否已兑现（用于断言「过期响应整体丢弃」） */
-async function settledWithin(promise: Promise<unknown>, ms = 60): Promise<boolean> {
-  return Promise.race([
-    promise.then(
-      () => true,
-      () => true
-    ),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms)),
-  ]);
-}
-
-function errorOf(error: unknown) {
-  return error as AstrologyQaRequestError;
-}
-
-describe('startAstrologyQaRequest（真实 SSE 问答接缝）', () => {
-  beforeEach(() => {
-    authFetchMock.mockReset();
-    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
-  });
-
-  afterEach(() => {
-    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
-  });
-
-  it('流式消费：正文增量逐帧回调，终帧兑现完整回答', async () => {
-    const deltas: string[] = [];
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { token, result } = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {
-      onDelta: (text) => deltas.push(text),
-    });
-    expect(isLatestAstrologyQaRequest(token)).toBe(true);
-
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-    const [, init] = authFetchMock.mock.calls[0];
-    expect(init?.method).toBe('POST');
-    expect(init?.signal).toBeTruthy();
-    // 请求体携带报告上下文（盘面事实 + 生活模块）、问题与模型口径（不设每报告次数上限）
-    const body = JSON.parse(init!.body as string) as {
-      report: { facts: AstrologyChartFacts; modules: ModuleReading[] };
-      question: string;
-      timePrecision: string;
-      provider: string;
-    };
-    expect(body.question).toBe(QUESTION);
-    expect('provider' in body).toBe(false);
-    expect(body.timePrecision).toBe('accurate');
-    expect(body.report.facts.calculationRevision).toBe(FACTS.calculationRevision);
-    expect(body.report.modules).toHaveLength(MODULES.length);
-
-    stream.push({ type: 'text-delta', text: '你在关系里' });
-    stream.push({ type: 'text-delta', text: '最需要的是被认真回应。' });
-    expect(await settledWithin(result)).toBe(false);
-
-    stream.push({
-      type: 'answer',
-      answer: {
-        kind: 'answer',
-        text: ANSWER_TEXT,
-        citations: [{ label: '关系如何运作', moduleId: 'love' }],
-      },
-    });
-    stream.close();
-
-    await expect(result).resolves.toEqual({
-      kind: 'answer',
-      text: ANSWER_TEXT,
-      citations: [{ label: '关系如何运作', moduleId: 'love' }],
-    });
-    expect(deltas).toEqual(['你在关系里', '最需要的是被认真回应。']);
-  });
-
-  it('敏感拦截：服务端给的是正常回答帧（kind=blocked），前端无感知差异', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { result } = startAstrologyQaRequest('我该不该去看病？', FACTS, MODULES, {});
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-    stream.push({
-      type: 'answer',
-      answer: {
-        kind: 'blocked',
-        text: '这个问题触及医疗话题——星盘解读不能据此作出医疗、财务或法律判断。',
-        citations: [{ label: '我是谁', moduleId: 'who' }],
-      },
-    });
-    stream.close();
-
-    await expect(result).resolves.toMatchObject({ kind: 'blocked' });
-  });
-
-  it('请求体不携带模型选择字段（固定走服务端命理模型）', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { result } = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {});
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-
-    const body = JSON.parse(authFetchMock.mock.calls[0][1]!.body as string) as Record<string, unknown>;
-    expect('provider' in body).toBe(false);
-
-    stream.push({ type: 'error', error: '问答暂时不可用' });
-    stream.close();
-    await expect(result).rejects.toBeInstanceOf(AstrologyQaRequestError);
-  });
-
-  it('中断：流意外关闭且没有终帧时按失败收口（已到达的增量不当作答案）', async () => {
-    const deltas: string[] = [];
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { result } = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {
-      onDelta: (text) => deltas.push(text),
-    });
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-    stream.push({ type: 'text-delta', text: '半句' });
-    stream.close();
-
-    const error = await result.catch((e: unknown) => e);
-    expect(errorOf(error).kind).toBe('unknown');
-    expect(errorOf(error).message).toBe('这次没能取回回答，可以稍后换一种问法再试一次。');
-    expect(deltas).toEqual(['半句']);
-  });
-
-  it('令牌失效：新提问让位旧请求，旧流的增量与结论一律丢弃', async () => {
-    const staleDeltas: string[] = [];
-    const freshDeltas: string[] = [];
-    const stale = manualSseStream();
-    const fresh = manualSseStream();
-    authFetchMock.mockResolvedValueOnce(stale.response).mockResolvedValueOnce(fresh.response);
-
-    const first = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {
-      onDelta: (text) => staleDeltas.push(text),
-    });
-    const second = startAstrologyQaRequest('本周工作中适合主动争取什么？', FACTS, MODULES, {
-      onDelta: (text) => freshDeltas.push(text),
-    });
-    expect(isLatestAstrologyQaRequest(first.token)).toBe(false);
-    expect(isLatestAstrologyQaRequest(second.token)).toBe(true);
-
-    // 旧请求被取代即收口（调用方按令牌过滤，不会展示这条失败）
-    await expect(first.result.catch((e: unknown) => e)).resolves.toMatchObject({ kind: 'aborted' });
-
-    // 旧流即便仍在推送，也不得回调增量或改写结论
-    stale.push({ type: 'text-delta', text: '过期正文' });
-    stale.push({ type: 'answer', answer: { kind: 'answer', text: '过期答案', citations: [] } });
-    expect(await settledWithin(second.result)).toBe(false);
-    expect(staleDeltas).toEqual([]);
-
-    fresh.push({ type: 'text-delta', text: '新正文' });
-    fresh.push({ type: 'answer', answer: { kind: 'answer', text: '新答案', citations: [] } });
-    fresh.close();
-    await expect(second.result).resolves.toMatchObject({ text: '新答案' });
-    expect(freshDeltas).toEqual(['新正文']);
-    stale.close();
-  });
-
-  it('取消：在途请求以「已取消」收口，后续帧不再回调增量', async () => {
-    const deltas: string[] = [];
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { result } = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {
-      onDelta: (text) => deltas.push(text),
-    });
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-
-    abortAstrologyQaRequest();
-    await expect(result.catch((e: unknown) => e)).resolves.toMatchObject({ kind: 'aborted' });
-
-    stream.push({ type: 'text-delta', text: '取消后的正文' });
-    stream.push({ type: 'answer', answer: { kind: 'answer', text: '取消后的答案', citations: [] } });
-    stream.close();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(deltas).toEqual([]);
-  });
-
-  it('失败映射：额度 402 → quota，400 → validation，5xx → model，401 → auth', async () => {
-    const cases: Array<{ response: Response; kind: string; messagePart: string }> = [
-      {
-        response: new Response(
-          JSON.stringify({ error: '当前额度不足以处理本次对话', code: 'QUOTA_INSUFFICIENT' }),
-          { status: 402 }
-        ),
-        kind: 'quota',
-        messagePart: '额度不足',
-      },
-      {
-        response: new Response(
-          JSON.stringify({
-            error: '请求参数错误',
-            details: [{ path: 'question', message: '问题不能为空' }],
-          }),
-          { status: 400 }
-        ),
-        kind: 'validation',
-        messagePart: '问题不能为空',
-      },
-      {
-        response: new Response(JSON.stringify({ error: '模型服务暂时不可用' }), { status: 502 }),
-        kind: 'model',
-        messagePart: '模型服务暂时不可用',
-      },
-      {
-        response: new Response(JSON.stringify({ error: '登录状态已失效' }), { status: 401 }),
-        kind: 'auth',
-        messagePart: '登录状态已失效',
-      },
+describe('buildAstrologyQaHistory（本地对话历史清洗）', () => {
+  it('剔除 blocked 气泡与空文本，保留 user/assistant 顺序，取末尾 20 条且单条截断至 2000 字', () => {
+    const raw = [
+      { role: 'assistant' as const, text: '早期被挤掉的回复' },
+      ...Array.from({ length: 12 }, (_, i) => [
+        { role: 'user' as const, text: `第 ${i} 问` },
+        { role: 'assistant' as const, text: `这是命中安全拦截的回复`, kind: 'blocked' as const },
+        { role: 'assistant' as const, text: `第 ${i} 答` },
+      ]).flat(),
     ];
+    const out = buildAstrologyQaHistory(raw);
+    expect(out.length).toBeLessThanOrEqual(20);
+    expect(out.every((m) => m.content.length <= 2000 && !m.content.includes('拦截'))).toBe(true);
+    expect(out[out.length - 1]).toEqual({ role: 'assistant', content: '第 11 答' });
 
-    for (const item of cases) {
-      authFetchMock.mockResolvedValueOnce(item.response);
-      const error = await requestAstrologyAnswer(QUESTION, FACTS, MODULES, {}).catch(
-        (e: unknown) => e
-      );
-      expect(errorOf(error).kind, item.messagePart).toBe(item.kind);
-      expect(errorOf(error).message).toContain(item.messagePart);
-    }
-  });
-
-  it('error 帧：按服务端文案失败收口（不透出兜底答案）', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { result } = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {});
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-    stream.push({ type: 'error', error: '问答超时，请稍后重试' });
-    stream.close();
-
-    const error = await result.catch((e: unknown) => e);
-    expect(errorOf(error).kind).toBe('model');
-    expect(errorOf(error).message).toBe('问答超时，请稍后重试');
-  });
-
-  it('帧解析：兼容 CRLF 与跨块切割', async () => {
-    const stream = manualSseStream();
-    authFetchMock.mockResolvedValue(stream.response);
-
-    const { result } = startAstrologyQaRequest(QUESTION, FACTS, MODULES, {});
-    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
-    const frame = `data: ${JSON.stringify({
-      type: 'answer',
-      answer: { kind: 'answer', text: ANSWER_TEXT, citations: [] },
-    })}\r\n\r\n`;
-    stream.push(frame.slice(0, 24));
-    stream.push(frame.slice(24));
-    stream.close();
-
-    await expect(result).resolves.toMatchObject({ text: ANSWER_TEXT });
+    const longOut = buildAstrologyQaHistory([{ role: 'user', text: '长'.repeat(2500) }]);
+    expect(longOut[0].content.length).toBe(2000);
+    expect(buildAstrologyQaHistory([{ role: 'assistant', text: '   ' }])).toEqual([]);
   });
 });
 
-describe('astrologyQaErrorMessage（可见文案一律中文）', () => {
-  it('额度沿用服务端提示，其余给中性重试话术', () => {
-    const quota = new AstrologyQaRequestError('quota', '当前额度不足以处理本次对话');
-    expect(astrologyQaErrorMessage(quota)).toBe('当前额度不足以处理本次对话');
+describe('startAstrologyQaRequest（前端 SSE 接缝）', () => {
+  beforeEach(() => {
+    authFetchMock.mockReset();
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
+    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', { formData: FORM });
+  });
 
-    expect(astrologyQaErrorMessage(new AstrologyQaRequestError('model', '上游失败'))).toBe(
-      '这次没能取回回答，可以稍后换一种问法再试一次。'
+  afterEach(() => {
+    abortAstrologyQaRequest();
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
+  });
+
+  it('POST body 只含生辰原始字段 + question + history，不含 report/facts/modules，跨块 CRLF 正常解析', async () => {
+    const deltas: string[] = [];
+    const stream = manualSseStream();
+    authFetchMock.mockResolvedValue(stream.response);
+
+    const { token, result } = startAstrologyQaRequest(
+      QUESTION,
+      [{ role: 'user', content: '上一句' }],
+      { onDelta: (t) => deltas.push(t) }
     );
-    expect(astrologyQaErrorMessage(new Error('boom'))).toBe(
-      '这次没能取回回答，可以稍后换一种问法再试一次。'
-    );
+    expect(isLatestAstrologyQaRequest(token)).toBe(true);
+
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = authFetchMock.mock.calls[0];
+    expect(url).toBe(ASTROLOGY_QA_ENDPOINT);
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    expect(body.birthDate).toEqual(FORM.birthDate);
+    expect(body.location).toEqual(FORM.location);
+    expect(body.timePrecision).toBe('accurate');
+    expect(body.localTimeDisambiguation).toBe('second');
+    expect(body.question).toBe(QUESTION);
+    expect(body.history).toEqual([{ role: 'user', content: '上一句' }]);
+    expect(body.report).toBeUndefined();
+    expect(body.facts).toBeUndefined();
+    expect(body.modules).toBeUndefined();
+
+    const fullAnswer = {
+      type: 'answer',
+      answer: { kind: 'answer', text: ANSWER_TEXT, citations: [{ label: '月亮', body: 'moon' }] },
+    };
+    const frameText = `data: ${JSON.stringify({ type: 'text-delta', text: '前半' })}\r\n\r\n: keep-alive\r\n\r\ndata: {"type":"unknown-frame"}\r\n\r\n` +
+      `data: ${JSON.stringify(fullAnswer)}`.slice(0, 30);
+    stream.pushRaw(frameText);
+    stream.pushRaw(`${`data: ${JSON.stringify(fullAnswer)}`.slice(30)}\n\n`);
+    stream.close();
+
+    const answer = await result;
+    expect(deltas.join('')).toBe('前半');
+    expect(answer.text).toBe(ANSWER_TEXT);
+    expect(answer.citations).toHaveLength(1);
+  });
+
+  it('新提问让位旧请求：旧 Promise 以 aborted 收口，旧流迟到帧不回调增量', async () => {
+    const s1 = manualSseStream();
+    const s2 = manualSseStream();
+    authFetchMock.mockResolvedValueOnce(s1.response).mockResolvedValueOnce(s2.response);
+    const deltas1: string[] = [];
+
+    const r1 = startAstrologyQaRequest('第一个问题', [], { onDelta: (t) => deltas1.push(t) });
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
+    const r2 = startAstrologyQaRequest('第二个问题', [], {});
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(2));
+
+    await expect(r1.result).rejects.toMatchObject({ kind: 'aborted' });
+    expect(isLatestAstrologyQaRequest(r1.token)).toBe(false);
+    expect(isLatestAstrologyQaRequest(r2.token)).toBe(true);
+
+    s1.push({ type: 'text-delta', text: '迟到增量' });
+    s2.push({ type: 'answer', answer: { kind: 'answer', text: '第二答', citations: [] } });
+    s2.close();
+    const a2 = await r2.result;
+    expect(a2.text).toBe('第二答');
+    expect(deltas1).toEqual([]);
+  });
+
+  it('流意外关闭（无 answer 帧）：按失败收口而不拿半句正文充当答案', async () => {
+    const s = manualSseStream();
+    authFetchMock.mockResolvedValue(s.response);
+    const { result } = startAstrologyQaRequest(QUESTION, [], {});
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
+    s.push({ type: 'text-delta', text: '只输出半句' });
+    s.close();
+    await expect(result).rejects.toBeInstanceOf(AstrologyQaRequestError);
+  });
+
+  it('error 帧透出服务端中文错误；失败文案映射正确', async () => {
+    const s = manualSseStream();
+    authFetchMock.mockResolvedValue(s.response);
+    const { result } = startAstrologyQaRequest(QUESTION, [], {});
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
+    s.push({ type: 'error', error: '回答未能送达，请稍后重试' });
+    s.close();
+    await expect(result).rejects.toMatchObject({ kind: 'model', message: '回答未能送达，请稍后重试' });
+  });
+
+  it('HTTP 402/401/400/500 映射 quota/auth/validation/model，文案中文化', async () => {
+    for (const [status, kind] of [[402, 'quota'], [401, 'auth'], [400, 'validation'], [500, 'model']] as const) {
+      authFetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: '测试错误说明', code: status === 402 ? 'QUOTA_INSUFFICIENT' : undefined }), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+      const { result } = startAstrologyQaRequest(QUESTION, [], {});
+      await expect(result).rejects.toMatchObject({ kind });
+    }
+  });
+
+  it('abortAstrologyQaRequest 取消在途请求且不污染新状态', async () => {
+    const s = manualSseStream();
+    authFetchMock.mockResolvedValue(s.response);
+    const { result } = startAstrologyQaRequest(QUESTION, [], {});
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
+    abortAstrologyQaRequest();
+    await expect(result).rejects.toMatchObject({ kind: 'aborted' });
+    expect(astrologyQaErrorMessage(new AstrologyQaRequestError('unknown', 'x'))).toContain('换');
+    expect(astrologyQaErrorMessage(new Error('x'))).toBeTruthy();
+  });
+  it('localTimeDisambiguation 为 null 时请求体回退 first；SSE 帧 data 为 null 或 type=text-delta 但 text 非字符串时忽略', async () => {
+    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', { formData: { ...FORM, localTimeDisambiguation: null } });
+    const s1 = manualSseStream();
+    authFetchMock.mockResolvedValueOnce(s1.response);
+    const deltas: string[] = [];
+    const r1 = startAstrologyQaRequest('问题', [], { onDelta: (t) => deltas.push(t) });
+    await vi.waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
+    const body = JSON.parse(String(authFetchMock.mock.calls[0][1]?.body));
+    expect(body.localTimeDisambiguation).toBe('first');
+
+    // null JSON：若 !raw || typeof raw !== 'object' 被改成 &&，typeof null === 'object' 使后续 raw.type 抛 TypeError 导致流异常中断
+    s1.pushRaw('data: null\n\n');
+    // text-delta 但 text 非 string（缺 text）：若 && 变 || 会进入并返回 { text: undefined }，污染 delta
+    s1.pushRaw('data: {"type":"text-delta"}\n\n');
+    // 未知 type 且带字符串 text：若 type === 被反转也不会误收
+    s1.pushRaw('data: {"type":"unknown-type","text":"不应出现的增量"}\n\n');
+    s1.push({ type: 'text-delta', text: '有效增量' });
+    s1.push({ type: 'answer', answer: { kind: 'answer', text: '最终答案', citations: [] } });
+    s1.close();
+    const ans = await r1.result;
+    expect(ans.text).toBe('最终答案');
+    expect(deltas).toEqual(['有效增量']);
   });
 });

@@ -22,6 +22,7 @@ import type {
   TransitFact,
   ZodiacSign,
 } from './chart-facts';
+import type { AstrologyChartAnalysis } from './chart-analysis';
 import { ASPECT_CN, PLANET_CN } from './zh-names';
 
 /* ---------- 基础映射（展示层白话词汇，事实层只存代码标识） ---------- */
@@ -148,7 +149,7 @@ export const ASCENDANT_READINGS: Record<ZodiacSign, ElementReading> = {
   virgo: { plain: '你看起来干练、细致、井井有条。', action: '练习让别人看到你手忙脚乱的一面，那也很可爱。' },
   libra: { plain: '你举止得体、好相处，容易给人留下好印象。', action: '练习不怕破坏气氛，说出那个不同的意见。' },
   scorpio: { plain: '你的气场偏冷静神秘，让人觉得你有故事。', action: '练习在想靠近的人面前，主动递一个台阶。' },
-  sagittarius: { plain: '你显得开朗、直率，像永远有下一站。', action: '练习让别人看到你也有安静下来的时候。' },
+  sagittarius: { plain: '你显得开朗、直率，像总有下一站要去。', action: '练习让别人看到你也有安静下来的时候。' },
   capricorn: { plain: '你给人成熟、靠谱的第一印象，像天生的大人。', action: '练习偶尔示弱，真正的关系从麻烦彼此开始。' },
   aquarius: { plain: '你看起来有点特别、有点距离，不容易被归类。', action: '练习在想融入时，先给一个微笑而不是观点。' },
   pisces: { plain: '你给人柔软、温和、有点梦幻的感觉。', action: '练习在被误解成好欺负时，清楚地说一次「不」。' },
@@ -252,7 +253,7 @@ export function transitRefKey(t: Pick<TransitFact, 'transitingBody' | 'aspect' |
  */
 export function buildFactReferenceKeys(
   facts: AstrologyChartFacts,
-  options: { transitRefKeys?: string[] } = {}
+  options: { transitRefKeys?: string[]; analysis?: AstrologyChartAnalysis | null } = {}
 ): string[] {
   const keys: string[] = [];
   for (const placement of facts.planets) {
@@ -263,9 +264,70 @@ export function buildFactReferenceKeys(
   if (facts.angles.ascendant.sign) keys.push('angle:ascendant:sign');
   if (facts.angles.midheaven.sign) keys.push('angle:midheaven:sign');
   for (const house of facts.houses) keys.push(`house:${house.number}`);
+
+  // 补充星点：星座稳定非空才登记落座键
+  if (facts.extraPoints) {
+    for (const id of ['chiron', 'northNode', 'southNode'] as const) {
+      const pt = facts.extraPoints[id];
+      if (pt && pt.sign !== null) {
+        keys.push(`point:${id}:sign`);
+        if (pt.retrograde === true) keys.push(`point:${id}:retrograde`);
+      }
+    }
+  }
+
+  // 宫主星引用键（须宫位存在、宫头稳定且宫主星落座稳定非空，避免 unknown 泄露宫位信息）
+  const rulerKey = (tag: string, houseNumber: number): void => {
+    const house = facts.houses.find((h) => h.number === houseNumber);
+    if (!house || house.stability !== 'stable') return;
+    const rulerMap: Record<ZodiacSign, PlanetBody> = {
+      aries: 'mars',
+      scorpio: 'mars',
+      taurus: 'venus',
+      libra: 'venus',
+      gemini: 'mercury',
+      virgo: 'mercury',
+      cancer: 'moon',
+      leo: 'sun',
+      sagittarius: 'jupiter',
+      pisces: 'jupiter',
+      capricorn: 'saturn',
+      aquarius: 'saturn',
+    };
+    const ruler = rulerMap[house.sign];
+    const placement = facts.planets.find((p) => p.body === ruler);
+    if (placement?.sign) keys.push(`ruler:${tag}`);
+  };
+  if (facts.houses.length > 0) {
+    rulerKey('ascendant', 1);
+    rulerKey('7', 7);
+    rulerKey('10', 10);
+  }
+
   for (const aspect of stableAspectsDesc(facts)) keys.push(aspectRefKey(aspect));
+  if (options.analysis) {
+    for (const p of options.analysis.patterns) keys.push(p.id);
+  }
   for (const ref of options.transitRefKeys ?? []) keys.push(ref);
-  return keys;
+  return Array.from(new Set(keys));
+}
+
+/** 纯函数引用守卫：剔除不在当前盘面白名单中的引用键，并按原顺序去重 */
+export function filterAllowedFactReferences(
+  refs: string[],
+  facts: AstrologyChartFacts,
+  options: { transitRefKeys?: string[]; analysis?: AstrologyChartAnalysis | null } = {}
+): string[] {
+  const allowed = new Set(buildFactReferenceKeys(facts, options));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const ref of refs) {
+    if (allowed.has(ref) && !seen.has(ref)) {
+      seen.add(ref);
+      out.push(ref);
+    }
+  }
+  return out;
 }
 
 /* ---------- 模块排序与反向定位（消费方共用） ---------- */
@@ -305,9 +367,9 @@ export function orderModulesByTopic(modules: ModuleReading[], priority: ModuleId
   return [modules[idx], ...modules.slice(0, idx), ...modules.slice(idx + 1)];
 }
 
-/* ---------- 报告分区（服务端流式推送的形状，协议见 ./report-events.ts） ---------- */
+/* ---------- 报告四分区契约（首屏由 local-report.ts 本地确定性生成） ---------- */
 
-/** modules 分区（模型产出；week 模块的三角由系统组装，见 attachWeeklyGuidance） */
+/** modules 分区（生活模块阅读卡；week 模块可携带行动三角） */
 export type AstrologyModulesSection = ModuleReading[];
 
 /** 关键相位三段式文案（模型产出；与真值相位按 refKey 合并渲染） */
@@ -323,8 +385,8 @@ export interface AstrologyKeyAspectCopy {
 
 /**
  * transits 分区：本周行运与关键相位。
- * weekRange / transitNote 由服务端按筛后行运确定性生成，opportunity/caution/action 与
- * keyAspects 由模型基于筛后行运与稳定相位产出（模型不得引用被筛掉的行运）。
+ * v2 首屏恒为非 null 对象：weekRange / transitNote 由服务端确定性生成；无行运时
+ * opportunity/caution/action 与 transitReferences 为空，keyAspects 仍独立由稳定相位词典生成。
  */
 export interface AstrologyTransitsSection {
   weekRange: string;

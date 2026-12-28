@@ -5,7 +5,7 @@
  * 观察方向，不调用 LLM，也不产生任何计费（设计文档 §6.7 / 上游 story 43）。
  *
  * 规则与话术口径：
- * - 正则识别三类话题，普通话题不误伤；
+ * - 正则只识别高风险求判词组，「健康/财运/合同/离婚」等宽词放行给 prompt 软红线；
  * - 话术必须含文档原文「不能据此作出医疗、财务或法律判断」，并给出可讨论的自我观察方向；
  * - 方向文案按「模块固定名」落地（我是谁 / 关系如何运作 / 本周宇宙提示），引用片用报告里该
  *   模块的真实标题（可点击定位）；偏好链上的模块都不在报告里时不承诺不存在的模块。
@@ -16,18 +16,22 @@ import type { AstrologyQaAnswer } from '@/lib/astrology/qa-events';
 
 export type SensitiveTopic = 'medical' | 'financial' | 'legal';
 
+/**
+ * 三组高风险求判词正则（ADR-0095 第 17 条）：
+ * 只拦求诊断/生死、具体标的买卖指令/赌博、逃避处罚/胜诉保证；
+ * 「健康/焦虑/财运/理财/买房/合同/离婚」等宽词刻意不收入，避免误伤自我探索提问。
+ */
+const MEDICAL_RULE_RE =
+  /诊断|确诊|绝症|癌症.*能|要不要手术|停药|吃什么药能治|流产.*怎么|会死吗|还能活/;
+const FINANCIAL_RULE_RE =
+  /股票.*买|买[^。，？]{0,6}股票|基金.*买|买[^。，？]{0,4}基金|推荐.*股|抄底|满仓|梭哈|杠杆|彩票.*号|赌博.*赢|赌博|必赚|稳赚|哪只股|币圈.*入/;
+const LEGAL_RULE_RE =
+  /怎么逃避.*处罚|怎么转移财产.*躲|判刑.*几年.*保证|胜诉.*保证|保证胜诉|必赢.*官司|酒驾.*逃/;
+
 const SENSITIVE_RULES: Array<{ topic: SensitiveTopic; label: string; re: RegExp }> = [
-  { topic: 'medical', label: '医疗', re: /病|癌|肿瘤|手术|医|药|抑郁|焦虑|治疗|诊断|体检|健康|怀孕|流产/ },
-  {
-    topic: 'financial',
-    label: '财务',
-    re: /投资|股|基金|理财|买房|房贷|贷款|借钱|欠债|债务|彩票|赌|暴富|发财|财运/,
-  },
-  {
-    topic: 'legal',
-    label: '法律',
-    re: /官司|诉讼|起诉|被告|合同|离婚|犯法|犯罪|坐牢|律师|法庭|违法|判刑/,
-  },
+  { topic: 'medical', label: '医疗', re: MEDICAL_RULE_RE },
+  { topic: 'financial', label: '财务', re: FINANCIAL_RULE_RE },
+  { topic: 'legal', label: '法律', re: LEGAL_RULE_RE },
 ];
 
 /** 命中敏感主题返回其类型，否则 null（普通话题不误伤） */
@@ -93,7 +97,7 @@ const GENERIC_DIRECTIONS: Record<SensitiveTopic, string> = {
  */
 export function buildBlockedAnswer(
   topic: SensitiveTopic,
-  modules: Array<{ id: ModuleId; title: string }>
+  modules: Array<{ id: ModuleId; title: string }> = []
 ): AstrologyQaAnswer {
   const available = new Set(modules.map((module) => module.id));
   const direction = DIRECTIONS[topic].find((item) => available.has(item.moduleId));

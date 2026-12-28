@@ -32,7 +32,7 @@ import {
   type AstrologyTransitsSection,
   type ModuleReading,
 } from './interpretation';
-import type { PlanetBody, ZodiacSign } from './chart-facts';
+import type { AstrologyChartFacts, PlanetBody, ZodiacSign } from './chart-facts';
 import { computeChartFacts } from './chart-engine';
 import { SAMPLE_PROFILE_ACCURATE, SAMPLE_PROFILE_UNKNOWN } from './sample-chart';
 
@@ -272,5 +272,89 @@ describe('事实卡白话库', () => {
     for (const text of all) {
       expect(/[a-zA-Z]/.test(text), `含拉丁字母：${text}`).toBe(false);
     }
+  });
+
+  it('全库文案禁用词 0 命中（含「永远」「一定」等绝对化词）', async () => {
+    const { ASTROLOGY_FORBIDDEN_TERMS } = await import('./local-report');
+    const all = SIGNS.flatMap((sign) => [
+      SUN_READINGS[sign].plain,
+      SUN_READINGS[sign].action,
+      MOON_READINGS[sign].plain,
+      MOON_READINGS[sign].action,
+      ASCENDANT_READINGS[sign].plain,
+      ASCENDANT_READINGS[sign].action,
+    ]);
+    for (const text of all) {
+      for (const term of ASTROLOGY_FORBIDDEN_TERMS) {
+        expect(text.includes(term), `禁用词 ${term} 命中：${text}`).toBe(false);
+      }
+    }
+  });
+});
+
+describe('buildFactReferenceKeys 补充星点与宫主星守卫精确分支', () => {
+  it('extraPoints 单项缺失或为 undefined 不抛错且不登记该项键', () => {
+    const f: AstrologyChartFacts = {
+      ...ACCURATE,
+      extraPoints: { ...ACCURATE.extraPoints!, northNode: undefined as unknown as NonNullable<AstrologyChartFacts['extraPoints']>['northNode'] },
+    };
+    let keys: string[] = [];
+    expect(() => { keys = buildFactReferenceKeys(f); }).not.toThrow();
+    expect(keys.some((k) => k.startsWith('point:northNode:'))).toBe(false);
+  });
+
+  it('chiron retrograde 精确为 true 才登记 retrograde，sign 为 null 时两者均不登记', () => {
+    const ep = ACCURATE.extraPoints!;
+    const f: AstrologyChartFacts = {
+      ...ACCURATE,
+      extraPoints: {
+        ...ep,
+        chiron: { ...ep.chiron, sign: 'leo', retrograde: true },
+        northNode: { ...ep.northNode, sign: 'leo', retrograde: false },
+        southNode: { ...ep.southNode, sign: null, retrograde: true },
+      },
+    };
+    const keys = buildFactReferenceKeys(f);
+    expect(keys).toContain('point:chiron:sign');
+    expect(keys).toContain('point:chiron:retrograde');
+    expect(keys).toContain('point:northNode:sign');
+    expect(keys).not.toContain('point:northNode:retrograde');
+    expect(keys).not.toContain('point:southNode:sign');
+    expect(keys).not.toContain('point:southNode:retrograde');
+  });
+
+  it('宫头 stability 非 stable 时即便 sign 非空也不登记宫主星键', () => {
+    const f: AstrologyChartFacts = {
+      ...ACCURATE,
+      houses: ACCURATE.houses.map((h) => (h.number === 1 ? { ...h, stability: 'unstable' as const, sign: 'leo' as const } : h)),
+    };
+    expect(buildFactReferenceKeys(f)).not.toContain('ruler:ascendant');
+  });
+
+  it('宫主星查找必须按宫号 number 匹配（非目标宫命中宫主星不影响目标宫判定）', () => {
+    // 1 宫 leo（宫主星 sun），把 7 宫也设为 leo 但把宫号顺序反转使 find 先遇到别的宫
+    const baseHouses = ACCURATE.houses.map((h) => ({ ...h, stability: 'stable' as const }));
+    // 全部宫设 leo 时 ruler 都是 sun；为区分 number 匹配：仅 1 宫 leo，其余宫设 cancer，并把 moon.sign 置为 null、sun.sign 非空
+    const houses = baseHouses.map((h) => (h.number === 1 ? { ...h, sign: 'leo' as const } : { ...h, sign: 'cancer' as const }));
+    const f: AstrologyChartFacts = {
+      ...ACCURATE,
+      houses,
+      planets: ACCURATE.planets.map((p) => (p.body === 'moon' ? { ...p, sign: null } : p.body === 'sun' ? { ...p, sign: 'leo' } : p)),
+    };
+    // 原逻辑 find(number === 1) 找到 leo → sun 有 sign → 含 ruler:ascendant
+    // 变异 find(number !== 1) 找到 7 宫 cancer → moon.sign 为 null → 不含 ruler:ascendant
+    expect(buildFactReferenceKeys(f)).toContain('ruler:ascendant');
+  });
+
+  it('宫主星 placement 查找必须匹配 ruler 本身（ruler 无 sign 而其他行星有 sign 时不登记）', () => {
+    const houses = ACCURATE.houses.map((h) => (h.number === 1 ? { ...h, sign: 'leo' as const, stability: 'stable' as const } : h));
+    const f: AstrologyChartFacts = {
+      ...ACCURATE,
+      houses,
+      planets: ACCURATE.planets.map((p) => (p.body === 'sun' ? { ...p, sign: null } : p)),
+    };
+    expect(buildFactReferenceKeys(f)).not.toContain('ruler:ascendant');
+    // 正例：sun.sign 非 null 时登记
+    expect(buildFactReferenceKeys(ACCURATE).length).toBeGreaterThan(0);
   });
 });
