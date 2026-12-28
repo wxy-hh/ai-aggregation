@@ -38,6 +38,9 @@ export interface Attachment {
   sourceId?: string;
 }
 
+// 消息交付终态（工单 02 / ADR-0106）：显式区分完整、未完成、已请求停止与服务端确认停止
+export type MessageDeliveryState = 'complete' | 'incomplete' | 'stop_requested' | 'stopped';
+
 // 运行时消息类型（本地快照的完整形态）
 export interface Message {
   id: string; // 消息唯一标识
@@ -46,7 +49,8 @@ export interface Message {
   provider?: ProviderName; // 产出本条消息的模型提供商（用于跨模式/切模型后头像对齐）
   model?: string; // 产出本条消息的模型名称
   isStreaming?: boolean; // 是否正在流式传输（AI回复时为 true）
-  stopped?: boolean; // 是否被用户/隐式中止（保留部分内容时标记）
+  stopped?: boolean; // 是否被用户/隐式中止（保留部分内容时标记，兼容老数据）
+  deliveryState?: MessageDeliveryState; // 交付终态：完整 / 未完成 / 已请求停止 / 已停止
   failed?: boolean; // 生成失败但保留了部分内容（流中途错误）
   truncationWarning?: string; // 回答可能被截断时的提示
   usage?: ChatStreamUsage; // 本次对话的 Token 消耗统计（done 帧携带）
@@ -85,11 +89,11 @@ export interface Message {
 }
 
 /**
- * 历史归档消息：归档快照的字段契约。
+ * 历史归档消息：归档快照的字段契约 (ADR-0046 / ADR-0106)。
  *
- * 只保留正文、工具调用记录、计划、审批与工具产出附件；
- * 用户上传附件原文（base64）、过程旁白、推理内容、用量、引用与产物关联
- * 刻意不入历史，避免撑爆本地存储，也避免历史唤起补造运行时才有的关联。
+ * 保留正文、清理原文后的工具调用记录、最小引用定位映射、计划、审批与工具产出附件；
+ * 用户上传附件原文（base64）、过程旁白、推理内容、用量、引用原文副本与产物关联
+ * 刻意不入历史，避免撑爆本地存储，也防止已删资料原文从历史恢复中泄露。
  */
 export interface ArchivedMessage {
   role: 'user' | 'assistant' | 'system';
@@ -97,6 +101,7 @@ export interface ArchivedMessage {
   provider?: ProviderName;
   model?: string;
   toolCalls?: ToolCallRecord[];
+  citations?: Record<number, CitationAnchor>;
   plan?: AgentPlan;
   approval?: MessageApproval;
   attachments?: Attachment[];

@@ -90,4 +90,74 @@ describe('GET /api/agent-runs (ADR-0015 / 工单 02)', () => {
       },
     });
   });
+
+  it('读取历史运行记录时剥离 toolCalls 中保存的引用原文副本（ADR-0106）', async () => {
+    mocks.agentRunCount.mockResolvedValueOnce(1);
+    mocks.agentRunFindMany.mockResolvedValueOnce([
+      {
+        id: 'run_legacy',
+        userId: 'u_test_1',
+        goalText: '查询报销标准',
+        steps: 2,
+        outcome: 'success',
+        quotaCost: 800,
+        durationMs: 2100,
+        createdAt: new Date(),
+        toolCalls: [
+          {
+            id: 'call_kb_1',
+            name: 'knowledge_search',
+            argsSummary: '{"query":"差旅"}',
+            status: 'success',
+            summary: '命中 1 条切片',
+            citations: {
+              1: {
+                knowledgeBaseId: 'kb-1',
+                documentId: 'doc-1',
+                documentName: '差旅制度.md',
+                documentVersion: 2,
+                chunkIndex: 1,
+                pageNumber: 3,
+                headingPath: '住宿标准',
+                snippet: '历史残留的引用原文片段',
+                content: '历史残留的切片全文',
+                fallbackSnippet: '历史残留的回退快照',
+              },
+            },
+            chunks: [
+              {
+                chunkId: 'chk-1',
+                documentId: 'doc-1',
+                documentName: '差旅制度.md',
+                documentVersion: 2,
+                chunkIndex: 1,
+                content: '历史残留的嵌套切片全文',
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    const req = new NextRequest('http://localhost:3030/api/agent-runs?page=1&limit=10');
+    const res = await GET(req);
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const call = body.data.runs[0].toolCalls[0];
+    expect(call.citations[1]).toEqual({
+      knowledgeBaseId: 'kb-1',
+      documentId: 'doc-1',
+      documentName: '差旅制度.md',
+      documentVersion: 2,
+      chunkIndex: 1,
+      pageNumber: 3,
+      headingPath: '住宿标准',
+      locatorStatus: 'verifiable',
+    });
+    expect(call.citations[1]).not.toHaveProperty('snippet');
+    expect(call.citations[1]).not.toHaveProperty('content');
+    expect(call.citations[1]).not.toHaveProperty('fallbackSnippet');
+    expect(call.chunks[0]).not.toHaveProperty('content');
+  });
 });

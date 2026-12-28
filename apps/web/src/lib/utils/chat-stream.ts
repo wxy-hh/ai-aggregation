@@ -88,7 +88,7 @@ export interface StreamChatResponseHandlers {
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
-  onDone?: (usage?: ChatStreamUsage) => void;
+  onDone?: (usage?: ChatStreamUsage, outcome?: 'success' | 'partial') => void;
 }
 
 export async function streamChatResponse(
@@ -188,8 +188,12 @@ export async function streamChatResponse(
         onToolApprovalRequest: withPet(handlers.onToolApprovalRequest),
         onRunAttached: withPet(handlers.onRunAttached),
         onWarning: withPet(handlers.onWarning),
-        onDone: withPet((usage?: ChatStreamUsage) => {
-          handlers.onDone?.(usage);
+        onDone: withPet((usage?: ChatStreamUsage, outcome?: 'success' | 'partial') => {
+          if (outcome === 'partial') {
+            handlers.onDone?.(usage, 'partial');
+          } else {
+            handlers.onDone?.(usage);
+          }
         }),
       });
     } catch (err) {
@@ -446,7 +450,7 @@ export interface ConsumeChatResponseHandlers {
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
-  onDone?: (usage?: ChatStreamUsage) => void;
+  onDone?: (usage?: ChatStreamUsage, outcome?: 'success' | 'partial') => void;
 }
 
 export async function consumeChatResponse(
@@ -569,7 +573,11 @@ export async function consumeChatResponse(
               outcome: event.outcome,
             });
           }
-          onDone?.(event.usage);
+          if (event.outcome === 'partial') {
+            onDone?.(event.usage, 'partial');
+          } else {
+            onDone?.(event.usage);
+          }
           return;
       }
     } catch (error) {
@@ -610,7 +618,9 @@ export async function consumeChatResponse(
     // 若此处静默返回，runModel 会把该请求标记为「已完成」且内容为空，
     // 表现为"调用成功但没有返回任何内容"。改为显式抛错，让上层能重试。
     if (!isDone) {
-      throw new Error('回答流被中断，未能完整接收，请重试');
+      throw Object.assign(new Error('回答流被中断，未能完整接收，请重试'), {
+        incomplete: true,
+      });
     }
   } finally {
     reader.releaseLock();

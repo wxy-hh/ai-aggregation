@@ -66,6 +66,8 @@ import { createProvider, type ProviderName } from '@repo/providers';
 import {
   getCapabilityPack,
   createArtifactStreamExtractor,
+  sanitizeCitationRecord,
+  stripToolCallCitationSnapshots,
   type AgentPlan,
   type PlanStepStatus,
   updatePlanStepStatus,
@@ -532,7 +534,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           steps: payload.abnormal
             ? roundIndex
             : roundIndex + (finalAnswerDelivered ? 0 : 1),
-          toolCalls: recordedToolCalls,
+          toolCalls: stripToolCallCitationSnapshots(recordedToolCalls),
           artifactRefs: recordedArtifactRefs,
           // 计时取整后保底 1ms：0 会被误读为「未记录耗时」（与数据库默认值 0 的失效语义碰撞）
           durationMs: Math.max(1, Math.round(performance.now() - startedAtPerf)),
@@ -1265,7 +1267,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 toolProducedOutput = true;
               }
 
-              // 推送 tool_result 事件（重复调用不带 attachment，由管道保证；携带真实耗时与引用字典）
+              // 推送 tool_result 事件（重复调用不带 attachment，由管道保证；携带真实耗时与最小定位引用字典）
+              const sanitizedCitations = sanitizeCitationRecord(outcome.citations);
               controller.enqueue(
                 encodeSseEvent({
                   type: 'tool_result',
@@ -1277,11 +1280,11 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                   ...(serverName ? { serverName } : {}),
                   ...(outcome.attachment ? { attachment: outcome.attachment } : {}),
                   ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
-                  ...(outcome.citations ? { citations: outcome.citations } : {}),
+                  ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
                 })
               );
 
-              // 记录到运行审计流水（ADR-0015 / 工单 02）
+              // 记录到运行审计流水（ADR-0015 / ADR-0106）：仅落盘最小定位信息，禁止写入原文副本
               recordedToolCalls.push({
                 id: callId,
                 name,
@@ -1291,7 +1294,7 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
                 status: outcome.ok ? 'success' : 'failed',
                 summary: outcome.summaryForDisplay,
                 ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
-                ...(outcome.citations ? { citations: outcome.citations } : {}),
+                ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
               });
 
               // 若工具产出有效附件（如生成的图片），标记为有效产出，不向工作台冗余注入 image artifact

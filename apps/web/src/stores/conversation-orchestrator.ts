@@ -360,11 +360,15 @@ const restoreHydratedMessages = (messages: Message[]): Message[] => {
     }
     // 零产出的流式/停止草稿不保留
     if (!hasRetainableContent(message)) continue;
+    const isExplicitlyStopped =
+      Boolean(message.stopped) ||
+      message.deliveryState === 'stopped' ||
+      message.deliveryState === 'stop_requested';
     restored.push({
       ...message,
       stopped: true,
-      // 有 runId 说明可能是仍在后台执行的 Agent 运行；保留待挂载标记，交给 loadConversation 自动 attach
-      ...(message.runId ? { runPending: true } : {}),
+      // 用户已主动停止的消息不再自动重连；仅未停止且带 runId 的运行保留待挂载标记，交给 loadConversation 自动挂载
+      ...(message.runId && !isExplicitlyStopped ? { runPending: true } : {}),
     });
   }
   return restored;

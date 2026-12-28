@@ -1,16 +1,16 @@
 /**
  * message-snapshots.test.ts —— 双快照转换测试
  *
- * 锁定的外部行为（ADR-0046 / 工单 04）：
- * 1. 运行时 → 本地快照：全部字段保留（推理、用量、引用、产物关联、计划、审批）；
- * 2. 运行时 → 历史归档：只保留正文、工具记录、计划、审批与工具产出附件；
- * 3. 历史归档 → 运行时：计划与审批恢复，引用与产物关联不被补造。
+ * 锁定的外部行为（ADR-0046 / ADR-0106 / 工单 04）：
+ * 1. 运行时 → 本地快照：保留全部运行时字段，但剥离 citations 与 toolCalls 中的原文副本；
+ * 2. 运行时 → 历史归档：保留正文、最小定位 citations、清理后的 toolCalls、计划、审批与工具产出附件；
+ * 3. 历史归档 → 运行时：恢复最小引用定位，位置不明标为 unverifiable，旧归档无 citations 兼容不丢正文。
  */
 
 import { describe, expect, it } from 'vitest';
 import type { AgentPlan, CitationAnchor, ToolCallRecord } from '@repo/shared';
 import type { MessageApproval } from '@/lib/agent/approval-display';
-import type { Attachment, Message } from '@/types/chat-message';
+import type { Attachment, ArchivedMessage, Message } from '@/types/chat-message';
 import {
   fromArchivedMessages,
   toArchivedMessages,
@@ -41,6 +41,27 @@ const toolCall: ToolCallRecord = {
   resultSummary: '已生成图片',
 };
 
+const ragToolCallWithSnapshot = {
+  id: 'call_kb',
+  name: 'knowledge_search',
+  argsSummary: '{"query":"退款"}',
+  status: 'success',
+  resultSummary: '命中 1 条切片',
+  citations: {
+    1: {
+      knowledgeBaseId: 'kb-1',
+      documentId: 'doc-1',
+      documentName: '退款规则.md',
+      documentVersion: 2,
+      chunkIndex: 4,
+      pageNumber: 2,
+      headingPath: '退款时效',
+      snippet: '不应落盘的退款规则原文快照',
+      content: '不应落盘的全文',
+    },
+  },
+} as unknown as ToolCallRecord;
+
 const plan = {
   id: 'plan-1',
   title: '调研计划',
@@ -63,57 +84,172 @@ const fullMessage: Message = {
   reasoningContent: '模型推理内容',
   reasoningDurationMs: 1200,
   attachments: [userAttachment, toolAttachment],
-  toolCalls: [toolCall],
+  toolCalls: [toolCall, ragToolCallWithSnapshot],
   agentNotes: [
     { id: 'note-1', content: '过程旁白', beforeCallIndex: 0 },
   ] as unknown as Message['agentNotes'],
   artifactIds: ['art-1'],
-  citations: { 1: { id: 'c1', text: '引用片段' } as unknown as CitationAnchor },
+  citations: {
+    1: {
+      knowledgeBaseId: 'kb-1',
+      documentId: 'doc-1',
+      documentName: '退款规则.md',
+      documentVersion: 2,
+      chunkIndex: 4,
+      pageNumber: 2,
+      headingPath: '退款时效',
+      snippet: '不应留在快照里的原文片段',
+      text: '旧字段原文',
+    } as unknown as CitationAnchor,
+  },
   plan,
   approval,
 };
 
 describe('双快照转换', () => {
-  it('运行时转本地快照：推理、用量、引用、产物关联、计划、审批全部保留', () => {
+  it('运行时转本地快照：保留运行时字段，同时剥离 citations 与 toolCalls 中的原文副本', () => {
     const [snapshot] = toLocalSnapshot([fullMessage]);
 
-    expect(snapshot).toEqual(fullMessage);
     expect(snapshot.reasoningContent).toBe('模型推理内容');
     expect(snapshot.usage).toEqual(fullMessage.usage);
-    expect(snapshot.citations).toEqual(fullMessage.citations);
     expect(snapshot.artifactIds).toEqual(['art-1']);
+    expect(snapshot.citations?.[1]).toEqual({
+      knowledgeBaseId: 'kb-1',
+      documentId: 'doc-1',
+      documentName: '退款规则.md',
+      documentVersion: 2,
+      chunkIndex: 4,
+      pageNumber: 2,
+      headingPath: '退款时效',
+      locatorStatus: 'verifiable',
+    });
+    expect(snapshot.citations?.[1]).not.toHaveProperty('snippet');
+    expect(snapshot.citations?.[1]).not.toHaveProperty('text');
+
+    const kbCall = snapshot.toolCalls?.[1] as unknown as { citations: Record<number, Record<string, unknown>> };
+    expect(kbCall.citations[1]).not.toHaveProperty('snippet');
+    expect(kbCall.citations[1]).not.toHaveProperty('content');
+    expect(kbCall.citations[1].locatorStatus).toBe('verifiable');
   });
 
-  it('运行时转历史归档：只保留正文、工具记录、计划、审批与工具产出附件', () => {
+  it('运行时转历史归档：保留最小引用定位并剥离工具记录与引用中的原文副本', () => {
     const [archived] = toArchivedMessages([fullMessage]);
 
     expect(archived).toEqual({
       role: 'assistant',
       content: '正文回答',
-      toolCalls: [toolCall],
+      toolCalls: [
+        toolCall,
+        {
+          id: 'call_kb',
+          name: 'knowledge_search',
+          argsSummary: '{"query":"退款"}',
+          status: 'success',
+          resultSummary: '命中 1 条切片',
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-1',
+              documentName: '退款规则.md',
+              documentVersion: 2,
+              chunkIndex: 4,
+              pageNumber: 2,
+              headingPath: '退款时效',
+              locatorStatus: 'verifiable',
+            },
+          },
+        },
+      ],
+      citations: {
+        1: {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentName: '退款规则.md',
+          documentVersion: 2,
+          chunkIndex: 4,
+          pageNumber: 2,
+          headingPath: '退款时效',
+          locatorStatus: 'verifiable',
+        },
+      },
       plan,
       approval,
       attachments: [toolAttachment],
     });
     expect(archived).not.toHaveProperty('reasoningContent');
     expect(archived).not.toHaveProperty('usage');
-    expect(archived).not.toHaveProperty('citations');
     expect(archived).not.toHaveProperty('artifactIds');
     expect(archived).not.toHaveProperty('agentNotes');
   });
 
-  it('历史归档转运行时：计划与审批恢复，引用与产物关联不被补造', () => {
-    const [archived] = toArchivedMessages([fullMessage]);
-    const [restored] = fromArchivedMessages([archived], 'conv-1');
+  it('历史归档转运行时：恢复最小引用定位，剥离存量快照原文，且不补造产物关联', () => {
+    const archivedWithLegacySnippet: ArchivedMessage = {
+      role: 'assistant',
+      content: '正文回答',
+      toolCalls: [ragToolCallWithSnapshot],
+      citations: {
+        1: {
+          documentId: 'doc-1',
+          documentName: '退款规则.md',
+          documentVersion: 2,
+          chunkIndex: 4,
+          pageNumber: 2,
+          headingPath: '退款时效',
+          snippet: '存量归档残留的原文',
+        },
+        2: {
+          documentId: '',
+          documentName: '同名文档.md',
+          documentVersion: 0,
+          chunkIndex: 0,
+          pageNumber: null,
+          headingPath: null,
+          fallbackSnippet: '无法核验的旧快照',
+        } as unknown as CitationAnchor,
+      },
+      plan,
+      approval,
+      attachments: [toolAttachment],
+    };
+
+    const [restored] = fromArchivedMessages([archivedWithLegacySnippet], 'conv-1');
 
     expect(restored.id).toBe('conv-1-msg-0');
     expect(restored.role).toBe('assistant');
     expect(restored.content).toBe('正文回答');
-    expect(restored.toolCalls).toEqual([toolCall]);
     expect(restored.plan).toEqual(plan);
     expect(restored.approval).toEqual(approval);
     expect(restored.attachments).toEqual([toolAttachment]);
-    expect(restored.citations).toBeUndefined();
     expect(restored.artifactIds).toBeUndefined();
+
+    expect(restored.citations?.[1]).toEqual({
+      documentId: 'doc-1',
+      documentName: '退款规则.md',
+      documentVersion: 2,
+      chunkIndex: 4,
+      pageNumber: 2,
+      headingPath: '退款时效',
+      locatorStatus: 'verifiable',
+    });
+    expect(restored.citations?.[1]).not.toHaveProperty('snippet');
+    expect(restored.citations?.[2]?.locatorStatus).toBe('unverifiable');
+    expect(restored.citations?.[2]).not.toHaveProperty('fallbackSnippet');
+
+    const kbCall = restored.toolCalls?.[0] as unknown as { citations: Record<number, Record<string, unknown>> };
+    expect(kbCall.citations[1]).not.toHaveProperty('snippet');
+    expect(kbCall.citations[1]).not.toHaveProperty('content');
+  });
+
+  it('旧归档缺少 citations 时不报错且完整保留旧回答正文', () => {
+    const legacyArchived: ArchivedMessage = {
+      role: 'assistant',
+      content: '这是一段旧归档的普通回答正文',
+    };
+
+    const [restored] = fromArchivedMessages([legacyArchived], 'conv-legacy');
+
+    expect(restored.id).toBe('conv-legacy-msg-0');
+    expect(restored.content).toBe('这是一段旧归档的普通回答正文');
+    expect(restored.citations).toBeUndefined();
   });
 });

@@ -9,7 +9,14 @@
  */
 
 /**
- * 结构化引用来源物理锚点 (ADR-0025 / KB-CHAT-CITE)
+ * 引用最小定位可核验状态 (ADR-0106)
+ * - verifiable：具备文档标识、合法正整数版本及可用位置信息，可联网核验
+ * - unverifiable：缺少必要标识、合法正整数版本或可用位置信息，不得以同名文档替代
+ */
+export type CitationLocatorStatus = 'verifiable' | 'unverifiable';
+
+/**
+ * 结构化引用来源物理锚点 (ADR-0025 / ADR-0106)
  */
 export interface CitationAnchor {
   /** 知识库唯一标识（可选，历史消息可能缺失） */
@@ -26,8 +33,154 @@ export interface CitationAnchor {
   headingPath: string | null;
   /** 切片在文档中的全局序号 (0-based) */
   chunkIndex: number;
-  /** 切片上下文纯文本摘要快照（按场景截取：普通检索 300 字符，通读模式 100 字符） */
+  /** 定位可核验状态（ADR-0106） */
+  locatorStatus?: CitationLocatorStatus;
+  /** 已废弃：切片摘要快照，仅作存量类型兼容；经剥离工具处理后会彻底移除 (ADR-0106) */
   snippet?: string;
+}
+
+/** 禁止出现在持久化、流事件、运行审计与快照中的引用原文副本字段清单 */
+const CITATION_SNAPSHOT_FIELDS: ReadonlySet<string> = new Set([
+  'content',
+  'snippet',
+  'text',
+  'rawText',
+  'fallbackSnippet',
+  'excerpt',
+  'quote',
+]);
+
+/** 判断文档版本是否为合法正整数 */
+function isValidDocumentVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
+
+/** 判断引用锚点是否具备可核验的最小位置信息 */
+function hasUsableLocation(anchor: {
+  chunkIndex: number;
+  pageNumber: number | null;
+  headingPath: string | null;
+}): boolean {
+  const hasChunkIndex = Number.isInteger(anchor.chunkIndex) && anchor.chunkIndex >= 0;
+  const hasPageNumber = typeof anchor.pageNumber === 'number' && Number.isInteger(anchor.pageNumber) && anchor.pageNumber > 0;
+  const hasHeadingPath = typeof anchor.headingPath === 'string' && anchor.headingPath.trim().length > 0;
+  return hasChunkIndex || hasPageNumber || hasHeadingPath;
+}
+
+/**
+ * 清理单条引用锚点：仅保留最小必要定位字段，显式移除一切原文副本字段 (ADR-0106)
+ */
+export function sanitizeCitationAnchor(anchor: unknown): CitationAnchor {
+  const raw = (anchor && typeof anchor === 'object' ? anchor : {}) as Record<string, unknown>;
+  const knowledgeBaseId =
+    typeof raw.knowledgeBaseId === 'string' && raw.knowledgeBaseId.trim()
+      ? raw.knowledgeBaseId
+      : undefined;
+  const documentId = typeof raw.documentId === 'string' ? raw.documentId : '';
+  const documentName = typeof raw.documentName === 'string' ? raw.documentName : '';
+  const documentVersion = typeof raw.documentVersion === 'number' ? raw.documentVersion : 0;
+  const chunkIndex =
+    typeof raw.chunkIndex === 'number' && Number.isInteger(raw.chunkIndex) ? raw.chunkIndex : -1;
+  const pageNumber =
+    typeof raw.pageNumber === 'number' && Number.isFinite(raw.pageNumber) ? raw.pageNumber : null;
+  const headingPath = typeof raw.headingPath === 'string' ? raw.headingPath : null;
+
+  const isVerifiable =
+    raw.locatorStatus !== 'unverifiable' &&
+    documentId.trim().length > 0 &&
+    isValidDocumentVersion(documentVersion) &&
+    hasUsableLocation({ chunkIndex, pageNumber, headingPath });
+
+  return {
+    ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
+    documentId,
+    documentName,
+    documentVersion,
+    chunkIndex,
+    pageNumber,
+    headingPath,
+    locatorStatus: isVerifiable ? 'verifiable' : 'unverifiable',
+  };
+}
+
+/**
+ * 批量清理消息级或事件级引用字典（不可变，不修改原对象）
+ */
+export function sanitizeCitationRecord<T extends Record<string | number, unknown>>(
+  record: T | undefined | null
+): Record<number, CitationAnchor> | undefined {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) {
+    return undefined;
+  }
+  const result: Record<number, CitationAnchor> = {};
+  let hasEntry = false;
+  for (const [key, value] of Object.entries(record)) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || !value || typeof value !== 'object') {
+      continue;
+    }
+    result[idx] = sanitizeCitationAnchor(value);
+    hasEntry = true;
+  }
+  return hasEntry ? result : undefined;
+}
+
+/** 判断未知值是否为引用快照相关的对象 */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 递归不可变剥离任意对象中的引用快照原文字段 */
+function stripNestedCitationValue(value: unknown, insideCitationContext: boolean): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripNestedCitationValue(item, insideCitationContext));
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+
+  const next: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === 'citations') {
+      const sanitized = isPlainObject(entry) ? sanitizeCitationRecord(entry) : undefined;
+      if (sanitized) {
+        next[key] = sanitized;
+      }
+      continue;
+    }
+
+    if (key === 'chunks' && Array.isArray(entry)) {
+      next[key] = entry.map((chunk) => stripNestedCitationValue(chunk, true));
+      continue;
+    }
+
+    if (key === 'citationAnchor' && isPlainObject(entry)) {
+      next[key] = sanitizeCitationAnchor(entry);
+      continue;
+    }
+
+    if (insideCitationContext && CITATION_SNAPSHOT_FIELDS.has(key)) {
+      continue;
+    }
+
+    if (key === 'resultSummary' && isPlainObject(entry)) {
+      next[key] = stripNestedCitationValue(entry, true);
+      continue;
+    }
+
+    next[key] = stripNestedCitationValue(entry, insideCitationContext);
+  }
+  return next;
+}
+
+/**
+ * 不可变递归清理工具调用记录列表中的一切引用原文副本，仅保留最小定位信息 (ADR-0106)
+ */
+export function stripToolCallCitationSnapshots<T>(toolCalls: T): T {
+  if (!Array.isArray(toolCalls)) {
+    return toolCalls;
+  }
+  return toolCalls.map((call) => stripNestedCitationValue(call, false)) as unknown as T;
 }
 
 /**

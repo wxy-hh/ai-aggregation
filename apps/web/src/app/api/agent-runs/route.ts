@@ -7,6 +7,7 @@
 
 import { NextRequest } from 'next/server';
 import { prisma } from '@repo/db';
+import { stripToolCallCitationSnapshots } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
@@ -35,8 +36,16 @@ export async function GET(req: NextRequest) {
       }),
     ]);
 
+    // 读取历史存量运行记录时统一剥离 toolCalls 中残留的引用原文副本 (ADR-0106)
+    const sanitizedRuns = runs.map((run) => ({
+      ...run,
+      ...(run.toolCalls !== undefined
+        ? { toolCalls: stripToolCallCitationSnapshots(run.toolCalls) }
+        : {}),
+    }));
+
     return createSuccessResponse({
-      runs,
+      runs: sanitizedRuns,
       total,
       page,
       limit,

@@ -33,6 +33,15 @@ import type { Attachment, Message } from '@/stores/chat-store';
 import { useChatStore } from '@/stores/chat-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { useSettingsStore } from '@/stores/settings-store';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
 import { resolveMessageBrand } from '@/lib/chat/message-brand';
 import { ModelBrandIcon } from './model-brand-icon';
 import { RelayAction } from '@/components/relay/relay-action';
@@ -556,6 +565,17 @@ export const MessageItem = memo(function MessageItem({
   const isStreaming = message.isStreaming ?? false;
   const activeConversationId = useChatStore((s) => s.activeConversationId);
   const [distillDialogOpen, setDistillDialogOpen] = useState(false);
+  const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
+
+  const handleRequestRegenerate = useCallback(() => {
+    if (!onRegenerate) return;
+    setRegenerateConfirmOpen(true);
+  }, [onRegenerate]);
+
+  const handleConfirmRegenerate = useCallback(() => {
+    setRegenerateConfirmOpen(false);
+    onRegenerate?.(message.id);
+  }, [onRegenerate, message.id]);
 
   // 获取上一条用户提问内容 (作为 FAQ 标准问上下文)
   const previousUserQuery = useMemo(() => {
@@ -909,7 +929,7 @@ export const MessageItem = memo(function MessageItem({
                         {onRegenerate && (
                           <button
                             type="button"
-                            onClick={() => onRegenerate(message.id)}
+                            onClick={handleRequestRegenerate}
                             className="inline-flex min-h-[44px] items-center px-1 underline underline-offset-2"
                           >
                             重新执行
@@ -917,28 +937,46 @@ export const MessageItem = memo(function MessageItem({
                         )}
                       </div>
                     )}
-                    {message.stopped && !message.runUnavailable && (
-                      // DESIGN.md §2.6：浅色次要文字用 day-muted（白底过 AA）；深色中性 slate 表面允许 slate-400
-                      // 空内容停止（用户抢先停止且无产出）与部分停止的文案区分（2026-10-15 评审 H3）
-                      <div className="mt-2 flex items-center gap-1.5 text-xs text-day-muted dark:text-slate-400">
-                        <Square className="h-3 w-3" />
-                        <span>
-                          {message.stopUnconfirmed
-                            ? message.content
-                              ? '已请求停止 · 内容可能不完整'
-                              : '已请求停止'
-                            : message.content
-                              ? '已停止 · 内容可能不完整'
-                              : '已停止 · 未生成内容'}
-                        </span>
-                      </div>
-                    )}
-                    {message.failed && !message.runReconnectFailed && (
-                      <div className="mt-2 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
-                        <AlertCircle className="h-3 w-3" />
-                        <span>生成中断 · 内容可能不完整</span>
-                      </div>
-                    )}
+                    {(() => {
+                      const effectiveState =
+                        message.deliveryState ??
+                        (message.stopped && !message.runUnavailable
+                          ? message.stopUnconfirmed
+                            ? 'stop_requested'
+                            : 'stopped'
+                          : message.failed && !message.runReconnectFailed
+                            ? 'incomplete'
+                            : undefined);
+
+                      if (effectiveState === 'stop_requested' && !message.runUnavailable) {
+                        return (
+                          <div className="mt-2 flex items-center gap-1.5 text-xs text-day-muted dark:text-slate-400">
+                            <Square className="h-3 w-3 shrink-0" />
+                            <span>已请求停止 · 后台可能仍在继续，费用以实际用量为准</span>
+                          </div>
+                        );
+                      }
+
+                      if (effectiveState === 'stopped' && !message.runUnavailable) {
+                        return (
+                          <div className="mt-2 flex items-center gap-1.5 text-xs text-day-muted dark:text-slate-400">
+                            <Square className="h-3 w-3 shrink-0" />
+                            <span>{message.content ? '已停止' : '已停止 · 未生成内容'}</span>
+                          </div>
+                        );
+                      }
+
+                      if (effectiveState === 'incomplete' && !message.runReconnectFailed && !message.runUnavailable) {
+                        return (
+                          <div className="mt-2 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            <span>回答未完成</span>
+                          </div>
+                        );
+                      }
+
+                      return null;
+                    })()}
                     {message.usage && (
                       <div className="mt-2 text-xs text-day-muted dark:text-slate-400">
                         {formatUsageText(message.usage)}
@@ -982,7 +1020,7 @@ export const MessageItem = memo(function MessageItem({
           {!isStreaming && !isAwaitingFirstByte && (
             <ActionButtons
               onCopy={handleCopy}
-              onRegenerate={onRegenerate ? () => onRegenerate(message.id) : undefined}
+              onRegenerate={onRegenerate ? handleRequestRegenerate : undefined}
               onDistillFaq={!isUser && message.content.trim().length > 0 ? () => setDistillDialogOpen(true) : undefined}
               onPushToFeishu={
                 !isUser && onPushToFeishu && message.content.trim().length > 0
@@ -1014,6 +1052,37 @@ export const MessageItem = memo(function MessageItem({
           aiResponse={message.content}
           sessionId={activeConversationId}
         />
+      )}
+
+      {/* 重新生成新用量确认弹窗（工单 02） */}
+      {!isUser && onRegenerate && (
+        <Dialog open={regenerateConfirmOpen} onOpenChange={setRegenerateConfirmOpen}>
+          <DialogContent className="max-w-sm rounded-2xl">
+            <DialogHeader>
+              <DialogTitle>重新生成回答</DialogTitle>
+              <DialogDescription>
+                重新生成将发起新请求，并可能产生新的用量费用。是否继续？
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2 sm:gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setRegenerateConfirmOpen(false)}
+                className="min-h-[44px] min-w-[44px] rounded-xl"
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                onClick={handleConfirmRegenerate}
+                className="min-h-[44px] min-w-[44px] rounded-xl"
+              >
+                确认重新生成
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
 
       {/* 接力菜单（显式按钮/右键/长按复用同一菜单） */}

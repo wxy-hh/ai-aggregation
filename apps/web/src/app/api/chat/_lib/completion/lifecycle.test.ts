@@ -758,5 +758,34 @@ describe('ChatCompletionLifecycle 单元测试矩阵 (TC07 / ADR-0051)', () => {
         lifecycle.complete(context, createTestFinish({ outcome: 'success', billable: true }))
       ).rejects.toThrow(TypeError);
     });
+
+    it('读取记忆开关抛出异常时仅告警并跳过记忆持久化，保持已结算 success 终态与唯一 stream_end', async () => {
+      mockPrisma.user.findUnique.mockRejectedValueOnce(new Error('DB connection lost'));
+      const { context, fakeSession } = createTestContext({
+        memorySearchEnabled: undefined,
+        conversationId: 'conv-mem-err',
+      });
+      const lifecycle = createLifecycle();
+
+      const summary = await lifecycle.complete(context, createTestFinish({ outcome: 'success' }));
+
+      expect(fakeSession.finalize).toHaveBeenCalledTimes(1);
+      expect(summary.settled).toBe(true);
+      expect(summary.sideEffects.quotaSettled).toBe(true);
+      expect(summary.sideEffects.memoryPersisted).toBe(false);
+      expect(summary.sideEffects.memoryJobDispatched).toBe(false);
+      expect(summary.sideEffects.observabilityFlushed).toBe(true);
+      expect(mockFlushObservability).toHaveBeenCalledTimes(1);
+      expect(mockPersistMemoryTurn).not.toHaveBeenCalled();
+      expect(mockMemoryQueue.add).not.toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        '[chat] 读取记忆开关失败，已跳过记忆持久化 (容错不阻断)',
+        expect.anything()
+      );
+      expect(lifecycle.terminalEvent()).toEqual({
+        type: 'stream_end',
+        outcome: 'success',
+      });
+    });
   });
 });

@@ -411,20 +411,104 @@ describe('DocumentPreviewDrawer 组件', () => {
     expect(mockSaveAs).not.toHaveBeenCalled();
   });
 
-  it('TC09-6 请求失败显示聊天历史快照', async () => {
+  it('TC09-6 请求失败时不再回退展示聊天历史引用原文快照（ADR-0106）', async () => {
     mockPreviewFailure('文档已被删除或无权访问');
 
     renderDrawer({
       documentId: 'doc_deleted',
       documentName: '已删除文档.md',
+      documentVersion: 1,
       fallbackSnippet: '这是当时问答时保存的切片快照正文内容。',
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId('citation-snapshot-fallback')).toBeInTheDocument();
-      expect(screen.getByText('源文档已被删除或更新')).toBeInTheDocument();
-      expect(screen.getByText(/这是当时问答时保存的切片快照正文内容/)).toBeInTheDocument();
+      expect(screen.queryByTestId('citation-snapshot-fallback')).not.toBeInTheDocument();
+      expect(screen.queryByText(/这是当时问答时保存的切片快照正文内容/)).not.toBeInTheDocument();
+      expect(screen.getByText('文档已被删除或无权访问')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /重新加载/ })).toBeInTheDocument();
     });
+  });
+
+  it('离线事件发生时立即隐藏已展开切片内容，并提示暂时无法核验而非已删除（ADR-0106）', async () => {
+    mockPreviewSuccess(
+      createPreviewData({
+        id: 'doc_online',
+        name: '在线核验文档.md',
+        version: 1,
+        chunkCount: 1,
+        sourceFormat: 'md',
+        renderMode: 'markdown',
+        chunks: [
+          {
+            chunkIndex: 0,
+            content: '必须被离线隐藏的引用片段正文',
+            headingPath: '第一章',
+            pageNumber: 1,
+          },
+        ],
+      })
+    );
+
+    renderDrawer({
+      documentId: 'doc_online',
+      documentName: '在线核验文档.md',
+      documentVersion: 1,
+      fallbackSnippet: '离线时也不得展示的历史原文快照',
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('必须被离线隐藏的引用片段正文')).toBeInTheDocument();
+    });
+
+    const originalOnLine = navigator.onLine;
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    try {
+      fireEvent(window, new Event('offline'));
+
+      await waitFor(() => {
+        expect(screen.queryByText('必须被离线隐藏的引用片段正文')).not.toBeInTheDocument();
+        expect(screen.queryByText('离线时也不得展示的历史原文快照')).not.toBeInTheDocument();
+        expect(screen.queryByText(/已被删除/)).not.toBeInTheDocument();
+        expect(screen.getByText('暂时无法核验来源，请联网后重试')).toBeInTheDocument();
+      });
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { value: originalOnLine, configurable: true });
+    }
+  });
+
+  it('网络异常或请求超时时提示暂时无法核验且不误报已删除（ADR-0106）', async () => {
+    mockFetchWithAuth.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    renderDrawer({
+      documentId: 'doc_net_err',
+      documentName: '网络异常文档.md',
+      documentVersion: 1,
+      fallbackSnippet: '超时也不得展示的原文快照',
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('暂时无法核验来源，请联网后重试')).toBeInTheDocument();
+      expect(screen.queryByText(/已被删除/)).not.toBeInTheDocument();
+      expect(screen.queryByText('超时也不得展示的原文快照')).not.toBeInTheDocument();
+    });
+  });
+
+  it('引用位置不明（缺少 documentVersion 或标记 unverifiable）时提示来源无法核验，不发起同名文档请求', async () => {
+    renderDrawer({
+      documentId: 'doc_missing_ver',
+      documentName: '同名文档.md',
+      documentVersion: 0,
+      focusedAnchor: {
+        chunkIndex: 0,
+        headingPath: '概述',
+        locatorStatus: 'unverifiable',
+      } as DocumentPreviewDrawerProps['focusedAnchor'],
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('来源无法核验')).toBeInTheDocument();
+    });
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
   });
 
   it('TC09-7 知识库请求失败显示错误与重新加载', async () => {
