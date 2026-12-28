@@ -9,8 +9,9 @@
  */
 
 import { prisma } from '../client';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { RAG_FAQ_CONFIG } from '@repo/shared';
+import type { FaqProvenanceInput, FaqReviewStatus } from './faq-provenance-store';
 
 export interface InsertFaqParams {
   userId: string;
@@ -19,6 +20,8 @@ export interface InsertFaqParams {
   answer: string;
   similarQuestions?: string[];
   enabled?: boolean;
+  /** 可选来源归属信息：传入时设 isIndependent = false 并同事务登记来源依赖 */
+  provenance?: FaqProvenanceInput;
   embedFn: (text: string) => Promise<number[]>;
   tokenizeFn?: (text: string) => string;
 }
@@ -43,6 +46,13 @@ export interface FaqDenseMatch {
   matchedQuestionText: string;
   similarity: number;
   enabled: boolean;
+  reviewStatus: FaqReviewStatus;
+  reviewReason: string | null;
+  isIndependent: boolean;
+  sourceDocumentId: string | null;
+  sourceDocumentVersion: number | null;
+  sourceKnowledgeBaseId: string | null;
+  editRevision: number;
   knowledgeBaseUpdatedAt: Date;
 }
 
@@ -54,6 +64,13 @@ export interface FaqWithQuestionsResult {
   answer: string;
   enabled: boolean;
   hitCount: number;
+  reviewStatus: FaqReviewStatus;
+  reviewReason: string | null;
+  isIndependent: boolean;
+  sourceDocumentId: string | null;
+  sourceDocumentVersion: number | null;
+  sourceKnowledgeBaseId: string | null;
+  editRevision: number;
   similarQuestions: string[];
   createdAt: Date;
   updatedAt: Date;
@@ -88,9 +105,14 @@ export async function insertFaqWithQuestions(
     answer,
     similarQuestions = [],
     enabled = true,
+    provenance,
     embedFn,
     tokenizeFn = defaultTokenize,
   } = params;
+
+  const hasProvenance = Boolean(
+    provenance && (provenance.sourceDocumentId || provenance.sourceKnowledgeBaseId)
+  );
 
   // 1. 整理去重所有问法（主标准问 + 相似问）
   const cleanQuestion = question.trim();
@@ -130,8 +152,35 @@ export async function insertFaqWithQuestions(
         question: cleanQuestion,
         answer: answer.trim(),
         enabled,
+        reviewStatus: 'approved',
+        reviewReason: null,
+        isIndependent: !hasProvenance,
+        sourceKnowledgeBaseId: hasProvenance ? (provenance?.sourceKnowledgeBaseId ?? null) : null,
+        sourceDocumentId: hasProvenance ? (provenance?.sourceDocumentId ?? null) : null,
+        sourceDocumentVersion: hasProvenance ? (provenance?.sourceDocumentVersion ?? null) : null,
+        sourceContentHash: hasProvenance ? (provenance?.sourceContentHash ?? null) : null,
+        sourceMetadataSnapshot:
+          hasProvenance && provenance?.sourceMetadataSnapshot
+            ? (provenance.sourceMetadataSnapshot as unknown as Prisma.InputJsonValue)
+            : Prisma.DbNull,
       },
     });
+
+    // 若绑定来源归属，同事务写入来源依赖关系
+    if (hasProvenance) {
+      await tx.knowledgeSourceDependency.create({
+        data: {
+          userId,
+          consumerType: 'knowledge_faq',
+          consumerId: faq.id,
+          consumerKnowledgeBaseId: knowledgeBaseId,
+          sourceKnowledgeBaseId: provenance?.sourceKnowledgeBaseId ?? null,
+          sourceDocumentId: provenance?.sourceDocumentId ?? null,
+          sourceDocumentVersion: provenance?.sourceDocumentVersion ?? null,
+          status: 'active',
+        },
+      });
+    }
 
     // 批量写入子表向量
     for (const q of embeddedQuestions) {
@@ -166,6 +215,13 @@ export async function insertFaqWithQuestions(
       answer: faq.answer,
       enabled: faq.enabled,
       hitCount: faq.hitCount,
+      reviewStatus: faq.reviewStatus as FaqReviewStatus,
+      reviewReason: faq.reviewReason,
+      isIndependent: faq.isIndependent,
+      sourceDocumentId: faq.sourceDocumentId,
+      sourceDocumentVersion: faq.sourceDocumentVersion,
+      sourceKnowledgeBaseId: faq.sourceKnowledgeBaseId,
+      editRevision: faq.editRevision,
       similarQuestions: cleanSimilar,
       createdAt: faq.createdAt,
       updatedAt: faq.updatedAt,
@@ -214,13 +270,14 @@ export async function updateFaqWithQuestions(
   }
 
   return await prisma.$transaction(async (tx) => {
-    // 更新主表
+    // 更新主表（人工编辑递增 editRevision，用于区分人工修订与自动核验/命中计数）
     const updated = await tx.knowledgeFaq.update({
       where: { id: faqId },
       data: {
         question: finalQuestion,
         answer: finalAnswer,
         enabled: finalEnabled,
+        editRevision: { increment: 1 },
       },
     });
 
@@ -280,6 +337,13 @@ export async function updateFaqWithQuestions(
       answer: updated.answer,
       enabled: updated.enabled,
       hitCount: updated.hitCount,
+      reviewStatus: updated.reviewStatus as FaqReviewStatus,
+      reviewReason: updated.reviewReason,
+      isIndependent: updated.isIndependent,
+      sourceDocumentId: updated.sourceDocumentId,
+      sourceDocumentVersion: updated.sourceDocumentVersion,
+      sourceKnowledgeBaseId: updated.sourceKnowledgeBaseId,
+      editRevision: updated.editRevision,
       similarQuestions: cleanSimilar,
       createdAt: updated.createdAt,
       updatedAt: updated.updatedAt,
@@ -307,7 +371,10 @@ export async function toggleFaqStatus(
   const nextStatus = enabled !== undefined ? enabled : !existing.enabled;
   await prisma.knowledgeFaq.update({
     where: { id: faqId },
-    data: { enabled: nextStatus },
+    data: {
+      enabled: nextStatus,
+      editRevision: { increment: 1 },
+    },
   });
   return true;
 }
@@ -371,6 +438,13 @@ export async function searchFaqsDense(params: {
     matched_question_text: string;
     similarity: number;
     enabled: boolean;
+    review_status: string;
+    review_reason: string | null;
+    is_independent: boolean;
+    source_document_id: string | null;
+    source_document_version: number | null;
+    source_knowledge_base_id: string | null;
+    edit_revision: number;
     knowledge_base_updated_at: Date;
   }
 
@@ -384,6 +458,13 @@ export async function searchFaqsDense(params: {
       f."answer",
       q."question_text" AS "matched_question_text",
       f."enabled",
+      f."review_status",
+      f."review_reason",
+      f."is_independent",
+      f."source_document_id",
+      f."source_document_version",
+      f."source_knowledge_base_id",
+      f."edit_revision",
       kb."updated_at" AS "knowledge_base_updated_at",
       (1 - (q."embedding" <=> $1::vector)) AS "similarity"
     FROM "knowledge_faq_questions" q
@@ -393,6 +474,7 @@ export async function searchFaqsDense(params: {
       AND q."knowledge_base_id" = ANY($3::text[])
       AND kb."status" = 'active'
       AND f."enabled" = true
+      AND f."review_status" = 'approved'
       AND q."embedding" IS NOT NULL
     ORDER BY q."embedding" <=> $1::vector ASC
     LIMIT $4;
@@ -412,6 +494,13 @@ export async function searchFaqsDense(params: {
     matchedQuestionText: row.matched_question_text,
     similarity: Number(row.similarity),
     enabled: row.enabled,
+    reviewStatus: row.review_status as FaqReviewStatus,
+    reviewReason: row.review_reason,
+    isIndependent: row.is_independent,
+    sourceDocumentId: row.source_document_id,
+    sourceDocumentVersion: row.source_document_version,
+    sourceKnowledgeBaseId: row.source_knowledge_base_id,
+    editRevision: row.edit_revision,
     knowledgeBaseUpdatedAt: new Date(row.knowledge_base_updated_at),
   }));
 }
@@ -506,6 +595,13 @@ export async function getFaqsByKnowledgeBase(
     answer: f.answer,
     enabled: f.enabled,
     hitCount: f.hitCount,
+    reviewStatus: f.reviewStatus as FaqReviewStatus,
+    reviewReason: f.reviewReason,
+    isIndependent: f.isIndependent,
+    sourceDocumentId: f.sourceDocumentId,
+    sourceDocumentVersion: f.sourceDocumentVersion,
+    sourceKnowledgeBaseId: f.sourceKnowledgeBaseId,
+    editRevision: f.editRevision,
     similarQuestions: f.questions.map((q) => q.questionText),
     createdAt: f.createdAt,
     updatedAt: f.updatedAt,

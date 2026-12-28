@@ -397,4 +397,97 @@ describe('FaqManagementPanel 组件单元与交互测试 (ADR-0027)', () => {
     createSpy.mockRestore();
     clickSpy.mockRestore();
   });
+
+  it('工单 07: 待复核 FAQ 展示徽标与原因，点击确认独立使用（>=44x44热区）后保留原停用状态', async () => {
+    const user = userEvent.setup();
+    const { toast } = await import('sonner');
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_pending_1',
+                knowledgeBaseId: 'kb_test_1',
+                userId: 'user_1',
+                question: '报销标准是多少？',
+                answer: '每天 500 元。',
+                enabled: false,
+                hitCount: 2,
+                reviewStatus: 'pending_review',
+                reviewReason: '来源文档已删除，请复核后确认可独立使用或删除该条目',
+                isIndependent: false,
+                editRevision: 4,
+                similarQuestions: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faq: {
+              id: 'faq_pending_1',
+              knowledgeBaseId: 'kb_test_1',
+              userId: 'user_1',
+              question: '报销标准是多少？',
+              answer: '每天 500 元。',
+              enabled: false,
+              hitCount: 2,
+              reviewStatus: 'approved',
+              reviewReason: null,
+              isIndependent: true,
+              sourceDocumentId: null,
+              sourceDocumentVersion: null,
+              sourceKnowledgeBaseId: null,
+              editRevision: 5,
+              similarQuestions: [],
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        }),
+      } as unknown as Response);
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('待复核')).toBeInTheDocument();
+      expect(
+        screen.getByText('来源文档已删除，请复核后确认可独立使用或删除该条目')
+      ).toBeInTheDocument();
+    });
+
+    const confirmBtn = screen.getByRole('button', { name: /确认独立使用/ });
+    expect(confirmBtn.className).toContain('min-h-[44px]');
+    expect(confirmBtn.className).toContain('min-w-[44px]');
+
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledWith(
+        '/api/knowledge-bases/kb_test_1/faqs/faq_pending_1/review',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'confirm_independent',
+            expectedEditRevision: 4,
+          }),
+        })
+      );
+      expect(screen.queryByText('待复核')).not.toBeInTheDocument();
+      // 必须保留原有的停用选择
+      expect(screen.getByText('已停用')).toBeInTheDocument();
+      expect(screen.getByRole('switch')).not.toBeChecked();
+      expect(toast.success).toHaveBeenCalledWith('已确认独立使用');
+    });
+  });
 });

@@ -35,6 +35,8 @@ import {
   Trash2,
   Loader2,
   RefreshCw,
+  AlertTriangle,
+  ShieldCheck,
 } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/client';
 import { FaqEditDialog } from './faq-edit-dialog';
@@ -58,6 +60,7 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
   const [deleteTargetFaq, setDeleteTargetFaq] = React.useState<KnowledgeFaqItem | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [reviewingFaqId, setReviewingFaqId] = React.useState<string | null>(null);
 
   // 1. 获取 FAQ 列表
   const loadFaqs = React.useCallback(async () => {
@@ -115,6 +118,46 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
       setFaqs((prev) =>
         prev.map((f) => (f.id === faq.id ? { ...f, enabled: faq.enabled } : f))
       );
+    }
+  };
+
+  // 2.5 确认独立使用（保留原启停开关状态，绝不覆盖用户手动停用）
+  const handleConfirmIndependent = async (faq: KnowledgeFaqItem) => {
+    if (reviewingFaqId) return;
+    setReviewingFaqId(faq.id);
+    try {
+      const res = await fetchWithAuth(
+        `/api/knowledge-bases/${knowledgeBaseId}/faqs/${faq.id}/review`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'confirm_independent',
+            ...(typeof faq.editRevision === 'number'
+              ? { expectedEditRevision: faq.editRevision }
+              : {}),
+          }),
+        }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 409) {
+        toast.error(json.error || '条目已被其他操作修改，请刷新后重试');
+        await loadFaqs();
+        return;
+      }
+      if (!res.ok || !json.success || !json.data?.faq) {
+        throw new Error(json.error || '确认独立使用失败，请稍后重试');
+      }
+      setFaqs((prev) =>
+        prev.map((f) => (f.id === faq.id ? json.data.faq : f))
+      );
+      toast.success('已确认独立使用');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '确认独立使用失败，请稍后重试';
+      console.error('[faq-panel] 确认独立使用失败:', err);
+      toast.error(msg);
+    } finally {
+      setReviewingFaqId(null);
     }
   };
 
@@ -373,12 +416,47 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
                       >
                         {faq.enabled ? '已启用' : '已停用'}
                       </Badge>
+                      {faq.reviewStatus === 'pending_review' && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] py-0 px-1.5 border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                        >
+                          待复核
+                        </Badge>
+                      )}
                       {faq.hitCount > 0 && (
                         <span className="text-[11px] text-muted-foreground bg-muted/60 px-1.5 py-0.5 rounded">
                           命中 {faq.hitCount} 次
                         </span>
                       )}
                     </div>
+
+                    {/* 待复核来源原因与独立使用确认 */}
+                    {faq.reviewStatus === 'pending_review' && (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-300" />
+                          <span className="break-words leading-relaxed">
+                            {faq.reviewReason || '来源已变更或删除，请复核后确认可独立使用或删除该条目'}
+                          </span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleConfirmIndependent(faq)}
+                          disabled={reviewingFaqId === faq.id}
+                          className="min-h-[44px] min-w-[44px] shrink-0 px-3 text-xs border-amber-500/40 bg-background/80 hover:bg-background"
+                        >
+                          {reviewingFaqId === faq.id ? (
+                            <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5 mr-1.5" />
+                          )}
+                          确认独立使用
+                        </Button>
+                      </div>
+                    )}
 
                     {/* 答案预览 */}
                     <p className="text-xs sm:text-sm text-muted-foreground line-clamp-2 break-all">

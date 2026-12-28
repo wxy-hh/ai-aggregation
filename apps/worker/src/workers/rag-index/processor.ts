@@ -19,6 +19,7 @@ import {
   recordDispatchFailure,
   enqueueStorageReclaimTasks,
   drainStorageReclaimTasks,
+  revalidateFaqsForDocumentVersion,
   DispatchLeaseLostError,
   StaleDocumentVersionError,
   DocumentUnavailableError,
@@ -59,6 +60,8 @@ export interface ProcessRagIndexDependencies {
   claimDispatchFn?: typeof claimDispatchExecution;
   /** 可选故障分级记录函数（用于致命错误与暂时故障指数退避管理） */
   recordDispatchFailureFn?: typeof recordDispatchFailure;
+  /** 可选换版后 FAQ 确定性核验函数（用于单测注入） */
+  revalidateFaqsFn?: typeof revalidateFaqsForDocumentVersion;
 }
 
 export interface ProcessRagIndexResult {
@@ -820,6 +823,32 @@ export async function processRagIndexJob(
       version,
       chunkCount: chunksToInsert.length,
     });
+
+    // 换版发布成功后尽力触发确定性 FAQ 核验（容错告警，兼容未提供 knowledgeFaq 表的旧单测桩）
+    if (version > 1) {
+      const canRevalidate =
+        Boolean(deps.revalidateFaqsFn) ||
+        !deps.prismaClient ||
+        typeof (db as { knowledgeFaq?: { findMany?: unknown } }).knowledgeFaq?.findMany ===
+          'function';
+      if (canRevalidate) {
+        const revalidate = deps.revalidateFaqsFn ?? revalidateFaqsForDocumentVersion;
+        try {
+          await revalidate({
+            userId,
+            documentId,
+            targetServingVersion: version,
+            db,
+          });
+        } catch (revalErr) {
+          logger.warn('文档换版后触发标准问答核验失败（不影响本次文档发布）', {
+            documentId,
+            version,
+            error: revalErr instanceof Error ? revalErr.message : String(revalErr),
+          });
+        }
+      }
+    }
 
     return {
       success: true,

@@ -16,6 +16,13 @@ export interface FaqCandidateFact {
   matchedQuestionText: string;
   similarity: number;
   enabled: boolean;
+  reviewStatus?: 'approved' | 'pending_review' | string;
+  reviewReason?: string | null;
+  isIndependent?: boolean;
+  sourceDocumentId?: string | null;
+  sourceDocumentVersion?: number | null;
+  sourceKnowledgeBaseId?: string | null;
+  editRevision?: number;
   knowledgeBaseUpdatedAt: Date;
 }
 
@@ -192,6 +199,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
           (candidate) =>
             candidate.userId === input.userId &&
             candidate.enabled &&
+            (!candidate.reviewStatus || candidate.reviewStatus === 'approved') &&
             allowedBases.has(candidate.knowledgeBaseId)
         )
         .sort(compareCandidates);

@@ -545,6 +545,33 @@ export async function deleteDocumentWithInvalidationInTransaction(
     },
   });
 
+  // 6.5 在依赖标记失效前收集并暂停所有依赖被删文档的非独立 FAQ（保留原答案、enabled 与 editRevision）
+  const depFaqRows = await tx.knowledgeSourceDependency.findMany({
+    where: {
+      userId: locked.user_id,
+      consumerType: 'knowledge_faq',
+      sourceDocumentId: locked.id,
+      status: 'active',
+    },
+    select: { consumerId: true },
+  });
+  const faqOrConditions: Prisma.KnowledgeFaqWhereInput[] = [{ sourceDocumentId: locked.id }];
+  if (depFaqRows.length > 0) {
+    faqOrConditions.push({ id: { in: depFaqRows.map((row) => row.consumerId) } });
+  }
+  await tx.knowledgeFaq.updateMany({
+    where: {
+      userId: locked.user_id,
+      isIndependent: false,
+      OR: faqOrConditions,
+    },
+    data: {
+      reviewStatus: 'pending_review',
+      reviewReason: '来源文档已删除，请复核后确认可独立使用或删除该条目',
+      revalidationEpoch: { increment: 1 },
+    },
+  });
+
   // 7. 递归失效直接依赖与下游派生依赖
   const invalidatedDependencyCount = await invalidateDependentConsumersInTransaction(tx, {
     userId: locked.user_id,
@@ -771,6 +798,48 @@ export async function deleteKnowledgeBaseWithInvalidationInTransaction(
     where: {
       userId: params.userId,
       consumerKnowledgeBaseId: params.knowledgeBaseId,
+    },
+  });
+
+  // 3.5 在失效外库依赖前收集并暂停依赖被删库/文档/FAQ 的外库非独立 FAQ（本库 FAQ 随库级联删除）
+  const extDepOrConditions: Prisma.KnowledgeSourceDependencyWhereInput[] = [
+    { sourceKnowledgeBaseId: params.knowledgeBaseId },
+  ];
+  if (docIds.length > 0) {
+    extDepOrConditions.push({ sourceDocumentId: { in: docIds } });
+  }
+  if (faqIds.length > 0) {
+    extDepOrConditions.push({ sourceFaqId: { in: faqIds } });
+  }
+  const extDepFaqRows = await tx.knowledgeSourceDependency.findMany({
+    where: {
+      userId: params.userId,
+      consumerType: 'knowledge_faq',
+      status: 'active',
+      OR: extDepOrConditions,
+    },
+    select: { consumerId: true },
+  });
+  const extFaqOrConditions: Prisma.KnowledgeFaqWhereInput[] = [
+    { sourceKnowledgeBaseId: params.knowledgeBaseId },
+  ];
+  if (docIds.length > 0) {
+    extFaqOrConditions.push({ sourceDocumentId: { in: docIds } });
+  }
+  if (extDepFaqRows.length > 0) {
+    extFaqOrConditions.push({ id: { in: extDepFaqRows.map((row) => row.consumerId) } });
+  }
+  await tx.knowledgeFaq.updateMany({
+    where: {
+      userId: params.userId,
+      knowledgeBaseId: { not: params.knowledgeBaseId },
+      isIndependent: false,
+      OR: extFaqOrConditions,
+    },
+    data: {
+      reviewStatus: 'pending_review',
+      reviewReason: '来源知识库已删除，请复核后确认可独立使用或删除该条目',
+      revalidationEpoch: { increment: 1 },
     },
   });
 

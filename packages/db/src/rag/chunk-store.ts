@@ -438,6 +438,64 @@ export async function replaceDocumentChunksInTransaction(params: {
       },
     });
 
+    // 10. 正式切换版本瞬间暂停依赖旧版本的非独立 FAQ，并标记旧版依赖为 invalidated_version_changed
+    // 仅在真正换版发布时执行（首次发布无旧版依赖），绝不修改 enabled 与 editRevision
+    if (lockedDoc.serving_version !== null && lockedDoc.serving_version < params.version) {
+      const staleDeps = await tx.knowledgeSourceDependency.findMany({
+        where: {
+          userId: lockedDoc.user_id,
+          consumerType: 'knowledge_faq',
+          sourceDocumentId: params.documentId,
+          status: 'active',
+          OR: [
+            { sourceDocumentVersion: null },
+            { sourceDocumentVersion: { lt: params.version } },
+          ],
+        },
+        select: { id: true, consumerId: true },
+      });
+
+      const faqOrConditions: Prisma.KnowledgeFaqWhereInput[] = [
+        {
+          sourceDocumentId: params.documentId,
+          OR: [
+            { sourceDocumentVersion: null },
+            { sourceDocumentVersion: { lt: params.version } },
+          ],
+        },
+      ];
+      if (staleDeps.length > 0) {
+        faqOrConditions.push({ id: { in: staleDeps.map((dep) => dep.consumerId) } });
+      }
+
+      await tx.knowledgeFaq.updateMany({
+        where: {
+          userId: lockedDoc.user_id,
+          isIndependent: false,
+          OR: faqOrConditions,
+        },
+        data: {
+          reviewStatus: 'pending_review',
+          reviewReason: `来源文档已切换至 v${params.version}，等待换版核验`,
+          revalidationEpoch: { increment: 1 },
+        },
+      });
+
+      if (staleDeps.length > 0) {
+        await tx.knowledgeSourceDependency.updateMany({
+          where: {
+            id: { in: staleDeps.map((dep) => dep.id) },
+            status: 'active',
+          },
+          data: {
+            status: 'invalidated_version_changed',
+            invalidationReason: `version_changed_to_v${params.version}`,
+            invalidatedAt: now,
+          },
+        });
+      }
+    }
+
     return { chunkCount: chunksToInsert.length };
   });
 }
