@@ -51,4 +51,10 @@ export interface DocumentPreviewData {
   sourceType: string;
   /** 外部网页地址；仅 URL 文档提供 */
   sourceUrl: string | null;
+  /** 是否为已被新版本替代的历史只读版本（工单 08 / ADR-0106） */
+  isHistoricalVersion?: boolean;
+  /** 当前正在提供检索的服务版本（历史只读时供跳转最新版） */
+  currentServingVersion?: number | null;
+  /** 全文暂不可用，仅返回同版授权切片 */
+  chunksOnly?: boolean;
 }

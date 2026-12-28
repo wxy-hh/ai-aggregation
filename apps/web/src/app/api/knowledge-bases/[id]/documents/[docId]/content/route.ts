@@ -10,10 +10,13 @@
  *   - 投影读取失败统一映射为既有中文 500，不返回 ready 空白页。
  */
 
-import { NextRequest } from 'next/server';
-import { findDocumentVersion } from '@repo/db';
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  evaluateKnowledgeSourceAvailability,
+  findDocumentVersion,
+} from '@repo/db';
 import { createStorageProvider } from '@repo/storage';
-import { isDocumentStatus } from '@repo/shared';
+import { deriveSourceFormat, isDocumentStatus } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import {
@@ -30,6 +33,26 @@ import { DocumentPreviewProjection } from '@/lib/rag/document-preview-projection
 
 interface RouteContext {
   params: Promise<{ id: string; docId: string }>;
+}
+
+/** 构造携带稳定机器码 code 的来源状态错误响应（工单 08 / ADR-0106） */
+function sourceErrorResponse(params: {
+  status: number;
+  error: string;
+  code: 'SOURCE_DELETED' | 'SOURCE_ARCHIVED' | 'VERSION_RECLAIMED';
+  errorCode: (typeof ErrorCode)[keyof typeof ErrorCode];
+  details?: Record<string, unknown>;
+}) {
+  return NextResponse.json(
+    {
+      success: false as const,
+      error: params.error,
+      code: params.code,
+      errorCode: params.errorCode,
+      ...(params.details ? { details: params.details } : {}),
+    },
+    { status: params.status }
+  );
 }
 
 /** 构造不可用版本的中文提示 */
@@ -76,6 +99,35 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
 
     if (!access.ok) {
+      if (access.reason === 'knowledgeBaseArchived') {
+        return sourceErrorResponse({
+          status: 409,
+          error: '该知识库已归档，已暂停查询与访问，恢复活跃后可继续使用',
+          code: 'SOURCE_ARCHIVED',
+          errorCode: ErrorCode.INVALID_REQUEST,
+        });
+      }
+      if (
+        access.reason === 'documentNotFound' ||
+        access.reason === 'knowledgeBaseNotFound'
+      ) {
+        const availability = await evaluateKnowledgeSourceAvailability({
+          userId: user.id,
+          knowledgeBaseId,
+          documentId: access.reason === 'documentNotFound' ? docId : null,
+        });
+        if (availability === 'deleted') {
+          return sourceErrorResponse({
+            status: 404,
+            error:
+              access.reason === 'knowledgeBaseNotFound'
+                ? '知识库不存在或已被删除'
+                : '文档不存在或已被删除',
+            code: 'SOURCE_DELETED',
+            errorCode: ErrorCode.NOT_FOUND,
+          });
+        }
+      }
       return access.response;
     }
 
@@ -109,6 +161,69 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }
 
       if (versionRow.status !== 'ready' || requestedVersion !== servingVersion) {
+        // 历史已替代版本：若同版授权切片仍存在，仅返回同版只读切片；否则返回 VERSION_RECLAIMED
+        if (
+          versionRow.status === 'superseded' ||
+          (versionRow.status === 'ready' && requestedVersion !== servingVersion)
+        ) {
+          const chunkLoader = createDocumentPreviewChunkLoader({
+            knowledgeBaseId,
+            userId: user.id,
+          });
+          const sameVersionChunks = await chunkLoader({
+            id: document.id,
+            knowledgeBaseId: document.knowledgeBaseId,
+            name: document.name,
+            version: requestedVersion,
+            status: 'ready',
+            storageKey: versionRow.storageKey,
+            sourceType: document.sourceType,
+            sourceUrl: document.sourceUrl,
+            errorMessage: null,
+          });
+
+          if (sameVersionChunks.length > 0) {
+            const sourceFormat = deriveSourceFormat({
+              sourceType: document.sourceType,
+              storageKey: versionRow.storageKey,
+            });
+            return createSuccessResponse<DocumentPreviewData>({
+              id: document.id,
+              name: document.name,
+              version: requestedVersion,
+              latestVersion,
+              servingVersion,
+              servingChunkCount,
+              currentServingVersion: servingVersion,
+              isHistoricalVersion: true,
+              chunksOnly: true,
+              chunkCount: sameVersionChunks.length,
+              status: 'ready',
+              errorMessage: null,
+              sourceFormat,
+              renderMode: sourceFormat === 'pdf' ? 'pdf-chunks' : 'markdown',
+              content: '',
+              chunks: sameVersionChunks,
+              originalUrl: null,
+              sourceType: document.sourceType,
+              sourceUrl: document.sourceUrl,
+            });
+          }
+
+          return sourceErrorResponse({
+            status: 409,
+            error: `所请求的版本 v${requestedVersion} 已被新版本替代且原版已回收，无法查看原版依据`,
+            code: 'VERSION_RECLAIMED',
+            errorCode: ErrorCode.INVALID_REQUEST,
+            details: {
+              requestedVersion,
+              currentServingVersion: servingVersion,
+              latestVersion,
+              canViewLatest: servingVersion !== null,
+            },
+          });
+        }
+
         return createErrorResponse(
           buildUnavailableVersionMessage(
             requestedVersion,
@@ -159,15 +274,18 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }),
     });
 
-    const { data } = await projection.project({
+    const { data, bodySource } = await projection.project({
       ...targetDocForProjection,
       status: targetDocForProjection.status,
     });
+    const isChunksOnlyFallback =
+      data.status === 'ready' && bodySource === 'chunks' && data.sourceFormat !== 'pdf';
     return createSuccessResponse<DocumentPreviewData>({
       ...data,
       latestVersion,
       servingVersion,
       servingChunkCount,
+      ...(isChunksOnlyFallback ? { chunksOnly: true } : {}),
     });
   } catch (error) {
     if (error instanceof AuthError) {

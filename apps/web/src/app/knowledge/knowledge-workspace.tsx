@@ -50,6 +50,7 @@ import {
 } from '@repo/shared';
 import {
   BookOpen,
+  ArrowLeft,
   Plus,
   FileText,
   Search,
@@ -135,12 +136,14 @@ export function KnowledgeWorkspace() {
   const [viewMode, setViewMode] = React.useState<DocViewMode>('list');
   const [feishuModalOpen, setFeishuModalOpen] = React.useState(false);
 
-  // 解析跨端深链入口 ?kbId=&docId=，首屏消费后立刻清理防止刷新重复弹窗
+  // 解析跨端深链入口 ?kbId=&docId=&fromChat=1&conversationId=...，首屏消费后清理 doc 深链参数防止刷新重复弹窗
   const deepLinkTargetRef = React.useRef<{
     kbId: string | null;
     docId: string | null;
     consumed: boolean;
   }>({ kbId: null, docId: null, consumed: false }); // qa-mutate-ignore: initialKbId 非空时在下方 useMemo 同步重置 consumed，空时因 !kbId && !docId 提前返回
+
+  const [returnToChatHref, setReturnToChatHref] = React.useState<string | null>(null);
 
   const initialKbId = React.useMemo(() => {
     if (typeof window === 'undefined') return null;
@@ -151,6 +154,20 @@ export function KnowledgeWorkspace() {
       deepLinkTargetRef.current = { kbId, docId, consumed: false };
     }
     return kbId;
+  }, []);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('fromChat') === '1') {
+      const convId = params.get('conversationId')?.trim();
+      const targetHref = convId
+        ? `/chat?conversationId=${encodeURIComponent(convId)}&restoreScroll=1`
+        : '/chat?restoreScroll=1';
+      setReturnToChatHref(targetHref);
+    } else {
+      setReturnToChatHref(null);
+    }
   }, []);
 
   const {
@@ -753,6 +770,20 @@ export function KnowledgeWorkspace() {
           aria-label="知识库列表"
           className="kb-glass-panel flex flex-col gap-3 rounded-[24px] p-3.5 sm:p-4 lg:h-full lg:min-h-0 lg:overflow-hidden"
         >
+          {returnToChatHref && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              asChild
+              className="min-h-[44px] min-w-[44px] w-full justify-start gap-2 rounded-xl border-[var(--kb-border)] bg-[var(--kb-card)] px-3 text-xs font-medium text-foreground"
+            >
+              <a href={returnToChatHref} data-testid="return-to-chat-link">
+                <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>返回原对话</span>
+              </a>
+            </Button>
+          )}
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div className="flex items-center gap-2 min-w-0">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--kb-accent-soft)] text-[var(--kb-accent)]">

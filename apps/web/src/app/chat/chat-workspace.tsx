@@ -32,7 +32,8 @@ import {
 import { DocumentPreviewDrawer } from '@/app/knowledge/_components/document-preview-drawer';
 import { ChatBatchDeleteDialog } from '@/app/chat/_components/chat-batch-delete-dialog';
 import { collectDocumentAnchors } from '@/lib/chat/citation-anchors';
-import type { MatchedCitationAnchor } from '@/types/citation';
+import { consumeCitationReturnState } from '@/lib/chat/citation-return-state';
+import type { FocusedCitationAnchor, MatchedCitationAnchor } from '@/types/citation';
 
 // ============ 导入状态管理 Store ============
 // 直接路径导入，避免桶文件把无关状态库打进代码块
@@ -344,18 +345,14 @@ export default function ChatWorkspace() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [manageMode, exitManageMode]);
 
-  // 知识库文档全文预览抽屉状态 (ADR-0025 / KB-CHAT-CITE)
+  // 知识库文档全文预览抽屉状态 (ADR-0025 / KB-CHAT-CITE / 工单 08)
   const [citationPreviewState, setCitationPreviewState] = useState<{
     isOpen: boolean;
     knowledgeBaseId: string | null;
     documentId: string | null;
     documentName?: string;
     documentVersion?: number;
-    focusedAnchor?: {
-      chunkIndex: number;
-      headingPath?: string | null;
-      pageNumber?: number | null;
-    };
+    focusedAnchor?: FocusedCitationAnchor;
     allMatchedAnchors: MatchedCitationAnchor[];
     fallbackSnippet?: string;
   }>({
@@ -788,6 +785,7 @@ export default function ChatWorkspace() {
           chunkIndex: anchor.chunkIndex,
           headingPath: anchor.headingPath,
           pageNumber: anchor.pageNumber,
+          locatorStatus: anchor.locatorStatus,
         },
         allMatchedAnchors: anchors,
         fallbackSnippet: anchor.snippet,
@@ -795,6 +793,71 @@ export default function ChatWorkspace() {
     },
     [messages]
   );
+
+  // 来源被其他窗口删除且重新联网核验确认后：清理残留引用状态，完整保留旧回答正文（工单 08 / ADR-0106）
+  const handleSourceInvalidated = useCallback(
+    (payload: { knowledgeBaseId: string; documentId: string; reason: 'deleted' }) => {
+      setCitationPreviewState((prev) =>
+        prev.documentId === payload.documentId
+          ? { ...prev, fallbackSnippet: undefined, allMatchedAnchors: [] }
+          : prev
+      );
+      useChatStore.setState((state) => {
+        let changed = false;
+        const nextMessages = state.messages.map((m) => {
+          if (!m.citations) return m;
+          const entries = Object.entries(m.citations);
+          const hasDeletedDoc = entries.some(([, c]) => c?.documentId === payload.documentId);
+          if (!hasDeletedDoc) return m;
+          changed = true;
+          const remaining: typeof m.citations = {};
+          for (const [k, c] of entries) {
+            if (c?.documentId !== payload.documentId) {
+              remaining[Number(k)] = c;
+            }
+          }
+          return {
+            ...m,
+            citations: Object.keys(remaining).length > 0 ? remaining : undefined,
+            provenanceStatus: 'invalidated' as const,
+          };
+        });
+        return changed ? { messages: nextMessages } : state;
+      });
+    },
+    []
+  );
+
+  // 从知识库点击「返回原对话」时恢复原会话与阅读滚动位置（工单 08）
+  const restoredReturnStateRef = useRef(false);
+  useEffect(() => {
+    if (!isLoaded || restoredReturnStateRef.current) return;
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('restoreScroll') !== '1') return;
+
+    restoredReturnStateRef.current = true;
+    const saved = consumeCitationReturnState();
+    const targetConvId = saved?.conversationId || params.get('conversationId')?.trim() || '';
+    if (targetConvId && targetConvId !== useConversationsStore.getState().currentConversationId) {
+      switchConversation(targetConvId);
+    }
+
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete('restoreScroll');
+    nextUrl.searchParams.delete('conversationId');
+    window.history.replaceState(null, '', `${nextUrl.pathname}${nextUrl.search}`);
+
+    if (saved && saved.scrollTop > 0) {
+      const targetScrollTop = saved.scrollTop;
+      const timer = window.setTimeout(() => {
+        if (messagesScrollRef.current) {
+          messagesScrollRef.current.scrollTop = targetScrollTop;
+        }
+      }, 120);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isLoaded, switchConversation]);
 
   // ============ 搜索过滤逻辑 ============
   // useMemo 用于缓存计算结果，避免每次渲染都重新计算
@@ -1954,6 +2017,9 @@ export default function ChatWorkspace() {
           }}
           modal={false}
           fallbackSnippet={citationPreviewState.fallbackSnippet}
+          conversationId={currentConversationId}
+          getReturnScrollTop={() => messagesScrollRef.current?.scrollTop ?? 0}
+          onSourceInvalidated={handleSourceInvalidated}
         />
 
         {/* 原位飞书扫码接入弹层（未绑定时推送或开启完成通知不跳页打开，授权成功后自动续接） */}
