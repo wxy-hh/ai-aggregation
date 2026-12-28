@@ -51,15 +51,21 @@ export function buildCopilotContext(report: DestinyReport) {
   const tenGodDomains = report.tenGodDomains?.length
     ? report.tenGodDomains.map((item) => `${item.label}${item.value}`).join('，')
     : '';
-  const highlights = report.lifeDimensionHighlights
-    ? `；优势点=${report.lifeDimensionHighlights.strength}；规避点=${report.lifeDimensionHighlights.caution}`
-    : '';
+  // 去掉句末句号再统一拼接，避免片段自带句号叠成「。。」，并用中文自然段名替代机器键名
+  const trimEndDot = (s: string) => s.trim().replace(/。+$/u, '');
+  const highlightSegments = report.lifeDimensionHighlights
+    ? [
+        `亮点总结：${trimEndDot(report.lifeDimensionHighlights.strength)}`,
+        `留意提醒：${trimEndDot(report.lifeDimensionHighlights.caution)}`,
+      ]
+    : [];
 
   return [
-    `盘面摘要：${report.profile.genderLabel}；四柱=${pillars}`,
-    lifeDimensions ? `人生五维=${lifeDimensions}` : '',
-    tenGodDomains ? `十神五域=${tenGodDomains}` : '',
-    `五行能量=${elements}${highlights}。`,
+    `盘面摘要：${report.profile.genderLabel}；四柱：${pillars}`,
+    lifeDimensions ? `人生五维：${lifeDimensions}` : '',
+    tenGodDomains ? `十神五域：${tenGodDomains}` : '',
+    elements ? `五行能量：${elements}` : '',
+    ...highlightSegments,
   ]
     .filter(Boolean)
     .join('；');
@@ -134,7 +140,6 @@ export function AICoPilotConversation({
 
   const canSend = input.trim().length > 0;
   // 合盘模式不读取个人报告结构（合盘报告无 report.pillars/elements）
-  const ctxSummary = useMemo(() => (compatMode || !report ? '' : buildCopilotContext(report)), [compatMode, report]);
   // 发送时始终读取最新 compatConfig（切换视角/关心标签后下一轮请求立即生效）
   const compatConfigRef = useRef<CompatibilityCopilotConfig | null>(compatConfig);
   compatConfigRef.current = compatConfig;

@@ -354,7 +354,6 @@ describe('第②档 D4：吉格文案按格名定制', () => {
 
 describe('恒共现格局合并（同盘只出一张卡）', () => {
   const PAIRS: Array<[string, string]> = [
-    ['日月同临', '日月同宫'],
     ['科权禄拱', '三奇加会'],
     ['明禄暗禄', '双禄朝垣'],
     ['贪火相逢', '火贪格'],
@@ -388,4 +387,56 @@ describe('恒共现格局合并（同盘只出一张卡）', () => {
     expect(strictRawHits, '扫描里应至少有一张盘命中严格版').toBeGreaterThan(0);
     for (const [, loose] of PAIRS) expect(looseSeen.get(loose) ?? 0, `${loose} 应被扫到`).toBeGreaterThan(0);
   }, 120000);
+});
+
+describe('日月同宫须坐守命宫（BUG-02）', () => {
+  const build = (birthDate: { year: number; month: number; day: number }, hour: string) =>
+    computeZiweiAstrolabeAndChart({
+      name: '日月测试', gender: 'male', calendarType: 'solar',
+      birthDate, birthTime: { hour, minute: '00' },
+      location: { name: '北京', lat: 39.9, lon: 116.4 },
+    }).astrolabe;
+
+  it('农历1995年八月十五午时（公历1995-09-09 12:00）男日月在丑夫妻宫、命宫在卯，不产出「日月同宫」吉格卡', () => {
+    const astrolabe = build({ year: 1995, month: 9, day: 9 }, '12');
+    const cards = detectAndAdapt(astrolabe).patterns;
+    expect(cards.some((c) => c.name === '日月同宫')).toBe(false);
+  });
+
+  it('日月在丑或未守命宫时产出「日月同宫」吉格卡且条件写明守命宫，同名不重复', () => {
+    // 1990-06-15 12:00（丑宫守命）与 1990-03-15 16:00（未宫守命）
+    for (const [bd, h] of [
+      [{ year: 1990, month: 6, day: 15 }, '12'],
+      [{ year: 1990, month: 3, day: 15 }, '16'],
+    ] as const) {
+      const cards = detectAndAdapt(build(bd, h)).patterns.filter((c) => c.name === '日月同宫');
+      expect(cards.length, `${bd.month}-${bd.day} 应命中日月同宫`).toBe(1);
+      expect(cards[0].condition).toContain('守命宫');
+      expect(cards[0].condition).toContain('丑宫或未宫');
+    }
+  });
+
+  it('日月在卯/酉等非丑未宫位守命宫时不产出「日月同宫」，若出「日月同临」卡也有专属文案不落兜底', () => {
+    let sawStrictOnly = false;
+    for (let m = 1; m <= 6 && !sawStrictOnly; m += 1) {
+      const astrolabe = build({ year: 1991, month: m, day: 12 }, '04');
+      const ref = toReferenceChart(astrolabe);
+      const raw = detectPatterns(ref);
+      const rytg = raw.find((r) => r.name === '日月同宫');
+      const cards = detectAndAdapt(astrolabe).patterns;
+      const rytgCards = cards.filter((c) => c.name === '日月同宫');
+      const rytlCards = cards.filter((c) => c.name === '日月同临');
+      // 日月同宫卡出现的前提必须是宽松版判 excellent 或 good（守命）
+      if (rytgCards.length > 0) {
+        expect(rytg).toBeTruthy();
+        expect(rytg!.level === 'excellent' || rytg!.level === 'good').toBe(true);
+      }
+      expect(rytlCards.length).toBeLessThanOrEqual(1);
+      if (rytlCards.length === 1 && !rytgCards.length) {
+        sawStrictOnly = true;
+        expect(rytlCards[0].condition).not.toContain('本盘星曜会照成格');
+        expect(rytlCards[0].condition).toContain('命宫');
+      }
+    }
+  });
 });

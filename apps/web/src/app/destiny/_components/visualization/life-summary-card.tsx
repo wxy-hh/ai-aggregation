@@ -93,7 +93,11 @@ export function LifeSummaryCard({
         <div className="mt-4 space-y-2 rounded-2xl bg-slate-50/80 px-3 py-3 dark:bg-slate-900/40">
           {lifeDimensionHighlights?.strength?.trim() ? (
             <p className="text-xs leading-5 text-slate-600 dark:text-slate-300">
-              <span className="font-bold text-emerald-700 dark:text-emerald-300">相对顺手：</span>
+              {derivedDimensions.some((d) => d.level === 'strong') ? (
+                <span className="font-bold text-emerald-700 dark:text-emerald-300">相对顺手：</span>
+              ) : (
+                <span className="font-bold text-slate-700 dark:text-slate-200">整体节奏：</span>
+              )}
               {lifeDimensionHighlights.strength}
             </p>
           ) : null}

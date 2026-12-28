@@ -699,3 +699,36 @@ describe('特殊格局不在总论贴「普通格」（审查修复 F-3）', () 
     expect(descOf('无明显格局')).toContain('普通格');
   });
 });
+
+describe('人生五维亮点总结与五维档位一致（BUG-03）', () => {
+  it('无 strong 但有 caution 时 strength 不说「五项都偏平稳」，全平稳时才说「五项都偏平稳」，长度均 28–60 字', () => {
+    let sawCautionOnly = false;
+    let sawAllSteady = false;
+    let sawStrong = false;
+    for (let i = 0; i < 240; i++) {
+      const y = 1980 + (i % 26);
+      const m = (i * 7) % 12 + 1;
+      const d = (i * 11) % 27 + 1;
+      const h = (i * 3) % 24;
+      const ctx = makeCtx(makeInput(y, m, d, h, i % 2 === 0 ? 'male' : 'female'));
+      const sections = composeChartSections(ctx);
+      const dims = sections.lifeDimensions;
+      const hasStrong = dims.some((dim) => dim.level === 'strong');
+      const cautionLabels = dims.filter((dim) => dim.level === 'caution').map((dim) => dim.label);
+      const st = sections.lifeDimensionHighlights.strength;
+      assertLength(st, 28, 60, 'highlights.strength');
+      for (const w of BAZI_BANNED_WORDS) expect(st.includes(w)).toBe(false);
+      if (!hasStrong && cautionLabels.length > 0) {
+        sawCautionOnly = true;
+        expect(st).not.toContain('五项都偏平稳');
+        expect(cautionLabels.some((label) => st.includes(label)), `strength 应点名需留意项：${st}`).toBe(true);
+      } else if (!hasStrong && cautionLabels.length === 0) {
+        sawAllSteady = true;
+        expect(st).toContain('五项都偏平稳');
+      } else {
+        sawStrong = true;
+      }
+    }
+    expect(sawCautionOnly && sawAllSteady && sawStrong).toBe(true);
+  });
+});

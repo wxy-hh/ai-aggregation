@@ -93,7 +93,7 @@ const AUSPICIOUS_COPY: Record<string, { condition: string; bonusHint: string; br
   廉贞天相格: { condition: '廉贞与天相同守或相会，原则性与协调手腕兼具。', bonusHint: '适合制度明确又需要人际斡旋的岗位。', breakHint: '注意人情往来与公私边界，避免卷入是非。' },
   武曲七杀: { condition: '武曲与七杀形成刚强组合，决断力强、执行雷厉风行。', bonusHint: '目标明确时攻坚克难效率很高。', breakHint: '刚硬过强时容易忽略团队情绪，学会沟通缓冲。' },
   天同天梁格: { condition: '天同与天梁相会，温和包容与原则担当相辅相成。', bonusHint: '在人文服务、协调管理类岗位容易获得信任。', breakHint: '过于求稳容易安逸，给自己设一点进取目标。' },
-  日月同宫: { condition: '太阳与太阴在丑宫或未宫同守一宫，明朗外显与细腻内敛同在一处。', bonusHint: '能看清大方向也不漏小细节，适合综合管理类事务。', breakHint: '两星亮度一明一暗时，状态容易随环境起伏。' },
+  日月同宫: { condition: '太阳与太阴在丑宫或未宫同守命宫，明朗外显与细腻内敛同在一处。', bonusHint: '能看清大方向也不漏小细节，适合综合管理类事务。', breakHint: '两星亮度一明一暗时，状态容易随环境起伏。' },
   日月夹命: { condition: '太阳与太阴在命宫两侧相邻夹辅，得到环境与手足朋友的帮衬。', bonusHint: '做事容易有左右逢源的支持力量。', breakHint: '两星若处落陷之位，夹辅之力会减弱。' },
   巨日同宫: { condition: '巨门与太阳同宫或三方相会，口才思辨配光明磊落的表达力。', bonusHint: '靠专业讲解、教学、谈判或公开表达容易建立名气。', breakHint: '说话太直时留意语气分寸，避免无意伤人。' },
   石中隐玉: { condition: '巨门在特定得地宫位暗藏才学，属于先沉潜后发光的结构。', bonusHint: '年轻时多积累硬本领，中后期专业口碑渐显。', breakHint: '急于辩解或锋芒外露时，反而容易掩盖才华。' },
@@ -297,7 +297,6 @@ export function detectAndAdapt(astrolabe: AstrolabeLike): AdaptedPatterns {
  * 键为被合并掉的严格版格名，值为保留的宽松版格名。参考判定逻辑不动，只在展示层合并。
  */
 const CO_OCCURRING_COUNTERPART = new Map<string, string>([
-  ['日月同临', '日月同宫'],
   ['科权禄拱', '三奇加会'],
   ['明禄暗禄', '双禄朝垣'],
   ['贪火相逢', '火贪格'],

@@ -324,3 +324,136 @@ describe('星语问答芯片主题与旧请求 reject 竞态（变异真杀）',
     expect(document.body.textContent).not.toContain('旧请求网络失败');
   });
 });
+
+describe('星语问答徽章与引用片定位（BUG-04 / BUG-05）', () => {
+  afterEach(() => {
+    document.querySelectorAll('[data-test-anchor="true"]').forEach((el) => el.remove());
+  });
+
+  it('额度为 null（管理员或查询失败/在途）时徽章显示「按次计费」而非「不限次数」', async () => {
+    fetchProfileUsageSummaryMock.mockResolvedValue(quotaSummary(null));
+    renderEntry();
+    const section = screen.getByTestId('astrology-qa-section');
+    await waitFor(() => {
+      expect(section.textContent).not.toContain('不限次数');
+    });
+    expect(section.textContent).toContain('按次计费');
+  });
+
+  it('引用片定位跳过主轴依据胶囊按钮，命中非胶囊详情卡', async () => {
+    const chipBtn = document.createElement('button');
+    chipBtn.setAttribute('data-ref-key', 'planet:moon:sign');
+    chipBtn.setAttribute('data-ref-chip', 'true');
+    chipBtn.setAttribute('data-test-anchor', 'true');
+    chipBtn.scrollIntoView = vi.fn();
+    document.body.appendChild(chipBtn);
+
+    const detailCard = document.createElement('div');
+    detailCard.setAttribute('data-ref-key', 'planet:moon:sign');
+    detailCard.setAttribute('data-test-anchor', 'true');
+    detailCard.scrollIntoView = vi.fn();
+    document.body.appendChild(detailCard);
+
+    requestAstrologyAnswerMock.mockResolvedValueOnce({
+      kind: 'answer',
+      text: '月亮落在天秤座需要平和的情绪出口。',
+      citations: [{ label: '月亮 · 天秤座', body: 'moon', refKey: 'planet:moon:sign', ref: 'planet:moon:sign' }],
+    });
+    const onLocateBody = vi.fn();
+    renderEntry({ onLocateBody });
+    const user = userEvent.setup();
+    await openConversation(user);
+    fireEvent.click(screen.getAllByTestId('qa-guide-chip')[0]);
+    const citeBtn = await screen.findByRole('button', { name: '月亮 · 天秤座' });
+    fireEvent.click(citeBtn);
+
+    await waitFor(() => expect(detailCard.scrollIntoView).toHaveBeenCalled());
+    expect(chipBtn.scrollIntoView).not.toHaveBeenCalled();
+    expect(onLocateBody).not.toHaveBeenCalled();
+  });
+
+  it('当 refKey 只命中主轴依据胶囊时，回退 onLocateBody 定位星盘轮星体而不滚动胶囊', async () => {
+    const chipBtn = document.createElement('button');
+    chipBtn.setAttribute('data-ref-key', 'planet:moon:sign');
+    chipBtn.setAttribute('data-ref-chip', 'true');
+    chipBtn.setAttribute('data-test-anchor', 'true');
+    chipBtn.scrollIntoView = vi.fn();
+    document.body.appendChild(chipBtn);
+
+    requestAstrologyAnswerMock.mockResolvedValueOnce({
+      kind: 'answer',
+      text: '月亮落在天秤座需要平和的情绪出口。',
+      citations: [{ label: '月亮 · 天秤座', body: 'moon', refKey: 'planet:moon:sign', ref: 'planet:moon:sign' }],
+    });
+    const onLocateBody = vi.fn();
+    renderEntry({ onLocateBody });
+    const user = userEvent.setup();
+    await openConversation(user);
+    fireEvent.click(screen.getAllByTestId('qa-guide-chip')[0]);
+    const citeBtn = await screen.findByRole('button', { name: '月亮 · 天秤座' });
+    fireEvent.click(citeBtn);
+
+    await waitFor(() => expect(onLocateBody).toHaveBeenCalledWith('moon'));
+    expect(chipBtn.scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  it('非胶囊详情卡即使样式含 rounded-full 或非 BUTTON 标签也不被误过滤', async () => {
+    const roundedDiv = document.createElement('div');
+    roundedDiv.className = 'rounded-full';
+    roundedDiv.setAttribute('data-ref-key', 'ruler:7');
+    roundedDiv.setAttribute('data-test-anchor', 'true');
+    roundedDiv.scrollIntoView = vi.fn();
+    document.body.appendChild(roundedDiv);
+
+    const plainButton = document.createElement('button');
+    plainButton.type = 'button';
+    plainButton.setAttribute('data-ref-key', 'ruler:8');
+    plainButton.setAttribute('data-test-anchor', 'true');
+    plainButton.scrollIntoView = vi.fn();
+    document.body.appendChild(plainButton);
+
+    requestAstrologyAnswerMock.mockResolvedValueOnce({
+      kind: 'answer',
+      text: '宫主星与关系。',
+      citations: [
+        { label: '7 宫主 金星', body: 'venus', refKey: 'ruler:7', ref: 'ruler:7' },
+        { label: '8 宫主 火星', body: 'mars', refKey: 'ruler:8', ref: 'ruler:8' },
+      ],
+    });
+    renderEntry();
+    const user = userEvent.setup();
+    await openConversation(user);
+    fireEvent.click(screen.getAllByTestId('qa-guide-chip')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: '7 宫主 金星' }));
+    await waitFor(() => expect(roundedDiv.scrollIntoView).toHaveBeenCalled());
+
+    // 点击引用片会收起面板，重新展开后再点第二个引用片
+    await user.click(screen.getByRole('button', { name: /继续提问/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '8 宫主 火星' }));
+    await waitFor(() => expect(plainButton.scrollIntoView).toHaveBeenCalled());
+  });
+
+  it('引用只有胶囊且 body 为 null/undefined 时不调用 onLocateBody，也不滚胶囊', async () => {
+    const chipBtn = document.createElement('button');
+    chipBtn.setAttribute('data-ref-key', 'angle:asc');
+    chipBtn.setAttribute('data-ref-chip', 'true');
+    chipBtn.setAttribute('data-test-anchor', 'true');
+    chipBtn.scrollIntoView = vi.fn();
+    document.body.appendChild(chipBtn);
+
+    requestAstrologyAnswerMock.mockResolvedValueOnce({
+      kind: 'answer',
+      text: '上升点落点。',
+      citations: [{ label: '上升点', body: null, refKey: 'angle:asc', ref: 'angle:asc' }],
+    });
+    const onLocateBody = vi.fn();
+    renderEntry({ onLocateBody });
+    const user = userEvent.setup();
+    await openConversation(user);
+    fireEvent.click(screen.getAllByTestId('qa-guide-chip')[0]);
+    fireEvent.click(await screen.findByRole('button', { name: '上升点' }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(chipBtn.scrollIntoView).not.toHaveBeenCalled();
+    expect(onLocateBody).not.toHaveBeenCalled();
+  });
+});

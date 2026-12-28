@@ -738,7 +738,7 @@ export function BaziWorkspace({
                 streaming={streaming}
                 streamError={error}
                 activeModule={activeModule}
-                title="AI 命理大师"
+                title="八字格局精批"
                 subtitleTag="八字格局精批"
                 onModuleChange={onModuleChange}
                 onRecalculate={handleRecalculate}

@@ -227,6 +227,7 @@ export function AstrologySummarySection({
                 key={r}
                 type="button"
                 data-ref-key={r}
+                data-ref-chip="true"
                 onClick={(e) => followRef(r, onLocateBody, e.currentTarget)}
                 className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/80 px-3 text-xs font-medium text-slate-700 shadow-xs transition-colors hover:border-indigo-300 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-indigo-300"
               >

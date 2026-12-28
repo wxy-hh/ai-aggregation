@@ -422,7 +422,7 @@ function detectTongLiang(chart: ZiweiChart, patterns: Pattern[]) {
   });
 }
 
-/** 日月同宫：太阳太阴丑或未宫同宫 */
+/** 日月同宫：太阳太阴在丑或未宫同宫且坐守命宫 */
 function detectRiYueTongGong(chart: ZiweiChart, patterns: Pattern[]) {
   const sun = findStarPalace(chart, '太阳');
   const moon = findStarPalace(chart, '太阴');
@@ -430,7 +430,9 @@ function detectRiYueTongGong(chart: ZiweiChart, patterns: Pattern[]) {
   if (sun.branch !== 1 && sun.branch !== 7) return;  // 必须丑(1) 或 未(7)
 
   const inMing = sun.branch === chart.mingGongBranch;
-  const required = [`太阳太阴同入${BRANCH_NAMES[sun.branch]}宫`];
+  // 古义「日月同宫」须坐守命宫：落在夫妻/官禄等宫不作吉格卡展示（level=neutral 在展示层不出卡）
+  if (!inMing) return;
+  const required = [`太阳太阴同入${BRANCH_NAMES[sun.branch]}宫并坐守命宫`];
   const bonus: string[] = [];
   const breaking: string[] = [];
   if (sun.branch === 7) bonus.push('未宫日月同辉（古书云未宫日月双美）');
@@ -439,7 +441,7 @@ function detectRiYueTongGong(chart: ZiweiChart, patterns: Pattern[]) {
 
   patterns.push({
     name: '日月同宫',
-    level: breaking.length ? 'good' : (inMing ? 'excellent' : 'good'),
+    level: breaking.length ? 'good' : 'excellent',
     description: `太阳太阴于${BRANCH_NAMES[sun.branch]}宫同宫，阴阳平衡，文武兼备。主异性缘佳、事业顺遂、名声远播。${sun.branch === 7 ? '未宫日月双美尤佳。' : '丑宫日月同宫力量较平。'}`,
     palaces: [sun.name],
     conditions: { required, bonus, breaking },

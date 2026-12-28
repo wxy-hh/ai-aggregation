@@ -1,7 +1,7 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { BaziInputForm } from './bazi-input-form';
 import { createDefaultBaziFormData } from './bazi-mappers';
 import type { BaziFormData } from './bazi-types';
@@ -252,9 +252,24 @@ describe('BaziInputForm 提交提示与无障碍关联', () => {
 });
 
 describe('BaziInputForm 步骤徽章开关（第③档 T3-4）', () => {
-  it('默认渲染「1/2」徽章（八字保持原样）', () => {
+  it('单页表单默认不渲染「1/2」徽章，显式 showStepBadge={true} 时才渲染', () => {
     setupForm();
-    expect(screen.getByText('1/2')).toHaveTextContent('1/2');
+    expect(screen.queryByText('1/2')).not.toBeInTheDocument();
+    cleanup();
+    const base = createDefaultBaziFormData();
+    render(
+      <BaziInputForm
+        value={base}
+        submitting={false}
+        error={null}
+        fieldErrors={{}}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+        showStepBadge={true}
+      />
+    );
+    expect(screen.getByText('1/2')).toBeInTheDocument();
   });
 
   it('showStepBadge={false} 时不渲染「1/2」，出生时间说明包含「仅供参考」', () => {
@@ -273,5 +288,91 @@ describe('BaziInputForm 步骤徽章开关（第③档 T3-4）', () => {
     );
     expect(screen.queryByText('1/2')).not.toBeInTheDocument();
     expect(screen.getByText(/出生时间用于精准排盘/)).toHaveTextContent('仅供参考');
+  });
+});
+
+describe('农历闰月开关还原与城市回显（BUG-01 / BUG-10）', () => {
+  function LunarWrapper({ initialMonth = 1 }: { initialMonth?: number }) {
+    const [val, setVal] = React.useState<BaziFormData>(() => ({
+      ...createDefaultBaziFormData(),
+      name: '测试用户',
+      calendarType: 'lunar',
+      birthDate: { year: 2001, month: initialMonth, day: 1, isLeapMonth: false },
+      location: { name: '北京 · 东城区', lat: 39.928, lon: 116.416, timezone: 'Asia/Shanghai' },
+    }));
+    return (
+      <BaziInputForm
+        value={val}
+        submitting={false}
+        error={null}
+        fieldErrors={{}}
+        onChange={(key, next) => setVal((prev) => ({ ...prev, [key]: next }))}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+        requireExactLocation
+      />
+    );
+  }
+
+  it('1月打开闰月切到闰四月（month=4），关闭开关还原为1月；开关文案为「闰四月」', () => {
+    render(<LunarWrapper initialMonth={1} />);
+    expect(screen.getByText('闰四月')).toBeInTheDocument();
+    const sw = screen.getByRole('switch');
+    // 开关 id 唯一不重复
+    expect(sw.id).not.toBe('leap-month');
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(sw);
+    expect(sw).toHaveAttribute('aria-checked', 'true');
+    const monthTrigger = document.querySelector('button[aria-labelledby$="month-label"]') as HTMLElement;
+    expect(monthTrigger.textContent).toContain('4月');
+
+    fireEvent.click(sw);
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    expect(monthTrigger.textContent).toContain('1月');
+  });
+
+  it('开关关闭状态下用户手动选其他月份（非闰月），关闭开关不篡改月份', () => {
+    render(<LunarWrapper initialMonth={3} />);
+    const monthTrigger = document.querySelector('button[aria-labelledby$="month-label"]') as HTMLElement;
+    expect(monthTrigger.textContent).toContain('3月');
+    const sw = screen.getByRole('switch');
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    // 未开启闰月时触发一次关闭（模拟重复关闭）不应改变已选 3 月
+    fireEvent.click(sw); // 开 -> 4月
+    expect(monthTrigger.textContent).toContain('4月');
+    fireEvent.click(sw); // 关 -> 3月
+    expect(monthTrigger.textContent).toContain('3月');
+  });
+
+  it('同一城市候选在选中时文字不带 ml-6，切为未选中后带 ml-6', async () => {
+    const { searchBirthplaces } = await import('@repo/shared');
+    const pop = searchBirthplaces('东城区', { limit: 5, scope: 'china' }).find((p) => p.fullName === '北京市北京城区东城区')!;
+    const base = createDefaultBaziFormData();
+    const props = { submitting: false, error: null, fieldErrors: {}, onChange: vi.fn(), onSubmit: vi.fn(), onReset: vi.fn() };
+    const { rerender } = render(<BaziInputForm {...props} value={{ ...base, name: '测', location: { name: '北京 · 东城区', lat: pop.lat, lon: pop.lon, timezone: pop.timezone } }} />);
+    fireEvent.click(screen.getByLabelText('城市或地区'));
+    const findItem = () => within(screen.getByRole('dialog')).getAllByRole('button').find((btn) => btn.className.includes('min-h-11'))!;
+    expect(findItem().querySelector('span')!.className).not.toContain('ml-6');
+
+    rerender(<BaziInputForm {...props} value={{ ...base, name: '测', location: { name: '', lat: null, lon: null } }} />);
+    expect(findItem().querySelector('span')!.className).toContain('ml-6');
+  });
+
+  it('城市候选与选中回显使用带分隔的地名（北京 · 东城区），且选中后提交按钮可用不误报地点改动', async () => {
+    render(<LunarWrapper />);
+    const cityTrigger = screen.getByLabelText('城市或地区');
+    expect(cityTrigger.textContent).toContain('北京 · 东城区');
+
+    fireEvent.click(cityTrigger);
+    const input = screen.getByPlaceholderText(/输入城市或地区名称/);
+    fireEvent.change(input, { target: { value: '东城区' } });
+    const candidate = await screen.findByText('北京 · 东城区', { selector: 'button span, button' });
+    fireEvent.click(candidate.closest('button')!);
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect((screen.getByRole('button', { name: /开始测算/ }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByLabelText('城市或地区').textContent).toContain('北京 · 东城区');
+    expect(document.body.textContent).not.toContain('北京市北京城区东城区');
   });
 });

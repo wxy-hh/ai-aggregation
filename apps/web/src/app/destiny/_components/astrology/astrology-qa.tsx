@@ -39,13 +39,13 @@ import { useAstrologyQaQuestionCapacity } from './astrology-qa-capacity';
 type QaCapacity = {
   /** 本报告已提问数（仅用于徽章配色） */
   asked: number;
-  /** 可用额度还能问几次；null = 额度不受限（管理员 / 查不到额度） */
+  /** 可用额度还能问几次；null = 额度未知或管理员免预留（仍按次记录用量，不宣称不限次数） */
   remaining: number | null;
 };
 
-/** 徽章文案：额度够就报次数、不受限就说不限次数、不够一次就说额度不足 */
+/** 徽章文案：额度够就报次数、额度未知或管理员免预留统一说「按次计费」、不够一次就说额度不足（不承诺不限次数） */
 function questionBadgeText({ remaining }: QaCapacity): string {
-  if (remaining === null) return '不限次数';
+  if (remaining === null) return '按次计费';
   if (remaining <= 0) return '额度不足';
   return `还可问 ${remaining} 次`;
 }
@@ -234,7 +234,7 @@ export function AstrologyQaEntry({
             </span>
           </div>
           <p className="mt-2.5 text-xs leading-relaxed text-slate-500 dark:text-night-muted">
-            带着你的星盘提问，回答只引用盘面已确认事实，每次提问按账号额度计费。
+            带着你的星盘提问，回答只引用盘面已确认事实，每次提问消耗一次问答额度。
           </p>
           <button
             ref={entryRef}
@@ -324,13 +324,19 @@ function QaConversation({
         return;
       }
       if (refKey) {
-        const target = document.querySelector<HTMLElement>(`[data-ref-key="${CSS.escape(refKey)}"]`);
+        // 排除主轴下方的「依据」小胶囊按钮（data-ref-chip），只认详情卡/正文锚点，避免滚回首屏顶部胶囊
+        const candidates = Array.from(
+          document.querySelectorAll<HTMLElement>(`[data-ref-key="${CSS.escape(refKey)}"]`)
+        ).filter((el) => el.getAttribute('data-ref-chip') !== 'true' && !(el.tagName === 'BUTTON' && el.classList.contains('rounded-full')));
+        const target = candidates[0];
         if (target) {
           target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' });
           return;
         }
       }
-      onLocateBody(c.body ?? null);
+      if (c.body !== undefined && c.body !== null) {
+        onLocateBody(c.body);
+      }
     }, 80);
   };
 

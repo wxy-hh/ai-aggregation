@@ -629,7 +629,9 @@ function buildLifeDimensionHighlights(dims: ChartCorpusSections['lifeDimensions'
   const cautionDims = dims.filter((d) => d.level === 'caution');
   const strength = strongDims.length
     ? `你的${strongDims.map((d) => d.label).join('、')}底子较顺，${strongDims[0].key === 'career' ? '适合主动接有挑战的任务' : strongDims[0].key === 'wealth' ? '可以把储蓄和长期规划先做扎实' : strongDims[0].key === 'wisdom' ? '多给创作和输出留整块时间' : '顺着这份长处多投入一些精力'}，别把好状态耗在琐事上。`
-    : '五项都偏平稳没有特别突出的单项，不用急着补短，先把作息和手头的基本盘稳住就是加分。';
+    : cautionDims.length
+      ? `五维里没有特别突出的强项，${cautionDims.slice(0, 2).map((d) => d.label).join('、')}要多留一分心，先把作息和手头的基本盘稳住。`
+      : '五项都偏平稳没有特别突出的单项，不用急着补短，先把作息和手头的基本盘稳住就是加分。';
   const caution = cautionDims.length
     ? `${cautionDims.map((d) => d.label).join('、')}方面多留心：${cautionDims.map((d) => d.key === 'career' ? '接活前把权责和工期写清楚' : d.key === 'wealth' ? '每月先存后花、借钱立字据' : d.key === 'health' ? '固定睡觉时间别攒疲劳' : d.key === 'love' ? '有分歧先说事实再说感受' : '想法先落纸面再打磨').slice(0, 2).join('；')}，日常照着做会轻松不少。`
     : '五项里没有明显吃力项，保持现有节奏即可，遇到大变动提前留一点余量就好。';

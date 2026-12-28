@@ -35,7 +35,7 @@ export function DestinyShell({
   streamStatus = null,
   streamError = null,
   activeModule = 'bazi',
-  title = 'AI 命理大师',
+  title = '命理格局精批',
   subtitleTag = '专业分析视图',
   onModuleChange,
   onRecalculate,
@@ -65,7 +65,7 @@ export function DestinyShell({
 }) {
   const displayReport = report ?? partialReport ?? null;
   const subtitle = useMemo(() => {
-    if (!displayReport?.profile) return '深度学习驱动的东方易理智能解析系统';
+    if (!displayReport?.profile) return '基于真实生辰排盘与本地断语库生成';
     const { name, genderLabel, birthText, locationText } = displayReport.profile;
     const locationClean = locationText?.replace(/\(.*?\)/g, '').trim() || '';
     return `${name} · ${genderLabel} · ${birthText} · ${locationClean}`;
@@ -224,7 +224,7 @@ export function DestinyShell({
                     等待开始测算
                   </div>
                   <p className="mt-2 text-sm text-slate-500 dark:text-slate-300">
-                    请先填写生辰信息，AI 将基于真实模型生成完整命理解读。
+                    请先填写生辰信息，本地排盘与断语库将为你生成完整命理解读。
                   </p>
                 </div>
               </GlassCard>

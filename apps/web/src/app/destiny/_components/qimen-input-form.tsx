@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import { formatBirthplaceLabel, normalizeBirthplaceQuery } from '@/lib/birthplace-label';
 import type {
   QimenFormData,
   QimenJuMethod,
@@ -132,7 +133,7 @@ export function QimenInputForm({
   }, [value.location.name]);
 
   const cityResults = useMemo(() => {
-    const q = cityQuery.trim();
+    const q = normalizeBirthplaceQuery(cityQuery);
     if (!q) return getPopularBirthplaces().slice(0, 8);
     return searchBirthplaces(q, { limit: 20, scope: 'china' });
   }, [cityQuery]);
@@ -187,9 +188,6 @@ export function QimenInputForm({
             已自动填入当前时间，请补充地点与问题描述后开始演化
           </p>
         </div>
-        <span className="shrink-0 rounded-full border border-slate-200/60 bg-violet-500/10 px-2.5 py-0.5 text-[10px] font-semibold text-violet-600 sm:px-3 sm:text-xs dark:border-white/10 dark:bg-violet-500/15 dark:text-violet-400">
-          1/2
-        </span>
       </div>
 
       <div className="relative mt-4 grid grid-cols-1 items-stretch gap-3 sm:mt-6 sm:gap-5 xl:grid-cols-2">
@@ -294,8 +292,13 @@ export function QimenInputForm({
                     <ChevronsUpDown className="ml-2 h-3.5 w-3.5 shrink-0 opacity-50" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start" sideOffset={4}>
-                  <div className="p-2">
+                <PopoverContent
+                  className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col overflow-hidden p-0"
+                  align="start"
+                  sideOffset={4}
+                  collisionPadding={12}
+                >
+                  <div className="flex min-h-0 flex-1 flex-col p-2">
                     <Input
                       ref={cityInputRef}
                       value={cityQuery}
@@ -309,7 +312,7 @@ export function QimenInputForm({
                       className="mb-2"
                       autoFocus
                     />
-                    <div className="max-h-48 overflow-y-auto custom-scrollbar">
+                    <div className="max-h-56 min-h-0 flex-1 overflow-y-auto custom-scrollbar">
                       {cityResults.length > 0 ? (
                         cityResults.map((city, idx) => {
                           const isSelected =
@@ -327,18 +330,19 @@ export function QimenInputForm({
                                   : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700/50'
                               )}
                               onClick={() => {
+                                const label = formatBirthplaceLabel(city);
                                 onChange('location', {
-                                  name: city.fullName,
+                                  name: label,
                                   lat: city.lat,
                                   lon: city.lon,
                                   timezone: city.timezone,
                                 });
-                                setCityQuery(city.fullName);
+                                setCityQuery(label);
                                 setCityPopoverOpen(false);
                               }}
                             >
                               {isSelected && <Check className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400" />}
-                              <span className={cn(!isSelected && 'ml-6')}>{city.fullName}</span>
+                              <span className={cn(!isSelected && 'ml-6')}>{formatBirthplaceLabel(city)}</span>
                             </button>
                           );
                         })

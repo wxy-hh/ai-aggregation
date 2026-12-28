@@ -40,6 +40,14 @@ const report = {
 describe('DestinyShell 性格模块一键追问透传（US-1）', () => {
   afterEach(() => cleanup());
 
+  it('八字结果壳去除「AI 命理大师 / 真实模型 / 深度学习驱动」残留文案（BUG-09）', () => {
+    render(<DestinyShell report={null} activeModule="bazi" onModuleChange={vi.fn()} />);
+    expect(document.body.textContent).not.toContain('AI 命理大师');
+    expect(document.body.textContent).not.toContain('真实模型');
+    expect(document.body.textContent).not.toContain('深度学习驱动');
+    expect(document.body.textContent).toContain('本地排盘');
+  });
+
   it('点性格 Tab 的「追问性格」后，传给抽屉的 queuedQuestion 携带 focus.module="personality" 与性格文案', () => {
     render(<DestinyShell report={report} activeModule="bazi" onModuleChange={vi.fn()} />);
     const personalityTab = screen.getByRole('tab', { name: '性格' });

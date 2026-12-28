@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const { authFetchMock } = vi.hoisted(() => ({ authFetchMock: vi.fn() }));
 vi.mock('@/lib/api/client', () => ({ authFetch: authFetchMock }));
@@ -217,5 +217,61 @@ describe('抽屉聚焦跨起局生命周期隔离（F1）', () => {
     await waitFor(() => expect(authFetchMock).toHaveBeenCalledTimes(1));
     const body = JSON.parse((authFetchMock.mock.calls[0][1] as RequestInit).body as string);
     expect('focusPalace' in body).toBe(false);
+  });
+});
+
+describe('奇门追问首字前等待反馈（BUG-07）', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('空正文流式态展示已等待秒数并随时间递增，首字到达后提示消失，卸载清理定时器', async () => {
+    vi.useFakeTimers();
+    // 永不结束首帧的流：保持 streaming 且 content 为空
+    const encoder = new TextEncoder();
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) { controllerRef = c; },
+    });
+    authFetchMock.mockImplementation(() => Promise.resolve(new Response(stream, { status: 200 })));
+
+    const { unmount } = render(
+      <QimenFollowUpDrawer
+        open
+        onOpenChange={() => {}}
+        context={CONTEXT}
+        category="career"
+        initialDraft="我目前在做互联网产品运营，想评估明年春节后跳槽时机"
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: /发送/ }));
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const status = screen.getByRole('status');
+    expect(status.textContent).toContain('正在结合你的盘局推演');
+    expect(status.textContent).toContain('已等待 0 秒');
+
+    await act(async () => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(screen.getByRole('status').textContent).toContain('已等待 3 秒');
+    expect(status.className).not.toContain('text-slate-400');
+
+    // 首字到达后等待提示消失且计时器被清理
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    await act(async () => {
+      controllerRef!.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text-delta', text: '首字到了' })}\n\n`));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/已等待/)).toBeNull();
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
+    unmount();
   });
 });

@@ -31,6 +31,28 @@ const PALACE_LABEL: Record<number, string> = {
   1: '坎一宫', 2: '坤二宫', 3: '震三宫', 4: '巽四宫', 5: '坤二宫（中五寄宫）', 6: '乾六宫', 7: '兑七宫', 8: '艮八宫', 9: '离九宫',
 };
 
+
+/** 首字到达前的动态等待提示：每秒更新已等待秒数，避免长时间只有静态文案被误认为卡死 */
+function QimenPendingStatus() {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <span
+      role="status"
+      aria-label="正在结合盘局推演"
+      className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300"
+    >
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" aria-hidden />
+      <span className="tabular-nums">
+        正在结合你的盘局推演…已等待 {elapsedSec} 秒（复杂盘局约需 10–30 秒）
+      </span>
+    </span>
+  );
+}
+
 export function QimenFollowUpDrawer({
   open,
   onOpenChange,
@@ -333,7 +355,7 @@ export function QimenFollowUpDrawer({
                     m.content
                   )
                 ) : m.status === 'streaming' ? (
-                  <span role="status" aria-label="正在结合盘局推演" className="text-xs text-slate-400">正在结合你的盘局推演…</span>
+                  <QimenPendingStatus />
                 ) : null}
               </div>
               {m.focusLabel ? <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">聚焦：{m.focusLabel}</span> : null}

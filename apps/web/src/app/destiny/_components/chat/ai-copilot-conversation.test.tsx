@@ -91,6 +91,8 @@ describe('AICoPilotConversation 边界与回退断言', () => {
     expect(ctx).toContain('事业较强');
     expect(ctx).toContain('感情需留意');
     expect(ctx).toContain('财运平稳');
+    expect(ctx).not.toContain('。');
+    expect(ctx).not.toContain('=');
   });
 
   it('记忆为空数组时显示欢迎语；切换到有记忆的 sessionKey 恢复该会话、切换到空记忆数组会话显示欢迎语', () => {

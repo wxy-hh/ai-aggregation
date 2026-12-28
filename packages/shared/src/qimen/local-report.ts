@@ -166,9 +166,17 @@ export function buildLocalQimenReport(input: QimenLocalReportInput): QimenLocalR
   const dun = `${yinYangText}`;
   const ju = `${core.ju.juNumber}局`;
   const horsePalaceName = core.horseBranch ? PALACE_NAME[BRANCH_TO_PALACE_SAFE(core.horseBranch)] : '';
+  // 修正后时间与标题 trueSolarTime 同源（core.clock.trueSolar），避免 birth-time 四舍五入分钟与截断秒产生 1 分钟偏差
+  const ts = core.clock.trueSolar;
+  const trueSolarCn = `${ts.year}年${ts.month}月${ts.day}日 ${String(ts.hour).padStart(2, '0')}:${String(ts.minute).padStart(2, '0')}`;
+  // 保留夏令时说明段（若有），替换掉 core.clock.summary 中口径不同的「修正后时间」段
+  const dstPart = core.clock.summary
+    .split('；')
+    .filter((part) => part.startsWith('已按夏令时扣减') || part.startsWith('已关闭夏令时扣减'));
   const timeCorrectionSummary = [
     `北京标准时 ${formatClockPointHM(core.clock.beijing)}`,
-    core.clock.summary,
+    ...dstPart,
+    `修正后时间 ${trueSolarCn}`,
     '子初 23:00 换日',
   ].join('；');
 

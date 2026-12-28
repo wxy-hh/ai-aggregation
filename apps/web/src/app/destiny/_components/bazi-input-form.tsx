@@ -16,6 +16,7 @@ import { Switch } from '@/components/ui/switch';
 import { DstSwitch } from '@/components/destiny/dst-switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
+import { formatBirthplaceLabel, normalizeBirthplaceQuery } from '@/lib/birthplace-label';
 import { Calendar, Check, ChevronsUpDown, Clock, MapPin, User, Users } from 'lucide-react';
 import { searchBirthplaces, getPopularBirthplaces, getLunarLeapMonth, lunarToSolarDate } from '@repo/shared';
 import type { BaziFormData } from './bazi-types';
@@ -30,7 +31,7 @@ type BaziInputFormProps = {
   onReset: () => void;
   /** 八字开启：出生地必须从列表选定（带经纬度），否则禁止提交；紫微复用时保持默认 false */
   requireExactLocation?: boolean;
-  /** 是否显示「1/2」步骤徽章；紫微没有第 2 步，传 false 隐藏，八字保持默认 true */
+  /** 是否显示「1/2」步骤徽章；默认 false（表单本身为单页，仅明确多步场景显式传 true 时展示） */
   showStepBadge?: boolean;
 };
 
@@ -120,7 +121,7 @@ export function BaziInputForm({
   onSubmit,
   onReset,
   requireExactLocation = false,
-  showStepBadge = true,
+  showStepBadge = false,
 }: BaziInputFormProps) {
   const instanceId = useId();
   const nameLength = value.name.trim().length;
@@ -130,6 +131,8 @@ export function BaziInputForm({
   const [cityPopoverOpen, setCityPopoverOpen] = useState(false);
   const [cityQuery, setCityQuery] = useState(value.location.name);
   const cityInputRef = useRef<HTMLInputElement>(null);
+  // 记录打开闰月前的普通月份，供关闭开关时还原（BUG-01）；非闰月状态下随已选月份同步
+  const prevMonthBeforeLeapRef = useRef<number>(value.birthDate.month);
 
   // 父组件重置表单后，同步清空城市搜索输入
   // Popover 打开时不覆盖（用户正在自由输入）
@@ -141,7 +144,7 @@ export function BaziInputForm({
   }, [value.location.name]);
 
   const cityResults = useMemo(() => {
-    const q = cityQuery.trim();
+    const q = normalizeBirthplaceQuery(cityQuery);
     if (!q) {
       // 空输入显示热门城市
       return getPopularBirthplaces().slice(0, 8);
@@ -183,6 +186,12 @@ export function BaziInputForm({
     if (value.calendarType !== 'lunar') return 0;
     return getLunarLeapMonth(value.birthDate.year);
   }, [value.calendarType, value.birthDate.year]);
+
+  useEffect(() => {
+    if (!value.birthDate.isLeapMonth) {
+      prevMonthBeforeLeapRef.current = value.birthDate.month;
+    }
+  }, [value.birthDate.isLeapMonth, value.birthDate.month]);
 
   // 切换年份或月份时，若目标年份/月份不是该闰月则清除闰月勾选
   const handleMonthChange = useCallback(
@@ -431,22 +440,37 @@ export function BaziInputForm({
             {value.calendarType === 'lunar' && leapMonth > 0 && (
               <div className="flex items-center gap-3 pt-1">
                 <Switch
-                  id="leap-month"
+                  id={`${instanceId}-leap-month`}
                   checked={value.birthDate.isLeapMonth ?? false}
-                  onCheckedChange={(checked) =>
-                    onChange('birthDate', {
-                      ...value.birthDate,
-                      month: checked ? leapMonth : value.birthDate.month,
-                      isLeapMonth: checked,
-                    })
-                  }
+                  onCheckedChange={(checked) => {
+                    if (checked) {
+                      // 若当前已处于闰月直接重复开启，不覆盖原备份
+                      if (!value.birthDate.isLeapMonth) {
+                        prevMonthBeforeLeapRef.current = value.birthDate.month;
+                      }
+                      onChange('birthDate', {
+                        ...value.birthDate,
+                        month: leapMonth,
+                        isLeapMonth: true,
+                      });
+                    } else {
+                      const restoreMonth = value.birthDate.isLeapMonth
+                        ? prevMonthBeforeLeapRef.current
+                        : value.birthDate.month;
+                      onChange('birthDate', {
+                        ...value.birthDate,
+                        month: restoreMonth,
+                        isLeapMonth: false,
+                      });
+                    }
+                  }}
                   disabled={submitting}
                 />
                 <Label
-                  htmlFor="leap-month"
+                  htmlFor={`${instanceId}-leap-month`}
                   className="cursor-pointer select-none text-sm font-medium text-slate-600 dark:text-slate-300"
                 >
-                  闰月（{leapMonth}月）
+                  闰{['正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '冬', '腊'][leapMonth - 1]}月
                 </Label>
               </div>
             )}
@@ -556,13 +580,14 @@ export function BaziInputForm({
                 <PopoverContent
                   className={cn(
                     popoverContentClass,
-                    'w-[min(var(--radix-popover-trigger-width),calc(100vw-2rem))]'
+                    'flex max-h-[var(--radix-popover-content-available-height)] w-[min(var(--radix-popover-trigger-width),calc(100vw-2rem))] flex-col overflow-hidden'
                   )}
                   align="start"
                   side="bottom"
                   sideOffset={4}
+                  collisionPadding={12}
                 >
-                  <div className="p-2">
+                  <div className="flex min-h-0 flex-1 flex-col p-2">
                     <Input
                       ref={cityInputRef}
                       value={cityQuery}
@@ -576,7 +601,7 @@ export function BaziInputForm({
                       className={cn(inputClass, 'mb-2')}
                       autoFocus
                     />
-                    <div className="max-h-48 overflow-y-auto custom-scrollbar sm:max-h-56">
+                    <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar max-h-56">
                       {cityResults.length > 0 ? (
                         cityResults.map((city, idx) => {
                           const isSelected =
@@ -594,18 +619,19 @@ export function BaziInputForm({
                                   : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/50'
                               )}
                               onClick={() => {
+                                const label = formatBirthplaceLabel(city);
                                 onChange('location', {
-                                  name: city.fullName,
+                                  name: label,
                                   lat: city.lat,
                                   lon: city.lon,
                                   timezone: city.timezone,
                                 });
-                                setCityQuery(city.fullName);
+                                setCityQuery(label);
                                 setCityPopoverOpen(false);
                               }}
                             >
                               {isSelected && <Check className="h-4 w-4 shrink-0 text-blue-500" />}
-                              <span className={cn(!isSelected && 'ml-6')}>{city.fullName}</span>
+                              <span className={cn(!isSelected && 'ml-6')}>{formatBirthplaceLabel(city)}</span>
                             </button>
                           );
                         })

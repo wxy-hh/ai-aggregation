@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QimenInputForm } from './qimen-input-form';
 import { createDefaultQimenFormData } from './qimen-mappers';
 import { validateQimenForm } from './qimen-workspace';
@@ -82,5 +82,43 @@ describe('奇门输入表单零 AI 改造与校验（工单 03）', () => {
     expect(preview.textContent).toContain('甲子');
     expect(preview.textContent).toContain('23:00 换日');
     view.unmount();
+  });
+});
+
+describe('奇门表单徽章与城市回显（BUG-08 / BUG-10）', () => {
+  it('单页表单不渲染「1/2」步骤徽章', () => {
+    setup();
+    expect(document.body.textContent).not.toContain('1/2');
+  });
+
+  it('同一城市候选在选中时文字不带 ml-6，切为未选中后带 ml-6', async () => {
+    const { searchBirthplaces } = await import('@repo/shared');
+    const pop = searchBirthplaces('东城区', { limit: 5, scope: 'china' }).find((p) => p.fullName === '北京市北京城区东城区')!;
+    const base = createDefaultQimenFormData();
+    const props = { submitting: false, error: null, fieldErrors: {}, onChange: vi.fn(), onSubmit: vi.fn(), onReset: () => {} };
+    const { view } = setup({ location: { name: '北京 · 东城区', lat: pop.lat, lon: pop.lon, timezone: pop.timezone } });
+    view.rerender(<QimenInputForm {...props} value={{ ...base, location: { name: '北京 · 东城区', lat: pop.lat, lon: pop.lon, timezone: pop.timezone } }} />);
+    const trigger = screen.getAllByRole('combobox').find((b) => (b.textContent || '').includes('北京 · 东城区'))!;
+    fireEvent.click(trigger);
+    const findItem = () => within(screen.getByRole('dialog')).getAllByRole('button').find((btn) => btn.className.includes('min-h-[44px]'))!;
+    expect(findItem().querySelector('span')!.className).not.toContain('ml-6');
+
+    view.rerender(<QimenInputForm {...props} value={{ ...base, location: { name: '东城区', lat: pop.lat + 1, lon: pop.lon, timezone: pop.timezone } }} />);
+    expect(findItem().querySelector('span')!.className).toContain('ml-6');
+  });
+
+  it('城市候选与回显使用「 · 」分隔地名，选中后不触发经纬度丢失提示', async () => {
+    const { onChange } = setup();
+    const cityTrigger = screen.getAllByRole('combobox').find((b) => (b.textContent || '').includes('搜索城市') || (b.getAttribute('aria-labelledby') || '').includes('location'))!;
+    fireEvent.click(cityTrigger);
+    const input = screen.getByPlaceholderText(/输入城市或地区名称/);
+    fireEvent.change(input, { target: { value: '上城区' } });
+    const item = await screen.findByText('杭州 · 上城区');
+    fireEvent.click(item.closest('button')!);
+    expect(onChange).toHaveBeenCalledWith('location', expect.objectContaining({
+      name: '杭州 · 上城区',
+      timezone: 'Asia/Shanghai',
+    }));
+    expect(document.body.textContent).not.toContain('浙江省杭州市上城区');
   });
 });

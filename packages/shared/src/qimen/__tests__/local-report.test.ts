@@ -121,3 +121,31 @@ describe('局级白名单格局保留与首屏展示（F2）', () => {
     if (s.level === 'cautious') expect(s.reasons[0]).not.toContain('格局标签为吉');
   });
 });
+
+describe('真太阳时同卡时间口径一致（BUG-06）', () => {
+  it('timeCorrectionSummary 中「修正后时间」与 chartMeta.trueSolarTime 为同一 HH:mm', () => {
+    const summary = (s: string | undefined) => s ?? '';
+    // 多组经度与时间覆盖真太阳时秒数非整分钟的情形
+    const cases = [
+      { datetime: '2026-12-28 20:27', longitude: 120.16 },
+      { datetime: '2026-12-28 20:26', longitude: 120.16 },
+      { datetime: '2026-12-28 20:25', longitude: 120.16 },
+      { datetime: '1992-03-20 08:30', longitude: 104.06 },
+      { datetime: '2026-07-01 22:58', longitude: 116.4 },
+    ];
+    for (const c of cases) {
+      const out = buildLocalQimenReport({
+        ...c,
+        timezone: 'Asia/Shanghai',
+        juMethod: 'chaibu',
+        category: 'decision',
+        outputLength: 'brief',
+      });
+      const hm = summary(out.baseResult.chartMeta.trueSolarTime).split(' ')[1];
+      const tcs = summary(out.baseResult.chartMeta.timeCorrectionSummary);
+      const matched = tcs.match(/修正后时间 \d{4}年\d{1,2}月\d{1,2}日 (\d{2}:\d{2})/);
+      expect(matched, `摘要应含修正后时间：${tcs}`).toBeTruthy();
+      expect(matched![1]).toBe(hm);
+    }
+  });
+});
