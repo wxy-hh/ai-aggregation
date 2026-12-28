@@ -204,4 +204,46 @@ describe('recoverPendingDocumentDispatches 补投恢复扫描器', () => {
     expect(queueAdd).not.toHaveBeenCalled();
     expect(markQueuedFn).not.toHaveBeenCalled();
   });
+
+  it('所属知识库已归档的投递意图应跳过补投，不入队也不改状态', async () => {
+    const listFn = vi.fn(async () => [
+      {
+        id: 'intent_arch',
+        userId: 'u_1',
+        knowledgeBaseId: 'kb_arch',
+        documentId: 'doc_arch',
+        documentVersion: 1,
+        attemptCount: 0,
+        deliveryStage: 'received',
+        isFatal: false,
+        document: {
+          id: 'doc_arch',
+          storageKey: 'docs/u_1/doc_arch/v1/a.md',
+          name: 'a.md',
+          sourceType: 'file',
+          sourceUrl: null,
+          deletedAt: null,
+          knowledgeBase: { status: 'archived' },
+        },
+      },
+    ] as any);
+
+    const queueAdd = vi.fn();
+    const markQueuedFn = vi.fn();
+
+    const result = await recoverPendingDocumentDispatches({
+      listRecoverableFn: listFn,
+      queueAddFn: queueAdd,
+      markQueuedFn,
+    });
+
+    expect(result).toEqual({
+      scanned: 1,
+      requeued: 0,
+      skipped: 1,
+      failed: 0,
+    });
+    expect(queueAdd).not.toHaveBeenCalled();
+    expect(markQueuedFn).not.toHaveBeenCalled();
+  });
 });

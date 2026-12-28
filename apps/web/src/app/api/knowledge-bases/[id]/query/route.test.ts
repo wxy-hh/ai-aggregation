@@ -208,4 +208,24 @@ describe('POST /api/knowledge-bases/[id]/query 检索调试接口测试', () => 
     expect(data.success).toBe(false);
     expect(data.error).toContain('异常');
   });
+
+  it('7. 归档知识库查询返回 409 中文提示，不与删除 404 混淆', async () => {
+    mocks.kbFindUnique.mockResolvedValueOnce({
+      id: 'kb_arch',
+      userId: 'user_1',
+      name: '已归档库',
+      status: 'archived',
+    });
+
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_arch/query', {
+      method: 'POST',
+      body: JSON.stringify({ query: '连败熔断' }),
+    });
+
+    const res = await POST(req, { params: Promise.resolve({ id: 'kb_arch' }) });
+    expect(res.status).toBe(409);
+    const data = await res.json();
+    expect(data.error).toContain('归档');
+    expect(mocks.hybridRetrieval).not.toHaveBeenCalled();
+  });
 });

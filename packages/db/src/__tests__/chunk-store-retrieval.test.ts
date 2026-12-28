@@ -389,6 +389,133 @@ describe('ChunkStore 检索增强集成测试 (工单 06)', () => {
     });
     expect(lexicalMismatched.length).toBe(0);
   });
+
+  it('7. 归档库暂停召回，恢复活跃后自动可查，软删后立即退出召回与有效容量', async () => {
+    const { countActiveServingChunksByUser } = await import('../rag/document-version-store');
+    const { deleteDocumentWithInvalidationInTransaction } = await import(
+      '../rag/source-invalidation-store'
+    );
+
+    const archKb = await prisma.knowledgeBase.create({
+      data: { userId: userAId, name: '归档检索测试库', status: 'active' },
+    });
+    const archDoc = await prisma.document.create({
+      data: {
+        knowledgeBaseId: archKb.id,
+        userId: userAId,
+        name: 'arch-rule.md',
+        storageKey: `docs/${userAId}/${archKb.id}/v1/arch-rule.md`,
+        version: 1,
+        servingVersion: 1,
+        servingStorageKey: `docs/${userAId}/${archKb.id}/v1/arch-rule.md`,
+        servingChunkCount: 1,
+        chunkCount: 1,
+        status: 'ready',
+      },
+    });
+    await insertDocumentChunksWithInheritance(
+      [
+        {
+          documentId: archDoc.id,
+          knowledgeBaseId: archKb.id,
+          userId: userAId,
+          documentVersion: 1,
+          chunkIndex: 0,
+          content: '归档状态专用测试关键词 ARCHIVE_UNIQUE_777',
+          contentSegmented: '归档 状态 专用 测试 关键词 ARCHIVE_UNIQUE_777',
+          tokenCount: 12,
+          embedding: baseVector,
+        },
+      ],
+      {
+        sourceType: 'file',
+        name: 'arch-rule.md',
+        storageKey: `docs/${userAId}/${archKb.id}/v1/arch-rule.md`,
+        tags: [],
+        metadata: {},
+      }
+    );
+
+    // 归档后稠密与词法检索均暂停召回
+    await prisma.knowledgeBase.update({
+      where: { id: archKb.id },
+      data: { status: 'archived' },
+    });
+
+    const denseWhileArchived = await searchDocumentChunksDense({
+      userId: userAId,
+      knowledgeBaseId: archKb.id,
+      queryVector: baseVector,
+      topK: 5,
+    });
+    expect(denseWhileArchived.length).toBe(0);
+
+    const lexicalWhileArchived = await searchDocumentChunksLexical({
+      userId: userAId,
+      knowledgeBaseId: archKb.id,
+      query: 'ARCHIVE_UNIQUE_777',
+      topK: 5,
+    });
+    expect(lexicalWhileArchived.length).toBe(0);
+
+    // 恢复活跃后自动可查
+    await prisma.knowledgeBase.update({
+      where: { id: archKb.id },
+      data: { status: 'active' },
+    });
+
+    const denseAfterRestore = await searchDocumentChunksDense({
+      userId: userAId,
+      knowledgeBaseId: archKb.id,
+      queryVector: baseVector,
+      topK: 5,
+    });
+    expect(denseAfterRestore.length).toBe(1);
+
+    const lexicalAfterRestore = await searchDocumentChunksLexical({
+      userId: userAId,
+      knowledgeBaseId: archKb.id,
+      query: 'ARCHIVE_UNIQUE_777',
+      topK: 5,
+    });
+    expect(lexicalAfterRestore.length).toBe(1);
+
+    const capacityBeforeDelete = await countActiveServingChunksByUser(userAId);
+    expect(capacityBeforeDelete).toBeGreaterThanOrEqual(1);
+
+    // 软删后立即退出召回与有效容量
+    await prisma.$transaction((tx) =>
+      deleteDocumentWithInvalidationInTransaction(tx, {
+        userId: userAId,
+        knowledgeBaseId: archKb.id,
+        documentId: archDoc.id,
+      })
+    );
+
+    const denseAfterDelete = await searchDocumentChunksDense({
+      userId: userAId,
+      knowledgeBaseId: archKb.id,
+      queryVector: baseVector,
+      topK: 5,
+    });
+    expect(denseAfterDelete.length).toBe(0);
+
+    const lexicalAfterDelete = await searchDocumentChunksLexical({
+      userId: userAId,
+      knowledgeBaseId: archKb.id,
+      query: 'ARCHIVE_UNIQUE_777',
+      topK: 5,
+    });
+    expect(lexicalAfterDelete.length).toBe(0);
+
+    const capacityAfterDelete = await countActiveServingChunksByUser(userAId);
+    expect(capacityAfterDelete).toBe(capacityBeforeDelete - 1);
+
+    // 清理测试库与孤立记录
+    await prisma.storageReclaimTask.deleteMany({ where: { knowledgeBaseId: archKb.id } });
+    await prisma.knowledgeSourceTombstone.deleteMany({ where: { knowledgeBaseId: archKb.id } });
+    await prisma.knowledgeBase.delete({ where: { id: archKb.id } });
+  });
 });
 
 describe('ChunkStore 切片系统字段保留 (C1 / ADR-0032 2026-11-10 修订)', () => {

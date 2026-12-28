@@ -17,6 +17,8 @@ import {
   replaceDocumentChunksInTransaction,
   claimDispatchExecution,
   recordDispatchFailure,
+  enqueueStorageReclaimTasks,
+  drainStorageReclaimTasks,
   DispatchLeaseLostError,
   StaleDocumentVersionError,
   DocumentUnavailableError,
@@ -68,10 +70,23 @@ export interface ProcessRagIndexResult {
   isFatal?: boolean;
 }
 
-type DocumentLiveness = 'alive' | 'soft_deleted' | 'hard_deleted' | 'unknown';
+type DocumentLiveness = 'alive' | 'soft_deleted' | 'hard_deleted' | 'kb_archived' | 'unknown';
+
+/** 判断文档关联的知识库是否处于归档状态 */
+function isKnowledgeBaseArchived(doc: unknown): boolean {
+  const kb = (doc as { knowledgeBase?: { status?: string } | null } | null)?.knowledgeBase;
+  return kb?.status === 'archived';
+}
+
+/** 判断数据库客户端是否提供独立的 storageReclaimTask 表 */
+function hasReclaimTaskTable(db: unknown): boolean {
+  const table = (db as { storageReclaimTask?: { findFirst?: unknown; create?: unknown } } | null)
+    ?.storageReclaimTask;
+  return typeof table?.findFirst === 'function' && typeof table?.create === 'function';
+}
 
 /**
- * 探测文档存活状态（区分存活、软删、硬删与数据库瞬断，防止异常兜底覆盖原始主错）
+ * 探测文档存活状态与知识库归档状态（区分存活、软删、硬删、归档与数据库瞬断，防止异常兜底覆盖原始主错）
  */
 async function checkDocumentLiveness(
   db: typeof prisma,
@@ -81,10 +96,30 @@ async function checkDocumentLiveness(
   try {
     const current = await db.document.findUnique({
       where: { id: documentId },
-      select: { id: true, deletedAt: true },
+      select: {
+        id: true,
+        deletedAt: true,
+        knowledgeBaseId: true,
+        knowledgeBase: { select: { status: true } },
+      },
     });
     if (!current) return 'hard_deleted';
-    return current.deletedAt === null ? 'alive' : 'soft_deleted';
+    if (current.deletedAt !== null) return 'soft_deleted';
+    if (isKnowledgeBaseArchived(current)) return 'kb_archived';
+    const kbId = (current as { knowledgeBaseId?: string }).knowledgeBaseId;
+    if (
+      kbId &&
+      !(current as { knowledgeBase?: unknown }).knowledgeBase &&
+      typeof db.knowledgeBase?.findUnique === 'function'
+    ) {
+      const kb = await db.knowledgeBase.findUnique({
+        where: { id: kbId },
+        select: { status: true },
+      });
+      if (!kb) return 'hard_deleted';
+      if (kb.status === 'archived') return 'kb_archived';
+    }
+    return 'alive';
   } catch (err) {
     if (swallowDbError) {
       logger.warn('复查文档存活状态时数据库不可达，保留原始异常路径', {
@@ -98,7 +133,8 @@ async function checkDocumentLiveness(
 }
 
 /**
- * 若文档已硬删或软删则中止索引；仅硬删时回收本次新上传对象，软删保留原件 (ADR-0090)
+ * 若文档已硬删、软删或所属库已归档则中止索引；
+ * 支持 storageReclaimTask 时登记孤儿回收任务并安全回收，兼容无表旧桩仅在硬删时直接删除新上传对象 (ADR-0090 / ADR-0108)
  */
 async function abortIfDocumentDeleted(
   db: typeof prisma,
@@ -107,19 +143,63 @@ async function abortIfDocumentDeleted(
   documentId: string,
   version: number,
   reason: string,
-  swallowDbError = false
+  swallowDbError = false,
+  context?: { userId?: string; knowledgeBaseId?: string }
 ): Promise<ProcessRagIndexResult | null> {
   const liveness = await checkDocumentLiveness(db, documentId, { swallowDbError });
   if (liveness === 'alive' || liveness === 'unknown') return null;
   logger.warn(reason, { documentId, liveness });
-  if (liveness === 'hard_deleted') {
-    await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+
+  if (liveness === 'kb_archived') {
+    return {
+      success: false,
+      documentId,
+      version,
+      chunkCount: 0,
+      errorMessage: '所属知识库已归档，暂停索引处理',
+    };
+  }
+
+  if (uploadedKeys.length > 0) {
+    if (hasReclaimTaskTable(db) && context?.userId) {
+      try {
+        const tasks = await enqueueStorageReclaimTasks(
+          uploadedKeys.map((key) => ({
+            userId: context.userId!,
+            knowledgeBaseId: context.knowledgeBaseId ?? null,
+            documentId,
+            documentVersion: version,
+            storageKey: key,
+            reason: 'late_worker_orphan' as const,
+          })),
+          db
+        );
+        if (tasks.length > 0 && typeof storage.delete === 'function') {
+          await drainStorageReclaimTasks(
+            {
+              storage,
+              userId: context.userId,
+              taskIds: tasks.map((t) => t.id),
+            },
+            db
+          );
+        }
+      } catch (reclaimErr) {
+        logger.warn('登记或执行并发删除孤儿回收任务失败，等待后台重试', {
+          documentId,
+          version,
+          error: reclaimErr instanceof Error ? reclaimErr.message : String(reclaimErr),
+        });
+      }
+    } else if (liveness === 'hard_deleted') {
+      await reclaimUploadedKeys(storage, uploadedKeys, documentId);
+    }
   }
   return buildDeletedDocumentResult(documentId, version);
 }
 
 /**
- * 尽最大努力将文档状态标记为 failed；若数据库本身不可达仅记录警告，绝不掩盖原始主异常
+ * 尽最大努力将未删除文档状态标记为 failed；若数据库不可达或文档已删仅跳过/告警，绝不掩盖原始主异常或改写已删状态
  */
 async function safeMarkDocumentFailed(
   db: typeof prisma,
@@ -127,6 +207,16 @@ async function safeMarkDocumentFailed(
   errorMessage: string
 ): Promise<void> {
   try {
+    if (typeof db.document.updateMany === 'function') {
+      await db.document.updateMany({
+        where: { id: documentId, deletedAt: null },
+        data: {
+          status: 'failed',
+          errorMessage,
+        },
+      });
+      return;
+    }
     await db.document.update({
       where: { id: documentId },
       data: {
@@ -224,6 +314,34 @@ export async function processRagIndexJob(
       version,
       chunkCount: 0,
       errorMessage: '文档不存在或已删除',
+    };
+  }
+
+  // 1.0.0 所属知识库归档检查（归档仅暂停处理与检索，绝不标记文档已删除或失败）
+  let kbStatusFromLookup: string | undefined;
+  if (
+    !isKnowledgeBaseArchived(doc) &&
+    !(doc as { knowledgeBase?: unknown }).knowledgeBase &&
+    typeof db.knowledgeBase?.findUnique === 'function'
+  ) {
+    const kb = await db.knowledgeBase.findUnique({
+      where: { id: knowledgeBaseId },
+      select: { status: true },
+    });
+    if (!kb) {
+      logger.warn('RAG 文档所属知识库已被硬删除，跳过索引', { documentId, knowledgeBaseId });
+      return buildDeletedDocumentResult(documentId, version);
+    }
+    kbStatusFromLookup = kb.status;
+  }
+  if (isKnowledgeBaseArchived(doc) || kbStatusFromLookup === 'archived') {
+    logger.warn('RAG 文档所属知识库已归档，暂停索引处理', { documentId, knowledgeBaseId });
+    return {
+      success: false,
+      documentId,
+      version,
+      chunkCount: 0,
+      errorMessage: '所属知识库已归档，暂停索引处理',
     };
   }
 
@@ -455,7 +573,9 @@ export async function processRagIndexJob(
         uploadedKeys,
         documentId,
         version,
-        'RAG 文档在抓取后已被删除，中止配图转存与上传并跳过索引'
+        'RAG 文档在抓取后已被删除，中止配图转存与上传并跳过索引',
+        false,
+        { userId, knowledgeBaseId }
       );
       if (abortedBeforeMirror) return abortedBeforeMirror;
 
@@ -487,7 +607,9 @@ export async function processRagIndexJob(
         uploadedKeys,
         documentId,
         version,
-        'RAG 文档在抓取后已被删除，中止上传并跳过索引'
+        'RAG 文档在抓取后已被删除，中止上传并跳过索引',
+        false,
+        { userId, knowledgeBaseId }
       );
       if (abortedBeforeUrlUpload) return abortedBeforeUrlUpload;
 
@@ -534,7 +656,9 @@ export async function processRagIndexJob(
         uploadedKeys,
         documentId,
         version,
-        'RAG 文档在解析后已被删除，中止衍生缓存写入并跳过索引'
+        'RAG 文档在解析后已被删除，中止衍生缓存写入并跳过索引',
+        false,
+        { userId, knowledgeBaseId }
       );
       if (abortedBeforeDerived) return abortedBeforeDerived;
       const parsedContentKey = deriveParsedContentKey(storageKey);
@@ -561,7 +685,8 @@ export async function processRagIndexJob(
       documentId,
       version,
       'RAG 文档处理期间已被删除，终止重试并按删除类型处理对象',
-      true
+      true,
+      { userId, knowledgeBaseId }
     );
     if (abortedInParse) return abortedInParse;
 
@@ -612,7 +737,8 @@ export async function processRagIndexJob(
       documentId,
       version,
       'RAG 文档向量化期间已被删除，终止重试并按删除类型处理对象',
-      true
+      true,
+      { userId, knowledgeBaseId }
     );
     if (abortedInEmbed) return abortedInEmbed;
 
@@ -662,7 +788,9 @@ export async function processRagIndexJob(
     uploadedKeys,
     documentId,
     version,
-    'RAG 文档在切片落库前已被删除，跳过入库并按删除类型处理对象'
+    'RAG 文档在切片落库前已被删除，跳过入库并按删除类型处理对象',
+    false,
+    { userId, knowledgeBaseId }
   );
   if (abortedBeforeReplace) return abortedBeforeReplace;
   try {
@@ -727,7 +855,8 @@ export async function processRagIndexJob(
       documentId,
       version,
       'RAG 文档切片落库期间已被删除，跳过入库并按删除类型处理对象',
-      true
+      true,
+      { userId, knowledgeBaseId }
     );
     if (abortedInReplace) return abortedInReplace;
 

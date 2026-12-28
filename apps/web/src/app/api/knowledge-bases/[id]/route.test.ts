@@ -15,6 +15,9 @@ const mocks = vi.hoisted(() => {
     storageDelete: vi.fn(),
     storageFactoryThrows: false,
     storageFactoryCalls: 0,
+    deleteKbInvalidation: vi.fn(),
+    drainReclaimTasks: vi.fn(),
+    enableInvalidationTx: false,
   };
 });
 
@@ -40,6 +43,7 @@ vi.mock('@repo/db', () => ({
         document: {
           findMany: mocks.docFindMany,
         },
+        ...(mocks.enableInvalidationTx ? { storageReclaimTask: {} } : {}),
       });
     }),
     knowledgeBase: {
@@ -55,6 +59,8 @@ vi.mock('@repo/db', () => ({
       count: mocks.faqCount,
     },
   },
+  deleteKnowledgeBaseWithInvalidationInTransaction: mocks.deleteKbInvalidation,
+  drainStorageReclaimTasks: mocks.drainReclaimTasks,
 }));
 
 // 对象存储替身：用于断言知识库删除时的存储资产回收
@@ -81,6 +87,7 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
     mocks.currentUser = { id: 'user_1', username: 'testuser' };
     mocks.storageFactoryThrows = false;
     mocks.storageFactoryCalls = 0;
+    mocks.enableInvalidationTx = false;
   });
 
   describe('GET /api/knowledge-bases/[id]', () => {
@@ -599,6 +606,47 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
       expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-wx/v1/content.md');
       expect(mocks.storageDelete).toHaveBeenCalledWith(
         'docs/user_1/url-wx/v1/assets/img-1-12345678.png'
+      );
+    });
+
+    it('完整 Prisma 客户端下走失效删库原语并执行持久化回收队列返回 reclaimTaskCount', async () => {
+      mocks.enableInvalidationTx = true;
+      mocks.deleteKbInvalidation.mockResolvedValueOnce({
+        knowledgeBaseId: 'kb_1',
+        deletedDocumentCount: 1,
+        deletedFaqCount: 1,
+        reclaimTaskCount: 2,
+        reclaimTaskIds: ['task_1', 'task_2'],
+        removedInKbDependencyCount: 1,
+        invalidatedDependencyCount: 2,
+      });
+      mocks.drainReclaimTasks.mockResolvedValueOnce({
+        scanned: 2,
+        reclaimed: 2,
+        skippedReferenced: 0,
+        failed: 0,
+        exhausted: 0,
+      });
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1', {
+        method: 'DELETE',
+      });
+      const res = await DELETE(req, { params: Promise.resolve({ id: 'kb_1' }) });
+
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data).toMatchObject({
+        knowledgeBaseId: 'kb_1',
+        reclaimedObjects: 2,
+        residualObjects: 0,
+        reclaimTaskCount: 2,
+      });
+      expect(mocks.deleteKbInvalidation).toHaveBeenCalledTimes(1);
+      expect(mocks.drainReclaimTasks).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user_1',
+          taskIds: ['task_1', 'task_2'],
+        })
       );
     });
   });

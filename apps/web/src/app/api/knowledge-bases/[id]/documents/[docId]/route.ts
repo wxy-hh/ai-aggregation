@@ -7,12 +7,19 @@
  */
 
 import { NextRequest } from 'next/server';
-import { prisma, updateDocumentMetadataInPlace } from '@repo/db';
+import {
+  prisma,
+  updateDocumentMetadataInPlace,
+  deleteDocumentWithInvalidationInTransaction,
+} from '@repo/db';
 import { isProtectedMetadataKey } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
-import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
+import {
+  reclaimDocumentStorageAssets,
+  drainPendingReclaimTasksSafe,
+} from '@/lib/rag/storage-reclaim';
 
 interface RouteContext {
   params: Promise<{ id: string; docId: string }>;
@@ -66,13 +73,54 @@ export async function GET(req: NextRequest, context: RouteContext) {
 }
 
 /**
- * 软删除单个文档
- * 软删除（deletedAt）后不再被任何检索召回
+ * 删除单个文档（完整客户端事务内原子清空切片、作废投递意图、写墓碑与回收清单，立即退出检索与有效容量）
  */
 export async function DELETE(req: NextRequest, context: RouteContext) {
   try {
     const user = await getCurrentUser(req);
     const { id: knowledgeBaseId, docId } = await context.params;
+
+    const candidatePrisma = prisma as unknown as {
+      $transaction?: <T>(fn: (tx: unknown) => Promise<T>) => Promise<T>;
+      storageReclaimTask?: unknown;
+    };
+    const supportsInvalidationTx =
+      typeof candidatePrisma.$transaction === 'function' &&
+      typeof candidatePrisma.storageReclaimTask !== 'undefined' &&
+      typeof deleteDocumentWithInvalidationInTransaction === 'function';
+
+    if (supportsInvalidationTx) {
+      const deleted = await prisma.$transaction((tx) =>
+        deleteDocumentWithInvalidationInTransaction(tx, {
+          userId: user.id,
+          knowledgeBaseId,
+          documentId: docId,
+        })
+      );
+
+      if (!deleted) {
+        return ApiError.notFound('文档不存在');
+      }
+
+      const reclaimRes =
+        deleted.reclaimTaskIds.length > 0
+          ? await drainPendingReclaimTasksSafe({
+              userId: user.id,
+              taskIds: deleted.reclaimTaskIds,
+              logTag: 'knowledge-bases/documents/[docId]',
+            })
+          : { reclaimedObjects: 0, residualObjects: 0 };
+
+      return createSuccessResponse(
+        {
+          documentId: deleted.documentId,
+          reclaimedObjects: reclaimRes.reclaimedObjects,
+          residualObjects: reclaimRes.residualObjects,
+          reclaimTaskCount: deleted.reclaimTaskCount,
+        },
+        '文档已删除'
+      );
+    }
 
     const existing = await prisma.document.findFirst({
       where: {

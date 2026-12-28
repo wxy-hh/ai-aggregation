@@ -9,9 +9,13 @@
 
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@repo/db';
+import {
+  prisma,
+  deleteKnowledgeBaseWithInvalidationInTransaction,
+} from '@repo/db';
 import { collectDocumentStorageKeys } from '@repo/shared';
 import { createStorageProvider, type StorageProvider } from '@repo/storage';
+import { drainPendingReclaimTasksSafe } from '@/lib/rag/storage-reclaim';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
@@ -191,8 +195,25 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     const user = await getCurrentUser(req);
     const { id } = await context.params;
 
-    // 1. 同一事务内加锁核验归属、算出待回收存储键集并执行级联删库（失败或不存在均不破坏对象存储原件）
+    // 1. 同一事务内加锁核验归属、登记独立回收清单与墓碑、失效外库依赖并执行级联删库
     const txResult = await prisma.$transaction(async (tx) => {
+      const hasInvalidationSupport =
+        typeof (tx as { storageReclaimTask?: unknown }).storageReclaimTask !== 'undefined' &&
+        typeof deleteKnowledgeBaseWithInvalidationInTransaction === 'function';
+
+      if (hasInvalidationSupport) {
+        const deleted = await deleteKnowledgeBaseWithInvalidationInTransaction(tx, {
+          userId: user.id,
+          knowledgeBaseId: id,
+        });
+        if (!deleted) return null;
+        return {
+          mode: 'invalidation' as const,
+          reclaimTaskIds: deleted.reclaimTaskIds,
+          reclaimTaskCount: deleted.reclaimTaskCount,
+        };
+      }
+
       const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "knowledge_bases" WHERE "id" = ${id} AND "user_id" = ${user.id} FOR UPDATE
       `;
@@ -218,45 +239,60 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
         where: { id },
       });
 
-      return { keys };
+      return {
+        mode: 'legacy' as const,
+        keys,
+        reclaimTaskCount: keys.length,
+      };
     });
 
     if (!txResult) {
       return ApiError.notFound('知识库不存在');
     }
 
-    const { keys } = txResult;
-
-    // 2. 回收存储资产：失败降级为残留记录，不阻断库删除结果返回（对象存储是外部依赖）
+    // 2. 回收存储资产：优先通过持久化回收队列安全回收（防误删活跃引用、失败可退避重试），不阻断库删除结果返回
     let reclaimedObjects = 0;
     let residualObjects = 0;
-    if (keys.length > 0) {
-      // 存储客户端初始化本身也可能失败（S3 缺凭据、本地目录不可写），
-      // 此时全部对象记为残留，库删除结果仍须正常返回。
-      let storage: StorageProvider | null = null;
-      try {
-        storage = createStorageProvider();
-      } catch (storageInitError) {
-        console.error(
-          '[knowledge-bases/[id]] 存储客户端初始化失败，存储资产无法回收:',
-          storageInitError
-        );
+    if (txResult.mode === 'invalidation') {
+      if (txResult.reclaimTaskIds.length > 0) {
+        const drainRes = await drainPendingReclaimTasksSafe({
+          userId: user.id,
+          taskIds: txResult.reclaimTaskIds,
+          logTag: 'knowledge-bases/[id]',
+        });
+        reclaimedObjects = drainRes.reclaimedObjects;
+        residualObjects = drainRes.residualObjects;
       }
-
-      if (storage) {
-        const results = await Promise.allSettled(keys.map((key) => storage.delete(key)));
-        reclaimedObjects = results.filter((r) => r.status === 'fulfilled').length;
-        residualObjects = results.length - reclaimedObjects;
-        if (residualObjects > 0) {
+    } else {
+      const { keys } = txResult;
+      if (keys.length > 0) {
+        // 存储客户端初始化本身也可能失败（S3 缺凭据、本地目录不可写），
+        // 此时全部对象记为残留，库删除结果仍须正常返回。
+        let storage: StorageProvider | null = null;
+        try {
+          storage = createStorageProvider();
+        } catch (storageInitError) {
           console.error(
-            `[knowledge-bases/[id]] 删除知识库 ${id} 时有 ${residualObjects} 个存储对象未能回收:`,
-            results
-              .map((r, idx) => (r.status === 'rejected' ? { key: keys[idx], error: r.reason } : null))
-              .filter(Boolean)
+            '[knowledge-bases/[id]] 存储客户端初始化失败，存储资产无法回收:',
+            storageInitError
           );
         }
-      } else {
-        residualObjects = keys.length;
+
+        if (storage) {
+          const results = await Promise.allSettled(keys.map((key) => storage.delete(key)));
+          reclaimedObjects = results.filter((r) => r.status === 'fulfilled').length;
+          residualObjects = results.length - reclaimedObjects;
+          if (residualObjects > 0) {
+            console.error(
+              `[knowledge-bases/[id]] 删除知识库 ${id} 时有 ${residualObjects} 个存储对象未能回收:`,
+              results
+                .map((r, idx) => (r.status === 'rejected' ? { key: keys[idx], error: r.reason } : null))
+                .filter(Boolean)
+            );
+          }
+        } else {
+          residualObjects = keys.length;
+        }
       }
     }
 
@@ -265,6 +301,7 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
         knowledgeBaseId: id,
         reclaimedObjects,
         residualObjects,
+        reclaimTaskCount: txResult.reclaimTaskCount,
       },
       '知识库删除成功'
     );

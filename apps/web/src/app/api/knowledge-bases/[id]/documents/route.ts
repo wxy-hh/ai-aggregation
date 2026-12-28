@@ -26,6 +26,7 @@ import {
   findLatestDocumentVersionsByDocumentIds,
   submitDocumentReuploadVersionInTransaction,
   countActiveServingChunksByUser,
+  batchDeleteDocumentsWithInvalidationInTransaction,
   DocumentVersionConflictError,
   DocumentCapacityExceededError,
   DocumentUnavailableError,
@@ -50,7 +51,10 @@ import {
   createSuccessResponse,
   handleAuthError,
 } from '@/lib/api/responses';
-import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
+import {
+  reclaimDocumentStorageAssets,
+  drainPendingReclaimTasksSafe,
+} from '@/lib/rag/storage-reclaim';
 
 /**
  * 规范化文档对外响应结构，附加双版本信息、投递阶段、版本摘要与可检索标志。
@@ -624,6 +628,44 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
 
     if (uniqueIds.length > MAX_BATCH_DELETE_DOCUMENTS) {
       return ApiError.badRequest(`单次最多批量删除 ${MAX_BATCH_DELETE_DOCUMENTS} 篇文档`);
+    }
+
+    const candidatePrisma = prisma as unknown as {
+      $transaction?: <T>(fn: (tx: unknown) => Promise<T>) => Promise<T>;
+      storageReclaimTask?: unknown;
+    };
+    const supportsInvalidationTx =
+      typeof candidatePrisma.$transaction === 'function' &&
+      typeof candidatePrisma.storageReclaimTask !== 'undefined' &&
+      typeof batchDeleteDocumentsWithInvalidationInTransaction === 'function';
+
+    if (supportsInvalidationTx) {
+      const deleted = await prisma.$transaction((tx) =>
+        batchDeleteDocumentsWithInvalidationInTransaction(tx, {
+          userId: user.id,
+          knowledgeBaseId,
+          documentIds: uniqueIds,
+        })
+      );
+
+      const reclaimRes =
+        deleted.reclaimTaskIds.length > 0
+          ? await drainPendingReclaimTasksSafe({
+              userId: user.id,
+              taskIds: deleted.reclaimTaskIds,
+              logTag: 'knowledge-bases/documents',
+            })
+          : { reclaimedObjects: 0, residualObjects: 0 };
+
+      return createSuccessResponse(
+        {
+          deletedCount: deleted.deletedCount,
+          reclaimedObjects: reclaimRes.reclaimedObjects,
+          residualObjects: reclaimRes.residualObjects,
+          reclaimTaskCount: deleted.reclaimTaskCount,
+        },
+        `已删除 ${deleted.deletedCount} 篇文档`
+      );
     }
 
     const rawDocsToReclaim =

@@ -194,4 +194,38 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/download (同源源资
     expect((await res.json()).error).toContain('v2');
     expect(mocks.download).not.toHaveBeenCalled();
   });
+
+  it('归档知识库下的文档下载返回 409 中文提示，与软删除 404 区分', async () => {
+    mocks.kbFindUnique.mockResolvedValueOnce({
+      id: 'kb_arch',
+      userId: 'user_1',
+      status: 'archived',
+    });
+
+    const req = new NextRequest(
+      'http://localhost:3030/api/knowledge-bases/kb_arch/documents/doc_1/download'
+    );
+    const res = await GET(req, { params: Promise.resolve({ id: 'kb_arch', docId: 'doc_1' }) });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain('归档');
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+
+  it('软删除文档下载返回 404 且不读取对象存储', async () => {
+    mocks.kbFindUnique.mockResolvedValueOnce({
+      id: 'kb_1',
+      userId: 'user_1',
+      status: 'active',
+    });
+    mocks.docFindFirst.mockResolvedValueOnce(null);
+
+    const req = new NextRequest(
+      'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_deleted/download'
+    );
+    const res = await GET(req, {
+      params: Promise.resolve({ id: 'kb_1', docId: 'doc_deleted' }),
+    });
+    expect(res.status).toBe(404);
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
 });

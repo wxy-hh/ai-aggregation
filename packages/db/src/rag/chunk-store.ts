@@ -622,6 +622,7 @@ export async function searchDocumentChunksDense(params: {
   const whereClauses = [
     `dc."user_id" = $2`,
     `dc."knowledge_base_id" = $3`,
+    `kb."status" = 'active'`,
     `d."deleted_at" IS NULL`,
     `d."serving_version" IS NOT NULL`,
     `dc."document_version" = d."serving_version"`,
@@ -692,6 +693,7 @@ export async function searchDocumentChunksDense(params: {
       (1 - (dc."embedding" <=> $1::vector)) AS "similarity"
     FROM "document_chunks" dc
     INNER JOIN "documents" d ON dc."document_id" = d."id"
+    INNER JOIN "knowledge_bases" kb ON d."knowledge_base_id" = kb."id"
     WHERE ${whereClauses.join('\n      AND ')}
     ORDER BY dc."embedding" <=> $1::vector ASC
     LIMIT ${limitPlaceholder};
@@ -747,6 +749,7 @@ export async function searchDocumentChunksLexical(params: {
   const baseWhereClauses = [
     `dc."user_id" = $2`,
     `dc."knowledge_base_id" = $3`,
+    `kb."status" = 'active'`,
     `d."deleted_at" IS NULL`,
     `d."serving_version" IS NOT NULL`,
     `dc."document_version" = d."serving_version"`,
@@ -816,6 +819,7 @@ export async function searchDocumentChunksLexical(params: {
       ts_rank_cd(dc."content_tsv", plainto_tsquery('simple', $1)) AS "rank"
     FROM "document_chunks" dc
     INNER JOIN "documents" d ON dc."document_id" = d."id"
+    INNER JOIN "knowledge_bases" kb ON d."knowledge_base_id" = kb."id"
     WHERE ${[...baseWhereClauses, `dc."content_tsv" @@ plainto_tsquery('simple', $1)`].join('\n      AND ')}
     ORDER BY "rank" DESC
     LIMIT ${limitPlaceholder};
@@ -853,6 +857,7 @@ export async function searchDocumentChunksLexical(params: {
             ts_rank_cd(dc."content_tsv", to_tsquery('simple', $1)) AS "rank"
           FROM "document_chunks" dc
           INNER JOIN "documents" d ON dc."document_id" = d."id"
+          INNER JOIN "knowledge_bases" kb ON d."knowledge_base_id" = kb."id"
           WHERE ${[...baseWhereClauses, `dc."content_tsv" @@ to_tsquery('simple', $1)`].join('\n            AND ')}
           ORDER BY "rank" DESC
           LIMIT ${limitPlaceholder};

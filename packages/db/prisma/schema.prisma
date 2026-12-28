@@ -1105,6 +1105,83 @@ model ChannelSubscription {
   @@map("channel_subscriptions")
 }
 
+// ============================================
+// 删除失效标记、来源依赖与安全存储回收 (工单 05 / ADR-0106 / ADR-0108)
+// 注意：以下三张表均不建指向 KnowledgeBase / Document 的级联外键，
+// 确保硬删知识库后回收清单、删除墓碑与外库/旧答依赖失效标记依然完整留存。
+// ============================================
+
+// 对象存储异步安全回收任务表
+model StorageReclaimTask {
+  id              String    @id @default(cuid())
+  userId          String    @map("user_id")
+  knowledgeBaseId String?   @map("knowledge_base_id")
+  documentId      String?   @map("document_id")
+  documentVersion Int?      @map("document_version")
+  storageKey      String    @map("storage_key")
+  reason          String    // "document_deleted" | "kb_deleted" | "late_worker_orphan" | "version_superseded"
+  status          String    @default("pending") // "pending" | "reclaimed" | "skipped_referenced" | "failed"
+  attemptCount    Int       @default(0) @map("attempt_count")
+  maxAttempts     Int       @default(5) @map("max_attempts")
+  nextRetryAt     DateTime? @map("next_retry_at")
+  lastError       String?   @map("last_error") @db.Text
+  reclaimedAt     DateTime? @map("reclaimed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, nextRetryAt])
+  @@index([userId, storageKey])
+  @@index([documentId])
+  @@map("storage_reclaim_tasks")
+}
+
+// 知识来源删除墓碑表（区分“已删除”与“未授权/不存在/已归档”）
+model KnowledgeSourceTombstone {
+  id                 String   @id @default(cuid())
+  userId             String   @map("user_id")
+  sourceType         String   @map("source_type") // "knowledge_base" | "document" | "faq"
+  sourceId           String   @map("source_id")
+  knowledgeBaseId    String?  @map("knowledge_base_id")
+  documentId         String?  @map("document_id")
+  lastServingVersion Int?     @map("last_serving_version")
+  reason             String   @default("deleted") // "deleted" | "kb_deleted"
+  deletedAt          DateTime @default(now()) @map("deleted_at")
+
+  @@unique([userId, sourceType, sourceId])
+  @@index([userId, knowledgeBaseId])
+  @@index([userId, documentId])
+  @@map("knowledge_source_tombstones")
+}
+
+// 知识来源依赖关系表（支撑直接依赖与派生父链的失效判定）
+model KnowledgeSourceDependency {
+  id                      String    @id @default(cuid())
+  userId                  String    @map("user_id")
+  consumerType            String    @map("consumer_type") // "chat_message" | "knowledge_faq" | "memory_chunk" | "derived_message"
+  consumerId              String    @map("consumer_id")
+  consumerKnowledgeBaseId String?   @map("consumer_knowledge_base_id")
+  sourceKnowledgeBaseId   String?   @map("source_knowledge_base_id")
+  sourceDocumentId        String?   @map("source_document_id")
+  sourceDocumentVersion   Int?      @map("source_document_version")
+  sourceFaqId             String?   @map("source_faq_id")
+  parentConsumerType      String?   @map("parent_consumer_type")
+  parentConsumerId        String?   @map("parent_consumer_id")
+  status                  String    @default("active") // "active" | "invalidated_deleted" | "invalidated_version_changed"
+  invalidationReason      String?   @map("invalidation_reason")
+  invalidatedAt           DateTime? @map("invalidated_at")
+  createdAt               DateTime  @default(now()) @map("created_at")
+  updatedAt               DateTime  @updatedAt @map("updated_at")
+
+  @@index([userId, consumerType, consumerId], map: "ksd_user_consumer_idx")
+  @@index([userId, sourceKnowledgeBaseId], map: "ksd_user_src_kb_idx")
+  @@index([userId, sourceDocumentId], map: "ksd_user_src_doc_idx")
+  @@index([userId, sourceFaqId], map: "ksd_user_src_faq_idx")
+  @@index([userId, parentConsumerType, parentConsumerId], map: "ksd_user_parent_consumer_idx")
+  @@index([userId, consumerKnowledgeBaseId], map: "ksd_user_consumer_kb_idx")
+  @@map("knowledge_source_dependencies")
+}
+
+
 
 
 

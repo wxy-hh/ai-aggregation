@@ -1692,7 +1692,7 @@ export function KnowledgeWorkspace() {
                 : '确认删除文档'}
             </DialogTitle>
             <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-              删除后文档将立即退出知识库检索，且暂不支持在页面恢复。
+              删除后文档将立即退出知识库检索，且暂不支持在页面恢复。此前已生成的旧回答正文仍可能含有原事实。
             </DialogDescription>
           </DialogHeader>
 
@@ -1769,7 +1769,7 @@ export function KnowledgeWorkspace() {
           <DialogHeader>
             <DialogTitle className="text-base font-semibold">确认删除知识库</DialogTitle>
             <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-              删除后该知识库的文档、切片与问答对将立即退出检索，且无法恢复。
+              删除后该知识库的文档、切片与问答对将立即退出检索，且无法恢复。此前已生成的旧回答正文仍可能含有原事实。
             </DialogDescription>
           </DialogHeader>
 
