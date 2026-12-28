@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
     currentUser: { id: 'user_1', username: 'testuser' } as { id: string; username: string } | null,
     kbFindUnique: vi.fn(),
     docFindFirst: vi.fn(),
+    docVersionFind: vi.fn(),
     project: vi.fn(),
   };
 });
@@ -32,6 +33,7 @@ vi.mock('@repo/db', () => ({
       findMany: vi.fn(),
     },
   },
+  findDocumentVersion: mocks.docVersionFind,
 }));
 
 vi.mock('@repo/storage', () => ({
@@ -174,7 +176,12 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.success).toBe(true);
-    expect(json.data).toEqual(projectionData);
+    expect(json.data).toEqual({
+      ...projectionData,
+      latestVersion: 1,
+      servingVersion: null,
+      servingChunkCount: 0,
+    });
     expect(json.data).not.toHaveProperty('fileType');
     expect(json.data).not.toHaveProperty('bodySource');
   });
@@ -218,7 +225,12 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
     expect(res.status).toBe(200);
     const json = await res.json();
     expect(json.success).toBe(true);
-    expect(json.data).toEqual(projectionData);
+    expect(json.data).toEqual({
+      ...projectionData,
+      latestVersion: 1,
+      servingVersion: null,
+      servingChunkCount: 0,
+    });
     expect(json.data.chunkCount).toBeNull();
     expect(json.data.renderMode).toBeUndefined();
     expect(json.data).not.toHaveProperty('renderMode');
@@ -255,5 +267,101 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  describe('双版本预览门控 (ADR-0108 · 工单 03)', () => {
+    it('未指定 version 时若存在 servingVersion，按有效服务版本投影并携带 latestVersion/servingVersion', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_dual',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: '双版本手册.md',
+        storageKey: 'docs/user_1/doc_dual/v2/双版本手册.md',
+        status: 'ready',
+        version: 2,
+        servingVersion: 1,
+        servingStorageKey: 'docs/user_1/doc_dual/v1/双版本手册.md',
+        servingChunkCount: 3,
+        chunkCount: 3,
+        sourceType: 'file',
+        sourceUrl: null,
+        errorMessage: null,
+        deletedAt: null,
+      });
+      mocks.project.mockResolvedValueOnce({
+        data: {
+          id: 'doc_dual',
+          name: '双版本手册.md',
+          version: 1,
+          chunkCount: 3,
+          status: 'ready',
+          errorMessage: null,
+          sourceFormat: 'md',
+          renderMode: 'markdown',
+          content: '# 第一版内容',
+          chunks: [],
+          originalUrl: '/api/knowledge-bases/kb_1/documents/doc_dual/download',
+          sourceType: 'file',
+          sourceUrl: null,
+        },
+      });
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_dual/content'
+      );
+      const res = await GET(req, { params: Promise.resolve({ id: 'kb_1', docId: 'doc_dual' }) });
+      expect(res.status).toBe(200);
+      expect(mocks.project).toHaveBeenCalledWith(
+        expect.objectContaining({
+          version: 1,
+          storageKey: 'docs/user_1/doc_dual/v1/双版本手册.md',
+          status: 'ready',
+        })
+      );
+      const json = await res.json();
+      expect(json.data).toMatchObject({
+        version: 1,
+        latestVersion: 2,
+        servingVersion: 1,
+        servingChunkCount: 3,
+      });
+    });
+
+    it('明确指定尚未就绪的 ?version=2 时返回 409 中文说明，绝不拿旧版 v1 代答', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_dual',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: '双版本手册.md',
+        storageKey: 'docs/user_1/doc_dual/v2/双版本手册.md',
+        status: 'ready',
+        version: 2,
+        servingVersion: 1,
+        servingStorageKey: 'docs/user_1/doc_dual/v1/双版本手册.md',
+        servingChunkCount: 3,
+        chunkCount: 3,
+        sourceType: 'file',
+        sourceUrl: null,
+        errorMessage: null,
+        deletedAt: null,
+      });
+      mocks.docVersionFind.mockResolvedValueOnce({
+        id: 'docv_2',
+        documentId: 'doc_dual',
+        version: 2,
+        storageKey: 'docs/user_1/doc_dual/v2/双版本手册.md',
+        status: 'failed',
+        errorMessage: '解析损坏',
+      });
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_dual/content?version=2'
+      );
+      const res = await GET(req, { params: Promise.resolve({ id: 'kb_1', docId: 'doc_dual' }) });
+      expect(res.status).toBe(409);
+      const json = await res.json();
+      expect(json.error).toContain('v2');
+      expect(mocks.project).not.toHaveBeenCalled();
+    });
   });
 });

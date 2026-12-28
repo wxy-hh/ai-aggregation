@@ -40,7 +40,22 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return ApiError.notFound('文档不存在');
     }
 
-    return createSuccessResponse({ document });
+    const latestVersion = document.version ?? 1;
+    const servingVersion =
+      (document as { servingVersion?: number | null }).servingVersion ?? null;
+    const servingChunkCount =
+      (document as { servingChunkCount?: number }).servingChunkCount ??
+      document.chunkCount ??
+      0;
+
+    return createSuccessResponse({
+      document: {
+        ...document,
+        latestVersion,
+        servingVersion,
+        servingChunkCount,
+      },
+    });
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);

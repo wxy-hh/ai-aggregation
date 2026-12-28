@@ -42,6 +42,12 @@ export interface DocumentItem {
   maxAttempts?: number;
   searchable?: boolean;
   version: number;
+  latestVersion?: number;
+  servingVersion?: number | null;
+  servingChunkCount?: number;
+  latestVersionStatus?: string | null;
+  latestVersionError?: string | null;
+  versionSummary?: string;
   chunkCount: number;
   errorMessage: string | null;
   sourceType?: 'file' | 'url' | 'chat_artifact' | string;

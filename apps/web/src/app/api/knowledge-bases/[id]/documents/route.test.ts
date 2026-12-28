@@ -21,6 +21,10 @@ const mocks = vi.hoisted(() => {
     dispatchFindByKey: vi.fn(),
     dispatchFindLatestMap: vi.fn(),
     dispatchMarkQueued: vi.fn(),
+    versionCreate: vi.fn(),
+    versionFindLatestMap: vi.fn(),
+    submitReupload: vi.fn(),
+    countActiveServingChunks: vi.fn(),
     queueAdd: vi.fn(),
     storageUpload: vi.fn(),
     storageDelete: vi.fn(),
@@ -86,6 +90,41 @@ vi.mock('@repo/db', () => ({
   findDispatchIntentByRequestKey: mocks.dispatchFindByKey,
   findLatestDispatchIntentsByDocumentIds: mocks.dispatchFindLatestMap,
   markDispatchQueued: mocks.dispatchMarkQueued,
+  createDocumentVersionInTransaction: mocks.versionCreate,
+  findLatestDocumentVersionsByDocumentIds: mocks.versionFindLatestMap,
+  submitDocumentReuploadVersionInTransaction: mocks.submitReupload,
+  countActiveServingChunksByUser: mocks.countActiveServingChunks,
+  DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
+    constructor(
+      public readonly documentId: string,
+      public readonly expectedVersion: number,
+      public readonly currentVersion: number,
+      public readonly servingVersion: number | null,
+      message = `文档已被更新（当前最新提交版本 v${currentVersion}），请刷新后重试`
+    ) {
+      super(message);
+      this.name = 'DocumentVersionConflictError';
+    }
+  },
+  DocumentCapacityExceededError: class DocumentCapacityExceededError extends Error {
+    constructor(
+      public readonly activeChunkCount: number,
+      public readonly maxChunksPerUser: number,
+      message = '知识库切片数量已达到上限，请先清理部分文档后重试'
+    ) {
+      super(message);
+      this.name = 'DocumentCapacityExceededError';
+    }
+  },
+  DocumentUnavailableError: class DocumentUnavailableError extends Error {
+    constructor(
+      public readonly documentId: string,
+      message = '文档不存在、已删除或所属知识库不可用'
+    ) {
+      super(message);
+      this.name = 'DocumentUnavailableError';
+    }
+  },
 }));
 
 vi.mock('@repo/storage', () => ({
@@ -112,6 +151,45 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
     });
     mocks.docCount.mockResolvedValue(0);
     mocks.chunkCount.mockResolvedValue(0);
+    mocks.countActiveServingChunks.mockResolvedValue(0);
+    mocks.versionCreate.mockImplementation(async (_tx: any, input: any) => ({
+      id: `docv_${input.documentId}_v${input.version}`,
+      ...input,
+      status: 'pending',
+    }));
+    mocks.versionFindLatestMap.mockResolvedValue(new Map());
+    mocks.submitReupload.mockImplementation(async (_tx: any, input: any) => {
+      const updated = await mocks.docUpdate({
+        where: { id: input.documentId },
+        data: {
+          name: input.name,
+          storageKey: input.storageKey,
+          version: input.expectedVersion + 1,
+          contentHash: input.contentHash,
+          status: 'pending',
+          errorMessage: null,
+        },
+      });
+      const intent = await mocks.dispatchCreate(_tx, {
+        userId: input.userId,
+        knowledgeBaseId: input.knowledgeBaseId,
+        documentId: input.documentId,
+        documentVersion: updated.version,
+        channel: input.channel ?? 'web_file',
+        requestId: input.requestId ?? null,
+        contentHash: input.contentHash,
+      });
+      return {
+        document: updated,
+        documentVersion: {
+          id: `docv_${input.documentId}_v${updated.version}`,
+          version: updated.version,
+          status: 'pending',
+          errorMessage: null,
+        },
+        dispatchIntent: intent,
+      };
+    });
     mocks.docFindFirst.mockResolvedValue(null);
     mocks.docFindUnique.mockResolvedValue(null);
     mocks.taskFindUnique.mockResolvedValue(null);
@@ -278,7 +356,7 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
     });
 
     it('用户总切片数量超过 20000 配额时返回 429 与中文文案', async () => {
-      mocks.chunkCount.mockResolvedValueOnce(20000);
+      mocks.countActiveServingChunks.mockResolvedValueOnce(20000);
 
       const req = createMultipartRequest('hello world', 'doc.txt', 'text/plain');
       const res = await POST(req, routeContext);
@@ -689,6 +767,124 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       expect(res.status).toBe(200);
       expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-1/v1/content.md');
       expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/url-1/v1/assets/img-1-a.png');
+    });
+  });
+
+  describe('双版本与重传并发乐观锁 (ADR-0108 · 工单 03)', () => {
+    it('重传携带 expectedVersion 并发冲突返回 409 并清理孤儿存储对象，绝不改写原 servingVersion', async () => {
+      const { DocumentVersionConflictError } = await import('@repo/db');
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_v1',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: 'guide.md',
+        storageKey: 'docs/user_1/doc_v1/v1/guide.md',
+        status: 'ready',
+        version: 1,
+        servingVersion: 1,
+        servingStorageKey: 'docs/user_1/doc_v1/v1/guide.md',
+        servingChunkCount: 4,
+        deletedAt: null,
+      });
+      mocks.submitReupload.mockRejectedValueOnce(
+        new DocumentVersionConflictError('doc_v1', 1, 2, 1)
+      );
+
+      const formData = new FormData();
+      formData.append('file', new File(['# 新版本'], 'guide.md', { type: 'text/markdown' }));
+      formData.append('expectedVersion', '1');
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const res = await POST(req, routeContext);
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.details).toMatchObject({
+        currentVersion: 2,
+        servingVersion: 1,
+      });
+      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/doc_v1/v2/guide.md');
+      expect(mocks.queueAdd).not.toHaveBeenCalled();
+    });
+
+    it('重传非法 expectedVersion 返回 400 中文错误且不写入存储', async () => {
+      const formData = new FormData();
+      formData.append('file', new File(['# 新版本'], 'guide.md', { type: 'text/markdown' }));
+      formData.append('expectedVersion', 'abc');
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const res = await POST(req, routeContext);
+      expect(res.status).toBe(400);
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+    });
+
+    it('GET 文档列表返回 latestVersion、servingVersion、servingChunkCount 与中文版本摘要', async () => {
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          id: 'doc_dual',
+          name: 'dual.md',
+          status: 'ready',
+          version: 2,
+          servingVersion: 1,
+          servingChunkCount: 3,
+          chunkCount: 3,
+          errorMessage: null,
+          deletedAt: null,
+          createdAt: new Date(),
+        },
+      ]);
+      mocks.dispatchFindLatestMap.mockResolvedValueOnce(
+        new Map([
+          [
+            'doc_dual',
+            {
+              id: 'intent_dual',
+              documentId: 'doc_dual',
+              documentVersion: 2,
+              deliveryStage: 'failed',
+              nextRetryAt: null,
+              isFatal: false,
+              attemptCount: 3,
+              maxAttempts: 3,
+              lastError: '第二版向量化超时',
+            },
+          ],
+        ])
+      );
+      mocks.versionFindLatestMap.mockResolvedValueOnce(
+        new Map([
+          [
+            'doc_dual',
+            {
+              id: 'ver_dual_2',
+              documentId: 'doc_dual',
+              version: 2,
+              status: 'failed',
+              errorMessage: '第二版向量化超时',
+            },
+          ],
+        ])
+      );
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents');
+      const res = await GET(req, routeContext);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data.documents[0]).toMatchObject({
+        id: 'doc_dual',
+        latestVersion: 2,
+        servingVersion: 1,
+        servingChunkCount: 3,
+        latestVersionStatus: 'failed',
+        latestVersionError: '第二版向量化超时',
+        deliveryStage: 'failed',
+        versionSummary: '当前检索 v1 · 最新提交 v2（处理失败）',
+      });
     });
   });
 });

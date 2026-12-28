@@ -22,6 +22,13 @@ import {
   findDispatchIntentByRequestKey,
   findLatestDispatchIntentsByDocumentIds,
   markDispatchQueued,
+  createDocumentVersionInTransaction,
+  findLatestDocumentVersionsByDocumentIds,
+  submitDocumentReuploadVersionInTransaction,
+  countActiveServingChunksByUser,
+  DocumentVersionConflictError,
+  DocumentCapacityExceededError,
+  DocumentUnavailableError,
 } from '@repo/db';
 import {
   RAG_CAPACITY_LIMITS,
@@ -30,6 +37,7 @@ import {
   validateRagDocument,
   deriveDocumentDeliveryStage,
   isDocumentSearchable,
+  formatDocumentVersionSummary,
 } from '@repo/shared';
 import { createStorageProvider } from '@repo/storage';
 import { ragIndexQueue } from '@repo/queue';
@@ -45,13 +53,16 @@ import {
 import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
 
 /**
- * 规范化文档对外响应结构，附加投递阶段与可检索标志。
+ * 规范化文档对外响应结构，附加双版本信息、投递阶段、版本摘要与可检索标志。
  */
 function attachDeliveryFields<
   T extends {
     id: string;
     status: string;
     version?: number;
+    servingVersion?: number | null;
+    servingChunkCount?: number;
+    chunkCount?: number;
   },
 >(
   doc: T,
@@ -62,26 +73,76 @@ function attachDeliveryFields<
     isFatal?: boolean;
     attemptCount?: number;
     maxAttempts?: number;
+    lastError?: string | null;
+  } | null,
+  versionRecord?: {
+    version?: number;
+    status?: string | null;
+    errorMessage?: string | null;
   } | null
 ) {
+  const latestVersion = doc.version ?? 1;
+  const servingVersion = doc.servingVersion ?? null;
   const matchedIntent =
-    intent && (intent.documentVersion == null || doc.version == null || intent.documentVersion === doc.version)
+    intent && (intent.documentVersion == null || intent.documentVersion === latestVersion)
       ? intent
+      : null;
+  const matchedVersion =
+    versionRecord && (versionRecord.version == null || versionRecord.version === latestVersion)
+      ? versionRecord
       : null;
   const deliveryStage = deriveDocumentDeliveryStage(doc.status, matchedIntent?.deliveryStage);
   const nextRetryAtValue = matchedIntent?.nextRetryAt;
+  const isFatal = matchedIntent?.isFatal ?? false;
+  const latestVersionStatus = matchedVersion?.status ?? null;
+  const latestVersionError =
+    matchedVersion?.errorMessage ?? matchedIntent?.lastError ?? null;
   return {
     ...doc,
+    latestVersion,
+    servingVersion,
+    servingChunkCount: doc.servingChunkCount ?? doc.chunkCount ?? 0,
+    latestVersionStatus,
+    latestVersionError,
     deliveryStage,
+    versionSummary: formatDocumentVersionSummary({
+      latestVersion,
+      servingVersion,
+      deliveryStage,
+      isFatal,
+    }),
     nextRetryAt:
       nextRetryAtValue instanceof Date
         ? nextRetryAtValue.toISOString()
         : nextRetryAtValue ?? null,
-    isFatal: matchedIntent?.isFatal ?? false,
+    isFatal,
     attemptCount: matchedIntent?.attemptCount ?? 0,
     maxAttempts: matchedIntent?.maxAttempts ?? 3,
-    searchable: isDocumentSearchable(deliveryStage),
+    searchable: isDocumentSearchable(deliveryStage) || servingVersion !== null,
   };
+}
+
+/**
+ * 解析重传可选预期版本号（formData 字段 expectedVersion 或 Header x-expected-version）。
+ * 未传入返回 { provided: false }；非法值返回 { error }。
+ */
+function parseExpectedVersion(
+  formData: FormData,
+  req: NextRequest
+): { provided: false } | { provided: true; value: number } | { error: string } {
+  const raw =
+    (formData.get('expectedVersion') as string | null)?.trim() ||
+    req.headers.get('x-expected-version')?.trim() ||
+    '';
+  if (!raw) return { provided: false };
+  if (!/^\d+$/.test(raw)) {
+    return { error: '预期版本号 expectedVersion 必须为正整数' };
+  }
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    return { error: '预期版本号 expectedVersion 必须为正整数' };
+  }
+  return { provided: true, value: parsed };
 }
 
 /**
@@ -130,11 +191,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
       orderBy: { createdAt: 'desc' },
     });
 
-    const intentMap = await findLatestDispatchIntentsByDocumentIds(
-      documents.map((doc) => doc.id)
-    );
+    const docIds = documents.map((doc) => doc.id);
+    const [intentMap, versionMap] = await Promise.all([
+      findLatestDispatchIntentsByDocumentIds(docIds),
+      findLatestDocumentVersionsByDocumentIds(docIds),
+    ]);
     const enrichedDocuments = documents.map((doc) =>
-      attachDeliveryFields(doc, intentMap.get(doc.id))
+      attachDeliveryFields(doc, intentMap.get(doc.id), versionMap.get(doc.id))
     );
 
     return createSuccessResponse({ documents: enrichedDocuments });
@@ -197,6 +260,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       null;
 
     const specifiedDocId = (formData.get('documentId') as string | null)?.trim() || null;
+
+    // 2.1 解析可选并发乐观锁预期版本号 expectedVersion
+    const expectedVersionParsed = parseExpectedVersion(formData, req);
+    if ('error' in expectedVersionParsed) {
+      return ApiError.badRequest(expectedVersionParsed.error);
+    }
 
     // 3. 文件格式与大小严格校验（QA-015：非法/超大文件拒绝且 DB/Storage 零残留）
     const validation = validateRagDocument({
@@ -291,7 +360,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const isReupload = Boolean(existingDoc);
 
-    // 6. 容量配额检查（QA-009：超出时返回中文 429 提示）
+    // 6. 容量配额检查（QA-009：超出时返回中文 429 提示；切片容量仅统计未删除文档的有效服务版本）
     if (!isReupload) {
       // 检查当前知识库未删除文档数量（单库上限 50 篇）
       const docCount = await prisma.document.count({
@@ -307,20 +376,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
       }
     }
 
-    // 检查用户跨库总切片数量（上限 20000 个切片）
-    const totalChunks = await prisma.documentChunk.count({
-      where: { userId: user.id },
-    });
+    // 检查用户跨库有效检索版本总切片数量（上限 20000 个切片，构建中资源不挤占可用资料）
+    const totalChunks = await countActiveServingChunksByUser(user.id);
 
     if (totalChunks >= RAG_CAPACITY_LIMITS.maxChunksPerUser) {
       return ApiError.tooManyRequests(RAG_CAPACITY_ERROR_MESSAGES.maxChunks);
     }
 
-    // 7. 计算目标 Document ID 与版本号
+    // 7. 计算目标 Document ID 与预期/目标版本号
     const targetDocId = existingDoc
       ? existingDoc.id
       : (globalThis.crypto?.randomUUID?.() ?? `doc_${Date.now()}_${Math.random().toString(36).slice(2)}`);
-    const targetVersion = existingDoc ? existingDoc.version + 1 : 1;
+    const expectedVersion = existingDoc
+      ? (expectedVersionParsed.provided ? expectedVersionParsed.value : existingDoc.version)
+      : 0;
+    const targetVersion = existingDoc ? expectedVersion + 1 : 1;
 
     // 8. 对象存储 key 由共享布局构造器统一产出：docs/{userId}/{documentId}/v{version}/{filename}
     const storageKey = buildFileStorageKey({
@@ -334,23 +404,48 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const storage = createStorageProvider();
     await storage.upload(storageKey, buffer, fileType || 'application/octet-stream');
 
-    // 10. 数据库事务落库：同事务写 Document(pending, contentHash) + DocumentDispatchIntent(received) + 兼容 Task
-    const { document, dispatchIntent } = await prisma.$transaction(async (tx) => {
-      let doc;
-      if (existingDoc) {
-        doc = await tx.document.update({
-          where: { id: targetDocId },
-          data: {
+    // 10. 数据库事务落库：
+    // - 重传走 submitDocumentReuploadVersionInTransaction（行锁乐观锁 + 有效容量复核 + 不改写原 serving*）
+    // - 新建同事务写 Document(pending, servingVersion=null) + DocumentVersion(pending) + DocumentDispatchIntent(received)
+    let document;
+    let dispatchIntent;
+    let documentVersionRecord = null;
+    try {
+      const txResult = await prisma.$transaction(async (tx) => {
+        if (existingDoc) {
+          const reuploadRes = await submitDocumentReuploadVersionInTransaction(tx, {
+            documentId: targetDocId,
+            knowledgeBaseId,
+            userId: user.id,
             name: safeFileName,
+            expectedVersion,
             storageKey,
-            status: 'pending',
-            version: targetVersion,
             contentHash,
-            errorMessage: null,
-          },
-        });
-      } else {
-        doc = await tx.document.create({
+            channel: 'web_file',
+            requestId,
+            maxChunksPerUser: RAG_CAPACITY_LIMITS.maxChunksPerUser,
+          });
+
+          if (requestId) {
+            await tx.task.create({
+              data: {
+                userId: user.id,
+                requestId,
+                type: 'rag:document_upload',
+                status: 'completed',
+                input: {
+                  fileName: safeFileName,
+                  knowledgeBaseId,
+                },
+                output: { documentId: reuploadRes.document.id },
+              },
+            });
+          }
+
+          return reuploadRes;
+        }
+
+        const doc = await tx.document.create({
           data: {
             id: targetDocId,
             knowledgeBaseId,
@@ -359,40 +454,85 @@ export async function POST(req: NextRequest, context: RouteContext) {
             storageKey,
             status: 'pending',
             version: 1,
+            servingVersion: null,
+            servingStorageKey: null,
+            servingChunkCount: 0,
             chunkCount: 0,
             contentHash,
           },
         });
-      }
 
-      const intent = await createDispatchIntentInTransaction(tx, {
-        userId: user.id,
-        knowledgeBaseId,
-        documentId: doc.id,
-        documentVersion: doc.version,
-        channel: 'web_file',
-        requestId,
-        contentHash,
-      });
+        const docVersion = await createDocumentVersionInTransaction(tx, {
+          documentId: doc.id,
+          knowledgeBaseId,
+          userId: user.id,
+          version: 1,
+          storageKey,
+          contentHash,
+          status: 'pending',
+        });
 
-      if (requestId) {
-        await tx.task.create({
-          data: {
-            userId: user.id,
-            requestId,
-            type: 'rag:document_upload',
-            status: 'completed',
-            input: {
-              fileName: safeFileName,
-              knowledgeBaseId,
+        const intent = await createDispatchIntentInTransaction(tx, {
+          userId: user.id,
+          knowledgeBaseId,
+          documentId: doc.id,
+          documentVersion: doc.version,
+          channel: 'web_file',
+          requestId,
+          contentHash,
+        });
+
+        if (requestId) {
+          await tx.task.create({
+            data: {
+              userId: user.id,
+              requestId,
+              type: 'rag:document_upload',
+              status: 'completed',
+              input: {
+                fileName: safeFileName,
+                knowledgeBaseId,
+              },
+              output: { documentId: doc.id },
             },
-            output: { documentId: doc.id },
-          },
+          });
+        }
+
+        return { document: doc, documentVersion: docVersion, dispatchIntent: intent };
+      });
+      document = txResult.document;
+      dispatchIntent = txResult.dispatchIntent;
+      documentVersionRecord = txResult.documentVersion;
+    } catch (txError) {
+      // 事务失败（版本冲突、容量超限等）立即尽力清理刚上传的孤儿存储对象，绝不污染原服务版
+      if (typeof storage.delete === 'function') {
+        await Promise.resolve(storage.delete(storageKey)).catch((cleanupErr) => {
+          console.warn('[knowledge-bases/documents] 清理冲突上传对象失败:', {
+            storageKey,
+            error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+          });
         });
       }
 
-      return { document: doc, dispatchIntent: intent };
-    });
+      if (txError instanceof DocumentVersionConflictError) {
+        return createErrorResponse(
+          txError.message,
+          ErrorCode.INVALID_REQUEST,
+          409,
+          {
+            currentVersion: txError.currentVersion,
+            servingVersion: txError.servingVersion,
+          }
+        );
+      }
+      if (txError instanceof DocumentCapacityExceededError) {
+        return ApiError.tooManyRequests(RAG_CAPACITY_ERROR_MESSAGES.maxChunks);
+      }
+      if (txError instanceof DocumentUnavailableError) {
+        return ApiError.notFound('文档不存在');
+      }
+      throw txError;
+    }
 
     // 11. 事务提交后再投递至 rag-index 索引队列：仅确认入队成功才推进 queued
     let finalIntent = dispatchIntent;
@@ -432,7 +572,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     // 12. 返回 202，明确区分「已上传并加入排队」与「已接收，等待投递」
     return createSuccessResponse(
-      { document: attachDeliveryFields(document, finalIntent) },
+      { document: attachDeliveryFields(document, finalIntent, documentVersionRecord) },
       queuedConfirmed ? '文档已上传并加入排队' : '文档已接收，等待投递',
       202
     );

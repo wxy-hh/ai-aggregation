@@ -46,6 +46,7 @@ import {
 import {
   deriveDocumentDeliveryStage,
   formatDocumentDeliveryLabel,
+  formatDocumentVersionSummary,
 } from '@repo/shared';
 import {
   BookOpen,
@@ -561,9 +562,9 @@ export function KnowledgeWorkspace() {
       isOpen: true,
       documentId: doc.id,
       documentName: doc.name,
-      documentVersion: doc.version,
-      initialStatus: doc.status,
-      initialErrorMessage: doc.errorMessage,
+      documentVersion: doc.servingVersion ?? doc.version,
+      initialStatus: doc.servingVersion != null ? 'ready' : doc.status,
+      initialErrorMessage: doc.servingVersion != null ? null : doc.errorMessage,
       sourceUrl: doc.sourceUrl,
     });
   }, []);
@@ -708,6 +709,36 @@ export function KnowledgeWorkspace() {
         下次重试 {retryClock}（第 {(doc.attemptCount ?? 0) + 1}/{doc.maxAttempts ?? 3} 次）
       </p>
     );
+  };
+
+  /** 渲染双版本状态提示（当存在构建中或失败的新版且旧版仍可检索时显式告知，不依赖 hover） */
+  const renderVersionHint = (doc: DocumentItem) => {
+    const latestVersion = doc.latestVersion ?? doc.version;
+    const servingVersion = doc.servingVersion;
+    if (servingVersion == null || servingVersion === latestVersion) return null;
+    const stage = deriveDocumentDeliveryStage(doc.status, doc.deliveryStage);
+    const summary =
+      doc.versionSummary ||
+      formatDocumentVersionSummary({
+        latestVersion,
+        servingVersion,
+        deliveryStage: stage,
+        isFatal: doc.isFatal,
+      });
+    return (
+      <p className="mt-1 text-[11px] leading-snug tabular-nums text-muted-foreground">
+        {summary}
+      </p>
+    );
+  };
+
+  /** 渲染错误信息：新版失败且旧版仍可用时标明具体新版版本号 */
+  const getDisplayErrorText = (doc: DocumentItem): string | null => {
+    const latestVersion = doc.latestVersion ?? doc.version;
+    if (doc.servingVersion != null && doc.servingVersion !== latestVersion && doc.latestVersionError) {
+      return `v${latestVersion}：${doc.latestVersionError}`;
+    }
+    return doc.errorMessage;
   };
 
   return (
@@ -1305,16 +1336,17 @@ export function KnowledgeWorkspace() {
                                           )}
                                         </div>
                                       )}
+                                      {renderVersionHint(doc)}
                                       {renderRetryHint(doc)}
-                                      {doc.errorMessage && (
+                                      {getDisplayErrorText(doc) && (
                                         <button
                                           type="button"
                                           onClick={() => openDocumentPreview(doc)}
                                           className="mt-1 flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
-                                          title={doc.errorMessage}
+                                          title={getDisplayErrorText(doc) ?? undefined}
                                         >
                                           <AlertCircle className="h-3 w-3 shrink-0" />
-                                          <span className="truncate">{doc.errorMessage}</span>
+                                          <span className="truncate">{getDisplayErrorText(doc)}</span>
                                         </button>
                                       )}
                                     </div>
@@ -1326,9 +1358,9 @@ export function KnowledgeWorkspace() {
                                   </div>
                                 </div>
 
-                                {/* 列 2：版本与切片（桌面端独立列） */}
+                                {/* 列 2：版本与切片（桌面端独立列，优先展示当前服务版本） */}
                                 <div className="hidden text-xs tabular-nums text-muted-foreground md:block">
-                                  v{doc.version} · {doc.chunkCount} 切片
+                                  v{doc.servingVersion ?? doc.version} · {doc.servingChunkCount ?? doc.chunkCount} 切片
                                 </div>
 
                                 {/* 列 3：状态胶囊（桌面端独立列） */}
@@ -1339,7 +1371,7 @@ export function KnowledgeWorkspace() {
                                 {/* 列 4：移动端底部元信息 + 触区 >= 44px 操作按钮 */}
                                 <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2 md:justify-end md:border-t-0 md:pt-0">
                                   <span className="text-[11.5px] tabular-nums text-muted-foreground md:hidden">
-                                    版本: v{doc.version} · 切片: {doc.chunkCount} 个
+                                    版本: v{doc.servingVersion ?? doc.version} · 切片: {doc.servingChunkCount ?? doc.chunkCount} 个
                                   </span>
                                   <div className="flex items-center gap-1">
                                     <Button
@@ -1430,17 +1462,18 @@ export function KnowledgeWorkspace() {
                                     {doc.name}
                                   </div>
 
+                                  {renderVersionHint(doc)}
                                   {renderRetryHint(doc)}
 
-                                  {doc.errorMessage ? (
+                                  {getDisplayErrorText(doc) ? (
                                     <button
                                       type="button"
                                       onClick={() => openDocumentPreview(doc)}
                                       className="flex max-w-full items-center gap-1 text-left text-[11px] text-destructive hover:underline"
-                                      title={doc.errorMessage}
+                                      title={getDisplayErrorText(doc) ?? undefined}
                                     >
                                       <AlertCircle className="h-3 w-3 shrink-0" />
-                                      <span className="truncate">{doc.errorMessage}</span>
+                                      <span className="truncate">{getDisplayErrorText(doc)}</span>
                                     </button>
                                   ) : doc.tags && doc.tags.length > 0 ? (
                                     <div
@@ -1472,7 +1505,7 @@ export function KnowledgeWorkspace() {
 
                                 <div className="flex items-center justify-between border-t border-[var(--kb-border)] pt-2.5">
                                   <span className="text-[11.5px] tabular-nums text-muted-foreground">
-                                    v{doc.version} · {doc.chunkCount} 切片
+                                    v{doc.servingVersion ?? doc.version} · {doc.servingChunkCount ?? doc.chunkCount} 切片
                                   </span>
                                   <div className="flex items-center gap-1">
                                     <Button

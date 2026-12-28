@@ -13,6 +13,9 @@ import {
   isDocumentSearchable,
   isDocumentInFlightStage,
   formatDocumentDeliveryLabel,
+  DOCUMENT_VERSION_STATUSES,
+  isDocumentVersionStatus,
+  formatDocumentVersionSummary,
 } from '../document-status';
 
 describe('document-status 文档生命周期状态契约', () => {
@@ -96,5 +99,64 @@ describe('document-status 文档生命周期状态契约', () => {
         isFatal: true,
       })
     ).toBe('文件异常，请修复');
+  });
+
+  it('文档版本状态五态清单与守卫校验', () => {
+    expect(DOCUMENT_VERSION_STATUSES).toEqual([
+      'pending',
+      'processing',
+      'ready',
+      'failed',
+      'superseded',
+    ]);
+    for (const status of DOCUMENT_VERSION_STATUSES) {
+      expect(isDocumentVersionStatus(status), status).toBe(true);
+    }
+    for (const value of ['queued', 'received', 'READY', '', null, undefined, 1]) {
+      expect(isDocumentVersionStatus(value), String(value)).toBe(false);
+    }
+  });
+
+  it('formatDocumentVersionSummary 清晰区分首次构建、单版本就绪与新版处理中/失败', () => {
+    expect(
+      formatDocumentVersionSummary({
+        latestVersion: 1,
+        servingVersion: null,
+        deliveryStage: 'received',
+      })
+    ).toBe('最新提交 v1（已接收，等待投递）');
+
+    expect(
+      formatDocumentVersionSummary({
+        latestVersion: 2,
+        servingVersion: 2,
+        deliveryStage: 'ready',
+      })
+    ).toBe('当前检索 v2');
+
+    expect(
+      formatDocumentVersionSummary({
+        latestVersion: 2,
+        servingVersion: 1,
+        deliveryStage: 'processing',
+      })
+    ).toBe('当前检索 v1 · 最新提交 v2（处理中）');
+
+    expect(
+      formatDocumentVersionSummary({
+        latestVersion: 2,
+        servingVersion: 1,
+        deliveryStage: 'failed',
+      })
+    ).toBe('当前检索 v1 · 最新提交 v2（处理失败）');
+
+    expect(
+      formatDocumentVersionSummary({
+        latestVersion: 2,
+        servingVersion: 1,
+        deliveryStage: 'failed',
+        isFatal: true,
+      })
+    ).toBe('当前检索 v1 · 最新提交 v2（文件异常，请修复）');
   });
 });

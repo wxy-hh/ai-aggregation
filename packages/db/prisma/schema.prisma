@@ -709,30 +709,34 @@ model KnowledgeBase {
   @@map("knowledge_bases")
 }
 
-// 知识库文档表（状态机：pending -> ready / failed，单调版本号，软删除）
+// 知识库文档表（状态机：pending -> ready / failed，单调版本号，分离最新提交版本与当前检索版本，软删除）
 model Document {
-  id              String    @id @default(cuid())
-  knowledgeBaseId String    @map("knowledge_base_id")
-  userId          String    @map("user_id") // 冗余用户 ID，供检索期前置 ACL 过滤
-  name            String
-  storageKey      String    @map("storage_key")
-  status          String    @default("pending") // "pending" | "processing" | "ready" | "failed"
-  version         Int       @default(1)
-  chunkCount      Int       @default(0) @map("chunk_count")
-  errorMessage    String?   @map("error_message") @db.Text
-  sourceType      String    @default("file") @map("source_type") // "file" | "url"
-  sourceUrl       String?   @map("source_url") @db.Text
-  contentHash     String?   @map("content_hash") // 内容指纹（SHA-256），用于飞书等渠道入库防重
-  tags            String[]  @default([])
-  metadata        Json      @default("{}")
-  deletedAt       DateTime? @map("deleted_at")
-  createdAt       DateTime  @default(now()) @map("created_at")
-  updatedAt       DateTime  @updatedAt @map("updated_at")
+  id                String    @id @default(cuid())
+  knowledgeBaseId   String    @map("knowledge_base_id")
+  userId            String    @map("user_id") // 冗余用户 ID，供检索期前置 ACL 过滤
+  name              String
+  storageKey        String    @map("storage_key")
+  status            String    @default("pending") // "pending" | "processing" | "ready" | "failed"
+  version           Int       @default(1) // 最新提交版本（LatestDocumentVersion）
+  servingVersion    Int?      @map("serving_version") // 当前检索版本（ServingDocumentVersion），首次构建完成前为 null
+  servingStorageKey String?   @map("serving_storage_key") // 当前检索版本源资产 key
+  servingChunkCount Int       @default(0) @map("serving_chunk_count") // 当前检索版本有效切片数
+  chunkCount        Int       @default(0) @map("chunk_count")
+  errorMessage      String?   @map("error_message") @db.Text
+  sourceType        String    @default("file") @map("source_type") // "file" | "url"
+  sourceUrl         String?   @map("source_url") @db.Text
+  contentHash       String?   @map("content_hash") // 内容指纹（SHA-256），用于飞书等渠道入库防重
+  tags              String[]  @default([])
+  metadata          Json      @default("{}")
+  deletedAt         DateTime? @map("deleted_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
 
   knowledgeBase   KnowledgeBase            @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
   user            User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   chunks          DocumentChunk[]
   dispatchIntents DocumentDispatchIntent[]
+  versions        DocumentVersion[]
 
   @@index([knowledgeBaseId])
   @@index([userId])
@@ -740,6 +744,31 @@ model Document {
   @@index([userId, contentHash])
   @@index([userId, sourceUrl])
   @@map("documents")
+}
+
+// 文档版本记录表（ADR-0108：每版独立关联源资产、派生正文、内容指纹与发布状态）
+model DocumentVersion {
+  id                String    @id @default(cuid())
+  documentId        String    @map("document_id")
+  knowledgeBaseId   String    @map("knowledge_base_id")
+  userId            String    @map("user_id")
+  version           Int
+  storageKey        String    @map("storage_key")
+  derivedContentKey String?   @map("derived_content_key")
+  contentHash       String?   @map("content_hash")
+  status            String    @default("pending") // "pending" | "processing" | "ready" | "failed" | "superseded"
+  chunkCount        Int       @default(0) @map("chunk_count")
+  errorMessage      String?   @map("error_message") @db.Text
+  publishedAt       DateTime? @map("published_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, version])
+  @@index([documentId, status])
+  @@index([userId])
+  @@map("document_versions")
 }
 
 // 文档索引投递意图表（ADR-0108：文档与投递意图同事务提交，确认入队才推进 queued，支撑租约执行权与补投恢复）

@@ -103,3 +103,51 @@ export function formatDocumentDeliveryLabel(
       return opts?.isFatal ? '文件异常，请修复' : '处理失败';
   }
 }
+
+/** 文档版本生命周期五态（ADR-0108：独立跟踪每一版的构建、服务与替代状态） */
+export const DOCUMENT_VERSION_STATUSES = [
+  'pending',
+  'processing',
+  'ready',
+  'failed',
+  'superseded',
+] as const;
+
+export type DocumentVersionStatus = (typeof DOCUMENT_VERSION_STATUSES)[number];
+
+/** 运行时收窄：仅五态版本状态字符串为合法值 */
+export function isDocumentVersionStatus(value: unknown): value is DocumentVersionStatus {
+  return (
+    typeof value === 'string' &&
+    (DOCUMENT_VERSION_STATUSES as readonly string[]).includes(value)
+  );
+}
+
+export interface DocumentVersionSummaryOptions {
+  /** 最新提交版本（LatestDocumentVersion） */
+  latestVersion: number;
+  /** 当前检索版本（ServingDocumentVersion），首次构建完成前为 null */
+  servingVersion: number | null;
+  /** 最新版本的投递阶段 */
+  deliveryStage: DocumentDeliveryStage;
+  /** 是否为不可重试的致命文件错误 */
+  isFatal?: boolean;
+}
+
+/**
+ * 生成面向用户的双版本状态简体中文摘要，清晰区分首次构建、单版就绪与新版处理中/失败。
+ */
+export function formatDocumentVersionSummary(
+  opts: DocumentVersionSummaryOptions
+): string {
+  const stageLabel = formatDocumentDeliveryLabel(opts.deliveryStage, {
+    isFatal: opts.isFatal,
+  });
+  if (opts.servingVersion === null) {
+    return `最新提交 v${opts.latestVersion}（${stageLabel}）`;
+  }
+  if (opts.servingVersion === opts.latestVersion) {
+    return `当前检索 v${opts.servingVersion}`;
+  }
+  return `当前检索 v${opts.servingVersion} · 最新提交 v${opts.latestVersion}（${stageLabel}）`;
+}

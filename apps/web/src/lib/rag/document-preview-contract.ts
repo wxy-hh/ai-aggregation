@@ -28,6 +28,12 @@ export interface DocumentPreviewData {
   id: string;
   name: string;
   version: number;
+  /** 最新提交版本（LatestDocumentVersion） */
+  latestVersion?: number;
+  /** 当前检索版本（ServingDocumentVersion），首次构建完成前为 null */
+  servingVersion?: number | null;
+  /** 当前检索版本有效切片数 */
+  servingChunkCount?: number;
   /** ready 为当前版本实际切片数；非 ready 为 null */
   chunkCount: number | null;
   status: DocumentStatus;
