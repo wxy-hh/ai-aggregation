@@ -460,4 +460,41 @@ describe('document-dispatch-store 真实 Postgres 集成测试 (ADR-0108)', () =
     expect(intentAfter?.deliveryStage).toBe('ready');
     expect(intentAfter?.leaseToken).toBeNull();
   });
+
+  it('listRecoverableDispatchIntents 应排除已归档知识库下的待补投文档', async () => {
+    const archivedKb = await prisma.knowledgeBase.create({
+      data: {
+        userId,
+        name: '归档待补投测试库',
+        status: 'archived',
+      },
+    });
+    const archivedDoc = await prisma.document.create({
+      data: {
+        knowledgeBaseId: archivedKb.id,
+        userId,
+        name: 'archived-pending.md',
+        storageKey: `docs/${userId}/${archivedKb.id}/v1/archived-pending.md`,
+        status: 'pending',
+        version: 1,
+        sourceType: 'file',
+      },
+    });
+    await prisma.documentDispatchIntent.create({
+      data: {
+        userId,
+        knowledgeBaseId: archivedKb.id,
+        documentId: archivedDoc.id,
+        documentVersion: 1,
+        channel: 'web_file',
+        contentHash: `hash_arch_${archivedDoc.id}`,
+        deliveryStage: 'received',
+      },
+    });
+
+    const recoverable = await listRecoverableDispatchIntents({ limit: 100 });
+    expect(recoverable.some((i) => i.documentId === archivedDoc.id)).toBe(false);
+
+    await prisma.knowledgeBase.delete({ where: { id: archivedKb.id } });
+  });
 });

@@ -61,12 +61,16 @@ export async function recoverPendingDocumentDispatches(
   let failed = 0;
 
   for (const item of items) {
-    // 已发布、致命失败或关联文档已软删除的记录自动跳过
+    const kbStatus = (
+      item.document as { knowledgeBase?: { status?: string } | null } | null | undefined
+    )?.knowledgeBase?.status;
+    // 已发布、致命失败、关联文档已软删除或所属知识库已归档的记录自动跳过
     if (
       item.deliveryStage === 'ready' ||
       item.isFatal ||
       !item.document ||
-      item.document.deletedAt !== null
+      item.document.deletedAt !== null ||
+      (kbStatus !== undefined && kbStatus !== 'active')
     ) {
       skipped += 1;
       continue;

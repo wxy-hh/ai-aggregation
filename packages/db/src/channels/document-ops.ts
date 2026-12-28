@@ -3,7 +3,9 @@
  */
 
 import { RAG_CAPACITY_LIMITS } from '@repo/shared';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../client';
+import { deleteDocumentWithInvalidationInTransaction } from '../rag/source-invalidation-store';
 import type { ChannelDbClient } from './binding-store';
 
 export interface DuplicateDocumentMatch {
@@ -208,7 +210,7 @@ export async function moveDocumentToKnowledgeBase(
   });
 }
 
-/** 软删除指定用户的入库文档（撤回即时退出检索，切片受主文档 deletedAt 过滤） */
+/** 软删除指定用户的入库文档（完整客户端复用失效删除原语，撤回即时退出检索并登记回收清单与墓碑） */
 export async function softDeleteUserDocument(
   input: {
     userId: string;
@@ -240,10 +242,34 @@ export async function softDeleteUserDocument(
     };
   }
 
-  await db.document.update({
-    where: { id: doc.id },
-    data: { deletedAt: new Date() },
-  });
+  const candidateDb = db as unknown as {
+    $transaction?: <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>;
+    storageReclaimTask?: unknown;
+  };
+  const supportsInvalidationTx =
+    typeof candidateDb.$transaction === 'function' &&
+    Boolean(candidateDb.storageReclaimTask);
+
+  if (supportsInvalidationTx && candidateDb.$transaction) {
+    const deleted = await candidateDb.$transaction((tx) =>
+      deleteDocumentWithInvalidationInTransaction(tx, {
+        userId: input.userId,
+        knowledgeBaseId: doc.knowledgeBaseId,
+        documentId: doc.id,
+      })
+    );
+    if (!deleted) {
+      return {
+        ok: false,
+        message: '未找到可撤回的入库文档（可能已被删除）',
+      };
+    }
+  } else {
+    await db.document.update({
+      where: { id: doc.id },
+      data: { deletedAt: new Date() },
+    });
+  }
 
   return {
     ok: true,

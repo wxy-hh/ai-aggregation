@@ -8,15 +8,18 @@
 
 import type { NextResponse } from 'next/server';
 import { prisma, type Document } from '@repo/db';
-import { ApiError } from '@/lib/api/responses';
+import { ApiError, ErrorCode, createErrorResponse } from '@/lib/api/responses';
 
-export type OwnedDocumentFailureReason = 'knowledgeBaseNotFound' | 'documentNotFound';
+export type OwnedDocumentFailureReason =
+  | 'knowledgeBaseNotFound'
+  | 'knowledgeBaseArchived'
+  | 'documentNotFound';
 
 export type OwnedDocumentResult =
   | { ok: true; document: Document }
   | { ok: false; reason: OwnedDocumentFailureReason; response: NextResponse };
 
-/** 校验知识库与文档所属权，并加载未软删除的文档全量事实 */
+/** 校验知识库与文档所属权，区分归档（409）与不存在/越权/软删除（404） */
 export async function loadOwnedDocument(params: {
   userId: string;
   knowledgeBaseId: string;
@@ -27,7 +30,7 @@ export async function loadOwnedDocument(params: {
   // 1. 严格校验知识库存在性与归属（越权访问统一 404）
   const kb = await prisma.knowledgeBase.findUnique({
     where: { id: knowledgeBaseId },
-    select: { id: true, userId: true },
+    select: { id: true, userId: true, status: true },
   });
 
   if (!kb || kb.userId !== userId) {
@@ -35,6 +38,19 @@ export async function loadOwnedDocument(params: {
       ok: false,
       reason: 'knowledgeBaseNotFound',
       response: ApiError.notFound('知识库不存在'),
+    };
+  }
+
+  // 归档知识库仅暂停查询与访问，返回 409 与删除 404 严格区分（兼容未传 status 的旧桩）
+  if (kb.status === 'archived') {
+    return {
+      ok: false,
+      reason: 'knowledgeBaseArchived',
+      response: createErrorResponse(
+        '该知识库已归档，已暂停查询与访问，恢复活跃后可继续使用',
+        ErrorCode.INVALID_REQUEST,
+        409
+      ),
     };
   }
 

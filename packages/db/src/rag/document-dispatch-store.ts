@@ -507,6 +507,9 @@ export async function listRecoverableDispatchIntents(
       isFatal: false,
       document: {
         deletedAt: null,
+        knowledgeBase: {
+          status: 'active',
+        },
       },
       OR: [
         { deliveryStage: 'received' },

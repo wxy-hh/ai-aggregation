@@ -1747,6 +1747,95 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
       expect(recordDispatchFailureFn).not.toHaveBeenCalled();
       expect(updateCalls.filter((c) => c.data.status === 'failed')).toHaveLength(0);
     });
+
+    it('所属知识库已归档时直接跳过索引，不下载、不上传、不写切片且不标记失败', async () => {
+      mockDoc = {
+        id: dummyJobData.documentId,
+        status: 'pending',
+        version: 1,
+        servingVersion: null,
+        deletedAt: null,
+        errorMessage: null,
+        knowledgeBase: { status: 'archived' },
+      } as any;
+      const download = vi.fn();
+      const replaceChunksFn = vi.fn();
+
+      const result = await processRagIndexJob(dummyJobData, {
+        prismaClient: createMockDb(),
+        storage: {
+          download,
+          upload: vi.fn(),
+          delete: vi.fn(),
+          getUrl: vi.fn(),
+        } as any,
+        embedTextsFn: vi.fn() as any,
+        replaceChunksFn: replaceChunksFn as any,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toContain('归档');
+      expect(download).not.toHaveBeenCalled();
+      expect(replaceChunksFn).not.toHaveBeenCalled();
+      expect(updateCalls).toHaveLength(0);
+    });
+
+    it('衍生对象上传后并发软删且存在 storageReclaimTask 表时登记 late_worker_orphan 回收任务', async () => {
+      const csvKey = 'docs/user_test_789/doc_csv/v1/table.csv';
+      const derivedKey = 'docs/user_test_789/doc_csv/v1/content.md';
+      mockDoc = {
+        id: dummyJobData.documentId,
+        status: 'pending',
+        version: 1,
+        servingVersion: null,
+        deletedAt: null,
+        errorMessage: null,
+      };
+      const createdReclaimTasks: Array<Record<string, unknown>> = [];
+      const mockDb = {
+        ...createMockDb(),
+        storageReclaimTask: {
+          findFirst: vi.fn(async () => null),
+          create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+            const row = { id: `reclaim_${createdReclaimTasks.length + 1}`, ...data };
+            createdReclaimTasks.push(row);
+            return row;
+          }),
+          findMany: vi.fn(async () => createdReclaimTasks),
+          update: vi.fn(async () => ({})),
+        },
+        $queryRaw: vi.fn(async () => []),
+      };
+      const mockStorage = {
+        download: vi.fn(async () => Buffer.from('col1,col2\na,b\n', 'utf-8')),
+        upload: vi.fn(async () => {}),
+        delete: vi.fn(async () => {}),
+        getUrl: vi.fn(),
+      };
+      const result = await processRagIndexJob(
+        {
+          ...dummyJobData,
+          storageKey: csvKey,
+          fileName: 'table.csv',
+        },
+        {
+          prismaClient: mockDb as any,
+          storage: mockStorage as any,
+          embedTextsFn: vi.fn(async () => {
+            mockDoc = { ...mockDoc!, deletedAt: new Date() };
+            return [[0.1, 0.2]];
+          }) as any,
+          replaceChunksFn: vi.fn() as any,
+        }
+      );
+
+      expect(result.success).toBe(false);
+      expect(createdReclaimTasks.length).toBeGreaterThanOrEqual(1);
+      expect(createdReclaimTasks[0]).toMatchObject({
+        storageKey: derivedKey,
+        reason: 'late_worker_orphan',
+      });
+    });
   });
 });
 

@@ -278,6 +278,9 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
 
     expect(screen.getByTestId('delete-doc-confirm-dialog')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '确认删除文档' })).toBeInTheDocument();
+    expect(screen.getByTestId('delete-doc-confirm-dialog')).toHaveTextContent(
+      '此前已生成的旧回答正文仍可能含有原事实'
+    );
 
     fireEvent.click(screen.getByTestId('confirm-delete-doc-button'));
 
@@ -411,6 +414,9 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     fireEvent.click(await screen.findByTestId('kb-delete-menu-item'));
 
     expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent(
+      '此前已生成的旧回答正文仍可能含有原事实'
+    );
     await waitFor(() => {
       expect(screen.getByTestId('kb-delete-impact-documents')).toHaveTextContent('5');
       expect(screen.getByTestId('kb-delete-impact-chunks')).toHaveTextContent('128');
@@ -622,6 +628,9 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     });
     // 失败时弹窗保持打开，库仍在
     expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent(
+      '此前已生成的旧回答正文仍可能含有原事实'
+    );
   });
 
   it('有存储对象未能回收时提示残留存储对象数量', async () => {
@@ -717,6 +726,9 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       'Unexpected token'
     );
     expect(screen.getByTestId('kb-delete-confirm-dialog')).toBeInTheDocument();
+    expect(screen.getByTestId('kb-delete-confirm-dialog')).toHaveTextContent(
+      '此前已生成的旧回答正文仍可能含有原事实'
+    );
   });
 
   it('点击「在飞书随手转发入库」在已连接态提示成功文案，未连接态唤起原位扫码框并支持完成回调', async () => {

@@ -363,5 +363,40 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
       expect(json.error).toContain('v2');
       expect(mocks.project).not.toHaveBeenCalled();
     });
+
+    it('归档知识库下的文档预览返回 409 中文提示，与软删除 404 区分', async () => {
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_arch',
+        userId: 'user_1',
+        status: 'archived',
+      });
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_arch/documents/doc_1/content'
+      );
+      const res = await GET(req, { params: Promise.resolve({ id: 'kb_arch', docId: 'doc_1' }) });
+      expect(res.status).toBe(409);
+      const json = await res.json();
+      expect(json.error).toContain('归档');
+      expect(mocks.project).not.toHaveBeenCalled();
+    });
+
+    it('软删除文档预览返回 404，绝不调用投影器', async () => {
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_1',
+        userId: 'user_1',
+        status: 'active',
+      });
+      mocks.docFindFirst.mockResolvedValueOnce(null);
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_deleted/content'
+      );
+      const res = await GET(req, {
+        params: Promise.resolve({ id: 'kb_1', docId: 'doc_deleted' }),
+      });
+      expect(res.status).toBe(404);
+      expect(mocks.project).not.toHaveBeenCalled();
+    });
   });
 });

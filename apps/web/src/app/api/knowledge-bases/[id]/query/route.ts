@@ -14,7 +14,13 @@ import { z } from 'zod';
 import { prisma } from '@repo/db';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
-import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
+import {
+  ApiError,
+  ErrorCode,
+  createErrorResponse,
+  createSuccessResponse,
+  handleAuthError,
+} from '@/lib/api/responses';
 import { hybridRetrieval } from '@/lib/rag/hybrid-retrieval';
 
 // 查询入参校验模式
@@ -59,6 +65,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     if (!kb || kb.userId !== user.id) {
       return ApiError.notFound('知识库不存在');
+    }
+
+    if ((kb as { status?: string }).status === 'archived') {
+      return createErrorResponse(
+        '该知识库已归档，已暂停查询与写入',
+        ErrorCode.INVALID_REQUEST,
+        409
+      );
     }
 
     // 3. 解析请求体

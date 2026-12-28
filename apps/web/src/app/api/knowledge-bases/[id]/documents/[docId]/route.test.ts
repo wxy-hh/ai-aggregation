@@ -10,6 +10,10 @@ const mocks = vi.hoisted(() => {
     segmentForIndex: vi.fn(),
     embedTexts: vi.fn(),
     storageDelete: vi.fn(),
+    deleteDocInvalidation: vi.fn(),
+    drainReclaimTasks: vi.fn(),
+    transaction: vi.fn(),
+    enableInvalidationTx: false,
   };
 });
 
@@ -38,12 +42,20 @@ vi.mock('@/lib/auth/get-current-user', () => ({
 
 vi.mock('@repo/db', () => ({
   prisma: {
+    get $transaction() {
+      return mocks.enableInvalidationTx ? mocks.transaction : undefined;
+    },
+    get storageReclaimTask() {
+      return mocks.enableInvalidationTx ? {} : undefined;
+    },
     document: {
       findFirst: mocks.docFindFirst,
       update: mocks.docUpdate,
     },
   },
   updateDocumentMetadataInPlace: mocks.updateMetaInPlace,
+  deleteDocumentWithInvalidationInTransaction: mocks.deleteDocInvalidation,
+  drainStorageReclaimTasks: mocks.drainReclaimTasks,
 }));
 
 import { GET, DELETE, PATCH } from './route';
@@ -56,6 +68,8 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.currentUser = { id: 'user_1', username: 'testuser' };
+    mocks.enableInvalidationTx = false;
+    mocks.transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn({}));
   });
 
   describe('GET /api/knowledge-bases/[id]/documents/[docId]', () => {
@@ -203,6 +217,45 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
       expect(mocks.storageDelete).toHaveBeenCalledWith(
         'docs/user_1/url-100-abc/v1/assets/img-2-bbbb2222.jpg'
       );
+    });
+
+    it('完整 Prisma 客户端下走失效删除原语并安全执行回收任务', async () => {
+      mocks.enableInvalidationTx = true;
+      mocks.deleteDocInvalidation.mockResolvedValueOnce({
+        documentId: 'doc_inv',
+        documentName: '全版本文档.docx',
+        knowledgeBaseId: 'kb_1',
+        sourceType: 'file',
+        storageKey: 'docs/user_1/doc_inv/v2/file.docx',
+        metadata: {},
+        reclaimTaskCount: 3,
+        reclaimTaskIds: ['rt_1', 'rt_2', 'rt_3'],
+        invalidatedDependencyCount: 1,
+      });
+      mocks.drainReclaimTasks.mockResolvedValueOnce({
+        scanned: 3,
+        reclaimed: 2,
+        skippedReferenced: 1,
+        failed: 0,
+        exhausted: 0,
+      });
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_inv', {
+        method: 'DELETE',
+      });
+      const res = await DELETE(req, {
+        params: Promise.resolve({ id: 'kb_1', docId: 'doc_inv' }),
+      });
+
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data).toMatchObject({
+        documentId: 'doc_inv',
+        reclaimedObjects: 2,
+        residualObjects: 0,
+        reclaimTaskCount: 3,
+      });
+      expect(mocks.deleteDocInvalidation).toHaveBeenCalledTimes(1);
     });
   });
 

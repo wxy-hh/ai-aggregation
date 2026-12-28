@@ -21,6 +21,14 @@ export interface StorageReclaimResult {
   residualObjects: number;
 }
 
+export interface DrainReclaimSafeResult {
+  scanned: number;
+  reclaimedObjects: number;
+  skippedReferenced: number;
+  residualObjects: number;
+  exhausted: number;
+}
+
 /** 批量回收文档关联的对象存储资产；存储初始化或单键删除失败仅降级日志，不阻断主删除流程 */
 export async function reclaimDocumentStorageAssets(
   documents: ReclaimableDocumentRecord[],
@@ -72,4 +80,87 @@ export async function reclaimDocumentStorageAssets(
     reclaimedObjects,
     residualObjects,
   };
+}
+
+/**
+ * 协同 @repo/db 的 drainStorageReclaimTasks 执行持久化安全回收队列；
+ * 物理删除前复核活跃引用，存储初始化或单键删除失败仅降级记录退避，绝不阻断主流程或恢复可见性。
+ */
+export async function drainPendingReclaimTasksSafe(options: {
+  userId?: string;
+  taskIds?: string[];
+  limit?: number;
+  logTag?: string;
+  getStorage?: () => Pick<StorageProvider, 'delete'>;
+  drainFn?: (params: {
+    storage: { delete: (key: string) => Promise<void> };
+    userId?: string;
+    taskIds?: string[];
+    limit?: number;
+  }) => Promise<{
+    scanned: number;
+    reclaimed: number;
+    skippedReferenced: number;
+    failed: number;
+    exhausted: number;
+  }>;
+}): Promise<DrainReclaimSafeResult> {
+  const tag = options.logTag || 'storage-reclaim';
+  const expectedCount = options.taskIds?.length ?? 0;
+
+  let storage: Pick<StorageProvider, 'delete'> | null = null;
+  try {
+    storage = (options.getStorage ?? createStorageProvider)();
+  } catch (err) {
+    console.error(`[${tag}] 存储客户端初始化失败，持久化回收任务将在后台重试:`, err);
+    return {
+      scanned: expectedCount,
+      reclaimedObjects: 0,
+      skippedReferenced: 0,
+      residualObjects: expectedCount,
+      exhausted: 0,
+    };
+  }
+
+  if (!storage || typeof storage.delete !== 'function') {
+    return {
+      scanned: expectedCount,
+      reclaimedObjects: 0,
+      skippedReferenced: 0,
+      residualObjects: expectedCount,
+      exhausted: 0,
+    };
+  }
+
+  try {
+    const drain =
+      options.drainFn ?? (await import('@repo/db')).drainStorageReclaimTasks;
+    const res = await drain({
+      storage: { delete: (key) => storage!.delete(key) },
+      userId: options.userId,
+      taskIds: options.taskIds,
+      limit: options.limit,
+    });
+    if (res.failed > 0) {
+      console.error(
+        `[${tag}] 执行持久化存储回收时有 ${res.failed} 个对象暂未回收（已记录退避等待重试）`
+      );
+    }
+    return {
+      scanned: res.scanned,
+      reclaimedObjects: res.reclaimed,
+      skippedReferenced: res.skippedReferenced,
+      residualObjects: res.failed,
+      exhausted: res.exhausted,
+    };
+  } catch (err) {
+    console.error(`[${tag}] 执行持久化存储回收异常，任务保留等待重试:`, err);
+    return {
+      scanned: expectedCount,
+      reclaimedObjects: 0,
+      skippedReferenced: 0,
+      residualObjects: expectedCount,
+      exhausted: 0,
+    };
+  }
 }
