@@ -4,8 +4,6 @@ import { NextRequest } from 'next/server';
 const mocks = vi.hoisted(() => ({
   currentUser: { id: 'user_1', username: 'testuser' },
   kbFindUnique: vi.fn(),
-  docCount: vi.fn(),
-  docCreate: vi.fn(),
   depositService: vi.fn(),
 }));
 
@@ -24,36 +22,63 @@ vi.mock('@repo/db', () => ({
     knowledgeBase: {
       findUnique: mocks.kbFindUnique,
     },
-    document: {
-      count: mocks.docCount,
-      create: mocks.docCreate,
-    },
-    $transaction: vi.fn(async (cb: any) => {
-      if (typeof cb === 'function') {
-        return cb({
-          document: { create: mocks.docCreate },
-        });
-      }
-      return Promise.all(cb);
-    }),
   },
-  insertDocumentChunks: vi.fn(),
 }));
 
-vi.mock('@/lib/rag/artifact-deposit-service', () => ({
-  depositArtifactToKnowledgeBase: mocks.depositService,
-}));
+vi.mock('@/lib/rag/artifact-deposit-service', () => {
+  class ArtifactTargetNotFoundError extends Error {
+    constructor(message = '目标知识库不存在') {
+      super(message);
+      this.name = 'ArtifactTargetNotFoundError';
+    }
+  }
+  class ArtifactTargetUnavailableError extends Error {
+    constructor(message = '目标知识库或文档已不可用') {
+      super(message);
+      this.name = 'ArtifactTargetUnavailableError';
+    }
+  }
+  class ArtifactDepositConflictError extends Error {
+    constructor(message = '产物版本内容冲突或正在并发写入') {
+      super(message);
+      this.name = 'ArtifactDepositConflictError';
+    }
+  }
+  class ArtifactCapacityExceededError extends Error {
+    constructor(message = '知识库容量已达上限') {
+      super(message);
+      this.name = 'ArtifactCapacityExceededError';
+    }
+  }
+  return {
+    depositArtifactToKnowledgeBase: mocks.depositService,
+    ArtifactTargetNotFoundError,
+    ArtifactTargetUnavailableError,
+    ArtifactDepositConflictError,
+    ArtifactCapacityExceededError,
+  };
+});
 
+import {
+  ArtifactCapacityExceededError,
+  ArtifactDepositConflictError,
+  ArtifactTargetNotFoundError,
+  ArtifactTargetUnavailableError,
+} from '@/lib/rag/artifact-deposit-service';
 import { POST } from './route';
 
-describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时入库 API)', () => {
+describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05 / 工单 13)', () => {
   const routeContext = { params: Promise.resolve({ id: 'kb_1' }) };
 
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.currentUser = { id: 'user_1', username: 'testuser' };
-    mocks.kbFindUnique.mockResolvedValue({ id: 'kb_1', userId: 'user_1', name: '技术知识库' });
-    mocks.docCount.mockResolvedValue(5);
+    mocks.kbFindUnique.mockResolvedValue({
+      id: 'kb_1',
+      userId: 'user_1',
+      name: '技术知识库',
+      status: 'active',
+    });
     mocks.depositService.mockResolvedValue({
       document: {
         id: 'doc_123',
@@ -61,6 +86,8 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时�
         userId: 'user_1',
         name: '竞品分析报告',
         status: 'ready',
+        version: 1,
+        servingVersion: 1,
         chunkCount: 3,
         sourceType: 'chat_artifact',
         tags: ['竞品', '调研'],
@@ -71,6 +98,11 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时�
         },
       },
       chunkCount: 3,
+      deliveryStage: 'ready',
+      searchable: true,
+      deduplicated: false,
+      inProgress: false,
+      servingVersion: 1,
     });
   });
 
@@ -90,7 +122,12 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时�
   });
 
   it('断言 2: 越权访问他人的知识库返回 HTTP 404', async () => {
-    mocks.kbFindUnique.mockResolvedValue({ id: 'kb_1', userId: 'user_other', name: '他人知识库' });
+    mocks.kbFindUnique.mockResolvedValue({
+      id: 'kb_1',
+      userId: 'user_other',
+      name: '他人知识库',
+      status: 'active',
+    });
     const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
       method: 'POST',
       body: JSON.stringify({
@@ -102,6 +139,27 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时�
     });
     const res = await POST(req, routeContext);
     expect(res.status).toBe(404);
+  });
+
+  it('断言 2b: 已归档知识库拒绝保存产物并返回 HTTP 409', async () => {
+    mocks.kbFindUnique.mockResolvedValue({
+      id: 'kb_1',
+      userId: 'user_1',
+      name: '归档知识库',
+      status: 'archived',
+    });
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+      method: 'POST',
+      body: JSON.stringify({
+        artifactId: 'art_1',
+        title: '研报',
+        content: '# 测试内容',
+        type: 'markdown',
+      }),
+    });
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(409);
+    expect(mocks.depositService).not.toHaveBeenCalled();
   });
 
   it('断言 3: 超出 30,000 字符硬限制返回 HTTP 400', async () => {
@@ -122,26 +180,62 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时�
     expect(json.error).toContain('30,000');
   });
 
-  it('断言 4: 知识库容量超限 (>=50篇) 返回 HTTP 429', async () => {
-    mocks.docCount.mockResolvedValue(50);
-    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
-      method: 'POST',
-      body: JSON.stringify({
-        artifactId: 'art_1',
-        title: '产物',
-        content: '# 正常内容',
-        type: 'markdown',
-      }),
+  it('断言 4: 语义错误准确映射为 404 / 409 / 429', async () => {
+    const reqBody = JSON.stringify({
+      artifactId: 'art_1',
+      title: '产物',
+      content: '# 正常内容',
+      type: 'markdown',
     });
-    const res = await POST(req, routeContext);
-    expect(res.status).toBe(429);
+
+    mocks.depositService.mockRejectedValueOnce(new ArtifactTargetNotFoundError('知识库不存在'));
+    const r404 = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+        method: 'POST',
+        body: reqBody,
+      }),
+      routeContext
+    );
+    expect(r404.status).toBe(404);
+
+    mocks.depositService.mockRejectedValueOnce(new ArtifactTargetUnavailableError('知识库已归档'));
+    const rUnavail = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+        method: 'POST',
+        body: reqBody,
+      }),
+      routeContext
+    );
+    expect(rUnavail.status).toBe(409);
+
+    mocks.depositService.mockRejectedValueOnce(new ArtifactDepositConflictError('内容发生变更冲突'));
+    const rConflict = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+        method: 'POST',
+        body: reqBody,
+      }),
+      routeContext
+    );
+    expect(rConflict.status).toBe(409);
+
+    mocks.depositService.mockRejectedValueOnce(new ArtifactCapacityExceededError('知识库文档数量已达上限'));
+    const r429 = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+        method: 'POST',
+        body: reqBody,
+      }),
+      routeContext
+    );
+    expect(r429.status).toBe(429);
   });
 
-  it('断言 5: 合法请求调用服务成功入库并返回 200 与 ready 状态文档', async () => {
+  it('断言 5: 合法请求（含可选 artifactVersion 与 requestId）成功入库并返回 200 与 searchable: true', async () => {
     const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
       method: 'POST',
       body: JSON.stringify({
         artifactId: 'art_1',
+        artifactVersion: 2,
+        requestId: 'req_art_2',
         title: '竞品分析报告',
         content: '# 竞品分析\n\n详细对比内容...',
         type: 'markdown',
@@ -155,16 +249,60 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05: 产物即时�
     expect(json.success).toBe(true);
     expect(json.data.status).toBe('ready');
     expect(json.data.sourceType).toBe('chat_artifact');
+    expect(json.data.servingVersion).toBe(1);
+    expect(json.data.searchable).toBe(true);
+    expect(json.data.deduplicated).toBe(false);
     expect(mocks.depositService).toHaveBeenCalledWith(
       expect.objectContaining({
         userId: 'user_1',
         knowledgeBaseId: 'kb_1',
         input: expect.objectContaining({
           artifactId: 'art_1',
+          artifactVersion: 2,
+          requestId: 'req_art_2',
           title: '竞品分析报告',
           tags: ['竞品', '调研'],
         }),
       })
     );
+  });
+
+  it('断言 6: 服务返回进行中或未就绪态时返回 HTTP 202 并明确标注 searchable: false', async () => {
+    mocks.depositService.mockResolvedValueOnce({
+      document: {
+        id: 'doc_123',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: '竞品分析报告',
+        status: 'pending',
+        version: 1,
+        servingVersion: null,
+        chunkCount: 0,
+        sourceType: 'chat_artifact',
+      },
+      chunkCount: 0,
+      deliveryStage: 'processing',
+      searchable: false,
+      deduplicated: true,
+      inProgress: true,
+      servingVersion: null,
+    });
+
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+      method: 'POST',
+      body: JSON.stringify({
+        artifactId: 'art_1',
+        title: '竞品分析报告',
+        content: '# 竞品分析',
+        type: 'markdown',
+      }),
+    });
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(202);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data.deliveryStage).toBe('processing');
+    expect(json.data.searchable).toBe(false);
+    expect(json.data.inProgress).toBe(true);
   });
 });

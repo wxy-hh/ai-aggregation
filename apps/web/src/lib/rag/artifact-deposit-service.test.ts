@@ -1,288 +1,617 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { prisma, claimDispatchExecution } from '@repo/db';
 import {
-  buildArtifactStorageKey,
+  RAG_CAPACITY_LIMITS,
   buildChunkInheritedMetadata,
   estimateTokenCount,
 } from '@repo/shared';
+import type { StorageProvider } from '@repo/storage';
+import { segmentForIndex } from '@repo/text';
 
-const mocks = vi.hoisted(() => ({
-  txDocumentCreate: vi.fn(),
-  insertWithInheritance: vi.fn(),
-  storageUpload: vi.fn(),
-}));
-
-vi.mock('@repo/db', () => ({
-  prisma: {
-    $transaction: vi.fn(async (cb: any) => {
-      return cb({
-        document: { create: mocks.txDocumentCreate },
-      });
-    }),
-  },
-  insertDocumentChunksWithInheritance: mocks.insertWithInheritance,
+// 仅替身对象存储（不替身数据库），并发、事务、幂等、容量与发布门控均走隔离真实 PostgreSQL
+const storageMocks = vi.hoisted(() => ({
+  uploaded: new Map<string, Buffer>(),
+  deleted: [] as string[],
+  upload: vi.fn(async (key: string, data: Buffer) => {
+    storageMocks.uploaded.set(key, data);
+    return key;
+  }),
+  delete: vi.fn(async (key: string) => {
+    storageMocks.deleted.push(key);
+    storageMocks.uploaded.delete(key);
+  }),
 }));
 
 vi.mock('@repo/storage', () => ({
-  createStorageProvider: () => ({ upload: mocks.storageUpload }),
+  createStorageProvider: (): StorageProvider => ({
+    upload: storageMocks.upload,
+    download: vi.fn(async (key: string) => {
+      const buf = storageMocks.uploaded.get(key);
+      if (!buf) throw new Error(`对象不存在: ${key}`);
+      return buf;
+    }),
+    delete: storageMocks.delete,
+    getUrl: vi.fn(async (key: string) => key),
+  }),
 }));
 
-import { segmentForIndex } from '@repo/text';
-import { depositArtifactToKnowledgeBase, splitArtifactMarkdown } from './artifact-deposit-service';
+import {
+  ArtifactCapacityExceededError,
+  ArtifactDepositConflictError,
+  ArtifactTargetNotFoundError,
+  ArtifactTargetUnavailableError,
+  depositArtifactToKnowledgeBase,
+  splitArtifactMarkdown,
+} from './artifact-deposit-service';
 
-describe('depositArtifactToKnowledgeBase 直接测试 (C1 / TC07)', () => {
-  const baseParams = {
-    userId: 'user_1',
-    knowledgeBaseId: 'kb_1',
-    input: {
-      artifactId: 'art_1',
-      title: '竞品分析报告',
-      content: '# 核心结论\n报销政策与差旅标准规定细则。',
-      type: 'markdown' as const,
-      tags: ['竞品', '调研'],
-      sourceSessionId: 'sess_1',
-    },
-    embedTextsFn: async (values: string[]) =>
-      values.map(() => new Array(1024).fill(0.1)),
-  };
+function makeVector(seed = 0.1): number[] {
+  return new Array(1024).fill(seed);
+}
 
-  beforeEach(() => {
+describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 13 / C1 / TC04)', () => {
+  const testPrefix = `art_it_${randomUUID().slice(0, 8)}`;
+  let userId = '';
+  let otherUserId = '';
+  let kbId = '';
+  let archivedKbId = '';
+  let capacityKbId = '';
+
+  beforeAll(async () => {
+    const dbUrl = process.env.DATABASE_URL ?? '';
+    if (!dbUrl.includes('ai_aggregation_wt_chat')) {
+      throw new Error(
+        `拒绝运行：artifact-deposit-service.test.ts 必须连接隔离库 ai_aggregation_wt_chat，当前 DATABASE_URL=${dbUrl}`
+      );
+    }
+
+    const user = await prisma.user.create({
+      data: {
+        username: `${testPrefix}_owner`,
+        name: '产物集成测试用户',
+      },
+    });
+    userId = user.id;
+
+    const other = await prisma.user.create({
+      data: {
+        username: `${testPrefix}_other`,
+        name: '其他用户',
+      },
+    });
+    otherUserId = other.id;
+
+    const kb = await prisma.knowledgeBase.create({
+      data: {
+        userId,
+        name: `${testPrefix}_active_kb`,
+        status: 'active',
+      },
+    });
+    kbId = kb.id;
+
+    const archivedKb = await prisma.knowledgeBase.create({
+      data: {
+        userId,
+        name: `${testPrefix}_archived_kb`,
+        status: 'archived',
+      },
+    });
+    archivedKbId = archivedKb.id;
+
+    const capKb = await prisma.knowledgeBase.create({
+      data: {
+        userId,
+        name: `${testPrefix}_capacity_kb`,
+        status: 'active',
+      },
+    });
+    capacityKbId = capKb.id;
+  });
+
+  beforeEach(async () => {
     vi.clearAllMocks();
-    mocks.txDocumentCreate.mockResolvedValue({ id: 'doc_art_1' });
-    mocks.insertWithInheritance.mockResolvedValue(1);
-    mocks.storageUpload.mockResolvedValue(undefined);
+    storageMocks.uploaded.clear();
+    storageMocks.deleted.length = 0;
+
+    // 每个用例前清理业务数据，保持用例独立可重跑
+    await prisma.documentChunk.deleteMany({ where: { userId: { in: [userId, otherUserId] } } });
+    await prisma.documentDispatchIntent.deleteMany({
+      where: { userId: { in: [userId, otherUserId] } },
+    });
+    await prisma.documentVersion.deleteMany({ where: { userId: { in: [userId, otherUserId] } } });
+    await prisma.document.deleteMany({ where: { userId: { in: [userId, otherUserId] } } });
   });
 
-  it('TC07-1 断言1: 切片经继承事实构造后 B 层字段完整且 parsedContentKey 派生正确', async () => {
-    await depositArtifactToKnowledgeBase(baseParams);
-
-    expect(mocks.insertWithInheritance).toHaveBeenCalledTimes(1);
-    const [chunks, inheritance] = mocks.insertWithInheritance.mock.calls[0];
-
-    // 调用者不再自行拼切片 metadata（C1 新契约）
-    for (const chunk of chunks) {
-      expect(chunk.metadata).toBeUndefined();
-    }
-
-    expect(inheritance.sourceType).toBe('chat_artifact');
-    expect(inheritance.name).toBe('竞品分析报告');
-    expect(inheritance.storageKey).toMatch(new RegExp(`^docs/user_1/artifact-.+/v1/content\\.md$`));
-    expect(inheritance.tags).toEqual(['竞品', '调研']);
-
-    const composed = buildChunkInheritedMetadata(inheritance);
-    expect(composed.sourceType).toBe('chat_artifact');
-    expect(composed.fileName).toBe('竞品分析报告');
-    expect(composed.parsedContentKey).toBe(inheritance.storageKey);
-    expect(String(composed.parsedContentKey).endsWith('/content.md')).toBe(true);
-  });
-
-  it('TC07-2 断言2: 切片 metadata 不再包含 chunkIndex 键', async () => {
-    await depositArtifactToKnowledgeBase(baseParams);
-
-    const [chunks] = mocks.insertWithInheritance.mock.calls[0];
-    for (const chunk of chunks) {
-      expect(chunk).not.toHaveProperty('metadata');
-      expect(chunk.chunkIndex).toBeTypeOf('number');
-    }
-
-    const [, inheritance] = mocks.insertWithInheritance.mock.calls[0];
-    const composed = buildChunkInheritedMetadata(inheritance);
-    expect(composed).not.toHaveProperty('chunkIndex');
-  });
-
-  it('TC07-3 断言3: 中文内容切片 tokenCount 等于共享 estimateTokenCount（不再是 len/3）', async () => {
-    await depositArtifactToKnowledgeBase(baseParams);
-
-    const [chunks] = mocks.insertWithInheritance.mock.calls[0];
-    for (const chunk of chunks) {
-      expect(chunk.tokenCount).toBe(estimateTokenCount(chunk.content));
-      // 对照旧公式：ceil(len/3) 对纯中文内容系统性偏小
-      expect(chunk.tokenCount).toBeGreaterThan(Math.ceil(chunk.content.length / 3));
-    }
-  });
-
-  it('TC07-4 断言4: 切片继承 C 层溯源键（双向溯源在标签编辑后可用）', async () => {
-    await depositArtifactToKnowledgeBase(baseParams);
-
-    const [, inheritance] = mocks.insertWithInheritance.mock.calls[0];
-    const composed = buildChunkInheritedMetadata(inheritance);
-    expect(composed.sourceSessionId).toBe('sess_1');
-    expect(composed.sourceArtifactId).toBe('art_1');
-    expect(composed).toHaveProperty('depositedAt');
-    expect(composed.artifactType).toBe('markdown');
-  });
-
-  it('TC04-3 Artifact 上传与持久化共用共享 key 构造', async () => {
-    // 固定调用方产生的时间与随机事实，让期望值来自共享构造器而非字符串模板
-    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1760000000000);
-    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.123456789);
-
-    try {
-      await depositArtifactToKnowledgeBase(baseParams);
-
-      const expectedKey = buildArtifactStorageKey({
-        userId: 'user_1',
-        timestamp: 1760000000000,
-        randomToken: '4fzzzxjy',
+  afterAll(async () => {
+    if (userId || otherUserId) {
+      await prisma.user.deleteMany({
+        where: { id: { in: [userId, otherUserId].filter(Boolean) } },
       });
-
-      // 对象存储上传、主表持久化与切片继承事实使用同一 key，且与共享构造器完全一致
-      expect(mocks.storageUpload).toHaveBeenCalledWith(
-        expectedKey,
-        expect.any(Buffer),
-        'text/markdown'
-      );
-      expect(mocks.txDocumentCreate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ storageKey: expectedKey }),
-        })
-      );
-      const [, inheritance] = mocks.insertWithInheritance.mock.calls[0];
-      expect(inheritance.storageKey).toBe(expectedKey);
-    } finally {
-      nowSpy.mockRestore();
-      randomSpy.mockRestore();
     }
+    await prisma.$disconnect();
   });
-});
 
-
-describe('TC04 产物入库批量化与失败回滚', () => {
-  const manySections = Array.from({ length: 70 }, (_, index) => `## 小节${index}\n内容${index}`).join('\n\n');
-  const baseInput = {
-    artifactId: 'art_many',
-    title: '多章节产物',
-    content: manySections,
+  const makeBaseInput = (overrides: Record<string, unknown> = {}) => ({
+    artifactId: `art_${randomUUID().slice(0, 8)}`,
+    title: '竞品分析报告',
+    content: '# 核心结论\n报销政策与差旅标准规定细则。',
     type: 'markdown' as const,
-    tags: [],
-    sourceSessionId: 'sess_many',
-  };
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.txDocumentCreate.mockResolvedValue({ id: 'doc_many' });
-    mocks.insertWithInheritance.mockResolvedValue(70);
-    mocks.storageUpload.mockResolvedValue(undefined);
+    tags: ['竞品', '调研'],
+    sourceSessionId: 'sess_1',
+    ...overrides,
   });
 
-  it('TC04-1 70 个切片沉淀时批量向量化入口调用 1 次且入参长度 70', async () => {
-    expect(splitArtifactMarkdown(manySections)).toHaveLength(70);
-    const embedTextsFn = vi.fn(async (values: string[]) =>
-      values.map(() => new Array(1024).fill(0.1))
+  it('TC07: 首次同步入库原子发布 v1，切片继承 B/C 层字段、tokenCount 与 contentSegmented 正确', async () => {
+    const input = makeBaseInput();
+    const vector = makeVector(0.321);
+    const embedTextsFn = vi.fn(async (values: string[]) => values.map(() => vector));
+
+    const result = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input,
+      embedTextsFn,
+    });
+
+    expect(result.deliveryStage).toBe('ready');
+    expect(result.searchable).toBe(true);
+    expect(result.deduplicated).toBe(false);
+    expect(result.inProgress).toBe(false);
+    expect(result.servingVersion).toBe(1);
+    expect(result.document.status).toBe('ready');
+    expect(result.document.version).toBe(1);
+    expect(result.document.servingVersion).toBe(1);
+    expect(result.document.servingStorageKey).toBe(result.document.storageKey);
+    expect(result.document.servingChunkCount).toBe(result.chunkCount);
+    expect(result.document.storageKey).toMatch(
+      new RegExp(`^docs/${userId}/artifact-.+/v1/content\\.md$`)
     );
 
-    await depositArtifactToKnowledgeBase({
-      userId: 'user_1',
-      knowledgeBaseId: 'kb_1',
-      input: baseInput,
-      embedTextsFn,
+    const versionRow = await prisma.documentVersion.findUnique({
+      where: {
+        documentId_version: {
+          documentId: result.document.id,
+          version: 1,
+        },
+      },
     });
+    expect(versionRow?.status).toBe('ready');
+    expect(versionRow?.chunkCount).toBe(result.chunkCount);
 
-    expect(embedTextsFn).toHaveBeenCalledTimes(1);
-    expect(embedTextsFn.mock.calls[0]?.[0]).toHaveLength(70);
-  });
-
-  it('TC04-2 同一沉淀过程中单条向量化入口调用 0 次', async () => {
-    const embedTextsFn = vi.fn(async (values: string[]) =>
-      values.map(() => new Array(1024).fill(0.1))
-    );
-    const embedTextFn = vi.fn();
-
-    await depositArtifactToKnowledgeBase({
-      userId: 'user_1',
-      knowledgeBaseId: 'kb_1',
-      input: baseInput,
-      embedTextsFn,
-      // @ts-expect-error 单条入口不属于本服务依赖，仅用于断言未被调用
-      embedTextFn,
+    const intentRow = await prisma.documentDispatchIntent.findUnique({
+      where: {
+        documentId_documentVersion: {
+          documentId: result.document.id,
+          documentVersion: 1,
+        },
+      },
     });
+    expect(intentRow?.channel).toBe('web_artifact');
+    expect(intentRow?.deliveryStage).toBe('ready');
 
-    expect(embedTextFn).toHaveBeenCalledTimes(0);
-  });
-
-  it('TC04-3 沉淀成功后 contentSegmented 等于 segmentForIndex(content)', async () => {
-    const embedTextsFn = async (values: string[]) =>
-      values.map(() => new Array(1024).fill(0.1));
-
-    await depositArtifactToKnowledgeBase({
-      userId: 'user_1',
-      knowledgeBaseId: 'kb_1',
-      input: baseInput,
-      embedTextsFn,
+    const storedChunks = await prisma.documentChunk.findMany({
+      where: { documentId: result.document.id, documentVersion: 1 },
+      orderBy: { chunkIndex: 'asc' },
     });
+    expect(storedChunks).toHaveLength(result.chunkCount);
 
-    const [chunks] = mocks.insertWithInheritance.mock.calls[0];
-    for (const chunk of chunks) {
+    for (const chunk of storedChunks) {
+      const meta = chunk.metadata as Record<string, unknown>;
+      expect(meta.sourceType).toBe('chat_artifact');
+      expect(meta.fileName).toBe('竞品分析报告');
+      expect(meta.parsedContentKey).toBe(result.document.storageKey);
+      expect(meta).not.toHaveProperty('chunkIndex');
+      expect(meta.sourceSessionId).toBe('sess_1');
+      expect(meta.sourceArtifactId).toBe(input.artifactId);
+      expect(meta.artifactType).toBe('markdown');
+      expect(meta).toHaveProperty('depositedAt');
+      expect(chunk.tokenCount).toBe(estimateTokenCount(chunk.content));
       expect(chunk.contentSegmented).toBe(segmentForIndex(chunk.content));
     }
+
+    const composed = buildChunkInheritedMetadata({
+      sourceType: 'chat_artifact',
+      name: input.title,
+      storageKey: result.document.storageKey,
+      tags: input.tags,
+      metadata: result.document.metadata as Record<string, unknown>,
+    });
+    expect(composed.sourceType).toBe('chat_artifact');
   });
 
-  it('TC04-4 沉淀成功后切片 embedding 与批量向量化替身返回一致', async () => {
-    const vector = new Array(1024).fill(0.321);
-    const embedTextsFn = async (values: string[]) => values.map(() => vector);
+  it('TC04: 70 切片产物一次批量向量化；分词或向量化失败均不置 ready 且不写入切片', async () => {
+    const manySections = Array.from(
+      { length: 70 },
+      (_, index) => `## 小节${index}\n内容${index}`
+    ).join('\n\n');
+    expect(splitArtifactMarkdown(manySections)).toHaveLength(70);
 
-    await depositArtifactToKnowledgeBase({
-      userId: 'user_1',
-      knowledgeBaseId: 'kb_1',
-      input: baseInput,
+    const embedTextsFn = vi.fn(async (values: string[]) => values.map(() => makeVector(0.1)));
+    const okRes = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({ title: '多章节产物', content: manySections }),
       embedTextsFn,
     });
+    expect(embedTextsFn).toHaveBeenCalledTimes(1);
+    expect(embedTextsFn.mock.calls[0]?.[0]).toHaveLength(70);
+    expect(okRes.chunkCount).toBe(70);
 
-    const [chunks] = mocks.insertWithInheritance.mock.calls[0];
-    for (const chunk of chunks) {
-      expect(chunk.embedding).toEqual(vector);
-    }
-  });
-
-  it('TC04-5 分词器不可用时沉淀拒绝且文档创建调用 0 次', async () => {
-    const embedTextsFn = async (values: string[]) =>
-      values.map(() => new Array(1024).fill(0.1));
-
+    const segFailInput = makeBaseInput({ title: '分词失败产物' });
     await expect(
       depositArtifactToKnowledgeBase({
-        userId: 'user_1',
-        knowledgeBaseId: 'kb_1',
-        input: baseInput,
-        embedTextsFn,
+        userId,
+        knowledgeBaseId: kbId,
+        input: segFailInput,
+        embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
         segmentFn: () => {
           throw new Error('segmentation unavailable');
         },
       })
     ).rejects.toThrow('segmentation unavailable');
 
-    expect(mocks.txDocumentCreate).toHaveBeenCalledTimes(0);
+    const segFailDoc = await prisma.document.findFirst({
+      where: { knowledgeBaseId: kbId, name: '分词失败产物' },
+    });
+    expect(segFailDoc?.servingVersion).toBeNull();
+    expect(segFailDoc?.status).not.toBe('ready');
+    expect(
+      await prisma.documentChunk.count({ where: { documentId: segFailDoc!.id } })
+    ).toBe(0);
+    // 未发布尝试上传的临时对象被回收
+    expect(storageMocks.deleted.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('TC04-6 向量化不可用时沉淀拒绝且文档创建调用 0 次', async () => {
-    const embedTextsFn = async () => {
-      throw new Error('embedding unavailable');
+  it('工单 13-1: 同一产物版本重复保存幂等返回已有文档；内容改变抛冲突不覆盖首次保存结果', async () => {
+    const input = makeBaseInput({ artifactId: 'art_same_v1', artifactVersion: 1 });
+    const embedTextsFn = vi.fn(async (values: string[]) => values.map(() => makeVector(0.2)));
+
+    const first = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input,
+      embedTextsFn,
+    });
+    expect(embedTextsFn).toHaveBeenCalledTimes(1);
+
+    const retry = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input,
+      embedTextsFn,
+    });
+    expect(retry.deduplicated).toBe(true);
+    expect(retry.deliveryStage).toBe('ready');
+    expect(retry.searchable).toBe(true);
+    expect(retry.servingVersion).toBe(1);
+    expect(retry.document.id).toBe(first.document.id);
+    expect(embedTextsFn).toHaveBeenCalledTimes(1);
+
+    expect(
+      await prisma.document.count({
+        where: { knowledgeBaseId: kbId, deletedAt: null },
+      })
+    ).toBe(1);
+
+    // 同一产物版本内容变更必须拒绝，绝不覆盖首次保存内容
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input: { ...input, content: '# 被篡改的新内容\n不应覆盖首次保存结果。' },
+        embedTextsFn,
+      })
+    ).rejects.toBeInstanceOf(ArtifactDepositConflictError);
+
+    const persisted = await prisma.document.findUnique({ where: { id: first.document.id } });
+    expect(persisted?.contentHash).toBe(first.document.contentHash);
+    expect(persisted?.servingVersion).toBe(1);
+  });
+
+  it('工单 13-2: 同步处理中断后可复用原文档继续发布；处理中租约未过期返回 processing 非就绪态', async () => {
+    const input = makeBaseInput({
+      artifactId: 'art_interrupt',
+      artifactVersion: 1,
+      requestId: 'req_interrupt_001',
+    });
+
+    // 首次向量化遇到临时故障中断
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input,
+        embedTextsFn: async () => {
+          throw new Error('upstream timeout 503');
+        },
+      })
+    ).rejects.toThrow('upstream timeout 503');
+
+    const interruptedDoc = await prisma.document.findFirst({
+      where: { knowledgeBaseId: kbId, name: input.title },
+    });
+    expect(interruptedDoc).not.toBeNull();
+    expect(interruptedDoc?.servingVersion).toBeNull();
+    expect(interruptedDoc?.status).not.toBe('ready');
+    expect(storageMocks.deleted.length).toBeGreaterThanOrEqual(1);
+
+    const interruptedIntent = await prisma.documentDispatchIntent.findUnique({
+      where: {
+        documentId_documentVersion: {
+          documentId: interruptedDoc!.id,
+          documentVersion: 1,
+        },
+      },
+    });
+    expect(interruptedIntent?.deliveryStage).toBe('queued');
+    expect(interruptedIntent?.isFatal).toBe(false);
+
+    // 模拟另一执行者正在处理且租约未过期 -> 返回 inProgress 非就绪态
+    await prisma.documentDispatchIntent.update({
+      where: { id: interruptedIntent!.id },
+      data: {
+        deliveryStage: 'processing',
+        leaseToken: 'lease_active_other',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      },
+    });
+
+    const busyRes = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input,
+      embedTextsFn: vi.fn(async () => {
+        throw new Error('不应在他人持有效租约时重复向量化');
+      }),
+    });
+    expect(busyRes.inProgress).toBe(true);
+    expect(busyRes.searchable).toBe(false);
+    expect(busyRes.deliveryStage).toBe('processing');
+    expect(busyRes.document.id).toBe(interruptedDoc!.id);
+
+    // 模拟可重试 failed 状态（非致命且未耗尽）-> 重试复用原 documentId 与 v1 并成功发布
+    await prisma.documentDispatchIntent.update({
+      where: { id: interruptedIntent!.id },
+      data: {
+        deliveryStage: 'failed',
+        isFatal: false,
+        attemptCount: 1,
+        maxAttempts: 3,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+
+    const resumed = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input,
+      embedTextsFn: async (values) => values.map(() => makeVector(0.4)),
+    });
+    expect(resumed.document.id).toBe(interruptedDoc!.id);
+    expect(resumed.deliveryStage).toBe('ready');
+    expect(resumed.searchable).toBe(true);
+    expect(resumed.servingVersion).toBe(1);
+    expect(resumed.inProgress).toBe(false);
+  });
+
+  it('工单 13-3: 租约过期可接管发布；失租发布拒绝并清理未发布孤儿对象', async () => {
+    const expiredInput = makeBaseInput({ artifactId: 'art_expired_lease', artifactVersion: 1 });
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input: expiredInput,
+        embedTextsFn: async () => {
+          throw new Error('network reset');
+        },
+      })
+    ).rejects.toThrow('network reset');
+
+    const doc = await prisma.document.findFirstOrThrow({
+      where: { knowledgeBaseId: kbId, name: expiredInput.title },
+    });
+    await prisma.documentDispatchIntent.update({
+      where: {
+        documentId_documentVersion: {
+          documentId: doc.id,
+          documentVersion: 1,
+        },
+      },
+      data: {
+        deliveryStage: 'processing',
+        leaseToken: 'lease_stale',
+        leaseExpiresAt: new Date(Date.now() - 10_000),
+      },
+    });
+
+    const takenOver = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: expiredInput,
+      embedTextsFn: async (values) => values.map(() => makeVector(0.5)),
+    });
+    expect(takenOver.document.id).toBe(doc.id);
+    expect(takenOver.deliveryStage).toBe('ready');
+    expect(takenOver.searchable).toBe(true);
+
+    // 模拟发布前被其他执行者抢走租约 -> 抛 ArtifactDepositConflictError 并清理孤儿对象
+    const raceInput = makeBaseInput({ artifactId: 'art_lease_lost', artifactVersion: 1 });
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input: raceInput,
+        embedTextsFn: async (values) => {
+          const raceDoc = await prisma.document.findFirstOrThrow({
+            where: { knowledgeBaseId: kbId, sourceType: 'chat_artifact', id: { not: doc.id } },
+          });
+          await prisma.documentDispatchIntent.update({
+            where: {
+              documentId_documentVersion: {
+                documentId: raceDoc.id,
+                documentVersion: 1,
+              },
+            },
+            data: {
+              leaseToken: 'lease_hijacked',
+              leaseExpiresAt: new Date(Date.now() + 60_000),
+            },
+          });
+          return values.map(() => makeVector(0.6));
+        },
+      })
+    ).rejects.toBeInstanceOf(ArtifactDepositConflictError);
+
+    expect(storageMocks.deleted.length).toBeGreaterThanOrEqual(1);
+    const raceDoc = await prisma.document.findFirst({
+      where: { knowledgeBaseId: kbId, id: { not: doc.id } },
+    });
+    expect(raceDoc?.servingVersion).toBeNull();
+  });
+
+  it('工单 13-4: 并发争写同一操作身份仅产生 1 份文档且无未就绪误报', async () => {
+    const input = makeBaseInput({
+      artifactId: 'art_concurrent',
+      artifactVersion: 1,
+      requestId: 'req_concurrent_001',
+    });
+
+    const slowEmbed = async (values: string[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return values.map(() => makeVector(0.7));
     };
+
+    const [resA, resB] = await Promise.all([
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input,
+        embedTextsFn: slowEmbed,
+      }),
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input,
+        embedTextsFn: slowEmbed,
+      }),
+    ]);
+
+    expect(resA.document.id).toBe(resB.document.id);
+    expect(
+      await prisma.document.count({ where: { knowledgeBaseId: kbId, deletedAt: null } })
+    ).toBe(1);
+
+    const stages = [resA, resB].map((r) => ({
+      stage: r.deliveryStage,
+      searchable: r.searchable,
+      inProgress: r.inProgress,
+    }));
+    // 至少一方真正发布 ready；另一方若并发撞到执行中必须为 processing + searchable:false，否则为 deduplicated ready
+    expect(stages.some((s) => s.stage === 'ready' && s.searchable)).toBe(true);
+    for (const s of stages) {
+      if (s.inProgress) {
+        expect(s.searchable).toBe(false);
+        expect(s.stage).toBe('processing');
+      }
+    }
+  });
+
+  it('工单 13-5: 目标失效（越权/归档/已删文档）与容量边界（未发布不挤占有效配额）', async () => {
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId: otherUserId,
+        knowledgeBaseId: kbId,
+        input: makeBaseInput(),
+        embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
+      })
+    ).rejects.toBeInstanceOf(ArtifactTargetNotFoundError);
 
     await expect(
       depositArtifactToKnowledgeBase({
-        userId: 'user_1',
-        knowledgeBaseId: 'kb_1',
-        input: baseInput,
-        embedTextsFn,
+        userId,
+        knowledgeBaseId: archivedKbId,
+        input: makeBaseInput(),
+        embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
       })
-    ).rejects.toThrow('embedding unavailable');
+    ).rejects.toBeInstanceOf(ArtifactTargetUnavailableError);
 
-    expect(mocks.txDocumentCreate).toHaveBeenCalledTimes(0);
-  });
-
-  it('TC04-7 上述两种失败下切片批量写入调用均为 0 次', async () => {
-    const embedTextsFn = async () => {
-      throw new Error('embedding unavailable');
-    };
-
+    // 已保存文档软删除后重试同一操作身份 -> 409 目标不可用
+    const delInput = makeBaseInput({ artifactId: 'art_deleted_doc', artifactVersion: 1 });
+    const created = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: delInput,
+      embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
+    });
+    await prisma.document.update({
+      where: { id: created.document.id },
+      data: { deletedAt: new Date() },
+    });
     await expect(
       depositArtifactToKnowledgeBase({
-        userId: 'user_1',
-        knowledgeBaseId: 'kb_1',
-        input: baseInput,
-        embedTextsFn,
+        userId,
+        knowledgeBaseId: kbId,
+        input: delInput,
+        embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
       })
-    ).rejects.toThrow('embedding unavailable');
+    ).rejects.toBeInstanceOf(ArtifactTargetUnavailableError);
 
-    expect(mocks.insertWithInheritance).toHaveBeenCalledTimes(0);
+    // 容量验证：49 篇有效文档 + 5 篇未发布失败尝试 -> 未发布不挤占有效配额，允许保存第 50 篇有效文档
+    await prisma.document.createMany({
+      data: [
+        ...Array.from({ length: RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase - 1 }, (_, i) => ({
+          knowledgeBaseId: capacityKbId,
+          userId,
+          name: `有效文档_${i}`,
+          storageKey: `docs/${userId}/valid_${i}/v1/content.md`,
+          status: 'ready',
+          version: 1,
+          servingVersion: 1,
+          servingStorageKey: `docs/${userId}/valid_${i}/v1/content.md`,
+          servingChunkCount: 1,
+          chunkCount: 1,
+        })),
+        ...Array.from({ length: 5 }, (_, i) => ({
+          knowledgeBaseId: capacityKbId,
+          userId,
+          name: `失败尝试_${i}`,
+          storageKey: `docs/${userId}/failed_${i}/v1/content.md`,
+          status: 'failed',
+          version: 1,
+          servingVersion: null,
+          servingStorageKey: null,
+          servingChunkCount: 0,
+          chunkCount: 0,
+        })),
+      ],
+    });
+
+    const fiftieth = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: capacityKbId,
+      input: makeBaseInput({ artifactId: 'art_50th', title: '第50篇有效产物' }),
+      embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
+    });
+    expect(fiftieth.searchable).toBe(true);
+    expect(fiftieth.servingVersion).toBe(1);
+
+    // 第 51 篇有效文档必须触发容量上限
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: capacityKbId,
+        input: makeBaseInput({ artifactId: 'art_51st', title: '第51篇超限产物' }),
+        embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
+      })
+    ).rejects.toBeInstanceOf(ArtifactCapacityExceededError);
+
+    // 验证 claimDispatchExecution 真实函数可用（保障直接依赖导入闭合）
+    const claimCheck = await claimDispatchExecution({
+      documentId: fiftieth.document.id,
+      documentVersion: 1,
+    });
+    expect(claimCheck.status).toBe('already_ready');
   });
 });
