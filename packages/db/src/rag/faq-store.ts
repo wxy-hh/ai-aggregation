@@ -52,6 +52,7 @@ export interface FaqDenseMatch {
   sourceDocumentId: string | null;
   sourceDocumentVersion: number | null;
   sourceKnowledgeBaseId: string | null;
+  sourceMetadataSnapshot: Record<string, unknown> | null;
   editRevision: number;
   knowledgeBaseUpdatedAt: Date;
 }
@@ -444,6 +445,7 @@ export async function searchFaqsDense(params: {
     source_document_id: string | null;
     source_document_version: number | null;
     source_knowledge_base_id: string | null;
+    source_metadata_snapshot: Record<string, unknown> | null;
     edit_revision: number;
     knowledge_base_updated_at: Date;
   }
@@ -464,6 +466,7 @@ export async function searchFaqsDense(params: {
       f."source_document_id",
       f."source_document_version",
       f."source_knowledge_base_id",
+      f."source_metadata_snapshot",
       f."edit_revision",
       kb."updated_at" AS "knowledge_base_updated_at",
       (1 - (q."embedding" <=> $1::vector)) AS "similarity"
@@ -500,6 +503,12 @@ export async function searchFaqsDense(params: {
     sourceDocumentId: row.source_document_id,
     sourceDocumentVersion: row.source_document_version,
     sourceKnowledgeBaseId: row.source_knowledge_base_id,
+    sourceMetadataSnapshot:
+      row.source_metadata_snapshot &&
+      typeof row.source_metadata_snapshot === 'object' &&
+      !Array.isArray(row.source_metadata_snapshot)
+        ? row.source_metadata_snapshot
+        : null,
     editRevision: row.edit_revision,
     knowledgeBaseUpdatedAt: new Date(row.knowledge_base_updated_at),
   }));

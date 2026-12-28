@@ -406,4 +406,94 @@ describe('TC03 决策矩阵 · 选库、仲裁、计数与降级', () => {
       faq: { faqId: 'faq-approved' },
     });
   });
+
+  it('工单 16: 指定 documentId/documentVersion 与 explicitFilter 时拦截不符合资格的 FAQ 且不计数', async () => {
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({
+          faqId: 'faq-independent',
+          similarity: 0.99,
+          isIndependent: true,
+          sourceDocumentId: null,
+          sourceDocumentVersion: null,
+        }),
+        candidate({
+          faqId: 'faq-wrong-ver',
+          similarity: 0.97,
+          isIndependent: false,
+          sourceDocumentId: 'doc-1',
+          sourceDocumentVersion: 1,
+          sourceMetadataSnapshot: { tags: ['财务'], metadata: { year: 2026 } },
+        }),
+        candidate({
+          faqId: 'faq-wrong-year',
+          similarity: 0.96,
+          isIndependent: false,
+          sourceDocumentId: 'doc-1',
+          sourceDocumentVersion: 2,
+          sourceMetadataSnapshot: { tags: ['财务'], metadata: { year: 2025 } },
+        }),
+        candidate({
+          faqId: 'faq-ok',
+          similarity: 0.93,
+          isIndependent: false,
+          sourceDocumentId: 'doc-1',
+          sourceDocumentVersion: 2,
+          sourceMetadataSnapshot: { tags: ['财务', '2026'], metadata: { year: 2026 } },
+        }),
+      ]),
+      incrementHitCount,
+    });
+
+    const decision = await policy.match({
+      ...directFacts(),
+      documentId: 'doc-1',
+      documentVersion: 2,
+      explicitFilter: { year: 2026, tags: ['财务'] },
+    } as FaqMatchFacts);
+
+    expect(decision).toMatchObject({
+      kind: 'short-circuit',
+      faq: { faqId: 'faq-ok' },
+    });
+    expect(incrementHitCount).toHaveBeenCalledTimes(1);
+    expect(incrementHitCount).toHaveBeenCalledWith('faq-ok');
+  });
+
+  it('工单 16: 存在冲突同题合格候选时暂停直出，并在口径注入中保留全部冲突候选；recordHit=false 不计数', async () => {
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-7d', question: '退款期限？', answer: '7 天内', similarity: 0.96 }),
+        candidate({ faqId: 'faq-14d', question: '退款期限？', answer: '14 天内', similarity: 0.94 }),
+      ]),
+      incrementHitCount,
+    });
+
+    const directDecision = await policy.match(directFacts());
+    expect(directDecision).toMatchObject({
+      kind: 'no-match',
+      reason: 'competing-conflict',
+    });
+    expect((directDecision as { competingFaqs?: Array<{ faqId: string }> }).competingFaqs?.map((f) => f.faqId)).toEqual([
+      'faq-7d',
+      'faq-14d',
+    ]);
+    expect(incrementHitCount).not.toHaveBeenCalled();
+
+    const injectionDecision = await policy.match({
+      ...injectionFacts(),
+      recordHit: false,
+    } as FaqMatchFacts);
+    expect(injectionDecision).toMatchObject({
+      kind: 'ground-truth',
+      faq: { faqId: 'faq-7d' },
+    });
+    expect((injectionDecision as { competingFaqs?: Array<{ faqId: string }> }).competingFaqs?.map((f) => f.faqId)).toEqual([
+      'faq-7d',
+      'faq-14d',
+    ]);
+    expect(incrementHitCount).not.toHaveBeenCalled();
+  });
 });
