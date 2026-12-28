@@ -1,8 +1,4 @@
-/**
- * qimen-session.test.ts —— 奇门遁甲会话命令模块时序与契约测试 (TC03)
- */
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
 
@@ -11,339 +7,152 @@ import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useHistoryStore } from '@/stores/history-store';
 import { createDefaultQimenFormData } from '@/app/destiny/_components/qimen-mappers';
 import { qimenSession, _resetQimenSessionForTest } from './qimen-session';
-import type {
-  QimenAnalysisBaseResult,
-  QimenAsyncSections,
-  QimenFormData,
-} from '@/app/destiny/_components/qimen-types';
+import type { QimenAnalysisBaseResult, QimenFormData } from '@/app/destiny/_components/qimen-types';
 
 const authFetchMock = vi.mocked(authFetch);
 
 const MOCK_BASE: QimenAnalysisBaseResult = {
-  chartTitle: '甲申日盘',
+  schemaVersion: 2,
+  juMethod: 'chaibu',
+  timeKongWang: '戌亥',
+  dayKongWang: '午未',
+  stance: { level: 'neutral', label: '中性', reasons: ['依据一', '依据二', '依据三'] },
+  chartTitle: '立春 下元 阳遁2局',
   chartMeta: {
     dun: '阳遁',
-    ju: '一局',
-    jiaziXunkong: '戌亥',
-    horsePosition: '寅',
-    valueSymbol: '天蓬',
-    valueDoor: '休门',
-    xunshou: '戊',
-    riGan: '甲',
-    shiGan: '丙',
+    ju: '2局',
+    horsePosition: '申',
+    valueSymbol: '天心',
+    valueDoor: '开门',
+    xunshou: '甲辰',
+    riGan: '壬',
+    shiGan: '庚',
   },
   board: [],
-  score: 90,
-  disclaimer: '免责声明',
+  disclaimer: '本地生成',
 };
 
-const MOCK_STRATEGY: NonNullable<QimenAsyncSections['strategyOverview']> = {
-  overallAssessment: '运筹帷幄',
-  actionSuggestions: ['主动出击'],
-  riskAlerts: ['注意防范'],
+const MOCK_SYNC_JSON = {
+  success: true,
+  baseResult: MOCK_BASE,
+  sections: {
+    strategyOverview: { overallAssessment: '总体平稳', actionSuggestions: ['动作一', '动作二', '动作三'], riskAlerts: ['风险一', '风险二', '风险三'] },
+    timingWindows: [{ period: '未时', guidance: '宜合作' }],
+    chartSummary: '全局盘面概述内容',
+  },
 };
-
-const MOCK_TIMING: NonNullable<QimenAsyncSections['timingWindows']> = [
-  { period: '未时', guidance: '宜合作' },
-];
-
-const MOCK_SUMMARY: NonNullable<QimenAsyncSections['chartSummary']> = '全局盘面概述内容';
 
 function createMockResponse(data: unknown, status = 200, ok = true): Response {
-  return {
-    ok,
-    status,
-    json: async () => data,
-    text: async () => JSON.stringify(data),
-  } as unknown as Response;
+  return { ok, status, json: async () => data, text: async () => JSON.stringify(data) } as unknown as Response;
 }
 
-describe('qimen-session 会话命令深模块 (TC03)', () => {
+describe('qimen-session 同步零 AI 会话测试', () => {
   let sampleFormData: QimenFormData;
 
   beforeEach(() => {
-    vi.useFakeTimers();
     authFetchMock.mockReset();
     useDestinyWorkspaceStore.getState().resetAllWorkspaces();
     useHistoryStore.setState({ items: [] });
     _resetQimenSessionForTest();
-
     sampleFormData = {
       ...createDefaultQimenFormData(),
-      datetime: '2026-11-13 10:00',
-      location: { name: '上海', lat: 31.23, lon: 121.47 },
-      description: '测试奇门分析会话命令模块，所问之事详细说明',
+      datetime: '2000-02-04 20:45',
+      location: { name: '成都', lat: 30.57, lon: 104.07, timezone: 'Asia/Shanghai' },
+      category: 'career',
+      description: '测试奇门同步起局会话模块，所问之事详细说明',
     };
   });
 
-  afterEach(() => {
-    _resetQimenSessionForTest();
-    vi.useRealTimers();
-  });
+  it('start 只发一次 POST 到 start，立即进入结果态、写入 v2 历史且不发起任何轮询请求', async () => {
+    authFetchMock.mockResolvedValue(createMockResponse(MOCK_SYNC_JSON));
 
-  it('TC03-1: start(formData) 发起分析，修改 store 表单值不污染历史快照', async () => {
-    // 模拟 start 返回成功
-    authFetchMock.mockImplementation(async (url) => {
-      const urlStr = String(url);
-      if (urlStr.includes('/api/destiny/qimen/analyze/start')) {
-        return createMockResponse({ success: true, analysisId: 'aid-1001' });
-      }
-      if (urlStr.includes('/sections/baseResult')) {
-        return createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/strategyOverview')) {
-        return createMockResponse({ success: true, data: MOCK_STRATEGY, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/timingWindows')) {
-        return createMockResponse({ success: true, data: MOCK_TIMING, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/chartSummary')) {
-        return createMockResponse({ success: true, data: MOCK_SUMMARY, status: 'completed' });
-      }
-      return createMockResponse({ error: 'not found' }, 404, false);
-    });
+    await qimenSession.start(sampleFormData);
 
-    const startPromise = qimenSession.start(sampleFormData);
-
-    // 在 start 执行中修改 store 的 formData（模拟用户在界面输入脏写）
-    useDestinyWorkspaceStore.getState().setWorkspaceState('qimen', {
-      formData: {
-        ...sampleFormData,
-        description: '被污染的描述',
-      },
-    });
-
-    await startPromise;
-
-    // 验证 start 接口恰好被调用一次
-    const startCalls = authFetchMock.mock.calls.filter(([url]) =>
-      String(url).includes('/api/destiny/qimen/analyze/start')
-    );
-    expect(startCalls.length).toBe(1);
-
-    // 验证历史记录中的 formData 是 start 时的快照，未被后续脏写污染
-    const historyItems = useHistoryStore.getState().items;
-    expect(historyItems.length).toBe(1);
-    const savedFormData = ((historyItems[0] as any)?.reportData as any)?.formData;
-    expect(savedFormData.description).toBe('测试奇门分析会话命令模块，所问之事详细说明');
-  });
-
-  it('TC03-2: 202 pending 响应后，fake timers 推进 1500ms 触发重试请求', async () => {
-    let baseFetchCount = 0;
-    authFetchMock.mockImplementation(async (url) => {
-      const urlStr = String(url);
-      if (urlStr.includes('/api/destiny/qimen/analyze/start')) {
-        return createMockResponse({ success: true, analysisId: 'aid-202' });
-      }
-      if (urlStr.includes('/sections/baseResult')) {
-        baseFetchCount += 1;
-        if (baseFetchCount === 1) {
-          return createMockResponse({ status: 'pending' }, 202);
-        }
-        return createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/strategyOverview')) {
-        return createMockResponse({ success: true, data: MOCK_STRATEGY, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/timingWindows')) {
-        return createMockResponse({ success: true, data: MOCK_TIMING, status: 'completed' });
-      }
-      if (urlStr.includes('/sections/chartSummary')) {
-        return createMockResponse({ success: true, data: MOCK_SUMMARY, status: 'completed' });
-      }
-      return createMockResponse({}, 404, false);
-    });
-
-    const promise = qimenSession.start(sampleFormData);
-
-    // 微任务轮询使得首轮 start 与首个 baseResult 请求发出并返回 202
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(baseFetchCount).toBe(1);
-
-    // 推进 1500ms 触发重试
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(baseFetchCount).toBe(2);
-
-    await promise;
-    expect(useDestinyWorkspaceStore.getState().qimen.step).toBe('result');
-  });
-
-  it('TC03-4: restoreFromHistory 重建工作区且不产生新历史，URL 参数被清理', () => {
-    // 注入一条历史记录
-    useHistoryStore.setState({
-      items: [
-        {
-          id: 'hist-qimen-restore-1',
-          type: 'destiny',
-          subType: 'qimen',
-          title: '历史测试',
-          preview: '历史预览',
-          date: '刚刚',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-          model: 'doubao',
-          formData: sampleFormData,
-          reportData: {
-            analysisId: 'aid-restored',
-            baseResult: MOCK_BASE,
-            sections: { strategyOverview: MOCK_STRATEGY, chartSummary: MOCK_SUMMARY },
-            formData: sampleFormData,
-          },
-        } as any,
-      ],
-    });
-
-    window.history.pushState({}, '', '/destiny?module=qimen&historyId=hist-qimen-restore-1');
-
-    const ok = qimenSession.restoreFromHistory('hist-qimen-restore-1');
-    expect(ok).toBe(true);
+    expect(authFetchMock).toHaveBeenCalledTimes(1);
+    expect(authFetchMock.mock.calls[0][0]).toBe('/api/destiny/qimen/analyze/start');
+    const body = JSON.parse((authFetchMock.mock.calls[0][1] as RequestInit).body as string);
+    expect(body.context.longitude).toBe(104.07);
+    expect(body.context.juMethod).toBe('chaibu');
+    expect(body.question.outputLength).toBe('detailed');
 
     const state = useDestinyWorkspaceStore.getState().qimen;
     expect(state.step).toBe('result');
     expect(state.hasResult).toBe(true);
-    expect(state.analysisId).toBe('aid-restored');
-    expect(state.sectionStatuses.strategyOverview).toBe('completed');
-    expect(state.sectionStatuses.timingWindows).toBe('idle');
-    expect(state.sectionStatuses.chartSummary).toBe('completed');
+    expect(state.blockingLoading).toBe(false);
+    expect(state.baseResult?.schemaVersion).toBe(2);
 
-    // 不产生新的历史条目
-    expect(useHistoryStore.getState().items.length).toBe(1);
-
-    // URL 中的 historyId 被清理
-    expect(new URL(window.location.href).searchParams.has('historyId')).toBe(false);
+    const items = useHistoryStore.getState().items.filter((i) => i.subType === 'qimen');
+    expect(items).toHaveLength(1);
+    expect(items[0].model).toBe('local-corpus');
+    expect((items[0].reportData as Record<string, unknown>).schemaVersion).toBe(2);
   });
 
-  it('TC03-8: restoreFromHistory 透传失败分区错误且不二次落盘', () => {
+  it('参数错误 400 时 store 记录中文错误且不写历史', async () => {
+    authFetchMock.mockResolvedValue(createMockResponse({ success: false, error: '问题描述至少 10 字' }, 400, false));
+    await qimenSession.start(sampleFormData);
+    const state = useDestinyWorkspaceStore.getState().qimen;
+    expect(state.blockingLoading).toBe(false);
+    expect(state.error).toBe('问题描述至少 10 字');
+    expect(useHistoryStore.getState().items.filter((i) => i.subType === 'qimen')).toHaveLength(0);
+  });
+
+  it('cancel 中止在途请求且不写入错误', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    authFetchMock.mockImplementation((_url, init) => {
+      capturedSignal = (init as RequestInit)?.signal as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const p = qimenSession.start(sampleFormData);
+    qimenSession.cancel();
+    await p;
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(useDestinyWorkspaceStore.getState().qimen.error).toBeNull();
+    expect(useDestinyWorkspaceStore.getState().qimen.blockingLoading).toBe(false);
+  });
+
+  it('restoreFromHistory 只恢复 schemaVersion 2 记录并清理 URL 参数', () => {
     useHistoryStore.setState({
       items: [
         {
-          id: 'hist-qimen-restore-with-errors',
+          id: 'h1',
           type: 'destiny',
           subType: 'qimen',
-          title: '历史失败分区恢复',
-          preview: '历史预览',
-          date: '刚刚',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-          model: 'doubao',
-          formData: sampleFormData,
+          title: '测试',
+          preview: '',
+          model: 'local-corpus',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          formData: sampleFormData as unknown as Record<string, unknown>,
           reportData: {
-            analysisId: 'aid-restored-errors',
+            schemaVersion: 2,
             baseResult: MOCK_BASE,
-            sections: { strategyOverview: MOCK_STRATEGY, chartSummary: MOCK_SUMMARY },
-            sectionErrors: { timingWindows: '时机窗口生成失败' },
+            sections: MOCK_SYNC_JSON.sections,
             formData: sampleFormData,
-          },
-        } as any,
+          } as unknown as Record<string, unknown>,
+        } as never,
       ],
     });
-    window.history.pushState({}, '', '/destiny?module=qimen&historyId=hist-qimen-restore-with-errors');
 
-    expect(qimenSession.restoreFromHistory('hist-qimen-restore-with-errors')).toBe(true);
+    expect(qimenSession.restoreFromHistory('h1')).toBe(true);
+    expect(useDestinyWorkspaceStore.getState().qimen.baseResult?.chartTitle).toBe('立春 下元 阳遁2局');
 
-    const state = useDestinyWorkspaceStore.getState().qimen;
-    expect(state.sectionStatuses.timingWindows).toBe('failed');
-    expect(state.sectionErrors.timingWindows).toBe('时机窗口生成失败');
-    expect(state.sectionStatuses.strategyOverview).toBe('completed');
-    expect(state.sectionStatuses.chartSummary).toBe('completed');
-    expect(useHistoryStore.getState().items.length).toBe(1);
-    expect(new URL(window.location.href).searchParams.has('historyId')).toBe(false);
-  });
-
-  it('TC03-5: cancel() 中止在途请求、清除定时器，store error 保持 null，保留已算结果', async () => {
-    let aborted = false;
-    authFetchMock.mockImplementation(async (url, init) => {
-      const urlStr = String(url);
-      if (urlStr.includes('/api/destiny/qimen/analyze/start')) {
-        return createMockResponse({ success: true, analysisId: 'aid-cancel' });
-      }
-      if (urlStr.includes('/sections/baseResult')) {
-        return createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' });
-      }
-      if (init?.signal) {
-        init.signal.addEventListener('abort', () => {
-          aborted = true;
-        });
-      }
-      // 挂起分区请求
-      return new Promise(() => {});
+    // 旧版无 schemaVersion 拒绝恢复
+    useHistoryStore.setState({
+      items: [
+        {
+          ...useHistoryStore.getState().items[0],
+          id: 'old',
+          reportData: { baseResult: MOCK_BASE } as unknown as Record<string, unknown>,
+        } as never,
+      ],
     });
-
-    void qimenSession.start(sampleFormData);
-    await vi.runOnlyPendingTimersAsync();
-
-    expect(useDestinyWorkspaceStore.getState().qimen.baseResult).toEqual(MOCK_BASE);
-    expect(useDestinyWorkspaceStore.getState().qimen.blockingLoading).toBe(true);
-
-    // 取消
-    qimenSession.cancel();
-
-    expect(aborted).toBe(true);
-    const state = useDestinyWorkspaceStore.getState().qimen;
-    expect(state.blockingLoading).toBe(false);
-    expect(state.error).toBeNull();
-    // 已算的 baseResult 保留
-    expect(state.baseResult).toEqual(MOCK_BASE);
-  });
-
-  it('TC03-6: reset() 弃局，旧 run 迟到响应被双哨兵丢弃且重置工作区', async () => {
-    let resolveBase: (resp: Response) => void;
-    const basePromise = new Promise<Response>((res) => {
-      resolveBase = res;
-    });
-
-    authFetchMock.mockImplementation(async (url) => {
-      const urlStr = String(url);
-      if (urlStr.includes('/api/destiny/qimen/analyze/start')) {
-        return createMockResponse({ success: true, analysisId: 'aid-reset' });
-      }
-      if (urlStr.includes('/sections/baseResult')) {
-        return basePromise;
-      }
-      return createMockResponse({}, 404);
-    });
-
-    void qimenSession.start(sampleFormData);
-    await vi.runOnlyPendingTimersAsync();
-
-    // 在 baseResult 返回前执行 reset()
-    qimenSession.reset();
-
-    const stateAfterReset = useDestinyWorkspaceStore.getState().qimen;
-    expect(stateAfterReset.step).toBe('form');
-    expect(stateAfterReset.analysisId).toBeNull();
-
-    // 迟到的 baseResult 返回
-    resolveBase!(createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' }));
-    await vi.runOnlyPendingTimersAsync();
-
-    // 验证迟到数据被双哨兵抛弃，并未写入工作区
-    const finalState = useDestinyWorkspaceStore.getState().qimen;
-    expect(finalState.baseResult).toBeNull();
-    expect(finalState.analysisId).toBeNull();
-  });
-
-  it('TC03-7: 测试隔离：beforeEach 调用 _resetQimenSessionForTest 互无串扰', async () => {
-    // 验证新测试运行时 runId 已被隔断且控制器已清理
-    expect(useDestinyWorkspaceStore.getState().qimen.analysisId).toBeNull();
-    expect(useHistoryStore.getState().items.length).toBe(0);
-  });
-
-  it('部分分区 failed、其余 completed 也判定全部 settled 并落盘一次历史', async () => {
-    authFetchMock.mockImplementation(async (url) => {
-      const u = String(url);
-      if (u.includes('/start')) return createMockResponse({ success: true, analysisId: 'aid-part' });
-      if (u.includes('/baseResult')) return createMockResponse({ success: true, data: MOCK_BASE, status: 'completed' });
-      if (u.includes('/timingWindows')) return createMockResponse({ success: false, status: 'failed', error: '时间窗生成失败' });
-      return createMockResponse({ success: true, data: u.includes('strategyOverview') ? MOCK_STRATEGY : MOCK_SUMMARY, status: 'completed' });
-    });
-    await qimenSession.start(sampleFormData);
-    const items = useHistoryStore.getState().items;
-    expect(items).toHaveLength(1);
-    const rd = items[0]?.reportData as Record<string, unknown> | null;
-    expect((rd?.sectionErrors as Record<string, string> | undefined)?.timingWindows).toBeTruthy();
+    expect(qimenSession.restoreFromHistory('old')).toBe(false);
   });
 });
-

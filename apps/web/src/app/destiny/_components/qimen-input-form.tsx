@@ -1,5 +1,6 @@
 'use client';
-import { resolveBirthTime } from '@repo/shared';
+import { previewQimenTime, searchBirthplaces, getPopularBirthplaces } from '@repo/shared';
+import type { JuMethod } from '@repo/shared';
 import { DstSwitch } from '@/components/destiny/dst-switch';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,13 +18,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { searchBirthplaces, getPopularBirthplaces } from '@repo/shared';
 import type {
-  QimenAnalysisFocus,
-  QimenChartMethod,
   QimenFormData,
+  QimenJuMethod,
   QimenOutputLength,
-  QimenOutputStyle,
   QimenQuestionCategory,
 } from './qimen-types';
 import { toLocalDateTimeInputValue } from './qimen-mappers';
@@ -48,62 +46,16 @@ const categoryOptions: Array<{ value: QimenQuestionCategory; label: string }> = 
   { value: 'other', label: '其他问题' },
 ];
 
-const chartMethodOptions: Array<{ value: QimenChartMethod; label: string }> = [
-  { value: 'time', label: '时家奇门（推荐）' },
-  { value: 'daily', label: '日家奇门' },
-];
-
-const focusOptions: Array<{ value: QimenAnalysisFocus; label: string }> = [
-  { value: 'short_term', label: '短期决策（1-3个月）' },
-  { value: 'long_term', label: '长期趋势（半年以上）' },
-  { value: 'risk_control', label: '风险规避优先' },
-];
-
-const outputStyleOptions: Array<{ value: QimenOutputStyle; label: string }> = [
-  { value: 'professional', label: '专业术语风格' },
-  { value: 'plain', label: '通俗易懂风格' },
+const juMethodOptions: Array<{ value: QimenJuMethod; label: string }> = [
+  { value: 'chaibu', label: '拆补法（默认）' },
+  { value: 'zhirun', label: '置闰法' },
+  { value: 'maoshan', label: '茅山法' },
 ];
 
 const outputLengthOptions: Array<{ value: QimenOutputLength; label: string }> = [
-  { value: 'brief', label: '简版（快速结论）' },
-  { value: 'detailed', label: '详版（完整建议）' },
+  { value: 'brief', label: '简版（2 个时间窗口）' },
+  { value: 'detailed', label: '详版（4 个时间窗口）' },
 ];
-
-// ---- 客户端时辰预演工具函数 ----
-
-const HEAVENLY_STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'];
-const EARTHLY_BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'];
-const SHI_CHEN_NAMES = ['子时', '丑时', '寅时', '卯时', '辰时', '巳时', '午时', '未时', '申时', '酉时', '戌时', '亥时'];
-
-/** 日干序号（0=甲，基于公历 1900-01-01 = 甲戌日） */
-function getDayStemIndex(date: Date): number {
-  const ref = Date.UTC(1900, 0, 1);
-  const days = Math.floor((date.getTime() - ref) / 86_400_000);
-  return ((days % 10) + 10) % 10;
-}
-
-/** 时支序号（0=子时 23:00-00:59） */
-function getHourBranchIndex(hour: number): number {
-  return Math.floor(((hour + 1) % 24) / 2);
-}
-
-/** 五鼠遁：日干序号 + 时支序号 → 时干序号 */
-function getShiGanIndex(dayStemIdx: number, hourBranchIdx: number): number {
-  return (dayStemIdx * 2 + hourBranchIdx) % 10;
-}
-
-/** 完整时柱（如 丁巳） */
-function getShiZhu(date: Date): string {
-  const dayIdx = getDayStemIndex(date);
-  const hourIdx = getHourBranchIndex(date.getHours());
-  const ganIdx = getShiGanIndex(dayIdx, hourIdx);
-  return HEAVENLY_STEMS[ganIdx] + EARTHLY_BRANCHES[hourIdx];
-}
-
-/** 时辰名称 */
-function getShiChen(hour: number): string {
-  return SHI_CHEN_NAMES[getHourBranchIndex(hour)];
-}
 
 /** 格式化时间 */
 function formatTimeHM(date: Date): string {
@@ -164,6 +116,7 @@ export function QimenInputForm({
   onReset,
 }: QimenInputFormProps) {
   const [copied, setCopied] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const copyResetTimerRef = useRef<number | null>(null);
   const descriptionLength = value.description.trim().length;
 
@@ -277,104 +230,50 @@ export function QimenInputForm({
               )}
             </div>
 
-            {/* 时辰预演 */}
-            {value.datetime && (
-              <div className="rounded-2xl border border-slate-200/50 bg-violet-500/5 px-4 py-3 dark:border-white/10 dark:bg-violet-500/10">
-                <div className="flex flex-col gap-2 text-sm sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-6 sm:gap-y-1">
-                  {(() => {
-                    const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value.datetime);
-                    if (!parts) return null;
-                    const dt = new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]), Number(parts[4]), Number(parts[5]));
-                    const shiChen = getShiChen(dt.getHours());
-                    const shiZhu = getShiZhu(dt);
-
-                    if (hasExactLocation) {
-                      const resolved = resolveBirthTime({
-                        calendarType: 'solar',
-                        birthDate: { year: dt.getFullYear(), month: dt.getMonth() + 1, day: dt.getDate() },
-                        birthTime: { hour: String(dt.getHours()).padStart(2, '0'), minute: String(dt.getMinutes()).padStart(2, '0') },
-                        longitude: value.location.lon!,
-                        timezone: value.location.timezone,
-                        isStandardTime: value.isStandardTime,
-                      });
-                      const corrected = new Date(resolved.year, resolved.month - 1, resolved.day, resolved.hour, resolved.minute);
-                      const correctedShiChen = getShiChen(corrected.getHours());
-                      const correctedShiZhu = getShiZhu(corrected);
-                      const crossBoundary = shiChen !== correctedShiChen || resolved.dstMinutes > 0;
-                      const offsetMin = (corrected.getTime() - dt.getTime()) / 60_000;
-
-                      return (
-                        <>
-                          <div>
-                            <span className="text-xs text-slate-500 dark:text-slate-400">北京时间</span>
-                            <div className="font-bold text-slate-800 dark:text-slate-100">
-                              {formatDateTimePreview(dt)}{' '}
-                              <span className="text-violet-600 dark:text-violet-400">{shiChen}</span>
-                            </div>
-                          </div>
-                          <div className="hidden text-lg text-slate-400 dark:text-slate-500 sm:block">→</div>
-                          <div>
-                            <span className="text-xs text-slate-500 dark:text-slate-400">
-                              真太阳时（{value.location.name.slice(0, 6)}）
-                            </span>
-                            <div
-                              className={cn(
-                                'font-bold',
-                                crossBoundary ? 'text-amber-700 dark:text-amber-400' : 'text-slate-800 dark:text-slate-100'
-                              )}
-                            >
-                              {formatDateTimePreview(corrected)}{' '}
-                              <span
-                                className={
-                                  crossBoundary ? 'text-amber-600 dark:text-amber-400' : 'text-violet-600 dark:text-violet-400'
-                                }
-                              >
-                                {correctedShiChen}
-                              </span>
-                            </div>
-                          </div>
-                          <div>
-                            <span className="text-xs text-slate-500 dark:text-slate-400">时柱</span>
-                            <div className={cn('font-bold', crossBoundary ? 'text-amber-700 dark:text-amber-400' : 'text-slate-800 dark:text-slate-100')}>
-                              {crossBoundary ? shiZhu + ' → ' + correctedShiZhu : correctedShiZhu}
-                            </div>
-                          </div>
-                          {crossBoundary && (
-                            <div className="text-xs font-semibold text-amber-600 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-900/40 rounded-full px-2 py-0.5">
-                              ⚠ 时辰跨越！
-                            </div>
-                          )}
-                          {offsetMin !== 0 && (
-                            <div className="text-xs text-slate-400 dark:text-slate-500">
-                              经度 {(value.location.lon!).toFixed(1)}°E 修正 {offsetMin > 0 ? '+' : ''}{offsetMin.toFixed(0)} 分钟
-                            </div>
-                          )}
-                        </>
-                      );
-                    }
-
-                    return (
-                      <>
-                        <div>
-                          <span className="text-xs text-slate-500 dark:text-slate-400">起局时间</span>
-                          <div className="font-bold text-slate-800 dark:text-slate-100">
-                            {formatDateTimePreview(dt)}{' '}
-                            <span className="text-violet-600 dark:text-violet-400">{shiChen}</span>
-                          </div>
+            {/* 双时钟预演（与服务端共用同一纯函数） */}
+            {value.datetime && (() => {
+              const formatted = value.datetime.includes('T') ? value.datetime.replace('T', ' ') : value.datetime;
+              if (!hasExactLocation || typeof value.location.lon !== 'number') {
+                return (
+                  <div className="rounded-2xl border border-slate-200/50 bg-violet-500/5 px-4 py-3 text-xs text-slate-500 dark:border-white/10 dark:bg-violet-500/10 dark:text-slate-400">
+                    起局时间 {formatted} · 请先从下方城市列表选定起局城市以校准真太阳时
+                  </div>
+                );
+              }
+              try {
+                const preview = previewQimenTime(
+                  formatted,
+                  value.location.lon,
+                  value.location.timezone,
+                  value.isStandardTime
+                );
+                return (
+                  <div className="rounded-2xl border border-slate-200/50 bg-violet-500/5 px-4 py-3 text-sm dark:border-white/10 dark:bg-violet-500/10" data-testid="qimen-time-preview">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5">
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">北京标准时（判节气）</div>
+                        <div className="font-bold text-slate-800 dark:text-slate-100">{preview.beijingText.slice(5)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">真太阳时（定日时柱）</div>
+                        <div className="font-bold text-slate-800 dark:text-slate-100">
+                          {preview.trueSolarText.slice(5)} <span className="text-violet-600 dark:text-violet-400">{preview.shiChen}</span>
                         </div>
-                        <div>
-                          <span className="text-xs text-indigo-400 dark:text-indigo-300">时柱</span>
-                          <div className="font-bold text-slate-800 dark:text-slate-100">{shiZhu}</div>
-                        </div>
-                        <div className="text-xs text-slate-400 dark:text-slate-500">
-                          选择城市以校准真太阳时
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-            )}
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">日柱 · 时柱</div>
+                        <div className="font-bold text-violet-700 dark:text-violet-300">{preview.dayGanZhi} · {preview.hourGanZhi}</div>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+                      北京时间判节气，真太阳时定日时柱，子初 23:00 换日。
+                    </p>
+                  </div>
+                );
+              } catch {
+                return null;
+              }
+            })()}
 
             <div className="space-y-2">
               <Label className={labelClass}>地点</Label>
@@ -551,89 +450,62 @@ export function QimenInputForm({
         </section>
 
         <section className={panelClass}>
-          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">排盘参数</h3>
+          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">解读详略</h3>
           <div className="mt-4 space-y-4">
-            <div className="space-y-2">
-              <Label className={labelClass}>起局方式</Label>
-              <Select
-                value={value.chartMethod}
-                onValueChange={(next) => onChange('chartMethod', next as QimenChartMethod)}
-              >
-                <SelectTrigger className={cn(inputClass, 'h-10')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {chartMethodOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label className={labelClass}>分析侧重</Label>
-              <Select
-                value={value.focus}
-                onValueChange={(next) => onChange('focus', next as QimenAnalysisFocus)}
-              >
-                <SelectTrigger className={cn(inputClass, 'h-10')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {focusOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            <Select
+              value={value.outputLength}
+              onValueChange={(next) => onChange('outputLength', next as QimenOutputLength)}
+            >
+              <SelectTrigger className={cn(inputClass, 'h-10')} aria-label="解读详略">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {outputLengthOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              首屏由本地排盘与断语库即时生成，不调用大模型、不消耗配额。
+            </p>
           </div>
         </section>
 
         <section className={panelClass}>
-          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">输出偏好</h3>
-          <div className="mt-4 space-y-4">
-            <div className="space-y-2">
-              <Label className={labelClass}>语言风格</Label>
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            aria-controls="qimen-advanced-ju-method"
+            onClick={() => setAdvancedOpen((v) => !v)}
+            className="flex min-h-11 w-full items-center justify-between text-left text-sm font-bold text-slate-800 dark:text-slate-100"
+          >
+            <span>高级排盘口径（默认：拆补法）</span>
+            <span className="text-xs font-medium text-violet-600 dark:text-violet-400">{advancedOpen ? '收起' : '展开'}</span>
+          </button>
+          {advancedOpen ? (
+            <div id="qimen-advanced-ju-method" className="mt-3 space-y-3">
               <Select
-                value={value.outputStyle}
-                onValueChange={(next) => onChange('outputStyle', next as QimenOutputStyle)}
+                value={value.juMethod}
+                onValueChange={(next) => onChange('juMethod', next as JuMethod)}
               >
-                <SelectTrigger className={cn(inputClass, 'h-10')}>
+                <SelectTrigger className={cn(inputClass, 'h-10')} aria-label="起局法">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {outputStyleOptions.map((option) => (
+                  {juMethodOptions.map((option) => (
                     <SelectItem key={option.value} value={option.value}>
                       {option.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                拆补法按交节时刻与日柱符头定局；置闰法含超神接气与闰奇；茅山法每 120 小时分一元。子初 23:00 换日。
+              </p>
             </div>
-
-            <div className="space-y-2">
-              <Label className={labelClass}>结果长度</Label>
-              <Select
-                value={value.outputLength}
-                onValueChange={(next) => onChange('outputLength', next as QimenOutputLength)}
-              >
-                <SelectTrigger className={cn(inputClass, 'h-10')}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {outputLengthOptions.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>
-                      {option.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+          ) : null}
         </section>
       </div>
 
@@ -659,7 +531,7 @@ export function QimenInputForm({
       </div>
 
       <p className="mt-4 text-center text-[11px] text-slate-500 dark:text-slate-400 sm:text-xs">
-        您的个人信息仅用于 AI 命理推算，我们不会向第三方泄露
+        首屏本地即时排盘不调用模型；仅当您主动点击「AI 深度一断」追问时才会调用模型并按用量计费
       </p>
     </div>
   );

@@ -31,28 +31,42 @@ export function usePageEffectiveTheme(): PageEffectiveTheme {
   const [loc, setLoc] = useState(readLocationSnapshot);
 
   useEffect(() => {
-    const sync = () => {
+    let mounted = true;
+    const applySnapshot = () => {
+      if (!mounted) return;
       const next = readLocationSnapshot();
       setLoc((prev) => (prev.pathname === next.pathname && prev.tab === next.tab ? prev : next));
     };
-    sync();
+    // Next.js 的 HistoryUpdater 在 useInsertionEffect 内调用 pushState/replaceState；
+    // 推迟到微任务再 setState，避免在插入阶段调度更新（同时合并同一轮的多次 history 调用）。
+    let scheduled = false;
+    const scheduleSync = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        applySnapshot();
+      });
+    };
+    applySnapshot();
     const origPush = window.history.pushState;
     const origReplace = window.history.replaceState;
     window.history.pushState = function (...args) {
       const r = origPush.apply(this, args);
-      sync();
+      scheduleSync();
       return r;
     };
     window.history.replaceState = function (...args) {
       const r = origReplace.apply(this, args);
-      sync();
+      scheduleSync();
       return r;
     };
-    window.addEventListener('popstate', sync);
+    window.addEventListener('popstate', scheduleSync);
     return () => {
+      mounted = false;
       window.history.pushState = origPush;
       window.history.replaceState = origReplace;
-      window.removeEventListener('popstate', sync);
+      window.removeEventListener('popstate', scheduleSync);
     };
   }, []);
 

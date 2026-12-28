@@ -11,9 +11,7 @@ export function createDefaultQimenFormData(): QimenFormData {
     location: { name: '', lat: null, lon: null },
     category: 'decision',
     description: '',
-    chartMethod: 'time',
-    focus: 'short_term',
-    outputStyle: 'professional',
+    juMethod: 'chaibu',
     outputLength: 'detailed',
   };
 }
@@ -23,16 +21,14 @@ export function mapFormToQimenRequest(formData: QimenFormData): QimenAnalyzeRequ
     context: {
       datetime: formData.datetime,
       location: formData.location.name,
-      chartMethod: formData.chartMethod,
-      longitude: formData.location.lon ?? undefined,
+      longitude: formData.location.lon as number,
       timezone: formData.location.timezone ?? undefined,
       isStandardTime: formData.isStandardTime,
+      juMethod: formData.juMethod,
     },
     question: {
       category: formData.category,
-      description: formData.description,
-      focus: formData.focus,
-      outputStyle: formData.outputStyle,
+      description: formData.description.trim(),
       outputLength: formData.outputLength,
     },
   };

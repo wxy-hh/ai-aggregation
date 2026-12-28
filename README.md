@@ -1,6 +1,6 @@
 # 命理工作台 Monorepo
 
-基于 pnpm Workspace + Turborepo 的**命理工作台**，专注**八字（含合盘）、紫微斗数、奇门遁甲、星座寰宇**四学科的排盘、命理解读报告与命理顾问追问。个人八字、八字合盘（四视角一次给全）与紫微首屏采用本地排盘 + 断语库确定性合成（0 AI、0 配额，见 ADR-0091/0093）；模型上游 **DeepSeek Flash** 用于追问与尚未零 AI 化的解读链路。
+基于 pnpm Workspace + Turborepo 的**命理工作台**，专注**八字（含合盘）、紫微斗数、奇门遁甲、星座寰宇**四学科的排盘、命理解读报告与命理顾问追问。个人八字、八字合盘（四视角一次给全）、紫微与奇门首屏采用本地排盘 + 断语库确定性合成（0 AI、0 配额，见 ADR-0091/0093/0094）；模型上游 **DeepSeek Flash** 用于追问与尚未零 AI 化的解读链路。
 
 > 本仓库 `master_mingli` 分支已收敛为纯命理产品（见 `docs/adr/0060-mingli-only-product-convergence.md`），通用对话、Agent、知识库、语音、图像与视频业务已下线。
 
@@ -8,7 +8,7 @@
 
 - **运行时**：Node.js 22.x LTS、pnpm 10.x、Turborepo 2.x
 - **前端**：Next.js 15 + React 19 + TypeScript 5.6+ + Tailwind CSS + Zustand + Dexie（IndexedDB）
-- **排盘算法**：`lunar-javascript` / `tyme4ts`（八字与干支历法）、`iztro`（紫微）、`qimen-dunjia`（奇门）、`circular-natal-horoscope-js`（西方星盘）+ `three` / `@react-three/*`（星座 3D 星盘）
+- **排盘算法**：`lunar-javascript` / `tyme4ts`（八字与干支历法）、`iztro`（紫微）、自研纯 TS 时家转盘（`tyme4ts`，奇门，见 ADR-0094）、`circular-natal-horoscope-js`（西方星盘）+ `three` / `@react-three/*`（星座 3D 星盘）
 - **后端**：Next.js Route Handlers（BFF + SSE）+ BullMQ 5.x + Redis 7.x
 - **数据库**：PostgreSQL 16 + Prisma 6（**Schema 部分映射**，只声明 7 个认证与配额模型）
 - **模型上游**：DeepSeek Flash（Responses API，密钥 `DEEPSEEK_MODEL`，默认模型名 `deepseek-flash`）
@@ -19,12 +19,11 @@
 .
 ├── apps/
 │   ├── web/          # Next.js 应用（命理工作区 /destiny、档案库 /history、个人中心 /profile、后台 /admin/users、认证）
-│   └── worker/       # BullMQ Worker（奇门分块分析 + RefreshToken 清理维护队列）
+│   └── worker/       # BullMQ Worker（配额账本对账 + RefreshToken 清理维护队列）
 ├── packages/
 │   ├── shared/       # 命理算法、模型客户端、SSE 流契约、配额类型
 │   ├── db/           # Prisma schema（7 模型部分映射）、migrations 与配额账本
-│   ├── queue/        # BullMQ 奇门队列定义
-│   ├── redis/        # Redis 连接、限流、心跳与奇门分析存储
+│   ├── redis/        # Redis 连接、限流与心跳
 │   ├── logger/       # 日志封装
 │   └── config-*/     # 共享工程配置
 ├── infra/
@@ -73,7 +72,7 @@ pnpm dev               # 启动 Web（默认 3030，冲突自动避让）与 Wor
 pnpm dev              # 启动 Web + Worker（端口自动避让、不杀已有进程）
 pnpm dev:web          # 仅启动 Web
 pnpm dev:worker       # 仅启动 BullMQ Worker
-pnpm qimen:check      # 奇门链路本地自检
+pnpm qimen:check      # 奇门首屏同步接口本地自检（需本地服务运行及 QIMEN_CHECK_COOKIE）
 pnpm infra:up         # 启动本地 Redis 与 PostgreSQL
 pnpm build            # 构建 Web（Next.js）与 Worker
 pnpm typecheck        # 全包类型检查

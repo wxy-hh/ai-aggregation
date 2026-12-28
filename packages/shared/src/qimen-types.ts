@@ -1,7 +1,8 @@
 /**
- * 奇门分析契约层（评审 C3 内部分段）。
- * 只含纯类型；schema / prompt 构建 / AI 编排各自独立，单向依赖本层。
+ * 奇门分析契约层（ADR-0094 最终契约：时家转盘，无日家/风格/侧重/假分数）。
  */
+import type { JuMethod } from './qimen/ju';
+import type { QimenStance } from './qimen/yongshen';
 
 export type QimenQuestionCategory =
   | 'career'
@@ -12,27 +13,32 @@ export type QimenQuestionCategory =
   | 'study'
   | 'other';
 
-export type QimenChartMethod = 'time' | 'daily';
-export type QimenAnalysisFocus = 'short_term' | 'long_term' | 'risk_control';
-export type QimenOutputStyle = 'professional' | 'plain';
 export type QimenOutputLength = 'brief' | 'detailed';
 
+export type { JuMethod };
+
+export type QimenContextInput = {
+  datetime: string;
+  location: string;
+  longitude: number;
+  timezone?: string;
+  isStandardTime?: boolean;
+  juMethod?: JuMethod;
+};
+
 export type QimenAnalyzeRequest = {
-  context: {
-    datetime: string;
-    location: string;
-    chartMethod: QimenChartMethod;
-    longitude?: number;
-    timezone?: string;
-    isStandardTime?: boolean;
-  };
+  context: QimenContextInput;
   question: {
     category: QimenQuestionCategory;
     description: string;
-    focus: QimenAnalysisFocus;
-    outputStyle: QimenOutputStyle;
     outputLength: QimenOutputLength;
   };
+};
+
+export type QimenKeYingPattern = {
+  name: string;
+  type: '吉' | '平' | '凶' | '需留意';
+  text: string;
 };
 
 export type QimenBoardCell = {
@@ -46,18 +52,34 @@ export type QimenBoardCell = {
   earthStem: string;
   isValueSymbol?: boolean;
   isValueDoor?: boolean;
+  /** 时空（时柱旬空） */
   isVoid?: boolean;
   isHorse?: boolean;
   wuxing?: string;
+  /** 十干克应专名（未命中为空串） */
   pattern?: string;
+  jiGanStem?: string | null;
+  earthGod?: string;
+  hiddenStem?: string;
+  isDayVoid?: boolean;
+  isGrave?: boolean;
+  isPunishment?: boolean;
+  isDoorPressure?: boolean;
+  tenStemPattern?: QimenKeYingPattern | null;
+  jiTenStemPattern?: QimenKeYingPattern | null;
+  patterns?: string[];
 };
 
 export type QimenAnalysisBaseResult = {
+  schemaVersion: 2;
+  juMethod: JuMethod;
+  timeKongWang: string;
+  dayKongWang: string;
+  stance: QimenStance;
   chartTitle: string;
   chartMeta: {
     dun: string;
     ju: string;
-    jiaziXunkong: string;
     horsePosition: string;
     valueSymbol: string;
     valueDoor: string;
@@ -68,7 +90,6 @@ export type QimenAnalysisBaseResult = {
     timeCorrectionSummary?: string;
   };
   board: QimenBoardCell[];
-  score: number;
   disclaimer: string;
 };
 
@@ -83,25 +104,16 @@ export type QimenTimingWindow = {
   guidance: string;
 };
 
-export type QimenSectionKey = 'strategyOverview' | 'timingWindows' | 'chartSummary';
-export type QimenQuerySectionKey = QimenSectionKey | 'baseResult';
-export type QimenSectionTaskStatus = 'pending' | 'completed' | 'failed';
-
 export type QimenSectionResultMap = {
   strategyOverview: QimenStrategyOverview;
   timingWindows: QimenTimingWindow[];
   chartSummary: string;
 };
 
+export type QimenLocalSections = QimenSectionResultMap;
+
 export type QimenAnalysisStartResponse = {
   success: true;
-  analysisId: string;
   baseResult: QimenAnalysisBaseResult;
-};
-
-export type QimenSectionResponseMap = {
-  baseResult: QimenAnalysisBaseResult;
-  strategyOverview: QimenStrategyOverview;
-  timingWindows: QimenTimingWindow[];
-  chartSummary: string;
+  sections: QimenLocalSections;
 };

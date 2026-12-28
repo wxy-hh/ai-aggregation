@@ -3,6 +3,7 @@ import { withAuth } from '@/lib/api/with-auth';
 import { handleBaziCopilot } from '../_lib/bazi/copilot';
 import { handleZiweiCopilot } from '../_lib/ziwei/copilot';
 import { handleBaziCompatCopilot } from '../_lib/compatibility/copilot';
+import { handleQimenCopilot } from '../_lib/qimen/copilot';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -23,6 +24,9 @@ export async function POST(req: Request) {
     }
     if (body && typeof body === 'object' && (body as { discipline?: unknown }).discipline === 'ziwei') {
       return handleZiweiCopilot(req, user, body);
+    }
+    if (body && typeof body === 'object' && (body as { discipline?: unknown }).discipline === 'qimen') {
+      return handleQimenCopilot(req, user, body);
     }
     if (body && typeof body === 'object' && (body as { discipline?: unknown }).discipline === 'bazi-compatibility') {
       return handleBaziCompatCopilot(req, user, body);

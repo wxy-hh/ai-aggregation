@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { DestinyPageScaffold } from './layout/destiny-page-scaffold';
 import { QimenInputForm } from './qimen-input-form';
 import { QimenAnalysisResult } from './qimen-analysis-result';
+import { QimenFollowUpDrawer, type QimenFollowUpLaunch } from '@/components/destiny/qimen-follow-up-drawer';
 import type { QimenFormData } from './qimen-types';
 
 type QimenWorkspaceProps = {
@@ -16,14 +17,16 @@ type QimenWorkspaceProps = {
   onLoadingChange?: (loading: boolean) => void;
 };
 
-function validateForm(formData: QimenFormData): Partial<Record<keyof QimenFormData, string>> {
+export function validateQimenForm(formData: QimenFormData): Partial<Record<keyof QimenFormData, string>> {
   const errors: Partial<Record<keyof QimenFormData, string>> = {};
 
   if (!formData.datetime.trim()) {
     errors.datetime = '请填写起局时间';
   }
   if (!formData.location.name.trim()) {
-    errors.location = '请选择地点';
+    errors.location = '请从城市列表选择起局地点';
+  } else if (typeof formData.location.lon !== 'number' || !Number.isFinite(formData.location.lon)) {
+    errors.location = '请从城市列表选择带坐标的起局城市（需重新点选城市）';
   }
 
   const desc = formData.description.trim();
@@ -43,13 +46,8 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
     fieldErrors,
     blockingLoading,
     error,
-    analysisId,
     baseResult,
-    baseStatus,
-    baseError,
     sections,
-    sectionStatuses,
-    sectionErrors,
     setWorkspaceState,
     restoreWorkspace,
   } = useDestinyWorkspaceStore(
@@ -95,8 +93,18 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
     }));
   };
 
+  const [copilotOpen, setCopilotOpen] = React.useState(false);
+  const [copilotLaunch, setCopilotLaunch] = React.useState<QimenFollowUpLaunch | null>(null);
+  const [copilotDraft, setCopilotDraft] = React.useState<string | null>(null);
+
+  const handleAsk = (launch?: { question?: string; focusPalace?: number; focusPalaceName?: string; initialDraft?: string }) => {
+    setCopilotLaunch(launch && (launch.question || launch.focusPalace) ? { ...launch, nonce: Date.now() } : null);
+    setCopilotDraft(launch && typeof launch.initialDraft === 'string' ? launch.initialDraft : null);
+    setCopilotOpen(true);
+  };
+
   const submit = async () => {
-    const errors = validateForm(formData);
+    const errors = validateQimenForm(formData);
     setWorkspaceState('qimen', { fieldErrors: errors });
     if (Object.keys(errors).length > 0) {
       setWorkspaceState('qimen', {
@@ -179,14 +187,11 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
               data-testid="qimen-result"
             >
               <QimenAnalysisResult
-                analysisId={analysisId}
                 baseResult={baseResult}
-                baseStatus={baseStatus}
-                baseError={baseError}
                 sections={sections}
-                sectionStatuses={sectionStatuses}
-                sectionErrors={sectionErrors}
                 error={error}
+                onAsk={handleAsk}
+                description={formData.description}
                 onBackToForm={() =>
                   setWorkspaceState('qimen', {
                     step: 'form',
@@ -200,6 +205,21 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
             </div>
           </div>
         </div>
+        <QimenFollowUpDrawer
+          open={copilotOpen}
+          onOpenChange={setCopilotOpen}
+          context={{
+            datetime: formData.datetime.replace('T', ' '),
+            location: formData.location.name || '起局地点',
+            longitude: formData.location.lon ?? 120,
+            timezone: formData.location.timezone ?? 'Asia/Shanghai',
+            isStandardTime: formData.isStandardTime,
+            juMethod: formData.juMethod,
+          }}
+          category={formData.category}
+          initialDraft={copilotDraft}
+          launch={copilotLaunch}
+        />
       </div>
     </DestinyPageScaffold>
   );

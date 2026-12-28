@@ -1,247 +1,167 @@
 # 奇门遁甲「首屏零 AI + 追问调 AI」优化实施方案
 
-- **日期**：2026-12-25（**2026-12-27 实测审计与口径定稿**）
-- **状态**：已定稿，待排期实施（正式 ADR 在实施时单独生成）
-- **范围**：`packages/shared/src/birthplace/birth-time.ts`、`packages/shared/src/qimen/`、`packages/shared/src/qimen-*.ts`、`apps/web/src/app/api/destiny/qimen/`、`apps/web/src/app/api/destiny/copilot/`、`apps/web/src/lib/destiny/`、`apps/web/src/app/destiny/`、`apps/worker`（清理）
-- **最终技术选型（方案 C）**：**`tyme4ts@1.4.6` 历法底座 + 自研纯 TS 时家转盘排盘核心 + 清洗后复用 MIT 开源静态字典**
-  - 历法底座：复用仓库已安装的 [`tyme4ts@1.4.6`](https://github.com/6tail/tyme4ts)（MIT），与八字 `bazi-chart.ts` 同源，移除无类型声明的 `qimen-dunjia@2.1.0` 与 `// @ts-nocheck`。
-  - 静态字典复用：按 MIT 协议仅清洗复用 [`perfhelf/bigfishmarquis-qimen`](https://github.com/perfhelf/bigfishmarquis-qimen) 的 `src/data/` 静态 JSON 字典（81 组十干克应、108 组值符克应、三诈五假九遁与经人工校对的格局断语），**保留原 MIT 版权与许可声明，绝不移植其排盘内核源码**。
-  - 交互参考：[`oceanjustinlin/qimen`](https://github.com/oceanjustinlin/qimen)（「正本不动、一局一解、按局流式追问」交互范式）。
+- **日期**：2026-12-25（**2026-12-27 经 grill-with-docs 逐项问答与 advisor 终审定稿**）
+- **状态**：已定稿，正式决策以 **[ADR-0094](../adr/0094-qimen-zero-ai-first-screen-and-pure-ts-core.md)** 为准；实施按 QA Schema 7 慢车道流程从 `/to-spec` 拆解执行。
+- **范围**：`packages/shared/src/birthplace/birth-time.ts`（只复用不改接口）、`packages/shared/src/qimen/`、`packages/shared/src/qimen-types.ts`、`qimen-schema.ts`、`qimen-chart.ts`、`qimen-analysis.ts`、`qimen-prompts.ts`、`apps/web/src/app/api/destiny/qimen/`、`apps/web/src/app/api/destiny/copilot/`、`apps/web/src/app/api/destiny/_lib/qimen/`（新增）、`apps/web/src/lib/destiny/`、`apps/web/src/stores/history-store.ts`、`apps/web/src/components/destiny/`、`apps/web/src/app/destiny/`、`apps/worker`、`packages/redis`、`packages/queue`。
+- **技术选型（方案 C）**：**`tyme4ts@1.4.6` 历法底座 + 自研纯 TS 时家转盘核心 + 清洗后复用 MIT 开源静态字典（只取两份 JSON 的结构化条件与专名）+ 项目自写白话断语库**
+  - 历法底座：复用仓库已安装的 `tyme4ts@1.4.6`（MIT），与八字同源；移除 `qimen-dunjia@2.1.0` 与 `// @ts-nocheck`，**保留 `lunar-javascript`**（`lunar-calendar.ts` 农历转换仍在使用）。
+  - 静态字典：仅复制 `perfhelf/bigfishmarquis-qimen`（MIT）的 `shi_gan_ke_ying.json`（81 组十干克应专名与分类，正文全部白话重写）与 `yun_chou.json`（三诈五假九遁 17 条结构化条件与提炼短说明）至 `packages/shared/src/qimen/data/`，附 `LICENSE-bigfishmarquis.txt`。**不复制** `ge_ju_duan_yu.json`、`zhi_fu_ke_ying.json`、`ba_shen.json`，绝不移植其排盘内核源码。
 
-> **为何放弃整库移植 `perfhelf/bigfishmarquis-qimen` 或其他开源库（2026-12-27 实测结论）**
+> **为何自研而非整库移植开源库（2026-12-27 实测结论）**
 >
-> 沙箱对 6 套引擎（现网 `qimen-dunjia@2.1.0`、`bigfishmarquis-qimen`、`qfdk/qimen`、`ChesterRa/mingpan`、`kentang2017/kinqimen`、`MrJelly/QiMenDunJia`）运行 28 例对抗性边界样本 × 10 项数学不变量检验，**没有任何一个开源库达到 28/28**：
-> - **`perfhelf/bigfishmarquis-qimen`（6/28）**：宣称「零依赖」为假（`src/engines/rijia.ts:27` 硬导入未在 `package.json` 声明的 `lunar-typescript`，直接导入 `src/engine.ts` 即崩溃）；无内置历法/节气引擎；`src/engine.ts:104-131` 茅山/置闰分支仅改元数据不重排九宫；`src/engines/zhirun.ts:114-145` 把接气误判为超神提前 14 天跳节气且闰奇后连续误闰；`src/engines/chaibuquju.ts:126-129` 在 23 点对已换日干支二次 +1（T07 错为 8 局）；`src/engines/shijia.ts:463-464` 将 `skyStem`/`earthStem` 字段名全盘反转；混用五行墓与十二长生墓造成 35 次双墓冲突；`src/interpretation.ts:464` 将 `丙+辛` 误判为悖格。
-> - **`kentang2017/kinqimen`（0/28，无开源许可证）**：`config.py:23` 阴遁宫序硬编码错误导致八门/八神环序全错；`jieqi.py:258,283` 月末晚子时 `day+1` 直接崩溃。
-> - **`qfdk/qimen`（25/28）**：`lib/qimen.js:149` 使用 `getPrevJieQi(true)` 丢掉交节时分，晚子时未换日，符首入中五步进失守。
-> - **`ChesterRa/mingpan`（24/28）**：茅山法截断交节时分并叠加 UTC 偏移提前 1 天换元，仓库内 `SolarTermsCalculator.ts` 在 2024 年 23 节气日上 0/23 匹配，缺置闰/暗干/地八神/寄干。
-> - **`MrJelly/QiMenDunJia`（24/28）**：代码干净但缺茅山/置闰/夏令时/真太阳时/入墓击刑门迫，符首入中五提前寄坤二。
-> - **方案 C 纯 TS 原型实测（28/28 × 3 法）**：4 文件仅 **823 行有效代码（978 总行）**、`0` 个 `any`、`0` 个 `@ts-nocheck`、`tsc --noEmit --strict` 零错误；拆补/茅山/置闰三法全部 **28/28** 通过（拆补 28/28 匹配基准真值）；2020–2028 年 **228 个 15 日置闰周期零断层**；1000 盘压测（含 9 宫十干克应查表）**P50 = 0.111ms / P99 = 0.908ms**。
+> 沙箱对 6 套引擎运行 28 例对抗性边界样本 × 10 项数学不变量，无一套开源库达 28/28：
+> - **`perfhelf/bigfishmarquis-qimen`（6/28）**：`rijia.ts` 硬导入未声明依赖 `lunar-typescript`；无内置历法；茅山/置闰分支只改元数据不重排九宫；置闰误判超神提前跳节气；23 点二次 +1；`skyStem`/`earthStem` 字段反转；混用五行墓与十二长生墓。
+> - **`kentang2017/kinqimen`（0/28，无开源许可证）**：阴遁宫序硬编码错误；月末晚子时崩溃。
+> - **`qfdk/qimen`（25/28）**、**`ChesterRa/mingpan`（24/28）**、**`MrJelly/QiMenDunJia`（24/28）**：分别存在丢交节时分、茅山截断叠加 UTC 偏移与节气表失配、缺置闰/暗干/寄干/刑墓迫等硬伤。
+> - 沙箱纯 TS 原型（约 823 行有效代码、0 `any`、0 `@ts-nocheck`）验证了自研路线可行，原型与样本数据保存在仓库外的 `~/.gemini/antigravity/brain/790ea794-3a42-42ad-95be-1c3ad0be53ec/scratch/qimen-eval/`，**P0 第一步必须先拷入仓库保管**。注意：原型的「28/28 参照一致」是同口径规则脚本核对结果（回归基线），不是外部权威软件真值验证；且下文对置闰日界等做了修正，参照期望值须按新口径重算。
 
 ---
 
-## 1. 背景、实测问题与定稿口径
+## 1. 现状问题与定稿口径
 
-### 1.1 现状盘点与痛点
-1. **排盘层要素偏薄、存在实锤缺陷与伪功能**：
-   - `packages/shared/src/qimen-chart.ts` 依赖无类型声明的 `qimen-dunjia@2.1.0` + `lunar-javascript@1.7.7`（文件顶部带 `// @ts-nocheck`）。
-   - **空亡全灭**：`qimen-dunjia` 返回繁体孤虚方向（如 `東北東、東`），现网 `qimen-chart.ts:199` 用简体方位匹配，实测 15/28 样本 `isVoid` 全盘为 `false`。
-   - **缺失核心断局要素**：未计算地八神、暗干、天禽寄干（`jiGanStem`）、入墓、击刑、门迫；`pattern` 仅拼接 `"天盘干+地盘干"`；未按 `question.category` 取用神；`score: 75` 为写死常量。
-   - **虚假日家选项**：表单与 schema 虽提供 `chartMethod: 'daily'`，但 `start/route.ts:72-77` 与 `qimen-chart.ts` 完全忽略该参数，选日家仍按时家排盘。
-   - **前端时辰预演偏差**：`qimen-input-form.tsx` 中的 `getDayStemIndex` 未在 23:00 推进日干，与晚子时换日口径不一致。
-2. **首屏链路过重、既耗 Worker 又耗 Token**：
-   - `apps/web/src/app/api/destiny/qimen/analyze/start/route.ts` 每次起局强制校验 `apps-worker` 心跳，并将 `strategyOverview`（8192 tokens）、`timingWindows`（4096 tokens）、`chartSummary`（4096 tokens）三个任务塞入 BullMQ（`qimenSectionQueue`），由 Worker 发起 **3 路大模型调用**写回 Redis，前端 `qimen-session.ts` 反复轮询拉取，单次等待 30–60 秒且强依赖后台队列可用性。
-3. **奇门专属追问链路尚未建立**：
-   - `/api/destiny/copilot/route.ts` 尚未接入奇门分支，用户起完局后无法针对具体事件背景连续追问，只能依赖首屏一次性大而全地调用 3 路 AI。
+### 1.1 现网实锤问题
+1. **排盘缺陷**：`qimen-chart.ts`（`// @ts-nocheck`）用 `qimen-dunjia@2.1.0`：拿真太阳时比节气时刻（北京时间）、`Solar.fromYmdHms(..., correctedHour, 0, 0)` 丢分钟、拆补法写成了 `floor(daysSinceJieQi / 5)` 按 5 天粗切（2000 立春后 5 分钟应阳遁 2 局却给 8 局，28 例中 27 例错）；繁体孤虚方向与简体匹配导致 15/28 样本 `isVoid` 全 `false`；缺地八神、暗干、寄干、入墓、击刑、门迫；`score: 75` 写死；未按 `question.category` 取用神；`chartMethod: 'daily'` 是选后仍按时家排盘的假选项；前端 `getDayStemIndex` 未在 23:00 换日。
+2. **首屏链路过重**：`start/route.ts` 强校验 `apps-worker` 心跳、要求 `billingRequestId`、写 Redis `QimenAnalysisStore`、入队 `qimenBaseQueue`/`qimenSectionQueue` 由 Worker 跑 3 路大模型，前端 1500ms 轮询 `status`/`sections`，等待 30–60 秒且消耗配额。
+3. **无奇门追问分支**：`/api/destiny/copilot/route.ts` 目前只有紫微与八字（其余全部落入 `handleBaziCopilot`）。
 
-### 1.1.1 定局与时间管道错误（2026-12-27 实测核实，重构必修）
+### 1.2 已拍板的口径清单（全部以 ADR-0094 为最终契约）
 
-以下问题存在于现有代码，单纯替换排盘库不会自动解决前四项：
-
-1. **节气比较用了真太阳时**：`calculateJu` 拿修正后的出生地真太阳时与节气时刻（北京时间）比较。应严格按北京时间（已扣夏令时、未做真太阳时修正）判节气、计算茅山法小时偏移、定年柱与月柱；日柱、时柱仍按真太阳时。
-2. **取节气前丢掉了分钟**：`Solar.fromYmdHms(..., correctedHour, 0, 0)` 把起局时间截到整点。
-3. **标称拆补法，实现是按天数切三元**：`yuan = min(floor(daysSinceJieQi / 5), 2)` 从交节起每 5 天一元，实为按日粗切茅山。拆补法严格以交节时刻切节气、按日柱符头（甲/己日）地支定元：子午卯酉上元，寅申巳亥中元，辰戌丑未下元；**拆补法不存在超神接气（超神、接气、闰奇仅属置闰法）**。实测例：2000-02-04 `20:45` 壬辰日，符头己丑属下元，交立春后拆补法应为**阳遁 2 局**（现有代码错给 8 局），28 例样本中现网有 **27 例**定局错误（仅 T01 巧合命中）。
-4. **`resolveBirthTime` 丢失了东八区标准时间**：`packages/shared/src/birthplace/birth-time.ts`（ADR-0092）目前返回结构只含最终真太阳时与 `dstMinutes` / `solarOffsetSeconds`，未单独暴露「扣夏令时后、真太阳时前」的标准时间（`standardTime`），重构必须先扩展双时钟返回字段。
-5. **`tyme4ts` 历法 API 陷阱与精度边界**：
-   - **跨年冬至陷阱**：实测 `SolarTerm.fromName(2000, '冬至')` 返回的是 **`1999-12-22 15:43:48`**，`fromName(2001, '冬至')` 才是 **`2000-12-21 21:37:26`**。用 `SolarTerm.fromIndex(y, i)` 收集节气时**严禁**按 `t.getYear() === y` 过滤，必须按日期/时间戳去重，否则会丢弃每年 12 月的冬至。
-   - **ΔT 误差带**：`tyme4ts@1.4.6` 与 `lunar-javascript@1.7.7` 在 26 个测试节气上 **0 秒差**；与 `sxtwl`/紫金山秒级参考在 2000 年前 **0 秒差**，2023–2026 年逐年递增偏晚 **+11s → +19s**。交节验收用例应注明以 `tyme4ts` 自身时刻为界，并避开 ±20s 的历表模型差异带。
-
-前两项与第 3 项实测（2000 年立春，北京时间 `20:40:24`；交节前应为大寒 6 局，交节后拆补法应为立春 2 局）：
-
-| 起局时刻（北京时间） | 期望 | 无经度 (120°) | 上海 (121.47°) | 成都 (104.07°) | 乌鲁木齐 (87.62°) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| 交节前 5m `20:35` | 大寒 / 6局 | 大寒 / 6局（对/对） | 大寒 / 6局（对/对） | 大寒 / 6局（对/对） | 大寒 / 6局（对/对） |
-| 交节后 5m `20:45` | 立春 / 2局 | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） |
-| 交节后 15m `20:55` | 立春 / 2局 | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） |
-| 交节后 30m `21:10` | 立春 / 2局 | 立春 / 8局（节对/局错） | 立春 / 8局（节对/局错） | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） |
-| 交节后 90m `22:10` | 立春 / 2局 | 立春 / 8局（节对/局错） | 立春 / 8局（节对/局错） | 大寒 / 6局（错/错） | 大寒 / 6局（错/错） |
-| 交节后 150m `23:10` | 立春 / 2局 | 立春 / 8局（节对/局错） | 立春 / 8局（节对/局错） | 立春 / 8局（节对/局错） | 大寒 / 6局（错/错） |
-
-**P0 验收口径**：必须纳入 28+ 例对抗性边界集（含交节 ±5/15/30/90/150 分钟与经度矩阵、晚子时跨元、1986–1991 夏令时、中五寄宫、伏吟/反吟、拆补残元补局、茅山 120h 边界、置闰闰奇与接气窗口）、**10 项奇门数学不变量门禁**，以及 **2020–2028 年置闰连续性回归**。
-
-### 1.2 奇门与紫微/八字的产品差异与切分原则
-- 紫微与八字是**定盘（看一生格局）**，奇门是**问事局（一事一局）**，用户带着分类与具体现实事件（如“这个合作能签吗”）。
-- 切分原则：
-  - **首屏零 AI（0 Token、毫秒级单次 JSON 返回、不依赖 Worker/Redis 轮询）**：由方案 C 内核算出完备九宫 + 81 组十干克应 + 校对后的格局判定 + 入墓/击刑/门迫 + **按 `question.category` 自动取用神与日干/时干主客生克**，确定性生成**三档态势定调**与 `strategyOverview`、`timingWindows`、`chartSummary` 全部首屏内容。
-  - **追问按需调 AI（针对具体事件背景“一事一断”）**：当用户需要结合自己写的具体条件做深度权衡或连续追问时，调用 `/api/destiny/copilot`（奇门分支），**由服务端按原始起局参数实时重算盘面**，作为唯一事实源喂给大模型。
-
-### 1.3 已定稿的产品与流派口径（2026-12-27 拍板）
-
-| # | 决策项 | 定稿口径 | 关键依据与交互落点 |
-| :---: | :--- | :--- | :--- |
-| 1 | **默认起局法** | **默认拆补法**；折叠「高级排盘口径」开放拆补 / 置闰 / 茅山 | 拆补最贴合主流排盘心智；三法内核已 28/28 通过，折叠开放兼顾专业用户与主流程简洁。 |
-| 2 | **晚子时（23:00–23:59）** | **23:00 子初换日柱，不做早晚子时开关** | 与 ADR-0092 / ADR-0093 四学科口径统一，保证五鼠遁自洽；结果页注明「子初 23:00 换日」。 |
-| 3 | **天禽寄宫** | **恒寄坤二宫（随天芮双干 `jiGanStem`）**，不设开关 | 主流排盘一致率最高；九宫格用轻量角标展示寄干，单宫详情展开寄干克应与寄干刑墓。 |
-| 4 | **符首入中五值使步进** | **从 5 宫起数（按九宫数阳顺阴逆，落 5 再寄坤二）** | 符合九宫飞步本义与 `INV-7`，避免先寄 2 再步进导致值使落宫偏 3 宫。 |
-| 5 | **暗干排法** | **值使门飞布法**（伏干特判入中五） | 伏吟局仍具区分度；**暗干与地八神**不挤占九宫格主视图，收进单宫详情抽屉与 AI 上下文。 |
-| 6 | **空亡基准** | **九宫格主标「时空」**；顶卡与单宫详情并列展示 **「时空 + 日空」** | 问事局以时空主断应期、日空辅看求测人状态；复用结果页现有 `void` 信息卡。 |
-| 7 | **入墓口径** | **单一「十二长生入墓（阳顺阴逆）」** | 乙丙戊乾 6、丁己庚艮 8、辛壬巽 4、癸坤 2；严禁混标五行墓避免双墓污染。 |
-| 8 | **日家奇门入口** | **直接下线 `daily` 选项，专注时家** | 消除现网未实现的虚假入口，聚焦「一事一断」核心场景。 |
-| 9 | **首屏 `score` 打分** | **取消 0–100 数字分，改「三档态势定调」** | 对齐 ADR-0093 第 10 条拒绝伪精确；展示三档定调（`偏顺` / `中性` / `偏阻`）+ 3 项可核查硬依据。 |
-| 10 | **接口、档案与追问安全** | **一次返回 JSON + 按版本清旧档案 + 追问服务端重算** | 单盘实测 0.11ms，弃用首屏 Redis 与 4-GET 轮询；旧档案清零无包袱；杜绝前端伪造盘面。 |
+| # | 决策项 | 定稿口径 |
+| :---: | :--- | :--- |
+| 1 | **首屏与追问分工** | 首屏本地确定性生成，同步一次返回 JSON，0 AI、0 Token、不扣配额、不依赖 Worker/Redis；追问走 `/api/destiny/copilot` 奇门分支，服务端重算盘面作唯一事实源，沿用 `QuotaSession` 计费 + SSE 流式，带最近 10 轮（≤20 条）对话，不入档案。 |
+| 2 | **双时钟基准** | 直接复用 `resolveBirthTime`（已有 `standard` 字段，**不新增 `standardTime`**）：`standard`（扣夏令时、未做真太阳时的北京时间）判节气交节（精确到秒）、茅山小时差、年月柱；真太阳时定日柱时柱，真太阳时 23:00 子初换日，无早晚子时开关。拆补符头与置闰 15 日周期日界均跟真太阳时日干支走。 |
+| 3 | **起局法** | 默认拆补 `chaibu`；折叠「高级排盘口径」开放置闰 `zhirun`（15 日符头状态机，芒种/大雪超神 ≥9 天置闰）、茅山 `maoshan`（每元 60 时辰 = 120h，`<120h` 上元、`<240h` 中元、否则下元）。`chartMethod`（含 `daily`）下线，改 `juMethod`。 |
+| 4 | **天禽寄宫与寄干** | 恒寄坤二宫随天芮双干（`jiGanStem` = 原始中五宫地盘干），无寄宫开关；寄干克应按「寄干作天盘干 + 该宫地盘干」查 81 表。 |
+| 5 | **值使飞步与暗干** | 值使从**旬首遁仪原始所在宫（含 5 宫）**起，按时干支旬内序号 `step`（0–9）按九宫数阳顺阴逆飞步，仅最终落 5 寄坤二（不是一律从 5 起数，也不是过 5 即寄再步进）。暗干用值使飞布法（伏干特判入中五），八神统一「螣蛇」。 |
+| 6 | **墓、刑、迫与空亡** | 唯一十二长生入墓（乙丙戊乾6、丁己庚艮8、辛壬巽4、癸坤2），**只判天盘干不判地盘干**；击刑只判天盘干；门迫 = 门克宫；拆分 `isVoid`（时空）与 `isDayVoid`（日空），九宫格标时空「空」，顶卡与单宫详情并列时空+日空。天干组合别名带「入墓」字样的不触发墓徽章。 |
+| 7 | **主客与唯一主用神宫** | 主客落宫取**天盘干**所在宫（甲取旬首遁仪，落中五寄坤二），日干为求测人（主）、时干为所问之事（客）。主用神宫：事业开门、求财生门、感情**六合宫**（不分男女）、健康天芮星所在宫、学业景门、决策/其他以时干宫为主用神宫对照日干宫。 |
+| 8 | **三档态势（替代假分数）** | 取消 `score` 与进度条分数卡，改 `stance`：`favorable` 偏顺 / `neutral` 中性（中性区间放宽）/ `cautious` 偏阻 + **固定 3 条真实命中的硬依据** + 轻提示「按盘面要素综合定调，供决策参考」。计分只用可见硬要素（主用神宫克应吉凶、门吉凶与吉格、空/刑/墓/迫、主客生克），**不引入旺相休囚死表**，不设外部准确率指标。 |
+| 9 | **格局与十干克应** | 81 组十干克应保留专名、正文白话重写；`type` 的「大凶」展示层映射为「需留意」。`patterns` 只判白名单 **A 组 13 项**（星/门伏吟、星/门反吟、五不遇时、奇仪相合四组、三奇升殿、三奇得使、玉女守门、三奇受制、六仪击刑、三奇入墓、门迫）+ **B 组三诈五假九遁 17 项**（按 `yun_chou` 结构化条件判），其余原字典 56 条里的冲突/五行墓/自然语言错误项**显式剔除**，不做全量双向覆盖。 |
+| 10 | **表单与追问交互** | 必填城市库经纬度（`longitude: z.number()`，`timezone` 走 `isChinaTimeZone`）；下线 `chartMethod`、`outputStyle`、`focus`，保留 `outputLength`（`brief` 2 窗口 / `detailed` 4 窗口与详略展开）。独立新建 `QimenFollowUpDrawer` + `QimenAskChip`（不改八字追问组件）；主 CTA 打开抽屉**预填问题描述待确认发送**（不自动扣费），高频芯片点击即发，单宫「追问此宫」只带 `focusPalace`（传 5 映射坤二宫 2）打开抽屉。 |
+| 11 | **断语发布门槛** | 20–30 条样稿负责人定稿 → 新增 `.claude/agents/qimen-reviewer.md` 审校全部上线断语 → 机器检查禁用词（含单字「死」豁免「死门」）、81/81 覆盖、白名单覆盖、1000 盘随机拼装 Zod 校验与无空缺统计。 |
+| 12 | **清理与死链路** | 旧档案在 `history-store.ts` persist `merge` 中按 `subType === 'qimen' && reportData.schemaVersion !== 2` 静默清理（新档案 `schemaVersion: 2` 必须写 `reportData` 顶层）+ 跨学科守卫测试。首屏死路由、队列、`packages/queue` 空包、`QimenAnalysisStore`、首屏 LLM 编排代码**前移到 P1 同批删净，取消独立 P3**；`apps/worker` 保留维护任务与配额账本对账。 |
 
 ---
 
-## 2. 目标架构总览
+## 2. 目标架构
 
 ```text
-用户输入（起局时间 + 城市经纬度/时区 + 夏令时开关 + [折叠]起局法 + 问事分类 + 具体问题）
+用户输入（起局时间 + 城市库经纬度/时区 + 夏令时开关 + [折叠]juMethod + 分类 + 具体问题 + 详略）
         │
         ▼
-┌──────────────────────────────────────────────────────────┐
-│ Layer 0: 双时钟时间管道（packages/shared/birthplace）      │
-│  - 扩展 resolveBirthTime 返回 standardTime 与 correctedTime│
-│  - 北京标准时间（扣夏令时、未做真太阳时）→ 节气/年柱/月柱/茅山│
-│  - 出生地真太阳时（NOAA 经度+均时差）→ 日柱/时柱（23:00 换日）│
-└──────────────────────────────────────────────────────────┘
+Layer 0: 复用 resolveBirthTime → { standard (北京标准时), 顶层年月日时分 (真太阳时) }
         │
         ▼
-┌──────────────────────────────────────────────────────────┐
-│ Layer 1: 自研纯 TS 时家转盘内核（packages/shared/src/qimen）│
-│  - 历法底座：tyme4ts@1.4.6（MIT，防跨年冬至索引陷阱）       │
-│  - 三法：拆补（默认）/ 茅山（精确小时）/ 置闰（15日状态机）  │
-│  - 完备要素：地盘 + 天盘（含天禽寄干）+ 九星 + 八门 + 天/地八神│
-│    + 暗干（值使飞布）+ 时空/日空 + 马星 + 刑/十二长生墓/门迫 │
-│  - 静态字典：清洗复用 MIT JSON（81 十干克应/值符克应/格局）  │
-└──────────────────────────────────────────────────────────┘
+Layer 1: packages/shared/src/qimen/ 自研纯 TS 转盘内核（tyme4ts@1.4.6）
+        - clock 适配 / ju（三法定局）/ zhuanpan（天盘地盘、寄干、值使飞步、暗干、天地八神、刑墓迫、时空日空）
+        - data/（十干克应清洗 JSON + yun_chou JSON + MIT 许可证）/ patterns（A 13 + B 17 白名单）
+        - yongshen（唯一主用神宫 + 主客天盘生克）/ stance（三档态势 + 3 条真实依据）
+        - local-report（合成 strategyOverview / timingWindows / chartSummary，全过 Zod）
         │
-        ▼
-┌──────────────────────────────────────────────────────────┐
-│ Layer 2: 确定性断局与三分区合成器（0 AI / 0 Token / ~0.1ms）│
-│  - 按 question.category 锁定用神宫位 + 日干(主)/时干(客)生克 │
-│  - 三档态势定调（偏顺/中性/偏阻）+ 3 项可核查硬依据          │
-│  - 同步合成：strategyOverview / timingWindows / chartSummary│
-│  - POST 一次返回完整 JSON，彻底移除首屏 Worker 与 Redis 轮询 │
-└──────────────────────────────────────────────────────────┘
+        ├─► POST /api/destiny/qimen/analyze/start 同步一次返回 JSON（0 Token、不扣配额）
         │
-        ├─► 首屏毫秒级渲染九宫盘面、态势定调与三分区解读（不扣配额）
-        │
-        ▼（仅用户点击「结合具体问题做 AI 深度一断」/ 连续追问）
-┌──────────────────────────────────────────────────────────┐
-│ Layer 3: 按需 AI 追问（/api/destiny/copilot 奇门分支）     │
-│  - 仅接收原始起局参数，服务端 <1ms 重算全要素盘面（防篡改）   │
-│  - 注入用神宫、主客生克、十干克应、格局、暗干、地八神与刑墓迫 │
-│  - 支持 focusPalace 点宫追问 + 最近 10 轮对话（不入档案）    │
-│  - 复用 QuotaSession 计费 + SSE 流式输出                   │
-└──────────────────────────────────────────────────────────┘
+        ▼（用户主动发起 AI 追问）
+Layer 3: /api/destiny/copilot 分支 discipline === 'qimen' → handleQimenCopilot
+        - 复用首屏同一 context schema 重算盘面 + 三档态势（防篡改、同源同果）
+        - QimenFollowUpDrawer（独立抽屉，最近 10 轮）+ QuotaSession + SSE
 ```
 
 ---
 
 ## 3. 分优先级实施计划
 
-### P0：双时钟管道、自研纯 TS 转盘内核与静态字典清洗（最高优先级 · 预计 2–2.5 天）
+### P0：原型入库、双时钟复用、纯 TS 内核、白名单与断语库清洗（预计 2–3 天）
 
-> **目标**：彻底移除 `qimen-dunjia@2.1.0` 与 `// @ts-nocheck`，落地 **方案 C**（`tyme4ts@1.4.6` + 自研纯 TS 转盘内核 + 清洗后 MIT 静态字典），落实全部 10 项口径中的排盘与类型契约。
+1. **原型与基线数据拷入仓库**：先把沙箱原型 4 文件、`02-dataset.mjs`、`05-verify-prototype.mjs` 拷到 `.scratch/qimen-eval-backup/`（或 `packages/shared/src/qimen/` 开发参考目录，不入包导出）保管，随后正式代码全部落在 `packages/shared/src/qimen/`。
+2. **时间基准接入**：内核直接用 `resolveBirthTime` 返回的 `standard` 与顶层真太阳时字段，删除原型 `clock.ts` 的重复 Intl/DST 代码。日柱/时柱用 `tyme4ts` 的 `DefaultEightCharProvider` 对真太阳时换算，日柱在真太阳时 23:00 换日。
+3. **定局模块 `ju.ts`**：
+   - 拆补：北京时间精确交节切节气 + 真太阳时日柱符头定三元（修正 2000 立春后 5 分钟阳遁 2 局）。
+   - 茅山：北京时间精确交节小时差，120h / 240h 分上中下元（覆盖 T24 `119.69h` 上元、T25 `120.19h` 中元）。
+   - 置闰：15 日符头状态机，**日界改为按真太阳时 23:00 所属日干支**（修正原型 `ju.ts` 用 `bj.hour >= 23` 的写法）；收集 `SolarTerm.fromIndex` 严禁按 `t.getYear() === y` 过滤（按日期时间戳去重）；2020–2028 228 周期连续无断层。
+   - 删除原型中已定稿否决的开关：`lateZiHourMode`、`graveMode`、`jiGongMode`、`hiddenStemMode`、`voidMode`。
+4. **转盘模块 `zhuanpan.ts`**：
+   - 恒寄坤二，`jiGanStem` = 原始中五宫地盘干；符首/值符落 5 寄坤二；**值使从 `zhiFuPalaceRaw` 按九宫数飞 `step` 步、最后落 5 才寄坤二**。
+   - 暗干按值使飞布法；天八神、地八神统一「螣蛇」；`isVoid`（时空）与 `isDayVoid`（日空）同时计算；`isGrave`、`isPunishment` 只查 `heavenStem`，中五宫不标刑/墓/门迫；`isDoorPressure` = 门克宫。
+5. **字典清洗与白名单 `patterns.ts` / `data/`**：
+   - 只入库 `shi_gan_ke_ying.json`（清洗版）与 `yun_chou.json` 及 `LICENSE-bigfishmarquis.txt`。
+   - 81 组克应：专名保留，`type` 映射为 `吉 | 平 | 凶 | 需留意`（原「大凶」→「需留意」），`desc` 按第 11 项门槛白话重写为「组合象意 + 应对提示」，清理「墓」字误导性表述。
+   - `yun_chou.json`：只按 `门 / 天盘干 / 八神 / 宫位` 四个条件键做精确判定，描述提炼为现代行动建议。
+   - `patterns.ts` 只实现 A 组 13 项 + B 组 17 项（共 30 项），逐项配断语与单测；显式剔除原字典其余 26 项，不写通用自然语言条件解析器。
+6. **契约与清理 `qimen-types.ts`、`qimen-schema.ts`**：
+   - `context`：`datetime`、`location`、`longitude: z.number()`、`timezone`（`isChinaTimeZone`）、`isStandardTime?`、`juMethod` 默认 `'chaibu'`。删除 `chartMethod`。
+   - `question`：`category` 枚举不变、`description` 保持 `trim().min(10).max(300)`、保留 `outputLength` 默认 `'detailed'`；**删除 `focus`、`outputStyle`**。
+   - `QimenBoardCell` 与 `QimenAnalysisBaseResult` 按 ADR-0094 第 15 条扩展（`schemaVersion: 2`、`juMethod`、`timeKongWang`、`dayKongWang`、`stance`、`jiGanStem`、`earthGod`、`hiddenStem`、`isDayVoid`、`isGrave`、`isPunishment`、`isDoorPressure`、`tenStemPattern`、`jiTenStemPattern`、`patterns`），移除 `score`。
+   - 卸载 `qimen-dunjia`，删除 `// @ts-nocheck`；导出共享的纯函数时间预演工具（用 `tyme4ts` + 真太阳时），重写 `qimen-input-form.tsx` 的时辰预演。
+7. **断语发布流程执行**：产出 20–30 条样稿交负责人定稿 → 创建 `.claude/agents/qimen-reviewer.md`（含定稿文风锚点、字数规范、禁用词表）→ 完成全部 81 组 + 白名单 + 三分区模板白话文案 → 跑 `qimen-reviewer` 审查并修订 → 通过机器检查（禁用词、专名「腾蛇/滕蛇」零出现、81/81 与白名单覆盖、1000 盘随机拼装）。
 
-#### 改动清单
-| 改动项 | 目标文件 | 具体实现 |
-| :--- | :--- | :--- |
-| **扩展双时钟返回** | `packages/shared/src/birthplace/birth-time.ts` | 在 `ResolvedBirthTime` 新增 `standardTime: { year, month, day, hour, minute }`（扣夏令时后、真太阳时前），保留现有字段向后兼容八字/紫微/星座；补单测覆盖 1986 上海、1990 北京 vs 香港、2000 乌鲁木齐。 |
-| **自研纯 TS 排盘核心** | 新增 `packages/shared/src/qimen/`（`clock.ts`、`ju.ts`、`zhuanpan.ts`、`dictionaries.ts`、`patterns.ts`、`yongshen.ts`、`stance.ts`） | 基于本次实测通过的 823 行原型演进，零 `any`、零 `@ts-nocheck`：<br>• `ju.ts`：拆补（默认）/ 茅山（精确 120h 分元）/ 置闰（连续 15 日符头状态机，严禁 `SolarTerm.fromIndex` 按 `t.getYear() === y` 过滤冬至）；<br>• `zhuanpan.ts`：恒寄坤二双干 `jiGanStem`、符首中五从 5 步进、值使飞布暗干、天/地八神（统一 `'螣蛇'`）、时空+日空、单一十二长生入墓、击刑、门迫（门克宫）、伏吟/反吟标志。 |
-| **静态字典清洗与复用** | 新增 `packages/shared/src/qimen/data/`（保留 `LICENSE-bigfishmarquis.txt` MIT 声明） | 仅复制并校对 `shi_gan_ke_ying.json`（81/81）、`zhi_fu_ke_ying.json`（108/108）、`yun_chou.json`（三诈五假九遁）、`ge_ju_duan_yu.json`（吉27/凶29）、`ba_shen.json`：<br>• 统一 `ba_shen.json` 及全部文本中的 `腾蛇`→`螣蛇`，清理冗余别名；<br>• 逐条人工校对 `ge_ju_duan_yu.json` 条件文本（修正 `悖格` 等与代码口径混杂的条目），`patterns.ts` 判定规则与字典条目一一对应、可单测证伪。 |
-| **用神与三档态势** | `packages/shared/src/qimen/yongshen.ts`、`stance.ts` | 1. 映射 `question.category` → 核心用神（事业→开门、求财→生门/戊、感情→六合/乙庚、健康→天芮/乙奇、决策→日干/时干/值符值使、学业→景门/天辅、其他→日干/时干）。<br>2. 计算主客生克、用神门星旺衰与空/迫/刑/墓命中数，确定性输出**三档态势**（`favorable` 偏顺 / `neutral` 中性 / `cautious` 偏阻）及 3 条可核查硬依据，**不再计算无依据的 0–100 `score`**。 |
-| **契约更新与清理** | `packages/shared/src/qimen-types.ts`、`qimen-schema.ts`、`qimen-chart.ts`、`packages/shared/package.json` | 1. 下线 `chartMethod: 'daily'`，新增 `juMethod: z.enum(['chaibu', 'zhirun', 'maoshan']).default('chaibu')`。<br>2. `QimenBoardCell` 补齐：`jiGanStem?`、`earthGod?`、`hiddenStem?`、`isDayVoid?`、`isGrave?`、`isPunishment?`、`isDoorPressure?`、`tenStemPattern?`、`jiTenStemPattern?`、`patterns?`。<br>3. `QimenAnalysisBaseResult` 新增 `schemaVersion`、`juMethod`、`dayKongWang`、`stance`（三档 + 依据列表）；移除写死 `score: 75`。<br>4. 卸载 `qimen-dunjia` 依赖，删除 `// @ts-nocheck`。 |
-| **修复前端时辰预演** | `apps/web/src/app/destiny/_components/qimen-input-form.tsx` | 将 `getDayStemIndex` 等客户端时辰预演逻辑统一为与服务端一致的 23:00 换日口径（或直接复用 `packages/shared` 轻量工具）。 |
+#### P0 DoD
+- `packages/shared` `tsc --noEmit` 零错误，新目录零 `any`、零 `@ts-nocheck`。
+- 单测覆盖：28+ 例对抗样本（2000 立春 4 城 6 时矩阵、晚子时跨元、1986/1990 夏令时、寄宫、伏吟反吟、残元、茅山 120h/240h、2024 闰大雪与 2023 大寒接气）：
+  - 10 项不变量独立断言 + `zfGongRaw`/`sgGongRaw`/`zsGongRaw`/四柱/旬首/局数/时空日空的显式期望值比对（按真太阳时 23:00 日界口径重算旧 `ref` 中受影响的样本）；
+  - 2020–2028 置闰 228 周期 0 断层与 3 次闰大雪；
+  - 十干克应 81/81 非空、类型标签无「大凶」、零禁用词（「死门」除外）、白名单覆盖与负例断言。
 
-#### 验收标准（DoD）
-- `packages/shared` 通过 `tsc --noEmit`（零错误、零 `@ts-nocheck`、新增 `src/qimen/` 零 `any`）。
-- 新增 `packages/shared/src/qimen/__tests__/qimen.test.ts`：
-  - 覆盖 28+ 例对抗性边界样本（含 2000 立春 4 城 6 时矩阵、晚子时跨元、1986/1990 夏令时、中五寄宫、伏吟/反吟、拆补残元、茅山 120h 边界、2024 闰大雪与 2023 大寒接气窗口）；
-  - **10 项奇门数学不变量断言**全通过（`INV-1` 九星全排列、`INV-2` 八门环序、`INV-3` 八神阳顺阴逆、`INV-4` 地盘三奇六仪、`INV-5` 天盘干守恒含寄干、`INV-6` 值符随当前时干、`INV-7` 值使从 5 步进、`INV-8` 伏吟一致、`INV-9` 反吟对冲、`INV-10` 单一十二长生入墓/击刑/门迫/时空非空）；
-  - **2020–2028 年置闰连续性测试**（228 个 15 日周期 0 断层，准确触发 2021-12/2024-12/2027-12 闰大雪）；
-  - 静态字典完整性测试（十干克应 81/81、值符克应 108/108、无 `腾蛇`/`螣蛇` 混用、格局规则与字典双向覆盖）。
+### P1：首屏同步 JSON、三分区本地合成、UI 升级与死链路同批清除（预计 1.5–2.5 天）
 
----
+1. **`packages/shared/src/qimen/local-report.ts`**：
+   - `buildLocalStrategyOverview`：按主用神宫、主客生克、克应白话、白名单格局与刑/墓/迫/空合成 `overallAssessment`、`riskAlerts`（严格 3–6 条，brief 取 3、detailed 取 5–6）、`actionSuggestions`（3–6 条）。
+   - `buildLocalTimingWindows`：按奇门应期规则（用神宫地支/对冲、时空填实冲空、马星、值使门落宫与宫数应期等确定性规则）生成 `brief` 2 个 / `detailed` 4 个 `{ period, guidance }` 时间窗口，附相关方位建议（若写方位用空间方位字，不依赖地支硬凑）。三分区文本风格与三档定调一致。
+   - `buildLocalChartSummary`：120–240 字精炼总评（局数、起局法、值符值使、主用神宫、主客生克、三档定调与主要格局专名）。
+2. **首屏 API 同步化**：`start/route.ts` 去掉心跳、计费幂等键、`QimenAnalysisStore` 与队列，直接 `computeQimenChart` + `buildQimenStance` + `buildLocal*` 一次返回 `{ success: true, baseResult, sections: { strategyOverview, timingWindows, chartSummary } }`。
+3. **前端会话与档案**：
+   - `qimen-session.ts` 删除 1500ms 轮询、分区 `pending` 加载态与 `status`/`sections` 请求，直接消费同步响应（同步适配 `qimen-workspace.tsx`、`qimen-analysis-result.tsx` 中读取 `sectionStatuses`/`analysisId` 展示「2/2 全部分块锁定」的地方，改成静态就绪态或移除进度徽章）。
+   - `qimen-history.ts` 保存时在 `reportData` 顶层写 `schemaVersion: 2`。
+   - `history-store.ts` 新增 `cleanLegacyQimenItems` 并接入 `merge`，更新 `removedTotal` 计数但不增加 `legacyCleanupNoticeCount`；补跨学科守卫测试（八字 v2、合盘、紫微 v2、星座全部不删）。
+4. **表单与结果页 UI（先读 `DESIGN.md` 与 `.claude/rules/ui.md`）**：
+   - 表单移除日家、`focus`、`outputStyle`；新增默认折叠的「高级排盘口径」（拆补默认 / 置闰 / 茅山）；保留「解读详略」（`outputLength`）；补充「北京时间判节气，真太阳时定日时柱，子初 23:00 换日」说明；预演改用 shared 纯函数。
+   - 结果页顶部用三档态势徽章 + 3 条硬依据替换 `QimenDecisionScoreCard` 分数卡；`void` 信息卡并列展示时空 + 日空；时间卡注明双时钟与起局法；移除「部分区块失败/全部分块已锁定/ID」等异步残留标签。
+   - 九宫格主视图加 `空 / 刑 / 墓 / 迫` 微型徽章与坤二寄干角标；点击热区 ≥ 44×44。
+   - 现有 `QimenPalaceDetailPanel`（单宫详情面板）展示暗干、地八神、时空+日空状态、主干与寄干十干克应白话、刑墓迫标签与白名单格局断语，并放「追问此宫」入口（P2 接通，P1 可先留位或 P2 一起加）。
 
-### P1：首屏零 AI 三分区合成、同步一次返回 JSON 与 UI 升级（核心目标 · 预计 1.5–2 天）
+#### 5. 同批物理删除死链路（原独立 P3 前移合并至此）
+- 删除 `api/destiny/qimen/analyze/status/`、`api/destiny/qimen/analyze/sections/` 目录及测试。
+- 删除 `packages/redis/src/qimen-analysis-store.ts`、`apps/web/src/lib/destiny/qimen-analysis-store.test.ts` 与 `redis` 导出（保留 `WorkerHeartbeatStore`）。
+- 删除 `apps/worker/src/workers/qimen-*`（4 个文件）及 `apps/worker/src/index.ts` 对它们的 import、注册与 `workers` 数组项；**保留 `maintenanceWorker`、账本对账与心跳**。
+- 清理 `packages/queue`（仅含两个奇门队列）：从 `apps/web`、`apps/worker` 的 `package.json` 依赖、workspace/`turbo` 引用中移除 `@repo/queue` 并删除 `packages/queue` 目录。
+- 删除 `packages/shared/src/qimen-prompts.ts` 与 `qimen-analysis.ts`（`qimen-analysis.ts` 目前含 `QimenSection*` 编排逻辑；`index.ts` 改为直接 `export * from './qimen-types'`、`qimen-schema` 纯校验部分，删去三个 LLM `QIMEN_*_SCHEMA` 与 `generateQimenSectionResult` 等），重写 `model-upstream-protocol.test.ts` 与 `start/route.test.ts` 中的奇门队列/心跳 mock 与断言。
 
-> **目标**：首屏三分区全部本地确定性合成，**砍掉首屏 3 路大模型、Worker 强依赖、首屏 Redis 写入与 4 次 GET 轮询**，对齐 ADR-0093 实现 `POST` 一次返回、瞬开呈现。
+#### P1 DoD
+- 停掉 `apps/worker` 进程、无奇门 Redis key 时，起局与全部分区正常返回，端到端 < 100ms，0 LLM 调用、0 Token、0 配额扣减。
+- 三分区 100% 过 Zod；`qimen-session.test.ts`、`qimen-history.test.ts`、守卫测试与重写后的路由测试全绿；全仓 grep `qimen-dunjia`、`qimenBaseQueue`、`qimenSectionQueue`、`QimenAnalysisStore`、`qimen-prompts` 零代码残留；窄屏视觉验收通过。
 
-#### 具体实施
-1. **新建 `packages/shared/src/qimen/local-report.ts`**：
-   - `buildLocalStrategyOverview(chart, input)`：基于用神宫位、日干/时干主客生克、十干克应与刑/墓/迫/空，合成核心判断、风险警示与运筹建议（严格满足 `qimenStrategyOverviewSchema`）。
-   - `buildLocalTimingWindows(chart, input)`：按奇门应期规则（用神宫地支/对冲/填实/冲空/马星/值使门落宫）生成 2（`brief`）或 4（`detailed`）个确定性时间/方位窗口（严格满足 `qimenTimingWindowsSchema`）。
-   - `buildLocalChartSummary(chart, input)`：浓缩局数、起局法、值符值使、主客生克、三档定调与核心格局为 120–240 字精炼总评。
-2. **改造首屏 API（同步单次返回 JSON）**：
-   - 改造 `apps/web/src/app/api/destiny/qimen/analyze/start/route.ts`（或迁移为同路径同步 `POST`）：移除 `workerHealthy` 503 检查、首屏 `billingRequestId` 校验、Redis `store.initializeAnalysis/saveBaseResult` 以及 `qimenBaseQueue`/`qimenSectionQueue` 入队；请求内同步执行排盘 + 三分区合成，一次返回 `{ success: true, baseResult, sections: { strategyOverview, timingWindows, chartSummary } }`。
-   - 精简前端 `apps/web/src/lib/destiny/qimen-session.ts`：不再走 1500ms 分区轮询和加载等待动画，直接消费同步响应。
-3. **旧本地档案清理（对齐 ADR-0093 第 14 条）**：
-   - 在 `apps/web/src/lib/destiny/qimen-history.ts` 按 `schemaVersion` 过滤清除旧版错局/假 75 分奇门档案，不弹窗打扰。
-   - **必补跨学科守卫测试**：确保清理逻辑绝不误删八字、紫微、星座档案。
-4. **前端表单与盘面增强（先读根目录 `DESIGN.md`）**：
-   - **输入表单 `qimen-input-form.tsx`**：移除「日家奇门」选项；新增默认折叠的「高级排盘口径」区（`拆补法（默认）/ 置闰法 / 茅山法`）；补充说明「子初 23:00 换日，按出生地真太阳时定日时柱，北京时间判节气」。
-   - **结果页 `qimen-analysis-result.tsx`**：
-     - 顶部总览：将数字分替换为**三档态势定调徽章** + **3 项可核查硬依据**；复用现有 `void` 信息卡并列展示 **时空 + 日空**（如 `时空：戌亥（乾六） · 日空：午未（离九/坤二）`）。
-     - 九宫格主视图（移动端克制）：保留主干、九星、八门、天八神、值符/值使、马星；新增 **`空`（时空）/ `刑` / `墓` / `迫`** 微型警示徽章及坤二/天芮随行宫的**寄干角标**；**不**在九宫格主卡片硬塞暗干与地八神。
-     - 单宫详情抽屉（点击任意宫展开）：展示完整**暗干、地八神、日空状态、主干与寄干的十干克应断语、命中的格局与三诈五假九遁**。
+### P2：打通奇门「一事一断」追问闭环（预计 1.5–2 天）
 
-#### 验收标准（DoD）
-- **关闭 `apps/worker` 与不依赖奇门 Redis 状态**仍可完成起局与全部分区展示，端到端耗时 **< 100ms**，0 LLM 调用、0 Token 消耗。
-- 三分区 100% 通过现有 Zod schema 校验；`qimen-session.test.ts`、`qimen-history.test.ts`（含跨学科守卫测试）与移动端窄屏视觉验收全绿（点击热区 ≥ `44×44`）。
+1. **后端 `apps/web/src/app/api/destiny/_lib/qimen/copilot.ts`（新建）+ `copilot/route.ts` 路由分发**：
+   - `discipline === 'qimen'` 分流到 `handleQimenCopilot`；Zod 校验 `discipline`、`question`（1–1000 字）、`history`（≤20 条，单条 ≤4000 字，默认 `[]`）、`focusPalace`（1–9 整数，5 映射为 2 并注明）、`qimenContext`（**直接复用 P0 的 `context` Zod schema**）与 `category`。
+   - 服务端调用 `computeQimenChart` + `buildQimenStance` 实时重算盘面，拼装 `buildQimenCopilotMessages`：System Prompt 锁定盘面事实、要求紧扣分类与背景做权衡与风险提示、禁止迷信承诺且不得与三档定调无解释冲突；用户消息附完整盘面事实（含主用神宫、日干/时干天盘落宫与生克、寄干、暗干、地八神、时空日空、刑墓迫、十干克应与白名单格局、三档态势及 3 条依据，若 `focusPalace` 存在另附该宫聚焦块）→ `history` → 最新问题。
+   - 复用 `QuotaSession.reserve`（`feature: 'destiny'`，`maxOutputTokens: 2048`，`metadata.discipline: 'qimen'`）与 `createQuotaStream`（`action: 'destiny-copilot'`）输出 SSE，失败 `session.release`。
+2. **前端 `QimenFollowUpDrawer` 与 `QimenAskChip`**（放 `apps/web/src/components/destiny/qimen-follow-up-drawer.tsx`）：
+   - 仿 `ZiweiFollowUpDrawer` 的 Dialog 抽屉结构，保留最近 10 轮配对历史（对齐成偶数条），用 `authFetch` 请求并消费 SSE，错误态可重试，不写本地长期记忆与命理档案；标题「奇门一事一断顾问」与副标题说明「服务端按起局参数重算盘局作答 · 对话仅保留在当前页面」及配额提示。
+   - 接入点：结果页顶部主 CTA「结合我的具体问题，让 AI 深度一断」（打开抽屉，**把 `question.description` 预填进输入框，不自动发送**）；2–3 个高频芯片（点击直接发送，如「主动推进还是观望等待哪边更有利？」「局中最需警惕的风险点与对应时间窗口是什么？」）；单宫详情面板「追问此宫」（只带 `focusPalace: cell.luoshu` 与宫名标签打开抽屉）。
 
----
-
-### P2：打通奇门「追问调 AI」一事一断闭环（核心闭环 · 预计 1.5 天）
-
-> **目标**：把大模型用在奇门真正不可替代的场景——结合用户填写的**具体现实问题与谈判/决策细节**，基于服务端权威盘面做流式深度推演。
-
-#### 后端接口安全改造（`apps/web/src/app/api/destiny/copilot/route.ts`）
-- **严禁接收前端传来的 `qimenChart: z.any()`**（对齐 ADR-0093 第 3 条防篡改与一致性原则）。
-- `RequestSchema` 奇门分支仅接收原始输入参数与问事文本：
-  ```ts
-  discipline: z.enum(['bazi', 'ziwei', 'qimen']).default('bazi'),
-  qimenContext: z.object({
-    datetime: z.string().min(1),
-    longitude: z.number().nullable(),
-    timezone: z.string().optional(),
-    isStandardTime: z.boolean().optional(),
-    juMethod: z.enum(['chaibu', 'zhirun', 'maoshan']).default('chaibu'),
-  }).optional(),
-  qimenQuestion: z.object({
-    category: z.enum(['career', 'wealth', 'love', 'health', 'decision', 'study', 'other']),
-    description: z.string().trim().min(1).max(300),
-  }).optional(),
-  focusPalace: z.number().int().min(1).max(9).optional(), // 点宫追问
-  ```
-- 服务端收到请求后，调用 `packages/shared` 在 **< 1ms** 内实时重算全要素盘面（含暗干、地八神、寄干、时空+日空、刑/墓/迫、十干克应与格局），拼装 `buildQimenCopilotMessages`：
-  - **System Prompt（奇门专用）**：声明盘局已由服务端算法锁定，**严禁重排盘或更改门星神位置**；要求紧扣用户具体问事背景，以用神宫与主客生克为主线给出克制、可执行的决策权衡与风险提示（禁止迷信承诺）。
-  - 附带本页最近 10 轮对话上下文，**不写入命理档案**；复用现有 `QuotaSession` 计费（`action: 'destiny-copilot'`）与 SSE 流式输出。
-
-#### 前端追问交互
-- 在结果页顶部显著位置提供主 CTA：**「结合我的具体问题，让 AI 深度一断」**（自动携带表单 `question.description` 发起首条追问，按需扣费）。
-- 提供连续追问面板 + 高频追问芯片（如「主动推进 vs 观望等待哪边更有利？」「局里最需警惕的风险点与时间窗口是什么？」）+ 单宫详情抽屉内「追问此宫」快捷入口（透传 `focusPalace`）。
-
-#### 验收标准（DoD）
-- 未点击追问时整次起局 0 Token 消耗；点击追问后 AI 回答准确引用服务端重算的用神宫、十干克应、格局与暗干/刑/墓/迫，且不与首屏三档态势冲突。
-- 篡改前端请求体无法影响服务端排盘结果；计费预留/扣费/失败释放日志正常。
-
----
-
-### P3：冗余异步设施物理下线（预计 0.5 天）
-
-1. 零 AI 首屏稳定验收后，物理删除不再使用的：
-   - `qimenBaseQueue`、`qimenSectionQueue` 及 `apps/worker/src/workers/qimen-*` 消费逻辑；
-   - `packages/redis/src/qimen-analysis-store.ts` 及旧 `sections/[sectionKey]` 轮询路由；
-   - `packages/shared/src/qimen-prompts.ts`、`qimen-analysis.ts` 中废弃的首屏 LLM 编排代码与 `ai-usage` 废弃枚举项。
-2. 同步更新项目文档中关于奇门首屏调用 Worker/模型的过期描述；按需单独沉淀奇门正式 ADR。
+#### P2 DoD
+- 不点追问时整次起局 0 Token、0 配额变化；点击追问芯片后 AI 回复引用服务端重算用神宫、克应、格局与刑墓迫，计费预留/结算/异常释放记录正常。
+- 单测断言：篡改请求中夹带伪造盘面字段被忽略；`focusPalace: 5` 映射到坤二宫 2；首屏与追问重算结果深度全等；八字与紫微 `copilot` 原有测试无回归。
+- 按 QA Schema 7 完成阶段 5 浏览器真实链路验收（起局同步秒开 → 三档与详情展示 → 预填主 CTA 不自动扣费 → 芯片追问 SSE 流式回答 → 点宫追问透传 `focusPalace`），覆盖桌面与移动端窄屏。
 
 ---
 
 ## 4. 关键风险与应对
 
-| 风险点 | 影响 | 应对方案 |
+| 风险点 | 影响 | 应对 |
 | :--- | :--- | :--- |
-| **`tyme4ts` 跨年冬至索引与 ΔT 误差带** | 误用 `t.getYear() === y` 会丢失每年 12 月冬至；2023–2026 年较天文台秒级值偏晚 11–19s | 置闰周期表严格按时间戳/日期去重收集，写入单测锁死；验收用例避开 ±20s 误差带并标明历表基准。 |
-| **开源静态字典存在口径混杂** | 直接透传 `ge_ju_duan_yu.json` / `ba_shen.json` 会引入 `悖格` 错误与 `腾蛇`/`螣蛇` 不一致 | P0 设独立清洗与双向校验测试，确保每条可判定格局条件与 `patterns.ts` 一一对齐。 |
-| **个性化问事文本首屏未逐字回应** | 用户感觉首屏规则解读不够贴合具体细节 | 首屏明确定位「盘局事实 + 分类用神态势定调」，顶部高亮「结合具体问题，让 AI 深度一断」主 CTA，预期清晰。 |
-| **按版本清旧档案误伤其他学科** | 若过滤 key 范围写宽可能误删八字/紫微/星座档案 | 严格限定奇门专用 storage key + `schemaVersion`，强加跨学科保留守卫单测。 |
-| **开源协议合规** | 复用第三方静态 JSON 需保留许可声明 | `packages/shared/src/qimen/data/` 随库附带 `LICENSE-bigfishmarquis.txt`（MIT）与来源说明注释。 |
+| `tyme4ts` 跨年冬至索引与 ΔT 差异 | 过滤 `t.getYear() === y` 丢冬至；与天文台历表差 11–19 秒 | 按时间戳去重收集节气并写单测；节气用例避开 ±20s 模型差异带 |
+| 原型在仓库外且部分逻辑被修正 | 原型丢失，或照抄旧参照数据把修正判成错 | P0 第一步拷入仓库保管；按真太阳时 23:00 日界重算受影响样本期望值；不以「28/28 外部真值」作不实宣称 |
+| 字典别名「入墓」与十二长生墓口径冲突 | 用户看到「日奇入墓」却不在入墓宫，或混出双墓 | 克应正文白话重写避开地支墓断言；墓徽章只由 `isGrave` 渲染，刑墓只判天盘干 |
+| 白名单与禁用词执行走样 | 死门被误判含「死」字；漏审旧 JSON 原文 | ADR-0094 固定白名单 30 项与禁用词表；只入库两份 JSON；`qimen-reviewer` + 1000 盘机器检查 |
+| 旧档案清理误删新版或其他学科 | 新版忘记在 `reportData` 顶层写 `schemaVersion: 2` 被自删；误删八字等 | 落盘处显式写顶层 `schemaVersion: 2`；`merge` 严格限定 `subType === 'qimen'` 配守卫测试 |
+| 移除 `@repo/queue` 空包影响构建配置 | workspace/turbo/Dockerfile 引用残留导致构建失败 | P1 全仓搜索 `@repo/queue`（含 `Dockerfile`、`docker-compose`、CI、`turbo.json`、`package.json`）一并清理并在 QA 构建验证 |
+| 断语文案量大 | 81 组 + 30 项格局 + 模板重写超期 | 样稿定稿锚点后再批量重写，禁止一次性写完再返工；`qimen-reviewer` 独立审校 |
 
 ---
 
 ## 5. 三学科收口节奏
 
-1. **第一站：紫微斗数**（已完成 ADR-0091）— 跑通「零 AI 首屏 + `copilot` 追问」样板，ADR-0092 完成公用出生地与夏令时/真太阳时接入。
-2. **第二站：八字测算**（已定稿 ADR-0093）— 双时钟修复、零 AI 首屏、三档替代假打分、服务端重算追问、清旧档案。
-3. **第三站：奇门遁甲**（本方案定稿）— 按 **方案 C**（`tyme4ts@1.4.6` + 自研纯 TS 时家转盘核心 + 清洗后 MIT 静态字典）彻底替换 `qimen-dunjia`，补齐双时钟、去 Worker/去首屏 Redis 轮询、改三档态势定调、接通服务端重算的 `/api/destiny/copilot` 奇门追问分支，下线未实现的日家入口与废弃异步队列。
+1. **紫微斗数**（ADR-0091，已完成）— 零 AI 首屏 + 独立追问抽屉样板。
+2. **八字测算**（ADR-0093，已完成主体）— 双时钟修复（`standard` 已入库）、三档替代打分、服务端重算追问、`history-store` 静默清旧档案、独立审查代理与发布门槛样板。
+3. **奇门遁甲**（本方案，ADR-0094）— 自研纯 TS 内核 + 两份 MIT 字典清洗复用 + 白名单 + 唯一主用神宫三档态势 + 首屏同步零 AI 与死链路同批清退 + 独立抽屉「一事一断」追问。

@@ -3,15 +3,12 @@ import { createDestinyHistoryItem } from '@/lib/utils/history-helpers';
 import type { DestinyHistoryItem } from '@/types/history';
 import type {
   QimenAnalysisBaseResult,
-  QimenAsyncSectionKey,
   QimenAsyncSections,
   QimenFormData,
 } from '@/app/destiny/_components/qimen-types';
 
 export type SaveQimenHistoryOptions = {
   id?: string;
-  /** 失败分区错误随历史保存，供恢复时重建诚实失败态 */
-  sectionErrors?: Partial<Record<QimenAsyncSectionKey, string>>;
 };
 
 /**
@@ -23,7 +20,6 @@ export function saveQimenHistoryRecord(
   formData: QimenFormData,
   baseResult: QimenAnalysisBaseResult | null,
   sections: QimenAsyncSections,
-  analysisId: string,
   options?: SaveQimenHistoryOptions
 ): DestinyHistoryItem {
   const description = formData.description?.trim() || '奇门遁甲推演';
@@ -33,10 +29,9 @@ export function saveQimenHistoryRecord(
   const coreTone = baseResult?.chartTitle?.trim() || '奇门遁甲';
 
   const reportData = {
+    schemaVersion: 2,
     baseResult,
     sections,
-    ...(options?.sectionErrors ? { sectionErrors: options.sectionErrors } : {}),
-    analysisId,
     formData,
   };
 
@@ -44,7 +39,7 @@ export function saveQimenHistoryRecord(
     'qimen',
     { ...formData } as unknown as Record<string, unknown>,
     reportData as unknown as Record<string, unknown>,
-    'deepseek-flash',
+    'local-corpus',
     {
       id: options?.id,
       title,

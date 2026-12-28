@@ -9,7 +9,7 @@
 
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { useHistoryStore, cleanLegacyZiweiItems, cleanLegacyBaziItems, cleanLegacyCompatibilityItems } from './history-store';
+import { useHistoryStore, cleanLegacyZiweiItems, cleanLegacyBaziItems, cleanLegacyCompatibilityItems, cleanLegacyQimenItems } from './history-store';
 import type { HistoryItem } from '@/types/history';
 
 function baseItem(overrides: Partial<HistoryItem> = {}) {
@@ -127,7 +127,7 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
       itemOf('bazi', { report: {} }, 'b-old3'),
       itemOf('bazi-compatibility', {}, 'c1'),
       itemOf('bazi-compatibility', { report: { totalScore: 80 } }, 'c2'),
-      itemOf('qimen', {}, 'q1'), itemOf('astrology', {}, 'a1'),
+      itemOf('qimen', { schemaVersion: 2 }, 'q1'), itemOf('astrology', {}, 'a1'),
       itemOf('bazi', { schemaVersion: 2, report: {} }, 'b-new'),
     ];
     const all = [legacy1, legacy2, fresh, ...others];
@@ -248,3 +248,49 @@ describe('onRehydrateStorage 回写守卫（精确观察 repairedOnHydrate 三�
   });
 });
 
+describe('奇门旧版档案静默清理与跨学科守卫（ADR-0094 第 18 条）', () => {
+  const mk = (over: Record<string, unknown>) => ({
+    id: Math.random().toString(36).slice(2),
+    type: 'destiny',
+    subType: 'qimen',
+    title: 't',
+    date: '',
+    createdAt: '2026-01-01',
+    updatedAt: '2026-01-01',
+    preview: '',
+    model: 'local-corpus',
+    formData: {},
+    reportData: { schemaVersion: 2 },
+    coreTone: '',
+    ...over,
+  }) as unknown as HistoryItem;
+
+  it('cleanLegacyQimenItems 只删 subType=qimen 且 schemaVersion!=2，其他学科全部保留', () => {
+    const input = [
+      mk({ id: 'q-old', subType: 'qimen', reportData: { score: 75 } }),
+      mk({ id: 'q-old-v1', subType: 'qimen', reportData: { schemaVersion: 1 } }),
+      mk({ id: 'q-new', subType: 'qimen', reportData: { schemaVersion: 2 } }),
+      mk({ id: 'b-new', subType: 'bazi', reportData: { schemaVersion: 2 } }),
+      mk({ id: 'b-old', subType: 'bazi', reportData: {} }), // 交给八字自己的清理器，本函数不动
+      mk({ id: 'zi', subType: 'ziwei', reportData: { schemaVersion: 2 } }),
+      mk({ id: 'as', subType: 'astrology', reportData: {} }),
+      mk({ id: 'compat', subType: 'bazi-compatibility', reportData: { schemaVersion: 2 } }),
+    ];
+    const { kept, removed } = cleanLegacyQimenItems(input);
+    expect(removed).toBe(2);
+    expect(kept.map((i) => i.id)).toEqual(['q-new', 'b-new', 'b-old', 'zi', 'as', 'compat']);
+  });
+
+  it('水合 merge：旧奇门记录被静默清除且不增加 legacyCleanupNoticeCount，新奇门与其他学科保留并触发回写', () => {
+    const persisted = [
+      { ...({} as Record<string, unknown>), id: 'q-old', type: 'destiny', subType: 'qimen', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: {} },
+      { id: 'q-v2', type: 'destiny', subType: 'qimen', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: { schemaVersion: 2 } },
+      { id: 'as-1', type: 'destiny', subType: 'astrology', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: {} },
+      { id: 'zi-1', type: 'destiny', subType: 'ziwei', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: { schemaVersion: 2 } },
+    ];
+    const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (a: unknown, b: unknown) => { items: Array<{ id: string }>; legacyCleanupNoticeCount: number } } } }).persist;
+    const merged = persistApi.getOptions().merge({ items: persisted }, useHistoryStore.getState());
+    expect(merged.items.map((i) => i.id).sort()).toEqual(['as-1', 'q-v2', 'zi-1']);
+    expect(merged.legacyCleanupNoticeCount).toBe(0);
+  });
+});

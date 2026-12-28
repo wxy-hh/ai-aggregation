@@ -31,26 +31,21 @@ import {
   destinySecondaryBtnClass,
 } from './layout/destiny-result-header';
 import { cn } from '@/lib/utils';
+import { describeQimenPattern } from '@repo/shared';
 import type {
   QimenAnalysisBaseResult,
-  QimenAsyncSectionKey,
   QimenAsyncSections,
-  QimenBaseStatus,
   QimenBoardCell,
-  QimenSectionStatus,
 } from './qimen-types';
 
 type QimenAnalysisResultProps = {
-  analysisId: string | null;
   baseResult: QimenAnalysisBaseResult | null;
-  baseStatus: QimenBaseStatus;
-  baseError: string | null;
   sections: QimenAsyncSections;
-  sectionStatuses: Record<QimenAsyncSectionKey, QimenSectionStatus>;
-  sectionErrors: Partial<Record<QimenAsyncSectionKey, string>>;
   error: string | null;
   onBackToForm: () => void;
   onRetry: () => void;
+  /** 追问回调（主 CTA / 预设芯片 / 单宫追问，工单 06 接入） */
+  onAsk?: (launch?: { question?: string; focusPalace?: number; focusPalaceName?: string; initialDraft?: string }) => void;
 };
 
 const palaceOrder = [
@@ -689,7 +684,7 @@ function QimenPalaceCell({
         </div>
       </div>
 
-      {(cell.isValueSymbol || cell.isValueDoor || cell.isVoid || cell.isHorse) && (
+      {(cell.isValueSymbol || cell.isValueDoor || cell.isVoid || cell.isHorse || cell.isPunishment || cell.isGrave || cell.isDoorPressure || cell.jiGanStem) && (
         <div className="relative z-10 mt-1.5 flex flex-wrap justify-center gap-1">
           {cell.isValueSymbol ? (
             <span
@@ -717,9 +712,22 @@ function QimenPalaceCell({
                 'rounded-full border px-1.5 py-0.5 text-[10px] font-semibold',
                 PALACE_MARKER_CLASS.void
               )}
+              title="时空（时柱旬空）"
             >
-              空亡
+              空
             </span>
+          ) : null}
+          {cell.isPunishment ? (
+            <span className="rounded-full border border-amber-200/80 bg-amber-50/90 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-300">刑</span>
+          ) : null}
+          {cell.isGrave ? (
+            <span className="rounded-full border border-slate-300/80 bg-slate-100/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 dark:border-slate-600/40 dark:bg-slate-800/60 dark:text-slate-300">墓</span>
+          ) : null}
+          {cell.isDoorPressure ? (
+            <span className="rounded-full border border-orange-200/80 bg-orange-50/90 px-1.5 py-0.5 text-[10px] font-semibold text-orange-700 dark:border-orange-500/30 dark:bg-orange-950/40 dark:text-orange-300">迫</span>
+          ) : null}
+          {cell.jiGanStem ? (
+            <span className="rounded-full border border-indigo-200/80 bg-indigo-50/90 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-300" title={`天禽寄干：${cell.jiGanStem}`}>寄{cell.jiGanStem}</span>
           ) : null}
           {cell.isHorse ? (
             <span
@@ -874,121 +882,123 @@ const PALACE_MARKER_BADGES: Record<
 function QimenPalaceDetailPanel({
   cell,
   markers,
+  dayKongWang,
+  onAsk,
 }: {
   cell: QimenBoardCell;
   markers: string[];
+  dayKongWang?: string;
+  onAsk?: (info: { focusPalace: number; focusPalaceName: string }) => void;
 }) {
   const wuxing = resolvePalaceWuxing(cell);
   const accent = WUXING_DETAIL_ACCENT[wuxing] ?? DEFAULT_DETAIL_ACCENT;
-  const blocks = parseInterpretationBlocks(buildPalaceInterpretation(cell));
+  const isCenter = cell.luoshu === 5;
+  const tags = [
+    cell.isVoid ? '时空（旬空）' : null,
+    cell.isDayVoid ? '日空' : null,
+    cell.isPunishment ? '击刑' : null,
+    cell.isGrave ? '入墓（十二长生）' : null,
+    cell.isDoorPressure ? '门迫' : null,
+    cell.isHorse ? '驿马' : null,
+  ].filter(Boolean) as string[];
 
   return (
     <div
+      data-testid="qimen-palace-detail"
       className={cn(
         'relative mb-4 mt-4 overflow-hidden rounded-2xl border px-4 py-3.5 sm:px-5 sm:py-4',
-        'bg-gradient-to-br from-white/[0.92] via-white/[0.78] to-indigo-50/25',
+        'bg-gradient-to-br from-white/[0.94] via-white/[0.82] to-indigo-50/25',
         'shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_10px_28px_-12px_rgba(59,130,246,0.18)]',
-        'backdrop-blur-md backdrop-saturate-150 supports-[backdrop-filter]:bg-white/[0.72]',
-        'dark:from-slate-900/[0.92] dark:via-slate-900/[0.78] dark:to-indigo-950/[0.22] dark:shadow-none',
         accent.border
       )}
     >
-      <span
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/80 to-transparent dark:via-white/15"
-        aria-hidden
-      />
-      <span
-        className={cn(
-          'pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-gradient-to-br blur-3xl opacity-50',
-          accent.orb
-        )}
-        aria-hidden
-      />
-
-      <div className="relative z-10 flex flex-wrap items-center gap-2">
-        <h4 className={cn('text-base font-bold tracking-tight', accent.title)}>{cell.palace}</h4>
-        <span
-          className={cn(
-            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
-            accent.metaChip
-          )}
-        >
-          <Compass className="h-3 w-3 shrink-0 opacity-80" strokeWidth={2.25} aria-hidden />
-          洛书{cell.luoshu} · {cell.direction}
-          {cell.wuxing ? ` · 属${cell.wuxing}` : ''}
-        </span>
-      </div>
-
-      <div className="relative z-10 mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-        <PalaceStatItem label="八神" value={cell.god} />
-        <PalaceStatItem label="九星" value={cell.star} valueClassName={getStarColor(cell.star)} />
-        <PalaceStatItem label="八门" value={cell.door} valueClassName={getDoorColor(cell.door)} />
-        <PalaceStatItem
-          label="天盘干"
-          value={cell.heavenStem}
-          valueClassName="text-[#C5583A] dark:text-orange-400"
-        />
-        <PalaceStatItem label="地盘干" value={cell.earthStem} />
-        {cell.pattern ? (
-          <PalaceStatItem
-            label="格局"
-            value={cell.pattern}
-            valueClassName="text-indigo-700 dark:text-indigo-400"
-          />
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h4 className={cn('text-base font-bold tracking-tight', accent.title)}>{cell.palace}</h4>
+          <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold', accent.metaChip)}>
+            洛书{cell.luoshu} · {cell.direction} · 属{wuxing}
+          </span>
+        </div>
+        {onAsk ? (
+          <button
+            type="button"
+            onClick={() => onAsk({ focusPalace: cell.luoshu, focusPalaceName: isCenter ? '坤二宫（中五寄宫）' : cell.palace })}
+            className="inline-flex min-h-11 items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-3.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-300"
+          >
+            追问此宫
+          </button>
         ) : null}
       </div>
 
-      {markers.length > 0 && (
-        <div className="relative z-10 mt-3 flex flex-wrap gap-1.5">
-          {markers.map((marker) => {
-            const config = PALACE_MARKER_BADGES[marker];
-            if (!config) return null;
-            const MarkerIcon = config.icon;
-            return (
-              <span
-                key={marker}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
-                  config.className
-                )}
-              >
-                <MarkerIcon className="h-3 w-3 shrink-0" strokeWidth={2.25} aria-hidden />
-                {marker}
-              </span>
-            );
-          })}
+      {!isCenter ? (
+        <div className="relative z-10 mt-3 grid grid-cols-3 gap-2">
+          <PalaceStatItem label="八门" value={cell.door} valueClassName={getDoorColor(cell.door)} />
+          <PalaceStatItem label="九星" value={cell.star} valueClassName={getStarColor(cell.star)} />
+          <PalaceStatItem label="天八神" value={cell.god} />
+          <PalaceStatItem label="天盘干 / 地盘干" value={`${cell.heavenStem} / ${cell.earthStem}`} />
+          <PalaceStatItem label="暗干" value={cell.hiddenStem || '-'} />
+          <PalaceStatItem label="地八神" value={cell.earthGod || '-'} />
         </div>
+      ) : (
+        <p className="relative z-10 mt-3 text-xs text-slate-500 dark:text-slate-400">
+          中五宫统摄全局，天禽恒寄坤二宫（随天芮呈现双干），奇门断局以寄宫为准。
+        </p>
       )}
 
-      <div className="relative z-10 mt-4 border-t border-slate-200/70 pt-3.5 dark:border-slate-700/60">
-        <div className="mb-2.5 flex items-center gap-2">
-          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-200/60 bg-gradient-to-br from-indigo-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.6)] dark:border-indigo-500/25 dark:from-indigo-950/55 dark:to-slate-900/65">
-            <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" strokeWidth={2.25} />
-          </span>
-          <span className="text-xs font-bold tracking-wide text-indigo-800 dark:text-indigo-300">
-            对你意味着什么
-          </span>
+      {cell.jiGanStem ? (
+        <div className="relative z-10 mt-3 rounded-xl border border-indigo-200/60 bg-indigo-50/50 px-3 py-2 text-xs text-indigo-900 dark:border-indigo-500/25 dark:bg-indigo-950/25 dark:text-indigo-200">
+          本宫为天芮所在宫，随天禽寄干：<strong>{cell.jiGanStem}</strong>（与天盘干 {cell.heavenStem} 并列参看）
         </div>
-        <div className="space-y-2">
-          {blocks.map((block, index) => (
-            <div
-              key={`${cell.palace}-${block.tag ?? 'plain'}-${index}`}
-              className="rounded-xl border border-slate-200/55 bg-white/50 px-3 py-2.5 dark:border-slate-700/45 dark:bg-slate-900/35"
-            >
-              {block.tag ? (
-                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-indigo-700 dark:text-indigo-400">
-                  <span>{block.tag.replace(/·.+$/, '')}</span>
-                  {block.tag.includes('·') ? (
-                    <span className="rounded-md border border-indigo-200/60 bg-indigo-50/80 px-1.5 py-px font-mono text-[10px] font-semibold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-300">
-                      {cell.pattern}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-              <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">{block.body}</p>
-            </div>
+      ) : null}
+
+      {tags.length > 0 || markers.length > 0 ? (
+        <div className="relative z-10 mt-3 flex flex-wrap gap-1.5">
+          {[...tags, ...markers].map((tag) => (
+            <span key={tag} className="rounded-full border border-slate-200/80 bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:border-white/10 dark:bg-slate-900/50 dark:text-slate-200">
+              {tag}
+            </span>
           ))}
         </div>
+      ) : null}
+
+      <div className="relative z-10 mt-4 space-y-2.5 border-t border-slate-200/70 pt-3 dark:border-slate-700/60">
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          <strong>空亡状态：</strong>
+          时空{cell.isVoid ? '逢空' : '不空'}{dayKongWang ? `（旬空 ${dayKongWang}）` : ''}
+          {' · '}日空{cell.isDayVoid ? '逢空' : '不空'}
+        </p>
+        {cell.tenStemPattern ? (
+          <div className="rounded-xl border border-slate-200/60 bg-white/60 px-3 py-2.5 dark:border-white/10 dark:bg-slate-900/40">
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-bold text-indigo-800 dark:text-indigo-300">
+              <span>十干克应 · {cell.tenStemPattern.name}</span>
+              <span className="rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-200">{cell.tenStemPattern.type}</span>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">{cell.tenStemPattern.text}</p>
+          </div>
+        ) : null}
+        {cell.jiTenStemPattern ? (
+          <div className="rounded-xl border border-indigo-200/50 bg-indigo-50/40 px-3 py-2.5 dark:border-indigo-500/20 dark:bg-indigo-950/20">
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs font-bold text-indigo-800 dark:text-indigo-300">
+              <span>寄干克应 · {cell.jiTenStemPattern.name}</span>
+              <span className="rounded-md bg-indigo-100/80 px-1.5 py-0.5 text-[10px] text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-200">{cell.jiTenStemPattern.type}</span>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">{cell.jiTenStemPattern.text}</p>
+          </div>
+        ) : null}
+        {cell.patterns && cell.patterns.length > 0 ? (
+          <div className="space-y-2">
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-200">命中格局（白名单口径）</p>
+            {cell.patterns.map((name) => (
+              <div key={name} className="rounded-xl border border-emerald-200/50 bg-emerald-50/40 px-3 py-2 dark:border-emerald-700/25 dark:bg-emerald-950/20">
+                <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300">{name}</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300">{describeQimenPattern(name)}</p>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+          八神简释：{cell.god !== '-' ? `${cell.god}主其显象；` : ''}暗干{cell.hiddenStem || '无'}与地八神{cell.earthGod || '无'}为隐性参考，需结合门星与主客生克综合判断。
+        </p>
       </div>
     </div>
   );
@@ -1478,73 +1488,62 @@ function QimenTimingWindowCard({
   );
 }
 
-function QimenDecisionScoreCard({ score }: { score: number | undefined }) {
-  const presentation = typeof score === 'number' ? getScorePresentation(score) : null;
-
+function GlobalQimenPatternsSection({ baseResult }: { baseResult: QimenAnalysisBaseResult }) {
+  // 中五宫承载 5 个局级白名单格局（星/门伏吟、星/门反吟、五不遇时），其余宫承载宫内白名单
+  const globalNames = Array.from(
+    new Set([
+      ...(baseResult.board.find((c) => c.luoshu === 5)?.patterns ?? []),
+      ...baseResult.board.flatMap((c) => (c.luoshu !== 5 ? (c.patterns ?? []).filter((n) => ['奇仪相合', '三奇升殿', '三奇得使', '玉女守门'].includes(n)) : [])),
+    ])
+  );
+  if (globalNames.length === 0) return null;
   return (
-    <AiInsightPanel title="决策胜算指数" icon={Gauge} tone="indigo" className="mt-4">
-      {typeof score === 'number' && presentation ? (
-        <>
-          <div className="flex items-end justify-between gap-3">
-            <span
-              className={cn(
-                'rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
-                presentation.badge
-              )}
-            >
-              {score >= 70 ? '偏有利' : score >= 45 ? '利弊并存' : '宜谨慎'}
-            </span>
-            <span className="text-3xl font-black tabular-nums text-indigo-700 dark:text-indigo-300">
-              {score}%
-            </span>
+    <div
+      data-testid="qimen-global-patterns"
+      className="mt-4 rounded-2xl border border-indigo-200/70 bg-indigo-50/45 px-4 py-3.5 dark:border-indigo-500/25 dark:bg-indigo-950/20"
+    >
+      <p className="text-xs font-bold text-indigo-800 dark:text-indigo-300">本局命中的核心白名单格局（{globalNames.length}）</p>
+      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {globalNames.map((name) => (
+          <div key={name} className="rounded-xl border border-indigo-200/50 bg-white/75 px-3 py-2 dark:border-indigo-500/20 dark:bg-slate-900/50">
+            <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300">{name}</span>
+            <p className="mt-1 text-xs leading-relaxed text-slate-700 dark:text-slate-300">{describeQimenPattern(name)}</p>
           </div>
-          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-indigo-100/90 dark:bg-indigo-950/50">
-            <div
-              className={cn('h-full rounded-full bg-gradient-to-r transition-all duration-500', presentation.bar)}
-              style={{ width: `${Math.min(100, Math.max(0, score))}%` }}
-            />
-          </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-            {presentation.hint}
-          </p>
-        </>
-      ) : (
-        <div className="space-y-2">
-          <SkeletonBlock className="h-8 w-20" />
-          <SkeletonBlock className="h-2 w-full" />
-        </div>
-      )}
-    </AiInsightPanel>
+        ))}
+      </div>
+    </div>
   );
 }
 
-function statusLabel(
-  baseStatus: QimenBaseStatus,
-  sectionStatuses: Record<QimenAsyncSectionKey, QimenSectionStatus>
-) {
-  if (baseStatus === 'loading') {
-    return '正在生成基础盘面，通常需要 10-30 秒';
-  }
-
-  if (baseStatus === 'failed') {
-    return '基础盘面生成失败，可稍后重试';
-  }
-
-  const statuses = Object.values(sectionStatuses);
-
-  if (statuses.every((status) => status === 'completed')) {
-    return '各区块结果已全部定稿';
-  }
-
-  if (statuses.some((status) => status === 'loading')) {
-    return '正在并行整理各区块最终结果';
-  }
-
-  if (statuses.some((status) => status === 'failed')) {
-    return '部分区块生成失败，可稍后重试';
-  }
-
-  return '基础盘面已就绪，分块结果待返回';
+function QimenStanceCard({ stance }: { stance: QimenAnalysisBaseResult['stance'] | undefined }) {
+  const badgeClass =
+    stance?.level === 'favorable'
+      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-300'
+      : stance?.level === 'cautious'
+        ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-300'
+        : 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-300';
+  return (
+    <AiInsightPanel title="三档态势定调" icon={Compass} tone="indigo" className="mt-4" data-testid="qimen-stance-card">
+      {stance ? (
+        <div>
+          <div className="flex items-center justify-between gap-2">
+            <span className={cn('rounded-full border px-3 py-1 text-sm font-bold', badgeClass)} data-testid="qimen-stance-badge">
+              {stance.label}
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">按盘面要素综合定调，供决策参考</span>
+          </div>
+          <ul className="mt-3 space-y-2">
+            {stance.reasons.map((reason, i) => (
+              <li key={`stance-r-${i}`} className="flex gap-2 rounded-xl border border-slate-200/60 bg-white/60 px-2.5 py-2 text-xs text-slate-700 dark:border-white/10 dark:bg-slate-900/40 dark:text-slate-300">
+                <span className="font-bold text-indigo-600 dark:text-indigo-400">{i + 1}.</span>
+                <span>{reason}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </AiInsightPanel>
+  );
 }
 
 /** 标题含义解释 — 帮助新手理解"小滿 上元 陽遁5局"的含义 */
@@ -1615,22 +1614,19 @@ function ChartTitleExplanation({
 }
 
 export function QimenAnalysisResult({
-  analysisId,
   baseResult,
-  baseStatus,
-  baseError,
   sections,
-  sectionStatuses,
-  sectionErrors,
   error,
   onBackToForm,
   onRetry,
-}: QimenAnalysisResultProps) {
+  onAsk,
+  description = '',
+}: QimenAnalysisResultProps & { description?: string }) {
   const [activeTooltipIndex, setActiveTooltipIndex] = useState<number | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const skipDetailScrollRef = useRef(true);
   const boardFingerprint = baseResult
-    ? `${analysisId ?? 'local'}:${baseResult.chartTitle}`
+    ? baseResult.chartTitle
     : null;
 
   // 新盘局就绪时默认选中值符落宫（无则值使），避免首屏下方详情区空白
@@ -1663,15 +1659,15 @@ export function QimenAnalysisResult({
     Boolean(sections.strategyOverview?.riskAlerts?.length) ||
     Boolean(sections.strategyOverview?.actionSuggestions?.length) ||
     Boolean(sections.timingWindows?.length);
-  const progressLabel = statusLabel(baseStatus, sectionStatuses);
+  const progressLabel = '本地排盘与断语库已就绪 · 未消耗模型配额';
 
-  if ((baseStatus === 'failed' || error) && !baseResult && !hasPartialContent) {
+  if (error && !baseResult) {
     return (
       <DestinyResultHeader
         title="奇门演化分析"
         moduleBadge="分析失败"
         tone="indigo"
-        subtitle={baseError ?? error}
+        subtitle={error ?? '起局失败，请返回重试'}
         onRecalculate={onBackToForm}
         leadingActions={
           <Button type="button" variant="outline" className={destinySecondaryBtnClass} onClick={onRetry}>
@@ -1712,9 +1708,6 @@ export function QimenAnalysisResult({
   const timingWindows = sections.timingWindows ?? [];
   const assessmentParagraphs = overallAssessment ? splitAssessmentParagraphs(overallAssessment) : [];
   const summaryParagraphs = summary ? splitAssessmentParagraphs(summary) : [];
-  const allCompleted = Object.values(sectionStatuses).every((status) => status === 'completed');
-  const anySectionFailed = Object.values(sectionStatuses).some((status) => status === 'failed');
-  const sectionErrorEntries = Object.entries(sectionErrors).filter(([, v]) => Boolean(v));
 
   const chartTitleHelp =
     meta && baseResult?.chartTitle ? (
@@ -1759,38 +1752,50 @@ export function QimenAnalysisResult({
                 盘局整理中
               </span>
             )}
-            <span className={progressBadgeClass}>{allCompleted ? '2/2' : '生成中'}</span>
-            {analysisId ? (
-              <span className="rounded-full border border-slate-200/50 bg-white/75 px-3 py-1 text-xs font-semibold text-slate-500 dark:border-slate-800/60 dark:text-slate-400">
-                ID: {analysisId.slice(0, 8)}
-              </span>
-            ) : null}
-            {anySectionFailed ? (
-              <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-600 dark:bg-rose-950/40 dark:text-rose-300">
-                部分区块失败
-              </span>
-            ) : null}
-            {allCompleted ? (
-              <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-300">
-                全部分块已锁定
-              </span>
-            ) : null}
-          </>
+                    </>
         }
       />
 
       <div className={g3ShellClass}>
         {error && (
           <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300">
-            {baseError ?? error}
+            {error ?? '起局失败，请返回重试'}
           </div>
         )}
 
-        {sectionErrorEntries.length > 0 ? (
-          <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-300">
-            {sectionErrorEntries
-              .map(([key, value]) => `${key}：${value}`)
-              .join('；')}
+        {baseResult && onAsk ? (
+          <div className="mt-4 rounded-2xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50/85 via-white/80 to-violet-50/70 p-4 dark:border-indigo-500/25 dark:from-indigo-950/30 dark:via-slate-900/50 dark:to-violet-950/20" data-testid="qimen-copilot-entry">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div>
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100">盘局与三档定调已就绪（本地零 AI 生成）</p>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">想结合你的具体谈判背景、时间节点与备选条件深入权衡？按需发起一事一断追问。</p>
+              </div>
+              <Button
+                type="button"
+                data-testid="qimen-main-cta"
+                onClick={() => onAsk({ initialDraft: description })}
+                className="min-h-11 rounded-full px-5 text-sm font-bold"
+              >
+                结合我的具体问题，让 AI 深度一断
+              </Button>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {[
+                { label: '主动推进还是观望？', question: '结合我的问题背景，主动推进还是观望等待哪边更有利？' },
+                { label: '最需警惕的风险与时间', question: '局里最需警惕的风险点与时间窗口是什么？' },
+                { label: '下一步先做哪件事', question: '结合盘局主客生克，我现在最应该先做的一步是什么？' },
+              ].map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  data-testid="qimen-quick-chip"
+                  onClick={() => onAsk({ question: chip.question })}
+                  className="min-h-[44px] rounded-full border border-indigo-200/80 bg-white/85 px-3.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-500/30 dark:bg-slate-900/60 dark:text-indigo-300"
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
           </div>
         ) : null}
 
@@ -1822,7 +1827,7 @@ export function QimenAnalysisResult({
                   hint={
                     meta.timeCorrectionSummary
                       ? meta.timeCorrectionSummary
-                      : '建议选择具体城市以校准真太阳时，时辰更准确'
+                      : '子初 23:00 换日，按出生地真太阳时定日时柱'
                   }
                   dataTestId={meta.timeCorrectionSummary ? 'time-correction-summary' : undefined}
                 />
@@ -1830,7 +1835,7 @@ export function QimenAnalysisResult({
                   toneKey="layout"
                   icon={Layers}
                   title={`旬首 ${meta.xunshou}`}
-                  hint={`${meta.dun}${meta.ju} · 当前旬起始甲日，关联空亡与驿马`}
+                  hint={`${meta.dun}${meta.ju} · ${baseResult.juMethod === 'zhirun' ? '置闰法' : baseResult.juMethod === 'maoshan' ? '茅山法' : '拆补法'} · 旬首 ${meta.xunshou}`}
                 />
                 <MetaInfoCard
                   toneKey="stems"
@@ -1855,8 +1860,8 @@ export function QimenAnalysisResult({
                 <MetaInfoCard
                   toneKey="void"
                   icon={CircleDashed}
-                  title={meta.jiaziXunkong}
-                  hint="空亡宫位能量减半，事情虚而不实，需等待出空才能推进"
+                  title={`时空：${baseResult.timeKongWang ?? '—'} · 日空：${baseResult.dayKongWang ?? '—'}`}
+                  hint="时空主看应期与事情虚实，日空辅看求测人当前状态"
                 />
                 {meta.horsePosition ? (
                   <MetaInfoCard
@@ -1870,6 +1875,10 @@ export function QimenAnalysisResult({
             </div>
           </div>
         )}
+
+        {baseResult ? (
+          <GlobalQimenPatternsSection baseResult={baseResult} />
+        ) : null}
 
         <div className="mt-5 grid grid-cols-1 gap-4 xl:grid-cols-[1.65fr_0.95fr]">
           <div
@@ -1895,7 +1904,7 @@ export function QimenAnalysisResult({
 
             {baseResult ? (
               <>
-                <div className="relative z-40 grid grid-cols-3 gap-2.5 overflow-visible sm:gap-3">
+                <div className="relative z-40 grid grid-cols-3 gap-2.5 overflow-visible sm:gap-3" data-testid="qimen-palace-grid">
                   {boardCells.map((cell, index) => (
                     <QimenPalaceCell
                       key={`${cell.palace}-${index}`}
@@ -1911,7 +1920,12 @@ export function QimenAnalysisResult({
 
                 {activeCell && (
                   <div ref={detailRef}>
-                    <QimenPalaceDetailPanel cell={activeCell} markers={activeCellMarkers} />
+                    <QimenPalaceDetailPanel
+                      cell={activeCell}
+                      markers={activeCellMarkers}
+                      dayKongWang={baseResult?.dayKongWang}
+                      onAsk={onAsk ? ({ focusPalace, focusPalaceName }) => onAsk({ focusPalace, focusPalaceName }) : undefined}
+                    />
                   </div>
                 )}
               </>
@@ -1949,7 +1963,7 @@ export function QimenAnalysisResult({
               </span>
               <div className="min-w-0">
                 <h3 className="font-heading text-lg font-black tracking-tight text-[#121F5A] sm:text-xl dark:text-slate-100">
-                  AI 战术决策分析
+                  本地格局与策略分析
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   点击文中宫位名可定位洛书九宫
@@ -1957,7 +1971,7 @@ export function QimenAnalysisResult({
               </div>
             </div>
 
-            <QimenDecisionScoreCard score={baseResult?.score} />
+            <QimenStanceCard stance={baseResult?.stance} />
 
             <AiInsightPanel title="综合格局评估" icon={Sparkles} tone="indigo" className="mt-3">
               {overallAssessment ? (
@@ -1976,16 +1990,8 @@ export function QimenAnalysisResult({
                     )
                   )}
                 </div>
-              ) : sectionStatuses.strategyOverview === 'failed' ? (
-                <p className="text-sm text-rose-600 dark:text-rose-400">
-                  该区块生成失败，请重新分析后再试。
-                </p>
               ) : (
-                <div className="space-y-2">
-                  <SkeletonBlock className="h-4 w-full" />
-                  <SkeletonBlock className="h-4 w-5/6" />
-                  <SkeletonBlock className="h-4 w-4/6" />
-                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">本地内容已生成</p>
               )}
             </AiInsightPanel>
 
@@ -2009,13 +2015,8 @@ export function QimenAnalysisResult({
                     </li>
                   ))}
                 </ul>
-              ) : sectionStatuses.strategyOverview === 'failed' ? (
-                <p className="text-sm text-rose-600 dark:text-rose-400">风险预警暂未生成成功。</p>
               ) : (
-                <div className="space-y-2">
-                  <SkeletonBlock className="h-12 w-full" />
-                  <SkeletonBlock className="h-12 w-full" />
-                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">本地内容已生成</p>
               )}
             </AiInsightPanel>
 
@@ -2039,13 +2040,8 @@ export function QimenAnalysisResult({
                     </li>
                   ))}
                 </ol>
-              ) : sectionStatuses.strategyOverview === 'failed' ? (
-                <p className="text-sm text-rose-600 dark:text-rose-400">行动建议暂未生成成功。</p>
               ) : (
-                <div className="space-y-2">
-                  <SkeletonBlock className="h-12 w-full" />
-                  <SkeletonBlock className="h-12 w-full" />
-                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">本地内容已生成</p>
               )}
             </AiInsightPanel>
           </aside>
@@ -2063,14 +2059,9 @@ export function QimenAnalysisResult({
                 />
               ))}
             </div>
-          ) : sectionStatuses.timingWindows === 'failed' ? (
-            <p className="text-sm text-rose-600 dark:text-rose-400">关键时间窗口暂未生成成功。</p>
           ) : (
-            <div className="space-y-2">
-              <SkeletonBlock className="h-14 w-full" />
-              <SkeletonBlock className="h-14 w-5/6" />
-            </div>
-          )}
+                <p className="text-xs text-slate-500 dark:text-slate-400">本地内容已生成</p>
+              )}
         </AiInsightPanel>
 
         <AiInsightPanel title="盘局摘要" icon={FileText} tone="slate" className="mt-4">
@@ -2088,14 +2079,9 @@ export function QimenAnalysisResult({
                 </p>
               ))}
             </div>
-          ) : sectionStatuses.chartSummary === 'failed' ? (
-            <p className="text-sm text-rose-600 dark:text-rose-400">盘局摘要暂未生成成功。</p>
           ) : (
-            <div className="space-y-2">
-              <SkeletonBlock className="h-4 w-full" />
-              <SkeletonBlock className="h-4 w-11/12" />
-            </div>
-          )}
+                <p className="text-xs text-slate-500 dark:text-slate-400">本地内容已生成</p>
+              )}
         </AiInsightPanel>
 
         <div className="mt-4 rounded-2xl border border-amber-200/80 bg-amber-50/70 px-4 py-3 dark:border-amber-500/25 dark:bg-amber-950/25">

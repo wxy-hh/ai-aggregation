@@ -1,48 +1,20 @@
 import { NextResponse } from 'next/server';
-import { z } from 'zod';
 import { logger } from '@repo/logger';
-import {
-  qimenAnalyzeRequestSchema,
-  computeQimenChart,
-  type QimenSectionKey,
-} from '@repo/shared';
-import { QimenAnalysisStore, WorkerHeartbeatStore, getRedisClient } from '@repo/redis';
-import { qimenBaseQueue, qimenSectionQueue } from '@repo/queue';
+import { buildLocalQimenReport, qimenAnalyzeRequestSchema } from '@repo/shared';
 import { withAuth } from '@/lib/api/with-auth';
-import { getBillingRequestId } from '@/lib/billing/request-id';
 
 export const runtime = 'nodejs';
 export const maxDuration = 30;
 
-const SECTION_KEYS: QimenSectionKey[] = ['strategyOverview', 'timingWindows', 'chartSummary'];
-
+/**
+ * 奇门首屏同步零 AI 接口（ADR-0094 第 1 条）：
+ * 本地排盘 + 断语库确定性合成，一次返回完整 JSON；0 模型调用、0 配额扣减、不依赖 Worker 与 Redis 轮询。
+ */
 export async function POST(request: Request) {
   return withAuth(request, async (user) => {
-    const store = new QimenAnalysisStore(getRedisClient());
-    const heartbeatStore = new WorkerHeartbeatStore(getRedisClient());
-
     try {
-      const userId = user.id;
-      if (process.env.NODE_ENV === 'production') {
-        const workerHealthy = await heartbeatStore.isHealthy('apps-worker');
-
-        if (!workerHealthy) {
-          logger.error('奇门分析任务创建失败', new Error('异步 Worker 未就绪'), {
-            reason: 'worker_heartbeat_missing',
-          });
-          return NextResponse.json(
-            {
-              success: false,
-              error: '异步 Worker 未就绪，请先部署或启动 apps/worker 服务后再试。',
-            },
-            { status: 503 }
-          );
-        }
-      }
-
-      const body = await request.json();
+      const body = await request.json().catch(() => null);
       const parsed = qimenAnalyzeRequestSchema.safeParse(body);
-
       if (!parsed.success) {
         return NextResponse.json(
           {
@@ -57,80 +29,42 @@ export async function POST(request: Request) {
         );
       }
 
-      const analysisId = crypto.randomUUID();
-      const billingRequestId =
-        user.role === 'admin'
-          ? undefined
-          : getBillingRequestId(request, body as Record<string, unknown>);
-      // ADR-0049 Fail-Closed：非管理员的计费幂等键缺失即拒绝入队，杜绝静默落入免计费路径
-      if (user.role !== 'admin' && (!billingRequestId || typeof billingRequestId !== 'string')) {
-        throw new Error('非管理员奇门分析请求缺少计费幂等键，拒绝入队');
-      }
-      await store.initializeAnalysis(analysisId, userId);
-
-      // 本地排盘：由算法精确计算盘局，不再依赖 LLM 生成
-      const chart = computeQimenChart({
+      const report = buildLocalQimenReport({
         datetime: parsed.data.context.datetime,
         longitude: parsed.data.context.longitude,
         timezone: parsed.data.context.timezone,
         isStandardTime: parsed.data.context.isStandardTime,
+        juMethod: parsed.data.context.juMethod,
+        category: parsed.data.question.category,
+        outputLength: parsed.data.question.outputLength,
       });
-      await store.saveBaseResult(analysisId, chart);
 
-      logger.info('奇门分析任务初始化完成（本地排盘）', {
-        analysisId,
-        chartMethod: parsed.data.context.chartMethod,
+      logger.info('奇门首屏本地同步生成完成（零 AI）', {
+        userId: user.id,
+        juMethod: report.baseResult.juMethod,
         questionCategory: parsed.data.question.category,
-        dun: chart.chartMeta.dun,
-        ju: chart.chartMeta.ju,
-      });
-
-      // 基础盘面 job：仅用于状态跟踪，不再调用 LLM 排盘
-      await qimenBaseQueue.add(
-        analysisId,
-        {
-          analysisId,
-          userId,
-          input: parsed.data,
-          precomputedChart: true,
-        },
-        {
-          jobId: `${analysisId}-baseResult`,
-        }
-      );
-
-      // 分块分析 job：Worker 从 Redis 读取盘局数据，传给 LLM 做分析解读
-      await qimenSectionQueue.addBulk(
-        SECTION_KEYS.map((sectionKey) => ({
-          name: sectionKey,
-          data: {
-            analysisId,
-            userId,
-            billingRequestId: billingRequestId ? `${billingRequestId}:${sectionKey}` : undefined,
-            sectionKey,
-            input: parsed.data,
-          },
-          jobId: `${analysisId}-${sectionKey}`,
-        }))
-      );
-      logger.info('奇门分块任务入队完成', {
-        analysisId,
-        queueName: 'qimen-section',
-        sectionKeys: SECTION_KEYS,
+        dun: report.baseResult.chartMeta.dun,
+        ju: report.baseResult.chartMeta.ju,
+        stance: report.stance.label,
       });
 
       return NextResponse.json({
         success: true,
-        analysisId,
+        baseResult: report.baseResult,
+        sections: {
+          strategyOverview: report.strategyOverview,
+          timingWindows: report.timingWindows,
+          chartSummary: report.chartSummary,
+        },
       });
     } catch (error) {
-      logger.error('奇门分析任务创建失败', error as Error);
+      logger.error('奇门首屏本地排盘失败', error as Error);
       return NextResponse.json(
         {
           success: false,
-          error: error instanceof Error ? error.message : '服务暂时不可用，请稍后重试',
+          error: error instanceof Error ? error.message : '排盘服务暂时不可用，请稍后重试',
         },
-        { status: 500 }
+        { status: 400 }
       );
     }
   });

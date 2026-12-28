@@ -7,8 +7,6 @@ import {
 } from '@repo/db';
 import { getRedisConnectionSummary } from '@repo/shared/server';
 import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo/redis';
-import { qimenBaseWorker } from './workers/qimen-base';
-import { qimenSectionWorker } from './workers/qimen-section';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
 
 let isRunning = false;
@@ -70,11 +68,7 @@ async function main() {
   });
   isRunning = true;
   const heartbeatStore = new WorkerHeartbeatStore(getRedisClient());
-  const workers = [
-    qimenBaseWorker,
-    qimenSectionWorker,
-    maintenanceWorker,
-  ];
+  const workers = [maintenanceWorker];
 
   const shutdown = async (exitCode = 0) => {
     if (isShuttingDown) {

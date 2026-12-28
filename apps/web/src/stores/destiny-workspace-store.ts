@@ -11,10 +11,7 @@ import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
 import type { QimenFormData } from '@/app/destiny/_components/qimen-types';
 import type {
   QimenAnalysisBaseResult,
-  QimenAsyncSectionKey,
   QimenAsyncSections,
-  QimenBaseStatus,
-  QimenSectionStatus,
 } from '@/app/destiny/_components/qimen-types';
 import type {
   DestinyReport,
@@ -52,13 +49,8 @@ export type BaziUIPatchState = Omit<BaziWorkspaceCache, BaziProtectedFieldKey>;
 
 /** 奇门遁甲受保护的数据与协议运行时字段（禁止通用 patch 写入） */
 export type QimenProtectedFieldKey =
-  | 'analysisId'
   | 'baseResult'
-  | 'baseStatus'
-  | 'baseError'
   | 'sections'
-  | 'sectionStatuses'
-  | 'sectionErrors'
   | 'blockingLoading';
 
 /** 奇门工作区通用 patch 允许写入的 UI 交互字段 */
@@ -85,17 +77,6 @@ export type DestinyWorkspacePatch<TModule extends DestinyModuleKey> = Partial<
   DestinyWorkspaceUIPatchState[TModule]
 >;
 
-/** 奇门单分区推演结果联合 */
-export type QimenSectionOutcome<K extends QimenAsyncSectionKey = QimenAsyncSectionKey> =
-  | {
-      status: 'completed';
-      data: NonNullable<QimenAsyncSections[K]>;
-    }
-  | {
-      status: 'failed';
-      error: string;
-    };
-
 /** 八字工作区从历史回填载荷 */
 export type RestoreBaziWorkspacePayload = {
   historyId: string;
@@ -105,11 +86,8 @@ export type RestoreBaziWorkspacePayload = {
 
 /** 奇门工作区从历史回填载荷 */
 export type RestoreQimenWorkspacePayload = {
-  analysisId: string | null;
   baseResult: QimenAnalysisBaseResult | null;
   sections: QimenAsyncSections;
-  /** 可选失败分区错误；旧历史缺省时保持原有 idle 兼容语义 */
-  sectionErrors?: Partial<Record<QimenAsyncSectionKey, string>>;
   formData: QimenFormData;
 };
 
@@ -167,13 +145,8 @@ export type QimenWorkspaceCache = BaseWorkspaceCache<
   Partial<Record<keyof QimenFormData, string>>,
   QimenErrorKind
 > & {
-  analysisId: string | null;
   baseResult: QimenAnalysisBaseResult | null;
-  baseStatus: QimenBaseStatus;
-  baseError: string | null;
   sections: QimenAsyncSections;
-  sectionStatuses: Record<QimenAsyncSectionKey, QimenSectionStatus>;
-  sectionErrors: Partial<Record<QimenAsyncSectionKey, string>>;
 };
 
 export type AstrologyErrorKind = 'validation' | 'model' | 'timeout' | 'unknown';
@@ -259,24 +232,12 @@ type DestinyWorkspaceStore = DestinyWorkspaceCacheState & {
   restoreBaziWorkspace: (payload: RestoreBaziWorkspacePayload) => void;
   /** 奇门：发起全新会话（全量重置并进入表单加载态） */
   beginQimenSession: () => void;
-  /** 奇门：记录分析任务已创建 */
-  applyQimenTaskCreated: (analysisId: string) => void;
-  /** 奇门：基础盘面就绪，激活三分区加载 */
-  applyQimenBaseResult: (result: QimenAnalysisBaseResult) => void;
-  /** 奇门：分区结果到达（迟到保护 + 三分区全 settled 原子推进结果态） */
-  applyQimenSectionResult: <K extends QimenAsyncSectionKey>(
-    key: K,
-    outcome: QimenSectionOutcome<K>
-  ) => void;
+  applyQimenSyncResult: (payload: { baseResult: QimenAnalysisBaseResult; sections: QimenAsyncSections }) => void;
   /** 奇门：会话失败（记录错误并释放 loading，phase='base' 时落盘 baseStatus/baseError） */
-  failQimenSession: (
-    message: string,
-    kind: QimenErrorKind,
-    phase?: 'task' | 'base'
-  ) => void;
+  failQimenSession: (message: string, kind: QimenErrorKind) => void;
   /** 奇门：安静取消（仅释放 blockingLoading，绝不写入 error） */
   abortQimenSession: () => void;
-  /** 奇门：从历史记录无损恢复工作区（按 sections 实际 key 重建 sectionStatuses 并直达结果态） */
+  /** 奇门：从历史记录无损恢复工作区并直达结果态 */
   restoreQimenWorkspace: (payload: RestoreQimenWorkspacePayload) => void;
   /** 紫微：发起全新会话（进入本地排盘加载态） */
   beginZiweiSession: () => void;
@@ -355,17 +316,8 @@ function createDefaultQimenWorkspaceCache(): QimenWorkspaceCache {
     blockingLoading: false,
     error: null,
     errorKind: null,
-    analysisId: null,
     baseResult: null,
-    baseStatus: 'idle',
-    baseError: null,
     sections: {},
-    sectionStatuses: {
-      strategyOverview: 'idle',
-      timingWindows: 'idle',
-      chartSummary: 'idle',
-    },
-    sectionErrors: {},
     compatActive: false,
   };
 }
@@ -460,104 +412,30 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             blockingLoading: true,
             error: null,
             errorKind: null,
-            analysisId: null,
             baseResult: null,
-            baseStatus: 'loading',
-            baseError: null,
             sections: {},
-            sectionErrors: {},
-            sectionStatuses: {
-              strategyOverview: 'idle',
-              timingWindows: 'idle',
-              chartSummary: 'idle',
-            },
           },
         })),
 
-      // 奇门：记录分析任务已创建
-      applyQimenTaskCreated: (analysisId) =>
+      // 奇门：同步零 AI 一次返回完整盘面与三分区，直接原子推进到结果态
+      applyQimenSyncResult: (payload) =>
         set((state) => ({
           ...state,
           qimen: {
             ...state.qimen,
-            analysisId,
+            step: 'result',
+            lastView: 'result',
+            hasResult: true,
+            blockingLoading: false,
+            error: null,
+            errorKind: null,
+            baseResult: payload.baseResult,
+            sections: payload.sections,
           },
         })),
 
-      // 奇门：基础盘面就绪，激活三分区加载
-      applyQimenBaseResult: (result) =>
-        set((state) => ({
-          ...state,
-          qimen: {
-            ...state.qimen,
-            baseResult: result,
-            baseStatus: 'completed',
-            baseError: null,
-            sectionStatuses: {
-              strategyOverview: 'loading',
-              timingWindows: 'loading',
-              chartSummary: 'loading',
-            },
-          },
-        })),
-
-      // 奇门：分区结果到达（迟到保护 + 三分区全 settled 原子推进结果态）
-      applyQimenSectionResult: (key, outcome) =>
-        set((state) => {
-          const current = state.qimen;
-          // 迟到保护：该分区当前如果已是 completed，则整体丢弃
-          if (current.sectionStatuses[key] === 'completed') {
-            return state;
-          }
-
-          const nextSections: QimenAsyncSections = { ...current.sections };
-          const nextStatuses: Record<QimenAsyncSectionKey, QimenSectionStatus> = {
-            ...current.sectionStatuses,
-          };
-          const nextErrors: Partial<Record<QimenAsyncSectionKey, string>> = {
-            ...current.sectionErrors,
-          };
-
-          if (outcome.status === 'completed') {
-            nextSections[key] = outcome.data as never;
-            nextStatuses[key] = 'completed';
-            delete nextErrors[key];
-          } else {
-            nextStatuses[key] = 'failed';
-            nextErrors[key] = outcome.error;
-          }
-
-          // 检查三分区是否全部 settled
-          const requiredKeys: QimenAsyncSectionKey[] = [
-            'strategyOverview',
-            'timingWindows',
-            'chartSummary',
-          ];
-          const allSettled = requiredKeys.every(
-            (k) => nextStatuses[k] === 'completed' || nextStatuses[k] === 'failed'
-          );
-
-          return {
-            ...state,
-            qimen: {
-              ...current,
-              sections: nextSections,
-              sectionStatuses: nextStatuses,
-              sectionErrors: nextErrors,
-              ...(allSettled
-                ? {
-                    blockingLoading: false,
-                    hasResult: true,
-                    step: 'result',
-                    lastView: 'result',
-                  }
-                : {}),
-            },
-          };
-        }),
-
-      // 奇门：会话失败（记录错误并释放 loading，phase='base' 时落盘 baseStatus/baseError）
-      failQimenSession: (message, kind, phase) =>
+      // 奇门：会话失败（记录错误并释放 loading）
+      failQimenSession: (message, kind) =>
         set((state) => ({
           ...state,
           qimen: {
@@ -565,12 +443,6 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             blockingLoading: false,
             error: message,
             errorKind: kind,
-            ...(phase === 'base'
-              ? {
-                  baseStatus: 'failed',
-                  baseError: message,
-                }
-              : {}),
           },
         })),
 
@@ -586,52 +458,24 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
           },
         })),
 
-      // 奇门：从历史记录无损恢复工作区（按 sections 实际 key 重建 sectionStatuses 并直达结果态）
+      // 奇门：从历史记录无损恢复工作区并直达结果态
       restoreQimenWorkspace: (payload) =>
-        set((state) => {
-          const sections = payload.sections || {};
-          const sectionErrors = payload.sectionErrors ?? {};
-          const hasSection = (key: QimenAsyncSectionKey) =>
-            Object.prototype.hasOwnProperty.call(sections, key) && sections[key] !== undefined;
-
-          return {
-            ...state,
-            qimen: {
-              ...state.qimen,
-              step: 'result',
-              lastView: 'result',
-              hasResult: true,
-              blockingLoading: false,
-              error: null,
-              errorKind: null,
-              analysisId: payload.analysisId,
-              baseResult: payload.baseResult,
-              baseStatus: 'completed',
-              baseError: null,
-              sections,
-              sectionErrors,
-              formData: payload.formData,
-              fieldErrors: {},
-              sectionStatuses: {
-                strategyOverview: hasSection('strategyOverview')
-                  ? 'completed'
-                  : sectionErrors.strategyOverview
-                    ? 'failed'
-                    : 'idle',
-                timingWindows: hasSection('timingWindows')
-                  ? 'completed'
-                  : sectionErrors.timingWindows
-                    ? 'failed'
-                    : 'idle',
-                chartSummary: hasSection('chartSummary')
-                  ? 'completed'
-                  : sectionErrors.chartSummary
-                    ? 'failed'
-                    : 'idle',
-              },
-            },
-          };
-        }),
+        set((state) => ({
+          ...state,
+          qimen: {
+            ...state.qimen,
+            step: 'result',
+            lastView: 'result',
+            hasResult: true,
+            blockingLoading: false,
+            error: null,
+            errorKind: null,
+            baseResult: payload.baseResult,
+            sections: payload.sections || {},
+            formData: payload.formData,
+            fieldErrors: {},
+          },
+        })),
 
       // 八字：发起全新会话（本地排盘请求，一次性返回完整报告）
       beginBaziSession: (historyId) =>

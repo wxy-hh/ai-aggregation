@@ -156,14 +156,28 @@ export function cleanLegacyZiweiItems<T extends { subType?: string; reportData?:
 
 /**
  * 纯函数：过滤出非「旧版个人八字」记录（ADR-0093，工作台未上线直接删除）。
- * 判定标准：subType === 'bazi' 且 reportData.schemaVersion !== 2 即为旧版记录；
- * 不影响 bazi-compatibility（合盘）与其他学科记录。
+ * 判定标准：subType === 'bazi' 且 reportData.schemaVersion !== 2 即为旧版记录。
  */
 export function cleanLegacyBaziItems<T extends { subType?: string; reportData?: unknown }>(
   items: T[]
 ): { kept: T[]; removed: number } {
   const kept = items.filter((item) => {
     if (item.subType !== 'bazi') return true;
+    const data = item.reportData as { schemaVersion?: unknown } | null | undefined;
+    return data != null && data.schemaVersion === 2;
+  });
+  return { kept, removed: items.length - kept.length };
+}
+
+/**
+ * 纯函数：过滤出非「旧版奇门」记录（ADR-0094 第 18 条，工作台未上线静默删除）。
+ * 判定标准：subType === 'qimen' 且 reportData?.schemaVersion !== 2；其他学科与合盘记录不受影响。
+ */
+export function cleanLegacyQimenItems<T extends { subType?: string; reportData?: unknown }>(
+  items: T[]
+): { kept: T[]; removed: number } {
+  const kept = items.filter((item) => {
+    if (item.subType !== 'qimen') return true;
     const data = item.reportData as { schemaVersion?: unknown } | null | undefined;
     return data != null && data.schemaVersion === 2;
   });
@@ -310,9 +324,10 @@ export const useHistoryStore = create<HistoryState>()(
         const ziweiClean = cleanLegacyZiweiItems(persistedItems);
         const baziClean = cleanLegacyBaziItems(ziweiClean.kept);
         const compatClean = cleanLegacyCompatibilityItems(baziClean.kept);
-        const kept = compatClean.kept;
+        const qimenClean = cleanLegacyQimenItems(compatClean.kept);
+        const kept = qimenClean.kept;
         const removedZiwei = ziweiClean.removed;
-        const removedTotal = removedZiwei + baziClean.removed + compatClean.removed;
+        const removedTotal = removedZiwei + baziClean.removed + compatClean.removed + qimenClean.removed;
         const repaired = kept.map((item) => ensureHistoryItemIdentity(item));
         const identityPatched = repaired.some((item, index) => item !== kept[index]);
         if (removedTotal > 0) {

@@ -8,8 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   finalize: vi.fn().mockResolvedValue({ settled: true, settledUnits: 10 }),
   release: vi.fn().mockResolvedValue(undefined),
-  baseAdd: vi.fn().mockResolvedValue(undefined),
-  sectionAddBulk: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('@/lib/api/with-auth', () => ({
@@ -40,27 +38,15 @@ vi.mock('@/lib/billing/request-id', () => ({
   createBillingRequestId: vi.fn(() => 'billing-req-1'),
 }));
 
-vi.mock('@repo/redis', () => ({
-  getRedisClient: () => ({}),
-  QimenAnalysisStore: class {
-    initializeAnalysis = vi.fn().mockResolvedValue(undefined);
-    saveBaseResult = vi.fn().mockResolvedValue(undefined);
-  },
-  WorkerHeartbeatStore: class {
-    isHealthy = vi.fn().mockResolvedValue(true);
-  },
-}));
-
-vi.mock('@repo/queue', () => ({
-  qimenBaseQueue: { add: mocks.baseAdd },
-  qimenSectionQueue: { addBulk: mocks.sectionAddBulk },
-}));
+vi.mock('@repo/redis', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, getRedisClient: () => ({}) };
+});
 
 vi.mock('@repo/shared', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@repo/shared')>();
   return {
     ...actual,
-    computeQimenChart: vi.fn(() => ({ chartMeta: { dun: '阳遁', ju: 1 } })),
   };
 });
 
@@ -162,8 +148,6 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
   beforeEach(() => {
     mocks.finalize.mockClear();
     mocks.release.mockClear();
-    mocks.baseAdd.mockClear();
-    mocks.sectionAddBulk.mockClear();
     process.env.DEEPSEEK_MODEL = 'ds-fetch-key';
     process.env.DEEPSEEK_BASE_URL = BASE_URL;
     delete process.env.DEEPSEEK_DESTINY_MODEL;
@@ -207,25 +191,6 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
   }
 
 
-  it('八字首屏报告（ADR-0093）：纯本地排盘与断语库，不调模型接口、不做配额预留结算', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-    const res = await baziReportPost(new Request('http://localhost/api/destiny/report', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: '零AI八字', gender: 'male', calendarType: 'solar',
-        birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' },
-        location: { name: '上海', lat: 31.23, lon: 121.47 },
-      }),
-    }));
-    expect(res.status).toBe(200);
-    const report = await res.json();
-    expect(report.schemaVersion).toBe(2);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(mocks.finalize).not.toHaveBeenCalled();
-    expect(mocks.release).not.toHaveBeenCalled();
-  });
-
   it('合盘首屏报告（ADR-0093）：纯本地排盘与断语库，四视角一次给全，不调模型、不做配额预留结算', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -250,6 +215,24 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
     expect(mocks.release).not.toHaveBeenCalled();
   });
 
+  it('八字首屏报告（ADR-0093）：纯本地排盘与断语库，不调模型接口、不做配额预留结算', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await baziReportPost(new Request('http://localhost/api/destiny/report', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: '零AI八字', gender: 'male', calendarType: 'solar',
+        birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' },
+        location: { name: '上海', lat: 31.23, lon: 121.47 },
+      }),
+    }));
+    expect(res.status).toBe(200);
+    const report = await res.json();
+    expect(report.schemaVersion).toBe(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(mocks.release).not.toHaveBeenCalled();
+  });
 
   it('紫微首屏报告（ADR-0091）：纯本地断语库产出，不调模型接口、不做配额预留结算', async () => {
     const fetchMock = vi.fn();
@@ -305,34 +288,30 @@ describe('命理各路由统一走 DeepSeek Flash /responses（真实模型适�
     expect(mocks.finalize).toHaveBeenCalled();
   });
 
-  it('奇门 start：入队任务不再携带 provider', async () => {
+  it('奇门首屏 start（ADR-0094）：同步本地排盘与断语合成，零模型调用、零配额与零入队', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
     const res = await qimenStartPost(
       new Request('http://localhost/api/destiny/qimen/analyze/start', {
         method: 'POST',
         body: JSON.stringify({
-          provider: 'doubao',
           context: {
-            datetime: '2026-11-10 12:00',
-            location: '北京',
-            chartMethod: 'time',
-            longitude: 116.4,
+            datetime: '2000-02-04 20:45',
+            location: '成都',
+            longitude: 104.07,
           },
           question: {
             category: 'career',
             description: '近期事业发展方向与关键节点如何选择',
-            focus: 'short_term',
-            outputStyle: 'plain',
             outputLength: 'brief',
           },
         }),
       })
     );
     expect(res.status).toBe(200);
-    expect(mocks.sectionAddBulk).toHaveBeenCalled();
-    for (const item of mocks.sectionAddBulk.mock.calls[0][0]) {
-      expect('provider' in item.data).toBe(false);
-    }
-    expect('provider' in mocks.baseAdd.mock.calls[0][1]).toBe(false);
+    const json = await res.json();
+    expect(json.baseResult.schemaVersion).toBe(2);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

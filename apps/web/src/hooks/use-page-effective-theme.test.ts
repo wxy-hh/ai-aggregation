@@ -1,5 +1,6 @@
+import { createElement, useInsertionEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { render, renderHook } from '@testing-library/react';
 import { usePageEffectiveTheme } from './use-page-effective-theme';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { useZiweiThemeStore } from '@/stores/ziwei-theme-store';
@@ -54,5 +55,36 @@ describe('usePageEffectiveTheme 外层框架跟随页面有效主题（D5）', (
     window.history.replaceState({}, '', '/destiny?tab=bazi');
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(renderHook(() => usePageEffectiveTheme()).result.current).toBe(null);
+  });
+
+  it('回归：Next.js 在 useInsertionEffect 内调用 pushState 时，本 hook 不得在插入阶段同步 setState', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      function Consumer() {
+        usePageEffectiveTheme();
+        return null;
+      }
+      // 复刻 Next.js HistoryUpdater：在 useInsertionEffect 中调用 window.history.pushState
+      function HistoryUpdaterLike({ href }: { href: string }) {
+        useInsertionEffect(() => {
+          window.history.pushState({ __NA: true }, '', href);
+        }, [href]);
+        return null;
+      }
+      const tree = (href: string) =>
+        createElement('div', null, createElement(Consumer), createElement(HistoryUpdaterLike, { href }));
+
+      const { rerender, unmount } = render(tree('/destiny?tab=ziwei'));
+      // 模拟挂载完成后发生客户端路由跳转（appRouterState 变化 → HistoryUpdater 的 insertion effect 重跑）
+      rerender(tree('/destiny?tab=bazi'));
+      unmount();
+
+      const insertionErrors = errorSpy.mock.calls.filter((args) =>
+        String(args[0]).includes('useInsertionEffect must not schedule updates'),
+      );
+      expect(insertionErrors).toEqual([]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

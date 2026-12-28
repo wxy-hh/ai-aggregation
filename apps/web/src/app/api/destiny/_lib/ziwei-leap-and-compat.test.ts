@@ -31,15 +31,13 @@ describe('合盘空值兼容与奇门 mapper', () => {
     expect(facts.self.pillars).toHaveLength(4);
   });
 
-  it('奇门 mapper 缺 timezone 时省略字段、有 timezone 时透传', () => {
+  it('奇门 mapper 缺 timezone 时省略字段、有 timezone 时透传，且透传 juMethod 与经度', () => {
     const form = createDefaultQimenFormData();
     expect(mapFormToQimenRequest(form).context.timezone).toBeUndefined();
-    expect(mapFormToQimenRequest(form).context.longitude).toBeUndefined();
-    form.location.timezone = '';
-    expect(mapFormToQimenRequest(form).context.timezone).toBe('');
+    expect(mapFormToQimenRequest(form).context.juMethod).toBe('chaibu');
     form.location.timezone = 'Asia/Macau';
-    form.location.lon = 0;
+    form.location.lon = 113.55;
     expect(mapFormToQimenRequest(form).context.timezone).toBe('Asia/Macau');
-    expect(mapFormToQimenRequest(form).context.longitude).toBe(0);
+    expect(mapFormToQimenRequest(form).context.longitude).toBe(113.55);
   });
 });

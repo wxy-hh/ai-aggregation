@@ -1,185 +1,113 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { NextRequest } from 'next/server';
 
-const mocks = vi.hoisted(() => ({
-  currentUser: { id: 'user_1', role: 'user' },
-  initializeAnalysis: vi.fn(),
-  saveBaseResult: vi.fn(),
-  qimenBaseAdd: vi.fn(),
-  qimenSectionAddBulk: vi.fn(),
-  computeQimenChart: vi.fn(() => ({ chartMeta: { dun: '阴遁', ju: '一局' } })),
-  getBillingRequestId: vi.fn(),
+const { mockWithAuth, mockCallModel, mockStreamModel, mockQuotaReserve } = vi.hoisted(() => ({
+  mockWithAuth: vi.fn(),
+  mockCallModel: vi.fn(),
+  mockStreamModel: vi.fn(),
+  mockQuotaReserve: vi.fn(),
 }));
 
-vi.mock('@/lib/auth/get-current-user', () => ({
-  getCurrentUser: vi.fn(async () => {
-    if (!mocks.currentUser) {
-      const { AuthError } = await import('@/lib/auth/errors');
-      throw new AuthError('未授权访问', 'UNAUTHORIZED');
-    }
-    return mocks.currentUser;
-  }),
-}));
-
-vi.mock('@/lib/billing/request-id', () => ({
-  getBillingRequestId: mocks.getBillingRequestId,
-  createBillingRequestId: vi.fn(() => 'generated-id'),
-}));
-
-vi.mock('@repo/redis', () => ({
-  getRedisClient: () => ({}),
-  QimenAnalysisStore: class {
-    initializeAnalysis = mocks.initializeAnalysis;
-    saveBaseResult = mocks.saveBaseResult;
-  },
-  WorkerHeartbeatStore: class {
-    isHealthy = vi.fn(async () => true);
-  },
-}));
-
-vi.mock('@repo/queue', () => ({
-  qimenBaseQueue: { add: mocks.qimenBaseAdd },
-  qimenSectionQueue: { addBulk: mocks.qimenSectionAddBulk },
+vi.mock('@/lib/api/with-auth', () => ({
+  withAuth: mockWithAuth,
 }));
 
 vi.mock('@repo/shared', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@repo/shared')>();
-  return { ...original, computeQimenChart: mocks.computeQimenChart };
+  const original = await importOriginal<Record<string, unknown>>();
+  return {
+    ...original,
+    callModel: mockCallModel,
+    streamModel: mockStreamModel,
+  };
 });
+
+vi.mock('@/lib/billing/quota-session', () => ({
+  QuotaSession: { reserve: mockQuotaReserve },
+}));
 
 import { POST } from './route';
 
-describe('POST /api/destiny/qimen/analyze/start (TC08-1: 非管理员入队 Fail-Closed 断言)', () => {
-  const validBody = {
-    context: {
-      datetime: '2026-11-10 12:00',
-      location: '北京',
-      chartMethod: 'time',
-      longitude: 116.4,
-    },
-    question: {
-      category: 'career',
-      description: '近期事业发展方向与关键节点如何选择',
-      focus: 'short_term',
-      outputStyle: 'plain',
-      outputLength: 'brief',
-    },
-  };
+function makeRequest(body: unknown) {
+  return new Request('http://localhost/api/destiny/qimen/analyze/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
 
+const VALID_BODY = {
+  context: {
+    datetime: '2000-02-04 20:45',
+    location: '成都',
+    longitude: 104.07,
+    timezone: 'Asia/Shanghai',
+  },
+  question: {
+    category: 'career',
+    description: '我想判断近期是否适合换工作，以及该怎么安排推进节奏。',
+    outputLength: 'detailed',
+  },
+};
+
+describe('奇门首屏同步零 AI 接口（ADR-0094）', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.currentUser = { id: 'user_1', role: 'user' };
-    mocks.initializeAnalysis.mockResolvedValue(undefined);
-    mocks.saveBaseResult.mockResolvedValue(true);
-    mocks.qimenBaseAdd.mockResolvedValue(undefined);
-    mocks.qimenSectionAddBulk.mockResolvedValue(undefined);
-  });
-
-  it('非管理员入队且幂等键为空时，拒绝入队（addBulk 0 次）并返回错误响应', async () => {
-    mocks.getBillingRequestId.mockReturnValue('');
-
-    const request = new NextRequest('http://localhost/api/destiny/qimen/analyze/start', {
-      method: 'POST',
-      body: JSON.stringify(validBody),
-    });
-
-    const response = await POST(request);
-    const payload = await response.json();
-
-    expect(response.status).toBe(500);
-    expect(payload.success).toBe(false);
-    expect(mocks.qimenSectionAddBulk).not.toHaveBeenCalled();
-    expect(mocks.qimenBaseAdd).not.toHaveBeenCalled();
-    expect(mocks.initializeAnalysis).not.toHaveBeenCalled();
-  });
-
-  it('非管理员携带合法幂等键时正常入队三个分块任务，幂等键按分块加后缀', async () => {
-    mocks.getBillingRequestId.mockReturnValue('req-abc');
-
-    const request = new NextRequest('http://localhost/api/destiny/qimen/analyze/start', {
-      method: 'POST',
-      body: JSON.stringify(validBody),
-    });
-
-    const response = await POST(request);
-    const payload = await response.json();
-
-    expect(response.status).toBe(200);
-    expect(payload.success).toBe(true);
-    expect(mocks.qimenSectionAddBulk).toHaveBeenCalledTimes(1);
-    const jobs = mocks.qimenSectionAddBulk.mock.calls[0][0];
-    expect(jobs).toHaveLength(3);
-    expect(jobs.map((job: { data: { billingRequestId?: string } }) => job.data.billingRequestId)).toEqual([
-      'req-abc:strategyOverview',
-      'req-abc:timingWindows',
-      'req-abc:chartSummary',
-    ]);
-  });
-});
-
-describe('奇门 start 归属登记（US-10）', () => {
-  it('initializeAnalysis 在入队前携带当前登录用户 id', async () => {
-    const { qimenBaseQueue } = await import('@repo/queue');
-    const { POST } = await import('./route');
-    mocks.initializeAnalysis.mockClear();
-    (qimenBaseQueue.add as ReturnType<typeof vi.fn>).mockClear();
-    mocks.currentUser = { id: 'user_owner_1', role: 'user' };
-    mocks.getBillingRequestId.mockReturnValue('req-owner-1');
-    const req = new Request('http://localhost/api/destiny/qimen/analyze/start', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        context: { datetime: '2026-11-10 12:00', location: '北京', chartMethod: 'time', longitude: 116.4 },
-        question: {
-          category: 'career',
-          description: '近期事业发展方向与关键节点如何选择',
-          focus: 'short_term',
-          outputStyle: 'plain',
-          outputLength: 'brief',
-        },
-      }),
-    });
-    const res = await POST(req);
-    expect(res.status).toBe(200);
-    expect(mocks.initializeAnalysis).toHaveBeenCalledWith(expect.any(String), 'user_owner_1');
-    expect(mocks.initializeAnalysis.mock.invocationCallOrder[0]).toBeLessThan((qimenBaseQueue.add as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]);
-  });
-});
-
-describe('奇门 start 补充分支（心跳、参数校验与盘局标记）', () => {
-  const validBody = {
-    context: { datetime: '2026-11-10 12:00', location: '北京', chartMethod: 'time', longitude: 116.4 },
-    question: {
-      category: 'career',
-      description: '近期事业发展方向与关键节点如何选择',
-      focus: 'short_term',
-      outputStyle: 'plain',
-      outputLength: 'brief',
-    },
-  };
-
-  it('参数非法时返回 400 且 success=false', async () => {
-    const res = await POST(
-      new Request('http://localhost/api/destiny/qimen/analyze/start', {
-        method: 'POST',
-        body: JSON.stringify({ context: {} }),
-      })
+    mockCallModel.mockReset();
+    mockStreamModel.mockReset();
+    mockQuotaReserve.mockReset();
+    mockWithAuth.mockImplementation(async (_req: Request, handler: (user: { id: string; role: string }) => unknown) =>
+      handler({ id: 'user-1', role: 'user' })
     );
+  });
+
+  it('同步一次返回完整 baseResult 与三分区，不调模型、不扣配额、不返回轮询 ID', async () => {
+    const res = await POST(makeRequest(VALID_BODY));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.baseResult.schemaVersion).toBe(2);
+    expect(json.baseResult.juMethod).toBe('chaibu');
+    expect(json.baseResult.chartTitle).toContain('立春');
+    expect(json.baseResult.chartTitle).toContain('阳');
+    expect(json.baseResult.chartTitle).toContain('2局');
+    expect(json.baseResult.stance.label).toMatch(/^(偏顺|中性|偏阻)$/);
+    expect(json.baseResult.stance.reasons).toHaveLength(3);
+    expect('score' in json.baseResult).toBe(false);
+    expect('analysisId' in json || json.analysisId === undefined).toBe(true);
+    expect(json.sections.strategyOverview.riskAlerts.length).toBeGreaterThanOrEqual(3);
+    expect(json.sections.timingWindows).toHaveLength(4);
+    expect(typeof json.sections.chartSummary).toBe('string');
+
+    expect(mockCallModel).not.toHaveBeenCalled();
+    expect(mockStreamModel).not.toHaveBeenCalled();
+    expect(mockQuotaReserve).not.toHaveBeenCalled();
+  });
+
+  it('简版 outputLength=brief 返回 2 个时间窗口', async () => {
+    const res = await POST(
+      makeRequest({ ...VALID_BODY, question: { ...VALID_BODY.question, outputLength: 'brief' } })
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.sections.timingWindows).toHaveLength(2);
+  });
+
+  it('选择茅山法返回 juMethod=maoshan', async () => {
+    const res = await POST(makeRequest({ ...VALID_BODY, context: { ...VALID_BODY.context, juMethod: 'maoshan' } }));
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.baseResult.juMethod).toBe('maoshan');
+  });
+
+  it.each([
+    ['缺 longitude', { ...VALID_BODY, context: { ...VALID_BODY.context, longitude: undefined } }],
+    ['longitude 为 null', { ...VALID_BODY, context: { ...VALID_BODY.context, longitude: null } }],
+    ['非法 juMethod', { ...VALID_BODY, context: { ...VALID_BODY.context, juMethod: 'daily' } }],
+    ['非中国城市时区', { ...VALID_BODY, context: { ...VALID_BODY.context, timezone: 'America/New_York' } }],
+    ['描述不足 10 字', { ...VALID_BODY, question: { ...VALID_BODY.question, description: '想换工作' } }],
+  ])('非法参数返回 400：%s', async (_label, body) => {
+    const res = await POST(makeRequest(body));
     expect(res.status).toBe(400);
-    const body = await res.json();
-    expect(body.success).toBe(false);
-  });
-
-  it('入队的基础盘任务标记 precomputedChart=true', async () => {
-    mocks.currentUser = { id: 'u_pre', role: 'user' };
-    mocks.getBillingRequestId.mockReturnValue('req-pre');
-    const res = await POST(
-      new Request('http://localhost/api/destiny/qimen/analyze/start', {
-        method: 'POST',
-        body: JSON.stringify(validBody),
-      })
-    );
-    expect(res.status).toBe(200);
-    expect(mocks.qimenBaseAdd.mock.calls[0][1].precomputedChart).toBe(true);
+    const json = await res.json();
+    expect(json.success).toBe(false);
+    expect(mockCallModel).not.toHaveBeenCalled();
   });
 });

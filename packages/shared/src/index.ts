@@ -7,8 +7,8 @@ export * from './lunar-calendar';
 export * from './birthplace/birth-time';
 export * from './birthplace';
 export * from './decade-fortune';
-export * from './qimen-analysis';
-export * from './qimen-chart';
+export * from './qimen-types';
+export { qimenAnalyzeRequestSchema, qimenContextSchema, qimenStrategyOverviewSchema, qimenTimingWindowsSchema } from './qimen-schema';
 export * from './ziwei-glossary';
 export * from './destiny-model-client';
 export * from './chat-stream-contract';
@@ -19,4 +19,4 @@ export * from './usage-normalize';
 export * from './token-estimate';
 export * from './model-json';
 export * from './compatibility-contract';
-
+export * from './qimen/index';
