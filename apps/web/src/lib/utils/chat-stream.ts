@@ -4,6 +4,8 @@
 import {
   parseChatStreamEvent,
   type ChatStreamEvidenceGap,
+  type ChatStreamRetrievalResultEvent,
+  type ChatStreamRetrievalUsage,
   type ChatStreamScopeConfirmationRequiredEvent,
   type ChatStreamScopeStatusEvent,
   type ChatStreamToolCall,
@@ -93,6 +95,8 @@ export interface StreamChatResponseHandlers {
   onScopeConfirmationRequired?: (event: ChatStreamScopeConfirmationRequiredEvent) => void;
   /** 收到范围状态变更事件时回调（工单 15 / ADR-0105） */
   onScopeStatus?: (event: ChatStreamScopeStatusEvent) => void;
+  /** 收到分库检索结果事件时回调（工单 17 / ADR-0105） */
+  onRetrievalResult?: (event: ChatStreamRetrievalResultEvent) => void;
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
@@ -100,7 +104,8 @@ export interface StreamChatResponseHandlers {
     usage?: ChatStreamUsage,
     outcome?: 'success' | 'partial',
     sourceProof?: HistorySourceProof,
-    evidenceGap?: ChatStreamEvidenceGap
+    evidenceGap?: ChatStreamEvidenceGap,
+    retrievalUsage?: ChatStreamRetrievalUsage
   ) => void;
 }
 
@@ -202,15 +207,19 @@ export async function streamChatResponse(
         onRunAttached: withPet(handlers.onRunAttached),
         onScopeConfirmationRequired: withPet(handlers.onScopeConfirmationRequired),
         onScopeStatus: withPet(handlers.onScopeStatus),
+        onRetrievalResult: withPet(handlers.onRetrievalResult),
         onWarning: withPet(handlers.onWarning),
         onDone: withPet(
           (
             usage?: ChatStreamUsage,
             outcome?: 'success' | 'partial',
             sourceProof?: HistorySourceProof,
-            evidenceGap?: ChatStreamEvidenceGap
+            evidenceGap?: ChatStreamEvidenceGap,
+            retrievalUsage?: ChatStreamRetrievalUsage
           ) => {
-            if (evidenceGap !== undefined) {
+            if (retrievalUsage !== undefined) {
+              handlers.onDone?.(usage, outcome, sourceProof, evidenceGap, retrievalUsage);
+            } else if (evidenceGap !== undefined) {
               handlers.onDone?.(usage, outcome, sourceProof, evidenceGap);
             } else if (sourceProof !== undefined) {
               handlers.onDone?.(usage, outcome, sourceProof);
@@ -333,6 +342,7 @@ export async function resumeAgentRun(
           }
           handlers.onRunAttached?.(attachedRunId, resumed);
         },
+        onRetrievalResult: handlers.onRetrievalResult,
         onWarning: handlers.onWarning,
         onDone: handlers.onDone,
       }),
@@ -485,6 +495,8 @@ export interface ConsumeChatResponseHandlers {
   onScopeConfirmationRequired?: (event: ChatStreamScopeConfirmationRequiredEvent) => void;
   /** 收到范围状态变更事件时回调（工单 15 / ADR-0105） */
   onScopeStatus?: (event: ChatStreamScopeStatusEvent) => void;
+  /** 收到分库检索结果事件时回调（工单 17 / ADR-0105） */
+  onRetrievalResult?: (event: ChatStreamRetrievalResultEvent) => void;
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
@@ -492,7 +504,8 @@ export interface ConsumeChatResponseHandlers {
     usage?: ChatStreamUsage,
     outcome?: 'success' | 'partial',
     sourceProof?: HistorySourceProof,
-    evidenceGap?: ChatStreamEvidenceGap
+    evidenceGap?: ChatStreamEvidenceGap,
+    retrievalUsage?: ChatStreamRetrievalUsage
   ) => void;
 }
 
@@ -608,6 +621,10 @@ export async function consumeChatResponse(
           // 范围状态告知（工单 15 / ADR-0105）：未传回调的调用方显式忽略
           handlers.onScopeStatus?.(event);
           return;
+        case 'retrieval_result':
+          // 分库检索结果事件（工单 17 / ADR-0105）：未传回调的调用方显式忽略
+          handlers.onRetrievalResult?.(event);
+          return;
         case 'warning':
           onWarning?.(event.warning);
           return;
@@ -625,7 +642,15 @@ export async function consumeChatResponse(
               ...(event.evidenceGap ? { evidenceGap: event.evidenceGap } : {}),
             });
           }
-          if (event.evidenceGap !== undefined) {
+          if (event.retrievalUsage !== undefined) {
+            onDone?.(
+              event.usage,
+              event.outcome === 'partial' ? 'partial' : undefined,
+              event.sourceProof,
+              event.evidenceGap,
+              event.retrievalUsage
+            );
+          } else if (event.evidenceGap !== undefined) {
             onDone?.(
               event.usage,
               event.outcome === 'partial' ? 'partial' : undefined,

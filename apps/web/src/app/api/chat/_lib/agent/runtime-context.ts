@@ -84,6 +84,8 @@ export interface AgentRuntimeContextOptions {
   excludeExternalTools?: boolean;
   /** 增量补查只读开关（ADR-0104）：仅放行内置只读检索（web_search/web_fetch/有库时 knowledge_search），忽略停用搜索键 */
   readonlyResearchOnly?: boolean;
+  /** 本轮跳过知识检索（工单 17）：为 true 时将 knowledge_search 与 knowledge_outline 纳入禁用集 */
+  skipKnowledgeRetrieval?: boolean;
 }
 
 /**
@@ -159,6 +161,7 @@ export async function createAgentRuntimeContext(
     hasKnowledgeBases,
     excludeExternalTools = false,
     readonlyResearchOnly = false,
+    skipKnowledgeRetrieval = false,
   } = options;
 
   // 0. 规范化临时停用键名集合（容错清洗非字符串项）
@@ -167,6 +170,12 @@ export async function createAgentRuntimeContext(
       ? disabledToolKeys.filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
       : []
   );
+
+  // 本轮不查：禁用知识库检索与大纲工具（工单 17）
+  if (skipKnowledgeRetrieval) {
+    disabledSet.add('knowledge_search');
+    disabledSet.add('knowledge_outline');
+  }
 
   // 会话记忆检索动态剔除闸门 (工单 09 / QA-005 / QA-006)：若未开启记忆检索，将 memory_search 剔除
   let isMemoryEnabled = options.memorySearchEnabled;
@@ -234,7 +243,7 @@ export async function createAgentRuntimeContext(
     // 增量补查只读检索白名单（ADR-0104）：优先于能力包白名单与临时停用键，物理排除画图与一切非只读内置工具
     if (readonlyResearchOnly) {
       if (spec.name === 'web_search' || spec.name === 'web_fetch') return true;
-      if (spec.name === 'knowledge_search') return userHasKb;
+      if (spec.name === 'knowledge_search') return userHasKb && !skipKnowledgeRetrieval;
       return false;
     }
     // 场景能力包白名单严格拦截（非白名单内置工具绝对过滤）

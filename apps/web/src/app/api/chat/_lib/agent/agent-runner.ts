@@ -95,7 +95,13 @@ import {
   extractUserPrompt,
 } from './evaluator';
 import { normalizeUsage } from '@/lib/ai-usage';
-import type { ChatStreamTerminalEvent, WireMessage } from '@repo/shared';
+import type {
+  ChatStreamEvidenceGap,
+  ChatStreamRetrievalResultEvent,
+  ChatStreamRetrievalUsage,
+  ChatStreamTerminalEvent,
+  WireMessage,
+} from '@repo/shared';
 import { encodeSseEvent } from '../sse';
 import { buildChatBlockedText, detectChatSensitiveTopic } from '../chat-safety';
 import { resolveChatStreamUsage } from '../chat-usage';
@@ -117,7 +123,7 @@ import {
   AGENT_SUMMARY_OUTPUT_LIMIT,
   resolveDecisionStepOutputLimit,
 } from './agent-config';
-import { isZodParameters, type ToolRegistry } from '@/lib/agent/registry';
+import { isZodParameters, type AuthorizedKnowledgeScope, type ToolRegistry } from '@/lib/agent/registry';
 import { formatMentionedToolsPrompt } from '@/lib/agent/tool-mentions';
 import { prisma } from '@repo/db';
 import { resolveConnectorDocBody } from '@/lib/connectors/source-body';
@@ -192,6 +198,8 @@ export interface AgentRunOptions {
   researchFollowUpPatchInPlace?: boolean;
   /** 审批凭证绑定的会话范围（AGENT-HITL-ACTION / ADR-0041），缺省为空串 */
   approvalScope?: string;
+  /** 会话授权知识检索边界（工单 17 / ADR-0105） */
+  authorizedKnowledgeScope?: AuthorizedKnowledgeScope;
   /**
    * 已验签的审批恢复调用（ADR-0041 §3）：编排器在首轮决策前直接执行这一次被批准的调用，
    * 并把「调用 + 结果」合成一对工具消息注入上下文，模型据此继续，不重新决策。
@@ -401,11 +409,73 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       // 单次 Agent 运行共享同一消息级证据编号登记表（工单 10）
       const evidenceRegistry = new MessageEvidenceRegistry();
 
+      // 累计检索用量与缺证标志（工单 17）
+      let aggregatedRetrievalUsage: ChatStreamRetrievalUsage | undefined;
+      let aggregatedEvidenceGap: ChatStreamEvidenceGap | undefined;
+
+      const handleRetrievalResult = (event: ChatStreamRetrievalResultEvent) => {
+        const sanitizedCitations = sanitizeCitationRecord(event.citations);
+        const safeEvent: ChatStreamRetrievalResultEvent = {
+          ...event,
+          ...(sanitizedCitations ? { citations: sanitizedCitations } : { citations: undefined }),
+        };
+        if (!sanitizedCitations) {
+          delete safeEvent.citations;
+        }
+        // 汇总跨工具调用的检索用量
+        if (safeEvent.retrievalUsage) {
+          aggregatedRetrievalUsage = {
+            embeddingCalls:
+              (aggregatedRetrievalUsage?.embeddingCalls ?? 0) +
+              safeEvent.retrievalUsage.embeddingCalls,
+            rerankCalls:
+              (aggregatedRetrievalUsage?.rerankCalls ?? 0) + safeEvent.retrievalUsage.rerankCalls,
+            queriedKnowledgeBaseCount: Math.max(
+              aggregatedRetrievalUsage?.queriedKnowledgeBaseCount ?? 0,
+              safeEvent.retrievalUsage.queriedKnowledgeBaseCount
+            ),
+            durationMs:
+              (aggregatedRetrievalUsage?.durationMs ?? 0) + safeEvent.retrievalUsage.durationMs,
+            generationBilled: true,
+          };
+        }
+        // 任意分库失败或范围失效均标记缺证（独立于生成终态）
+        const failedKbs = safeEvent.perKnowledgeBase.filter(
+          (kb) =>
+            kb.status === 'partial_failed' ||
+            kb.status === 'all_failed' ||
+            kb.status === 'scope_invalid'
+        );
+        if (
+          failedKbs.length > 0 ||
+          safeEvent.overallStatus === 'partial_failed' ||
+          safeEvent.overallStatus === 'all_failed'
+        ) {
+          const names = failedKbs.map((kb) => kb.knowledgeBaseName ?? kb.knowledgeBaseId);
+          aggregatedEvidenceGap = {
+            partial: true,
+            ...(names.length > 0
+              ? { missingSummary: `以下知识库未完成核实：${Array.from(new Set(names)).join('、')}` }
+              : { missingSummary: '部分知识库检索失败' }),
+          };
+        }
+        controller.enqueue(encodeSseEvent(safeEvent));
+      };
+
       // 工具执行管道：本请求全部工具治理的唯一归属（去重 / 三重上限 / 连败熔断 /
       // 时间预算 / 合规二道检查 / 重试引导，见 ADR-0008）
       const pipeline = createToolExecutionPipeline({
         registry,
-        ctx: { userId: options.userId, signal, errorId, evidenceRegistry },
+        ctx: {
+          userId: options.userId,
+          signal,
+          errorId,
+          evidenceRegistry,
+          ...(options.authorizedKnowledgeScope
+            ? { authorizedKnowledgeScope: options.authorizedKnowledgeScope }
+            : {}),
+          onRetrievalResult: handleRetrievalResult,
+        },
         limits: {
           maxTotalCalls: effectiveMaxToolCallsTotal,
           maxCallsPerRound: AGENT_MAX_TOOL_CALLS_PER_ROUND,
@@ -545,6 +615,8 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
           ...(payload.reason ? { reason: payload.reason } : {}),
           ...(payload.terminalOutcome ? { terminalOutcome: payload.terminalOutcome } : {}),
           ...(payload.errorMessage ? { errorMessage: payload.errorMessage } : {}),
+          ...(aggregatedRetrievalUsage ? { retrievalUsage: aggregatedRetrievalUsage } : {}),
+          ...(aggregatedEvidenceGap ? { evidenceGap: aggregatedEvidenceGap } : {}),
           evaluator: evaluatorMeta,
         };
       };

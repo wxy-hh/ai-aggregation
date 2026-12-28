@@ -23,6 +23,7 @@ import {
   type ArtifactContextRequest,
   type DerivationMetadata,
   type ChatStreamEvidenceGap,
+  type ChatStreamRetrievalUsage,
   type ChatStreamScopeConfirmationRequiredEvent,
   type ChatStreamScopeStatusEvent,
   type ChatStreamUsage,
@@ -67,6 +68,7 @@ import {
   projectFinalizeStreamingMessage,
   projectToolCall,
   projectToolResult,
+  projectRetrievalResult,
   projectAgentNote,
   projectArtifactStart,
   projectAssociateArtifact,
@@ -395,6 +397,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
   reasoningTimingState.delete(assistantId);
 
   let streamUsage: ChatStreamUsage | undefined;
+  let streamRetrievalUsage: ChatStreamRetrievalUsage | undefined;
   let streamTerminalOutcome: 'success' | 'partial' | undefined;
   let streamSourceProof: HistorySourceProof | undefined;
   let streamEvidenceGap: ChatStreamEvidenceGap | undefined;
@@ -616,6 +619,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
             ...(latest?.reasoning !== undefined ? { latestReasoning: latest.reasoning } : {}),
             ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
             ...(finalUsage ? { usage: finalUsage } : {}),
+            ...(streamRetrievalUsage ? { retrievalUsage: streamRetrievalUsage } : {}),
             ...(streamSourceProof ? { sourceProof: streamSourceProof, provenanceStatus: 'verified' as const } : {}),
             ...(finalEvidenceGap ? { evidenceGap: finalEvidenceGap } : {}),
             planStatus,
@@ -762,6 +766,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
         content = '';
         noteConsumed = 0;
         streamUsage = undefined;
+        streamRetrievalUsage = undefined;
         streamTerminalOutcome = undefined;
         streamSourceProof = undefined;
         streamEvidenceGap = undefined;
@@ -779,6 +784,8 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
           artifactIds: [],
           citations: undefined,
           usage: undefined,
+          retrievalResult: undefined,
+          retrievalUsage: undefined,
           sourceProof: undefined,
           provenanceStatus: undefined,
           evidenceGap: undefined,
@@ -812,13 +819,22 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     onScopeStatus: (event) => {
       config.onScopeStatus?.(event);
     },
-    onDone: (usage, outcome, sourceProof, evidenceGap) => {
+    onRetrievalResult: (event) => {
+      if (event.retrievalUsage) {
+        streamRetrievalUsage = event.retrievalUsage;
+      }
+      projectAndPersist((msgs) => projectRetrievalResult(msgs, assistantId, event));
+    },
+    onDone: (usage, outcome, sourceProof, evidenceGap, retrievalUsage) => {
       streamUsage = usage;
       streamTerminalOutcome = outcome;
       streamSourceProof = sourceProof;
       streamEvidenceGap = evidenceGap;
+      if (retrievalUsage !== undefined) {
+        streamRetrievalUsage = retrievalUsage;
+      }
       fastForwarding = false;
-      // 记账 usage、来源凭据、缺证限制与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
+      // 记账 usage、检索用量、来源凭据、缺证限制与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
     },
   };
 

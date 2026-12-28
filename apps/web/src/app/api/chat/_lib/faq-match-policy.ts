@@ -7,6 +7,7 @@ import {
 
 export interface FaqKnowledgeBaseFact {
   id: string;
+  name?: string;
   updatedAt: Date;
   status: 'active' | string;
 }
@@ -105,18 +106,21 @@ export type KnowledgeFaqMatchDecision =
   | {
       kind: 'short-circuit';
       faq: KnowledgeFaqMatchFact;
+      queriedKnowledgeBases?: Array<{ id: string; name?: string }>;
       competingFaqs?: KnowledgeFaqMatchFact[];
       skippedFaqs?: SkippedFaqCandidate[];
     }
   | {
       kind: 'ground-truth';
       faq: KnowledgeFaqMatchFact;
+      queriedKnowledgeBases?: Array<{ id: string; name?: string }>;
       competingFaqs?: KnowledgeFaqMatchFact[];
       skippedFaqs?: SkippedFaqCandidate[];
     }
   | {
       kind: 'no-match';
       reason: NoMatchReason;
+      queriedKnowledgeBases?: Array<{ id: string; name?: string }>;
       competingFaqs?: KnowledgeFaqMatchFact[];
       skippedFaqs?: SkippedFaqCandidate[];
     };
@@ -208,19 +212,25 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
 
     try {
       let knowledgeBaseIds: string[];
+      let queriedKnowledgeBases: Array<{ id: string; name?: string }> = [];
       const explicitId = input.knowledgeBaseId?.trim();
       if (explicitId) {
         if (!(await deps.validateKnowledgeBase(input.userId, explicitId))) {
           return noMatch('access-denied');
         }
         knowledgeBaseIds = [explicitId];
+        queriedKnowledgeBases = [{ id: explicitId }];
       } else {
         const bases = await deps.findActiveKnowledgeBases(input.userId, 3);
-        knowledgeBaseIds = bases
+        const selectedBases = bases
           .filter((base) => base.status === 'active')
           .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
-          .slice(0, 3)
-          .map((base) => base.id);
+          .slice(0, 3);
+        knowledgeBaseIds = selectedBases.map((base) => base.id);
+        queriedKnowledgeBases = selectedBases.map((base) => ({
+          id: base.id,
+          ...(base.name ? { name: base.name } : {}),
+        }));
       }
 
       if (knowledgeBaseIds.length === 0) return noMatch('no-scope');
@@ -274,9 +284,12 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
 
       const best = candidates[0];
       if (!best) {
-        return skippedFaqs.length > 0
-          ? { kind: 'no-match', reason: 'no-candidate', skippedFaqs }
-          : noMatch('no-candidate');
+        return {
+          kind: 'no-match',
+          reason: 'no-candidate',
+          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+          ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        };
       }
 
       // 直出形态用短路阈值；口径注入形态用权威口径阈值（ADR-0055 §2）
@@ -287,9 +300,12 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
 
       const qualifying = candidates.filter((candidate) => candidate.similarity >= threshold);
       if (qualifying.length === 0) {
-        return skippedFaqs.length > 0
-          ? { kind: 'no-match', reason: 'below-threshold', skippedFaqs }
-          : noMatch('below-threshold');
+        return {
+          kind: 'no-match',
+          reason: 'below-threshold',
+          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+          ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        };
       }
 
       // 冲突检测覆盖全部达标合格候选（绝不只保留最高分，ADR-0105）
@@ -315,6 +331,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
           return {
             kind: 'no-match',
             reason: 'competing-conflict',
+            ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
             competingFaqs,
             ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
           };
@@ -323,6 +340,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
           {
             kind: 'short-circuit',
             faq: toFact(best),
+            ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
             ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
           },
           shouldRecordHit
@@ -333,6 +351,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
         {
           kind: 'ground-truth',
           faq: toFact(best),
+          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
           ...(competingFaqs ? { competingFaqs } : {}),
           ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
         },

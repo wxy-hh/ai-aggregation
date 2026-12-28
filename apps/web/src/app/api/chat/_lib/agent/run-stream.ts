@@ -43,6 +43,47 @@ function sanitizeReplayPayload(
   payload: Record<string, unknown>,
   options?: ReplaySanitizeOptions
 ): { ok: true; value: Record<string, unknown> } | { ok: false; reason: string } {
+  // 针对 retrieval_result 事件做专属重放安全校验（工单 17 / ADR-0106）
+  if (payload.type === 'retrieval_result') {
+    const nextPayload: Record<string, unknown> = { ...payload };
+    if (payload.citations !== undefined) {
+      if (!isPlainRecord(payload.citations)) {
+        return { ok: false, reason: 'UNSAFE_CITATIONS_SHAPE' };
+      }
+      const sanitizedRecord = sanitizeCitationRecord(payload.citations);
+      const filtered: Record<number, CitationAnchor> = {};
+      let keptCount = 0;
+      if (sanitizedRecord) {
+        for (const [key, anchor] of Object.entries(sanitizedRecord)) {
+          const idx = Number(key);
+          if (!Number.isInteger(idx) || idx < 0) continue;
+          if (options?.isSourceActive && !options.isSourceActive(anchor)) {
+            continue;
+          }
+          filtered[idx] = anchor;
+          keptCount += 1;
+        }
+      }
+      if (keptCount > 0) {
+        nextPayload.citations = filtered;
+      } else {
+        delete nextPayload.citations;
+      }
+    }
+    if (Array.isArray(payload.perKnowledgeBase)) {
+      nextPayload.perKnowledgeBase = payload.perKnowledgeBase.map((item) => {
+        if (!isPlainRecord(item)) return item;
+        const cleaned = { ...item };
+        delete cleaned.snippet;
+        delete cleaned.content;
+        delete cleaned.rawText;
+        delete cleaned.excerpt;
+        return cleaned;
+      });
+    }
+    return { ok: true, value: nextPayload };
+  }
+
   // 检查顶层 citations 字段是否损坏（非对象即无法安全剥离）
   if (payload.citations !== undefined) {
     if (!isPlainRecord(payload.citations)) {

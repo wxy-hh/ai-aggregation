@@ -1175,4 +1175,41 @@ describe('consumeChatResponse 范围确认与状态事件（工单 15）', () =>
     expect(onScopeConfirmationRequired).toHaveBeenCalledWith(confirmEvent);
     expect(onDone).toHaveBeenCalledTimes(1);
   });
+
+  it('consumeChatResponse 正确派发 retrieval_result 并通过 onDone 第 5 参数透传 retrievalUsage（工单 17）', async () => {
+    const retrievalUsage = {
+      embeddingCalls: 1,
+      rerankCalls: 1,
+      queriedKnowledgeBaseCount: 2,
+      durationMs: 95,
+      generationBilled: false,
+    };
+    const retrievalEvent = {
+      type: 'retrieval_result' as const,
+      scopeMode: 'explicit' as const,
+      requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+      actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' as const }],
+      overallStatus: 'ok' as const,
+      statusLabel: '已完成检索',
+      perKnowledgeBase: [],
+      retrievalUsage,
+    };
+    const res = sseResponse([
+      `data: ${JSON.stringify(retrievalEvent)}\n\n`,
+      `data: ${JSON.stringify({ type: 'stream_end', outcome: 'success', retrievalUsage })}\n\n`,
+    ]);
+    const onRetrievalResult = vi.fn();
+    const onDone = vi.fn();
+
+    await expect(
+      consumeChatResponse(res, {
+        onChunk: vi.fn(),
+        onRetrievalResult,
+        onDone,
+      })
+    ).resolves.toBeUndefined();
+
+    expect(onRetrievalResult).toHaveBeenCalledWith(retrievalEvent);
+    expect(onDone).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, retrievalUsage);
+  });
 });

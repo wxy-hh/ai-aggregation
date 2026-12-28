@@ -1,0 +1,452 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createChatHandler } from './chat-handler';
+import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
+import { encodeSseEvent } from './sse';
+import { createKnowledgeFaqMatchPolicy, type KnowledgeFaqPolicyDeps } from './faq-match-policy';
+import {
+  resetScopeConfirmationStore,
+  type KnowledgeScopeGateDeps,
+} from '@/lib/chat/knowledge-scope-gate';
+import type { ChatContext, ChatProviderAdapter } from './types';
+import type { ProviderName } from '@repo/providers';
+import type { ScopedKnowledgeRetrievalOutput } from '@/lib/rag/scoped-retrieval-executor';
+
+const { currentUserMock, rateLimiterMock, quotaSessionReserveMock } = vi.hoisted(() => ({
+  currentUserMock: vi.fn(),
+  rateLimiterMock: { check: vi.fn() },
+  quotaSessionReserveMock: vi.fn(),
+}));
+
+vi.mock('@/lib/auth/get-current-user', () => ({
+  getCurrentUser: currentUserMock,
+}));
+
+vi.mock('@repo/redis', () => ({
+  getRateLimiter: () => rateLimiterMock,
+}));
+
+vi.mock('@/lib/billing/quota-session', () => ({
+  QuotaSession: {
+    reserve: quotaSessionReserveMock,
+  },
+}));
+
+vi.mock('@repo/db', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@repo/db')>();
+  return {
+    ...actual,
+    registerKnowledgeSourceDependencies: vi.fn(async () => {}),
+  };
+});
+
+function postJson(body: Record<string, unknown>) {
+  return new Request('http://localhost/api/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+function parseSseFrames(raw: string): Array<Record<string, unknown>> {
+  return raw
+    .split('\n\n')
+    .map((block) => block.trim())
+    .filter((block) => block.startsWith('data:'))
+    .map((block) => JSON.parse(block.slice(5).trimStart()) as Record<string, unknown>);
+}
+
+function makeScopedOutput(
+  overrides: Partial<ScopedKnowledgeRetrievalOutput> = {}
+): ScopedKnowledgeRetrievalOutput {
+  return {
+    overallStatus: 'ok',
+    perKnowledgeBase: [
+      {
+        knowledgeBaseId: 'kb-1',
+        knowledgeBaseName: '报销制度库',
+        status: 'ok',
+        degradationReasons: [],
+        relaxedInferredFilter: false,
+        denseCandidateCount: 2,
+        lexicalCandidateCount: 2,
+        returnedChunkCount: 1,
+        eligibleFaqs: [],
+        skippedFaqs: [],
+        durationMs: 30,
+      },
+    ],
+    perKnowledgeBaseResults: {},
+    chunks: [
+      {
+        chunkId: 'chk-1',
+        documentId: 'doc-1',
+        documentName: '2026差旅规范.md',
+        documentVersion: 2,
+        content: '一线城市住宿上限为每晚 600 元。',
+        contentSegmented: '一线城市 住宿 上限 600 元',
+        score: 0.92,
+        denseRank: 1,
+        lexicalRank: 1,
+        citationAnchor: {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentName: '2026差旅规范.md',
+          documentVersion: 2,
+          pageNumber: 3,
+          headingPath: '2. 住宿',
+          chunkIndex: 1,
+          snippet: '必须剥离的快照',
+        },
+      },
+    ],
+    eligibleFaqs: [],
+    skippedFaqs: [],
+    hasCompetingFaqs: false,
+    ...overrides,
+  };
+}
+
+describe('chat-handler 工单 17：普通单聊三适配器按范围查证与费用边界', () => {
+  let adapterStreamByProvider: Record<
+    ProviderName,
+    ReturnType<typeof vi.fn<(ctx: ChatContext) => Promise<ReadableStream<Uint8Array>>>>
+  >;
+  let fakeSession: ReturnType<typeof createFakeQuotaSession>;
+  let scopeGateDeps: KnowledgeScopeGateDeps;
+  let scopedRetrievalMock: ReturnType<typeof vi.fn>;
+  let incrementHitMock: ReturnType<typeof vi.fn>;
+  let faqPolicyDeps: KnowledgeFaqPolicyDeps;
+  let handler: ReturnType<typeof createChatHandler>;
+
+  beforeEach(() => {
+    resetScopeConfirmationStore();
+    vi.clearAllMocks();
+    currentUserMock.mockResolvedValue({ id: 'test-user-id', role: 'user' });
+    rateLimiterMock.check.mockResolvedValue({
+      allowed: true,
+      remaining: 60,
+      reset: Date.now() + 60000,
+    });
+    fakeSession = createFakeQuotaSession({ outputLimit: 2048 });
+    quotaSessionReserveMock.mockResolvedValue(fakeSession);
+    scopeGateDeps = {
+      listUserKnowledgeBases: vi.fn(async () => [
+        { id: 'kb-1', name: '报销制度库', status: 'active' },
+        { id: 'kb-2', name: '人事政策库', status: 'active' },
+      ]),
+      findKnowledgeBaseById: vi.fn(async (id: string) => {
+        if (id === 'kb-1') {
+          return { id: 'kb-1', userId: 'test-user-id', name: '报销制度库', status: 'active' };
+        }
+        if (id === 'kb-2') {
+          return { id: 'kb-2', userId: 'test-user-id', name: '人事政策库', status: 'active' };
+        }
+        return null;
+      }),
+      findDocumentById: vi.fn(async () => null),
+    };
+    scopedRetrievalMock = vi.fn(async () => makeScopedOutput());
+    incrementHitMock = vi.fn(async () => {});
+    faqPolicyDeps = {
+      findActiveKnowledgeBases: vi.fn(async () => [
+        {
+          id: 'kb-1',
+          name: '报销制度库',
+          updatedAt: new Date('2026-01-03T00:00:00.000Z'),
+          status: 'active',
+        },
+      ]),
+      validateKnowledgeBase: vi.fn(async () => true),
+      embedQuery: vi.fn(async () => [1, 0]),
+      findCandidates: vi.fn(async () => [
+        {
+          faqId: 'faq-1',
+          knowledgeBaseId: 'kb-1',
+          userId: 'test-user-id',
+          question: '如何申请退款？',
+          answer: '在订单中心提交退款申请。',
+          matchedQuestionText: '如何申请退款？',
+          similarity: 0.96,
+          enabled: true,
+          knowledgeBaseUpdatedAt: new Date('2026-01-03T00:00:00.000Z'),
+        },
+      ]),
+      incrementHitCount: vi.fn(async () => {}),
+      warn: vi.fn(),
+    };
+
+    const makeAdapterFn = (name: ProviderName) =>
+      vi.fn(async (ctx: ChatContext) => {
+        return new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const text = `${name} 基于资料回答 [^1]`;
+            controller.enqueue(encodeSseEvent({ type: 'text-delta', text }));
+            const terminal = await ctx.onFinish({
+              outcome: 'success',
+              usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30, estimated: false },
+              displayUsage: { inputTokens: 20, outputTokens: 10, totalTokens: 30, estimated: false },
+              outputText: text,
+            });
+            controller.enqueue(encodeSseEvent(terminal));
+            controller.close();
+          },
+        });
+      });
+
+    adapterStreamByProvider = {
+      xunfei: makeAdapterFn('xunfei'),
+      doubao: makeAdapterFn('doubao'),
+      deepseek: makeAdapterFn('deepseek'),
+    };
+
+    handler = createChatHandler({
+      getAdapter: (provider: ProviderName): ChatProviderAdapter => ({
+        stream: (ctx) => adapterStreamByProvider[provider](ctx),
+      }),
+      faqMatchPolicy: createKnowledgeFaqMatchPolicy(faqPolicyDeps),
+      scopeGateDeps,
+      scopedRetrievalFn: scopedRetrievalMock as never,
+      incrementFaqHitCountFn: incrementHitMock as never,
+    });
+  });
+
+  it.each<ProviderName>(['xunfei', 'doubao', 'deepseek'])(
+    '%s 在显式范围内保持当前模型、注入绑定证据并输出无原文副本的 retrieval_result',
+    async (provider) => {
+      const response = await handler(
+        postJson({
+          messages: [{ role: 'user', content: '一线城市住宿上限是多少？' }],
+          provider,
+          conversationId: `conv-${provider}`,
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        })
+      );
+
+      const frames = parseSseFrames(await response.text());
+      expect(response.status).toBe(200);
+      expect(adapterStreamByProvider[provider]).toHaveBeenCalledTimes(1);
+      const passedCtx = adapterStreamByProvider[provider].mock.calls[0]?.[0];
+      expect(passedCtx?.provider).toBe(provider);
+      expect(passedCtx?.messages[0]?.role).toBe('system');
+      expect(passedCtx?.messages[0]?.content).toContain('一线城市住宿上限为每晚 600 元');
+
+      const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
+      expect(retrievalFrame).toBeDefined();
+      expect(retrievalFrame?.scopeMode).toBe('explicit');
+      expect(retrievalFrame?.overallStatus).toBe('ok');
+      expect(
+        (retrievalFrame?.citations as Record<string, Record<string, unknown>>)?.['1']
+      ).not.toHaveProperty('snippet');
+
+      const endFrame = frames.find((f) => f.type === 'stream_end');
+      expect(endFrame?.outcome).toBe('success');
+      expect((endFrame?.retrievalUsage as Record<string, unknown>)?.generationBilled).toBe(true);
+    }
+  );
+
+  it('自动范围命中 FAQ 时免生成直出，展示实际查询库名且 generationBilled=false', async () => {
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '如何申请退款？' }],
+        provider: 'xunfei',
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(adapterStreamByProvider.xunfei).not.toHaveBeenCalled();
+    const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
+    expect(retrievalFrame?.scopeMode).toBe('auto');
+    expect(retrievalFrame?.actualKnowledgeBases).toEqual([
+      { id: 'kb-1', name: '报销制度库', source: 'auto_faq' },
+    ]);
+    expect((retrievalFrame?.retrievalUsage as Record<string, unknown>)?.generationBilled).toBe(
+      false
+    );
+    expect(frames.some((f) => f.type === 'text-delta' && String(f.text).includes('官方标准口径答复'))).toBe(true);
+    const endFrame = frames.find((f) => f.type === 'stream_end');
+    expect(endFrame?.usage).toBeUndefined();
+    expect((endFrame?.retrievalUsage as Record<string, unknown>)?.generationBilled).toBe(false);
+  });
+
+  it('显式范围零切片唯一高置信 FAQ 免生成直出，提示未找到正文佐证并递增 hitCount', async () => {
+    scopedRetrievalMock.mockResolvedValueOnce(
+      makeScopedOutput({
+        chunks: [],
+        eligibleFaqs: [
+          {
+            faqId: 'faq-exp-1',
+            knowledgeBaseId: 'kb-1',
+            question: '报销周期多久？',
+            answer: '提交后 5 个工作日内到账。',
+            matchedQuestionText: '报销周期多久？',
+            similarity: 0.96,
+            isIndependent: true,
+          },
+        ],
+        perKnowledgeBase: [
+          {
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '报销制度库',
+            status: 'ok',
+            degradationReasons: [],
+            relaxedInferredFilter: false,
+            denseCandidateCount: 0,
+            lexicalCandidateCount: 0,
+            returnedChunkCount: 0,
+            eligibleFaqs: [
+              {
+                faqId: 'faq-exp-1',
+                knowledgeBaseId: 'kb-1',
+                question: '报销周期多久？',
+                answer: '提交后 5 个工作日内到账。',
+                matchedQuestionText: '报销周期多久？',
+                similarity: 0.96,
+                isIndependent: true,
+              },
+            ],
+            skippedFaqs: [],
+            durationMs: 18,
+          },
+        ],
+      })
+    );
+
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '报销周期多久？' }],
+        provider: 'deepseek',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(adapterStreamByProvider.deepseek).not.toHaveBeenCalled();
+    expect(incrementHitMock).toHaveBeenCalledWith('faq-exp-1');
+    const textDelta = frames.find((f) => f.type === 'text-delta');
+    expect(String(textDelta?.text)).toContain('本轮未找到文档正文佐证');
+    expect(String(textDelta?.text)).not.toContain('[^1]');
+  });
+
+  it('跳过一轮先发 scope_status 再发 retrieval_result(not_queried)，下轮恢复正常检索', async () => {
+    const skippedResp = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '一线城市住宿上限是多少？' }],
+        provider: 'xunfei',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        skipKnowledgeRetrieval: true,
+      })
+    );
+    const skippedFrames = parseSseFrames(await skippedResp.text());
+    expect(skippedFrames[0]).toEqual({
+      type: 'scope_status',
+      skipped: true,
+      label: '本轮未检索',
+    });
+    expect(skippedFrames[1]).toMatchObject({
+      type: 'retrieval_result',
+      scopeMode: 'skipped',
+      overallStatus: 'not_queried',
+    });
+    expect(scopedRetrievalMock).not.toHaveBeenCalled();
+
+    // 下一轮不带 skipKnowledgeRetrieval 即恢复检索
+    const nextResp = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '一线城市住宿上限是多少？' }],
+        provider: 'xunfei',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      })
+    );
+    const nextFrames = parseSseFrames(await nextResp.text());
+    expect(scopedRetrievalMock).toHaveBeenCalledTimes(1);
+    expect(nextFrames.find((f) => f.type === 'retrieval_result')?.overallStatus).toBe('ok');
+  });
+
+  it('无法遵守明确限制（空值返回 scope_invalid，非法操作符 $regex 返回 400）且均不预留额度不扩搜', async () => {
+    const emptyResp = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '查一下标准' }],
+        provider: 'xunfei',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        explicitConditions: [{ key: 'department', value: '   ', source: 'ui_explicit' }],
+      })
+    );
+
+    const frames = parseSseFrames(await emptyResp.text());
+    expect(emptyResp.status).toBe(200);
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(scopedRetrievalMock).not.toHaveBeenCalled();
+    const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
+    expect(retrievalFrame?.overallStatus).toBe('scope_invalid');
+    expect(String(retrievalFrame?.cannotComplyNotice)).toContain('无法遵守');
+
+    const regexResp = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '查一下标准' }],
+        provider: 'xunfei',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        explicitConditions: [{ key: 'department', value: { $regex: '^研发' }, source: 'ui_explicit' }],
+      })
+    );
+    expect(regexResp.status).toBe(400);
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(scopedRetrievalMock).not.toHaveBeenCalled();
+  });
+
+  it('部分库失败时 retrieval_result=partial_failed 且 stream_end.evidenceGap.partial=true，与回答完成态分离', async () => {
+    scopedRetrievalMock.mockResolvedValueOnce(
+      makeScopedOutput({
+        overallStatus: 'partial_failed',
+        perKnowledgeBase: [
+          {
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '报销制度库',
+            status: 'ok',
+            degradationReasons: [],
+            relaxedInferredFilter: false,
+            denseCandidateCount: 2,
+            lexicalCandidateCount: 1,
+            returnedChunkCount: 1,
+            eligibleFaqs: [],
+            skippedFaqs: [],
+            durationMs: 25,
+          },
+          {
+            knowledgeBaseId: 'kb-2',
+            knowledgeBaseName: '人事政策库',
+            status: 'all_failed',
+            errorReason: '检索超时',
+            degradationReasons: [],
+            relaxedInferredFilter: false,
+            denseCandidateCount: 0,
+            lexicalCandidateCount: 0,
+            returnedChunkCount: 0,
+            eligibleFaqs: [],
+            skippedFaqs: [],
+            durationMs: 30,
+          },
+        ],
+      })
+    );
+
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '差旅与请假规则' }],
+        provider: 'doubao',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1', 'kb-2'] },
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
+    expect(retrievalFrame?.overallStatus).toBe('partial_failed');
+    const endFrame = frames.find((f) => f.type === 'stream_end');
+    expect(endFrame?.outcome).toBe('success');
+    expect((endFrame?.evidenceGap as Record<string, unknown>)?.partial).toBe(true);
+    expect(String((endFrame?.evidenceGap as Record<string, unknown>)?.missingSummary)).toContain(
+      '人事政策库'
+    );
+  });
+});

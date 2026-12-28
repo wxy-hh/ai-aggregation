@@ -13,9 +13,36 @@ import {
   parseHistorySourceProof,
   sanitizeCitationRecord,
   stripToolCallCitationSnapshots,
+  type ChatStreamRetrievalResultEvent,
   type ToolCallRecord,
 } from '@repo/shared';
 import type { ArchivedMessage, Message, MessageProvenanceStatus } from '@/types/chat-message';
+
+/** 清理检索结果事件中的引用原文副本（不可变） */
+function sanitizeRetrievalResult(
+  result: ChatStreamRetrievalResultEvent | undefined
+): ChatStreamRetrievalResultEvent | undefined {
+  if (!result || typeof result !== 'object') return undefined;
+  const sanitizedCitations = sanitizeCitationRecord(result.citations);
+  const next: ChatStreamRetrievalResultEvent = {
+    ...result,
+    ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
+  };
+  if (!sanitizedCitations) {
+    delete next.citations;
+  }
+  if (Array.isArray(result.perKnowledgeBase)) {
+    next.perKnowledgeBase = result.perKnowledgeBase.map((fact) => {
+      const cleaned = { ...fact } as Record<string, unknown>;
+      delete cleaned.snippet;
+      delete cleaned.content;
+      delete cleaned.rawText;
+      delete cleaned.excerpt;
+      return cleaned as unknown as ChatStreamRetrievalResultEvent['perKnowledgeBase'][number];
+    });
+  }
+  return next;
+}
 
 /** 检查工具调用记录中是否存在 knowledge_search 查库痕迹 */
 function hasKnowledgeSearchTrace(toolCalls: ToolCallRecord[] | undefined): boolean {
@@ -52,6 +79,7 @@ export function toLocalSnapshot(messages: Message[]): Message[] {
       : undefined;
     const sourceProof =
       message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
+    const retrievalResult = sanitizeRetrievalResult(message.retrievalResult);
     const provenanceStatus = resolveProvenanceStatus({
       role: message.role,
       existingStatus: message.provenanceStatus,
@@ -67,6 +95,8 @@ export function toLocalSnapshot(messages: Message[]): Message[] {
       ...(message.citations !== undefined && !sanitizedCitations ? { citations: undefined } : {}),
       ...(sourceProof ? { sourceProof } : {}),
       ...(message.sourceProof !== undefined && !sourceProof ? { sourceProof: undefined } : {}),
+      ...(retrievalResult ? { retrievalResult } : {}),
+      ...(message.retrievalResult !== undefined && !retrievalResult ? { retrievalResult: undefined } : {}),
       ...(provenanceStatus ? { provenanceStatus } : {}),
     };
   });
@@ -83,6 +113,7 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
     : undefined;
   const sourceProof =
     message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
+  const retrievalResult = sanitizeRetrievalResult(message.retrievalResult);
   const provenanceStatus = resolveProvenanceStatus({
     role: message.role,
     existingStatus: message.provenanceStatus,
@@ -102,6 +133,7 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
     ...(message.approval ? { approval: message.approval } : {}),
     ...(toolAttachments?.length ? { attachments: toolAttachments } : {}),
     ...(sourceProof ? { sourceProof } : {}),
+    ...(retrievalResult ? { retrievalResult } : {}),
     ...(provenanceStatus ? { provenanceStatus } : {}),
   };
 }
@@ -118,6 +150,7 @@ export function fromArchivedMessage(message: ArchivedMessage, id: string): Messa
     : undefined;
   const sourceProof =
     message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
+  const retrievalResult = sanitizeRetrievalResult(message.retrievalResult);
   const provenanceStatus = resolveProvenanceStatus({
     role: message.role,
     existingStatus: message.provenanceStatus,
@@ -138,6 +171,7 @@ export function fromArchivedMessage(message: ArchivedMessage, id: string): Messa
     ...(message.approval ? { approval: message.approval } : {}),
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
     ...(sourceProof ? { sourceProof } : {}),
+    ...(retrievalResult ? { retrievalResult } : {}),
     ...(provenanceStatus ? { provenanceStatus } : {}),
   };
 }

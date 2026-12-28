@@ -16,10 +16,24 @@
  */
 
 import { z } from 'zod';
-import type { CitationAnchor } from '@repo/shared';
+import type {
+  ChatStreamRetrievalResultEvent,
+  CitationAnchor,
+  KnowledgeDocumentTarget,
+  MetadataFilterLoose,
+} from '@repo/shared';
 import type { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { validateMcpToolArguments } from './mcp/schema';
 export { ToolError } from './tool-error';
+
+/** 授权给 Agent 知识工具的会话检索边界（工单 17 / ADR-0105） */
+export interface AuthorizedKnowledgeScope {
+  mode: 'auto' | 'explicit' | 'skipped';
+  allowedKnowledgeBaseIds?: string[];
+  allowedDocumentTargets?: KnowledgeDocumentTarget[];
+  explicitFilter?: MetadataFilterLoose;
+  inferredFilter?: MetadataFilterLoose;
+}
 
 /** 工具执行上下文（由编排层注入） */
 export interface ToolExecutionContext {
@@ -32,6 +46,10 @@ export interface ToolExecutionContext {
   callId?: string;
   /** 消息级共享证据编号登记表（由 Agent 运行器创建并注入，工单 10） */
   evidenceRegistry?: MessageEvidenceRegistry;
+  /** 会话授权知识检索边界（显式模式下只允许收窄，严禁扩权，工单 17） */
+  authorizedKnowledgeScope?: AuthorizedKnowledgeScope;
+  /** 知识检索完成回调：发射无原文副本的分库检索结果事件（工单 17） */
+  onRetrievalResult?: (event: ChatStreamRetrievalResultEvent) => void;
 }
 
 /** 工具执行结果（服务端内部结构） */

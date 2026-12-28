@@ -393,3 +393,176 @@ describe('工单 15：scope_confirmation_required 与 scope_status 事件契约'
     ).toBeNull();
   });
 });
+
+describe('工单 17：retrieval_result 与 stream_end.retrievalUsage 事件契约', () => {
+  const validUsage = {
+    embeddingCalls: 1,
+    rerankCalls: 1,
+    queriedKnowledgeBaseCount: 2,
+    durationMs: 120,
+    generationBilled: true,
+  };
+
+  it('合法 retrieval_result 帧同源编解码并剥离引用原文副本与切片正文', () => {
+    const event = {
+      type: 'retrieval_result' as const,
+      scopeMode: 'explicit' as const,
+      requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+      actualKnowledgeBases: [
+        { id: 'kb-1', name: '财务库', source: 'explicit' as const },
+        { id: 'kb-2', name: '人事库', source: 'turn_once' as const },
+      ],
+      documentTargets: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 2 }],
+      overallStatus: 'partial_failed' as const,
+      statusLabel: '部分知识库检索失败',
+      perKnowledgeBase: [
+        {
+          knowledgeBaseId: 'kb-1',
+          knowledgeBaseName: '财务库',
+          status: 'ok' as const,
+          degradationReasons: ['重排超时已降级'],
+          explicitFilterApplied: { year: 2026 },
+          relaxedInferredFilter: false,
+          denseCandidateCount: 5,
+          lexicalCandidateCount: 3,
+          returnedChunkCount: 1,
+          eligibleFaqs: [
+            {
+              faqId: 'faq-1',
+              knowledgeBaseId: 'kb-1',
+              question: '差旅标准？',
+              similarity: 0.91,
+              adopted: false,
+            },
+          ],
+          skippedFaqs: [
+            {
+              faqId: 'faq-2',
+              knowledgeBaseId: 'kb-1',
+              question: '旧版标准？',
+              skipReason: '来源版本不一致',
+            },
+          ],
+          durationMs: 80,
+          snippet: '不得透传的切片副本',
+        },
+        {
+          knowledgeBaseId: 'kb-2',
+          knowledgeBaseName: '人事库',
+          status: 'all_failed' as const,
+          errorReason: '向量检索超时',
+          degradationReasons: [],
+          relaxedInferredFilter: false,
+          denseCandidateCount: 0,
+          lexicalCandidateCount: 0,
+          returnedChunkCount: 0,
+          eligibleFaqs: [],
+          skippedFaqs: [],
+          durationMs: 40,
+        },
+      ],
+      citations: {
+        1: {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentName: '财务规范',
+          documentVersion: 2,
+          pageNumber: 3,
+          headingPath: '2. 差旅',
+          chunkIndex: 1,
+          snippet: '必须剥离的原文快照',
+        },
+      },
+      adoptedFaqs: [
+        {
+          faqId: 'faq-1',
+          knowledgeBaseId: 'kb-1',
+          question: '差旅标准？',
+          similarity: 0.91,
+          adopted: true,
+        },
+      ],
+      hasCompetingFaqs: false,
+      degradationReasons: ['重排超时已降级'],
+      relaxationNotices: ['已放宽推断条件'],
+      retrievalUsage: validUsage,
+    };
+
+    const parsed = parseChatStreamEvent(JSON.parse(encodeChatStreamEvent(event).slice(6)));
+    expect(parsed).not.toBeNull();
+    expect(parsed?.type).toBe('retrieval_result');
+    if (parsed?.type !== 'retrieval_result') return;
+
+    // 原文副本必须被彻底剥离
+    expect(parsed.citations?.[1]).not.toHaveProperty('snippet');
+    expect(parsed.citations?.[1]).toMatchObject({
+      documentId: 'doc-1',
+      documentVersion: 2,
+      locatorStatus: 'verifiable',
+    });
+    expect(parsed.perKnowledgeBase[0]).not.toHaveProperty('snippet');
+    expect(parsed.retrievalUsage).toEqual(validUsage);
+    expect(isChatStreamTerminalEvent(parsed)).toBe(false);
+  });
+
+  it('非法 retrieval_result（非法 scopeMode、非法 overallStatus、缺失 statusLabel）被拒收', () => {
+    expect(
+      parseChatStreamEvent({
+        type: 'retrieval_result',
+        scopeMode: 'unknown',
+        requestedKnowledgeBaseIds: [],
+        actualKnowledgeBases: [],
+        overallStatus: 'empty',
+        statusLabel: '零命中',
+        perKnowledgeBase: [],
+      })
+    ).toBeNull();
+    expect(
+      parseChatStreamEvent({
+        type: 'retrieval_result',
+        scopeMode: 'auto',
+        requestedKnowledgeBaseIds: [],
+        actualKnowledgeBases: [],
+        overallStatus: 'broken',
+        statusLabel: '异常',
+        perKnowledgeBase: [],
+      })
+    ).toBeNull();
+    expect(
+      parseChatStreamEvent({
+        type: 'retrieval_result',
+        scopeMode: 'auto',
+        requestedKnowledgeBaseIds: [],
+        actualKnowledgeBases: [],
+        overallStatus: 'empty',
+        statusLabel: '',
+        perKnowledgeBase: [],
+      })
+    ).toBeNull();
+  });
+
+  it('stream_end.retrievalUsage 与生成 usage 分离并可同源编解码', () => {
+    const event = {
+      type: 'stream_end' as const,
+      outcome: 'success' as const,
+      retrievalUsage: {
+        embeddingCalls: 1,
+        rerankCalls: 0,
+        queriedKnowledgeBaseCount: 1,
+        durationMs: 35,
+        generationBilled: false,
+      },
+    };
+    const encoded = encodeChatStreamEvent(event);
+    expect(parseChatStreamEvent(JSON.parse(encoded.slice(6)))).toEqual(event);
+
+    // 非法 retrievalUsage 安全丢弃，不影响 stream_end 终态
+    expect(
+      parseChatStreamEvent({
+        type: 'stream_end',
+        outcome: 'success',
+        retrievalUsage: { embeddingCalls: -1, rerankCalls: 0, queriedKnowledgeBaseCount: 1, durationMs: 10, generationBilled: false },
+      })
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
+  });
+});

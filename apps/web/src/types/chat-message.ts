@@ -9,6 +9,8 @@ import type {
   AgentNote,
   AgentPlan,
   ChatStreamEvidenceGap,
+  ChatStreamRetrievalResultEvent,
+  ChatStreamRetrievalUsage,
   ChatStreamUsage,
   CitationAnchor,
   HistorySourceProof,
@@ -97,6 +99,10 @@ export interface Message {
   provenanceStatus?: MessageProvenanceStatus;
   // 证据缺口限制声明（工单 12）：可与 complete 或 incomplete 并存
   evidenceGap?: ChatStreamEvidenceGap;
+  // 检索结果与分库执行事实（工单 17）：不含任何切片正文或原文副本
+  retrievalResult?: ChatStreamRetrievalResultEvent;
+  // 检索用量统计（工单 17）：与模型生成用量 usage 明确分离
+  retrievalUsage?: ChatStreamRetrievalUsage;
 }
 
 /**
@@ -118,4 +124,6 @@ export interface ArchivedMessage {
   attachments?: Attachment[];
   sourceProof?: HistorySourceProof;
   provenanceStatus?: MessageProvenanceStatus;
+  /** 检索结果投影（工单 17；经 sanitizeCitationRecord 剥离原文副本） */
+  retrievalResult?: ChatStreamRetrievalResultEvent;
 }

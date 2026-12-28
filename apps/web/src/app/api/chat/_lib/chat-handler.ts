@@ -6,6 +6,8 @@
 
 import type { ProviderName } from '@repo/providers';
 import type {
+  ChatStreamEvent,
+  ChatStreamRetrievalResultEvent,
   ChatStreamTerminalEvent,
   HistorySourceLocator,
   HistorySourceProofMode,
@@ -28,9 +30,18 @@ import {
 import {
   createScopeGateSseStream,
   evaluateKnowledgeScopePreFlight,
-  prependScopeStatusToStream,
   type KnowledgeScopeGateDeps,
 } from '@/lib/chat/knowledge-scope-gate';
+import {
+  formatRetrievalStatusLabel,
+  prependChatStreamEvents,
+  resolveTurnConditions,
+  resolveTurnScopeTargets,
+  runOrdinaryChatScopedRetrieval,
+  type OrdinaryChatScopedRetrievalDeps,
+  type OrdinaryChatScopedRetrievalResult,
+} from '@/lib/chat/scoped-chat-retrieval';
+import type { AuthorizedKnowledgeScope } from '@/lib/agent/registry';
 import {
   AGENT_MODEL,
   AGENT_PROVIDER,
@@ -133,6 +144,14 @@ export interface ChatHandlerConfig {
    * 测试注入替身以隔离真实数据库查询。
    */
   scopeGateDeps?: KnowledgeScopeGateDeps;
+  /**
+   * 普通单聊显式范围分库检索执行器注入点（工单 17）。
+   */
+  scopedRetrievalFn?: OrdinaryChatScopedRetrievalDeps['executeScopedRetrievalFn'];
+  /**
+   * FAQ 命中计数递增注入点（工单 17）。
+   */
+  incrementFaqHitCountFn?: (faqId: string) => Promise<void>;
 }
 
 export function createChatHandler(config: ChatHandlerConfig) {
@@ -401,16 +420,267 @@ export function createChatHandler(config: ChatHandlerConfig) {
         scopePreFlight.status === 'skip_retrieval' ||
         scopePreFlight.skipPrivateKnowledge;
       const scopeStatusEvent = scopePreFlight.statusEvent;
+      const isSkipRetrievalExplicit = scopePreFlight.status === 'skip_retrieval';
+      const effectiveScopeForTurn =
+        scopePreFlight.status === 'proceed' ? scopePreFlight.effectiveScope : undefined;
+      const turnTargetForTurn =
+        scopePreFlight.status === 'proceed' ? scopePreFlight.turnTarget : undefined;
+      const relaxedExplicitForTurn =
+        scopePreFlight.status === 'proceed' ? scopePreFlight.relaxedExplicitConditions : false;
+      const preFlightCannotComplyNotice =
+        scopePreFlight.status === 'proceed' ? scopePreFlight.cannotComplyNotice : undefined;
+      const queryText = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '';
 
-      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027 / ADR-0055)
-      // 本轮不查或对比模式时直接跳过 FAQ 匹配；仍遵守下文的历史来源核验。
+      const prefixEvents: ChatStreamEvent[] = [];
+      if (scopeStatusEvent) {
+        prefixEvents.push(scopeStatusEvent);
+      }
+
+      // 构建不可遵守明确条件时的免预留提示流（绝不静默丢弃限制或扩大范围）
+      const buildCannotComplyResponse = async (
+        noticeText: string,
+        retrievalEvent: ChatStreamRetrievalResultEvent
+      ) => {
+        const terminal = await declareNoSettlementCompletion({
+          userId: user.id,
+          requestId,
+          errorId,
+          effectiveProvider,
+          modelName,
+          messages,
+          outputText: noticeText,
+          retrievalUsage: retrievalEvent.retrievalUsage,
+        });
+        const encoder = new TextEncoder();
+        const noticeStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'text-delta', text: noticeText })}\n\n`));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(terminal)}\n\n`));
+            controller.close();
+          },
+        });
+        return createSseResponse(prependChatStreamEvents(noticeStream, [...prefixEvents, retrievalEvent]));
+      };
+
+      // 前置检测到不支持的明确条件运算符/空值：在预留额度前立即阻断
+      if (preFlightCannotComplyNotice) {
+        const event: ChatStreamRetrievalResultEvent = {
+          type: 'retrieval_result',
+          scopeMode: effectiveScopeForTurn?.mode === 'explicit' ? 'explicit' : 'auto',
+          requestedKnowledgeBaseIds: effectiveScopeForTurn?.knowledgeBaseIds ?? [],
+          actualKnowledgeBases: [],
+          overallStatus: 'scope_invalid',
+          statusLabel: formatRetrievalStatusLabel('scope_invalid'),
+          perKnowledgeBase: [],
+          cannotComplyNotice: preFlightCannotComplyNotice,
+          retrievalUsage: {
+            embeddingCalls: 0,
+            rerankCalls: 0,
+            queriedKnowledgeBaseCount: 0,
+            durationMs: 0,
+            generationBilled: false,
+          },
+        };
+        return await buildCannotComplyResponse(preFlightCannotComplyNotice, event);
+      }
+
+      const hasExplicitScopeForOrdinaryChat =
+        !agent &&
+        chatScene !== 'compare' &&
+        !skipKnowledgeForTurn &&
+        (effectiveScopeForTurn?.mode === 'explicit' || Boolean(turnTargetForTurn));
+
+      // 计算传递至 Agent 的授权范围边界（供 knowledge_search / knowledge_outline 强制遵守）
+      let authorizedKnowledgeScope: AuthorizedKnowledgeScope | undefined;
+      if (agent) {
+        if (isSkipRetrievalExplicit) {
+          authorizedKnowledgeScope = { mode: 'skipped' };
+        } else if (effectiveScopeForTurn?.mode === 'explicit' || turnTargetForTurn) {
+          const resolvedTargets = resolveTurnScopeTargets({
+            effectiveScope: effectiveScopeForTurn,
+            turnTarget: turnTargetForTurn,
+          });
+          const resolvedConds = resolveTurnConditions({
+            query: queryText,
+            explicitConditions,
+            inferredConditions,
+            relaxedExplicitConditions: relaxedExplicitForTurn,
+          });
+          authorizedKnowledgeScope = {
+            mode: 'explicit',
+            allowedKnowledgeBaseIds: resolvedTargets.knowledgeBaseIds,
+            ...(resolvedTargets.documentTargets.length > 0
+              ? { allowedDocumentTargets: resolvedTargets.documentTargets }
+              : {}),
+            ...(resolvedConds.explicitFilter ? { explicitFilter: resolvedConds.explicitFilter } : {}),
+            ...(resolvedConds.inferredFilter ? { inferredFilter: resolvedConds.inferredFilter } : {}),
+          };
+        } else {
+          const resolvedConds = resolveTurnConditions({
+            query: queryText,
+            explicitConditions,
+            inferredConditions,
+            relaxedExplicitConditions: relaxedExplicitForTurn,
+          });
+          authorizedKnowledgeScope = {
+            mode: 'auto',
+            ...(resolvedConds.explicitFilter ? { explicitFilter: resolvedConds.explicitFilter } : {}),
+            ...(resolvedConds.inferredFilter ? { inferredFilter: resolvedConds.inferredFilter } : {}),
+          };
+        }
+      }
+
+      // 3.5 普通单聊显式范围查证（并行查询 FAQ 与正文切片，等待全部核对结果）
+      let scopedOrdinaryResult: OrdinaryChatScopedRetrievalResult | null = null;
+      if (hasExplicitScopeForOrdinaryChat) {
+        scopedOrdinaryResult = await runOrdinaryChatScopedRetrieval(
+          {
+            userId: user.id,
+            query: queryText,
+            messages,
+            effectiveScope: effectiveScopeForTurn,
+            turnTarget: turnTargetForTurn,
+            explicitConditions,
+            inferredConditions,
+            relaxedExplicitConditions: relaxedExplicitForTurn,
+          },
+          {
+            executeScopedRetrievalFn: config.scopedRetrievalFn,
+            incrementFaqHitCountFn: config.incrementFaqHitCountFn,
+          }
+        );
+
+        if (scopedOrdinaryResult.kind === 'cannot_comply') {
+          return await buildCannotComplyResponse(
+            scopedOrdinaryResult.noticeText,
+            scopedOrdinaryResult.retrievalEvent
+          );
+        }
+
+        if (scopedOrdinaryResult.kind === 'short_circuit') {
+          const faq = scopedOrdinaryResult.adoptedFaq;
+          const faqMessageId = `${requestId}-faq`;
+          const faqSourceProof = signHistorySourceProof({
+            userId: user.id,
+            conversationId,
+            messageId: faqMessageId,
+            content: scopedOrdinaryResult.directText,
+            mode: 'kb_grounded',
+            sources: [{ knowledgeBaseId: faq.knowledgeBaseId, faqId: faq.faqId }],
+            faqIds: [faq.faqId],
+          });
+          try {
+            await registerKnowledgeSourceDependencies([
+              {
+                userId: user.id,
+                consumerType: 'chat_message',
+                consumerId: faqMessageId,
+                sourceKnowledgeBaseId: faq.knowledgeBaseId,
+                sourceFaqId: faq.faqId,
+              },
+            ]);
+          } catch (depErr) {
+            console.warn('[chat] 登记显式范围 FAQ 来源依赖失败（容错不阻断）', { errorId, error: depErr });
+          }
+          const terminal = await declareNoSettlementCompletion({
+            userId: user.id,
+            requestId,
+            errorId,
+            effectiveProvider,
+            modelName,
+            messages,
+            outputText: scopedOrdinaryResult.directText,
+            sourceProof: faqSourceProof,
+            retrievalUsage: scopedOrdinaryResult.retrievalEvent.retrievalUsage,
+          });
+          const directText = scopedOrdinaryResult.directText;
+          const encoder = new TextEncoder();
+          const directStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ type: 'text-delta', text: directText })}\n\n`
+                )
+              );
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(terminal)}\n\n`));
+              controller.close();
+            },
+          });
+          return createSseResponse(
+            prependChatStreamEvents(directStream, [
+              ...prefixEvents,
+              scopedOrdinaryResult.retrievalEvent,
+            ])
+          );
+        }
+
+        prefixEvents.push(scopedOrdinaryResult.retrievalEvent);
+      }
+
+      // 3.5b 本轮跳过检索：显式发出 retrieval_result(not_queried)
+      if (!agent && isSkipRetrievalExplicit) {
+        prefixEvents.push({
+          type: 'retrieval_result',
+          scopeMode: 'skipped',
+          requestedKnowledgeBaseIds: [],
+          actualKnowledgeBases: [],
+          overallStatus: 'not_queried',
+          statusLabel: '本轮未检索',
+          perKnowledgeBase: [],
+          retrievalUsage: {
+            embeddingCalls: 0,
+            rerankCalls: 0,
+            queriedKnowledgeBaseCount: 0,
+            durationMs: 0,
+            generationBilled: false,
+          },
+        });
+      }
+
+      // 3.5c 自动范围 FAQ 极高置信度前置强短路检测 (ADR-0027 / ADR-0055)
+      // 本轮不查、对比模式或已走显式范围分支时直接跳过；仍遵守下文的历史来源核验。
       const faqPolicy = config.faqMatchPolicy ?? knowledgeFaqMatchPolicy;
       let faqDecision: KnowledgeFaqMatchDecision = { kind: 'no-match', reason: 'lookup-failed' };
-      if (!skipKnowledgeForTurn) {
+      let autoScopeRetrievalEvent: ChatStreamRetrievalResultEvent | undefined;
+      let autoScopeCompetingFaqsBlock: string | undefined;
+
+      if (!skipKnowledgeForTurn && !hasExplicitScopeForOrdinaryChat) {
+        const autoConds = resolveTurnConditions({
+          query: queryText,
+          explicitConditions,
+          inferredConditions,
+          relaxedExplicitConditions: relaxedExplicitForTurn,
+        });
+        if (!agent && autoConds.cannotComply) {
+          const notice =
+            autoConds.cannotComplyNotice ??
+            '无法遵守当前明确筛选限制，已停止检索且未扩大范围。';
+          const event: ChatStreamRetrievalResultEvent = {
+            type: 'retrieval_result',
+            scopeMode: 'auto',
+            requestedKnowledgeBaseIds: [],
+            actualKnowledgeBases: [],
+            overallStatus: 'scope_invalid',
+            statusLabel: formatRetrievalStatusLabel('scope_invalid'),
+            perKnowledgeBase: [],
+            cannotComplyNotice: notice,
+            retrievalUsage: {
+              embeddingCalls: 0,
+              rerankCalls: 0,
+              queriedKnowledgeBaseCount: 0,
+              durationMs: 0,
+              generationBilled: false,
+            },
+          };
+          return await buildCannotComplyResponse(notice, event);
+        }
+
+        const faqStartedAt = performance.now();
         const faqFacts: FaqMatchFacts = {
           form: 'direct-answer',
           userId: user.id,
-          query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
+          query: queryText,
+          ...(autoConds.explicitFilter ? { explicitFilter: autoConds.explicitFilter } : {}),
           agent,
           chatScene,
           hasReservation: Boolean(reservationId),
@@ -424,6 +694,96 @@ export function createChatHandler(config: ChatHandlerConfig) {
         } catch (faqError) {
           console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error: faqError });
         }
+        const faqDurationMs = Math.max(0, Math.round(performance.now() - faqStartedAt));
+
+        if (
+          !agent &&
+          faqDecision.queriedKnowledgeBases &&
+          faqDecision.queriedKnowledgeBases.length > 0
+        ) {
+          const actualKbs = faqDecision.queriedKnowledgeBases.map((kb) => ({
+            id: kb.id,
+            ...(kb.name ? { name: kb.name } : {}),
+            source: 'auto_faq' as const,
+          }));
+          const isShortCircuit = faqDecision.kind === 'short-circuit';
+          const isLookupFailed =
+            faqDecision.kind === 'no-match' && faqDecision.reason === 'lookup-failed';
+          const isCompeting =
+            faqDecision.kind === 'no-match' && faqDecision.reason === 'competing-conflict';
+          const overallStatus = isShortCircuit
+            ? 'ok'
+            : isLookupFailed
+              ? 'all_failed'
+              : 'empty';
+          autoScopeRetrievalEvent = {
+            type: 'retrieval_result',
+            scopeMode: 'auto',
+            requestedKnowledgeBaseIds: actualKbs.map((kb) => kb.id),
+            actualKnowledgeBases: actualKbs,
+            overallStatus,
+            statusLabel: formatRetrievalStatusLabel(overallStatus),
+            perKnowledgeBase: actualKbs.map((kb) => ({
+              knowledgeBaseId: kb.id,
+              ...(kb.name ? { knowledgeBaseName: kb.name } : {}),
+              status: overallStatus,
+              degradationReasons: [],
+              relaxedInferredFilter: false,
+              denseCandidateCount: 0,
+              lexicalCandidateCount: 0,
+              returnedChunkCount: 0,
+              eligibleFaqs: isShortCircuit && faqDecision.kind === 'short-circuit' && faqDecision.faq.knowledgeBaseId === kb.id
+                ? [
+                    {
+                      faqId: faqDecision.faq.faqId,
+                      knowledgeBaseId: faqDecision.faq.knowledgeBaseId,
+                      question: faqDecision.faq.question,
+                      similarity: faqDecision.faq.similarity,
+                      adopted: true,
+                    },
+                  ]
+                : [],
+              skippedFaqs:
+                faqDecision.skippedFaqs?.filter((s) => s.knowledgeBaseId === kb.id) ?? [],
+              durationMs: faqDurationMs,
+            })),
+            ...(isShortCircuit && faqDecision.kind === 'short-circuit'
+              ? {
+                  adoptedFaqs: [
+                    {
+                      faqId: faqDecision.faq.faqId,
+                      knowledgeBaseId: faqDecision.faq.knowledgeBaseId,
+                      question: faqDecision.faq.question,
+                      similarity: faqDecision.faq.similarity,
+                      adopted: true,
+                    },
+                  ],
+                }
+              : {}),
+            ...(faqDecision.skippedFaqs && faqDecision.skippedFaqs.length > 0
+              ? { skippedFaqs: faqDecision.skippedFaqs }
+              : {}),
+            ...(isCompeting ? { hasCompetingFaqs: true } : {}),
+            retrievalUsage: {
+              embeddingCalls: 1,
+              rerankCalls: 0,
+              queriedKnowledgeBaseCount: actualKbs.length,
+              durationMs: faqDurationMs,
+              generationBilled: !isShortCircuit,
+            },
+          };
+
+          if (isCompeting && faqDecision.kind === 'no-match' && faqDecision.competingFaqs?.length) {
+            const lines = faqDecision.competingFaqs.map(
+              (f, idx) => `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
+            );
+            autoScopeCompetingFaqsBlock = [
+              '【自动范围检测到冲突的标准问答候选】',
+              '以下多条高置信标准问答答案存在差异，严禁盲从单一来源，请并列向用户说明差异：',
+              ...lines,
+            ].join('\n');
+          }
+        }
       }
 
       // Agent 请求不得直出（ADR-0055 §8）：即使政策误返回直出命中，也必须保留
@@ -435,8 +795,17 @@ export function createChatHandler(config: ChatHandlerConfig) {
           question: faqDecision.faq.question,
         });
         const faqText = `💡 **官方标准口径答复**\n\n${faqDecision.faq.answer}`;
-        const faqRecord = faqDecision.faq as unknown as { id?: unknown; knowledgeBaseId?: unknown };
-        const faqId = typeof faqRecord.id === 'string' ? faqRecord.id : undefined;
+        const faqRecord = faqDecision.faq as unknown as {
+          faqId?: unknown;
+          id?: unknown;
+          knowledgeBaseId?: unknown;
+        };
+        const faqId =
+          typeof faqRecord.faqId === 'string'
+            ? faqRecord.faqId
+            : typeof faqRecord.id === 'string'
+              ? faqRecord.id
+              : undefined;
         const faqKnowledgeBaseId =
           typeof faqRecord.knowledgeBaseId === 'string' ? faqRecord.knowledgeBaseId : undefined;
         const faqMessageId = `${requestId}-faq`;
@@ -480,11 +849,20 @@ export function createChatHandler(config: ChatHandlerConfig) {
           messages,
           outputText: faqText,
           sourceProof: faqSourceProof,
+          ...(autoScopeRetrievalEvent?.retrievalUsage
+            ? { retrievalUsage: autoScopeRetrievalEvent.retrievalUsage }
+            : {}),
         });
         const stream = createFaqShortCircuitStream(faqDecision.faq, terminal);
-        return createSseResponse(
-          scopeStatusEvent ? prependScopeStatusToStream(stream, scopeStatusEvent) : stream
-        );
+        const eventsToPrepend: ChatStreamEvent[] = [...prefixEvents];
+        if (autoScopeRetrievalEvent) {
+          eventsToPrepend.push(autoScopeRetrievalEvent);
+        }
+        return createSseResponse(prependChatStreamEvents(stream, eventsToPrepend));
+      }
+
+      if (autoScopeRetrievalEvent) {
+        prefixEvents.push(autoScopeRetrievalEvent);
       }
 
       // 3.6 历史来源凭据核验与入模前净化（工单 06 / ADR-0106）
@@ -494,9 +872,41 @@ export function createChatHandler(config: ChatHandlerConfig) {
         messages,
       });
       const sanitizedMessages = historyAudit.messages;
+      // 若普通单聊显式范围或自动范围竞争 FAQ 产出了有界证据上下文，合并至送模与预留消息中
+      const modelMessagesForOrdinary: WireMessage[] = (() => {
+        if (agent) return sanitizedMessages;
+        if (scopedOrdinaryResult?.kind === 'generate_with_evidence') {
+          const groundingMsg = scopedOrdinaryResult.groundedMessages[0];
+          if (groundingMsg?.role === 'system') {
+            if (sanitizedMessages[0]?.role === 'system') {
+              return [
+                {
+                  ...sanitizedMessages[0],
+                  content: `${sanitizedMessages[0].content}\n\n${groundingMsg.content}`,
+                },
+                ...sanitizedMessages.slice(1),
+              ];
+            }
+            return [groundingMsg, ...sanitizedMessages];
+          }
+        }
+        if (autoScopeCompetingFaqsBlock) {
+          if (sanitizedMessages[0]?.role === 'system') {
+            return [
+              {
+                ...sanitizedMessages[0],
+                content: `${sanitizedMessages[0].content}\n\n${autoScopeCompetingFaqsBlock}`,
+              },
+              ...sanitizedMessages.slice(1),
+            ];
+          }
+          return [{ role: 'system', content: autoScopeCompetingFaqsBlock }, ...sanitizedMessages];
+        }
+        return sanitizedMessages;
+      })();
       const sanitizedBillingMessages: WireMessage[] = artifactResolution
         ? [...sanitizedMessages, { role: 'system', content: artifactResolution.text }]
-        : sanitizedMessages;
+        : modelMessagesForOrdinary;
       if (historyAudit.blockedCount > 0) {
         console.warn('[chat] 入模前已拦截失效或不可核验的历史消息', {
           errorId,
@@ -542,6 +952,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
             loadFeishuConnector: config.getFeishuConnector,
             capabilityPack: activeCapabilityPack?.key,
             disabledToolKeys: isResearchFollowUp ? [] : disabledToolKeys,
+            ...(isSkipRetrievalExplicit ? { skipKnowledgeRetrieval: true } : {}),
             ...(isResearchFollowUp
               ? { excludeExternalTools: true, readonlyResearchOnly: true }
               : {}),
@@ -618,12 +1029,36 @@ export function createChatHandler(config: ChatHandlerConfig) {
       const completionLifecycle = new ChatCompletionLifecycle();
       const onFinish = async (fact: StreamCompletionFact): Promise<ChatStreamTerminalEvent> => {
         try {
-          const { sources: toolSources, usedPrivateKnowledge } =
+          const { sources: toolSources, usedPrivateKnowledge: toolUsedPrivate } =
             extractKnowledgeSourcesFromToolCalls(fact.toolCalls);
+          const ordinaryScopedSources: HistorySourceLocator[] = [];
+          const ordinaryFaqIds: string[] = [];
+          if (!agent && scopedOrdinaryResult?.kind === 'generate_with_evidence') {
+            if (scopedOrdinaryResult.citations) {
+              for (const anchor of Object.values(scopedOrdinaryResult.citations)) {
+                ordinaryScopedSources.push({
+                  ...(anchor.knowledgeBaseId ? { knowledgeBaseId: anchor.knowledgeBaseId } : {}),
+                  ...(anchor.documentId ? { documentId: anchor.documentId } : {}),
+                  ...(anchor.documentVersion ? { documentVersion: anchor.documentVersion } : {}),
+                });
+              }
+            }
+            for (const faq of scopedOrdinaryResult.adoptedFaqs) {
+              ordinaryFaqIds.push(faq.faqId);
+              ordinaryScopedSources.push({
+                knowledgeBaseId: faq.knowledgeBaseId,
+                faqId: faq.faqId,
+              });
+            }
+          }
+          const combinedSources = [...toolSources, ...ordinaryScopedSources];
+          const usedPrivateKnowledge =
+            toolUsedPrivate ||
+            Boolean(!agent && scopedOrdinaryResult?.kind === 'generate_with_evidence' && scopedOrdinaryResult.usedPrivateKnowledge);
           const derivedFromMessageIds = historyAudit.historicalMessageIds;
           const derivedFromPrivateKnowledge = derivedFromMessageIds.length > 0;
           const mode: HistorySourceProofMode =
-            usedPrivateKnowledge || toolSources.length > 0
+            usedPrivateKnowledge || combinedSources.length > 0
               ? 'kb_grounded'
               : derivedFromPrivateKnowledge
                 ? 'derived'
@@ -638,7 +1073,8 @@ export function createChatHandler(config: ChatHandlerConfig) {
               messageId: assistantMessageId,
               content: fact.outputText ?? '',
               mode,
-              sources: toolSources,
+              sources: combinedSources,
+              ...(ordinaryFaqIds.length > 0 ? { faqIds: ordinaryFaqIds } : {}),
               ...(derivedFromPrivateKnowledge ? { derivedFromMessageIds } : {}),
             });
 
@@ -646,7 +1082,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           if (mode === 'kb_grounded' || mode === 'derived') {
             const depsToRegister: RegisterKnowledgeSourceDependencyInput[] = [];
             const consumerType = mode === 'derived' ? 'derived_message' : 'chat_message';
-            for (const src of toolSources) {
+            for (const src of combinedSources) {
               depsToRegister.push({
                 userId: user.id,
                 consumerType,
@@ -678,9 +1114,33 @@ export function createChatHandler(config: ChatHandlerConfig) {
             }
           }
 
+          const ordinaryEvidenceGap =
+            !agent &&
+            scopedOrdinaryResult?.kind === 'generate_with_evidence' &&
+            scopedOrdinaryResult.hasFailureGap
+              ? {
+                  partial: true,
+                  ...(scopedOrdinaryResult.missingSummary
+                    ? { missingSummary: scopedOrdinaryResult.missingSummary }
+                    : {}),
+                }
+              : undefined;
+          const ordinaryRetrievalUsage =
+            !agent && scopedOrdinaryResult?.kind === 'generate_with_evidence'
+              ? scopedOrdinaryResult.retrievalEvent.retrievalUsage
+              : !agent
+                ? autoScopeRetrievalEvent?.retrievalUsage
+                : undefined;
+
           const enrichedFact: StreamCompletionFact = {
             ...fact,
             sourceProof,
+            ...(fact.evidenceGap ?? ordinaryEvidenceGap
+              ? { evidenceGap: fact.evidenceGap ?? ordinaryEvidenceGap }
+              : {}),
+            ...(fact.retrievalUsage ?? ordinaryRetrievalUsage
+              ? { retrievalUsage: fact.retrievalUsage ?? ordinaryRetrievalUsage }
+              : {}),
             memoryEligibility: {
               ...fact.memoryEligibility,
               ...(usedPrivateKnowledge ? { usedPrivateKnowledge: true } : {}),
@@ -786,6 +1246,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           feishuPushSource,
           connectorSourceContext: { artifactContext },
           approvalScope,
+          ...(authorizedKnowledgeScope ? { authorizedKnowledgeScope } : {}),
           ...(approvalResume && verifiedResume
             ? {
                 resume: {
@@ -817,7 +1278,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           userId: user.id,
           provider: effectiveProvider,
           model: modelName,
-          messages: sanitizedMessages,
+          messages: modelMessagesForOrdinary,
           outputLimit: reservedSession.outputLimit,
           signal: req.signal,
           errorId,
@@ -831,9 +1292,10 @@ export function createChatHandler(config: ChatHandlerConfig) {
         duration: `${Date.now() - startTime}ms`,
       });
 
-      const outputStream = scopeStatusEvent
-        ? prependScopeStatusToStream(stream, scopeStatusEvent)
-        : stream;
+      const outputStream =
+        prefixEvents.length > 0
+          ? prependChatStreamEvents(stream, prefixEvents)
+          : stream;
 
       return createSseResponse(
         outputStream,

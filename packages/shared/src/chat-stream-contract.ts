@@ -11,9 +11,19 @@ import {
   parseHistorySourceProof,
   type ConversationKnowledgeScope,
   type HistorySourceProof,
+  type KnowledgeDocumentTarget,
   type ScopeConfirmationAction,
   type ScopeConfirmationKind,
 } from './chat-wire-contract';
+import {
+  sanitizeCitationRecord,
+  type CitationAnchor,
+  type MetadataFilterLoose,
+} from './rag-retrieval';
+import type {
+  RetrievalExecutionStatus,
+  SkippedFaqCandidate,
+} from './rag-scoped-retrieval';
 
 // ============================================
 // 聊天流式 SSE 事件契约 — 前后端唯一权威定义
@@ -282,13 +292,84 @@ export interface ChatStreamEvidenceGap {
   missingSummary?: string;
 }
 
+/** 检索用量统计（与模型生成用量 usage 明确分离，工单 17） */
+export interface ChatStreamRetrievalUsage {
+  /** 本轮向量化调用次数 */
+  embeddingCalls: number;
+  /** 本轮二次精排调用次数 */
+  rerankCalls: number;
+  /** 实际查询的知识库数量 */
+  queriedKnowledgeBaseCount: number;
+  /** 检索总耗时（毫秒） */
+  durationMs: number;
+  /** 本轮是否实际计入模型生成费 */
+  generationBilled: boolean;
+}
+
+/** 实际查询的知识库摘要 */
+export interface RetrievalActualKnowledgeBase {
+  id: string;
+  name?: string;
+  source?: 'auto_faq' | 'auto_chunk' | 'explicit' | 'turn_once';
+}
+
+/** 传输层 FAQ 命中/采用摘要（严禁携带标准答案以外的切片正文副本） */
+export interface RetrievalFaqSummary {
+  faqId: string;
+  knowledgeBaseId: string;
+  question: string;
+  similarity: number;
+  adopted?: boolean;
+}
+
+/** 分库执行事实的流传输投影（不含任何切片正文或 snippet 字段） */
+export interface RetrievalPerKnowledgeBaseFact {
+  knowledgeBaseId: string;
+  knowledgeBaseName?: string;
+  status: RetrievalExecutionStatus;
+  errorReason?: string;
+  degradationReasons: string[];
+  explicitFilterApplied?: MetadataFilterLoose;
+  inferredFilterApplied?: MetadataFilterLoose;
+  relaxedInferredFilter: boolean;
+  relaxationNotice?: string;
+  denseCandidateCount: number;
+  lexicalCandidateCount: number;
+  returnedChunkCount: number;
+  eligibleFaqs: RetrievalFaqSummary[];
+  skippedFaqs: SkippedFaqCandidate[];
+  durationMs: number;
+}
+
+/** 检索结果与分库执行事实事件（工单 17 / ADR-0105） */
+export type ChatStreamRetrievalResultEvent = {
+  type: 'retrieval_result';
+  scopeMode: 'auto' | 'explicit' | 'skipped';
+  requestedKnowledgeBaseIds: string[];
+  actualKnowledgeBases: RetrievalActualKnowledgeBase[];
+  documentTargets?: KnowledgeDocumentTarget[];
+  overallStatus: RetrievalExecutionStatus;
+  statusLabel: string;
+  perKnowledgeBase: RetrievalPerKnowledgeBaseFact[];
+  citations?: Record<number, CitationAnchor>;
+  adoptedFaqs?: RetrievalFaqSummary[];
+  skippedFaqs?: SkippedFaqCandidate[];
+  hasCompetingFaqs?: boolean;
+  degradationReasons?: string[];
+  relaxationNotices?: string[];
+  cannotComplyNotice?: string;
+  retrievalUsage?: ChatStreamRetrievalUsage;
+};
+
 /** 唯一终止事件（ADR-0074）：一次聊天流的结构化完成声明 */
 export type ChatStreamTerminalEvent = {
   type: 'stream_end';
   /** 传输层完成语义：success 正常结束 / partial 部分交付 / failed 失败 / stopped 主动停止 */
   outcome: 'success' | 'partial' | 'failed' | 'stopped';
-  /** 本轮展示用量（仅正常结束或部分交付时有值） */
+  /** 本轮模型生成展示用量（仅正常结束或部分交付且有生成时有值） */
   usage?: ChatStreamUsage;
+  /** 本轮检索用量统计（与生成用量 usage 明确分离，工单 17） */
+  retrievalUsage?: ChatStreamRetrievalUsage;
   /** 用户可读的中文错误文案（失败时给出） */
   error?: string;
   /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
@@ -345,8 +426,170 @@ export type ChatStreamEvent =
   | ChatStreamRunAttachedEvent
   | ChatStreamScopeConfirmationRequiredEvent
   | ChatStreamScopeStatusEvent
+  | ChatStreamRetrievalResultEvent
   | ChatStreamTerminalEvent
   | ChatStreamWarningEvent;
+
+const RETRIEVAL_EXECUTION_STATUSES: ReadonlySet<RetrievalExecutionStatus> = new Set([
+  'not_queried',
+  'empty',
+  'ok',
+  'partial_failed',
+  'all_failed',
+  'scope_invalid',
+]);
+
+const RETRIEVAL_SCOPE_MODES: ReadonlySet<ChatStreamRetrievalResultEvent['scopeMode']> = new Set([
+  'auto',
+  'explicit',
+  'skipped',
+]);
+
+const RETRIEVAL_KB_SOURCES: ReadonlySet<NonNullable<RetrievalActualKnowledgeBase['source']>> = new Set([
+  'auto_faq',
+  'auto_chunk',
+  'explicit',
+  'turn_once',
+]);
+
+function isNonNegativeInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0;
+}
+
+function parseRetrievalUsage(raw: unknown): ChatStreamRetrievalUsage | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const u = raw as Record<string, unknown>;
+  if (
+    !isNonNegativeInt(u.embeddingCalls) ||
+    !isNonNegativeInt(u.rerankCalls) ||
+    !isNonNegativeInt(u.queriedKnowledgeBaseCount) ||
+    typeof u.durationMs !== 'number' ||
+    !Number.isFinite(u.durationMs) ||
+    u.durationMs < 0 ||
+    typeof u.generationBilled !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return {
+    embeddingCalls: u.embeddingCalls,
+    rerankCalls: u.rerankCalls,
+    queriedKnowledgeBaseCount: u.queriedKnowledgeBaseCount,
+    durationMs: Math.round(u.durationMs),
+    generationBilled: u.generationBilled,
+  };
+}
+
+function parseFaqSummary(raw: unknown): RetrievalFaqSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const f = raw as Record<string, unknown>;
+  if (typeof f.faqId !== 'string' || !f.faqId.trim()) return null;
+  if (typeof f.knowledgeBaseId !== 'string' || !f.knowledgeBaseId.trim()) return null;
+  if (typeof f.question !== 'string') return null;
+  if (typeof f.similarity !== 'number' || !Number.isFinite(f.similarity)) return null;
+  if (f.adopted !== undefined && typeof f.adopted !== 'boolean') return null;
+  return {
+    faqId: f.faqId,
+    knowledgeBaseId: f.knowledgeBaseId,
+    question: f.question,
+    similarity: f.similarity,
+    ...(f.adopted !== undefined ? { adopted: f.adopted } : {}),
+  };
+}
+
+function parseSkippedFaq(raw: unknown): SkippedFaqCandidate | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.faqId !== 'string' || !s.faqId.trim()) return null;
+  if (typeof s.knowledgeBaseId !== 'string' || !s.knowledgeBaseId.trim()) return null;
+  if (typeof s.question !== 'string') return null;
+  if (typeof s.skipReason !== 'string') return null;
+  return {
+    faqId: s.faqId,
+    knowledgeBaseId: s.knowledgeBaseId,
+    question: s.question,
+    skipReason: s.skipReason,
+  };
+}
+
+function parsePerKnowledgeBaseFact(raw: unknown): RetrievalPerKnowledgeBaseFact | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const fact = raw as Record<string, unknown>;
+  if (typeof fact.knowledgeBaseId !== 'string' || !fact.knowledgeBaseId.trim()) return null;
+  if (!RETRIEVAL_EXECUTION_STATUSES.has(fact.status as RetrievalExecutionStatus)) return null;
+  if (!Array.isArray(fact.degradationReasons)) return null;
+  if (typeof fact.relaxedInferredFilter !== 'boolean') return null;
+  if (!isNonNegativeInt(fact.denseCandidateCount)) return null;
+  if (!isNonNegativeInt(fact.lexicalCandidateCount)) return null;
+  if (!isNonNegativeInt(fact.returnedChunkCount)) return null;
+  if (typeof fact.durationMs !== 'number' || !Number.isFinite(fact.durationMs) || fact.durationMs < 0) {
+    return null;
+  }
+  const eligibleFaqs: RetrievalFaqSummary[] = [];
+  if (Array.isArray(fact.eligibleFaqs)) {
+    for (const item of fact.eligibleFaqs) {
+      const parsed = parseFaqSummary(item);
+      if (parsed) eligibleFaqs.push(parsed);
+    }
+  }
+  const skippedFaqs: SkippedFaqCandidate[] = [];
+  if (Array.isArray(fact.skippedFaqs)) {
+    for (const item of fact.skippedFaqs) {
+      const parsed = parseSkippedFaq(item);
+      if (parsed) skippedFaqs.push(parsed);
+    }
+  }
+  const isFilterObject = (v: unknown): v is MetadataFilterLoose =>
+    Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  // 显式白名单投影，严禁透传任何 chunk 正文或 snippet 字段
+  return {
+    knowledgeBaseId: fact.knowledgeBaseId,
+    ...(typeof fact.knowledgeBaseName === 'string' && fact.knowledgeBaseName.trim()
+      ? { knowledgeBaseName: fact.knowledgeBaseName.trim() }
+      : {}),
+    status: fact.status as RetrievalExecutionStatus,
+    ...(typeof fact.errorReason === 'string' && fact.errorReason.trim()
+      ? { errorReason: fact.errorReason.trim() }
+      : {}),
+    degradationReasons: fact.degradationReasons.filter(
+      (r): r is string => typeof r === 'string' && r.trim().length > 0
+    ),
+    ...(isFilterObject(fact.explicitFilterApplied)
+      ? { explicitFilterApplied: fact.explicitFilterApplied }
+      : {}),
+    ...(isFilterObject(fact.inferredFilterApplied)
+      ? { inferredFilterApplied: fact.inferredFilterApplied }
+      : {}),
+    relaxedInferredFilter: fact.relaxedInferredFilter,
+    ...(typeof fact.relaxationNotice === 'string' && fact.relaxationNotice.trim()
+      ? { relaxationNotice: fact.relaxationNotice.trim() }
+      : {}),
+    denseCandidateCount: fact.denseCandidateCount,
+    lexicalCandidateCount: fact.lexicalCandidateCount,
+    returnedChunkCount: fact.returnedChunkCount,
+    eligibleFaqs,
+    skippedFaqs,
+    durationMs: Math.round(fact.durationMs),
+  };
+}
+
+function parseDocumentTarget(raw: unknown): KnowledgeDocumentTarget | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+  if (typeof d.knowledgeBaseId !== 'string' || !d.knowledgeBaseId.trim()) return null;
+  if (typeof d.documentId !== 'string' || !d.documentId.trim()) return null;
+  if (d.documentVersion !== undefined && (!Number.isInteger(d.documentVersion) || (d.documentVersion as number) <= 0)) {
+    return null;
+  }
+  if (d.documentName !== undefined && typeof d.documentName !== 'string') return null;
+  return {
+    knowledgeBaseId: d.knowledgeBaseId.trim(),
+    documentId: d.documentId.trim(),
+    ...(typeof d.documentVersion === 'number' ? { documentVersion: d.documentVersion } : {}),
+    ...(typeof d.documentName === 'string' && d.documentName.trim()
+      ? { documentName: d.documentName.trim() }
+      : {}),
+  };
+}
 
 /**
  * 解析单个 SSE data: 帧的 JSON payload（已 JSON.parse 的结果）为契约事件。
@@ -582,6 +825,12 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
           terminal.sourceProof = proof;
         }
       }
+      if (ev.retrievalUsage !== undefined) {
+        const retrievalUsage = parseRetrievalUsage(ev.retrievalUsage);
+        if (retrievalUsage) {
+          terminal.retrievalUsage = retrievalUsage;
+        }
+      }
       if (typeof ev.evidenceGap === 'object' && ev.evidenceGap !== null) {
         const gap = ev.evidenceGap as Record<string, unknown>;
         if (typeof gap.partial === 'boolean') {
@@ -654,6 +903,109 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         ...(invalidCount !== undefined ? { invalidCount } : {}),
         ...(remainingScope ? { remainingScope } : {}),
         options,
+      };
+    }
+    case 'retrieval_result': {
+      if (!RETRIEVAL_SCOPE_MODES.has(ev.scopeMode as ChatStreamRetrievalResultEvent['scopeMode'])) {
+        return null;
+      }
+      if (!Array.isArray(ev.requestedKnowledgeBaseIds)) return null;
+      if (!Array.isArray(ev.actualKnowledgeBases)) return null;
+      if (!RETRIEVAL_EXECUTION_STATUSES.has(ev.overallStatus as RetrievalExecutionStatus)) {
+        return null;
+      }
+      if (typeof ev.statusLabel !== 'string' || !ev.statusLabel.trim()) return null;
+      if (!Array.isArray(ev.perKnowledgeBase)) return null;
+
+      const requestedKnowledgeBaseIds = ev.requestedKnowledgeBaseIds.filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0
+      );
+      const actualKnowledgeBases: RetrievalActualKnowledgeBase[] = [];
+      for (const rawKb of ev.actualKnowledgeBases) {
+        if (!rawKb || typeof rawKb !== 'object' || Array.isArray(rawKb)) return null;
+        const kb = rawKb as Record<string, unknown>;
+        if (typeof kb.id !== 'string' || !kb.id.trim()) return null;
+        if (kb.name !== undefined && typeof kb.name !== 'string') return null;
+        if (
+          kb.source !== undefined &&
+          !RETRIEVAL_KB_SOURCES.has(kb.source as NonNullable<RetrievalActualKnowledgeBase['source']>)
+        ) {
+          return null;
+        }
+        actualKnowledgeBases.push({
+          id: kb.id.trim(),
+          ...(typeof kb.name === 'string' && kb.name.trim() ? { name: kb.name.trim() } : {}),
+          ...(kb.source !== undefined
+            ? { source: kb.source as RetrievalActualKnowledgeBase['source'] }
+            : {}),
+        });
+      }
+
+      const perKnowledgeBase: RetrievalPerKnowledgeBaseFact[] = [];
+      for (const rawFact of ev.perKnowledgeBase) {
+        const parsedFact = parsePerKnowledgeBaseFact(rawFact);
+        if (!parsedFact) return null;
+        perKnowledgeBase.push(parsedFact);
+      }
+
+      const documentTargets: KnowledgeDocumentTarget[] = [];
+      if (Array.isArray(ev.documentTargets)) {
+        for (const rawDoc of ev.documentTargets) {
+          const parsedDoc = parseDocumentTarget(rawDoc);
+          if (parsedDoc) documentTargets.push(parsedDoc);
+        }
+      }
+
+      // 强制通过 sanitizeCitationRecord 剥离任何引用原文副本
+      const citations =
+        ev.citations && typeof ev.citations === 'object' && !Array.isArray(ev.citations)
+          ? sanitizeCitationRecord(ev.citations as Record<string | number, unknown>)
+          : undefined;
+
+      const adoptedFaqs: RetrievalFaqSummary[] = [];
+      if (Array.isArray(ev.adoptedFaqs)) {
+        for (const rawFaq of ev.adoptedFaqs) {
+          const parsedFaq = parseFaqSummary(rawFaq);
+          if (parsedFaq) adoptedFaqs.push(parsedFaq);
+        }
+      }
+
+      const skippedFaqs: SkippedFaqCandidate[] = [];
+      if (Array.isArray(ev.skippedFaqs)) {
+        for (const rawSkipped of ev.skippedFaqs) {
+          const parsedSkipped = parseSkippedFaq(rawSkipped);
+          if (parsedSkipped) skippedFaqs.push(parsedSkipped);
+        }
+      }
+
+      const degradationReasons = Array.isArray(ev.degradationReasons)
+        ? ev.degradationReasons.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        : undefined;
+      const relaxationNotices = Array.isArray(ev.relaxationNotices)
+        ? ev.relaxationNotices.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        : undefined;
+      const retrievalUsage =
+        ev.retrievalUsage !== undefined ? parseRetrievalUsage(ev.retrievalUsage) : undefined;
+
+      return {
+        type: 'retrieval_result',
+        scopeMode: ev.scopeMode as ChatStreamRetrievalResultEvent['scopeMode'],
+        requestedKnowledgeBaseIds,
+        actualKnowledgeBases,
+        ...(documentTargets.length > 0 ? { documentTargets } : {}),
+        overallStatus: ev.overallStatus as RetrievalExecutionStatus,
+        statusLabel: ev.statusLabel.trim(),
+        perKnowledgeBase,
+        ...(citations ? { citations } : {}),
+        ...(adoptedFaqs.length > 0 ? { adoptedFaqs } : {}),
+        ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        ...(typeof ev.hasCompetingFaqs === 'boolean' ? { hasCompetingFaqs: ev.hasCompetingFaqs } : {}),
+        ...(degradationReasons && degradationReasons.length > 0 ? { degradationReasons } : {}),
+        ...(relaxationNotices && relaxationNotices.length > 0 ? { relaxationNotices } : {}),
+        ...(typeof ev.cannotComplyNotice === 'string' && ev.cannotComplyNotice.trim()
+          ? { cannotComplyNotice: ev.cannotComplyNotice.trim() }
+          : {}),
+        ...(retrievalUsage ? { retrievalUsage } : {}),
       };
     }
     case 'scope_status': {

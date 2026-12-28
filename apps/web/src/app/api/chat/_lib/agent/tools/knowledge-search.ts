@@ -28,9 +28,15 @@ import type { RerankProvider } from '@repo/providers';
 import {
   RAG_RERANK_CONFIG,
   matchKnowledgeBaseByName,
-  type RetrievedChunk,
+  sanitizeCitationRecord,
+  type ChatStreamRetrievalResultEvent,
   type CitationAnchor,
+  type MetadataFilterLoose,
+  type RetrievalExecutionStatus,
+  type RetrievalPerKnowledgeBaseFact,
+  type RetrievedChunk,
 } from '@repo/shared';
+import { formatRetrievalStatusLabel } from '@/lib/chat/scoped-chat-retrieval';
 import { applyCrossEncoderRerank } from '@/lib/rag/rerank-policy';
 
 export const knowledgeSearchParametersSchema = z.object({
@@ -113,7 +119,8 @@ export async function defaultFindKnowledgeBases(
 async function defaultVerifyKnowledgeBase(
   userId: string,
   knowledgeBaseId: string
-): Promise<{ id: string; name: string } | null> {  const kb = await prisma.knowledgeBase.findUnique({
+): Promise<{ id: string; name: string } | null> {
+  const kb = await prisma.knowledgeBase.findUnique({
     where: { id: knowledgeBaseId },
     select: { id: true, name: true, userId: true, status: true },
   });
@@ -122,6 +129,35 @@ async function defaultVerifyKnowledgeBase(
     return null;
   }
   return { id: kb.id, name: kb.name };
+}
+
+/** 合并用户授权明确条件与工具参数条件（工具参数仅能叠加收窄，严禁覆盖明确条件） */
+function mergeToolExplicitFilter(
+  authExplicit?: MetadataFilterLoose,
+  toolFilter?: Record<string, unknown>
+): MetadataFilterLoose | undefined {
+  if (!authExplicit && !toolFilter) return undefined;
+  const merged: Record<string, unknown> = { ...(toolFilter ?? {}) };
+  if (authExplicit) {
+    for (const [key, val] of Object.entries(authExplicit)) {
+      // 用户授权的明确条件优先级最高，禁止被工具参数覆盖或放宽
+      merged[key] = val;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
+/** 聚合分库执行状态 */
+function aggregateAgentKbStatus(facts: RetrievalPerKnowledgeBaseFact[]): RetrievalExecutionStatus {
+  if (facts.length === 0) return 'not_queried';
+  if (facts.every((f) => f.status === 'scope_invalid')) return 'scope_invalid';
+  if (facts.every((f) => f.status === 'all_failed')) return 'all_failed';
+  const hasFailure = facts.some((f) => f.status === 'all_failed' || f.status === 'partial_failed');
+  const hasScopeInvalid = facts.some((f) => f.status === 'scope_invalid');
+  const hasUsable = facts.some((f) => f.status === 'ok' || f.status === 'empty');
+  if (hasFailure || (hasScopeInvalid && hasUsable)) return 'partial_failed';
+  if (facts.some((f) => f.status === 'ok')) return 'ok';
+  return 'empty';
 }
 
 /**
@@ -170,6 +206,49 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
         throw new ToolError('检索关键词包含敏感内容，无法执行');
       }
 
+      // 0. 强制遵守会话授权知识检索范围（工单 17 / ADR-0105）
+      const authScope = context.authorizedKnowledgeScope;
+      if (authScope?.mode === 'skipped') {
+        context.onRetrievalResult?.({
+          type: 'retrieval_result',
+          scopeMode: 'skipped',
+          requestedKnowledgeBaseIds: [],
+          actualKnowledgeBases: [],
+          overallStatus: 'not_queried',
+          statusLabel: '本轮未检索',
+          perKnowledgeBase: [],
+          retrievalUsage: {
+            embeddingCalls: 0,
+            rerankCalls: 0,
+            queriedKnowledgeBaseCount: 0,
+            durationMs: 0,
+            generationBilled: true,
+          },
+        });
+        return {
+          ok: true,
+          contentForModel: '用户已设置本轮不检索知识库，未发起任何知识库查询。',
+          summaryForDisplay: '本轮未检索',
+        };
+      }
+
+      const isExplicitAuthScope = authScope?.mode === 'explicit';
+      const allowedKbSet = isExplicitAuthScope
+        ? new Set(authScope.allowedKnowledgeBaseIds ?? [])
+        : null;
+      const allowedDocTargets = isExplicitAuthScope ? authScope.allowedDocumentTargets ?? [] : [];
+      const allowedDocSet =
+        allowedDocTargets.length > 0 ? new Set(allowedDocTargets.map((d) => d.documentId)) : null;
+
+      // 显式授权范围下校验 documentId 不得越界
+      if (documentId && allowedDocSet && !allowedDocSet.has(documentId.trim())) {
+        return {
+          ok: false,
+          contentForModel: `请求的文档（documentId: ${documentId}）超出当前会话授权范围，已拒绝扩大范围查询。`,
+          summaryForDisplay: '文档超出授权范围',
+        };
+      }
+
       // 2. 确定检索知识库目标范围
       let targetKnowledgeBaseIds: Array<{ id: string; name: string }> = [];
       // 用户显式限定了范围（按 ID 或按名称）时记下解析后的库 id：FAQ 口径必须与之一致，
@@ -177,6 +256,13 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
       let scopedKnowledgeBaseId: string | undefined;
 
       if (knowledgeBaseId) {
+        if (allowedKbSet && !allowedKbSet.has(knowledgeBaseId)) {
+          return {
+            ok: false,
+            contentForModel: `指定的知识库（knowledgeBaseId: ${knowledgeBaseId}）超出当前会话授权范围，已拒绝扩大范围查询。`,
+            summaryForDisplay: '知识库超出授权范围',
+          };
+        }
         // 用户显式指定了知识库：执行强越权校验 (QA-010)
         const verified = await verifyKbFn(userId, knowledgeBaseId);
         if (!verified) {
@@ -194,7 +280,10 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
         const userKbs = await findKbsFn(userId);
         const matched = matchKnowledgeBaseByName(trimmedName, userKbs, 0.8);
         if (!matched) {
-          const available = userKbs.map((kb) => `《${kb.name}》`).join('、');
+          const visibleKbs = allowedKbSet
+            ? userKbs.filter((kb) => allowedKbSet.has(kb.id))
+            : userKbs;
+          const available = visibleKbs.map((kb) => `《${kb.name}》`).join('、');
           return {
             ok: true,
             contentForModel:
@@ -203,6 +292,13 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                 ? `当前可用的知识库有：${available}。请改用以上库名重新调用本工具。`
                 : '当前您名下没有任何可用知识库。'),
             summaryForDisplay: '未找到该知识库',
+          };
+        }
+        if (allowedKbSet && !allowedKbSet.has(matched.kbId)) {
+          return {
+            ok: false,
+            contentForModel: `知识库《${trimmedName}》超出当前会话授权范围，已拒绝扩大范围查询。`,
+            summaryForDisplay: '知识库超出授权范围',
           };
         }
         const verified = await verifyKbFn(userId, matched.kbId);
@@ -215,6 +311,25 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
         }
         targetKnowledgeBaseIds = [verified];
         scopedKnowledgeBaseId = verified.id;
+      } else if (isExplicitAuthScope) {
+        // 省略库参数但存在显式会话授权：严格限定在授权白名单内，绝不回退默认三库
+        const userKbs = await findKbsFn(userId);
+        const kbNameMap = new Map(userKbs.map((kb) => [kb.id, kb.name]));
+        const allowedIds = Array.from(allowedKbSet ?? []);
+        targetKnowledgeBaseIds = allowedIds.map((id) => ({
+          id,
+          name: kbNameMap.get(id) ?? id,
+        }));
+        if (targetKnowledgeBaseIds.length === 1) {
+          scopedKnowledgeBaseId = targetKnowledgeBaseIds[0]!.id;
+        }
+        if (targetKnowledgeBaseIds.length === 0) {
+          return {
+            ok: true,
+            contentForModel: '当前会话授权的知识库范围为空，未发起检索。',
+            summaryForDisplay: '授权范围为空',
+          };
+        }
       } else {
         // 未指定知识库：检索当前用户名下所有可用库（最多 3 库并发，防过度扩散）
         const userKbs = await findKbsFn(userId);
@@ -228,16 +343,32 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
         targetKnowledgeBaseIds = userKbs.slice(0, 3);
       }
 
+      // 合并用户授权的明确筛选条件与工具入参条件（禁止工具参数放宽或覆盖用户明确条件）
+      const effectiveExplicitFilter = mergeToolExplicitFilter(
+        authScope?.explicitFilter,
+        filter as Record<string, unknown> | undefined
+      );
+      const effectiveDocumentId =
+        documentId?.trim() ||
+        (allowedDocTargets.length === 1 ? allowedDocTargets[0]!.documentId : undefined);
+      const effectiveDocumentVersion =
+        effectiveDocumentId && allowedDocTargets.length > 0
+          ? allowedDocTargets.find((d) => d.documentId === effectiveDocumentId)?.documentVersion
+          : undefined;
+
       // 通读模式默认放宽至 100 条 (ADR-0036 / P-W5)；普通问答模式默认 5 条
       const effectiveTopK = inputTopK ?? (isSequentialChapterMode ? 100 : 5);
+      const overallStartTime = performance.now();
 
       try {
         let anyFilterRelaxed = false;
+        let rerankCalled = false;
 
-        // 并发检索目标知识库，并在启用时并发探测 FAQ 权威库
-        const [results, bestFaq] = await Promise.all([
+        // 并发检索目标知识库（各库独立捕获故障并保留分库执行事实），同时并发探测 FAQ 资格匹配
+        const [kbOutcomes, bestFaq] = await Promise.all([
           Promise.all(
             targetKnowledgeBaseIds.map(async (kb) => {
+              const kbStart = performance.now();
               try {
                 const res = await retrievalFn({
                   userId,
@@ -245,17 +376,54 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                   query: trimmedQuery,
                   topK: isSequentialChapterMode ? effectiveTopK : RAG_RERANK_CONFIG.defaultTopN,
                   enableRerank: false,
-                  filter,
+                  filter: effectiveExplicitFilter,
                   headingPath,
-                  documentId,
+                  documentId: effectiveDocumentId,
+                  ...(effectiveDocumentVersion !== undefined
+                    ? { documentVersion: effectiveDocumentVersion }
+                    : {}),
                 });
-                if (res.isFilterRelaxed) {
+                const isRelaxed = Boolean(res.isFilterRelaxed);
+                if (isRelaxed) {
                   anyFilterRelaxed = true;
                 }
-                return res.chunks;
+                const chunks = res.chunks ?? [];
+                const fact: RetrievalPerKnowledgeBaseFact = {
+                  knowledgeBaseId: kb.id,
+                  knowledgeBaseName: kb.name,
+                  status: chunks.length > 0 ? 'ok' : 'empty',
+                  degradationReasons: [],
+                  ...(effectiveExplicitFilter
+                    ? { explicitFilterApplied: effectiveExplicitFilter }
+                    : {}),
+                  relaxedInferredFilter: isRelaxed,
+                  ...(isRelaxed ? { relaxationNotice: '前置过滤零命中，已自动放宽查询范围' } : {}),
+                  denseCandidateCount: res.denseMatches?.length ?? 0,
+                  lexicalCandidateCount: res.lexicalMatches?.length ?? 0,
+                  returnedChunkCount: chunks.length,
+                  eligibleFaqs: [],
+                  skippedFaqs: [],
+                  durationMs: Math.max(0, Math.round(performance.now() - kbStart)),
+                };
+                return { kb, chunks, fact, failed: false };
               } catch (error) {
+                const errMsg = error instanceof Error ? error.message : String(error);
                 console.warn(`[knowledge_search] 知识库 ${kb.id} 检索失败:`, error);
-                return [] as RetrievedChunk[];
+                const fact: RetrievalPerKnowledgeBaseFact = {
+                  knowledgeBaseId: kb.id,
+                  knowledgeBaseName: kb.name,
+                  status: 'all_failed',
+                  errorReason: errMsg,
+                  degradationReasons: [],
+                  relaxedInferredFilter: false,
+                  denseCandidateCount: 0,
+                  lexicalCandidateCount: 0,
+                  returnedChunkCount: 0,
+                  eligibleFaqs: [],
+                  skippedFaqs: [],
+                  durationMs: Math.max(0, Math.round(performance.now() - kbStart)),
+                };
+                return { kb, chunks: [] as RetrievedChunk[], fact, failed: true };
               }
             })
           ),
@@ -265,14 +433,26 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                 userId,
                 query: trimmedQuery,
                 ...(scopedKnowledgeBaseId ? { knowledgeBaseId: scopedKnowledgeBaseId } : {}),
+                // 按 ADR-0105 透传文档、版本与合并后的明确筛选条件（headingPath 仍不限制 FAQ）
+                ...(effectiveDocumentId ? { documentId: effectiveDocumentId } : {}),
+                ...(effectiveDocumentVersion !== undefined
+                  ? { documentVersion: effectiveDocumentVersion }
+                  : {}),
+                ...(effectiveExplicitFilter ? { explicitFilter: effectiveExplicitFilter } : {}),
               })
             : Promise.resolve(null),
         ]);
 
         const groundTruthFaq = bestFaq?.kind === 'ground-truth' ? bestFaq.faq : null;
+        const competingFaqs =
+          bestFaq && 'competingFaqs' in bestFaq && Array.isArray(bestFaq.competingFaqs)
+            ? bestFaq.competingFaqs
+            : [];
+        const hasCompetingFaqs = competingFaqs.length > 1;
+        const failedKbFacts = kbOutcomes.filter((item) => item.failed).map((item) => item.fact);
 
         // 跨库切片汇总并按 chunkId 去重
-        const allCandidates = results.flat();
+        const allCandidates = kbOutcomes.flatMap((item) => item.chunks);
         const seenChunkIds = new Set<string>();
         const uniqueCandidates: RetrievedChunk[] = [];
         for (const chunk of allCandidates) {
@@ -295,6 +475,7 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           fusedChunks = uniqueCandidates.slice(0, effectiveTopK);
         } else {
           // 执行跨库统一 Cross-Encoder Rerank 二次精排 (ADR-0030 / ARCH-CK-01)
+          rerankCalled = uniqueCandidates.length > 0 && Boolean(rerankProvider);
           const rerankOutcome = await applyCrossEncoderRerank({
             query: trimmedQuery,
             candidates: uniqueCandidates,
@@ -310,7 +491,19 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           context.evidenceRegistry ?? deps.evidenceRegistry ?? new MessageEvidenceRegistry();
         const callId = context.callId ?? context.errorId ?? 'knowledge_search';
 
-        // 预先构建来源/放宽/FAQ 头部文案，从证据预算中先扣除预留空间
+        // 预先构建失败声明/放宽/FAQ 头部文案，从证据预算中先扣除预留空间
+        const failureHeader =
+          failedKbFacts.length > 0
+            ? [
+                '【系统提示：部分知识库检索失败】',
+                '以下知识库本轮未完成核实，请在回答中如实披露失败库名与未核实范围，严禁声称查无资料或已查全：',
+                ...failedKbFacts.map(
+                  (f) => `- 《${f.knowledgeBaseName ?? f.knowledgeBaseId}》：${f.errorReason ?? '检索异常'}`
+                ),
+                '',
+              ].join('\n')
+            : '';
+
         const relaxedHeader = anyFilterRelaxed
           ? [
               '【系统提示：过滤条件已自动放宽】',
@@ -319,21 +512,35 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
               '',
             ].join('\n')
           : '';
-        // FAQ 不分配文档引用编号，仅作为独立权威标准口径头部注入
-        const faqHeader = groundTruthFaq
+
+        // 冲突 FAQ 并列给出，禁止盲从单一来源；单条 FAQ 不分配文档引用编号
+        const faqHeader = hasCompetingFaqs
           ? [
-              '【官方权威标准口径 (Ground Truth)】：',
-              `标准问题：${groundTruthFaq.question}`,
-              `权威答案：${groundTruthFaq.answer}`,
-              '（注意：请优先基于上述官方标准口径回答用户，若检索到的普通文档切片与此冲突，以官方口径为准。）',
+              '【存在冲突的标准问答候选】',
+              '以下多条高置信标准问答答案存在差异，严禁盲从单一来源，请并列说明差异并结合下方正文依据回答：',
+              ...competingFaqs.map(
+                (f, idx) =>
+                  `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
+              ),
               '',
               '---',
               '',
             ].join('\n')
-          : '';
+          : groundTruthFaq
+            ? [
+                '【官方权威标准口径 (Ground Truth)】：',
+                `标准问题：${groundTruthFaq.question}`,
+                `权威答案：${groundTruthFaq.answer}`,
+                '（注意：请优先基于上述官方标准口径回答用户，若检索到的普通文档切片与此冲突，以官方口径为准。）',
+                '',
+                '---',
+                '',
+              ].join('\n')
+            : '';
 
         const guidelineReserveChars = 240;
-        const reservedChars = guidelineReserveChars + relaxedHeader.length + faqHeader.length;
+        const reservedChars =
+          guidelineReserveChars + failureHeader.length + relaxedHeader.length + faqHeader.length;
         const packed = evidenceRegistry.registerAndPack({
           chunks: fusedChunks,
           callId,
@@ -347,6 +554,7 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
         for (const entry of packed.packedEntries) {
           citations[entry.index] = entry.citationAnchor;
         }
+        const sanitizedCitations = sanitizeCitationRecord(citations);
 
         // 结果包装为不可信上下文并附带防御声明 (QA-011 / QA-012)
         let contentForModel = formatRetrievedChunksWithCitations(
@@ -363,15 +571,77 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           contentForModel = relaxedHeader + contentForModel;
         }
 
-        // 若命中官方权威 FAQ，置顶权威回答文本块 (ADR-0055)
+        // 若命中官方权威或冲突 FAQ，置顶对应文本块 (ADR-0055 / ADR-0105)
         if (faqHeader) {
           contentForModel = faqHeader + contentForModel;
         }
 
+        // 若有分库失败，置顶未核实声明，严禁模型说查无资料或查全
+        if (failureHeader) {
+          contentForModel = failureHeader + contentForModel;
+        }
+
+        // 将 FAQ 命中结果投影至各分库事实并触发检索结果事件回调（无原文副本）
+        const perKnowledgeBase = kbOutcomes.map((item) => item.fact);
+        const overallStatus = aggregateAgentKbStatus(perKnowledgeBase);
+        const totalDurationMs = Math.max(0, Math.round(performance.now() - overallStartTime));
+        const actualKnowledgeBases = targetKnowledgeBaseIds.map((kb) => ({
+          id: kb.id,
+          name: kb.name,
+          source: isExplicitAuthScope ? ('explicit' as const) : ('auto_chunk' as const),
+        }));
+        const adoptedFaqs = hasCompetingFaqs
+          ? competingFaqs.map((f) => ({
+              faqId: f.faqId,
+              knowledgeBaseId: f.knowledgeBaseId,
+              question: f.question,
+              similarity: f.similarity,
+              adopted: false,
+            }))
+          : groundTruthFaq
+            ? [
+                {
+                  faqId: groundTruthFaq.faqId,
+                  knowledgeBaseId: groundTruthFaq.knowledgeBaseId,
+                  question: groundTruthFaq.question,
+                  similarity: groundTruthFaq.similarity,
+                  adopted: true,
+                },
+              ]
+            : [];
+
+        const retrievalEvent: ChatStreamRetrievalResultEvent = {
+          type: 'retrieval_result',
+          scopeMode: isExplicitAuthScope ? 'explicit' : 'auto',
+          requestedKnowledgeBaseIds: targetKnowledgeBaseIds.map((kb) => kb.id),
+          actualKnowledgeBases,
+          ...(allowedDocTargets.length > 0 ? { documentTargets: allowedDocTargets } : {}),
+          overallStatus,
+          statusLabel: formatRetrievalStatusLabel(overallStatus),
+          perKnowledgeBase,
+          ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
+          ...(adoptedFaqs.length > 0 ? { adoptedFaqs } : {}),
+          ...(bestFaq?.skippedFaqs?.length ? { skippedFaqs: bestFaq.skippedFaqs } : {}),
+          ...(hasCompetingFaqs ? { hasCompetingFaqs: true } : {}),
+          retrievalUsage: {
+            embeddingCalls: targetKnowledgeBaseIds.length + (bestFaq ? 1 : 0),
+            rerankCalls: rerankCalled ? 1 : 0,
+            queriedKnowledgeBaseCount: targetKnowledgeBaseIds.length,
+            durationMs: totalDurationMs,
+            generationBilled: true,
+          },
+        };
+        context.onRetrievalResult?.(retrievalEvent);
+
         const matchCount = packed.packedEntries.length;
         let summaryText = matchCount > 0 ? `命中 ${matchCount} 条切片` : '未命中相关内容';
-        if (groundTruthFaq) {
+        if (hasCompetingFaqs) {
+          summaryText = `命中 ${competingFaqs.length} 条存在冲突的FAQ${matchCount > 0 ? ` + ${matchCount}条切片` : ''}`;
+        } else if (groundTruthFaq) {
           summaryText = `命中官方FAQ${matchCount > 0 ? ` + ${matchCount}条切片` : ''}`;
+        }
+        if (failedKbFacts.length > 0) {
+          summaryText += `（${failedKbFacts.length} 个库检索失败）`;
         }
         if (anyFilterRelaxed) {
           summaryText += '（已放宽过滤）';
@@ -384,7 +654,7 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           ok: true,
           contentForModel,
           summaryForDisplay: summaryText,
-          citations,
+          citations: sanitizedCitations ?? {},
         };
       } catch (err: unknown) {
         console.error('[knowledge_search] 检索执行异常:', err);
