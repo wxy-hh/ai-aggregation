@@ -300,13 +300,22 @@ export class ChatCompletionLifecycle {
     let memoryEnabled = billable ? context.memorySearchEnabled : false;
     if (billable && memoryEnabled === undefined) {
       const prismaClient = this.prisma;
-      const dbUser = await (prismaClient?.user?.findUnique
-        ? prismaClient.user.findUnique({
-            where: { id: context.userId },
-            select: { memorySearchEnabled: true },
-          })
-        : null);
-      memoryEnabled = dbUser?.memorySearchEnabled ?? false;
+      try {
+        const dbUser = await (prismaClient?.user?.findUnique
+          ? prismaClient.user.findUnique({
+              where: { id: context.userId },
+              select: { memorySearchEnabled: true },
+            })
+          : null);
+        memoryEnabled = dbUser?.memorySearchEnabled ?? false;
+      } catch (memorySettingErr) {
+        this.logger.warn('[chat] 读取记忆开关失败，已跳过记忆持久化 (容错不阻断)', {
+          requestId: context.requestId,
+          userId: context.userId,
+          error: memorySettingErr,
+        });
+        memoryEnabled = false;
+      }
     }
 
     if (memoryEnabled) {
@@ -355,7 +364,7 @@ export class ChatCompletionLifecycle {
         this.flushObservability(),
         new Promise((_, reject) => {
           flushTimer = setTimeout(() => {
-            reject(new Error(`Observability flush timed out after ${timeoutMs}ms`));
+            reject(new Error(`观测事件刷新超时（${timeoutMs}ms）`));
           }, timeoutMs);
         }),
       ]);

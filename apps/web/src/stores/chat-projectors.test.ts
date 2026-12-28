@@ -410,4 +410,50 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
       expect(preserved[0].toolCalls?.[0].displayName).toBe('飞书群机器人');
     });
   });
+
+  describe('交付终态与引用最小定位投影（工单 02 / 工单 04）', () => {
+    it('projectFinalizeStreamingMessage 支持写入 deliveryState', () => {
+      const msg = createBaseAssistantMessage('asst-delivery');
+      const finalized = projectFinalizeStreamingMessage(msg, {
+        latestText: '部分内容',
+        deliveryState: 'incomplete',
+      });
+      expect(finalized.isStreaming).toBe(false);
+      expect(finalized.deliveryState).toBe('incomplete');
+    });
+
+    it('projectToolResult 自动剥离 citations 中的原文副本仅保留最小定位字段', () => {
+      const base = [createBaseAssistantMessage('asst-cite')];
+      const res = projectToolResult(base, 'asst-cite', {
+        callId: 'c-kb',
+        name: 'knowledge_search',
+        status: 'success',
+        summary: '命中 1 条',
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-1',
+            documentName: '规范.md',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '第一章',
+            snippet: '不得保留的原文片段',
+          },
+        },
+      });
+      const anchor = res.messages[0]?.citations?.[1];
+      expect(anchor).toEqual({
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-1',
+        documentName: '规范.md',
+        documentVersion: 1,
+        chunkIndex: 0,
+        pageNumber: 1,
+        headingPath: '第一章',
+        locatorStatus: 'verifiable',
+      });
+      expect(anchor).not.toHaveProperty('snippet');
+    });
+  });
 });

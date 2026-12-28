@@ -1407,6 +1407,85 @@ describe('createStreamEventApplier（共享事件应用编排 / 统一收尾）'
     expect(m.isStreaming).toBe(false);
     expect(m.runPending).not.toBe(true);
     expect(m.runReconnectFailed).not.toBe(true);
+    expect(m.deliveryState).toBe('complete');
+  });
+
+  it('工单 02：stream_end(outcome: partial) 保留已收正文并标记 deliveryState=incomplete，不自动重发', async () => {
+    mockedAuthFetch.mockClear();
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"部分交付正文"}\n\n',
+        'data: {"type":"stream_end","outcome":"partial","usage":{"inputTokens":5,"outputTokens":10,"totalTokens":15,"estimated":false}}\n\n',
+      ])
+    );
+    const messages = makeMessages();
+    const deps = createDeps(messages);
+    const result = await runChatStreamSession(deps, assistantId, requestBody());
+
+    expect(result).toBe('sent');
+    expect(mockedAuthFetch).toHaveBeenCalledTimes(1);
+    const m = messages.find((x) => x.id === assistantId)!;
+    expect(m.content).toBe('部分交付正文');
+    expect(m.isStreaming).toBe(false);
+    expect(m.deliveryState).toBe('incomplete');
+    expect(m.usage?.totalTokens).toBe(15);
+  });
+
+  it('工单 02：EOF 缺 stream_end 截断保留已收正文并标记 deliveryState=incomplete，不自动重发', async () => {
+    mockedAuthFetch.mockClear();
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"断流前已收文字"}\n\n',
+      ])
+    );
+    const messages = makeMessages();
+    const deps = createDeps(messages);
+    const result = await runChatStreamSession(deps, assistantId, requestBody());
+
+    expect(result).toBe('failed');
+    expect(mockedAuthFetch).toHaveBeenCalledTimes(1);
+    const m = messages.find((x) => x.id === assistantId)!;
+    expect(m.content).toBe('断流前已收文字');
+    expect(m.isStreaming).toBe(false);
+    expect(m.deliveryState).toBe('incomplete');
+  });
+
+  it('工单 02：服务端显式 stream_end(outcome: stopped) 标记 deliveryState=stopped', async () => {
+    mockedAuthFetch.mockClear();
+    mockedAuthFetch.mockResolvedValue(
+      sseResponse([
+        'data: {"type":"text-delta","text":"已停正文"}\n\n',
+        'data: {"type":"stream_end","outcome":"stopped","error":"已停止"}\n\n',
+      ])
+    );
+    const messages = makeMessages();
+    const deps = createDeps(messages);
+    const result = await runChatStreamSession(deps, assistantId, requestBody());
+
+    expect(result).toBe('aborted');
+    const m = messages.find((x) => x.id === assistantId)!;
+    expect(m.content).toBe('已停正文');
+    expect(m.isStreaming).toBe(false);
+    expect(m.stopped).toBe(true);
+    expect(m.stopUnconfirmed).toBe(false);
+    expect(m.deliveryState).toBe('stopped');
+  });
+
+  it('工单 02：本地 AbortError 收尾且未收到服务端确认时标记 deliveryState=stop_requested', async () => {
+    mockedAuthFetch.mockClear();
+    mockedAuthFetch.mockResolvedValue(
+      abortedSseResponse('data: {"type":"text-delta","text":"本地停止前正文"}\n\n')
+    );
+    const messages = makeMessages();
+    const deps = createDeps(messages);
+    const result = await runChatStreamSession(deps, assistantId, requestBody());
+
+    expect(result).toBe('aborted');
+    const m = messages.find((x) => x.id === assistantId)!;
+    expect(m.content).toBe('本地停止前正文');
+    expect(m.isStreaming).toBe(false);
+    expect(m.stopped).toBe(true);
+    expect(m.deliveryState).toBe('stop_requested');
   });
 });
 

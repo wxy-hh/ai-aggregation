@@ -17,6 +17,7 @@ import {
   toolCallRecordSchema,
   applyArtifactEvent,
   finalizeStreamingArtifacts,
+  sanitizeCitationRecord,
   updatePlanStepStatus,
   finalizePlanExecution,
   type Artifact,
@@ -32,7 +33,7 @@ import {
   type MessageApproval,
 } from '@/lib/agent/approval-display';
 
-// ==================== 1. 正文与推理投影 (Text & Reasoning) ====================
+// ==================== 1. 正文与推理投影 ====================
 
 /**
  * 推理计时状态条目（内存状态，不持久化）
@@ -164,6 +165,7 @@ export function projectFinalizeStreamingMessage(
     latestReasoning?: string;
     reasoningDurationMs?: number;
     usage?: ChatStreamUsage;
+    deliveryState?: Message['deliveryState'];
     planStatus?: 'completed' | 'aborted' | 'failed';
   }
 ): Message {
@@ -181,6 +183,7 @@ export function projectFinalizeStreamingMessage(
     ...(reasoningContent !== undefined ? { reasoningContent } : {}),
     ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
     isStreaming: false,
+    ...(options.deliveryState ? { deliveryState: options.deliveryState } : {}),
     ...(options.usage ? { usage: options.usage } : {}),
   };
 
@@ -192,7 +195,7 @@ export function projectFinalizeStreamingMessage(
   return sanitizeToolCalls(withPlan);
 }
 
-// ==================== 2. 工具调用与过程旁白投影 (Tools & Notes) ====================
+// ==================== 2. 工具调用与过程旁白投影 ====================
 
 export interface ToolCallInput {
   id: string;
@@ -303,8 +306,9 @@ export function projectToolResult(
           ]
         : m.attachments;
 
-    const nextCitations = result.citations
-      ? { ...(m.citations ?? {}), ...result.citations }
+    const sanitizedCitations = sanitizeCitationRecord(result.citations);
+    const nextCitations = sanitizedCitations
+      ? { ...(m.citations ?? {}), ...sanitizedCitations }
       : m.citations;
 
     return {
@@ -374,7 +378,7 @@ export function projectAgentNote(
   return { messages: next, changed };
 }
 
-// ==================== 3. 产物生命周期投影 (Artifacts) ====================
+// ==================== 3. 产物生命周期投影 ====================
 
 /**
  * 产物开始投影：更新产物池
@@ -453,7 +457,7 @@ export function projectFinalizeArtifacts(
   return { artifacts: after, changed: before !== after };
 }
 
-// ==================== 4. 计划与审批投影 (Plan & Approval) ====================
+// ==================== 4. 计划与审批投影 ====================
 
 /**
  * 计划创建投影

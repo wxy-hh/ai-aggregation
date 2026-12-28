@@ -64,7 +64,7 @@ export interface DocumentPreviewDrawerProps {
   onSelectAnchor?: (anchor: MatchedCitationAnchor) => void;
   /** 是否模态阻塞，默认 true；聊天页传 false 时隐藏遮罩实现非模态边看边聊 (TC02 / ADR-0025) */
   modal?: boolean;
-  /** 接口 404/403 失败时的降级历史切片快照 (TC07 / CitationSnapshotFallback) */
+  /** 已废弃：保留可选字段仅兼容既有调用方；按 ADR-0106 客户端绝不回退渲染原文快照 */
   fallbackSnippet?: string;
   /** 外链来源 URL (ADR-0028) */
   sourceUrl?: string | null;
@@ -119,6 +119,50 @@ function getDownloadActionLabel(
   return sourceFormat === 'pdf' ? '查看原版 PDF' : '下载原文件';
 }
 
+/** 不可核验状态原因：离线 / 网络异常或超时 / 引用位置不明 (ADR-0106) */
+type UnverifiableReason = 'offline' | 'network' | 'unverifiable_locator' | null;
+
+/** 判断错误是否属于离线、网络断开或请求超时等临时性无法核验场景 */
+function isTransientNetworkError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  if (err instanceof TypeError) {
+    return true;
+  }
+  if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError') {
+      return true;
+    }
+    return /failed to fetch|network|timeout|超时|网络/i.test(err.message);
+  }
+  return false;
+}
+
+/** 判断引用定位是否明确无法核验（不得按同名文档替代） */
+function isUnverifiableLocator(params: {
+  knowledgeBaseId: string | null;
+  documentId: string | null;
+  documentVersion?: number;
+  focusedAnchor?: FocusedCitationAnchor;
+}): boolean {
+  const { knowledgeBaseId, documentId, documentVersion, focusedAnchor } = params;
+  const anchorStatus = (focusedAnchor as { locatorStatus?: string } | undefined)?.locatorStatus;
+  if (anchorStatus === 'unverifiable') {
+    return true;
+  }
+  if (!knowledgeBaseId || !documentId || !documentId.trim()) {
+    return true;
+  }
+  if (
+    documentVersion !== undefined &&
+    (!Number.isInteger(documentVersion) || documentVersion <= 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function DocumentPreviewDrawer({
   open,
   onOpenChange,
@@ -132,7 +176,6 @@ export function DocumentPreviewDrawer({
   allMatchedAnchors = [],
   onSelectAnchor,
   modal = true,
-  fallbackSnippet,
   sourceUrl,
   onDelete,
 }: DocumentPreviewDrawerProps) {
@@ -140,7 +183,10 @@ export function DocumentPreviewDrawer({
   const [loading, setLoading] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [unverifiableReason, setUnverifiableReason] = React.useState<UnverifiableReason>(null);
   const downloadInFlightRef = React.useRef(false);
+  // 请求代际序号：离线切换或关闭抽屉时递增，丢弃晚到的过期响应
+  const requestSeqRef = React.useRef(0);
 
   // 计算当前有效文档状态与错误提示 (US-12)
   const effectiveStatus = data?.status || initialStatus || 'ready';
@@ -154,12 +200,60 @@ export function DocumentPreviewDrawer({
   const contentContainerRef = React.useRef<HTMLDivElement>(null);
   const highlightedRef = React.useRef<HTMLDivElement>(null);
 
+  // 监听网络离线/在线变化：离线立即隐藏已展开片段，绝不误报为已删除 (ADR-0106)
+  React.useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+
+    const handleOffline = () => {
+      requestSeqRef.current += 1;
+      setData(null);
+      setError(null);
+      setLoading(false);
+      setUnverifiableReason('offline');
+    };
+
+    const handleOnline = () => {
+      setUnverifiableReason((prev) => (prev === 'offline' ? null : prev));
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [open]);
+
   // 加载文档内容
   const loadContent = React.useCallback(async () => {
-    if (!knowledgeBaseId || !documentId) return;
+    const currentSeq = ++requestSeqRef.current;
+
+    if (
+      isUnverifiableLocator({
+        knowledgeBaseId,
+        documentId,
+        documentVersion,
+        focusedAnchor,
+      })
+    ) {
+      setData(null);
+      setError(null);
+      setLoading(false);
+      setUnverifiableReason('unverifiable_locator');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setData(null);
+      setError(null);
+      setLoading(false);
+      setUnverifiableReason('offline');
+      return;
+    }
 
     setLoading(true);
     setError(null);
+    setUnverifiableReason(null);
 
     try {
       const res = await fetchWithAuth(
@@ -167,28 +261,48 @@ export function DocumentPreviewDrawer({
       );
       const json = await res.json();
 
+      // 忽略离线切换或关闭抽屉后才返回的过期响应
+      if (currentSeq !== requestSeqRef.current) return;
+
       if (!res.ok || !json.success) {
         throw new Error(json.error || json.message || '加载文档内容失败');
       }
 
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setData(null);
+        setUnverifiableReason('offline');
+        return;
+      }
+
       setData(json.data);
     } catch (err: unknown) {
+      if (currentSeq !== requestSeqRef.current) return;
       console.error('[DocumentPreviewDrawer] 加载失败:', err);
-      setError(err instanceof Error ? err.message : '加载文档失败，请稍后重试');
+      setData(null);
+      if (isTransientNetworkError(err)) {
+        setError(null);
+        setUnverifiableReason('network');
+      } else {
+        setError(err instanceof Error ? err.message : '加载文档失败，请稍后重试');
+      }
     } finally {
-      setLoading(false);
+      if (currentSeq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [knowledgeBaseId, documentId]);
+  }, [knowledgeBaseId, documentId, documentVersion, focusedAnchor]);
 
   // 依赖变化时请求内容
   React.useEffect(() => {
-    if (open && knowledgeBaseId && documentId) {
-      loadContent();
+    if (open) {
+      void loadContent();
     } else {
+      requestSeqRef.current += 1;
       setData(null);
       setError(null);
+      setUnverifiableReason(null);
     }
-  }, [open, knowledgeBaseId, documentId, loadContent]);
+  }, [open, loadContent]);
 
   // 三态分流：内部 API 附加凭据取字节，外部签名直链交给浏览器，其余地址 fail-closed
   const handleDownloadClick = React.useCallback(
@@ -525,51 +639,58 @@ export function DocumentPreviewDrawer({
             </div>
           )}
 
-          {error && !loading && (
-            fallbackSnippet ? (
-              <div data-testid="citation-snapshot-fallback" className="p-4 sm:p-5 space-y-4">
-                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 space-y-1">
-                  <div className="flex items-center space-x-2 font-medium text-xs sm:text-sm">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>源文档已被删除或更新</span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground leading-relaxed">
-                    原文档可能已被知识库维护者移除或重命名，当前为您呈现问答时保存的切片快照内容：
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-xl border border-border/60 bg-muted/20 space-y-2">
-                  <div className="flex items-center space-x-1.5 text-xs text-muted-foreground">
-                    <Hash className="w-3.5 h-3.5 text-primary" />
-                    <span>历史引用切片快照</span>
-                    {focusedAnchor?.headingPath && <span>· {focusedAnchor.headingPath}</span>}
-                  </div>
-                  <div className="whitespace-pre-wrap leading-relaxed text-xs sm:text-sm text-foreground/90">
-                    {fallbackSnippet}
-                  </div>
-                </div>
+          {!loading && unverifiableReason && (
+            <div
+              data-testid="citation-unverifiable-notice"
+              className="p-8 text-center flex flex-col items-center justify-center space-y-3"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-600 dark:text-amber-300 flex items-center justify-center">
+                <AlertCircle className="w-6 h-6" />
               </div>
-            ) : (
-              <div className="p-8 text-center flex flex-col items-center justify-center space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-destructive/10 text-destructive flex items-center justify-center">
-                  <AlertCircle className="w-6 h-6" />
-                </div>
-                <p className="text-sm font-medium text-destructive">{error}</p>
+              <p className="text-sm font-medium text-foreground">
+                {unverifiableReason === 'unverifiable_locator'
+                  ? '来源无法核验'
+                  : '暂时无法核验来源，请联网后重试'}
+              </p>
+              <p className="text-xs text-muted-foreground max-w-sm leading-relaxed">
+                {unverifiableReason === 'unverifiable_locator'
+                  ? '当前引用缺少有效的文档版本或位置信息，不会以同名文档替代展示。'
+                  : '当前网络不可用或核验请求超时，已隐藏引用片段；请恢复网络后重试。'}
+              </p>
+              {unverifiableReason !== 'unverifiable_locator' && (
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={loadContent}
-                  className="min-h-[44px] rounded-xl text-xs"
+                  className="min-h-[44px] min-w-[44px] rounded-xl text-xs"
                 >
                   <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
                   <span>重新加载</span>
                 </Button>
+              )}
+            </div>
+          )}
+
+          {error && !loading && !unverifiableReason && (
+            <div className="p-8 text-center flex flex-col items-center justify-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl bg-destructive/10 text-destructive flex items-center justify-center">
+                <AlertCircle className="w-6 h-6" />
               </div>
-            )
+              <p className="text-sm font-medium text-destructive">{error}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={loadContent}
+                className="min-h-[44px] min-w-[44px] rounded-xl text-xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                <span>重新加载</span>
+              </Button>
+            </div>
           )}
 
           {/* 文档处理中或失败状态面板 (US-12) */}
-          {!loading && !error && effectiveStatus !== 'ready' && (
+          {!loading && !error && !unverifiableReason && effectiveStatus !== 'ready' && (
             <div className="p-8 text-center flex flex-col items-center justify-center space-y-4">
               {effectiveStatus === 'failed' ? (
                 <>
@@ -603,7 +724,7 @@ export function DocumentPreviewDrawer({
             </div>
           )}
 
-          {!loading && !error && effectiveStatus === 'ready' && data && (
+          {!loading && !error && !unverifiableReason && effectiveStatus === 'ready' && data && (
             <div className="max-w-none text-foreground/90 text-sm leading-relaxed space-y-4">
               {normalizedNotice && (
                 <div

@@ -300,8 +300,10 @@ type LatestStreamContent = Pick<ContentFlushEntry, 'text' | 'reasoning'>;
 
 /** 一次运行的语义终态事实：由调用方按各自生命周期判定后传入共享收尾器 */
 export type StreamTerminalFact =
-  | { kind: 'done'; usage?: ChatStreamUsage }
+  | { kind: 'done'; usage?: ChatStreamUsage; partial?: boolean }
+  | { kind: 'incomplete'; retainContent?: boolean }
   | { kind: 'aborted' }
+  | { kind: 'stop_requested' }
   | { kind: 'stopped' }
   | { kind: 'failed'; retainContent?: boolean }
   | { kind: 'unavailable' }
@@ -365,6 +367,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
   reasoningTimingState.delete(assistantId);
 
   let streamUsage: ChatStreamUsage | undefined;
+  let streamTerminalOutcome: 'success' | 'partial' | undefined;
   let content = '';
   let noteConsumed = 0;
   // 章节补丁埋点已上报游标：artifactId -> 已上报条数（避免重放或多次 end 重复上报）
@@ -485,7 +488,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     }
 
     const planStatus =
-      fact.kind === 'done'
+      fact.kind === 'done' && !fact.partial && streamTerminalOutcome !== 'partial'
         ? ('completed' as const)
         : fact.kind === 'failed'
           ? ('failed' as const)
@@ -503,19 +506,63 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
           stopUnconfirmed: false,
         }
       : { stopUnconfirmed: false };
+    const isPartialDone =
+      fact.kind === 'done' && (fact.partial === true || streamTerminalOutcome === 'partial');
     const statusFlags: Partial<Message> =
-      fact.kind === 'done'
-        ? { isStreaming: false, ...connectionCleanup }
-        : fact.kind === 'unavailable'
-          ? { isStreaming: false, stopped: true, ...connectionCleanup, runUnavailable: true }
-          : fact.kind === 'stopped'
-            ? { isStreaming: false, stopped: true, failed: false, ...connectionCleanup }
-            : fact.kind === 'failed'
-              ? { isStreaming: false, failed: true, ...connectionCleanup }
-              : { isStreaming: false, stopped: true, failed: false, ...connectionCleanup };
+      isPartialDone
+        ? {
+            isStreaming: false,
+            deliveryState: 'incomplete',
+            ...connectionCleanup,
+          }
+        : fact.kind === 'done'
+          ? {
+              isStreaming: false,
+              deliveryState: 'complete',
+              ...connectionCleanup,
+            }
+          : fact.kind === 'incomplete'
+            ? {
+                isStreaming: false,
+                failed: true,
+                deliveryState: 'incomplete',
+                ...connectionCleanup,
+              }
+            : fact.kind === 'unavailable'
+              ? {
+                  isStreaming: false,
+                  stopped: true,
+                  deliveryState: 'incomplete',
+                  ...connectionCleanup,
+                  runUnavailable: true,
+                }
+              : fact.kind === 'stopped'
+                ? {
+                    isStreaming: false,
+                    stopped: true,
+                    failed: false,
+                    deliveryState: 'stopped',
+                    ...connectionCleanup,
+                    stopUnconfirmed: false,
+                  }
+                : fact.kind === 'stop_requested' || fact.kind === 'aborted'
+                  ? {
+                      isStreaming: false,
+                      stopped: true,
+                      failed: false,
+                      deliveryState: 'stop_requested',
+                      ...connectionCleanup,
+                      stopUnconfirmed: true,
+                    }
+                  : {
+                      isStreaming: false,
+                      failed: true,
+                      deliveryState: 'incomplete',
+                      ...connectionCleanup,
+                    };
 
     let finalMessages: Message[];
-    if (fact.kind === 'failed' && fact.retainContent === false) {
+    if ((fact.kind === 'failed' || fact.kind === 'incomplete') && fact.retainContent === false) {
       // 实时侧「空删有留」：零产出移除消息；Attach 侧永不走此分支（ADR-0061 §5）
       finalMessages = deps.updateMessages((messages) =>
         messages.filter((m) => m.id !== assistantId)
@@ -716,10 +763,11 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     onWarning: (warning) => {
       updateAssistant((m) => ({ ...m, truncationWarning: warning }));
     },
-    onDone: (usage) => {
+    onDone: (usage, outcome) => {
       streamUsage = usage;
+      streamTerminalOutcome = outcome;
       fastForwarding = false;
-      // 记账 usage，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
+      // 记账 usage 与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
     },
   };
 
@@ -864,6 +912,7 @@ function finalizeAbortedMessages(
               ...(m.plan ? { plan: finalizePlanExecution(m.plan, 'aborted') } : {}),
               isStreaming: false,
               stopped: true,
+              deliveryState: 'stop_requested',
             })
           : m
       )
@@ -875,6 +924,7 @@ function finalizeAbortedMessages(
                 ...(m.plan ? { plan: finalizePlanExecution(m.plan, 'aborted') } : {}),
                 isStreaming: false,
                 stopped: true,
+                deliveryState: 'stop_requested',
               })
             : m
         )
@@ -1006,15 +1056,17 @@ export async function runChatStreamSession(
     const stoppedTarget = deps.getMessages().find((m) => m.id === assistantId);
     const stoppedRunId = stoppedTarget?.runId;
     // ADR-0074：服务端明确的 stream_end(outcome='stopped') 是停止终态，不是失败终态。
-    // 本端点过停止时由 userStoppedRunIds 命中；本端未点停止（他端停止 / 本地 abort 标记丢失）
-    // 时改由终态帧的 outcome 判定，两者都收敛为「已停止」，不得显示为「生成失败」。
+    // 只有收到服务端显式 outcome='stopped' 才标记 deliveryState='stopped'；
+    // 本地已点停止但未收到服务端确认时标记 deliveryState='stop_requested'。
     const stoppedOutcome = (err as { outcome?: string }).outcome;
-    if (
-      (stoppedRunId && userStoppedRunIds.has(stoppedRunId)) ||
-      stoppedOutcome === 'stopped'
-    ) {
+    if (stoppedOutcome === 'stopped') {
       if (stoppedRunId) userStoppedRunIds.delete(stoppedRunId);
       applier.finalize({ kind: 'stopped' });
+      return 'aborted';
+    }
+    if (stoppedRunId && userStoppedRunIds.has(stoppedRunId)) {
+      userStoppedRunIds.delete(stoppedRunId);
+      applier.finalize({ kind: 'stop_requested' });
       return 'aborted';
     }
 
@@ -1065,10 +1117,16 @@ export async function runChatStreamSession(
     }
 
     deps.setError(err instanceof Error ? err : new Error('未知错误'));
-    // P-M1 / spec §4：失败收尾统一走共享编排器（工具归一 + plan 收敛 failed + 产物收尾 + usage），
-    // 有部分内容保留并标记 failed，零产出按空删有留移除消息。
+    // P-M1 / 工单 02：失败或 EOF 截断收尾统一走共享编排器，
+    // 有部分内容保留并标记 failed + deliveryState='incomplete'，零产出按空删有留移除消息。
+    const isIncomplete = (err as { incomplete?: boolean }).incomplete === true;
     const failedTarget = deps.getMessages().find((m) => m.id === assistantId);
-    applier.finalize({ kind: 'failed', retainContent: failedTarget ? hasRetainableContent(failedTarget) : false });
+    const retainContent = failedTarget ? hasRetainableContent(failedTarget) : false;
+    applier.finalize(
+      isIncomplete
+        ? { kind: 'incomplete', retainContent }
+        : { kind: 'failed', retainContent }
+    );
     return 'failed';
   } finally {
     // 最终防御：确保清理模块级 Map 条目，防止内存泄漏
@@ -1927,6 +1985,7 @@ export const useChatStore = create<ChatState>((set, get) => {
                   runPending: false,
                   stopped: true,
                   stopUnconfirmed: true,
+                  deliveryState: 'stop_requested' as const,
                   reconnectingAttempt: undefined,
                   runReconnectFailed: false,
                 }

@@ -256,7 +256,7 @@ describe('MessageItem 引用角标与来源', () => {
 });
 
 describe('运行时状态入口（ADR-0061 / 工单 03-04）', () => {
-  it('任务不可用提示旁提供重新执行入口', () => {
+  it('任务不可用提示旁提供重新执行入口，点击后需确认可能产生新用量才调用 onRegenerate', () => {
     const message: Message = {
       id: 'msg-unavailable',
       role: 'assistant',
@@ -272,6 +272,10 @@ describe('运行时状态入口（ADR-0061 / 工单 03-04）', () => {
     const retry = screen.getByRole('button', { name: '重新执行' });
     expect(retry).toBeInTheDocument();
     fireEvent.click(retry);
+    expect(onRegenerate).not.toHaveBeenCalled();
+
+    const confirmBtn = screen.getByRole('button', { name: '确认重新生成' });
+    fireEvent.click(confirmBtn);
     expect(onRegenerate).toHaveBeenCalledWith('msg-unavailable');
   });
 
@@ -828,5 +832,98 @@ describe('MessageItem 补查入口非 Agent 反态（ADR-0104）', () => {
     fireEvent.click(screen.getByTestId('plan-capsule'));
     expect(screen.queryByTestId('plan-follow-up-button')).not.toBeInTheDocument();
     useSettingsStore.getState().setAgentMode(true);
+  });
+});
+
+describe('普通回答交付终态与重新生成用量确认（工单 02）', () => {
+  it('deliveryState=incomplete 保留已收正文并显示「回答未完成」', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-incomplete',
+          role: 'assistant',
+          content: '已收到的前半段正文',
+          isStreaming: false,
+          deliveryState: 'incomplete',
+        }}
+      />
+    );
+
+    expect(screen.getByText('已收到的前半段正文')).toBeInTheDocument();
+    expect(screen.getByText('回答未完成')).toBeInTheDocument();
+  });
+
+  it('deliveryState=stop_requested 明确提示后台可能仍在继续且费用以实际用量为准', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-stop-req',
+          role: 'assistant',
+          content: '部分内容',
+          isStreaming: false,
+          stopped: true,
+          deliveryState: 'stop_requested',
+        }}
+      />
+    );
+
+    expect(
+      screen.getByText('已请求停止 · 后台可能仍在继续，费用以实际用量为准')
+    ).toBeInTheDocument();
+  });
+
+  it('deliveryState=stopped 显示「已停止」', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-stopped-confirmed',
+          role: 'assistant',
+          content: '部分内容',
+          isStreaming: false,
+          stopped: true,
+          deliveryState: 'stopped',
+        }}
+      />
+    );
+
+    expect(screen.getByText('已停止')).toBeInTheDocument();
+    expect(
+      screen.queryByText(/后台可能仍在继续/)
+    ).not.toBeInTheDocument();
+  });
+
+  it('点击「重新生成回答」先弹出用量确认提示，取消不触发，确认后才调用 onRegenerate', () => {
+    const onRegenerate = vi.fn();
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-regen-confirm',
+          role: 'assistant',
+          content: '已完成的历史回答',
+          isStreaming: false,
+          deliveryState: 'complete',
+        }}
+        onRegenerate={onRegenerate}
+      />
+    );
+
+    const regenBtn = screen.getByRole('button', { name: '重新生成回答' });
+    fireEvent.click(regenBtn);
+
+    expect(onRegenerate).not.toHaveBeenCalled();
+    expect(screen.getByText(/可能产生新的用量费用/)).toBeInTheDocument();
+
+    const cancelBtn = screen.getByRole('button', { name: '取消' });
+    expect(cancelBtn).toHaveClass('min-h-[44px]');
+    fireEvent.click(cancelBtn);
+    expect(onRegenerate).not.toHaveBeenCalled();
+    expect(screen.queryByText(/可能产生新的用量费用/)).not.toBeInTheDocument();
+
+    fireEvent.click(regenBtn);
+    const confirmBtn = screen.getByRole('button', { name: '确认重新生成' });
+    expect(confirmBtn).toHaveClass('min-h-[44px]');
+    fireEvent.click(confirmBtn);
+    expect(onRegenerate).toHaveBeenCalledTimes(1);
+    expect(onRegenerate).toHaveBeenCalledWith('msg-regen-confirm');
   });
 });

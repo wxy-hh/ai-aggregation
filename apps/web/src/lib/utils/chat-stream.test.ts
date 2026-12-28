@@ -1103,3 +1103,33 @@ describe('客户端降级提示契约（ADR-0073 TC07）', () => {
     expect(toastInfoMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('consumeChatResponse 交付终态区分（工单 02）', () => {
+  it('stream_end(outcome: partial) 回调 onDone 并透传 partial 终态，保留已到达文字', async () => {
+    const usage = { inputTokens: 8, outputTokens: 12, totalTokens: 20, estimated: false };
+    const res = sseResponse([
+      'data: {"type":"text-delta","text":"已接收的前半段"}\n\n',
+      `data: {"type":"stream_end","outcome":"partial","usage":${JSON.stringify(usage)}}\n\n`,
+    ]);
+    const onChunk = vi.fn();
+    const onDone = vi.fn();
+
+    await expect(consumeChatResponse(res, { onChunk, onDone })).resolves.toBeUndefined();
+    expect(onChunk).toHaveBeenCalledWith('已接收的前半段');
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledWith(usage, 'partial');
+  });
+
+  it('流 EOF 缺少 stream_end 截断抛错携带 incomplete 标记', async () => {
+    const res = sseResponse([
+      'data: {"type":"text-delta","text":"半截文本"}\n\n',
+    ]);
+    const onChunk = vi.fn();
+
+    await expect(consumeChatResponse(res, { onChunk })).rejects.toMatchObject({
+      message: expect.stringContaining('回答流被中断'),
+      incomplete: true,
+    });
+    expect(onChunk).toHaveBeenCalledWith('半截文本');
+  });
+});
