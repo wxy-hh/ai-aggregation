@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import {
   Square,
   AlertCircle,
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   BookOpen,
@@ -993,6 +994,25 @@ export const MessageItem = memo(function MessageItem({
                           已参考知识库来源
                           {citationIndices.length > 0 ? ` · ${citationIndices.length} 处引用` : ''}
                         </span>
+                      </div>
+                    )}
+                    {/* 消息来源核验状态提示（工单 06 / ADR-0106）：保留旧回答正文，不误报未核验为删除 */}
+                    {!isUser && message.provenanceStatus === 'unverifiable' && (
+                      <div
+                        data-testid="provenance-unverifiable-notice"
+                        className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>来源无法核验</span>
+                      </div>
+                    )}
+                    {!isUser && message.provenanceStatus === 'invalidated' && (
+                      <div
+                        data-testid="provenance-invalidated-notice"
+                        className="mt-2 flex items-center gap-1.5 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>引用来源已删除或失效</span>
                       </div>
                     )}
                     {/* 知识库引用来源折叠卡片 (ADR-0025 / TC04) */}

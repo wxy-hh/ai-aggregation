@@ -251,5 +251,54 @@ describe('双快照转换', () => {
     expect(restored.id).toBe('conv-legacy-msg-0');
     expect(restored.content).toBe('这是一段旧归档的普通回答正文');
     expect(restored.citations).toBeUndefined();
+    expect(restored.provenanceStatus).toBeUndefined();
+  });
+
+  it('工单 06: 保留并恢复 sourceProof 与 provenanceStatus', () => {
+    const sourceProof = {
+      messageId: 'm-proof-1',
+      mode: 'kb_grounded' as const,
+      sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 2 }],
+      token: 'sig-xyz',
+    };
+    const msg: Message = {
+      id: 'm-proof-1',
+      role: 'assistant',
+      content: '有凭据回答',
+      sourceProof,
+      provenanceStatus: 'verified',
+    };
+
+    const [local] = toLocalSnapshot([msg]);
+    expect(local.sourceProof).toEqual(sourceProof);
+    expect(local.provenanceStatus).toBe('verified');
+
+    const [archived] = toArchivedMessages([msg]);
+    expect(archived.sourceProof).toEqual(sourceProof);
+    expect(archived.provenanceStatus).toBe('verified');
+
+    const [restored] = fromArchivedMessages([archived], 'conv-proof');
+    expect(restored.sourceProof).toEqual(sourceProof);
+    expect(restored.provenanceStatus).toBe('verified');
+  });
+
+  it('工单 06: 旧归档含 knowledge_search 调用却缺少 citations 与 sourceProof 时标为 unverifiable 且保留正文', () => {
+    const legacyKbArchived: ArchivedMessage = {
+      role: 'assistant',
+      content: '旧版查库回答正文，应完整可读',
+      toolCalls: [
+        {
+          id: 'c-kb-old',
+          name: 'knowledge_search',
+          argsSummary: '{"query":"制度"}',
+          status: 'success',
+          resultSummary: '命中 2 条',
+        },
+      ],
+    };
+
+    const [restored] = fromArchivedMessages([legacyKbArchived], 'conv-old-kb');
+    expect(restored.content).toBe('旧版查库回答正文，应完整可读');
+    expect(restored.provenanceStatus).toBe('unverifiable');
   });
 });

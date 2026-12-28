@@ -19,7 +19,7 @@ import {
 } from '@repo/db';
 import { detectChatSensitiveTopic } from '../chat-safety';
 import { flushObservability } from '@/lib/observability/langfuse-client';
-import type { ChatStreamTerminalEvent } from '@repo/shared';
+import type { ChatStreamTerminalEvent, HistorySourceProof } from '@repo/shared';
 import type { StreamCompletionFact } from '../types';
 import type {
   ChatCompletionContext,
@@ -293,12 +293,30 @@ export class ChatCompletionLifecycle {
       sideEffects.agentRunPersisted = false;
     }
 
-    // 副作用 4: 记忆输入消息持久化 (ADR-0058)
-    // 只有开启记忆、会话/轮次身份齐全且本轮有完整正文时才写入；写入失败不阻断响应，但跳过派发。
-    // 无计费完成事实（FAQ / 合规短路）不写记忆输入，也不派发索引任务：
-    // 它们不是一次真实对话轮次（无预留、无结算）。
-    let memoryEnabled = billable ? context.memorySearchEnabled : false;
-    if (billable && memoryEnabled === undefined) {
+    // 副作用 4: 记忆输入消息持久化 (ADR-0058 / ADR-0106)
+    // 只有开启记忆、完整成功结束、未使用私库/FAQ/派生自私库历史、会话/轮次身份齐全且本轮有完整正文时才写入；
+    // 写入失败不阻断响应，但跳过派发。
+    // 无计费完成事实（FAQ / 合规短路）或未完成/主动停止轮次均严禁写记忆输入及派发索引任务。
+    const usedPrivateKnowledge =
+      Boolean(context.memoryEligibility?.usedPrivateKnowledge) ||
+      Boolean(fact.memoryEligibility?.usedPrivateKnowledge);
+    const usedFaq =
+      Boolean(context.memoryEligibility?.usedFaq) ||
+      Boolean(fact.memoryEligibility?.usedFaq);
+    const derivedFromPrivateKnowledge =
+      Boolean(context.memoryEligibility?.derivedFromPrivateKnowledge) ||
+      Boolean(fact.memoryEligibility?.derivedFromPrivateKnowledge);
+    const isCompleteSuccess =
+      effectiveOutcome === 'success' && terminalOutcome === 'success';
+    const isMemoryEligible =
+      billable &&
+      isCompleteSuccess &&
+      !usedPrivateKnowledge &&
+      !usedFaq &&
+      !derivedFromPrivateKnowledge;
+
+    let memoryEnabled = isMemoryEligible ? context.memorySearchEnabled : false;
+    if (isMemoryEligible && memoryEnabled === undefined) {
       const prismaClient = this.prisma;
       try {
         const dbUser = await (prismaClient?.user?.findUnique
@@ -454,13 +472,15 @@ export class ChatCompletionLifecycle {
       sideEffects,
     };
 
-    // 投影唯一公共终止事件（ADR-0074）：同一完成事实的传输投影，
+    // 投影唯一公共终止事件（ADR-0074 / ADR-0106）：同一完成事实的传输投影，
     // 由完成生命周期唯一拥有；调用方据此发出唯一 stream_end 帧。
+    const sourceProof = fact.sourceProof ?? context.sourceProof;
     const terminal: ChatStreamTerminalEvent = {
       type: 'stream_end',
       outcome: terminalOutcome,
       ...(fact.displayUsage ? { usage: fact.displayUsage } : {}),
       ...(fact.errorMessage ? { error: fact.errorMessage } : {}),
+      ...(sourceProof ? { sourceProof } : {}),
     };
 
     this.completed = true;
@@ -507,6 +527,8 @@ export interface NoSettlementCompletionInput {
   terminalOutcome?: 'success' | 'partial' | 'failed' | 'stopped';
   /** 用户可读的中文错误文案（失败终态投影用） */
   errorMessage?: string;
+  /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
+  sourceProof?: HistorySourceProof;
 }
 
 /**
@@ -539,6 +561,7 @@ export async function declareNoSettlementCompletion(
     outputText: input.outputText,
     billable: false,
     ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
+    ...(input.sourceProof ? { sourceProof: input.sourceProof } : {}),
   });
   return lifecycle.terminalEvent()!;
 }

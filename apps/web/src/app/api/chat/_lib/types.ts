@@ -6,7 +6,13 @@
  */
 
 import type { ProviderName } from '@repo/providers';
-import type { ChatStreamTerminalEvent, ChatStreamUsage, WireMessage } from '@repo/shared';
+import type {
+  ChatStreamTerminalEvent,
+  ChatStreamUsage,
+  HistorySourceProof,
+  WireMessage,
+} from '@repo/shared';
+import type { MemoryEligibility } from './completion/types';
 
 /**
  * 流完成事实（ADR-0074）——一次聊天流在服务端闭环的唯一领域事实。
@@ -51,7 +57,7 @@ export interface StreamCompletionFact {
   mcpCalls?: number;
   /** P1 工单 02：执行步数（ADR-0015） */
   steps?: number;
-  /** P1 工单 02：工具调用流水（ADR-0015） */
+  /** P1 工单 02：工具调用流水（ADR-0015 / ADR-0106：citations 仅含最小定位锚点） */
   toolCalls?: Array<{
     id: string;
     name: string;
@@ -60,6 +66,7 @@ export interface StreamCompletionFact {
     status: 'success' | 'failed';
     summary: string;
     durationMs?: number;
+    citations?: Record<string | number, unknown>;
   }>;
   /** P1 工单 02：产物引用列表（ADR-0015） */
   artifactRefs?: Array<{
@@ -71,6 +78,10 @@ export interface StreamCompletionFact {
   durationMs?: number;
   /** 独立质检节点审计元数据 (ADR-0039 / AGENT-EVAL-CHECK) */
   evaluator?: EvaluatorAuditMetadata;
+  /** 长期记忆准入资格标记（工单 06 / ADR-0106） */
+  memoryEligibility?: MemoryEligibility;
+  /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
+  sourceProof?: HistorySourceProof;
 }
 
 /** 质检审计元数据 */

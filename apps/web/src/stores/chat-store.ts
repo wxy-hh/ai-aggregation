@@ -23,6 +23,7 @@ import {
   type ArtifactContextRequest,
   type DerivationMetadata,
   type ChatStreamUsage,
+  type HistorySourceProof,
   type ToolCallRecord,
   type AgentNote,
   type Artifact,
@@ -368,6 +369,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
 
   let streamUsage: ChatStreamUsage | undefined;
   let streamTerminalOutcome: 'success' | 'partial' | undefined;
+  let streamSourceProof: HistorySourceProof | undefined;
   let content = '';
   let noteConsumed = 0;
   // 章节补丁埋点已上报游标：artifactId -> 已上报条数（避免重放或多次 end 重复上报）
@@ -582,6 +584,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
             ...(latest?.reasoning !== undefined ? { latestReasoning: latest.reasoning } : {}),
             ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
             ...(finalUsage ? { usage: finalUsage } : {}),
+            ...(streamSourceProof ? { sourceProof: streamSourceProof, provenanceStatus: 'verified' as const } : {}),
             planStatus,
           });
           return { ...finalized, ...statusFlags };
@@ -739,6 +742,8 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
           artifactIds: [],
           citations: undefined,
           usage: undefined,
+          sourceProof: undefined,
+          provenanceStatus: undefined,
           truncationWarning: undefined,
           isStreaming: true,
           stopped: false,
@@ -763,11 +768,12 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     onWarning: (warning) => {
       updateAssistant((m) => ({ ...m, truncationWarning: warning }));
     },
-    onDone: (usage, outcome) => {
+    onDone: (usage, outcome, sourceProof) => {
       streamUsage = usage;
       streamTerminalOutcome = outcome;
+      streamSourceProof = sourceProof;
       fastForwarding = false;
-      // 记账 usage 与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
+      // 记账 usage、来源凭据与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
     },
   };
 
@@ -2742,9 +2748,9 @@ export const useChatStore = create<ChatState>((set, get) => {
               serverAccepted = true;
               ensureFollowUpApplier().handlers.onWarning?.(warning);
             },
-            onDone: (usage) => {
+            onDone: (usage, outcome, sourceProof) => {
               serverAccepted = true;
-              followUpState.applier?.handlers.onDone?.(usage);
+              followUpState.applier?.handlers.onDone?.(usage, outcome, sourceProof);
             },
           }
         );

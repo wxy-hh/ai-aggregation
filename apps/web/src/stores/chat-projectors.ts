@@ -27,6 +27,7 @@ import {
   type ChatStreamUsage,
   type ChatStreamToolStatus,
   type ChatStreamToolAttachment,
+  type HistorySourceProof,
 } from '@repo/shared';
 import {
   expireStaleApprovals,
@@ -167,6 +168,8 @@ export function projectFinalizeStreamingMessage(
     usage?: ChatStreamUsage;
     deliveryState?: Message['deliveryState'];
     planStatus?: 'completed' | 'aborted' | 'failed';
+    sourceProof?: HistorySourceProof;
+    provenanceStatus?: Message['provenanceStatus'];
   }
 ): Message {
   const content = options.latestText !== undefined ? options.latestText : message.content;
@@ -185,6 +188,8 @@ export function projectFinalizeStreamingMessage(
     isStreaming: false,
     ...(options.deliveryState ? { deliveryState: options.deliveryState } : {}),
     ...(options.usage ? { usage: options.usage } : {}),
+    ...(options.sourceProof ? { sourceProof: options.sourceProof } : {}),
+    ...(options.provenanceStatus ? { provenanceStatus: options.provenanceStatus } : {}),
   };
 
   const withPlan: Message =

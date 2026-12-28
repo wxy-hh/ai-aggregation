@@ -4,6 +4,10 @@ import {
   type AgentPlan,
   type PlanStepStatus,
 } from './agent-plan';
+import {
+  parseHistorySourceProof,
+  type HistorySourceProof,
+} from './chat-wire-contract';
 
 // ============================================
 // 聊天流式 SSE 事件契约 — 前后端唯一权威定义
@@ -273,6 +277,8 @@ export type ChatStreamTerminalEvent = {
   usage?: ChatStreamUsage;
   /** 用户可读的中文错误文案（失败时给出） */
   error?: string;
+  /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
+  sourceProof?: HistorySourceProof;
 };
 /** 警告事件（不终止流） */
 export type ChatStreamWarningEvent = { type: 'warning'; warning: string };
@@ -520,6 +526,12 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
             totalTokens: u.totalTokens,
             estimated: u.estimated,
           };
+        }
+      }
+      if (ev.sourceProof !== undefined) {
+        const proof = parseHistorySourceProof(ev.sourceProof);
+        if (proof) {
+          terminal.sourceProof = proof;
         }
       }
       return terminal;

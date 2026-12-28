@@ -10,6 +10,7 @@ import type {
   AgentPlan,
   ChatStreamUsage,
   CitationAnchor,
+  HistorySourceProof,
   ToolCallRecord,
 } from '@repo/shared';
 import type { MessageApproval } from '@/lib/agent/approval-display';
@@ -40,6 +41,9 @@ export interface Attachment {
 
 // 消息交付终态（工单 02 / ADR-0106）：显式区分完整、未完成、已请求停止与服务端确认停止
 export type MessageDeliveryState = 'complete' | 'incomplete' | 'stop_requested' | 'stopped';
+
+// 消息来源可核验状态（工单 06 / ADR-0106）
+export type MessageProvenanceStatus = 'verified' | 'unverifiable' | 'invalidated';
 
 // 运行时消息类型（本地快照的完整形态）
 export interface Message {
@@ -86,6 +90,10 @@ export interface Message {
   runReconnectFailed?: boolean;
   // 已发出停止请求但未在 5s 内收到服务端终态：界面诚实提示「已请求停止」
   stopUnconfirmed?: boolean;
+  // 服务端签发的最小历史来源凭据（工单 06 / ADR-0106）
+  sourceProof?: HistorySourceProof;
+  // 消息来源可核验状态（verified | unverifiable | invalidated）
+  provenanceStatus?: MessageProvenanceStatus;
 }
 
 /**
@@ -105,4 +113,6 @@ export interface ArchivedMessage {
   plan?: AgentPlan;
   approval?: MessageApproval;
   attachments?: Attachment[];
+  sourceProof?: HistorySourceProof;
+  provenanceStatus?: MessageProvenanceStatus;
 }

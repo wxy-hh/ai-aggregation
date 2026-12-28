@@ -10,10 +10,9 @@
 
 import { z } from 'zod';
 import {
+  prisma,
   searchMemoryChunksDense,
   searchMemoryChunksLexical,
-  type ConversationMemoryChunkDenseMatch,
-  type ConversationMemoryChunkLexicalMatch,
   type ConversationMemoryChunkRow,
 } from '@repo/db';
 import { RAG_RETRIEVAL_CONFIG } from '@repo/shared';
@@ -45,6 +44,26 @@ export interface MemorySearchDependencies {
   segmentQueryFn?: typeof segmentForQuery;
   searchDenseFn?: typeof searchMemoryChunksDense;
   searchLexicalFn?: typeof searchMemoryChunksLexical;
+  /** 可选数据库客户端注入（用于核验来源依赖剔除失效记忆切片） */
+  prismaClient?: {
+    knowledgeSourceDependency?: {
+      findMany?: (args: unknown) => Promise<Array<{ consumerId: string }>>;
+    };
+  };
+}
+
+/** 提取记忆切片关联的所有消息与切片自身 consumer ID */
+function collectChunkConsumerIds(chunk: ConversationMemoryChunkRow): string[] {
+  const ids: string[] = [];
+  if (chunk.id) ids.push(chunk.id);
+  if (chunk.messageId) ids.push(chunk.messageId);
+  const meta = chunk.metadata as Record<string, unknown> | null;
+  if (meta && Array.isArray(meta.messageIds)) {
+    for (const id of meta.messageIds) {
+      if (typeof id === 'string' && id.trim()) ids.push(id.trim());
+    }
+  }
+  return ids;
 }
 
 /**
@@ -129,8 +148,35 @@ export function createMemorySearchTool(deps: MemorySearchDependencies = {}): Age
           k: RAG_RETRIEVAL_CONFIG.rrfK,
         });
 
+        // 2.5 召回融合后核验 KnowledgeSourceDependency，剔除失效或私库依赖切片（工单 06 / ADR-0106）
+        const db = deps.prismaClient ?? (prisma as unknown as MemorySearchDependencies['prismaClient']);
+        const allConsumerIds = Array.from(
+          new Set(fusedResults.flatMap((entry) => collectChunkConsumerIds(entry.item)))
+        );
+        let blockedIds = new Set<string>();
+        const depFindMany = db?.knowledgeSourceDependency?.findMany;
+        if (allConsumerIds.length > 0 && typeof depFindMany === 'function') {
+          const depRows = await depFindMany({
+            where: {
+              userId,
+              consumerType: { in: ['chat_message', 'derived_message', 'memory_chunk'] },
+              consumerId: { in: allConsumerIds },
+            },
+            select: { consumerId: true },
+          });
+          blockedIds = new Set(depRows.map((r) => r.consumerId).filter(Boolean));
+        }
+
+        const eligibleResults =
+          blockedIds.size > 0
+            ? fusedResults.filter(
+                (entry) =>
+                  !collectChunkConsumerIds(entry.item).some((id) => blockedIds.has(id))
+              )
+            : fusedResults;
+
         // 取 Top-K 融合结果
-        const topChunks = fusedResults.slice(0, topK);
+        const topChunks = eligibleResults.slice(0, topK);
 
         // 3. 构造给模型与前端的输出格式（遵循不可信检索内容安全边界）
         if (topChunks.length === 0) {

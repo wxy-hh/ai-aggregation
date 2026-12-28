@@ -5,7 +5,11 @@
  */
 
 import type { ProviderName } from '@repo/providers';
-import type { ChatStreamTerminalEvent } from '@repo/shared';
+import type {
+  ChatStreamTerminalEvent,
+  HistorySourceLocator,
+  HistorySourceProofMode,
+} from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { getRateLimiter } from '@repo/redis';
@@ -18,6 +22,10 @@ import { createSseResponse } from './sse';
 import { ProviderClientError, type ChatProviderAdapter, type StreamCompletionFact } from './types';
 import { getCapabilityPack, resolveArtifactContext, parseChatRequestBody, type WireMessage } from '@repo/shared';
 import {
+  auditHistoryForModelPrompt,
+  signHistorySourceProof,
+} from '@/lib/chat/history-provenance';
+import {
   AGENT_MODEL,
   AGENT_PROVIDER,
   AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL,
@@ -26,7 +34,11 @@ import {
   resolveDecisionStepOutputLimit,
   type AgentStepBudget,
 } from './agent/agent-config';
-import { type UserWebhookTool } from '@repo/db';
+import {
+  registerKnowledgeSourceDependencies,
+  type RegisterKnowledgeSourceDependencyInput,
+  type UserWebhookTool,
+} from '@repo/db';
 import {
   detectChatSensitiveTopic,
   buildChatBlockedText,
@@ -356,6 +368,42 @@ export function createChatHandler(config: ChatHandlerConfig) {
           question: faqDecision.faq.question,
         });
         const faqText = `💡 **官方标准口径答复**\n\n${faqDecision.faq.answer}`;
+        const faqRecord = faqDecision.faq as unknown as { id?: unknown; knowledgeBaseId?: unknown };
+        const faqId = typeof faqRecord.id === 'string' ? faqRecord.id : undefined;
+        const faqKnowledgeBaseId =
+          typeof faqRecord.knowledgeBaseId === 'string' ? faqRecord.knowledgeBaseId : undefined;
+        const faqMessageId = `${requestId}-faq`;
+        const faqSourceProof = signHistorySourceProof({
+          userId: user.id,
+          conversationId,
+          messageId: faqMessageId,
+          content: faqText,
+          mode: 'kb_grounded',
+          sources: faqKnowledgeBaseId || faqId
+            ? [
+                {
+                  ...(faqKnowledgeBaseId ? { knowledgeBaseId: faqKnowledgeBaseId } : {}),
+                  ...(faqId ? { faqId } : {}),
+                },
+              ]
+            : [],
+          ...(faqId ? { faqIds: [faqId] } : {}),
+        });
+        if (faqId || faqKnowledgeBaseId) {
+          try {
+            await registerKnowledgeSourceDependencies([
+              {
+                userId: user.id,
+                consumerType: 'chat_message',
+                consumerId: faqMessageId,
+                sourceKnowledgeBaseId: faqKnowledgeBaseId ?? null,
+                sourceFaqId: faqId ?? null,
+              },
+            ]);
+          } catch (depErr) {
+            console.warn('[chat] 登记 FAQ 来源依赖失败（容错不阻断）', { errorId, error: depErr });
+          }
+        }
         const terminal = await declareNoSettlementCompletion({
           userId: user.id,
           requestId,
@@ -364,9 +412,28 @@ export function createChatHandler(config: ChatHandlerConfig) {
           modelName,
           messages,
           outputText: faqText,
+          sourceProof: faqSourceProof,
         });
         const stream = createFaqShortCircuitStream(faqDecision.faq, terminal);
         return createSseResponse(stream);
+      }
+
+      // 3.6 历史来源凭据核验与入模前净化（工单 06 / ADR-0106）
+      const historyAudit = await auditHistoryForModelPrompt({
+        userId: user.id,
+        conversationId,
+        messages,
+      });
+      const sanitizedMessages = historyAudit.messages;
+      const sanitizedBillingMessages: WireMessage[] = artifactResolution
+        ? [...sanitizedMessages, { role: 'system', content: artifactResolution.text }]
+        : sanitizedMessages;
+      if (historyAudit.blockedCount > 0) {
+        console.warn('[chat] 入模前已拦截失效或不可核验的历史消息', {
+          errorId,
+          userId: user.id,
+          blockedCount: historyAudit.blockedCount,
+        });
       }
 
       // 4. 配额管理：QuotaSession 统一 reserve → finalize（评审 C1 唯一决策表）
@@ -440,7 +507,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
         feature: agent ? 'chat-agent' : 'chat',
         provider: effectiveProvider,
         model: modelName,
-        messages: billingMessages,
+        messages: sanitizedBillingMessages,
         ...(agentBudget ? { maxOutputTokens: agentBudget.reserveOutputLimit } : {}),
         metadata: { messagesCount, attachmentCount, ...(agent ? { agent: true } : {}) },
         reservationId,
@@ -482,7 +549,76 @@ export function createChatHandler(config: ChatHandlerConfig) {
       const completionLifecycle = new ChatCompletionLifecycle();
       const onFinish = async (fact: StreamCompletionFact): Promise<ChatStreamTerminalEvent> => {
         try {
-          await completionLifecycle.complete(completionContext, fact);
+          const { sources: toolSources, usedPrivateKnowledge } =
+            extractKnowledgeSourcesFromToolCalls(fact.toolCalls);
+          const derivedFromMessageIds = historyAudit.historicalMessageIds;
+          const derivedFromPrivateKnowledge = derivedFromMessageIds.length > 0;
+          const mode: HistorySourceProofMode =
+            usedPrivateKnowledge || toolSources.length > 0
+              ? 'kb_grounded'
+              : derivedFromPrivateKnowledge
+                ? 'derived'
+                : 'no_kb';
+          const assistantMessageId =
+            fact.sourceProof?.messageId ?? `${requestId}-assistant`;
+          const sourceProof =
+            fact.sourceProof ??
+            signHistorySourceProof({
+              userId: user.id,
+              conversationId,
+              messageId: assistantMessageId,
+              content: fact.outputText ?? '',
+              mode,
+              sources: toolSources,
+              ...(derivedFromPrivateKnowledge ? { derivedFromMessageIds } : {}),
+            });
+
+          // 登记直接与派生来源依赖（用于跨会话历史拦截、记忆隔离与删除失效传播）
+          if (mode === 'kb_grounded' || mode === 'derived') {
+            const depsToRegister: RegisterKnowledgeSourceDependencyInput[] = [];
+            const consumerType = mode === 'derived' ? 'derived_message' : 'chat_message';
+            for (const src of toolSources) {
+              depsToRegister.push({
+                userId: user.id,
+                consumerType,
+                consumerId: assistantMessageId,
+                sourceKnowledgeBaseId: src.knowledgeBaseId ?? null,
+                sourceDocumentId: src.documentId ?? null,
+                sourceDocumentVersion: src.documentVersion ?? null,
+                sourceFaqId: src.faqId ?? null,
+              });
+            }
+            for (const parentMsgId of derivedFromMessageIds) {
+              depsToRegister.push({
+                userId: user.id,
+                consumerType: 'derived_message',
+                consumerId: assistantMessageId,
+                parentConsumerType: 'chat_message',
+                parentConsumerId: parentMsgId,
+              });
+            }
+            if (depsToRegister.length > 0) {
+              try {
+                await registerKnowledgeSourceDependencies(depsToRegister);
+              } catch (depErr) {
+                console.warn('[chat] 登记回答来源依赖失败（容错不阻断）', {
+                  errorId,
+                  error: depErr,
+                });
+              }
+            }
+          }
+
+          const enrichedFact: StreamCompletionFact = {
+            ...fact,
+            sourceProof,
+            memoryEligibility: {
+              ...fact.memoryEligibility,
+              ...(usedPrivateKnowledge ? { usedPrivateKnowledge: true } : {}),
+              ...(derivedFromPrivateKnowledge ? { derivedFromPrivateKnowledge: true } : {}),
+            },
+          };
+          await completionLifecycle.complete(completionContext, enrichedFact);
           // 唯一公共终止事件由完成生命周期投影；调用方在 await 之后才可发出终态帧。
           return completionLifecycle.terminalEvent()!;
         } catch (error) {
@@ -542,7 +678,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           userId: user.id,
           provider: effectiveProvider,
           model: modelName,
-          messages,
+          messages: sanitizedMessages,
           // 决策步上限与预算基准解耦（4,096 tokens），同时受总预留输出限额动态封顶
           stepOutputLimit: resolveDecisionStepOutputLimit(reservedSession.outputLimit),
           totalOutputLimit: reservedSession.outputLimit,
@@ -612,7 +748,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
           userId: user.id,
           provider: effectiveProvider,
           model: modelName,
-          messages,
+          messages: sanitizedMessages,
           outputLimit: reservedSession.outputLimit,
           signal: req.signal,
           errorId,
@@ -664,6 +800,53 @@ export function createChatHandler(config: ChatHandlerConfig) {
 
 function createErrorId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+/** 从工具调用审计记录中提取最小知识库来源定位信息与私库使用标记（ADR-0106） */
+function extractKnowledgeSourcesFromToolCalls(
+  toolCalls: StreamCompletionFact['toolCalls']
+): { sources: HistorySourceLocator[]; usedPrivateKnowledge: boolean } {
+  if (!toolCalls || toolCalls.length === 0) {
+    return { sources: [], usedPrivateKnowledge: false };
+  }
+  let usedPrivateKnowledge = false;
+  const seen = new Set<string>();
+  const sources: HistorySourceLocator[] = [];
+  for (const tc of toolCalls) {
+    if (tc.name === 'knowledge_search' || tc.name === 'knowledge_outline') {
+      usedPrivateKnowledge = true;
+    }
+    if (tc.citations && typeof tc.citations === 'object') {
+      for (const raw of Object.values(tc.citations)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const c = raw as Record<string, unknown>;
+        const locator: HistorySourceLocator = {};
+        if (typeof c.knowledgeBaseId === 'string' && c.knowledgeBaseId.trim()) {
+          locator.knowledgeBaseId = c.knowledgeBaseId.trim();
+        }
+        if (typeof c.documentId === 'string' && c.documentId.trim()) {
+          locator.documentId = c.documentId.trim();
+        }
+        if (
+          typeof c.documentVersion === 'number' &&
+          Number.isInteger(c.documentVersion) &&
+          c.documentVersion >= 1
+        ) {
+          locator.documentVersion = c.documentVersion;
+        }
+        if (typeof c.faqId === 'string' && c.faqId.trim()) {
+          locator.faqId = c.faqId.trim();
+        }
+        if (!locator.knowledgeBaseId && !locator.documentId && !locator.faqId) continue;
+        usedPrivateKnowledge = true;
+        const key = `${locator.knowledgeBaseId ?? ''}|${locator.documentId ?? ''}|${locator.documentVersion ?? ''}|${locator.faqId ?? ''}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        sources.push(locator);
+      }
+    }
+  }
+  return { sources, usedPrivateKnowledge };
 }
 
 function jsonResponse(data: Record<string, unknown>, status: number): Response {

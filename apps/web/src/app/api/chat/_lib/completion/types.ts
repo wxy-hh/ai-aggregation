@@ -9,6 +9,17 @@ import type {
   PersistMemoryTurnInput,
   PersistMemoryTurnResult,
 } from '@repo/db';
+import type { HistorySourceProof } from '@repo/shared';
+
+/** 长期记忆准入资格标记（工单 06 / ADR-0106） */
+export interface MemoryEligibility {
+  /** 本轮是否使用过私库检索 */
+  usedPrivateKnowledge?: boolean;
+  /** 本轮是否采用过标准问答（FAQ） */
+  usedFaq?: boolean;
+  /** 本轮是否派生自引用过私库的历史陈述 */
+  derivedFromPrivateKnowledge?: boolean;
+}
 
 /**
  * 聊天完成生命周期执行上下文
@@ -55,6 +66,10 @@ export interface ChatCompletionContext {
   attachmentCount?: number;
   /** 完成后是否显式推送到本人飞书私聊（默认关闭，仅主动勾选时开启） */
   notifyFeishuOnComplete?: boolean;
+  /** 长期记忆准入资格标记（工单 06 / ADR-0106） */
+  memoryEligibility?: MemoryEligibility;
+  /** 服务端签发的最小来源凭据，透传至 stream_end.sourceProof */
+  sourceProof?: HistorySourceProof;
 }
 
 /**
