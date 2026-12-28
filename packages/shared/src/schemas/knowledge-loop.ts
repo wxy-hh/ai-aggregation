@@ -5,6 +5,13 @@ import { z } from 'zod';
  */
 export const depositArtifactSchema = z.object({
   artifactId: z.string().min(1, '产物 ID 不能为空'),
+  artifactVersion: z.number().int('产物版本必须为整数').min(1, '产物版本必须大于或等于 1').optional(),
+  requestId: z
+    .string()
+    .trim()
+    .min(1, '请求幂等标识不能为空')
+    .max(128, '请求幂等标识不能超过 128 字符')
+    .optional(),
   title: z.string().min(1, '标题不能为空').max(100, '标题不能超过 100 字符'),
   content: z.string().min(1, '内容不能为空').max(30000, '产物内容不能超过 30,000 字符'),
   type: z.enum(['markdown', 'table', 'code']),

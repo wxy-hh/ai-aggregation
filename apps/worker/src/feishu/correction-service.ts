@@ -10,6 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   buildFeishuIngestFailedCard,
+  buildFeishuIngestPendingCard,
   buildFeishuIngestSuccessCard,
   buildFeishuIngestUndoneCard,
   buildFileStorageKey,
@@ -20,10 +21,13 @@ import {
 } from '@repo/shared';
 import { guardedFetch, validateUrlLiteral } from '@repo/shared/server';
 import {
+  DocumentUnavailableError,
+  DocumentVersionConflictError,
   getUserChannelSessionAnchor,
   moveDocumentToKnowledgeBase,
   prisma,
   softDeleteUserDocument,
+  submitDocumentReuploadVersionInTransaction,
   transitionUserChannelSessionAnchor,
   updateUserChannelSessionAnchor,
   type ChannelDbClient,
@@ -395,7 +399,7 @@ export async function handleFeishuIngestCorrection(input: {
     return;
   }
 
-  // 3. 防重卡「覆盖更新」（按新内容重跑切片与向量化，递增 version）
+  // 3. 防重卡「覆盖更新」（按预期版本乐观锁推进，保护正在服务的旧版与并发更新）
   if (action.type === 'overwrite') {
     const storage = deps.storage ?? createStorageProvider();
     const processRagFn = deps.processRagIndexFn ?? processRagIndexJob;
@@ -417,6 +421,7 @@ export async function handleFeishuIngestCorrection(input: {
     }
 
     const meta = (anchor.payloadMeta ?? {}) as {
+      expectedVersion?: number;
       pendingReplacePayload?: PendingReplacePayload;
     };
     const pending = meta.pendingReplacePayload;
@@ -428,7 +433,27 @@ export async function handleFeishuIngestCorrection(input: {
       return;
     }
 
-    const nextVersion = existingDoc.version + 1;
+    const currentServingVersion: number | null =
+      typeof (existingDoc as { servingVersion?: number | null }).servingVersion === 'number'
+        ? (existingDoc as { servingVersion?: number | null }).servingVersion!
+        : null;
+    const expectedVersion =
+      typeof meta.expectedVersion === 'number' && meta.expectedVersion >= 1
+        ? meta.expectedVersion
+        : existingDoc.version;
+
+    // 前置乐观锁核对：防止在上传新对象前就已经与 Web 或其他渠道并发冲突
+    if (expectedVersion !== existingDoc.version) {
+      const servingHint =
+        currentServingVersion !== null ? `，当前检索版本为 v${currentServingVersion}` : '';
+      await api.replyText(
+        bundle.primaryMessageId,
+        `版本冲突：文档已被更新（当前最新提交版本 v${existingDoc.version}${servingHint}），请刷新后重试。`
+      );
+      return;
+    }
+
+    let nextVersion = expectedVersion + 1;
     let nextStorageKey = existingDoc.storageKey;
     let nextName = existingDoc.name;
     let nextHash = existingDoc.contentHash ?? '';
@@ -466,7 +491,11 @@ export async function handleFeishuIngestCorrection(input: {
       nextHash = pending.contentHash || sha256Hex(pending.markdown);
       nextStorageKey = `docs/${binding.userId}/feishu-md-${existingDoc.id}/v${nextVersion}/content.md`;
       nextSourceType = 'file';
-      await storage.upload(nextStorageKey, Buffer.from(pending.markdown, 'utf-8'), 'text/markdown; charset=utf-8');
+      await storage.upload(
+        nextStorageKey,
+        Buffer.from(pending.markdown, 'utf-8'),
+        'text/markdown; charset=utf-8'
+      );
     } else if (pending.kind === 'url' && pending.sourceUrl) {
       const guard = validateUrlLiteral(pending.sourceUrl);
       if (!guard.ok) {
@@ -476,6 +505,7 @@ export async function handleFeishuIngestCorrection(input: {
             category: 'anti_crawl',
             reasonDetail: guard.reason,
             kbName: existingDoc.knowledgeBase.name,
+            servingVersion: currentServingVersion,
           })
         );
         return;
@@ -501,6 +531,7 @@ export async function handleFeishuIngestCorrection(input: {
             category: 'anti_crawl',
             reasonDetail,
             kbName: existingDoc.knowledgeBase.name,
+            servingVersion: currentServingVersion,
           })
         );
         return;
@@ -542,18 +573,143 @@ export async function handleFeishuIngestCorrection(input: {
       return;
     }
 
-    await db.document.update({
-      where: { id: existingDoc.id },
-      data: {
-        version: nextVersion,
-        name: nextName,
-        storageKey: nextStorageKey,
-        contentHash: nextHash,
-        status: 'pending',
-        errorMessage: null,
-        ...(nextMetadata ? { metadata: nextMetadata as object } : {}),
-      },
-    });
+    const uploadedKeys = [nextStorageKey, ...newAssetKeys];
+    const cleanupUploadedKeys = async () => {
+      if (typeof storage.delete !== 'function' || uploadedKeys.length === 0) return;
+      await Promise.allSettled(uploadedKeys.map((key) => storage.delete(key)));
+    };
+
+    // 优先经事务双版本存储原子推进版本，绝不覆写正在服务的 servingVersion
+    const dbAny = db as unknown as {
+      $transaction?: <T>(fn: (tx: unknown) => Promise<T>) => Promise<T>;
+      documentVersion?: { upsert?: unknown };
+      documentDispatchIntent?: { create?: unknown };
+      document: {
+        updateMany?: (args: unknown) => Promise<{ count: number }>;
+        findUnique?: (args: unknown) => Promise<{
+          version?: number;
+          servingVersion?: number | null;
+          deletedAt?: Date | null;
+          knowledgeBase?: { status?: string };
+        } | null>;
+        update: (args: unknown) => Promise<unknown>;
+      };
+    };
+
+    const supportsTransactionalVersion =
+      typeof dbAny.$transaction === 'function' &&
+      typeof dbAny.documentVersion?.upsert === 'function' &&
+      typeof dbAny.documentDispatchIntent?.create === 'function';
+
+    try {
+      if (supportsTransactionalVersion) {
+        const submitted = await dbAny.$transaction!(async (tx) => {
+          const res = await submitDocumentReuploadVersionInTransaction(tx as never, {
+            documentId: existingDoc.id,
+            knowledgeBaseId: existingDoc.knowledgeBaseId,
+            userId: binding.userId,
+            name: nextName,
+            expectedVersion,
+            storageKey: nextStorageKey,
+            contentHash: nextHash,
+            channel: 'feishu_overwrite',
+            requestId: `feishu-overwrite:${bundle.primaryMessageId}`,
+          });
+          if (nextMetadata) {
+            await (tx as { document: { update: (args: unknown) => Promise<unknown> } }).document.update({
+              where: { id: existingDoc.id },
+              data: { metadata: nextMetadata as object },
+            });
+          }
+          return res;
+        });
+        nextVersion = submitted.document.version;
+      } else if (typeof dbAny.document.updateMany === 'function') {
+        const updated = await dbAny.document.updateMany({
+          where: {
+            id: existingDoc.id,
+            userId: binding.userId,
+            version: expectedVersion,
+            deletedAt: null,
+          },
+          data: {
+            version: nextVersion,
+            name: nextName,
+            storageKey: nextStorageKey,
+            contentHash: nextHash,
+            status: currentServingVersion !== null ? 'ready' : 'pending',
+            errorMessage: null,
+            ...(nextMetadata ? { metadata: nextMetadata as object } : {}),
+          },
+        });
+        if (updated.count === 0) {
+          await cleanupUploadedKeys();
+          const latest =
+            typeof dbAny.document.findUnique === 'function'
+              ? await dbAny.document.findUnique({
+                  where: { id: existingDoc.id },
+                  select: { version: true, servingVersion: true, deletedAt: true },
+                })
+              : null;
+          if (!latest || latest.deletedAt) {
+            await api.replyText(bundle.primaryMessageId, '原文档已删除或不可用，无法覆盖更新。');
+            return;
+          }
+          const servingHint =
+            typeof latest.servingVersion === 'number'
+              ? `，当前检索版本为 v${latest.servingVersion}`
+              : '';
+          await api.replyText(
+            bundle.primaryMessageId,
+            `版本冲突：文档已被更新（当前最新提交版本 v${latest.version ?? existingDoc.version}${servingHint}），请刷新后重试。`
+          );
+          return;
+        }
+      } else {
+        await db.document.update({
+          where: { id: existingDoc.id },
+          data: {
+            version: nextVersion,
+            name: nextName,
+            storageKey: nextStorageKey,
+            contentHash: nextHash,
+            // 已有可用服务版本时保持主表 ready，防止构建期间旧版不可检索
+            status: currentServingVersion !== null ? 'ready' : 'pending',
+            errorMessage: null,
+            ...(nextMetadata ? { metadata: nextMetadata as object } : {}),
+          },
+        });
+      }
+    } catch (err) {
+      await cleanupUploadedKeys();
+      if (err instanceof DocumentVersionConflictError) {
+        const servingHint =
+          err.servingVersion !== null ? `，当前检索版本为 v${err.servingVersion}` : '';
+        await api.replyText(
+          bundle.primaryMessageId,
+          `版本冲突：文档已被更新（当前最新提交版本 v${err.currentVersion}${servingHint}），请刷新后重试。`
+        );
+        return;
+      }
+      if (err instanceof DocumentUnavailableError) {
+        await api.replyText(bundle.primaryMessageId, '原文档或所属知识库已删除或不可用，无法覆盖更新。');
+        return;
+      }
+      throw err;
+    }
+
+    // 旧版仍在服务时，构建期间明确告知「当前仍在使用 vX，正在构建 vY…」
+    if (currentServingVersion !== null) {
+      await api.patchCard(
+        anchor.externalMessageId,
+        buildFeishuIngestPendingCard({
+          kbName: existingDoc.knowledgeBase.name,
+          objectLabel: nextName,
+          servingVersion: currentServingVersion,
+          latestVersion: nextVersion,
+        })
+      );
+    }
 
     const ragRes = await processRagFn(
       {
@@ -575,12 +731,51 @@ export async function handleFeishuIngestCorrection(input: {
     );
 
     if (!ragRes.success) {
+      // 仅清理本次未发布新对象，绝不误删仍在服务的旧版或更高版本对象
+      await cleanupUploadedKeys();
+
+      let latestVersion = nextVersion;
+      let latestServingVersion: number | null = currentServingVersion;
+      let isDeletedOrArchived = false;
+      if (typeof dbAny.document.findUnique === 'function') {
+        const latest = await dbAny.document
+          .findUnique({
+            where: { id: existingDoc.id },
+            select: {
+              version: true,
+              servingVersion: true,
+              deletedAt: true,
+              knowledgeBase: { select: { status: true } },
+            },
+          })
+          .catch(() => null);
+        if (latest) {
+          if (latest.deletedAt || latest.knowledgeBase?.status === 'archived') {
+            isDeletedOrArchived = true;
+          }
+          if (typeof latest.version === 'number') {
+            latestVersion = latest.version;
+          }
+          if (typeof latest.servingVersion === 'number' || latest.servingVersion === null) {
+            latestServingVersion = latest.servingVersion ?? null;
+          }
+        }
+      }
+
+      const reasonDetail = isDeletedOrArchived
+        ? '目标文档或所属知识库已删除或归档，本次覆盖未生效'
+        : latestVersion > nextVersion
+          ? `已有更新版本 v${latestVersion}，本次迟到纠错（v${nextVersion}）未覆盖更新内容`
+          : ragRes.errorMessage || '覆盖更新重切片失败';
+
       await api.patchCard(
         anchor.externalMessageId,
         buildFeishuIngestFailedCard({
           category: 'empty_or_scanned',
-          reasonDetail: ragRes.errorMessage || '覆盖更新重切片失败',
+          reasonDetail,
           kbName: existingDoc.knowledgeBase.name,
+          servingVersion: isDeletedOrArchived ? null : latestServingVersion,
+          latestVersion: nextVersion,
         })
       );
       return;
@@ -603,6 +798,7 @@ export async function handleFeishuIngestCorrection(input: {
         kbName: existingDoc.knowledgeBase.name,
         docId: existingDoc.id,
         chunkCount: ragRes.chunkCount,
+        version: nextVersion,
         summary: `已覆盖更新至 v${nextVersion}，检索切片已同步重建。`,
         publicBaseUrl,
       })
@@ -620,6 +816,8 @@ export async function handleFeishuIngestCorrection(input: {
           documentName: nextName,
           chunkCount: ragRes.chunkCount,
           version: nextVersion,
+          servingVersion: nextVersion,
+          expectedVersion: nextVersion,
         },
       },
       db

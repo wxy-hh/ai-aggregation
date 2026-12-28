@@ -794,4 +794,225 @@ describe('FeishuGatewayManager 与入库/群聊守卫链路', () => {
 
     await manager.stop();
   });
+
+  it('工单 11: 同一次飞书保存重复触发幂等只产生一份结果，且写入 DocumentVersion 与投递意图', async () => {
+    const bot = createFakeBotApi();
+    const binding = makeBinding({ defaultKbId: 'kb-1' });
+    const docs = new Map<string, Record<string, unknown>>();
+    const versions = new Map<string, Record<string, unknown>>();
+    const intents = new Map<string, Record<string, unknown>>();
+    const processRagFn = vi.fn(async (job: { documentId: string; version: number }) => {
+      const doc = docs.get(job.documentId);
+      if (doc) {
+        doc.status = 'ready';
+        doc.servingVersion = job.version;
+        doc.servingChunkCount = 4;
+      }
+      const intentKey = `${job.documentId}:${job.version}`;
+      const intent = intents.get(intentKey);
+      if (intent) intent.deliveryStage = 'ready';
+      return {
+        success: true,
+        documentId: job.documentId,
+        version: job.version,
+        chunkCount: 4,
+      };
+    });
+
+    const storage: StorageProvider = {
+      upload: vi.fn(async (key: string) => key),
+      download: vi.fn(async () => Buffer.from('content')),
+      delete: vi.fn(async () => {}),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+
+    const txClient = {
+      knowledgeBase: {
+        findFirst: vi.fn(async () => ({ id: 'kb-1', name: '技术库', status: 'active' })),
+      },
+      document: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          const id = `doc-feishu-${docs.size + 1}`;
+          const row = { id, version: 1, servingVersion: null, deletedAt: null, ...args.data };
+          docs.set(id, row);
+          return row;
+        }),
+        update: vi.fn(async (args: { where: { id: string }; data: Record<string, unknown> }) => {
+          const row = docs.get(args.where.id) ?? {};
+          Object.assign(row, args.data);
+          docs.set(args.where.id, row);
+          return row;
+        }),
+      },
+      documentVersion: {
+        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => {
+          const key = `${args.create.documentId}:${args.create.version}`;
+          versions.set(key, args.create);
+          return args.create;
+        }),
+      },
+      documentDispatchIntent: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          const key = `${args.data.documentId}:${args.data.documentVersion}`;
+          intents.set(key, args.data);
+          return args.data;
+        }),
+      },
+      userChannelBinding: {
+        update: vi.fn(async () => binding),
+      },
+    };
+
+    const fakeDb = {
+      $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+      knowledgeBase: {
+        findMany: vi.fn(async () => [{ id: 'kb-1', name: '技术库', _count: { documents: docs.size } }]),
+        findFirst: vi.fn(async () => ({ id: 'kb-1', name: '技术库', status: 'active' })),
+      },
+      document: {
+        count: vi.fn(async () => docs.size),
+        findFirst: vi.fn(async () => null),
+        findUnique: vi.fn(async (args: { where: { id: string } }) => docs.get(args.where.id) ?? null),
+        create: txClient.document.create,
+        update: txClient.document.update,
+      },
+      documentVersion: txClient.documentVersion,
+      documentDispatchIntent: {
+        ...txClient.documentDispatchIntent,
+        findUnique: vi.fn(
+          async (args: {
+            where: {
+              userId_knowledgeBaseId_channel_requestId?: {
+                userId: string;
+                knowledgeBaseId: string;
+                channel: string;
+                requestId: string;
+              };
+            };
+          }) => {
+            const req = args.where.userId_knowledgeBaseId_channel_requestId;
+            if (!req) return null;
+            for (const intent of intents.values()) {
+              if (
+                intent.userId === req.userId &&
+                intent.knowledgeBaseId === req.knowledgeBaseId &&
+                intent.channel === req.channel &&
+                intent.requestId === req.requestId
+              ) {
+                return {
+                  ...intent,
+                  document: docs.get(String(intent.documentId)) ?? null,
+                };
+              }
+            }
+            return null;
+          }
+        ),
+      },
+      channelSessionAnchor: { upsert: vi.fn(async () => ({})) },
+      userChannelBinding: {
+        findUnique: vi.fn(async () => binding),
+        update: vi.fn(async () => binding),
+      },
+    } as unknown as ChannelDbClient;
+
+    const bundle: FeishuMessageBundle = {
+      bundleId: 'b-idem',
+      chatId: 'oc_p2p_1',
+      chatType: 'p2p',
+      senderOpenId: 'ou_owner',
+      messages: [],
+      combinedText: '存：这是用于幂等测试的飞书笔记正文。',
+      urls: [],
+      hasFile: false,
+      fileMessages: [],
+      imageMessages: [],
+      hasMergeForward: false,
+      mergeForwardMessageIds: [],
+      hasAudio: false,
+      primaryMessageId: 'om_idem_001',
+    };
+
+    await dispatchFeishuBundle({
+      binding,
+      bundle,
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: processRagFn },
+    });
+    await dispatchFeishuBundle({
+      binding,
+      bundle,
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: processRagFn },
+    });
+
+    expect(docs.size).toBe(1);
+    expect(versions.size).toBe(1);
+    expect(intents.size).toBe(1);
+    expect(processRagFn).toHaveBeenCalledTimes(1);
+    const lastCardJson = JSON.stringify(bot.patchedCards.at(-1)?.card);
+    expect(lastCardJson).toContain('**版本**：v1');
+  });
+
+  it('工单 11: 目标知识库已归档或已删除时拒绝入库，绝不误报成功', async () => {
+    const bot = createFakeBotApi();
+    const binding = makeBinding({ defaultKbId: 'kb-archived' });
+    const createDocSpy = vi.fn();
+    const storage: StorageProvider = {
+      upload: vi.fn(async (key: string) => key),
+      download: vi.fn(async () => Buffer.from('content')),
+      delete: vi.fn(async () => {}),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+
+    const fakeDb = {
+      $transaction: vi.fn(async (fn: (tx: Record<string, unknown>) => Promise<unknown>) =>
+        fn({
+          knowledgeBase: {
+            findFirst: vi.fn(async () => ({ id: 'kb-archived', name: '旧库', status: 'archived' })),
+          },
+          userChannelBinding: {
+            update: vi.fn(async () => binding),
+          },
+        })
+      ),
+      knowledgeBase: {
+        findMany: vi.fn(async () => [{ id: 'kb-archived', name: '旧库', _count: { documents: 0 } }]),
+        findFirst: vi.fn(async () => null),
+      },
+      document: {
+        count: vi.fn(async () => 0),
+        findFirst: vi.fn(async () => null),
+        create: createDocSpy,
+      },
+      channelSessionAnchor: { upsert: vi.fn(async () => ({})) },
+    } as unknown as ChannelDbClient;
+
+    await dispatchFeishuBundle({
+      binding,
+      bundle: {
+        bundleId: 'b-archived',
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '存：内容不应该入库。',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_archived_001',
+      },
+      api: bot.api,
+      deps: { db: fakeDb, storage },
+    });
+
+    expect(createDocSpy).not.toHaveBeenCalled();
+    const patchedJson = JSON.stringify(bot.patchedCards.at(-1)?.card);
+    expect(patchedJson).toContain('"template":"red"');
+    expect(patchedJson).not.toContain('已入库');
+  });
 });

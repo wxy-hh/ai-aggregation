@@ -1252,4 +1252,48 @@ describe('入库绿卡：撤回按钮、措辞与配图注记', () => {
     });
     expect(JSON.stringify(withoutImages)).toContain('3～10 秒');
   });
+
+  it('工单 11: 四态入库卡片透出当前服务版本与目标构建版本，不误报旧版失效', () => {
+    const pendingWithServing = buildFeishuIngestPendingCard({
+      kbName: '行业报告库',
+      objectLabel: '报告.pdf',
+      servingVersion: 1,
+      latestVersion: 2,
+    });
+    expect(JSON.stringify(pendingWithServing)).toContain('当前仍在使用 v1');
+    expect(JSON.stringify(pendingWithServing)).toContain('正在构建 v2');
+
+    const successWithVersion = buildFeishuIngestSuccessCard({
+      title: '报告',
+      kbId: 'kb-1',
+      kbName: '行业报告库',
+      docId: 'doc-1',
+      chunkCount: 5,
+      summary: '摘要',
+      version: 2,
+    });
+    expect(JSON.stringify(successWithVersion)).toContain('**版本**：v2');
+
+    const failedWithServing = buildFeishuIngestFailedCard({
+      category: 'empty_or_scanned',
+      reasonDetail: '解析超时',
+      kbName: '行业报告库',
+      servingVersion: 1,
+      latestVersion: 2,
+    });
+    const failedJson = JSON.stringify(failedWithServing);
+    expect(failedJson).toContain('v2 构建未完成');
+    expect(failedJson).toContain('当前仍继续使用 v1 提供检索');
+
+    const dedupWithVersion = buildFeishuIngestDedupCard({
+      title: '报告.pdf',
+      kbName: '行业报告库',
+      kbId: 'kb-1',
+      docId: 'doc-1',
+      daysAgoLabel: '昨天',
+      version: 3,
+      servingVersion: 2,
+    });
+    expect(JSON.stringify(dedupWithVersion)).toContain('v2');
+  });
 });
