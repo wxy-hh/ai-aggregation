@@ -261,8 +261,10 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
       pageNumber: 2,
       headingPath: '2.1 熔断条件',
       chunkIndex: 0,
-      snippet: '连败熔断阈值定为 3 次。',
+      callIds: ['err-test-123'],
+      locatorStatus: 'verifiable',
     });
+    expect(result.citations?.[1]).not.toHaveProperty('snippet');
   });
 
   it('8. TC07-1: 当提问与 FAQ 相似度在 0.78 到 0.92 区间时，置顶包含【官方权威标准口径 (Ground Truth)】文本块 (ADR-0027)', async () => {
@@ -379,7 +381,8 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     expect(result.ok).toBe(true);
     // 验证黑盒精排逆袭契约：制度库切片排在第一位 [^1]
     expect(result.contentForModel).toContain('[^1] 来源：《珀金协议规范》(v1) · 第 2 页 · 2.1 熔断条件\n制度库切片内容');
-    expect(result.citations?.[1]?.snippet).toBe('制度库切片内容');
+    expect(result.citations?.[1]?.documentId).toBe('doc-2');
+    expect(result.citations?.[1]).not.toHaveProperty('snippet');
   });
 
   it('10. TC04.2: 全员分数低于 0.20 时返回明确未召回提示以杜绝模型幻觉 (ADR-0030)', async () => {
@@ -475,8 +478,9 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
 
     expect(result.ok).toBe(true);
     // 降级为原粗排分数降序：chunkA (0.08) 排在第一位
-    expect(result.contentForModel).toContain('高粗排分切片');
-    expect(result.citations?.[1]?.snippet).toBe('高粗排分切片');
+    expect(result.contentForModel).toContain('[^1] 来源：《珀金协议规范》(v1) · 第 2 页 · 2.1 熔断条件\n高粗排分切片');
+    expect(result.citations?.[1]?.documentId).toBe('doc-1');
+    expect(result.citations?.[1]).not.toHaveProperty('snippet');
   });
 
   it('12. TC06: filter 参数解析与放宽提示响应 (ADR-0032)', async () => {
@@ -1228,6 +1232,198 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
 
     expect(mockMatchFaq).toHaveBeenCalledTimes(1);
     expect(result.contentForModel).toContain('长问题标准答案。');
+  });
+
+  it('21. 共享 MessageEvidenceRegistry 跨调用稳定编号、剥离原文副本并支持逆序与版本隔离（工单 10）', async () => {
+    const { MessageEvidenceRegistry } = await import('@/lib/rag/evidence-packer');
+    const evidenceRegistry = new MessageEvidenceRegistry();
+
+    const chunkA = createMockChunk({
+      chunkId: 'c-a',
+      documentId: 'doc-a',
+      documentName: '文档A',
+      documentVersion: 1,
+      content: '文档A第一版证据。',
+      citationAnchor: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-a',
+        documentName: '文档A',
+        documentVersion: 1,
+        pageNumber: 1,
+        headingPath: '第一章',
+        chunkIndex: 0,
+        snippet: '必须剥离的快照',
+      },
+    });
+    const chunkB = createMockChunk({
+      chunkId: 'c-b',
+      documentId: 'doc-b',
+      documentName: '文档B',
+      documentVersion: 2,
+      content: '文档B第二版证据。',
+      citationAnchor: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-b',
+        documentName: '文档B',
+        documentVersion: 2,
+        pageNumber: 3,
+        headingPath: '第三章',
+        chunkIndex: 1,
+      },
+    });
+    const chunkAV2 = createMockChunk({
+      chunkId: 'c-a-v2',
+      documentId: 'doc-a',
+      documentName: '文档A',
+      documentVersion: 2,
+      content: '文档A第二版证据。',
+      citationAnchor: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-a',
+        documentName: '文档A',
+        documentVersion: 2,
+        pageNumber: 1,
+        headingPath: '第一章',
+        chunkIndex: 0,
+      },
+    });
+
+    const mockRetrieval = vi
+      .fn()
+      .mockResolvedValueOnce({
+        query: '第一次查询',
+        preparedLexicalQuery: '第一次',
+        topK: 5,
+        chunks: [chunkA, chunkB],
+        denseMatches: [],
+        lexicalMatches: [],
+        durationMs: 10,
+        stats: {
+          embeddingDurationMs: 2,
+          denseDurationMs: 3,
+          lexicalDurationMs: 3,
+          fusionDurationMs: 2,
+          totalDurationMs: 10,
+        },
+      })
+      .mockResolvedValueOnce({
+        query: '第二次逆序查询',
+        preparedLexicalQuery: '第二次',
+        topK: 5,
+        chunks: [chunkAV2, chunkB, chunkA],
+        denseMatches: [],
+        lexicalMatches: [],
+        durationMs: 10,
+        stats: {
+          embeddingDurationMs: 2,
+          denseDurationMs: 3,
+          lexicalDurationMs: 3,
+          fusionDurationMs: 2,
+          totalDurationMs: 10,
+        },
+      });
+
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '技术库' }]),
+    });
+
+    const first = await tool.execute(
+      { query: '第一次查询' },
+      { ...mockContext, callId: 'call-1', evidenceRegistry }
+    );
+    const second = await tool.execute(
+      { query: '第二次逆序查询' },
+      { ...mockContext, callId: 'call-2', evidenceRegistry }
+    );
+
+    // 模型可见编号与 citations 字典完全一致，且不漂移
+    expect(first.contentForModel).toContain('[^1] 来源：《文档A》(v1)');
+    expect(first.contentForModel).toContain('[^2] 来源：《文档B》(v2)');
+    expect(second.contentForModel).toContain('[^3] 来源：《文档A》(v2)');
+    expect(second.contentForModel).toContain('[^2] 来源：《文档B》(v2)');
+    expect(second.contentForModel).toContain('[^1] 来源：《文档A》(v1)');
+
+    expect(second.citations?.[1].documentVersion).toBe(1);
+    expect(second.citations?.[1].callIds).toEqual(['call-1', 'call-2']);
+    expect(second.citations?.[1]).not.toHaveProperty('snippet');
+    expect(second.citations?.[2].callIds).toEqual(['call-1', 'call-2']);
+    expect(second.citations?.[3].documentVersion).toBe(2);
+    expect(second.citations?.[3].callIds).toEqual(['call-2']);
+  });
+
+  it('22. 预算裁剪后的候选不获得编号，且 FAQ 不占用文档编号（工单 10）', async () => {
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '预算测试',
+      preparedLexicalQuery: '预算',
+      topK: 5,
+      chunks: [
+        createMockChunk({
+          chunkId: 'c1',
+          documentId: 'doc-1',
+          documentName: '短文档',
+          content: '第一条完整证据。',
+          citationAnchor: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-1',
+            documentName: '短文档',
+            documentVersion: 1,
+            pageNumber: 1,
+            headingPath: null,
+            chunkIndex: 0,
+          },
+        }),
+        createMockChunk({
+          chunkId: 'c2',
+          documentId: 'doc-2',
+          documentName: '超预算文档',
+          content: '超'.repeat(120),
+          citationAnchor: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-2',
+            documentName: '超预算文档',
+            documentVersion: 1,
+            pageNumber: 1,
+            headingPath: null,
+            chunkIndex: 0,
+          },
+        }),
+      ],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 10,
+      stats: {
+        embeddingDurationMs: 2,
+        denseDurationMs: 3,
+        lexicalDurationMs: 3,
+        fusionDurationMs: 2,
+        totalDurationMs: 10,
+      },
+    });
+    const mockMatchFaq = vi.fn().mockResolvedValue({
+      kind: 'ground-truth',
+      faq: {
+        faqId: 'faq-1',
+        knowledgeBaseId: 'kb-1',
+        question: 'FAQ 标准问',
+        answer: 'FAQ 标准答。',
+        matchedQuestionText: 'FAQ 标准问',
+        similarity: 0.9,
+      },
+    });
+
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '制度库' }]),
+      matchFaqFn: mockMatchFaq,
+      maxContextChars: 420,
+    });
+
+    const result = await tool.execute({ query: '预算测试' }, mockContext);
+    expect(result.contentForModel).toContain('官方权威标准口径');
+    expect(Object.keys(result.citations ?? {})).toEqual(['1']);
+    expect(result.citations?.[1].documentId).toBe('doc-1');
+    expect(result.contentForModel).not.toContain('超预算文档');
   });
 });
 

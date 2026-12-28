@@ -17,6 +17,7 @@ import { prisma } from '@repo/db';
 import { ToolError, type AgentToolSpec, type ToolExecutionResult } from '@/lib/agent/registry';
 import { hybridRetrieval } from '@/lib/rag/hybrid-retrieval';
 import { formatRetrievedChunksWithCitations } from '@/lib/rag/citation';
+import { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { detectChatSensitiveTopic } from '../../chat-safety';
 import { knowledgeFaqMatchPolicy } from '../../faq-match-policy-defaults';
 import type {
@@ -89,6 +90,12 @@ export interface KnowledgeSearchDeps {
   rerankProvider?: RerankProvider;
   /** 是否禁用二次语义精排（消融实验变量切缝，默认 false，即默认开启 Rerank） */
   disableRerank?: boolean;
+  /** 可选注入的消息级证据登记表（独立单测用；运行时优先使用 context.evidenceRegistry） */
+  evidenceRegistry?: MessageEvidenceRegistry;
+  /** 证据上下文字符总预算（默认 12000） */
+  maxContextChars?: number;
+  /** 单个证据块最大字符数（默认 1200；超出沿可定位边界拆分） */
+  maxBlockChars?: number;
 }
 
 /** 默认查询用户可用知识库列表 */
@@ -297,48 +304,80 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           fusedChunks = rerankOutcome.chunks;
         }
 
-        // 3. 构建结构化切片引用映射字典与快照 (ADR-0025 / KB-CHAT-CITE)
-        // 来源锚点已在粗排阶段单点权威装配完毕，此处直接消费
-        const citations: Record<number, CitationAnchor> = {};
-        fusedChunks.forEach((chunk, index) => {
-          citations[index + 1] = chunk.citationAnchor;
+        // 3. 完整证据装入与消息级稳定编号登记（工单 10 / ADR-0106）
+        // 优先使用 Agent 运行器注入的共享登记表，保证同一回答内跨调用编号不漂移、模型/事件/角标完全同源
+        const evidenceRegistry =
+          context.evidenceRegistry ?? deps.evidenceRegistry ?? new MessageEvidenceRegistry();
+        const callId = context.callId ?? context.errorId ?? 'knowledge_search';
+
+        // 预先构建来源/放宽/FAQ 头部文案，从证据预算中先扣除预留空间
+        const relaxedHeader = anyFilterRelaxed
+          ? [
+              '【系统提示：过滤条件已自动放宽】',
+              `未检索到完全匹配指定过滤条件的切片，系统已自动为您检索全库最相关的参考内容。`,
+              '（请在回答用户时明确说明知识库中暂无完全符合该限制条件的专属文档，并基于以下放宽召回的资料提供参考。）',
+              '',
+            ].join('\n')
+          : '';
+        // FAQ 不分配文档引用编号，仅作为独立权威标准口径头部注入
+        const faqHeader = groundTruthFaq
+          ? [
+              '【官方权威标准口径 (Ground Truth)】：',
+              `标准问题：${groundTruthFaq.question}`,
+              `权威答案：${groundTruthFaq.answer}`,
+              '（注意：请优先基于上述官方标准口径回答用户，若检索到的普通文档切片与此冲突，以官方口径为准。）',
+              '',
+              '---',
+              '',
+            ].join('\n')
+          : '';
+
+        const guidelineReserveChars = 240;
+        const reservedChars = guidelineReserveChars + relaxedHeader.length + faqHeader.length;
+        const packed = evidenceRegistry.registerAndPack({
+          chunks: fusedChunks,
+          callId,
+          maxContextChars: deps.maxContextChars ?? 12_000,
+          reservedChars,
+          maxBlockChars: deps.maxBlockChars ?? 1_200,
         });
 
+        // 仅将实际装入上下文且分配到编号的有效文档证据写入 citations 字典（超预算裁剪项与 FAQ 均不入表）
+        const citations: Record<number, CitationAnchor> = {};
+        for (const entry of packed.packedEntries) {
+          citations[entry.index] = entry.citationAnchor;
+        }
+
         // 结果包装为不可信上下文并附带防御声明 (QA-011 / QA-012)
-        let contentForModel = formatRetrievedChunksWithCitations(fusedChunks, trimmedQuery);
+        let contentForModel = formatRetrievedChunksWithCitations(
+          packed.packedEntries.map((entry) => ({
+            index: entry.index,
+            citationAnchor: entry.citationAnchor,
+            content: entry.content,
+          })),
+          trimmedQuery
+        );
 
         // 若触发过滤放宽兜底，注入明确引导提示 (ADR-0032 / FilterRelaxation)
-        if (anyFilterRelaxed) {
-          const relaxedHeader = [
-            '【系统提示：过滤条件已自动放宽】',
-            `未检索到完全匹配指定过滤条件的切片，系统已自动为您检索全库最相关的参考内容。`,
-            '（请在回答用户时明确说明知识库中暂无完全符合该限制条件的专属文档，并基于以下放宽召回的资料提供参考。）',
-            '',
-          ].join('\n');
+        if (relaxedHeader) {
           contentForModel = relaxedHeader + contentForModel;
         }
 
         // 若命中官方权威 FAQ，置顶权威回答文本块 (ADR-0055)
-        if (groundTruthFaq) {
-          const faqHeader = [
-            '【官方权威标准口径 (Ground Truth)】：',
-            `标准问题：${groundTruthFaq.question}`,
-            `权威答案：${groundTruthFaq.answer}`,
-            '（注意：请优先基于上述官方标准口径回答用户，若检索到的普通文档切片与此冲突，以官方口径为准。）',
-            '',
-            '---',
-            '',
-          ].join('\n');
+        if (faqHeader) {
           contentForModel = faqHeader + contentForModel;
         }
 
-        const matchCount = fusedChunks.length;
+        const matchCount = packed.packedEntries.length;
         let summaryText = matchCount > 0 ? `命中 ${matchCount} 条切片` : '未命中相关内容';
         if (groundTruthFaq) {
           summaryText = `命中官方FAQ${matchCount > 0 ? ` + ${matchCount}条切片` : ''}`;
         }
         if (anyFilterRelaxed) {
           summaryText += '（已放宽过滤）';
+        }
+        if (packed.droppedCount > 0) {
+          summaryText += `（已按预算保留 ${matchCount} 条）`;
         }
 
         return {
