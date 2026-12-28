@@ -5,8 +5,14 @@ import {
   type PlanStepStatus,
 } from './agent-plan';
 import {
+  SCOPE_CONFIRMATION_ACTIONS,
+  SCOPE_CONFIRMATION_KINDS,
+  parseConversationKnowledgeScope,
   parseHistorySourceProof,
+  type ConversationKnowledgeScope,
   type HistorySourceProof,
+  type ScopeConfirmationAction,
+  type ScopeConfirmationKind,
 } from './chat-wire-contract';
 
 // ============================================
@@ -293,6 +299,36 @@ export type ChatStreamTerminalEvent = {
 /** 警告事件（不终止流） */
 export type ChatStreamWarningEvent = { type: 'warning'; warning: string };
 
+/** 范围/条件确认卡片的可选操作项 */
+export interface ChatStreamScopeConfirmationOption {
+  id: string;
+  label: string;
+  action: ScopeConfirmationAction;
+  /** 点击该确认项后是否更新持久化的会话知识范围 */
+  updatesSessionScope?: boolean;
+}
+
+/** 范围或条件确认请求事件（在额度预留与待授权检索之前下发，ADR-0105） */
+export type ChatStreamScopeConfirmationRequiredEvent = {
+  type: 'scope_confirmation_required';
+  confirmationId: string;
+  kind: ScopeConfirmationKind;
+  title: string;
+  message: string;
+  decisionToken: string;
+  invalidCount?: number;
+  remainingScope?: ConversationKnowledgeScope;
+  options: ChatStreamScopeConfirmationOption[];
+};
+
+/** 范围状态告知事件（如本轮未检索、确认替换失效范围后的新会话范围） */
+export type ChatStreamScopeStatusEvent = {
+  type: 'scope_status';
+  skipped?: boolean;
+  label: string;
+  updatedSessionScope?: ConversationKnowledgeScope;
+};
+
 /** 聊天流式事件联合类型 — 编码（后端）与解码（前端）共用同一类型，杜绝双端字符串漂移 */
 export type ChatStreamEvent =
   | ChatStreamTextDeltaEvent
@@ -307,6 +343,8 @@ export type ChatStreamEvent =
   | ChatStreamPlanCreatedEvent
   | ChatStreamPlanStepUpdateEvent
   | ChatStreamRunAttachedEvent
+  | ChatStreamScopeConfirmationRequiredEvent
+  | ChatStreamScopeStatusEvent
   | ChatStreamTerminalEvent
   | ChatStreamWarningEvent;
 
@@ -558,6 +596,81 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         }
       }
       return terminal;
+    }
+    case 'scope_confirmation_required': {
+      if (typeof ev.confirmationId !== 'string' || !ev.confirmationId.trim()) return null;
+      if (!SCOPE_CONFIRMATION_KINDS.includes(ev.kind as ScopeConfirmationKind)) return null;
+      if (typeof ev.title !== 'string' || !ev.title.trim()) return null;
+      if (typeof ev.message !== 'string' || !ev.message.trim()) return null;
+      if (typeof ev.decisionToken !== 'string' || !ev.decisionToken.trim()) return null;
+      if (!Array.isArray(ev.options) || ev.options.length === 0) return null;
+
+      const options: ChatStreamScopeConfirmationOption[] = [];
+      for (const rawOpt of ev.options) {
+        if (!rawOpt || typeof rawOpt !== 'object' || Array.isArray(rawOpt)) return null;
+        const opt = rawOpt as Record<string, unknown>;
+        if (typeof opt.id !== 'string' || !opt.id.trim()) return null;
+        if (typeof opt.label !== 'string' || !opt.label.trim()) return null;
+        if (!SCOPE_CONFIRMATION_ACTIONS.includes(opt.action as ScopeConfirmationAction)) return null;
+        if (opt.updatesSessionScope !== undefined && typeof opt.updatesSessionScope !== 'boolean') {
+          return null;
+        }
+        options.push({
+          id: opt.id.trim(),
+          label: opt.label.trim(),
+          action: opt.action as ScopeConfirmationAction,
+          ...(opt.updatesSessionScope !== undefined
+            ? { updatesSessionScope: opt.updatesSessionScope }
+            : {}),
+        });
+      }
+
+      let invalidCount: number | undefined;
+      if (ev.invalidCount !== undefined) {
+        if (
+          typeof ev.invalidCount !== 'number' ||
+          !Number.isInteger(ev.invalidCount) ||
+          ev.invalidCount < 0
+        ) {
+          return null;
+        }
+        invalidCount = ev.invalidCount;
+      }
+
+      let remainingScope: ConversationKnowledgeScope | undefined;
+      if (ev.remainingScope !== undefined) {
+        const parsedScope = parseConversationKnowledgeScope(ev.remainingScope);
+        if (!parsedScope) return null;
+        remainingScope = parsedScope;
+      }
+
+      return {
+        type: 'scope_confirmation_required',
+        confirmationId: ev.confirmationId.trim(),
+        kind: ev.kind as ScopeConfirmationKind,
+        title: ev.title.trim(),
+        message: ev.message.trim(),
+        decisionToken: ev.decisionToken.trim(),
+        ...(invalidCount !== undefined ? { invalidCount } : {}),
+        ...(remainingScope ? { remainingScope } : {}),
+        options,
+      };
+    }
+    case 'scope_status': {
+      if (typeof ev.label !== 'string' || !ev.label.trim()) return null;
+      if (ev.skipped !== undefined && typeof ev.skipped !== 'boolean') return null;
+      let updatedSessionScope: ConversationKnowledgeScope | undefined;
+      if (ev.updatedSessionScope !== undefined) {
+        const parsedScope = parseConversationKnowledgeScope(ev.updatedSessionScope);
+        if (!parsedScope) return null;
+        updatedSessionScope = parsedScope;
+      }
+      return {
+        type: 'scope_status',
+        ...(ev.skipped !== undefined ? { skipped: ev.skipped } : {}),
+        label: ev.label.trim(),
+        ...(updatedSessionScope ? { updatedSessionScope } : {}),
+      };
     }
     case 'warning':
       return typeof ev.warning === 'string' ? { type: 'warning', warning: ev.warning } : null;

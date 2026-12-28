@@ -292,4 +292,54 @@ describe('buildChatRequestBody 请求投影（评审 C4）', () => {
     });
     expect(normalSend.researchFollowUp).toBeUndefined();
   });
+
+  it('工单 15：透传 knowledgeScope、turnKnowledgeTarget、skipKnowledgeRetrieval、条件来源与 scopeConfirmation', () => {
+    const body = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '查一下 2026 年报销政策' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: false,
+      knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      turnKnowledgeTarget: { knowledgeBaseIds: ['kb-2'], mentionedNames: ['最新政策库'] },
+      skipKnowledgeRetrieval: true,
+      explicitConditions: [{ key: 'year', value: 2026, source: 'text_explicit' }],
+      inferredConditions: [{ key: 'tags', value: ['财务'], source: 'system_inferred' }],
+      scopeConfirmation: {
+        confirmationId: 'conf-1',
+        kind: 'cross_scope_once',
+        action: 'confirm',
+        decisionToken: 'tok-1',
+        selectedOptionId: 'once',
+      },
+    });
+    expect(body.knowledgeScope).toEqual({ mode: 'explicit', knowledgeBaseIds: ['kb-1'] });
+    expect(body.turnKnowledgeTarget).toEqual({
+      knowledgeBaseIds: ['kb-2'],
+      mentionedNames: ['最新政策库'],
+    });
+    expect(body.skipKnowledgeRetrieval).toBe(true);
+    expect(body.explicitConditions).toEqual([{ key: 'year', value: 2026, source: 'text_explicit' }]);
+    expect(body.inferredConditions).toEqual([{ key: 'tags', value: ['财务'], source: 'system_inferred' }]);
+    expect(body.scopeConfirmation).toEqual({
+      confirmationId: 'conf-1',
+      kind: 'cross_scope_once',
+      action: 'confirm',
+      decisionToken: 'tok-1',
+      selectedOptionId: 'once',
+    });
+
+    // 对比模式不携带范围与跳过标志
+    const compareBody = buildChatRequestBody({
+      mode: 'compare',
+      messages: [{ role: 'user', content: '对比一下' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: false,
+      knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      skipKnowledgeRetrieval: true,
+    });
+    expect(compareBody.knowledgeScope).toBeUndefined();
+    expect(compareBody.skipKnowledgeRetrieval).toBeUndefined();
+  });
 });

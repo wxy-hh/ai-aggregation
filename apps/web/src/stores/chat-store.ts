@@ -23,7 +23,10 @@ import {
   type ArtifactContextRequest,
   type DerivationMetadata,
   type ChatStreamEvidenceGap,
+  type ChatStreamScopeConfirmationRequiredEvent,
+  type ChatStreamScopeStatusEvent,
   type ChatStreamUsage,
+  type ConversationKnowledgeScope,
   type HistorySourceProof,
   type ToolCallRecord,
   type AgentNote,
@@ -113,9 +116,23 @@ export interface ChatState {
   runningSingleConversationIds: string[];
   /** 是否在本次回复完成后通知飞书（默认 false，不触发自动推送） */
   notifyFeishuOnComplete: boolean;
+  /** 会话级知识范围（工单 15 / ADR-0105）：仅界面主动选择或确认替换失效范围后更新 */
+  knowledgeScope: ConversationKnowledgeScope | null;
+  /** 本轮跳过知识检索标志（发出后自动复位为 false） */
+  skipKnowledgeThisTurn: boolean;
+  /** 当前待处理的范围/条件确认事件 */
+  pendingScopeConfirmation: ChatStreamScopeConfirmationRequiredEvent | null;
+  /** 确认请求执行中标记（防止双击重复发起） */
+  confirmationInFlight: boolean;
+  /** 最近一次范围状态提示文案（如「本轮未检索」） */
+  lastScopeStatusLabel: string | null;
 
   // ========== 基础操作 ==========
   setNotifyFeishuOnComplete: (enabled: boolean) => void;
+  setKnowledgeScope: (scope: ConversationKnowledgeScope | null) => void;
+  setSkipKnowledgeThisTurn: (skip: boolean) => void;
+  clearScopeConfirmation: () => void;
+  respondScopeConfirmation: (optionId: string) => Promise<ChatStreamOutcome | 'skipped'>;
   setInput: (value: string) => void; // 设置输入框内容
   /** 请求把指定草稿填入底部 ChatInput（带聚焦与光标置尾，供审批重填、409 冲突恢复使用） */
   requestInputDraft: (text: string) => void;
@@ -179,7 +196,8 @@ export interface ChatState {
     model: string,
     capabilityPack?: string | null,
     toolOverrides?: Record<string, boolean>,
-    artifacts?: Artifact[]
+    artifacts?: Artifact[],
+    knowledgeScope?: ConversationKnowledgeScope
   ) => void; // 加载历史对话
   reset: () => void; // 重置聊天状态
 }
@@ -219,6 +237,10 @@ export interface RunChatStreamSessionOptions {
   onPatchResultsSettled?: (results: ArtifactPatchResult[]) => void;
   /** 本轮未闭合补丁草稿被丢弃回调（F2） */
   onPatchDraftDiscarded?: () => void;
+  /** 范围/条件确认请求回调（工单 15 / ADR-0105） */
+  onScopeConfirmationRequired?: (event: ChatStreamScopeConfirmationRequiredEvent) => void;
+  /** 范围状态告知回调（工单 15 / ADR-0105） */
+  onScopeStatus?: (event: ChatStreamScopeStatusEvent) => void;
 }
 
 /**
@@ -332,6 +354,10 @@ export interface StreamEventApplierConfig {
   onPatchResultsSettled?: (results: ArtifactPatchResult[]) => void;
   /** 章节补丁草稿因截断/异常未闭合被版本引擎丢弃时的回调（F2：draft-discarded 不写 patchReport） */
   onPatchDraftDiscarded?: (artifactId: string) => void;
+  /** 收到范围或条件确认请求事件时回调（工单 15 / ADR-0105） */
+  onScopeConfirmationRequired?: (event: ChatStreamScopeConfirmationRequiredEvent) => void;
+  /** 收到范围状态告知事件时回调（工单 15 / ADR-0105） */
+  onScopeStatus?: (event: ChatStreamScopeStatusEvent) => void;
   /** 完成率埋点回调：由调用方注入，重放来源不触发（Q2 白名单） */
   onRunMetric?: (payload: {
     planId: string;
@@ -780,6 +806,12 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     onWarning: (warning) => {
       updateAssistant((m) => ({ ...m, truncationWarning: warning }));
     },
+    onScopeConfirmationRequired: (event) => {
+      config.onScopeConfirmationRequired?.(event);
+    },
+    onScopeStatus: (event) => {
+      config.onScopeStatus?.(event);
+    },
     onDone: (usage, outcome, sourceProof, evidenceGap) => {
       streamUsage = usage;
       streamTerminalOutcome = outcome;
@@ -1019,6 +1051,8 @@ export async function runChatStreamSession(
     onPatchReport: (event, payload) => trackArtifactEvent(event, payload),
     onPatchResultsSettled: options?.onPatchResultsSettled,
     onPatchDraftDiscarded: () => options?.onPatchDraftDiscarded?.(),
+    onScopeConfirmationRequired: options?.onScopeConfirmationRequired,
+    onScopeStatus: options?.onScopeStatus,
     onRunMetric: (metric) => {
       recordAgentRunMetric({
         planId: metric.planId,
@@ -1535,9 +1569,177 @@ export const useChatStore = create<ChatState>((set, get) => {
     viewingVersions: {}, // 无历史版本查看态
     runningSingleConversationIds: [], // 当前流式运行的单聊会话 ID 列表
     notifyFeishuOnComplete: false, // 默认关闭「完成后飞书通知我」
+    knowledgeScope: null, // 默认自动知识范围
+    skipKnowledgeThisTurn: false, // 默认不跳过本轮知识检索
+    pendingScopeConfirmation: null, // 无待处理范围确认
+    confirmationInFlight: false, // 无在途确认请求
+    lastScopeStatusLabel: null, // 无范围状态提示
 
     // ========== 基础操作方法 ==========
     setNotifyFeishuOnComplete: (enabled) => set({ notifyFeishuOnComplete: enabled }),
+
+    setKnowledgeScope: (scope) => {
+      set({ knowledgeScope: scope, lastScopeStatusLabel: null });
+      const convId = get().activeConversationId;
+      if (convId) {
+        getConversationPort().saveKnowledgeScope?.(convId, scope ?? undefined);
+      }
+    },
+
+    setSkipKnowledgeThisTurn: (skip) =>
+      set({
+        skipKnowledgeThisTurn: skip,
+        ...(skip ? { lastScopeStatusLabel: '本轮不查知识库（下轮自动恢复）' } : {}),
+      }),
+
+    clearScopeConfirmation: () =>
+      set({ pendingScopeConfirmation: null, confirmationInFlight: false }),
+
+    respondScopeConfirmation: async (optionId) => {
+      const state = get();
+      const pending = state.pendingScopeConfirmation;
+      if (!pending || state.confirmationInFlight) return 'skipped';
+
+      const selectedOption = pending.options.find((opt) => opt.id === optionId);
+      if (!selectedOption) return 'skipped';
+
+      // 防重复点击：立即进入在途锁定态
+      set({ confirmationInFlight: true });
+
+      if (selectedOption.action === 'cancel') {
+        set({
+          pendingScopeConfirmation: null,
+          confirmationInFlight: false,
+          lastScopeStatusLabel: '已取消待授权查询',
+        });
+        return 'aborted';
+      }
+
+      if (selectedOption.action === 'reselect') {
+        set({
+          pendingScopeConfirmation: null,
+          confirmationInFlight: false,
+          lastScopeStatusLabel: '请重新选择资料范围',
+        });
+        return 'skipped';
+      }
+
+      const {
+        provider,
+        model,
+        activeConversationId,
+        activeCapabilityPackKey,
+        toolOverrides,
+        knowledgeScope,
+        messages,
+      } = state;
+      const agentMode = useSettingsStore.getState().agentModeEnabled;
+      const thinkingMode = useSettingsStore.getState().thinkingModeEnabled;
+      const disabledToolKeys = Object.entries(toolOverrides)
+        .filter(([, enabled]) => enabled === false)
+        .map(([key]) => key);
+
+      const effectiveHistory = messages.filter(
+        (m) => !(m.role === 'assistant' && !m.content.trim() && !m.toolCalls?.length)
+      );
+      if (effectiveHistory.length === 0) {
+        set({ pendingScopeConfirmation: null, confirmationInFlight: false });
+        return 'skipped';
+      }
+
+      const lastUser = [...effectiveHistory].reverse().find((m) => m.role === 'user');
+      if (!lastUser) {
+        set({ pendingScopeConfirmation: null, confirmationInFlight: false });
+        return 'skipped';
+      }
+
+      const generation = ++streamGeneration;
+      const requestController = new AbortController();
+      abortController = requestController;
+      const effectiveProvider: ProviderName = agentMode ? AGENT_DEFAULT_PROVIDER : provider;
+      const effectiveModel = agentMode ? AGENT_DEFAULT_MODEL : model;
+      const assistantMessage: Message = {
+        id: `assistant-scope-${Date.now()}`,
+        role: 'assistant',
+        content: '',
+        provider: effectiveProvider,
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        isStreaming: true,
+      };
+      const allowUpdateSessionScope =
+        pending.kind !== 'cross_scope_once' && selectedOption.updatesSessionScope === true;
+
+      set({
+        messages: [...effectiveHistory, assistantMessage],
+        pendingScopeConfirmation: null,
+        isLoading: true,
+        error: null,
+      });
+
+      try {
+        const outcome = await runChatStreamSession(
+          sessionDeps(generation),
+          assistantMessage.id,
+          {
+            body: buildChatRequestBody({
+              mode: 'send',
+              messages: effectiveHistory,
+              provider,
+              model,
+              thinking: thinkingMode,
+              agentMode,
+              conversationId: activeConversationId,
+              turnId: lastUser.id,
+              capabilityPackKey: activeCapabilityPackKey,
+              disabledToolKeys,
+              knowledgeScope,
+              scopeConfirmation: {
+                confirmationId: pending.confirmationId,
+                kind: pending.kind,
+                action: 'confirm',
+                decisionToken: pending.decisionToken,
+                selectedOptionId: selectedOption.id,
+              },
+            }),
+            signal: requestController.signal,
+          },
+          undefined,
+          {
+            onScopeConfirmationRequired: (ev) => {
+              set((prev) => ({
+                pendingScopeConfirmation: ev,
+                messages: prev.messages.filter(
+                  (m) => !(m.id === assistantMessage.id && !m.content.trim())
+                ),
+              }));
+            },
+            onScopeStatus: (ev) => {
+              set({ lastScopeStatusLabel: ev.label });
+              // 仅在非 cross_scope_once 且用户明确确认更新会话范围时才写回并持久化
+              if (allowUpdateSessionScope && ev.updatedSessionScope) {
+                set({ knowledgeScope: ev.updatedSessionScope });
+                if (activeConversationId) {
+                  getConversationPort().saveKnowledgeScope?.(
+                    activeConversationId,
+                    ev.updatedSessionScope
+                  );
+                }
+              }
+            },
+          }
+        );
+        return outcome;
+      } finally {
+        if (generation === streamGeneration) {
+          set({ isLoading: false, confirmationInFlight: false });
+        } else {
+          set({ confirmationInFlight: false });
+        }
+        if (abortController === requestController) {
+          abortController = null;
+        }
+      }
+    },
 
     // 设置输入框内容
     setInput: (value) => set({ input: value }),
@@ -1672,8 +1874,17 @@ export const useChatStore = create<ChatState>((set, get) => {
       })),
 
     // 加载历史对话
-    // 用于从对话列表切换到某个历史对话（支持还原绑定的能力包、工具覆盖与产物池，ADR-0014 / ADR-0015）
-    loadConversation: (id, messages, provider, model, capabilityPack, toolOverrides, artifacts) => {
+    // 用于从对话列表切换到某个历史对话（支持还原绑定的能力包、工具覆盖、产物池与知识范围，ADR-0014 / ADR-0015 / ADR-0105）
+    loadConversation: (
+      id,
+      messages,
+      provider,
+      model,
+      capabilityPack,
+      toolOverrides,
+      artifacts,
+      knowledgeScope
+    ) => {
       // 刷新恢复时保留的待挂载运行（ADR-0061）：必须在清洗流式消息前捕获 runId
       const pendingRun = messages.find(
         (m) => m.role === 'assistant' && m.runId && (m.runPending || m.isStreaming)
@@ -1775,6 +1986,11 @@ export const useChatStore = create<ChatState>((set, get) => {
         input: '', // 清空输入框
         isLoading: false, // 重置加载状态
         error: null, // 清空错误
+        knowledgeScope: knowledgeScope ?? null, // 恢复会话知识范围（工单 15 / ADR-0105）
+        skipKnowledgeThisTurn: false,
+        pendingScopeConfirmation: null,
+        confirmationInFlight: false,
+        lastScopeStatusLabel: null,
       });
 
       if (pendingRun?.runId) {
@@ -1927,6 +2143,11 @@ export const useChatStore = create<ChatState>((set, get) => {
         isWorkspaceOpen: false, // 关闭工作台
         runningSingleConversationIds: [],
         notifyFeishuOnComplete: false,
+        knowledgeScope: null,
+        skipKnowledgeThisTurn: false,
+        pendingScopeConfirmation: null,
+        confirmationInFlight: false,
+        lastScopeStatusLabel: null,
         // 注意：provider 和 model 保持不变，保留用户的选择
       });
     },
@@ -2114,7 +2335,11 @@ export const useChatStore = create<ChatState>((set, get) => {
         options.followUpTargetBox.id = assistantMessage.id;
       }
 
+      const currentKnowledgeScope = get().knowledgeScope;
+      const shouldSkipKnowledgeThisTurn = get().skipKnowledgeThisTurn;
+
       // 3. 更新 UI 状态（此前待确认的审批卡片因其后已有新消息而失效，ADR-0041）
+      // 本轮不查开关在发出后自动复位为 false，确保下一轮自动恢复
       const newMessages = projectExpireApprovals([...currentMessages, userMessage, assistantMessage]);
       set({
         messages: newMessages,
@@ -2123,6 +2348,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         error: null,
         // 清空附件
         attachment: null,
+        skipKnowledgeThisTurn: false,
+        pendingScopeConfirmation: null,
       });
 
       // 同步到对话列表（通过事件总线，避免静态依赖）
@@ -2172,6 +2399,8 @@ export const useChatStore = create<ChatState>((set, get) => {
               notifyFeishuOnComplete: isResearchFollowUp
                 ? false
                 : get().notifyFeishuOnComplete,
+              knowledgeScope: currentKnowledgeScope,
+              skipKnowledgeRetrieval: shouldSkipKnowledgeThisTurn,
             }),
             signal: requestController.signal, // 支持取消请求
           },
@@ -2198,6 +2427,26 @@ export const useChatStore = create<ChatState>((set, get) => {
             onPatchDraftDiscarded: isResearchFollowUp
               ? options?.onResearchFollowUpDraftDiscarded
               : undefined,
+            onScopeConfirmationRequired: (ev) => {
+              set((prev) => ({
+                pendingScopeConfirmation: ev,
+                messages: prev.messages.filter(
+                  (m) => !(m.id === assistantMessage.id && !m.content.trim())
+                ),
+              }));
+            },
+            onScopeStatus: (ev) => {
+              set({ lastScopeStatusLabel: ev.label });
+              if (ev.updatedSessionScope) {
+                set({ knowledgeScope: ev.updatedSessionScope });
+                if (activeConversationId) {
+                  getConversationPort().saveKnowledgeScope?.(
+                    activeConversationId,
+                    ev.updatedSessionScope
+                  );
+                }
+              }
+            },
           }
         );
         const stillValid =

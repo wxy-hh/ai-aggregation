@@ -664,3 +664,138 @@ describe('HistorySourceProof 历史来源凭据契约 (工单 06 / ADR-0106)', (
     expect(JSON.stringify(projected)).not.toContain('citations');
   });
 });
+
+describe('工单 15：会话知识范围、当轮目标、条件来源与确认决定契约', () => {
+  it('旧客户端缺省范围与条件字段时保持兼容（自动范围）', () => {
+    const result = parseChatRequestBody(minimalBody());
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.body.knowledgeScope).toBeUndefined();
+    expect(result.body.turnKnowledgeTarget).toBeUndefined();
+    expect(result.body.skipKnowledgeRetrieval).toBeUndefined();
+    expect(result.body.explicitConditions).toBeUndefined();
+    expect(result.body.inferredConditions).toBeUndefined();
+    expect(result.body.scopeConfirmation).toBeUndefined();
+  });
+
+  it('合法显式 knowledgeScope（含 documentTargets 与版本）、turnKnowledgeTarget、条件来源与 scopeConfirmation 完整保留', () => {
+    const result = parseChatRequestBody(
+      minimalBody({
+        knowledgeScope: {
+          mode: 'explicit',
+          knowledgeBaseIds: ['kb-1', 'kb-2', 'kb-1'],
+          documentTargets: [
+            {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-1',
+              documentVersion: 2,
+              documentName: '2026报销政策.pdf',
+            },
+          ],
+        },
+        turnKnowledgeTarget: {
+          knowledgeBaseIds: ['kb-3'],
+          mentionedNames: ['最新政策库'],
+        },
+        explicitConditions: [
+          { key: 'year', value: 2026, source: 'text_explicit', label: '2026年' },
+          { key: 'department', value: ['研发', '财务'], source: 'ui_explicit' },
+        ],
+        inferredConditions: [
+          { key: 'tags', value: ['财务'], source: 'system_inferred', label: '财务标签' },
+        ],
+        scopeConfirmation: {
+          confirmationId: 'conf-1',
+          kind: 'cross_scope_once',
+          action: 'confirm',
+          decisionToken: 'hmac-token-123',
+          selectedOptionId: 'once',
+        },
+      })
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.body.knowledgeScope).toEqual({
+      mode: 'explicit',
+      knowledgeBaseIds: ['kb-1', 'kb-2'],
+      documentTargets: [
+        {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentVersion: 2,
+          documentName: '2026报销政策.pdf',
+        },
+      ],
+    });
+    expect(result.body.turnKnowledgeTarget).toEqual({
+      knowledgeBaseIds: ['kb-3'],
+      mentionedNames: ['最新政策库'],
+    });
+    expect(result.body.explicitConditions).toHaveLength(2);
+    expect(result.body.inferredConditions).toEqual([
+      { key: 'tags', value: ['财务'], source: 'system_inferred', label: '财务标签' },
+    ]);
+    expect(result.body.scopeConfirmation).toEqual({
+      confirmationId: 'conf-1',
+      kind: 'cross_scope_once',
+      action: 'confirm',
+      decisionToken: 'hmac-token-123',
+      selectedOptionId: 'once',
+    });
+  });
+
+  it('skipKnowledgeRetrieval 仅严格 === true 时保留，脏值归一化不误触发', () => {
+    const okTrue = parseChatRequestBody(minimalBody({ skipKnowledgeRetrieval: true }));
+    expect(okTrue.ok).toBe(true);
+    if (okTrue.ok) expect(okTrue.body.skipKnowledgeRetrieval).toBe(true);
+
+    const dirtyValues = ['true', 1, {}, false, null];
+    for (const val of dirtyValues) {
+      const res = parseChatRequestBody(minimalBody({ skipKnowledgeRetrieval: val }));
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.body.skipKnowledgeRetrieval).toBeUndefined();
+    }
+  });
+
+  it('非法明确 knowledgeScope / 条件 / 确认对象返回 400 拒绝而非静默丢弃限制', () => {
+    const invalidCases: Array<Record<string, unknown>> = [
+      { knowledgeScope: 'kb-1' },
+      { knowledgeScope: { mode: 'invalid', knowledgeBaseIds: [] } },
+      { knowledgeScope: { mode: 'explicit', knowledgeBaseIds: 'kb-1' } },
+      { knowledgeScope: { mode: 'explicit', knowledgeBaseIds: [''] } },
+      {
+        knowledgeScope: {
+          mode: 'explicit',
+          knowledgeBaseIds: ['kb-1'],
+          documentTargets: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 0 }],
+        },
+      },
+      { explicitConditions: 'year=2026' },
+      { explicitConditions: [{ key: 'year', value: 2026, source: 'system_inferred' }] },
+      { explicitConditions: [{ key: '', value: 2026, source: 'ui_explicit' }] },
+      { inferredConditions: [{ key: 'year', value: 2026, source: 'ui_explicit' }] },
+      { turnKnowledgeTarget: { knowledgeBaseIds: [123] } },
+      {
+        scopeConfirmation: {
+          confirmationId: '',
+          kind: 'cross_scope_once',
+          action: 'confirm',
+          decisionToken: 'tok',
+        },
+      },
+      {
+        scopeConfirmation: {
+          confirmationId: 'conf-1',
+          kind: 'unknown_kind',
+          action: 'confirm',
+          decisionToken: 'tok',
+        },
+      },
+    ];
+
+    for (const patch of invalidCases) {
+      const res = parseChatRequestBody(minimalBody(patch));
+      expect(res.ok, `预期拒绝但通过: ${JSON.stringify(patch)}`).toBe(false);
+    }
+  });
+});

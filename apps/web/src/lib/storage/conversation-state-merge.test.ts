@@ -293,3 +293,41 @@ describe('pickNewerConversation 同 id 取舍规则', () => {
     expect(pickNewerConversation(existing, incoming)).toBe(existing);
   });
 });
+
+describe('工单 15：conversation-state-merge 持久化 knowledgeScope', () => {
+  it('合并与变更检测保留会话 knowledgeScope 字段（刷新与跨标签页恢复）', () => {
+    const scope = {
+      mode: 'explicit' as const,
+      knowledgeBaseIds: ['kb-1', 'kb-2'],
+      documentTargets: [
+        { knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 2, documentName: '手册.pdf' },
+      ],
+    };
+    const storedConv = { ...conv('a', 10), knowledgeScope: undefined };
+    const incomingConv = { ...conv('a', 20), knowledgeScope: scope };
+
+    const result = mergeConversationPayload({
+      stored: payload([storedConv as unknown as TestConversation]),
+      incoming: payload([incomingConv as unknown as TestConversation]),
+      tombstones: [],
+      lastWrittenIds: new Set(['a']),
+      now: NOW,
+    });
+
+    expect(result.changed).toBe(true);
+    const merged = result.payload.state?.conversations?.[0] as TestConversation & {
+      knowledgeScope?: typeof scope;
+    };
+    expect(merged.knowledgeScope).toEqual(scope);
+
+    // 无变化时 changed 为 false
+    const noop = mergeConversationPayload({
+      stored: result.payload,
+      incoming: result.payload,
+      tombstones: [],
+      lastWrittenIds: new Set(['a']),
+      now: NOW,
+    });
+    expect(noop.changed).toBe(false);
+  });
+});

@@ -1133,3 +1133,46 @@ describe('consumeChatResponse 交付终态区分（工单 02）', () => {
     expect(onChunk).toHaveBeenCalledWith('半截文本');
   });
 });
+
+describe('consumeChatResponse 范围确认与状态事件（工单 15）', () => {
+  it('回调 onScopeConfirmationRequired 与 onScopeStatus 且不误触发错误或截断', async () => {
+    const confirmEvent = {
+      type: 'scope_confirmation_required',
+      confirmationId: 'conf-1',
+      kind: 'cross_scope_once',
+      title: '确认临时跨范围查询',
+      message: '点名资料超出当前范围',
+      decisionToken: 'tok-1',
+      options: [
+        { id: 'once', label: '仅本次查询', action: 'confirm', updatesSessionScope: false },
+        { id: 'cancel', label: '取消', action: 'cancel', updatesSessionScope: false },
+      ],
+    };
+    const statusEvent = {
+      type: 'scope_status',
+      skipped: true,
+      label: '本轮未检索',
+    };
+    const res = sseResponse([
+      `data: ${JSON.stringify(statusEvent)}\n\n`,
+      `data: ${JSON.stringify(confirmEvent)}\n\n`,
+      'data: {"type":"stream_end","outcome":"success"}\n\n',
+    ]);
+    const onScopeStatus = vi.fn();
+    const onScopeConfirmationRequired = vi.fn();
+    const onDone = vi.fn();
+
+    await expect(
+      consumeChatResponse(res, {
+        onChunk: vi.fn(),
+        onScopeStatus,
+        onScopeConfirmationRequired,
+        onDone,
+      })
+    ).resolves.toBeUndefined();
+
+    expect(onScopeStatus).toHaveBeenCalledWith(statusEvent);
+    expect(onScopeConfirmationRequired).toHaveBeenCalledWith(confirmEvent);
+    expect(onDone).toHaveBeenCalledTimes(1);
+  });
+});

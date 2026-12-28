@@ -8,7 +8,7 @@
  * 测试直接注入假实现，断言「保存了什么」而不是监听事件。
  */
 
-import type { Artifact } from '@repo/shared';
+import type { Artifact, ConversationKnowledgeScope } from '@repo/shared';
 import type { Message } from '@/types/chat-message';
 import type { ChatHistoryItem } from '@/types/history';
 
@@ -17,6 +17,8 @@ export interface ConversationPort {
   saveMessages(id: string, messages: Message[], artifacts?: Artifact[]): void;
   /** 同步会话级工具覆盖字典 */
   saveToolOverrides(id: string, toolOverrides?: Record<string, boolean>): void;
+  /** 同步会话级知识范围（工单 15 / ADR-0105） */
+  saveKnowledgeScope?(id: string, knowledgeScope?: ConversationKnowledgeScope): void;
   /** 追加一条聊天历史记录 */
   appendHistory(item: ChatHistoryItem): void;
 }
@@ -25,6 +27,7 @@ export interface ConversationPort {
 const noopPort: ConversationPort = {
   saveMessages: () => {},
   saveToolOverrides: () => {},
+  saveKnowledgeScope: () => {},
   appendHistory: () => {},
 };
 

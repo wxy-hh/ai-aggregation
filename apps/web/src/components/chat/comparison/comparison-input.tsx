@@ -21,6 +21,8 @@ import {
   useComparisonTurns,
 } from '@/stores/comparison-store';
 import { useConversationsStore } from '@/stores/conversations-store';
+import { useChatStore } from '@/stores/chat-store';
+import { KnowledgeScopeBar } from '../knowledge-scope-bar';
 import { ReferenceBar } from '@/components/relay/reference-bar';
 import { ReferenceSourcePreview } from '@/components/relay/reference-source-preview';
 import { useRelayReceive } from '@/components/relay/use-relay-receive';
@@ -53,6 +55,13 @@ export const ComparisonInput = memo(function ComparisonInput({
   const relay = useRelayReceive('chat');
   const [relayPreviewOpen, setRelayPreviewOpen] = useState(false);
   const relayBundleText = relay.bundle?.items[0]?.snapshotText ?? '';
+  const knowledgeScope = useChatStore((s) => s.knowledgeScope);
+  const pendingScopeConfirmation = useChatStore((s) => s.pendingScopeConfirmation);
+  const confirmationInFlight = useChatStore((s) => s.confirmationInFlight);
+  const respondScopeConfirmation = useChatStore((s) => s.respondScopeConfirmation);
+  const setKnowledgeScope = useChatStore((s) => s.setKnowledgeScope);
+  const setSkipKnowledgeThisTurn = useChatStore((s) => s.setSkipKnowledgeThisTurn);
+  const skipKnowledgeThisTurn = useChatStore((s) => s.skipKnowledgeThisTurn);
 
   // H6 落点固定：接力到达时若 activeComparisonId 为 null 但存在对比会话，恢复最近一个为落点
   useEffect(() => {
@@ -184,6 +193,20 @@ export const ComparisonInput = memo(function ComparisonInput({
           {RELAY_COPY.referenceBar.invalid}
         </p>
       ) : null}
+
+      {/* 对比模式知识范围提示：不使用已选资料，切回后保留当前选择（工单 15 / ADR-0105） */}
+      <KnowledgeScopeBar
+        mode="compare"
+        knowledgeScope={knowledgeScope}
+        skipKnowledgeThisTurn={skipKnowledgeThisTurn}
+        pendingConfirmation={pendingScopeConfirmation}
+        confirmationInFlight={confirmationInFlight}
+        onToggleSkip={() => setSkipKnowledgeThisTurn(!skipKnowledgeThisTurn)}
+        onResetAuto={() => setKnowledgeScope(null)}
+        onRespondConfirmation={(optionId) => {
+          void respondScopeConfirmation(optionId);
+        }}
+      />
 
       {/* 统一液态磨玻璃输入坞：与单聊/Agent 共用一致的双层布局（上层输入区 + 下层状态与发送主钮） */}
       <div

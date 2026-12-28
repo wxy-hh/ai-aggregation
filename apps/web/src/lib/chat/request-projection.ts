@@ -13,6 +13,10 @@ import {
   type ApprovalResumePayload,
   type BatchReserveRequestBody,
   type ChatScene,
+  type ConversationKnowledgeScope,
+  type ScopeConfirmationDecision,
+  type ScopedConditionItem,
+  type TurnKnowledgeTarget,
   type WireMessage,
 } from '@repo/shared';
 import type { ProviderName } from '@repo/providers';
@@ -52,6 +56,18 @@ export interface BuildChatRequestInput {
   notifyFeishuOnComplete?: boolean;
   /** 增量补查显式标记（ADR-0104）：仅 agentMode 为真时写入请求体 */
   researchFollowUp?: boolean;
+  /** 会话级知识范围（工单 15 / ADR-0105） */
+  knowledgeScope?: ConversationKnowledgeScope | null;
+  /** 当轮临时知识目标 */
+  turnKnowledgeTarget?: TurnKnowledgeTarget | null;
+  /** 本轮跳过知识检索 */
+  skipKnowledgeRetrieval?: boolean;
+  /** 明确筛选条件 */
+  explicitConditions?: ScopedConditionItem[];
+  /** 系统推断条件 */
+  inferredConditions?: ScopedConditionItem[];
+  /** 范围或条件确认回传决定 */
+  scopeConfirmation?: ScopeConfirmationDecision | null;
 }
 
 /** 经投影产出的聊天请求体（fetch body；字段名与聊天请求传输契约一致） */
@@ -74,6 +90,12 @@ export interface ChatTransportBody {
   reservationId?: string;
   notifyFeishuOnComplete?: boolean;
   researchFollowUp?: boolean;
+  knowledgeScope?: ConversationKnowledgeScope;
+  turnKnowledgeTarget?: TurnKnowledgeTarget;
+  skipKnowledgeRetrieval?: boolean;
+  explicitConditions?: ScopedConditionItem[];
+  inferredConditions?: ScopedConditionItem[];
+  scopeConfirmation?: ScopeConfirmationDecision;
 }
 
 /** 当前发送轮次附件校验：任何附件投影失败即硬阻断，绝不静默吞图 */
@@ -107,6 +129,12 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     reservationId,
     notifyFeishuOnComplete,
     researchFollowUp,
+    knowledgeScope,
+    turnKnowledgeTarget,
+    skipKnowledgeRetrieval,
+    explicitConditions,
+    inferredConditions,
+    scopeConfirmation,
   } = input;
 
   let wireMessages: WireMessage[];
@@ -162,6 +190,18 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
   if (reservationId) body.reservationId = reservationId;
   if (notifyFeishuOnComplete === true && mode === 'send') {
     body.notifyFeishuOnComplete = true;
+  }
+  if (mode !== 'compare') {
+    if (knowledgeScope) body.knowledgeScope = knowledgeScope;
+    if (turnKnowledgeTarget) body.turnKnowledgeTarget = turnKnowledgeTarget;
+    if (skipKnowledgeRetrieval === true) body.skipKnowledgeRetrieval = true;
+    if (explicitConditions && explicitConditions.length > 0) {
+      body.explicitConditions = explicitConditions;
+    }
+    if (inferredConditions && inferredConditions.length > 0) {
+      body.inferredConditions = inferredConditions;
+    }
+    if (scopeConfirmation) body.scopeConfirmation = scopeConfirmation;
   }
   return body;
 }

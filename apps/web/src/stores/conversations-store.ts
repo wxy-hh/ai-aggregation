@@ -6,7 +6,7 @@ import { conversationStorage } from '@/lib/storage/conversation-storage';
 import { dedupeConversations } from '@/lib/storage/conversation-state-merge';
 import type { SelectedModel, ComparisonTurn } from '@/types/comparison';
 import type { Message } from '@/types/chat-message';
-import type { Artifact } from '@repo/shared';
+import type { Artifact, ConversationKnowledgeScope } from '@repo/shared';
 
 // ==================== 类型定义 ====================
 
@@ -31,6 +31,8 @@ export interface Conversation {
     toolOverrides?: Record<string, boolean>;
     // P1 会话级产物集合池（ADR-0015）
     artifacts?: Artifact[];
+    /** 会话级知识范围（工单 15 / ADR-0105）：仅界面主动选择写入，随快照与归档恢复 */
+    knowledgeScope?: ConversationKnowledgeScope;
     /** 服务端 ChannelConversation 版本号，用于跨端按需导入增量判新 */
     remoteVersion?: number;
 }
@@ -119,6 +121,7 @@ interface ConversationsState {
     updateConversationSettings: (id: string, provider: string, model: string) => void;
     updateConversationCapabilityPack: (id: string, capabilityPack?: string | null) => void;
     updateConversationToolOverrides: (id: string, toolOverrides?: Record<string, boolean>) => void;
+    updateConversationKnowledgeScope: (id: string, knowledgeScope?: ConversationKnowledgeScope) => void;
 
     // 比较会话：创建与更新轮次分支
     createComparisonConversation: (selectedModels: SelectedModel[], firstPromptTitle?: string) => string;
@@ -269,6 +272,21 @@ export const useConversationsStore = create<ConversationsState>()(
                             ? {
                                   ...conv,
                                   toolOverrides: toolOverrides ? { ...toolOverrides } : undefined,
+                                  updatedAt: Date.now(),
+                              }
+                            : conv
+                    ),
+                }));
+            },
+
+            // 更新会话级知识范围（工单 15 / ADR-0105）
+            updateConversationKnowledgeScope: (id, knowledgeScope) => {
+                set(state => ({
+                    conversations: state.conversations.map(conv =>
+                        conv.id === id
+                            ? {
+                                  ...conv,
+                                  knowledgeScope,
                                   updatedAt: Date.now(),
                               }
                             : conv
