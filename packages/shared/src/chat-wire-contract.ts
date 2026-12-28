@@ -72,6 +72,65 @@ export interface ApprovalResumePayload {
 export const CHAT_SCENES = ['single', 'compare'] as const;
 export type ChatScene = (typeof CHAT_SCENES)[number];
 
+/** 文档级知识目标（指定文档时可绑定原版次） */
+export interface KnowledgeDocumentTarget {
+  knowledgeBaseId: string;
+  documentId: string;
+  documentVersion?: number;
+  documentName?: string;
+}
+
+/** 会话知识范围：auto 自动范围 / explicit 用户主动显式范围（ADR-0105） */
+export interface ConversationKnowledgeScope {
+  mode: 'auto' | 'explicit';
+  knowledgeBaseIds: string[];
+  documentTargets?: KnowledgeDocumentTarget[];
+}
+
+/** 当轮指定资料目标（仅影响本轮，不写回会话范围） */
+export interface TurnKnowledgeTarget {
+  knowledgeBaseIds?: string[];
+  documentTargets?: KnowledgeDocumentTarget[];
+  mentionedNames?: string[];
+}
+
+/** 筛选条件来源：界面显式 / 文字显式 / 系统推断 */
+export const CONDITION_SOURCES = ['ui_explicit', 'text_explicit', 'system_inferred'] as const;
+export type ConditionSource = (typeof CONDITION_SOURCES)[number];
+
+/** 带来源标记的筛选条件项 */
+export interface ScopedConditionItem {
+  key: string;
+  value: string | number | boolean | string[];
+  source: ConditionSource;
+  label?: string;
+}
+
+/** 范围与条件确认类型 */
+export const SCOPE_CONFIRMATION_KINDS = [
+  'cross_scope_once',
+  'replace_invalid_scope',
+  'relax_explicit_condition',
+  'clarify_ambiguous_name',
+  'clarify_ambiguous_condition',
+] as const;
+export type ScopeConfirmationKind = (typeof SCOPE_CONFIRMATION_KINDS)[number];
+
+/** 确认操作动作 */
+export const SCOPE_CONFIRMATION_ACTIONS = ['confirm', 'cancel', 'reselect'] as const;
+export type ScopeConfirmationAction = (typeof SCOPE_CONFIRMATION_ACTIONS)[number];
+
+/** 用户对范围或条件确认卡的回传决定 */
+export interface ScopeConfirmationDecision {
+  confirmationId: string;
+  kind: ScopeConfirmationKind;
+  action: ScopeConfirmationAction;
+  decisionToken: string;
+  selectedOptionId?: string;
+  selectedKnowledgeBaseIds?: string[];
+  clarifiedCondition?: string;
+}
+
 /** 聊天请求体（parseChatRequestBody 成功产出的归一化形状） */
 export interface ChatRequestBody {
   messages: WireMessage[];
@@ -100,6 +159,18 @@ export interface ChatRequestBody {
   reservationId?: string;
   /** 完成后是否显式通知推送至本人飞书私聊（默认关闭，仅用户主动勾选为 true 时触发） */
   notifyFeishuOnComplete?: boolean;
+  /** 会话级知识范围（旧客户端缺省视为自动范围） */
+  knowledgeScope?: ConversationKnowledgeScope;
+  /** 当轮临时知识目标（文字点名等，不写回会话范围） */
+  turnKnowledgeTarget?: TurnKnowledgeTarget;
+  /** 本轮跳过知识检索（严格 === true 时生效） */
+  skipKnowledgeRetrieval?: boolean;
+  /** 用户明确指定的筛选条件（界面/自然语言） */
+  explicitConditions?: ScopedConditionItem[];
+  /** 系统自行推断的筛选条件 */
+  inferredConditions?: ScopedConditionItem[];
+  /** 用户对范围/条件确认卡片的回传决定 */
+  scopeConfirmation?: ScopeConfirmationDecision;
 }
 
 /** 解析拒绝时的结构化错误（errorId 由路由层注入请求关联标识） */
@@ -520,7 +591,237 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   if (approvalResume) body.approvalResume = approvalResume;
   if (researchFollowUp) body.researchFollowUp = true;
   if (raw.notifyFeishuOnComplete === true) body.notifyFeishuOnComplete = true;
+  if (raw.skipKnowledgeRetrieval === true) body.skipKnowledgeRetrieval = true;
+
+  if (raw.knowledgeScope !== undefined) {
+    const scope = parseConversationKnowledgeScope(raw.knowledgeScope);
+    if (!scope) {
+      return fail('INVALID_KNOWLEDGE_SCOPE', '会话知识范围格式不合法', [
+        { path: 'knowledgeScope', message: '知识范围必须是合法的 auto 或 explicit 对象' },
+      ]);
+    }
+    body.knowledgeScope = scope;
+  }
+
+  if (raw.turnKnowledgeTarget !== undefined) {
+    const target = parseTurnKnowledgeTarget(raw.turnKnowledgeTarget);
+    if (!target) {
+      return fail('INVALID_KNOWLEDGE_SCOPE', '当轮指定资料格式不合法', [
+        { path: 'turnKnowledgeTarget', message: '当轮目标字段格式不正确' },
+      ]);
+    }
+    body.turnKnowledgeTarget = target;
+  }
+
+  if (raw.explicitConditions !== undefined) {
+    const conds = parseScopedConditions(raw.explicitConditions, 'explicit');
+    if (!conds) {
+      return fail('INVALID_KNOWLEDGE_SCOPE', '明确筛选条件格式不合法', [
+        { path: 'explicitConditions', message: '明确条件必须是来源为 ui_explicit 或 text_explicit 的数组' },
+      ]);
+    }
+    body.explicitConditions = conds;
+  }
+
+  if (raw.inferredConditions !== undefined) {
+    const conds = parseScopedConditions(raw.inferredConditions, 'inferred');
+    if (!conds) {
+      return fail('INVALID_KNOWLEDGE_SCOPE', '推断筛选条件格式不合法', [
+        { path: 'inferredConditions', message: '推断条件必须是来源为 system_inferred 的数组' },
+      ]);
+    }
+    body.inferredConditions = conds;
+  }
+
+  if (raw.scopeConfirmation !== undefined) {
+    const confirmation = parseScopeConfirmationDecision(raw.scopeConfirmation);
+    if (!confirmation) {
+      return fail('INVALID_KNOWLEDGE_SCOPE', '范围确认决定格式不合法', [
+        { path: 'scopeConfirmation', message: '确认对象必须包含合法的 confirmationId、kind、action 与 decisionToken' },
+      ]);
+    }
+    body.scopeConfirmation = confirmation;
+  }
+
   return { ok: true, body };
+}
+
+/** 解析非空 ID 数组并去重；非法项返回 null（拒绝而非静默丢弃限制） */
+function parseStrictIdArray(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') return null;
+    const trimmed = item.trim();
+    if (!trimmed) return null;
+    const id = trimmed.slice(0, WIRE_ID_MAX);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/** 解析文档目标列表；任一项非法返回 null */
+function parseDocumentTargets(raw: unknown): KnowledgeDocumentTarget[] | null {
+  if (!Array.isArray(raw)) return null;
+  const seen = new Set<string>();
+  const out: KnowledgeDocumentTarget[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.knowledgeBaseId !== 'string' || !obj.knowledgeBaseId.trim()) return null;
+    if (typeof obj.documentId !== 'string' || !obj.documentId.trim()) return null;
+    const knowledgeBaseId = obj.knowledgeBaseId.trim().slice(0, WIRE_ID_MAX);
+    const documentId = obj.documentId.trim().slice(0, WIRE_ID_MAX);
+    let documentVersion: number | undefined;
+    if (obj.documentVersion !== undefined) {
+      if (
+        typeof obj.documentVersion !== 'number' ||
+        !Number.isInteger(obj.documentVersion) ||
+        obj.documentVersion < 1
+      ) {
+        return null;
+      }
+      documentVersion = obj.documentVersion;
+    }
+    let documentName: string | undefined;
+    if (obj.documentName !== undefined) {
+      if (typeof obj.documentName !== 'string') return null;
+      const trimmed = obj.documentName.trim();
+      if (trimmed) documentName = trimmed.slice(0, WIRE_NAME_MAX);
+    }
+    const key = `${knowledgeBaseId}|${documentId}|${documentVersion ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      knowledgeBaseId,
+      documentId,
+      ...(documentVersion !== undefined ? { documentVersion } : {}),
+      ...(documentName !== undefined ? { documentName } : {}),
+    });
+  }
+  return out;
+}
+
+/** 白名单解析会话知识范围（供请求解析与流事件解析共用） */
+export function parseConversationKnowledgeScope(raw: unknown): ConversationKnowledgeScope | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.mode !== 'auto' && obj.mode !== 'explicit') return null;
+  const knowledgeBaseIds = parseStrictIdArray(obj.knowledgeBaseIds);
+  if (!knowledgeBaseIds) return null;
+  let documentTargets: KnowledgeDocumentTarget[] | undefined;
+  if (obj.documentTargets !== undefined) {
+    const parsedTargets = parseDocumentTargets(obj.documentTargets);
+    if (!parsedTargets) return null;
+    if (parsedTargets.length > 0) documentTargets = parsedTargets;
+  }
+  return {
+    mode: obj.mode,
+    knowledgeBaseIds,
+    ...(documentTargets ? { documentTargets } : {}),
+  };
+}
+
+function parseTurnKnowledgeTarget(raw: unknown): TurnKnowledgeTarget | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const out: TurnKnowledgeTarget = {};
+  if (obj.knowledgeBaseIds !== undefined) {
+    const ids = parseStrictIdArray(obj.knowledgeBaseIds);
+    if (!ids) return null;
+    if (ids.length > 0) out.knowledgeBaseIds = ids;
+  }
+  if (obj.documentTargets !== undefined) {
+    const targets = parseDocumentTargets(obj.documentTargets);
+    if (!targets) return null;
+    if (targets.length > 0) out.documentTargets = targets;
+  }
+  if (obj.mentionedNames !== undefined) {
+    const names = parseStrictIdArray(obj.mentionedNames);
+    if (!names) return null;
+    if (names.length > 0) out.mentionedNames = names;
+  }
+  return out;
+}
+
+function parseScopedConditions(
+  raw: unknown,
+  expectedGroup: 'explicit' | 'inferred'
+): ScopedConditionItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: ScopedConditionItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.key !== 'string' || !obj.key.trim()) return null;
+    if (!CONDITION_SOURCES.includes(obj.source as ConditionSource)) return null;
+    const source = obj.source as ConditionSource;
+    if (expectedGroup === 'explicit' && source === 'system_inferred') return null;
+    if (expectedGroup === 'inferred' && source !== 'system_inferred') return null;
+
+    let value: ScopedConditionItem['value'];
+    if (
+      typeof obj.value === 'string' ||
+      (typeof obj.value === 'number' && Number.isFinite(obj.value)) ||
+      typeof obj.value === 'boolean'
+    ) {
+      value = obj.value;
+    } else if (Array.isArray(obj.value) && obj.value.every((v) => typeof v === 'string')) {
+      value = obj.value.map((v) => v.trim()).filter(Boolean);
+    } else {
+      return null;
+    }
+
+    let label: string | undefined;
+    if (obj.label !== undefined) {
+      if (typeof obj.label !== 'string') return null;
+      const trimmed = obj.label.trim();
+      if (trimmed) label = trimmed.slice(0, WIRE_NAME_MAX);
+    }
+
+    out.push({
+      key: obj.key.trim().slice(0, WIRE_ID_MAX),
+      value,
+      source,
+      ...(label !== undefined ? { label } : {}),
+    });
+  }
+  return out;
+}
+
+function parseScopeConfirmationDecision(raw: unknown): ScopeConfirmationDecision | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.confirmationId !== 'string' || !obj.confirmationId.trim()) return null;
+  if (!SCOPE_CONFIRMATION_KINDS.includes(obj.kind as ScopeConfirmationKind)) return null;
+  if (!SCOPE_CONFIRMATION_ACTIONS.includes(obj.action as ScopeConfirmationAction)) return null;
+  if (typeof obj.decisionToken !== 'string' || !obj.decisionToken.trim()) return null;
+
+  const out: ScopeConfirmationDecision = {
+    confirmationId: obj.confirmationId.trim().slice(0, WIRE_ID_MAX),
+    kind: obj.kind as ScopeConfirmationKind,
+    action: obj.action as ScopeConfirmationAction,
+    decisionToken: obj.decisionToken.trim(),
+  };
+
+  if (obj.selectedOptionId !== undefined) {
+    if (typeof obj.selectedOptionId !== 'string' || !obj.selectedOptionId.trim()) return null;
+    out.selectedOptionId = obj.selectedOptionId.trim().slice(0, WIRE_ID_MAX);
+  }
+  if (obj.selectedKnowledgeBaseIds !== undefined) {
+    const ids = parseStrictIdArray(obj.selectedKnowledgeBaseIds);
+    if (!ids) return null;
+    if (ids.length > 0) out.selectedKnowledgeBaseIds = ids;
+  }
+  if (obj.clarifiedCondition !== undefined) {
+    if (typeof obj.clarifiedCondition !== 'string') return null;
+    const trimmed = obj.clarifiedCondition.trim();
+    if (trimmed) out.clarifiedCondition = trimmed.slice(0, WIRE_NAME_MAX);
+  }
+  return out;
 }
 
 function parseApprovalResume(raw: unknown): ApprovalResumePayload | null {

@@ -26,6 +26,12 @@ import {
   signHistorySourceProof,
 } from '@/lib/chat/history-provenance';
 import {
+  createScopeGateSseStream,
+  evaluateKnowledgeScopePreFlight,
+  prependScopeStatusToStream,
+  type KnowledgeScopeGateDeps,
+} from '@/lib/chat/knowledge-scope-gate';
+import {
   AGENT_MODEL,
   AGENT_PROVIDER,
   AGENT_RESEARCH_MAX_TOOL_CALLS_TOTAL,
@@ -122,6 +128,11 @@ export interface ChatHandlerConfig {
    * 而不触发真实向量化与数据库查询。
    */
   faqMatchPolicy?: { match: (facts: FaqMatchFacts) => Promise<KnowledgeFaqMatchDecision> };
+  /**
+   * 会话知识范围前置核验依赖注入点（工单 15 / ADR-0105）。
+   * 测试注入替身以隔离真实数据库查询。
+   */
+  scopeGateDeps?: KnowledgeScopeGateDeps;
 }
 
 export function createChatHandler(config: ChatHandlerConfig) {
@@ -175,6 +186,12 @@ export function createChatHandler(config: ChatHandlerConfig) {
         approvalScope,
         notifyFeishuOnComplete,
         researchFollowUp,
+        knowledgeScope,
+        turnKnowledgeTarget,
+        skipKnowledgeRetrieval,
+        explicitConditions,
+        inferredConditions,
+        scopeConfirmation,
       } = parsed.body;
       // 增量补查显式模式（ADR-0104）：仅在 agent 模式下生效，全程只读检索、不复用能力包白名单漂移
       const isResearchFollowUp = rawAgent && researchFollowUp === true;
@@ -335,28 +352,78 @@ export function createChatHandler(config: ChatHandlerConfig) {
         agent,
       });
 
-      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027 / ADR-0055)
-      // 场景资格与阈值裁决统一由 KnowledgeFaq 匹配政策 module 拥有；本层只投影
-      // ChatRequestContract 已解析的事实并按判别结果分流。
+      // 3.4 会话知识范围前置核验与零浪费额度确认门控（工单 15 / ADR-0105）
+      // 必须在 FAQ 匹配与 QuotaSession.reserve 之前完成，待确认/取消绝不预留额度或发出待授权查询。
       const lastUserMsg = messages[messages.length - 1];
+      const scopePreFlight = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: user.id,
+          conversationId,
+          chatScene,
+          query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
+          knowledgeScope,
+          turnKnowledgeTarget,
+          skipKnowledgeRetrieval,
+          explicitConditions,
+          inferredConditions,
+          scopeConfirmation,
+        },
+        config.scopeGateDeps
+      );
+
+      if (scopePreFlight.status === 'confirm_required') {
+        const terminal: ChatStreamTerminalEvent = {
+          type: 'stream_end',
+          outcome: 'success',
+        };
+        return createSseResponse(createScopeGateSseStream([scopePreFlight.event], terminal));
+      }
+
+      if (
+        scopePreFlight.status === 'cancelled' ||
+        scopePreFlight.status === 'reselect_required'
+      ) {
+        const terminal: ChatStreamTerminalEvent = {
+          type: 'stream_end',
+          outcome: 'success',
+        };
+        return createSseResponse(
+          createScopeGateSseStream(
+            [
+              scopePreFlight.statusEvent,
+            ],
+            terminal
+          )
+        );
+      }
+
+      const skipKnowledgeForTurn =
+        scopePreFlight.status === 'skip_retrieval' ||
+        scopePreFlight.skipPrivateKnowledge;
+      const scopeStatusEvent = scopePreFlight.statusEvent;
+
+      // 3.5 FAQ 极高置信度前置强短路检测 (ADR-0027 / ADR-0055)
+      // 本轮不查或对比模式时直接跳过 FAQ 匹配；仍遵守下文的历史来源核验。
       const faqPolicy = config.faqMatchPolicy ?? knowledgeFaqMatchPolicy;
-      const faqFacts: FaqMatchFacts = {
-        form: 'direct-answer',
-        userId: user.id,
-        query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
-        agent,
-        chatScene,
-        hasReservation: Boolean(reservationId),
-        currentMessage:
-          lastUserMsg && lastUserMsg.role === 'user' ? lastUserMsg : null,
-      };
-      // FaqMatchingFallback 路由侧防御：政策 module 自身保证选库/向量化/候选查询异常
-      // 降级为未命中；此处再兜住契约违例等 module 级异常，确保 FAQ 故障不阻断主聊天。
       let faqDecision: KnowledgeFaqMatchDecision = { kind: 'no-match', reason: 'lookup-failed' };
-      try {
-        faqDecision = await faqPolicy.match(faqFacts);
-      } catch (faqError) {
-        console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error: faqError });
+      if (!skipKnowledgeForTurn) {
+        const faqFacts: FaqMatchFacts = {
+          form: 'direct-answer',
+          userId: user.id,
+          query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
+          agent,
+          chatScene,
+          hasReservation: Boolean(reservationId),
+          currentMessage:
+            lastUserMsg && lastUserMsg.role === 'user' ? lastUserMsg : null,
+        };
+        // 路由侧防御：政策模块自身保证选库/向量化/候选查询异常降级为未命中；
+        // 此处再兜住契约违例等模块级异常，确保 FAQ 故障不阻断主聊天。
+        try {
+          faqDecision = await faqPolicy.match(faqFacts);
+        } catch (faqError) {
+          console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error: faqError });
+        }
       }
 
       // Agent 请求不得直出（ADR-0055 §8）：即使政策误返回直出命中，也必须保留
@@ -415,7 +482,9 @@ export function createChatHandler(config: ChatHandlerConfig) {
           sourceProof: faqSourceProof,
         });
         const stream = createFaqShortCircuitStream(faqDecision.faq, terminal);
-        return createSseResponse(stream);
+        return createSseResponse(
+          scopeStatusEvent ? prependScopeStatusToStream(stream, scopeStatusEvent) : stream
+        );
       }
 
       // 3.6 历史来源凭据核验与入模前净化（工单 06 / ADR-0106）
@@ -762,8 +831,12 @@ export function createChatHandler(config: ChatHandlerConfig) {
         duration: `${Date.now() - startTime}ms`,
       });
 
+      const outputStream = scopeStatusEvent
+        ? prependScopeStatusToStream(stream, scopeStatusEvent)
+        : stream;
+
       return createSseResponse(
-        stream,
+        outputStream,
         agentFallback
           ? {
               'x-agent-fallback': 'true',

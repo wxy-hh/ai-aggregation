@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'; // 按钮组件
 import { Textarea } from '@/components/ui/textarea'; // 多行文本输入框组件
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'; // 弹出层组件（用于附件选择菜单）
 import { SessionToolsPanel } from './session-tools-panel';
+import { KnowledgeScopeBar } from './knowledge-scope-bar';
 
 // ============ 导入状态管理 ============
 import { useChatStore, type Attachment } from '@/stores/chat-store';
@@ -150,6 +151,14 @@ export function ChatInput({
   // 是否正在使用输入法（如中文拼音输入）
   // 输入法激活时，按 Enter 不应该发送消息，而是确认输入法的选择
   const [isComposing, setIsComposing] = useState(false);
+  const knowledgeScope = useChatStore((s) => s.knowledgeScope);
+  const skipKnowledgeThisTurn = useChatStore((s) => s.skipKnowledgeThisTurn);
+  const pendingScopeConfirmation = useChatStore((s) => s.pendingScopeConfirmation);
+  const confirmationInFlight = useChatStore((s) => s.confirmationInFlight);
+  const lastScopeStatusLabel = useChatStore((s) => s.lastScopeStatusLabel);
+  const setKnowledgeScope = useChatStore((s) => s.setKnowledgeScope);
+  const setSkipKnowledgeThisTurn = useChatStore((s) => s.setSkipKnowledgeThisTurn);
+  const respondScopeConfirmation = useChatStore((s) => s.respondScopeConfirmation);
 
   // 附件选择弹窗的显示状态
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
@@ -1567,6 +1576,21 @@ export function ChatInput({
           ))}
         </div>
       )}
+
+      {/* 会话知识范围条与内联确认卡片（工单 15 / ADR-0105） */}
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={knowledgeScope}
+        skipKnowledgeThisTurn={skipKnowledgeThisTurn}
+        lastStatusLabel={lastScopeStatusLabel}
+        pendingConfirmation={pendingScopeConfirmation}
+        confirmationInFlight={confirmationInFlight}
+        onToggleSkip={() => setSkipKnowledgeThisTurn(!skipKnowledgeThisTurn)}
+        onResetAuto={() => setKnowledgeScope(null)}
+        onRespondConfirmation={(optionId) => {
+          void respondScopeConfirmation(optionId);
+        }}
+      />
 
       {/* 统一液态磨玻璃输入坞：聚焦微抬 + 顶光点亮 + 流式边框呼吸弥散光晕 */}
       <div

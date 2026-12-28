@@ -345,4 +345,26 @@ describe('conversations-store 去重与水合自愈', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('工单 15：updateConversationKnowledgeScope 持久化会话知识范围并在水合后完整恢复', async () => {
+    const scope = {
+      mode: 'explicit' as const,
+      knowledgeBaseIds: ['kb-1', 'kb-2'],
+    };
+    const target = await loadFreshStore(
+      serialize([makeConv({ id: 'conv-scope', updatedAt: 10 })])
+    );
+    await settleHydration(target);
+
+    target.store.getState().updateConversationKnowledgeScope('conv-scope', scope);
+    await target.storage.flushPending();
+
+    const conv = target.store.getState().conversations.find((c) => c.id === 'conv-scope');
+    expect(conv?.knowledgeScope).toEqual(scope);
+
+    // 清除为 undefined 后回到自动范围
+    target.store.getState().updateConversationKnowledgeScope('conv-scope', undefined);
+    const cleared = target.store.getState().conversations.find((c) => c.id === 'conv-scope');
+    expect(cleared?.knowledgeScope).toBeUndefined();
+  });
 });

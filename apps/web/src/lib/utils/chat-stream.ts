@@ -4,6 +4,8 @@
 import {
   parseChatStreamEvent,
   type ChatStreamEvidenceGap,
+  type ChatStreamScopeConfirmationRequiredEvent,
+  type ChatStreamScopeStatusEvent,
   type ChatStreamToolCall,
   type ChatStreamToolResultEvent,
   type ChatStreamUsage,
@@ -87,6 +89,10 @@ export interface StreamChatResponseHandlers {
   onToolApprovalRequest?: (approval: ChatStreamToolApproval) => void;
   /** 收到运行挂载事件时回调（ADR-0061；可选，不传则忽略） */
   onRunAttached?: (runId: string, resumed: boolean) => void;
+  /** 收到范围或条件确认请求事件时回调（工单 15 / ADR-0105） */
+  onScopeConfirmationRequired?: (event: ChatStreamScopeConfirmationRequiredEvent) => void;
+  /** 收到范围状态变更事件时回调（工单 15 / ADR-0105） */
+  onScopeStatus?: (event: ChatStreamScopeStatusEvent) => void;
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
@@ -194,6 +200,8 @@ export async function streamChatResponse(
         onPlanStepUpdate: withPet(handlers.onPlanStepUpdate),
         onToolApprovalRequest: withPet(handlers.onToolApprovalRequest),
         onRunAttached: withPet(handlers.onRunAttached),
+        onScopeConfirmationRequired: withPet(handlers.onScopeConfirmationRequired),
+        onScopeStatus: withPet(handlers.onScopeStatus),
         onWarning: withPet(handlers.onWarning),
         onDone: withPet(
           (
@@ -473,6 +481,10 @@ export interface ConsumeChatResponseHandlers {
   onToolApprovalRequest?: (approval: ChatStreamToolApproval) => void;
   /** 收到运行挂载事件时回调（ADR-0061；可选） */
   onRunAttached?: (runId: string, resumed: boolean) => void;
+  /** 收到范围或条件确认请求事件时回调（工单 15 / ADR-0105） */
+  onScopeConfirmationRequired?: (event: ChatStreamScopeConfirmationRequiredEvent) => void;
+  /** 收到范围状态变更事件时回调（工单 15 / ADR-0105） */
+  onScopeStatus?: (event: ChatStreamScopeStatusEvent) => void;
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
@@ -587,6 +599,14 @@ export async function consumeChatResponse(
         case 'tool_approval_request':
           // 写操作审批请求（ADR-0041）：未传回调的调用方显式忽略
           handlers.onToolApprovalRequest?.(event.approval);
+          return;
+        case 'scope_confirmation_required':
+          // 范围/条件确认请求（工单 15 / ADR-0105）：未传回调的调用方显式忽略
+          handlers.onScopeConfirmationRequired?.(event);
+          return;
+        case 'scope_status':
+          // 范围状态告知（工单 15 / ADR-0105）：未传回调的调用方显式忽略
+          handlers.onScopeStatus?.(event);
           return;
         case 'warning':
           onWarning?.(event.warning);

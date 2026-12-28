@@ -296,3 +296,100 @@ describe('stream_end.evidenceGap 缺证限制契约 (工单 12)', () => {
     ).toEqual({ type: 'stream_end', outcome: 'success' });
   });
 });
+
+describe('工单 15：scope_confirmation_required 与 scope_status 事件契约', () => {
+  it('合法 scope_confirmation_required 帧可同源编解码并保留全部字段', () => {
+    const event = {
+      type: 'scope_confirmation_required' as const,
+      confirmationId: 'conf-1',
+      kind: 'replace_invalid_scope' as const,
+      title: '部分已选资料已失效',
+      message: '有 1 个已选知识库无法访问或已删除，是否使用剩余资料继续？',
+      decisionToken: 'hmac-token-abc',
+      invalidCount: 1,
+      remainingScope: {
+        mode: 'explicit' as const,
+        knowledgeBaseIds: ['kb-2'],
+      },
+      options: [
+        {
+          id: 'use_remaining',
+          label: '使用剩余 1 个库并更新会话范围',
+          action: 'confirm' as const,
+          updatesSessionScope: true,
+        },
+        { id: 'reselect', label: '重新选择', action: 'reselect' as const },
+        { id: 'cancel', label: '取消', action: 'cancel' as const },
+      ],
+    };
+    const encoded = encodeChatStreamEvent(event);
+    expect(parseChatStreamEvent(JSON.parse(encoded.slice(6)))).toEqual(event);
+    expect(isChatStreamTerminalEvent(event)).toBe(false);
+  });
+
+  it('缺 decisionToken、非法 kind 或空 options 的确认事件被拒收', () => {
+    expect(
+      parseChatStreamEvent({
+        type: 'scope_confirmation_required',
+        confirmationId: 'conf-1',
+        kind: 'cross_scope_once',
+        title: '确认',
+        message: '提示',
+        decisionToken: '',
+        options: [{ id: 'ok', label: '确认', action: 'confirm' }],
+      })
+    ).toBeNull();
+
+    expect(
+      parseChatStreamEvent({
+        type: 'scope_confirmation_required',
+        confirmationId: 'conf-1',
+        kind: 'invalid_kind',
+        title: '确认',
+        message: '提示',
+        decisionToken: 'tok',
+        options: [{ id: 'ok', label: '确认', action: 'confirm' }],
+      })
+    ).toBeNull();
+
+    expect(
+      parseChatStreamEvent({
+        type: 'scope_confirmation_required',
+        confirmationId: 'conf-1',
+        kind: 'cross_scope_once',
+        title: '确认',
+        message: '提示',
+        decisionToken: 'tok',
+        options: [],
+      })
+    ).toBeNull();
+  });
+
+  it('合法 scope_status 帧支持本轮未检索与 updatedSessionScope，空 label 被拒收', () => {
+    const skipped = {
+      type: 'scope_status' as const,
+      skipped: true,
+      label: '本轮未检索',
+    };
+    expect(parseChatStreamEvent(JSON.parse(encodeChatStreamEvent(skipped).slice(6)))).toEqual(skipped);
+
+    const updated = {
+      type: 'scope_status' as const,
+      label: '已更新会话范围',
+      updatedSessionScope: {
+        mode: 'explicit' as const,
+        knowledgeBaseIds: ['kb-2'],
+      },
+    };
+    expect(parseChatStreamEvent(JSON.parse(encodeChatStreamEvent(updated).slice(6)))).toEqual(updated);
+
+    expect(parseChatStreamEvent({ type: 'scope_status', label: '' })).toBeNull();
+    expect(
+      parseChatStreamEvent({
+        type: 'scope_status',
+        label: '范围异常',
+        updatedSessionScope: { mode: 'bad', knowledgeBaseIds: [] },
+      })
+    ).toBeNull();
+  });
+});

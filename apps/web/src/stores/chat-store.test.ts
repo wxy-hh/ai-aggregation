@@ -2397,3 +2397,128 @@ describe('Agent 原运行重挂与双限制终态（工单 12）', () => {
     expect(msg.evidenceGap).toEqual({ partial: true, missingSummary: '库 B 暂缺明细' });
   });
 });
+
+describe('工单 15：chat-store 会话知识范围、本轮不查与确认防重', () => {
+  beforeEach(() => {
+    useChatStore.getState().reset();
+    mockedAuthFetch.mockReset();
+  });
+
+  it('skipKnowledgeThisTurn 在发出后自动复位为 false，且请求携带 skipKnowledgeRetrieval=true', async () => {
+    useChatStore.setState({
+      activeConversationId: 'conv-scope-1',
+      knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      skipKnowledgeThisTurn: true,
+    });
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"scope_status","skipped":true,"label":"本轮未检索"}\n\n',
+        'data: {"type":"text-delta","text":"已跳过检索"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    await useChatStore.getState().sendMessage('只改写上一句');
+    const body = JSON.parse(String(mockedAuthFetch.mock.calls[0]?.[1]?.body));
+    expect(body.skipKnowledgeRetrieval).toBe(true);
+    expect(body.knowledgeScope).toEqual({ mode: 'explicit', knowledgeBaseIds: ['kb-1'] });
+    expect(useChatStore.getState().skipKnowledgeThisTurn).toBe(false);
+    expect(useChatStore.getState().lastScopeStatusLabel).toBe('本轮未检索');
+    expect(useChatStore.getState().knowledgeScope).toEqual({
+      mode: 'explicit',
+      knowledgeBaseIds: ['kb-1'],
+    });
+  });
+
+  it('收到 scope_status.updatedSessionScope 时更新并持久化会话范围；cross_scope_once 不覆盖', async () => {
+    const saveKnowledgeScope = vi.fn();
+    setConversationPort({
+      saveMessages: vi.fn(),
+      saveToolOverrides: vi.fn(),
+      saveKnowledgeScope,
+      appendHistory: vi.fn(),
+    });
+
+    useChatStore.setState({
+      activeConversationId: 'conv-scope-2',
+      knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1', 'kb-2'] },
+    });
+
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"scope_confirmation_required","confirmationId":"conf-r","kind":"replace_invalid_scope","title":"部分失效","message":"有 1 个库失效","decisionToken":"tok-r","invalidCount":1,"remainingScope":{"mode":"explicit","knowledgeBaseIds":["kb-2"]},"options":[{"id":"use_remaining","label":"使用剩余 1 个库并更新会话范围","action":"confirm","updatesSessionScope":true},{"id":"cancel","label":"取消","action":"cancel"}]}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    await useChatStore.getState().sendMessage('查一下报销标准');
+    expect(useChatStore.getState().pendingScopeConfirmation?.confirmationId).toBe('conf-r');
+
+    // 确认替换并验证并发双击仅发出 1 次请求
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"scope_status","label":"已更新会话范围（剩余 1 个知识库）","updatedSessionScope":{"mode":"explicit","knowledgeBaseIds":["kb-2"]}}\n\n',
+        'data: {"type":"text-delta","text":"已按剩余库作答"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    const p1 = useChatStore.getState().respondScopeConfirmation('use_remaining');
+    const p2 = useChatStore.getState().respondScopeConfirmation('use_remaining');
+    await Promise.all([p1, p2]);
+
+    expect(mockedAuthFetch).toHaveBeenCalledTimes(2);
+    expect(useChatStore.getState().knowledgeScope).toEqual({
+      mode: 'explicit',
+      knowledgeBaseIds: ['kb-2'],
+    });
+    expect(saveKnowledgeScope).toHaveBeenCalledWith('conv-scope-2', {
+      mode: 'explicit',
+      knowledgeBaseIds: ['kb-2'],
+    });
+    expect(useChatStore.getState().pendingScopeConfirmation).toBeNull();
+  });
+
+  it('cross_scope_once 确认后仅本轮生效且绝不覆盖会话范围', async () => {
+    const saveKnowledgeScope = vi.fn();
+    setConversationPort({
+      saveMessages: vi.fn(),
+      saveToolOverrides: vi.fn(),
+      saveKnowledgeScope,
+      appendHistory: vi.fn(),
+    });
+
+    useChatStore.setState({
+      activeConversationId: 'conv-scope-3',
+      knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      messages: [{ id: 'u-1', role: 'user', content: '参考《最新政策库》' }],
+      pendingScopeConfirmation: {
+        type: 'scope_confirmation_required',
+        confirmationId: 'conf-once',
+        kind: 'cross_scope_once',
+        title: '确认临时跨范围查询',
+        message: '超出当前会话范围',
+        decisionToken: 'tok-once',
+        options: [
+          { id: 'once', label: '仅本次查询', action: 'confirm', updatesSessionScope: false },
+          { id: 'cancel', label: '取消', action: 'cancel', updatesSessionScope: false },
+        ],
+      },
+    });
+
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"scope_status","label":"仅本次跨范围查询已授权（不改变会话范围）"}\n\n',
+        'data: {"type":"text-delta","text":"已临时查阅"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    await useChatStore.getState().respondScopeConfirmation('once');
+    expect(useChatStore.getState().knowledgeScope).toEqual({
+      mode: 'explicit',
+      knowledgeBaseIds: ['kb-1'],
+    });
+    expect(saveKnowledgeScope).not.toHaveBeenCalled();
+  });
+});

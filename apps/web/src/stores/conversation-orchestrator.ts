@@ -50,6 +50,9 @@ const defaultConversationPort: ConversationPort = {
   saveToolOverrides(id, toolOverrides) {
     useConversationsStore.getState().updateConversationToolOverrides(id, toolOverrides);
   },
+  saveKnowledgeScope(id, knowledgeScope) {
+    useConversationsStore.getState().updateConversationKnowledgeScope(id, knowledgeScope);
+  },
   appendHistory(item) {
     useHistoryStore.getState().addItem(item);
   },
@@ -184,7 +187,8 @@ const loadSingleRuntime = (conversation: ReturnType<typeof useConversationsStore
       conversation.model,
       conversation.capabilityPack,
       conversation.toolOverrides,
-      conversation.artifacts
+      conversation.artifacts,
+      conversation.knowledgeScope
     );
   } catch {
     // 聊天 store 未初始化时忽略
