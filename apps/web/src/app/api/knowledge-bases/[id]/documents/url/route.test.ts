@@ -6,7 +6,12 @@ const mocks = vi.hoisted(() => ({
   currentUser: { id: 'user_1', username: 'testuser' },
   kbFindUnique: vi.fn(),
   docCount: vi.fn(),
+  docFindFirst: vi.fn(),
   docCreate: vi.fn(),
+  dispatchFindByRequestKey: vi.fn(),
+  dispatchFindLatestByDocIds: vi.fn(),
+  dispatchCreateInTx: vi.fn(),
+  dispatchMarkQueued: vi.fn(),
   queueAdd: vi.fn(),
 }));
 
@@ -27,6 +32,7 @@ vi.mock('@repo/db', () => ({
     },
     document: {
       count: mocks.docCount,
+      findFirst: mocks.docFindFirst,
       create: mocks.docCreate,
     },
     $transaction: vi.fn(async (callback: any) => {
@@ -35,11 +41,18 @@ vi.mock('@repo/db', () => ({
           document: {
             create: mocks.docCreate,
           },
+          documentDispatchIntent: {
+            create: mocks.dispatchCreateInTx,
+          },
         });
       }
       return Promise.all(callback);
     }),
   },
+  createDispatchIntentInTransaction: mocks.dispatchCreateInTx,
+  findDispatchIntentByRequestKey: mocks.dispatchFindByRequestKey,
+  findLatestDispatchIntentsByDocumentIds: mocks.dispatchFindLatestByDocIds,
+  markDispatchQueued: mocks.dispatchMarkQueued,
 }));
 
 vi.mock('@repo/queue', () => ({
@@ -59,14 +72,46 @@ describe('POST /api/knowledge-bases/[id]/documents/url (TC04: 外链批量录入
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.currentUser = { id: 'user_1', username: 'testuser' };
-    mocks.kbFindUnique.mockResolvedValue({ id: 'kb_1', userId: 'user_1', name: '技术知识库' });
+    mocks.kbFindUnique.mockResolvedValue({
+      id: 'kb_1',
+      userId: 'user_1',
+      name: '技术知识库',
+      status: 'active',
+    });
     mocks.docCount.mockResolvedValue(10);
+    mocks.docFindFirst.mockResolvedValue(null);
     mocks.docCreate.mockImplementation(async ({ data }: any) => ({
       id: `doc_${Math.random().toString(36).slice(2, 8)}`,
       ...data,
       createdAt: new Date(),
       updatedAt: new Date(),
     }));
+    mocks.dispatchFindByRequestKey.mockResolvedValue(null);
+    mocks.dispatchFindLatestByDocIds.mockResolvedValue(new Map());
+    mocks.dispatchCreateInTx.mockImplementation(async (_tx: any, input: any) => ({
+      id: `intent_${input.documentId}`,
+      ...input,
+      deliveryStage: 'received',
+      isFatal: false,
+      attemptCount: 0,
+      maxAttempts: 3,
+      nextRetryAt: null,
+      lastError: null,
+    }));
+    mocks.dispatchMarkQueued.mockImplementation(async (params: any) => ({
+      updated: true,
+      intent: {
+        documentId: params.documentId,
+        documentVersion: params.documentVersion,
+        deliveryStage: 'queued',
+        isFatal: false,
+        attemptCount: 0,
+        maxAttempts: 3,
+        nextRetryAt: null,
+        lastError: null,
+      },
+    }));
+    mocks.queueAdd.mockResolvedValue({ id: 'job_ok' });
   });
 
   it('断言 1: 未登录返回 401，非本人知识库返回 404', async () => {
@@ -112,10 +157,10 @@ describe('POST /api/knowledge-bases/[id]/documents/url (TC04: 外链批量录入
     const jsonOver = await resOver.json();
     expect(jsonOver.error).toContain('最多允许导入 10 个');
 
-    // 包含内网 IP
+    // 全部为内网 IP（0 条合法）时返回 400
     const reqSsrf = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
       method: 'POST',
-      body: JSON.stringify({ urls: ['https://example.com/valid', 'http://127.0.0.1:8080/admin'] }),
+      body: JSON.stringify({ urls: ['http://127.0.0.1:8080/admin'] }),
     });
     const resSsrf = await POST(reqSsrf, routeContext);
     expect(resSsrf.status).toBe(400);
@@ -228,5 +273,318 @@ describe('POST /api/knowledge-bases/[id]/documents/url (TC04: 外链批量录入
       nowSpy.mockRestore();
       randomSpy.mockRestore();
     }
+  });
+
+  it('工单 09-1: 已归档知识库拒绝导入链接并返回 409', async () => {
+    mocks.kbFindUnique.mockResolvedValue({
+      id: 'kb_1',
+      userId: 'user_1',
+      name: '已归档知识库',
+      status: 'archived',
+    });
+
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+      method: 'POST',
+      body: JSON.stringify({ urls: ['https://example.com/doc'] }),
+    });
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json.error).toContain('归档');
+    expect(mocks.docCreate).not.toHaveBeenCalled();
+    expect(mocks.queueAdd).not.toHaveBeenCalled();
+  });
+
+  it('工单 09-2: 同批混合合法链接与非法/内网链接时返回 202，合法项正常受理入队，非法项返回 rejected 与下一步建议', async () => {
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+      method: 'POST',
+      body: JSON.stringify({
+        urls: [
+          'https://example.com/valid',
+          'http://127.0.0.1:8080/admin',
+          'ftp://example.com/file.txt',
+          '   ',
+        ],
+      }),
+    });
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(202);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data.documents).toHaveLength(1);
+    expect(json.data.summary).toEqual({
+      total: 4,
+      queued: 1,
+      received: 0,
+      reused: 0,
+      rejected: 3,
+      failed: 0,
+    });
+
+    expect(json.data.items).toHaveLength(4);
+    expect(json.data.items[0]).toMatchObject({
+      url: 'https://example.com/valid',
+      status: 'queued',
+      deliveryStage: 'queued',
+      searchable: false,
+    });
+    expect(json.data.items[1]).toMatchObject({
+      url: 'http://127.0.0.1:8080/admin',
+      status: 'rejected',
+      error: expect.stringContaining('内部私有网络'),
+      nextAction: expect.stringContaining('HTTP/HTTPS'),
+    });
+    expect(json.data.items[2]).toMatchObject({
+      url: 'ftp://example.com/file.txt',
+      status: 'rejected',
+      error: expect.stringContaining('http/https'),
+      nextAction: expect.stringContaining('HTTP/HTTPS'),
+    });
+    expect(json.data.items[3]).toMatchObject({
+      status: 'rejected',
+      error: expect.stringContaining('空'),
+      nextAction: expect.stringContaining('HTTP/HTTPS'),
+    });
+
+    // 仅合法项落库和入队，且创建独立投递意图（channel=web_url，非批次共享 requestId）
+    expect(mocks.docCreate).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchCreateInTx).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchCreateInTx.mock.calls[0][1]).toMatchObject({
+      userId: 'user_1',
+      knowledgeBaseId: 'kb_1',
+      channel: 'web_url',
+      contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      requestId: expect.any(String),
+    });
+    expect(mocks.queueAdd).toHaveBeenCalledTimes(1);
+  });
+
+  it('工单 09-3: 同批单篇入队异常时仅该篇保留 received 并提供补投提示，不中断同批其余链接入队', async () => {
+    mocks.docCreate.mockImplementation(async ({ data }: any) => ({
+      id: data.sourceUrl.endsWith('/a') ? 'doc_a' : 'doc_b',
+      ...data,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }));
+    mocks.queueAdd
+      .mockRejectedValueOnce(new Error('Redis 临时超时'))
+      .mockResolvedValueOnce({ id: 'job_b' });
+
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+      method: 'POST',
+      body: JSON.stringify({
+        batchRequestId: 'batch_001',
+        urls: ['https://example.com/a', 'https://example.com/b'],
+      }),
+    });
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(202);
+    const json = await res.json();
+    expect(json.data.summary).toEqual({
+      total: 2,
+      queued: 1,
+      received: 1,
+      reused: 0,
+      rejected: 0,
+      failed: 0,
+    });
+    expect(json.data.items[0]).toMatchObject({
+      url: 'https://example.com/a',
+      status: 'received',
+      deliveryStage: 'received',
+      searchable: false,
+      nextAction: expect.stringContaining('等待后台补投'),
+    });
+    expect(json.data.items[1]).toMatchObject({
+      url: 'https://example.com/b',
+      status: 'queued',
+      deliveryStage: 'queued',
+      searchable: false,
+    });
+    // 两篇使用彼此独立的 requestId（严禁共享 batchRequestId）
+    const reqIdA = mocks.dispatchCreateInTx.mock.calls[0][1].requestId;
+    const reqIdB = mocks.dispatchCreateInTx.mock.calls[1][1].requestId;
+    expect(reqIdA).toBeTruthy();
+    expect(reqIdB).toBeTruthy();
+    expect(reqIdA).not.toBe(reqIdB);
+    expect(reqIdA).not.toBe('batch_001');
+    expect(reqIdB).not.toBe('batch_001');
+    // 仅第 2 篇入队成功才调 markDispatchQueued
+    expect(mocks.dispatchMarkQueued).toHaveBeenCalledTimes(1);
+    expect(mocks.dispatchMarkQueued).toHaveBeenCalledWith({
+      documentId: 'doc_b',
+      documentVersion: 1,
+    });
+  });
+
+  it('工单 09-4: 重试整批时已就绪/排队项复用原记录不重复建档，received/failed 项对原记录补发入队不新建第二份文档', async () => {
+    const readyDoc = {
+      id: 'doc_ready',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: 'example.com/ready',
+      storageKey: 'docs/user_1/url-ready/v1/content.md',
+      status: 'ready',
+      version: 1,
+      sourceType: 'url',
+      sourceUrl: 'https://example.com/ready',
+    };
+    const lostAckDoc = {
+      id: 'doc_lost',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: 'example.com/lost',
+      storageKey: 'docs/user_1/url-lost/v1/content.md',
+      status: 'pending',
+      version: 1,
+      sourceType: 'url',
+      sourceUrl: 'https://example.com/lost',
+    };
+    const failedDoc = {
+      id: 'doc_failed',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: 'example.com/fail',
+      storageKey: 'docs/user_1/url-fail/v1/content.md',
+      status: 'failed',
+      version: 1,
+      sourceType: 'url',
+      sourceUrl: 'https://example.com/fail',
+    };
+
+    mocks.dispatchFindByRequestKey.mockImplementation(async ({ requestId }: any) => {
+      if (requestId === 'item_ready') {
+        return {
+          documentId: readyDoc.id,
+          documentVersion: 1,
+          deliveryStage: 'ready',
+          isFatal: false,
+          document: readyDoc,
+        };
+      }
+      if (requestId === 'item_lost') {
+        return {
+          documentId: lostAckDoc.id,
+          documentVersion: 1,
+          deliveryStage: 'received',
+          isFatal: false,
+          document: lostAckDoc,
+        };
+      }
+      if (requestId === 'item_failed') {
+        return {
+          documentId: failedDoc.id,
+          documentVersion: 1,
+          deliveryStage: 'failed',
+          isFatal: false,
+          document: failedDoc,
+        };
+      }
+      return null;
+    });
+
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+      method: 'POST',
+      body: JSON.stringify({
+        batchRequestId: 'batch_retry',
+        items: [
+          { url: 'https://example.com/ready', itemRequestId: 'item_ready' },
+          { url: 'https://example.com/lost', itemRequestId: 'item_lost' },
+          { url: 'https://example.com/fail', itemRequestId: 'item_failed' },
+        ],
+      }),
+    });
+
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(202);
+    const json = await res.json();
+
+    // 全程零新建文档，零新建投递意图
+    expect(mocks.docCreate).not.toHaveBeenCalled();
+    expect(mocks.dispatchCreateInTx).not.toHaveBeenCalled();
+
+    // 仅对 received 与可重试 failed 项补发入队，ready 项不重复入队
+    expect(mocks.queueAdd).toHaveBeenCalledTimes(2);
+    const queuedDocIds = mocks.queueAdd.mock.calls.map(([, payload]: any[]) => payload.documentId);
+    expect(queuedDocIds).toEqual(['doc_lost', 'doc_failed']);
+
+    expect(json.data.summary).toEqual({
+      total: 3,
+      queued: 2,
+      received: 0,
+      reused: 1,
+      rejected: 0,
+      failed: 0,
+    });
+    expect(json.data.items[0]).toMatchObject({
+      documentId: 'doc_ready',
+      status: 'reused',
+      deliveryStage: 'ready',
+      searchable: true,
+    });
+    expect(json.data.items[1]).toMatchObject({
+      documentId: 'doc_lost',
+      status: 'queued',
+      deliveryStage: 'queued',
+      retried: true,
+    });
+    expect(json.data.items[2]).toMatchObject({
+      documentId: 'doc_failed',
+      status: 'queued',
+      deliveryStage: 'queued',
+      retried: true,
+    });
+  });
+
+  it('工单 09-5: 混合批次部分超容量时，复用/可容纳新项继续处理，超额新项返回 rejected 与下一步建议', async () => {
+    mocks.docCount.mockResolvedValue(49); // 仅剩 1 个新文档配额
+    const existingDoc = {
+      id: 'doc_exist',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: 'example.com/exist',
+      storageKey: 'docs/user_1/url-exist/v1/content.md',
+      status: 'ready',
+      version: 1,
+      sourceType: 'url',
+      sourceUrl: 'https://example.com/exist',
+    };
+    mocks.docFindFirst.mockImplementation(async ({ where }: any) => {
+      if (where.sourceUrl === 'https://example.com/exist') return existingDoc;
+      return null;
+    });
+    mocks.dispatchFindLatestByDocIds.mockResolvedValue(
+      new Map([['doc_exist', { documentId: 'doc_exist', documentVersion: 1, deliveryStage: 'ready', isFatal: false }]])
+    );
+
+    const req = new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+      method: 'POST',
+      body: JSON.stringify({
+        urls: [
+          'https://example.com/exist',
+          'https://example.com/new-1',
+          'https://example.com/new-2',
+        ],
+      }),
+    });
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(202);
+    const json = await res.json();
+    expect(json.data.summary).toEqual({
+      total: 3,
+      queued: 1,
+      received: 0,
+      reused: 1,
+      rejected: 1,
+      failed: 0,
+    });
+    expect(json.data.items[0]).toMatchObject({ status: 'reused', deliveryStage: 'ready', searchable: true });
+    expect(json.data.items[1]).toMatchObject({ status: 'queued', deliveryStage: 'queued' });
+    expect(json.data.items[2]).toMatchObject({
+      status: 'rejected',
+      error: expect.stringContaining('上限'),
+      nextAction: expect.any(String),
+    });
+    expect(mocks.docCreate).toHaveBeenCalledTimes(1);
   });
 });

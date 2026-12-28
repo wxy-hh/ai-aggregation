@@ -121,4 +121,335 @@ describe('UrlImportDialog 组件 (TC05 单元验证)', () => {
       expect(handleOpenChange).toHaveBeenCalledWith(false);
     });
   });
+
+  it('工单 09-1: 返回部分成功/部分被拒/待补投时保留弹窗并逐篇展示状态、原因与下一步建议', async () => {
+    const handleSuccess = vi.fn();
+    const handleOpenChange = vi.fn();
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          batchRequestId: 'batch_001',
+          documents: [{ id: 'doc_ok' }, { id: 'doc_recv' }],
+          summary: {
+            total: 3,
+            queued: 1,
+            received: 1,
+            reused: 0,
+            rejected: 1,
+            failed: 0,
+          },
+          items: [
+            {
+              index: 0,
+              url: 'https://example.com/ok',
+              itemRequestId: 'item_ok',
+              status: 'queued',
+              deliveryStage: 'queued',
+              searchable: false,
+              documentId: 'doc_ok',
+              nextAction: '已加入排队，等待后台抓取',
+            },
+            {
+              index: 1,
+              url: 'https://example.com/lost-ack',
+              itemRequestId: 'item_lost',
+              status: 'received',
+              deliveryStage: 'received',
+              searchable: false,
+              documentId: 'doc_recv',
+              error: '入队确认暂未完成',
+              nextAction: '已接收等待后台补投，可稍后刷新或单独重试',
+            },
+            {
+              index: 2,
+              url: 'http://127.0.0.1:8080/internal',
+              itemRequestId: 'item_bad',
+              status: 'rejected',
+              error: '该地址属于内部私有网络，不允许访问',
+              nextAction: '请修正为可公开访问的 HTTP/HTTPS 网址后重试',
+            },
+          ],
+        },
+      }),
+    });
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={handleOpenChange}
+        knowledgeBaseId="kb_1"
+        onSuccess={handleSuccess}
+      />
+    );
+
+    const textarea = screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: 'https://example.com/ok\nhttps://example.com/lost-ack',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /开始抓取入库/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('url-import-results')).toBeInTheDocument();
+      expect(screen.getByText('已排队')).toBeInTheDocument();
+      expect(screen.getByText('等待补投')).toBeInTheDocument();
+      expect(screen.getByText('已拒绝')).toBeInTheDocument();
+      expect(screen.getByText(/内部私有网络/)).toBeInTheDocument();
+      expect(screen.getByText(/等待后台补投/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /仅重试失败项/i })).toBeInTheDocument();
+      expect(screen.getByTestId('url-import-close-btn')).toBeInTheDocument();
+    });
+
+    // 部分失败批次绝不静默关闭弹窗
+    expect(handleOpenChange).not.toHaveBeenCalledWith(false);
+    // 按钮热区满足移动端 >= 44px
+    expect(screen.getByRole('button', { name: /仅重试失败项/i }).className).toContain('min-h-[44px]');
+    expect(screen.getByTestId('url-import-close-btn').className).toContain('min-h-[44px]');
+
+    // 关闭时因为存在已受理文档，触发 onSuccess 刷新列表
+    fireEvent.click(screen.getByTestId('url-import-close-btn'));
+    expect(handleSuccess).toHaveBeenCalledTimes(1);
+    expect(handleOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('工单 09-2: 点击「仅重试失败项」只重发失败/待补投项并携带稳定请求 ID，成功项保持原结果绝不重发', async () => {
+    const handleSuccess = vi.fn();
+    const handleOpenChange = vi.fn();
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            batchRequestId: 'batch_retry_1',
+            documents: [{ id: 'doc_ok' }, { id: 'doc_fail' }],
+            summary: {
+              total: 2,
+              queued: 1,
+              received: 0,
+              reused: 0,
+              rejected: 0,
+              failed: 1,
+            },
+            items: [
+              {
+                index: 0,
+                url: 'https://example.com/ok',
+                itemRequestId: 'item_ok_1',
+                status: 'reused',
+                deliveryStage: 'ready',
+                searchable: true,
+                documentId: 'doc_ok',
+                nextAction: '已可检索',
+              },
+              {
+                index: 1,
+                url: 'https://example.com/flaky',
+                itemRequestId: 'item_flaky_1',
+                status: 'failed',
+                deliveryStage: 'failed',
+                searchable: false,
+                documentId: 'doc_fail',
+                error: '临时网络超时',
+                nextAction: '请稍后单独重试该链接',
+              },
+            ],
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            batchRequestId: 'batch_retry_1',
+            documents: [{ id: 'doc_fail' }],
+            summary: {
+              total: 1,
+              queued: 1,
+              received: 0,
+              reused: 0,
+              rejected: 0,
+              failed: 0,
+            },
+            items: [
+              {
+                index: 0,
+                url: 'https://example.com/flaky',
+                itemRequestId: 'item_flaky_1',
+                status: 'queued',
+                deliveryStage: 'queued',
+                searchable: false,
+                documentId: 'doc_fail',
+                nextAction: '已重新加入排队，等待后台抓取',
+              },
+            ],
+          },
+        }),
+      });
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={handleOpenChange}
+        knowledgeBaseId="kb_1"
+        onSuccess={handleSuccess}
+      />
+    );
+
+    const textarea = screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: 'https://example.com/ok\nhttps://example.com/flaky',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /开始抓取入库/i }));
+
+    const retryBtn = await screen.findByRole('button', { name: /仅重试失败项/i });
+    expect(screen.getByText('已可检索')).toBeInTheDocument();
+    expect(screen.getByText('处理失败')).toBeInTheDocument();
+
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledTimes(2);
+    });
+
+    const secondCallBody = JSON.parse(mockFetchWithAuth.mock.calls[1][1].body);
+    expect(secondCallBody).toEqual({
+      batchRequestId: 'batch_retry_1',
+      urls: ['https://example.com/flaky'],
+      items: [{ url: 'https://example.com/flaky', itemRequestId: 'item_flaky_1' }],
+    });
+
+    await waitFor(() => {
+      // 原先已可检索项保持不变，失败项已转为已排队
+      expect(screen.getByText('已可检索')).toBeInTheDocument();
+      expect(screen.getByText('已排队')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /仅重试失败项/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it('工单 09-3: 本地输入混合合法与内网地址时允许提交合法项，内网项进入结果清单并支持修正后仅重试失败项', async () => {
+    const handleSuccess = vi.fn();
+    const handleOpenChange = vi.fn();
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            batchRequestId: 'batch_mixed_1',
+            documents: [{ id: 'doc_ok' }],
+            summary: {
+              total: 1,
+              queued: 1,
+              received: 0,
+              reused: 0,
+              rejected: 0,
+              failed: 0,
+            },
+            items: [
+              {
+                index: 0,
+                url: 'https://example.com/good',
+                itemRequestId: 'item_good',
+                status: 'queued',
+                deliveryStage: 'queued',
+                searchable: false,
+                documentId: 'doc_ok',
+                nextAction: '已加入排队',
+              },
+            ],
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            batchRequestId: 'batch_mixed_1',
+            documents: [{ id: 'doc_fixed' }],
+            summary: {
+              total: 1,
+              queued: 1,
+              received: 0,
+              reused: 0,
+              rejected: 0,
+              failed: 0,
+            },
+            items: [
+              {
+                index: 0,
+                url: 'https://example.com/fixed',
+                itemRequestId: 'item_fixed',
+                status: 'queued',
+                deliveryStage: 'queued',
+                searchable: false,
+                documentId: 'doc_fixed',
+                nextAction: '已加入排队',
+              },
+            ],
+          },
+        }),
+      });
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={handleOpenChange}
+        knowledgeBaseId="kb_1"
+        onSuccess={handleSuccess}
+      />
+    );
+
+    const textarea = screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: 'https://example.com/good\nhttp://127.0.0.1:8080/internal',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /开始抓取入库/i }));
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('url-import-results')).toBeInTheDocument();
+      expect(screen.getByText('已排队')).toBeInTheDocument();
+      expect(screen.getByText('已拒绝')).toBeInTheDocument();
+    });
+
+    // 第一次请求仅提交合法项
+    expect(JSON.parse(mockFetchWithAuth.mock.calls[0][1].body)).toEqual({
+      urls: ['https://example.com/good'],
+    });
+    // 弹窗保持打开
+    expect(handleOpenChange).not.toHaveBeenCalledWith(false);
+
+    // 修正失败项链接并点击仅重试失败项
+    const fixInput = screen.getByDisplayValue('http://127.0.0.1:8080/internal');
+    fireEvent.change(fixInput, { target: { value: 'https://example.com/fixed' } });
+    fireEvent.click(screen.getByRole('button', { name: /仅重试失败项/i }));
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledTimes(2);
+    });
+    const retryBody = JSON.parse(mockFetchWithAuth.mock.calls[1][1].body);
+    expect(retryBody.batchRequestId).toBe('batch_mixed_1');
+    expect(retryBody.urls).toEqual(['https://example.com/fixed']);
+    expect(retryBody.items).toHaveLength(1);
+    expect(retryBody.items[0].url).toBe('https://example.com/fixed');
+    expect(retryBody.items[0].itemRequestId).toBeTruthy();
+
+    await waitFor(() => {
+      expect(screen.getAllByText('已排队')).toHaveLength(2);
+    });
+  });
 });
