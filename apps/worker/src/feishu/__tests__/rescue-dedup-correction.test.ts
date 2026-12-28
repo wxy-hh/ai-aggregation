@@ -658,9 +658,11 @@ describe('工单 03：入库失败根因分级、5 分钟补救槽、防重覆�
         findMany: vi.fn(async () => [
           { id: 'kb-default', name: '默认库', _count: { documents: 1 } },
         ]),
-        findFirst: vi.fn(async (args: { where: { id: string } }) =>
-          args.where.id === 'kb-report' ? { id: 'kb-report', name: '行业报告库' } : null
-        ),
+        findFirst: vi.fn(async (args: { where: { id: string } }) => {
+          if (args.where.id === 'kb-report') return { id: 'kb-report', name: '行业报告库' };
+          if (args.where.id === 'kb-default') return { id: 'kb-default', name: '默认库' };
+          return null;
+        }),
       },
       document: {
         count: vi.fn(async () => 2),
@@ -870,5 +872,226 @@ describe('工单 03：入库失败根因分级、5 分钟补救槽、防重覆�
     expect(lastFailedAnchor?.kbId).toBe('kb-report');
     expect(lastFailedAnchor?.sourceUrl).toBe('https://mp.weixin.qq.com/s/report-ok');
     expect(JSON.stringify(bot.patchedCards.at(-1)?.card)).toContain('行业报告库');
+  });
+
+  it('工单 11: 飞书与 Web 争写同一版时拒绝覆盖并返回冲突及当前版本，v2 失败继续服务 v1，迟到纠错不覆盖 v3', async () => {
+    const bot = createFakeBot();
+    const deletedKeys: string[] = [];
+    const uploadedKeys: string[] = [];
+    const storage: StorageProvider = {
+      upload: vi.fn(async (key: string) => {
+        uploadedKeys.push(key);
+        return key;
+      }),
+      download: vi.fn(async () => Buffer.from('content')),
+      delete: vi.fn(async (key: string) => {
+        deletedKeys.push(key);
+      }),
+      getUrl: vi.fn(async (key: string) => key),
+    };
+
+    // 场景 1：防重卡记录 expectedVersion = 1，但 Web 端已把文档推进到 v2（servingVersion = 2）
+    let currentDoc = {
+      id: 'doc-race-1',
+      userId: 'user-owner',
+      knowledgeBaseId: 'kb-default',
+      name: '规范.md',
+      storageKey: 'docs/user-owner/feishu-md-doc-race-1/v2/content.md',
+      servingStorageKey: 'docs/user-owner/feishu-md-doc-race-1/v2/content.md',
+      sourceType: 'file',
+      sourceUrl: null,
+      contentHash: 'hash_v2',
+      version: 2,
+      servingVersion: 2,
+      status: 'ready',
+      metadata: {},
+      deletedAt: null,
+      knowledgeBase: { id: 'kb-default', name: '默认库', status: 'active' },
+    };
+
+    const fakeDb = {
+      knowledgeBase: {
+        findMany: vi.fn(async () => [{ id: 'kb-default', name: '默认库', _count: { documents: 1 } }]),
+      },
+      document: {
+        findFirst: vi.fn(async () => (currentDoc.deletedAt ? null : currentDoc)),
+        findUnique: vi.fn(async () => currentDoc),
+        update: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          currentDoc = { ...currentDoc, ...args.data };
+          return currentDoc;
+        }),
+      },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async () => ({
+          id: 'anchor-race',
+          userId: 'user-owner',
+          channelType: 'feishu',
+          externalMessageId: 'om_dedup_race',
+          externalChatId: 'oc_1',
+          anchorType: 'ingest_dedup',
+          kbId: 'kb-default',
+          docId: 'doc-race-1',
+          payloadMeta: {
+            expectedVersion: 1,
+            pendingReplacePayload: {
+              kind: 'markdown',
+              fileName: '规范.md',
+              markdown: '# 飞书旧版覆盖稿',
+              contentHash: 'hash_feishu',
+            },
+          },
+        })),
+        update: vi.fn(async () => ({})),
+      },
+    } as unknown as ChannelDbClient;
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-race-conflict',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_dedup_race',
+        messages: [],
+        combinedText: '覆盖更新',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_ow_race',
+      },
+      api: bot.api,
+      deps: { db: fakeDb, storage },
+    });
+
+    expect(currentDoc.version).toBe(2);
+    expect(currentDoc.servingVersion).toBe(2);
+    expect(uploadedKeys).toHaveLength(0);
+    expect(bot.repliedTexts.at(-1)?.text).toContain('冲突');
+    expect(bot.repliedTexts.at(-1)?.text).toContain('v2');
+
+    // 场景 2：v1 服务中、预期版本 1 匹配，但 v2 构建失败 -> 待处理卡提示仍在用 v1，失败红卡明示继续使用 v1 且不删 v1 对象
+    currentDoc = {
+      ...currentDoc,
+      version: 1,
+      servingVersion: 1,
+      storageKey: 'docs/user-owner/feishu-md-doc-race-1/v1/content.md',
+      servingStorageKey: 'docs/user-owner/feishu-md-doc-race-1/v1/content.md',
+    };
+    const v2FailRes = await Promise.resolve().then(async () => {
+      await dispatchFeishuBundle({
+        binding: makeBinding(),
+        bundle: {
+          bundleId: 'b-v2-fail',
+          chatId: 'oc_1',
+          chatType: 'p2p',
+          senderOpenId: 'ou_owner',
+          parentId: 'om_dedup_race',
+          messages: [],
+          combinedText: '覆盖更新',
+          urls: [],
+          hasFile: false,
+          fileMessages: [],
+          imageMessages: [],
+          hasMergeForward: false,
+          mergeForwardMessageIds: [],
+          hasAudio: false,
+          primaryMessageId: 'om_ow_v2_fail',
+        },
+        api: bot.api,
+        deps: {
+          db: fakeDb,
+          storage,
+          processRagIndexFn: vi.fn(async () => ({
+            success: false,
+            documentId: 'doc-race-1',
+            version: 2,
+            chunkCount: 0,
+            errorMessage: '向量化超时',
+          })),
+        },
+      });
+      return bot.patchedCards.slice(-2);
+    });
+
+    expect(JSON.stringify(v2FailRes[0]?.card)).toContain('当前仍在使用 v1');
+    expect(JSON.stringify(v2FailRes[0]?.card)).toContain('正在构建 v2');
+    expect(JSON.stringify(v2FailRes[1]?.card)).toContain('v2 构建未完成');
+    expect(JSON.stringify(v2FailRes[1]?.card)).toContain('当前仍继续使用 v1 提供检索');
+    expect(currentDoc.status).toBe('ready');
+    expect(currentDoc.servingVersion).toBe(1);
+    expect(deletedKeys).toContain('docs/user-owner/feishu-md-doc-race-1/v2/content.md');
+    expect(deletedKeys).not.toContain('docs/user-owner/feishu-md-doc-race-1/v1/content.md');
+
+    // 场景 3：迟到纠错（v2 处理期间 Web 已升到 v3）-> 不覆盖 v3、不误报成功
+    currentDoc = { ...currentDoc, version: 1, servingVersion: 1 };
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-late-v2',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_dedup_race',
+        messages: [],
+        combinedText: '覆盖更新',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_ow_late',
+      },
+      api: bot.api,
+      deps: {
+        db: fakeDb,
+        storage,
+        processRagIndexFn: vi.fn(async () => {
+          currentDoc = { ...currentDoc, version: 3, servingVersion: 3 };
+          return {
+            success: false,
+            documentId: 'doc-race-1',
+            version: 2,
+            chunkCount: 0,
+            errorMessage: '版本已过期',
+          };
+        }),
+      },
+    });
+    const lateCardJson = JSON.stringify(bot.patchedCards.at(-1)?.card);
+    expect(lateCardJson).toContain('v3');
+    expect(lateCardJson).not.toContain('已覆盖更新');
+
+    // 场景 4：目标文档已删除 -> 绝不误报成功
+    currentDoc = { ...currentDoc, deletedAt: new Date() as unknown as null };
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle: {
+        bundleId: 'b-deleted',
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: 'om_dedup_race',
+        messages: [],
+        combinedText: '覆盖更新',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: 'om_ow_del',
+      },
+      api: bot.api,
+      deps: { db: fakeDb, storage },
+    });
+    expect(bot.repliedTexts.at(-1)?.text).toContain('已不存在');
   });
 });

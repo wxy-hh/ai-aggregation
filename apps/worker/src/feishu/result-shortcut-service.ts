@@ -219,13 +219,91 @@ export async function handleFeishuChatResultShortcut(input: {
       kbName = resolved.name;
     }
 
+    // 目标知识库活跃态核验（兼容精简 mock）
+    const kbFinder = (db as unknown as {
+      knowledgeBase?: { findFirst?: (args: unknown) => Promise<{ id: string; name: string } | null> };
+    }).knowledgeBase?.findFirst;
+    if (typeof kbFinder === 'function') {
+      const activeKb = await kbFinder({
+        where: { id: kbId, userId: binding.userId, status: 'active' },
+        select: { id: true, name: true },
+      });
+      if (!activeKb) {
+        await api.replyText(
+          bundle.primaryMessageId,
+          `目标知识库《${kbName}》已删除或归档，无法保存，未入库。`
+        );
+        return;
+      }
+    }
+
     const title = meta.shortTitle || `飞书定稿-${new Date().toISOString().slice(11, 16)}`;
     const bodyMarkdown = `# ${title}\n\n${copyContent}`;
+    const operationKey = `feishu-shortcut:${bundle.primaryMessageId}`;
+    const shortcutChannel = 'feishu_shortcut';
 
     // 候选配图：状态成功的图算「本应入库」，其中带飞书 image_key 的才取得到
     const generatedImages = Array.isArray(meta.generatedImages) ? meta.generatedImages : [];
     const succeededImages = generatedImages.filter((img) => img.status === 'succeeded');
     const fetchableImages = succeededImages.filter((img) => Boolean(img.feishuImgKey));
+
+    // 若同一次快捷入库消息已存在就绪意图，先发蓝卡后直接交给幂等入库函数复用（避免重复取图与上传）
+    const intentFinder = (db as unknown as {
+      documentDispatchIntent?: {
+        findUnique?: (args: unknown) => Promise<{
+          deliveryStage: string;
+          document?: { id: string; deletedAt?: Date | null; servingVersion?: number | null } | null;
+        } | null>;
+      };
+    }).documentDispatchIntent?.findUnique;
+    if (typeof intentFinder === 'function') {
+      const existingIntent = await intentFinder({
+        where: {
+          userId_knowledgeBaseId_channel_requestId: {
+            userId: binding.userId,
+            knowledgeBaseId: kbId,
+            channel: shortcutChannel,
+            requestId: operationKey,
+          },
+        },
+        include: { document: true },
+      });
+      if (existingIntent) {
+        const pendingReply = await api.replyCard(
+          bundle.primaryMessageId,
+          buildFeishuIngestPendingCard({
+            kbName,
+            objectLabel: `定稿《${title}》`,
+            hasImages: fetchableImages.length > 0,
+          })
+        );
+        await indexMarkdownToKnowledgeBase({
+          db,
+          storage: deps.storage ?? createStorageProvider(),
+          processRagFn: deps.processRagIndexFn ?? processRagIndexJob,
+          ragProcessorDeps: deps.ragProcessorDeps,
+          api,
+          binding,
+          bundle,
+          pendingMessageId: pendingReply.messageId,
+          kbRes: { kbId, kbName, fallbackNotice: null },
+          title: `${title}.md`,
+          markdown: bodyMarkdown,
+          sourceType: 'file',
+          contentHash: computeOutputContentHash(
+            bodyMarkdown,
+            fetchableImages.map((img) => img.feishuImgKey!)
+          ),
+          operationKey,
+          channel: shortcutChannel,
+          summaryHint: copyContent.slice(0, 110),
+          storedImageCount: fetchableImages.length,
+          omittedImageCount: succeededImages.length - fetchableImages.length,
+          publicBaseUrl: deps.publicBaseUrl ?? process.env.NEXT_PUBLIC_APP_URL ?? null,
+        });
+        return;
+      }
+    }
 
     // 3.2 预判判重：按「正文 + 全部候选图」查一次，命中即回文字、不发卡（覆盖绝大多数真重复）
     const precheckHash = computeOutputContentHash(
@@ -338,6 +416,8 @@ export async function handleFeishuChatResultShortcut(input: {
         markdown,
         sourceType: 'file',
         contentHash,
+        operationKey,
+        channel: shortcutChannel,
         storageKey,
         preStoredAssetKeys: stored.storedAssetKeys,
         summaryHint: copyContent.slice(0, 110),

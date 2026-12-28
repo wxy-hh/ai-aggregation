@@ -1093,4 +1093,161 @@ describe('R16 私聊裸指令：存最近一条产出', () => {
     expect(card).toContain('另有 1 张配图未入库');
     expect(bot.repliedTexts[0]?.text ?? '').toContain('迁移到《竞品库》');
   });
+
+  it('工单 11: 快捷入库重复触发同一消息幂等复用已有结果，保留配图张数与版本标识', async () => {
+    const bot = createFakeBot({
+      imageResources: { fk_1: makePngBytes() },
+    });
+    const docs = new Map<string, Record<string, unknown>>();
+    const intents = new Map<string, Record<string, unknown>>();
+    const versions = new Map<string, Record<string, unknown>>();
+    const processRagFn = vi.fn(async (job: { documentId: string; version: number }) => {
+      const doc = docs.get(job.documentId);
+      if (doc) {
+        doc.status = 'ready';
+        doc.servingVersion = job.version;
+        doc.servingChunkCount = 2;
+      }
+      const intent = intents.get(`${job.documentId}:${job.version}`);
+      if (intent) intent.deliveryStage = 'ready';
+      return {
+        success: true,
+        documentId: job.documentId,
+        version: job.version,
+        chunkCount: 2,
+      };
+    });
+
+    const txClient = {
+      knowledgeBase: {
+        findFirst: vi.fn(async () => ({ id: 'kb-default', name: '默认库', status: 'active' })),
+      },
+      document: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          const id = `doc-sc-${docs.size + 1}`;
+          const row = { id, version: 1, servingVersion: null, deletedAt: null, ...args.data };
+          docs.set(id, row);
+          return row;
+        }),
+        update: vi.fn(async () => ({})),
+      },
+      documentVersion: {
+        upsert: vi.fn(async (args: { create: Record<string, unknown> }) => {
+          versions.set(`${args.create.documentId}:${args.create.version}`, args.create);
+          return args.create;
+        }),
+      },
+      documentDispatchIntent: {
+        create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+          intents.set(`${args.data.documentId}:${args.data.documentVersion}`, args.data);
+          return args.data;
+        }),
+      },
+    };
+
+    const fakeDb = {
+      $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+      knowledgeBase: {
+        findMany: vi.fn(async () => [{ id: 'kb-default', name: '默认库', _count: { documents: docs.size } }]),
+        findFirst: vi.fn(async () => ({ id: 'kb-default', name: '默认库', status: 'active' })),
+      },
+      channelMessage: {
+        findFirst: vi.fn(async () => ({
+          content: '带图快捷定稿正文',
+          artifacts: [],
+        })),
+      },
+      channelSessionAnchor: {
+        findFirst: vi.fn(async () => ({
+          id: 'anc-sc-idem',
+          userId: 'user-owner',
+          channelType: 'feishu',
+          externalMessageId: 'om_res_card_sc',
+          externalChatId: 'oc_p2p_1',
+          anchorType: 'chat_result',
+          conversationId: 'conv-sc',
+          channelMessageId: 'cm-sc',
+          payloadMeta: {
+            shortTitle: '带图定稿',
+            copyText: '带图快捷定稿正文',
+            generatedImages: [
+              {
+                index: 1,
+                prompt: '极简插画',
+                size: '1024x1024',
+                status: 'succeeded',
+                feishuImgKey: 'fk_1',
+                retryCount: 0,
+              },
+            ],
+          },
+        })),
+        upsert: vi.fn(async () => ({})),
+      },
+      document: {
+        findFirst: vi.fn(async () => null),
+        findUnique: vi.fn(async (args: { where: { id: string } }) => docs.get(args.where.id) ?? null),
+        create: txClient.document.create,
+      },
+      documentVersion: txClient.documentVersion,
+      documentDispatchIntent: {
+        ...txClient.documentDispatchIntent,
+        findUnique: vi.fn(
+          async (args: {
+            where: {
+              userId_knowledgeBaseId_channel_requestId?: {
+                userId: string;
+                knowledgeBaseId: string;
+                channel: string;
+                requestId: string;
+              };
+            };
+          }) => {
+            const req = args.where.userId_knowledgeBaseId_channel_requestId;
+            if (!req) return null;
+            for (const intent of intents.values()) {
+              if (
+                intent.userId === req.userId &&
+                intent.knowledgeBaseId === req.knowledgeBaseId &&
+                intent.channel === req.channel &&
+                intent.requestId === req.requestId
+              ) {
+                return { ...intent, document: docs.get(String(intent.documentId)) ?? null };
+              }
+            }
+            return null;
+          }
+        ),
+      },
+      userChannelBinding: {
+        update: vi.fn(async () => makeBinding()),
+      },
+    } as unknown as ChannelDbClient;
+
+    const storage = makeFakeStorage();
+    const bundle = makeBundle({
+      parentId: 'om_res_card_sc',
+      combinedText: '存一下',
+      primaryMessageId: 'om_sc_idem_1',
+    });
+
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle,
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: processRagFn },
+    });
+    await dispatchFeishuBundle({
+      binding: makeBinding(),
+      bundle,
+      api: bot.api,
+      deps: { db: fakeDb, storage, processRagIndexFn: processRagFn },
+    });
+
+    expect(docs.size).toBe(1);
+    expect(processRagFn).toHaveBeenCalledTimes(1);
+    const secondCardJson = JSON.stringify(bot.patchedCards.at(-1)?.card);
+    expect(secondCardJson).toContain('**版本**：v1');
+    expect(secondCardJson).toContain('**配图**：1 张');
+  });
 });

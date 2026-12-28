@@ -530,6 +530,7 @@ export async function executeFeishuIngestBundle(input: {
         buffer: downloaded.buffer,
         contentHash,
         contentType: downloaded.contentType || 'application/octet-stream',
+        operationKey: `feishu:${bundle.primaryMessageId}`,
         summaryHint: `文件《${validation.safeName}》已提取内容并切片建立检索索引。`,
         publicBaseUrl,
       });
@@ -621,6 +622,7 @@ export async function executeFeishuIngestBundle(input: {
         markdown: combinedMd,
         sourceType: 'file',
         contentHash,
+        operationKey: `feishu:${bundle.primaryMessageId}`,
         extraMetadata: {
           visionBatchCount: bundle.imageMessages.length,
           ...(primaryOriginalImageKey ? { originalImageStorageKey: primaryOriginalImageKey } : {}),
@@ -736,6 +738,7 @@ export async function executeFeishuIngestBundle(input: {
             sourceType: 'url',
             sourceUrl: targetUrl,
             contentHash,
+            operationKey: `feishu:${bundle.primaryMessageId}:url:${idx}`,
             platform: extracted.platform,
             enableImageMirror: deps.enableImageMirror ?? !deps.guardedFetchFn,
             guardedFetchFn: deps.guardedFetchFn,
@@ -824,6 +827,7 @@ export async function executeFeishuIngestBundle(input: {
         markdown: md,
         sourceType: 'file',
         contentHash,
+        operationKey: `feishu:${bundle.primaryMessageId}`,
         summaryHint: `已整理 ${children.length} 条聊天记录并入库。`,
         publicBaseUrl,
       });
@@ -866,6 +870,7 @@ export async function executeFeishuIngestBundle(input: {
         sourceType: rescueSourceUrl ? 'url' : 'file',
         sourceUrl: rescueSourceUrl,
         contentHash,
+        operationKey: `feishu:${bundle.primaryMessageId}`,
         summaryHint: extractPlainSummarySnippet(textBody),
         publicBaseUrl,
       });
@@ -934,17 +939,347 @@ function resolvePendingObjectLabel(
   return '文本笔记片段';
 }
 
+async function ensureTargetKbActiveForIngest(
+  db: ChannelDbClient,
+  userId: string,
+  kbId: string
+): Promise<boolean> {
+  const candidate = db as unknown as {
+    knowledgeBase?: {
+      findFirst?: (args: unknown) => Promise<{ id: string } | null>;
+    };
+  };
+  if (typeof candidate.knowledgeBase?.findFirst !== 'function') {
+    return true;
+  }
+  const found = await candidate.knowledgeBase.findFirst({
+    where: { id: kbId, userId, status: 'active' },
+    select: { id: true },
+  });
+  return Boolean(found);
+}
+
+interface FeishuIntentMatch {
+  id: string;
+  documentId: string;
+  documentVersion: number;
+  contentHash: string;
+  deliveryStage: string;
+  leaseExpiresAt?: Date | null;
+  document?: {
+    id: string;
+    name?: string;
+    chunkCount?: number;
+    servingChunkCount?: number;
+    servingVersion?: number | null;
+    version?: number;
+    deletedAt?: Date | null;
+  } | null;
+}
+
+async function findFeishuDispatchIntent(
+  db: ChannelDbClient,
+  params: {
+    userId: string;
+    knowledgeBaseId: string;
+    channel: string;
+    requestId: string;
+  }
+): Promise<FeishuIntentMatch | null> {
+  const candidate = db as unknown as {
+    documentDispatchIntent?: {
+      findUnique?: (args: unknown) => Promise<FeishuIntentMatch | null>;
+    };
+  };
+  if (typeof candidate.documentDispatchIntent?.findUnique !== 'function') {
+    return null;
+  }
+  return candidate.documentDispatchIntent.findUnique({
+    where: {
+      userId_knowledgeBaseId_channel_requestId: {
+        userId: params.userId,
+        knowledgeBaseId: params.knowledgeBaseId,
+        channel: params.channel,
+        requestId: params.requestId,
+      },
+    },
+    include: {
+      document: true,
+    },
+  });
+}
+
+function isPrismaUniqueConflict(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { code?: string }).code === 'P2002');
+}
+
+async function createDocumentWithVersionAndIntent(
+  db: ChannelDbClient,
+  input: {
+    docData: Record<string, unknown>;
+    userId: string;
+    knowledgeBaseId: string;
+    storageKey: string;
+    contentHash: string;
+    channel: string;
+    operationKey: string;
+  }
+): Promise<{ id: string }> {
+  const dbAny = db as unknown as {
+    $transaction?: <T>(fn: (tx: Record<string, unknown>) => Promise<T>) => Promise<T>;
+    document: { create: (args: { data: Record<string, unknown> }) => Promise<{ id: string }> };
+    documentVersion?: { upsert?: (args: unknown) => Promise<unknown> };
+    documentDispatchIntent?: { create?: (args: unknown) => Promise<unknown> };
+  };
+
+  const supportsVersion = typeof dbAny.documentVersion?.upsert === 'function';
+  const supportsIntent = typeof dbAny.documentDispatchIntent?.create === 'function';
+
+  const runWrite = async (tx: typeof dbAny) => {
+    const doc = await tx.document.create({
+      data: input.docData,
+    });
+    if (typeof tx.documentVersion?.upsert === 'function') {
+      await tx.documentVersion.upsert({
+        where: {
+          documentId_version: {
+            documentId: doc.id,
+            version: 1,
+          },
+        },
+        create: {
+          documentId: doc.id,
+          knowledgeBaseId: input.knowledgeBaseId,
+          userId: input.userId,
+          version: 1,
+          storageKey: input.storageKey,
+          contentHash: input.contentHash,
+          status: 'pending',
+          chunkCount: 0,
+        },
+        update: {
+          storageKey: input.storageKey,
+          contentHash: input.contentHash,
+        },
+      });
+    }
+    if (typeof tx.documentDispatchIntent?.create === 'function') {
+      await tx.documentDispatchIntent.create({
+        data: {
+          userId: input.userId,
+          knowledgeBaseId: input.knowledgeBaseId,
+          documentId: doc.id,
+          documentVersion: 1,
+          channel: input.channel,
+          requestId: input.operationKey,
+          contentHash: input.contentHash,
+          deliveryStage: 'received',
+          attemptCount: 0,
+          maxAttempts: 3,
+          isFatal: false,
+        },
+      });
+    }
+    return doc;
+  };
+
+  if ((supportsVersion || supportsIntent) && typeof dbAny.$transaction === 'function') {
+    return dbAny.$transaction((tx) => runWrite(tx as unknown as typeof dbAny));
+  }
+  return runWrite(dbAny);
+}
+
+async function resolvePublishedDocumentState(
+  db: ChannelDbClient,
+  docId: string,
+  fallbackVersion: number
+): Promise<{ deleted: boolean; servingVersion: number }> {
+  const candidate = db as unknown as {
+    document?: {
+      findUnique?: (args: unknown) => Promise<{
+        version?: number;
+        servingVersion?: number | null;
+        deletedAt?: Date | null;
+      } | null>;
+    };
+  };
+  if (typeof candidate.document?.findUnique !== 'function') {
+    return { deleted: false, servingVersion: fallbackVersion };
+  }
+  const latest = await candidate.document.findUnique({
+    where: { id: docId },
+    select: { version: true, servingVersion: true, deletedAt: true },
+  });
+  if (!latest) {
+    return { deleted: false, servingVersion: fallbackVersion };
+  }
+  if (latest.deletedAt) {
+    return { deleted: true, servingVersion: fallbackVersion };
+  }
+  const effectiveVersion =
+    typeof latest.servingVersion === 'number' && latest.servingVersion >= 1
+      ? latest.servingVersion
+      : typeof latest.version === 'number' && latest.version >= 1
+        ? latest.version
+        : fallbackVersion;
+  return { deleted: false, servingVersion: effectiveVersion };
+}
+
+async function handleExistingFeishuIntent(params: {
+  existing: FeishuIntentMatch;
+  api: FeishuBotApi;
+  pendingMessageId: string;
+  kbRes: TargetKbResolution;
+  title: string;
+  summaryHint: string;
+  storedImageCount?: number;
+  omittedImageCount?: number;
+  publicBaseUrl: string | null;
+  binding: UserChannelBinding;
+  bundle: Pick<FeishuMessageBundle, 'chatId' | 'primaryMessageId'>;
+  sourceUrl?: string;
+  db: ChannelDbClient;
+}): Promise<{ handled: boolean; reuseDocId?: string; reuseVersion?: number }> {
+  const {
+    existing,
+    api,
+    pendingMessageId,
+    kbRes,
+    title,
+    summaryHint,
+    storedImageCount,
+    omittedImageCount,
+    publicBaseUrl,
+    binding,
+    bundle,
+    sourceUrl,
+    db,
+  } = params;
+
+  if (!existing.document || existing.document.deletedAt) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: 'unsupported_or_oversize',
+        reasonDetail: '原保存文档已删除或不可用，无法重复入库',
+        kbName: kbRes.kbName,
+      })
+    );
+    return { handled: true };
+  }
+
+  if (existing.deliveryStage === 'ready' && existing.document.servingVersion !== null) {
+    const version =
+      typeof existing.document.servingVersion === 'number'
+        ? existing.document.servingVersion
+        : existing.documentVersion;
+    const chunkCount =
+      existing.document.servingChunkCount || existing.document.chunkCount || 1;
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestSuccessCard({
+        title: (existing.document.name || title).replace(/\.md$/, ''),
+        kbId: kbRes.kbId,
+        kbName: kbRes.kbName,
+        docId: existing.document.id,
+        chunkCount,
+        version,
+        summary: summaryHint,
+        kbFallbackNotice: kbRes.fallbackNotice,
+        storedImageCount,
+        omittedImageCount,
+        publicBaseUrl,
+      })
+    );
+    await upsertChannelSessionAnchor(
+      {
+        userId: binding.userId,
+        channelType: 'feishu',
+        externalMessageId: pendingMessageId,
+        externalChatId: bundle.chatId,
+        anchorType: 'ingest_success',
+        kbId: kbRes.kbId,
+        docId: existing.document.id,
+        sourceUrl: sourceUrl ?? null,
+        payloadMeta: {
+          kbName: kbRes.kbName,
+          documentName: existing.document.name || title,
+          chunkCount,
+          version,
+          servingVersion: version,
+          expectedVersion: version,
+          ...(storedImageCount !== undefined ? { storedImageCount } : {}),
+          ...(omittedImageCount !== undefined ? { omittedImageCount } : {}),
+        },
+      },
+      db
+    );
+    return { handled: true };
+  }
+
+  if (
+    existing.deliveryStage === 'processing' &&
+    (!existing.leaseExpiresAt || existing.leaseExpiresAt.getTime() > Date.now())
+  ) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestPendingCard({
+        kbName: kbRes.kbName,
+        objectLabel: existing.document.name || title,
+        servingVersion: existing.document.servingVersion ?? null,
+        latestVersion: existing.documentVersion,
+      })
+    );
+    return { handled: true };
+  }
+
+  return {
+    handled: false,
+    reuseDocId: existing.documentId,
+    reuseVersion: existing.documentVersion,
+  };
+}
+
 async function sendDedupCard(params: {
   api: FeishuBotApi;
   pendingMessageId: string;
   binding: UserChannelBinding;
   bundle: FeishuMessageBundle;
-  dup: { id: string; name: string; knowledgeBaseId: string; knowledgeBaseName: string; createdAt: Date };
+  dup: {
+    id: string;
+    name: string;
+    knowledgeBaseId: string;
+    knowledgeBaseName: string;
+    version: number;
+    servingVersion?: number | null;
+    createdAt: Date;
+  };
   pendingReplacePayload: Prisma.InputJsonValue;
   publicBaseUrl: string | null;
   db: ChannelDbClient;
 }) {
   const { api, pendingMessageId, binding, bundle, dup, pendingReplacePayload, publicBaseUrl, db } = params;
+  let servingVersion: number | null =
+    typeof dup.servingVersion === 'number' ? dup.servingVersion : null;
+  if (servingVersion === null) {
+    const dbAny = db as unknown as {
+      document?: {
+        findUnique?: (args: unknown) => Promise<{ servingVersion?: number | null } | null>;
+      };
+    };
+    if (typeof dbAny.document?.findUnique === 'function') {
+      const row = await dbAny.document
+        .findUnique({
+          where: { id: dup.id },
+          select: { servingVersion: true },
+        })
+        .catch(() => null);
+      if (row && typeof row.servingVersion === 'number') {
+        servingVersion = row.servingVersion;
+      }
+    }
+  }
+
   await api.patchCard(
     pendingMessageId,
     buildFeishuIngestDedupCard({
@@ -952,6 +1287,8 @@ async function sendDedupCard(params: {
       kbName: dup.knowledgeBaseName,
       kbId: dup.knowledgeBaseId,
       docId: dup.id,
+      version: dup.version,
+      servingVersion,
       daysAgoLabel: formatDaysAgoLabel(dup.createdAt),
       publicBaseUrl,
     })
@@ -970,6 +1307,8 @@ async function sendDedupCard(params: {
         duplicateDocId: dup.id,
         duplicateDocName: dup.name,
         kbName: dup.knowledgeBaseName,
+        expectedVersion: dup.version,
+        ...(servingVersion !== null ? { servingVersion } : {}),
         pendingReplacePayload,
       },
     },
@@ -991,37 +1330,149 @@ async function indexFileBufferToKnowledgeBase(params: {
   buffer: Buffer;
   contentHash: string;
   contentType: string;
+  operationKey?: string;
+  channel?: string;
   summaryHint: string;
   publicBaseUrl: string | null;
 }) {
-  const { db, storage, processRagFn, ragProcessorDeps, api, binding, bundle, pendingMessageId, kbRes, fileName, buffer, contentHash, contentType, summaryHint, publicBaseUrl } = params;
+  const {
+    db,
+    storage,
+    processRagFn,
+    ragProcessorDeps,
+    api,
+    binding,
+    bundle,
+    pendingMessageId,
+    kbRes,
+    fileName,
+    buffer,
+    contentHash,
+    contentType,
+    summaryHint,
+    publicBaseUrl,
+  } = params;
+  const channel = params.channel ?? 'feishu';
+  const operationKey = params.operationKey ?? `feishu:${bundle.primaryMessageId}`;
 
-  const doc = await db.document.create({
-    data: {
-      userId: binding.userId,
-      knowledgeBaseId: kbRes.kbId,
-      name: fileName,
-      storageKey: 'pending',
-      status: 'pending',
-      sourceType: 'file',
-      contentHash,
-      metadata: {
-        channelType: 'feishu',
-        feishuChatId: bundle.chatId,
-        feishuMessageId: bundle.primaryMessageId,
-      },
-    },
-  });
+  // 创建前校验目标知识库仍存在且处于活跃态，避免误报成功
+  const kbActive = await ensureTargetKbActiveForIngest(db, binding.userId, kbRes.kbId);
+  if (!kbActive) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: 'unsupported_or_oversize',
+        reasonDetail: `目标知识库《${kbRes.kbName}》已删除或归档，无法入库`,
+        kbName: kbRes.kbName,
+      })
+    );
+    return;
+  }
 
-  const storageKey = buildFileStorageKey({
+  // 同一次飞书保存重复触发时按操作身份幂等复用
+  const existingIntent = await findFeishuDispatchIntent(db, {
     userId: binding.userId,
-    documentId: doc.id,
-    version: 1,
-    safeFileName: fileName,
+    knowledgeBaseId: kbRes.kbId,
+    channel,
+    requestId: operationKey,
   });
+  let reuseDocId: string | undefined;
+  let targetVersion = 1;
+  if (existingIntent) {
+    const decision = await handleExistingFeishuIntent({
+      existing: existingIntent,
+      api,
+      pendingMessageId,
+      kbRes,
+      title: fileName,
+      summaryHint,
+      publicBaseUrl,
+      binding,
+      bundle,
+      db,
+    });
+    if (decision.handled) return;
+    reuseDocId = decision.reuseDocId;
+    targetVersion = decision.reuseVersion ?? 1;
+  }
 
-  await storage.upload(storageKey, buffer, contentType);
-  await db.document.update({ where: { id: doc.id }, data: { storageKey } });
+  let doc: { id: string };
+  let storageKey: string;
+  if (reuseDocId) {
+    doc = { id: reuseDocId };
+    storageKey = buildFileStorageKey({
+      userId: binding.userId,
+      documentId: doc.id,
+      version: targetVersion,
+      safeFileName: fileName,
+    });
+    await storage.upload(storageKey, buffer, contentType);
+  } else {
+    try {
+      doc = await createDocumentWithVersionAndIntent(db, {
+        docData: {
+          userId: binding.userId,
+          knowledgeBaseId: kbRes.kbId,
+          name: fileName,
+          storageKey: 'pending',
+          status: 'pending',
+          version: 1,
+          servingVersion: null,
+          servingStorageKey: null,
+          servingChunkCount: 0,
+          chunkCount: 0,
+          sourceType: 'file',
+          contentHash,
+          metadata: {
+            channelType: 'feishu',
+            feishuChatId: bundle.chatId,
+            feishuMessageId: bundle.primaryMessageId,
+          },
+        },
+        userId: binding.userId,
+        knowledgeBaseId: kbRes.kbId,
+        storageKey: 'pending',
+        contentHash,
+        channel,
+        operationKey,
+      });
+    } catch (err) {
+      if (isPrismaUniqueConflict(err)) {
+        const winner = await findFeishuDispatchIntent(db, {
+          userId: binding.userId,
+          knowledgeBaseId: kbRes.kbId,
+          channel,
+          requestId: operationKey,
+        });
+        if (winner) {
+          const decision = await handleExistingFeishuIntent({
+            existing: winner,
+            api,
+            pendingMessageId,
+            kbRes,
+            title: fileName,
+            summaryHint,
+            publicBaseUrl,
+            binding,
+            bundle,
+            db,
+          });
+          if (decision.handled) return;
+        }
+      }
+      throw err;
+    }
+
+    storageKey = buildFileStorageKey({
+      userId: binding.userId,
+      documentId: doc.id,
+      version: 1,
+      safeFileName: fileName,
+    });
+
+    await storage.upload(storageKey, buffer, contentType);
+    await db.document.update({ where: { id: doc.id }, data: { storageKey } });
+  }
 
   await upsertChannelSessionAnchor(
     {
@@ -1042,7 +1493,7 @@ async function indexFileBufferToKnowledgeBase(params: {
       documentId: doc.id,
       knowledgeBaseId: kbRes.kbId,
       userId: binding.userId,
-      version: 1,
+      version: targetVersion,
       storageKey,
       fileName,
       sourceType: 'file',
@@ -1055,6 +1506,9 @@ async function indexFileBufferToKnowledgeBase(params: {
   );
 
   if (!indexResult.success) {
+    if (typeof storage.delete === 'function') {
+      await Promise.resolve(storage.delete(storageKey)).catch(() => undefined);
+    }
     const isEmptyOrScanned = /空|扫描件|未能提取|无法提取/i.test(indexResult.errorMessage || '');
     await api.patchCard(
       pendingMessageId,
@@ -1079,6 +1533,23 @@ async function indexFileBufferToKnowledgeBase(params: {
     return;
   }
 
+  const publishedState = await resolvePublishedDocumentState(
+    db,
+    doc.id,
+    indexResult.version || targetVersion
+  );
+  if (publishedState.deleted) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: 'unsupported_or_oversize',
+        reasonDetail: '目标文档在索引完成前已被删除',
+        kbName: kbRes.kbName,
+      })
+    );
+    return;
+  }
+
   await updateUserChannelBindingConfig(
     binding.userId,
     'feishu',
@@ -1094,6 +1565,7 @@ async function indexFileBufferToKnowledgeBase(params: {
       kbName: kbRes.kbName,
       docId: doc.id,
       chunkCount: indexResult.chunkCount,
+      version: publishedState.servingVersion,
       summary: summaryHint,
       kbFallbackNotice: kbRes.fallbackNotice,
       publicBaseUrl,
@@ -1113,6 +1585,9 @@ async function indexFileBufferToKnowledgeBase(params: {
         kbName: kbRes.kbName,
         documentName: fileName,
         chunkCount: indexResult.chunkCount,
+        version: publishedState.servingVersion,
+        servingVersion: publishedState.servingVersion,
+        expectedVersion: publishedState.servingVersion,
       },
     },
     db
@@ -1135,6 +1610,10 @@ export async function indexMarkdownToKnowledgeBase(params: {
   sourceType: 'file' | 'url';
   sourceUrl?: string;
   contentHash: string;
+  /** 飞书消息幂等操作身份；缺省按 primaryMessageId 构造 */
+  operationKey?: string;
+  /** 投递意图渠道标识（如 feishu / feishu_shortcut） */
+  channel?: string;
   /** 由调用方预先确定的主键（配图资产键需由它派生）；缺省时本函数自行生成 */
   storageKey?: string;
   /** 调用方已转存到对象存储的配图资产键（写库失败时随主键一并回收） */
@@ -1175,6 +1654,52 @@ export async function indexMarkdownToKnowledgeBase(params: {
     omittedImageCount,
     publicBaseUrl,
   } = params;
+  const channel = params.channel ?? 'feishu';
+  const operationKey = params.operationKey ?? `feishu:${bundle.primaryMessageId}`;
+
+  // 创建文档前校验目标知识库仍存在且活跃，绝不误报成功
+  const kbActive = await ensureTargetKbActiveForIngest(db, binding.userId, kbRes.kbId);
+  if (!kbActive) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: 'unsupported_or_oversize',
+        reasonDetail: `目标知识库《${kbRes.kbName}》已删除或归档，无法入库`,
+        kbName: kbRes.kbName,
+      })
+    );
+    return;
+  }
+
+  // 同一次飞书保存重复触发时按操作身份幂等复用
+  const existingIntent = await findFeishuDispatchIntent(db, {
+    userId: binding.userId,
+    knowledgeBaseId: kbRes.kbId,
+    channel,
+    requestId: operationKey,
+  });
+  let reuseDocId: string | undefined;
+  let targetVersion = 1;
+  if (existingIntent) {
+    const decision = await handleExistingFeishuIntent({
+      existing: existingIntent,
+      api,
+      pendingMessageId,
+      kbRes,
+      title,
+      summaryHint,
+      storedImageCount,
+      omittedImageCount,
+      publicBaseUrl,
+      binding,
+      bundle,
+      sourceUrl,
+      db,
+    });
+    if (decision.handled) return;
+    reuseDocId = decision.reuseDocId;
+    targetVersion = decision.reuseVersion ?? 1;
+  }
 
   const storageKey =
     sourceType === 'url'
@@ -1214,32 +1739,73 @@ export async function indexMarkdownToKnowledgeBase(params: {
   );
 
   let doc: { id: string };
-  try {
-    doc = await db.document.create({
-      data: {
+  if (reuseDocId) {
+    doc = { id: reuseDocId };
+  } else {
+    try {
+      doc = await createDocumentWithVersionAndIntent(db, {
+        docData: {
+          userId: binding.userId,
+          knowledgeBaseId: kbRes.kbId,
+          name: normalizedName,
+          storageKey,
+          status: 'pending',
+          version: 1,
+          servingVersion: null,
+          servingStorageKey: null,
+          servingChunkCount: 0,
+          chunkCount: 0,
+          sourceType,
+          sourceUrl: sourceUrl ?? null,
+          contentHash,
+          metadata: {
+            channelType: 'feishu',
+            feishuChatId: bundle.chatId,
+            feishuMessageId: bundle.primaryMessageId,
+            ...(storedAssetKeys.length > 0 ? { storedAssetKeys } : {}),
+            ...(extraMetadata ?? {}),
+          },
+        },
         userId: binding.userId,
         knowledgeBaseId: kbRes.kbId,
-        name: normalizedName,
         storageKey,
-        status: 'pending',
-        sourceType,
-        sourceUrl: sourceUrl ?? null,
         contentHash,
-        metadata: {
-          channelType: 'feishu',
-          feishuChatId: bundle.chatId,
-          feishuMessageId: bundle.primaryMessageId,
-          ...(storedAssetKeys.length > 0 ? { storedAssetKeys } : {}),
-          ...(extraMetadata ?? {}),
-        },
-      },
-    });
-  } catch (err) {
-    // 写库失败立即回收刚写入的 Markdown 与配图资产，防止服务器留下孤儿文件
-    if (typeof storage.delete === 'function') {
-      await Promise.allSettled(uploadedNow.map((k) => storage.delete(k)));
+        channel,
+        operationKey,
+      });
+    } catch (err) {
+      // 写库失败立即回收刚写入的 Markdown 与配图资产，防止服务器留下孤儿文件
+      if (typeof storage.delete === 'function') {
+        await Promise.allSettled(uploadedNow.map((k) => storage.delete(k)));
+      }
+      if (isPrismaUniqueConflict(err)) {
+        const winner = await findFeishuDispatchIntent(db, {
+          userId: binding.userId,
+          knowledgeBaseId: kbRes.kbId,
+          channel,
+          requestId: operationKey,
+        });
+        if (winner) {
+          const decision = await handleExistingFeishuIntent({
+            existing: winner,
+            api,
+            pendingMessageId,
+            kbRes,
+            title: normalizedName,
+            summaryHint,
+            storedImageCount,
+            omittedImageCount,
+            publicBaseUrl,
+            binding,
+            bundle,
+            sourceUrl,
+            db,
+          });
+          if (decision.handled) return;
+        }
+      }
+      throw err;
     }
-    throw err;
   }
 
   await upsertChannelSessionAnchor(
@@ -1262,7 +1828,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
       documentId: doc.id,
       knowledgeBaseId: kbRes.kbId,
       userId: binding.userId,
-      version: 1,
+      version: targetVersion,
       storageKey,
       fileName: normalizedName,
       sourceType,
@@ -1277,6 +1843,9 @@ export async function indexMarkdownToKnowledgeBase(params: {
   );
 
   if (!indexResult.success) {
+    if (typeof storage.delete === 'function') {
+      await Promise.allSettled(uploadedNow.map((k) => storage.delete(k)));
+    }
     await api.patchCard(
       pendingMessageId,
       buildFeishuIngestFailedCard({
@@ -1301,6 +1870,23 @@ export async function indexMarkdownToKnowledgeBase(params: {
     return;
   }
 
+  const publishedState = await resolvePublishedDocumentState(
+    db,
+    doc.id,
+    indexResult.version || targetVersion
+  );
+  if (publishedState.deleted) {
+    await api.patchCard(
+      pendingMessageId,
+      buildFeishuIngestFailedCard({
+        category: 'unsupported_or_oversize',
+        reasonDetail: '目标文档在索引完成前已被删除',
+        kbName: kbRes.kbName,
+      })
+    );
+    return;
+  }
+
   await updateUserChannelBindingConfig(
     binding.userId,
     'feishu',
@@ -1316,6 +1902,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
       kbName: kbRes.kbName,
       docId: doc.id,
       chunkCount: indexResult.chunkCount,
+      version: publishedState.servingVersion,
       summary: summaryHint,
       kbFallbackNotice: kbRes.fallbackNotice,
       storedImageCount,
@@ -1338,6 +1925,9 @@ export async function indexMarkdownToKnowledgeBase(params: {
         kbName: kbRes.kbName,
         documentName: normalizedName,
         chunkCount: indexResult.chunkCount,
+        version: publishedState.servingVersion,
+        servingVersion: publishedState.servingVersion,
+        expectedVersion: publishedState.servingVersion,
         ...(storedImageCount !== undefined ? { storedImageCount } : {}),
         ...(omittedImageCount !== undefined ? { omittedImageCount } : {}),
       },

@@ -477,11 +477,23 @@ export function buildFeishuIngestPendingCard(input: {
   objectLabel: string;
   /** 本次入库会带上配图；取图与上传耗时更长，预估耗时随之放宽 */
   hasImages?: boolean;
+  /** 当前仍在提供检索的旧版本号（构建新版期间明确告知旧版可用） */
+  servingVersion?: number | null;
+  /** 本次正在构建的目标版本号 */
+  latestVersion?: number | null;
 }): FeishuCardJson {
   const estimate = input.hasImages ? '10～30' : '3～10';
+  const versionNotice =
+    typeof input.servingVersion === 'number' && input.servingVersion >= 1
+      ? `当前仍在使用 v${input.servingVersion}，正在构建 v${
+          typeof input.latestVersion === 'number' && input.latestVersion >= 1
+            ? input.latestVersion
+            : input.servingVersion + 1
+        }…\n\n`
+      : '';
   return createCard('blue', `⏳ 正在入库 · ${input.kbName}`, [
     makeMarkdownElement(
-      `正在处理 **${input.objectLabel}**，预计耗时 ${estimate} 秒，完成后将在此卡片原位更新结果。`
+      `${versionNotice}正在处理 **${input.objectLabel}**，预计耗时 ${estimate} 秒，完成后将在此卡片原位更新结果。`
     ),
   ]);
 }
@@ -493,6 +505,8 @@ export function buildFeishuIngestSuccessCard(input: {
   docId: string;
   chunkCount: number;
   summary: string;
+  /** 当前已发布生效的版本号 */
+  version?: number;
   kbFallbackNotice?: string | null;
   /** 已随正文入库的配图张数；大于 0 时在卡片上写明「配图 N 张」 */
   storedImageCount?: number;
@@ -501,6 +515,10 @@ export function buildFeishuIngestSuccessCard(input: {
   publicBaseUrl?: string | null;
 }): FeishuCardJson {
   const shortTitle = input.title.length > 24 ? `${input.title.slice(0, 23)}…` : input.title;
+  const versionText =
+    typeof input.version === 'number' && input.version >= 1
+      ? ` · **版本**：v${input.version}`
+      : '';
   const storedImages =
     typeof input.storedImageCount === 'number' && input.storedImageCount > 0
       ? ` · **配图**：${input.storedImageCount} 张`
@@ -515,7 +533,7 @@ export function buildFeishuIngestSuccessCard(input: {
       : '';
   const elements: Array<Record<string, unknown>> = [
     makeMarkdownElement(
-      `**归属库**：《${input.kbName}》 · **有效切片**：${input.chunkCount} 条${storedImages}${
+      `**归属库**：《${input.kbName}》${versionText} · **有效切片**：${input.chunkCount} 条${storedImages}${
         input.kbFallbackNotice ? `\n${input.kbFallbackNotice}` : ''
       }${omittedImages}\n\n${truncateCardSummary(input.summary, 100)}`
     ),
@@ -535,6 +553,10 @@ export function buildFeishuIngestFailedCard(input: {
   category: IngestFailCategory;
   reasonDetail: string;
   kbName?: string;
+  /** 当前仍在提供检索的旧版本号（构建新版失败但旧版可用时透出） */
+  servingVersion?: number | null;
+  /** 本次构建失败的目标版本号 */
+  latestVersion?: number | null;
 }): FeishuCardJson {
   let title = '❌ 入库未成功';
   let guidance = '';
@@ -566,7 +588,16 @@ export function buildFeishuIngestFailedCard(input: {
       break;
   }
 
-  return createCard('red', title, [makeMarkdownElement(guidance)]);
+  const servingNotice =
+    typeof input.servingVersion === 'number' && input.servingVersion >= 1
+      ? `\n\n**当前可用版本**：${
+          typeof input.latestVersion === 'number' && input.latestVersion >= 1
+            ? `v${input.latestVersion} 构建未完成`
+            : '新版构建未完成'
+        }，当前仍继续使用 v${input.servingVersion} 提供检索。`
+      : '';
+
+  return createCard('red', title, [makeMarkdownElement(`${guidance}${servingNotice}`)]);
 }
 
 export function buildFeishuIngestDedupCard(input: {
@@ -575,11 +606,22 @@ export function buildFeishuIngestDedupCard(input: {
   kbId: string;
   docId: string;
   daysAgoLabel: string;
+  /** 最新提交版本号 */
+  version?: number;
+  /** 当前检索有效版本号 */
+  servingVersion?: number | null;
   publicBaseUrl?: string | null;
 }): FeishuCardJson {
+  const effectiveVersion =
+    typeof input.servingVersion === 'number' && input.servingVersion >= 1
+      ? input.servingVersion
+      : typeof input.version === 'number' && input.version >= 1
+        ? input.version
+        : null;
+  const versionLabel = effectiveVersion !== null ? `（当前有效版本：v${effectiveVersion}）` : '';
   return createCard('yellow', `ℹ️ 检测到重复资料 · ${input.title}`, [
     makeMarkdownElement(
-      `《${input.title}》已于 **${input.daysAgoLabel}** 存入《${input.kbName}》，已跳过重复切片避免污染召回。`
+      `《${input.title}》${versionLabel}已于 **${input.daysAgoLabel}** 存入《${input.kbName}》，已跳过重复切片避免污染召回。`
     ),
     makeGreyNoteElement('长按本卡 → 回复「覆盖更新」即可按当前版本替换旧版索引。'),
     makeActionLinkButton('去知识库查看', buildCrossEndKnowledgeUrl(input.kbId, input.docId, input.publicBaseUrl)),
