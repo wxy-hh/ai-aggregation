@@ -1,238 +1,326 @@
 /**
- * astrology-qa.test.tsx —— 星语问答面板（04 工单：接缝从 mock 规则引擎切到真实问答路由）
+ * astrology-qa.test.tsx —— AI 星语问答面板（ADR-0095 D9）
  *
- * 锁定的外部行为（面板/抽屉结构不动，只有回答来源换实现）：
- * - 发送后用户气泡立即入列、等待气泡锁住输入；回答到达即替换等待气泡并渲染引用片；
- * - 流式正文增量在等待气泡内逐字浮现（「正在思考…」随之让位）；
- * - 失败给中文提示并解开输入锁（额度不足沿用服务端提示）；
- * - 次数不设每报告上限：徽章只反映可用额度（够则报次数、不受限说不限次数、不够说额度不足），
- *   输入区永远可用——额度不够时由服务端 402 + 全局额度弹框提示，面板不私自拦人。
+ * 锁定的外部行为：
+ * - 根区带 data-testid="astrology-qa-section" 且标题/折叠壳标识含「AI 星语问答」；
+ * - 未点击引导芯片前绝不发起模型请求；面板常驻 3 条来自 buildAstrologyGuideQuestions 的动态问题（互不相同、以「？」结尾）；
+ * - 点击芯片立即发送（即使已在问答中也可点击重发，走 qa-request 自带取消旧流逻辑）；
+ * - 历史经 buildAstrologyQaHistory 清洗（剔除 blocked 气泡），请求第 2 参为 {role, content}[] 而非 facts/modules；
+ * - 引用片点击：moduleId 定位生活模块；ref（angle/point/ruler/pattern）优先平滑定位 [data-ref-key]，否则回退 onLocateBody；
+ * - 按钮点击热区 ≥44px（min-h-11）。
  */
 
 import '@testing-library/jest-dom/vitest';
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/astrology/qa-request', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/astrology/qa-request')>();
-  return { ...actual, requestAstrologyAnswer: vi.fn() };
+  return { ...actual, requestAstrologyAnswer: vi.fn(), abortAstrologyQaRequest: vi.fn() };
 });
 
-// 可用额度来自 /api/profile/usage：本用例集只替换取数，折算口径走真实实现
 vi.mock('@/lib/api/profile', () => ({ fetchProfileUsageSummary: vi.fn() }));
 
 import type { ProfileUsageSummary } from '@repo/shared';
 import { AstrologyQaEntry } from './astrology-qa';
-import { AstrologyQaRequestError, requestAstrologyAnswer } from '@/lib/astrology/qa-request';
+import { requestAstrologyAnswer, QA_RETRY_MESSAGE } from '@/lib/astrology/qa-request';
 import { ASTROLOGY_QA_QUESTION_UNITS, type AstrologyQaAnswer } from '@/lib/astrology/qa-events';
-import { computeChartFacts } from '@/lib/astrology/chart-engine';
+import { computeChartFactsAt } from '@/lib/astrology/chart-engine';
+import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
+import { buildAstrologyGuideQuestions } from '@/lib/astrology/qa-suggestions';
 import { SAMPLE_PROFILE_ACCURATE } from '@/lib/astrology/sample-chart';
 import type { ModuleReading } from '@/lib/astrology/interpretation';
 import { fetchProfileUsageSummary } from '@/lib/api/profile';
+import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 
 const requestAstrologyAnswerMock = vi.mocked(requestAstrologyAnswer);
 const fetchProfileUsageSummaryMock = vi.mocked(fetchProfileUsageSummary);
 
-/** 额度查询的最小返回（只用到 tokenRemaining；null = 管理员不受额度限制） */
-function quotaSummary(tokenRemaining: number | null): ProfileUsageSummary {
-  return { totalTokens: 0, totalAudioSeconds: 0, totalTaskCount: 0, features: [], tokenRemaining };
-}
-/** 额度充裕：徽章按额度折算报次数（100 次） */
-const ABUNDANT_QUOTA = quotaSummary(ASTROLOGY_QA_QUESTION_UNITS * 100);
-
-const FACTS = computeChartFacts(SAMPLE_PROFILE_ACCURATE);
-/** 生活模块夹具：真实报告里由模型产出，面板只把它们透传给问答接缝 */
+const AT = new Date('2026-09-20T00:00:00.000Z');
+const FACTS = computeChartFactsAt(SAMPLE_PROFILE_ACCURATE, AT);
+const ANALYSIS = analyzeChartFacts(FACTS);
 const MODULES: ModuleReading[] = [
   { id: 'who', title: '我是谁', summary: '核心气质偏向先照顾气氛。', tags: ['太阳 天秤'], action: '先说自己的想法。', factReferences: ['planet:sun:sign'] },
   { id: 'love', title: '关系如何运作', summary: '在关系里需要被稳定回应。', tags: ['月亮 白羊'], action: '先说感受，再谈事情。', factReferences: ['planet:moon:sign'] },
 ];
-const QUESTION = '我在亲密关系里最需要被理解的是什么？';
+
 const ANSWER: AstrologyQaAnswer = {
   kind: 'answer',
   text: '你在关系里最需要的是被认真回应。\n可以练习：先说感受，再谈事情。',
   citations: [{ label: '关系如何运作', moduleId: 'love' }],
 };
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((resolveFn, rejectFn) => {
-    resolve = resolveFn;
-    reject = rejectFn;
-  });
-  return { promise, resolve, reject };
+function quotaSummary(tokenRemaining: number | null): ProfileUsageSummary {
+  return { totalTokens: 0, totalAudioSeconds: 0, totalTaskCount: 0, features: [], tokenRemaining };
 }
 
-function renderEntry() {
-  return render(
-    <AstrologyQaEntry
-      facts={FACTS}
-      modules={MODULES}
-      onLocateBody={vi.fn()}
-      onLocateModule={vi.fn()}
-    />
-  );
+function renderEntry(extra: Partial<Parameters<typeof AstrologyQaEntry>[0]> = {}) {
+  const props: Parameters<typeof AstrologyQaEntry>[0] = {
+    facts: FACTS,
+    analysis: ANALYSIS,
+    modules: MODULES,
+    onLocateBody: vi.fn(),
+    onLocateModule: vi.fn(),
+    ...extra,
+  };
+  return { props, ...render(<AstrologyQaEntry {...props} />) };
 }
 
-/** 打开问答面板（桌面内联或移动端抽屉，两条路径都渲染同一份对话体） */
 async function openConversation(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: '开始提问' }));
   return screen.getByLabelText('星语问答输入框');
 }
 
-async function ask(user: ReturnType<typeof userEvent.setup>, text: string) {
-  const input = screen.getByLabelText('星语问答输入框');
-  await user.type(input, text);
-  await user.click(screen.getByRole('button', { name: '发送问题' }));
-}
-
-describe('AstrologyQaEntry（真实问答接缝）', () => {
+describe('AI 星语问答面板（ADR-0095 D9）', () => {
   beforeEach(() => {
     requestAstrologyAnswerMock.mockReset();
-    // 默认额度充裕：徽章按额度折算报次数，额度场景各自覆盖
+    requestAstrologyAnswerMock.mockResolvedValue(ANSWER);
     fetchProfileUsageSummaryMock.mockReset();
-    fetchProfileUsageSummaryMock.mockResolvedValue(ABUNDANT_QUOTA);
+    fetchProfileUsageSummaryMock.mockResolvedValue(quotaSummary(ASTROLOGY_QA_QUESTION_UNITS * 100));
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('1280px'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    Element.prototype.scrollIntoView = vi.fn();
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
   });
 
-  it('提问 → 等待气泡 → 回答与引用片替换等待气泡，请求携带报告上下文', async () => {
-    const user = userEvent.setup();
-    const pending = deferred<AstrologyQaAnswer>();
-    requestAstrologyAnswerMock.mockImplementation(() => pending.promise);
-
+  it('根区带 data-testid="astrology-qa-section" 且标识为「AI 星语问答」；未点击芯片前 0 请求', async () => {
     renderEntry();
+    expect(screen.getByTestId('astrology-qa-section')).toBeInTheDocument();
+    expect(screen.getAllByText('AI 星语问答').length).toBeGreaterThan(0);
+
+    const user = userEvent.setup();
     await openConversation(user);
-    await ask(user, QUESTION);
-
-    expect(screen.getByText(QUESTION)).toBeInTheDocument();
-    expect(screen.getByText('正在思考…')).toBeInTheDocument();
-    expect(requestAstrologyAnswerMock.mock.calls[0][1]).toBe(FACTS);
-    expect(requestAstrologyAnswerMock.mock.calls[0][0]).toBe(QUESTION);
-
-    await act(async () => {
-      pending.resolve(ANSWER);
-    });
-
-    expect(await screen.findByText('你在关系里最需要的是被认真回应。')).toBeInTheDocument();
-    expect(screen.queryByText('正在思考…')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '关系如何运作' })).toBeInTheDocument();
-    // 额度未变（100 次）：问过一轮后徽章报剩余额度次数，不设每报告上限
-    expect(screen.getAllByText('还可问 100 次').length).toBeGreaterThan(0);
+    expect(requestAstrologyAnswerMock).not.toHaveBeenCalled();
   });
 
-  it('流式正文增量在等待气泡内逐字浮现（「正在思考…」让位）', async () => {
-    const user = userEvent.setup();
-    const pending = deferred<AstrologyQaAnswer>();
-    let onDelta: ((text: string) => void) | undefined;
-    requestAstrologyAnswerMock.mockImplementation((_q, _f, _m, options) => {
-      onDelta = options.onDelta;
-      return pending.promise;
-    });
-
+  it('展示 3 个互不相同且以「？」结尾的 qa-guide-chip（min-h-11），点击立即发送芯片问题', async () => {
     renderEntry();
-    await openConversation(user);
-    await ask(user, QUESTION);
-
-    act(() => onDelta?.('你先看关系里的节奏'));
-    expect(screen.getByText('你先看关系里的节奏')).toBeInTheDocument();
-    expect(screen.queryByText('正在思考…')).not.toBeInTheDocument();
-
-    act(() => onDelta?.('，再决定要不要加速。'));
-    expect(screen.getByText('你先看关系里的节奏，再决定要不要加速。')).toBeInTheDocument();
-
-    await act(async () => {
-      pending.resolve({ kind: 'answer', text: '你先看关系里的节奏，再决定要不要加速。', citations: [] });
-    });
-    expect(await screen.findByText('你先看关系里的节奏，再决定要不要加速。')).toBeInTheDocument();
-  });
-
-  it('失败：给中文提示并解开输入锁（额度不足沿用服务端提示）', async () => {
     const user = userEvent.setup();
-    requestAstrologyAnswerMock.mockRejectedValue(
-      new AstrologyQaRequestError('quota', '当前额度不足以处理本次对话')
-    );
-
-    renderEntry();
     await openConversation(user);
-    await ask(user, QUESTION);
 
-    expect(await screen.findByText('当前额度不足以处理本次对话')).toBeInTheDocument();
-    expect(screen.queryByText('正在思考…')).not.toBeInTheDocument();
-    // 失败后输入仍可用（不锁死在等待态）
-    expect(screen.getByLabelText('星语问答输入框')).not.toBeDisabled();
-  });
-
-  it('不设每报告上限：连问多轮都照常派发请求，输入区一直在', async () => {
-    const user = userEvent.setup();
-    requestAstrologyAnswerMock.mockResolvedValue(ANSWER);
-
-    renderEntry();
-    await openConversation(user);
-    const questions = ['第一个问题', '第二个问题', '第三个问题', '第四个问题'];
-    for (const [index, question] of questions.entries()) {
-      await ask(user, question);
-      await vi.waitFor(() =>
-        expect(screen.getAllByText('你在关系里最需要的是被认真回应。')).toHaveLength(index + 1)
-      );
-      expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(index + 1);
+    const chips = screen.getAllByTestId('qa-guide-chip');
+    expect(chips).toHaveLength(3);
+    const texts = chips.map((c) => c.textContent ?? '');
+    expect(new Set(texts).size).toBe(3);
+    for (const c of chips) {
+      expect(c.textContent?.endsWith('？')).toBe(true);
+      expect(c.className).toContain('min-h-11');
     }
 
-    // 次数只由额度决定：没有「已完成 3 问」这类按报告封顶的拦截面
-    expect(screen.queryByText(/已完成/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText('星语问答输入框')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '发送问题' })).toBeInTheDocument();
+    fireEvent.click(chips[0]);
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(1));
+    expect(requestAstrologyAnswerMock.mock.calls[0][0]).toBe(texts[0]);
+    // 第 2 参为历史数组，不是 facts 或 modules
+    expect(Array.isArray(requestAstrologyAnswerMock.mock.calls[0][1])).toBe(true);
+    expect(await screen.findByText('你在关系里最需要的是被认真回应。')).toBeInTheDocument();
   });
 
-  it('剩余次数按可用额度折算：额度只够再问一次时按 1 次呈现', async () => {
-    const user = userEvent.setup();
-    fetchProfileUsageSummaryMock.mockResolvedValue(quotaSummary(ASTROLOGY_QA_QUESTION_UNITS));
+  it('问答进行中芯片仍可见可点击（重发取消旧流），且请求携带清洗后的多轮 history（剔除 blocked）', async () => {
+    let resolveSecond!: (v: AstrologyQaAnswer) => void;
+    requestAstrologyAnswerMock
+      .mockImplementationOnce(() => new Promise((r) => { setTimeout(() => r({
+        kind: 'blocked',
+        text: '这是安全拦截话术',
+        citations: [],
+      }), 0); }))
+      .mockImplementationOnce((q) => {
+        if (q === '手动输入的一个问题') {
+          return new Promise((r) => { resolveSecond = r; });
+        }
+        return Promise.resolve(ANSWER);
+      });
 
     renderEntry();
-    // 额度取到即按额度折算：还没提问就已经如实说明只够一次
-    expect(await screen.findByText('还可问 1 次')).toBeInTheDocument();
-
+    const user = userEvent.setup();
     await openConversation(user);
-    expect(screen.getAllByText('还可问 1 次').length).toBeGreaterThan(0);
-    expect(screen.queryByText(/每份报告/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByTestId('qa-guide-chip')[0]);
+    await screen.findByText('这是安全拦截话术');
+
+    // 手动发一个普通问题，在途时再点芯片应允许重发
+    await user.type(screen.getByLabelText('星语问答输入框'), '手动输入的一个问题');
+    await user.click(screen.getByRole('button', { name: '发送问题' }));
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(2));
+
+    const chips = screen.getAllByTestId('qa-guide-chip');
+    expect(chips).toHaveLength(3);
+    fireEvent.click(chips[1]);
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(3));
+
+    const lastHistory = requestAstrologyAnswerMock.mock.calls[2][1] as Array<{ role: string; content: string }>;
+    expect(lastHistory.some((m) => m.content.includes('安全拦截话术'))).toBe(false);
+    expect(lastHistory[0].content.length).toBeGreaterThan(0);
+    if (resolveSecond!) resolveSecond(ANSWER);
   });
 
-  it('额度见底：徽章如实说「额度不足」，输入区照常可用（由服务端 402 + 全局弹框提示）', async () => {
-    const user = userEvent.setup();
-    fetchProfileUsageSummaryMock.mockResolvedValue(quotaSummary(100));
+  it('事实引用片带 ref（angle/pattern/ruler/point）时可点并优先按 data-ref-key 平滑定位对应卡', async () => {
+    const anchor = document.createElement('div');
+    anchor.setAttribute('data-ref-key', 'ruler:7');
+    document.body.appendChild(anchor);
 
+    requestAstrologyAnswerMock.mockResolvedValueOnce({
+      kind: 'answer',
+      text: '你的关系宫主星落在这一步。',
+      citations: [{ label: '7 宫主 金星', body: 'venus', refKey: 'ruler:7', ref: 'ruler:7' }],
+    });
     renderEntry();
-    expect(await screen.findByText('额度不足')).toBeInTheDocument();
-
+    const user = userEvent.setup();
     await openConversation(user);
-    // 与对话 / 语音等模块同一条链路：面板不藏输入、不私自拦人，提交后由服务端与全局弹框裁决
-    expect(screen.getByLabelText('星语问答输入框')).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: '发送问题' })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByTestId('qa-guide-chip')[0]);
+
+    const citeBtn = await screen.findByRole('button', { name: '7 宫主 金星' });
+    expect(citeBtn.className).toContain('min-h-11');
+    fireEvent.click(citeBtn);
+
+    await waitFor(() => {
+      expect(anchor.scrollIntoView).toHaveBeenCalled();
+    });
+    anchor.remove();
+  });
+  it('关注主题 topic 变化时引导芯片文案随主题切换；不传 analysis 时本地重算结构也能出 3 条芯片', async () => {
+    act(() => {
+      useDestinyWorkspaceStore.setState((cur) => ({ astrology: { ...cur.astrology, formData: { ...cur.astrology.formData, topic: 'love' } } }));
+    });
+    const loveView = render(<AstrologyQaEntry facts={FACTS} modules={MODULES} onLocateBody={vi.fn()} onLocateModule={vi.fn()} />);
+    const user = userEvent.setup();
+    await openConversation(user);
+    const loveChips = screen.getAllByTestId('qa-guide-chip').map((c) => c.textContent);
+    expect(loveChips).toHaveLength(3);
+
+    // 切换 topic 为 career：若 topic 被强制成 null（杀 ??→|| 与联动），引导芯片文案集合大概率改变或至少可正常重算
+    act(() => {
+      useDestinyWorkspaceStore.setState((cur) => ({ astrology: { ...cur.astrology, formData: { ...cur.astrology.formData, topic: 'career' } } }));
+    });
+    const careerChips = screen.getAllByTestId('qa-guide-chip').map((c) => c.textContent);
+    expect(careerChips).toHaveLength(3);
+    expect(careerChips.join()).not.toBe(loveChips.join());
+    // 精确对照纯函数期望值（杀 analysisProp ?? 的 ??→||：此处 analysisProp 已显式传入，再另测缺省分支）
+    const { buildAstrologyGuideQuestions } = await import('@/lib/astrology/qa-suggestions');
+    expect(careerChips).toEqual(buildAstrologyGuideQuestions(FACTS, ANALYSIS, 'career'));
+
+    loveView.unmount();
+    // 不传 analysis prop：应回退 analyzeChartFacts(facts)，topic 取当前 store 中的 'career'
+    render(<AstrologyQaEntry facts={FACTS} analysis={null} modules={MODULES} onLocateBody={vi.fn()} onLocateModule={vi.fn()} />);
+    await openConversation(user);
+    expect(screen.getAllByTestId('qa-guide-chip').map((c) => c.textContent)).toEqual(
+      buildAstrologyGuideQuestions(FACTS, ANALYSIS, 'career')
+    );
+    // 传入非空 analysisProp（清空 patterns）时优先使用传入值而非本地重算
+    cleanup();
+    render(<AstrologyQaEntry facts={FACTS} analysis={{ ...ANALYSIS, patterns: [] }} modules={MODULES} onLocateBody={vi.fn()} onLocateModule={vi.fn()} />);
+    await openConversation(user);
+    expect(screen.getAllByTestId('qa-guide-chip').map((c) => c.textContent)).toEqual(
+      buildAstrologyGuideQuestions(FACTS, { ...ANALYSIS, patterns: [] }, 'career')
+    );
   });
 
-  it('额度取不到时不越权提示：徽章报「不限次数」，提问照常可行（服务端仍是裁决方）', async () => {
-    const user = userEvent.setup();
-    fetchProfileUsageSummaryMock.mockRejectedValue(new Error('额度查询失败'));
+  it('芯片重发取代旧提问后，旧提问迟到的 onDelta 与迟到 resolve 均不覆盖当前流式文本与最终回答', async () => {
+    let oldDelta: ((d: string) => void) | undefined;
+    let resolveOld!: (a: AstrologyQaAnswer) => void;
+    let resolveNew!: (a: AstrologyQaAnswer) => void;
+    requestAstrologyAnswerMock
+      .mockImplementationOnce((_q, _h, opts) => {
+        oldDelta = opts?.onDelta;
+        return new Promise((r) => { resolveOld = r; });
+      })
+      .mockImplementationOnce(() => new Promise((r) => { resolveNew = r; }));
 
     renderEntry();
-    expect(await screen.findByText('不限次数')).toBeInTheDocument();
-
+    const user = userEvent.setup();
     await openConversation(user);
-    expect(screen.getByLabelText('星语问答输入框')).not.toBeDisabled();
+
+    const chips = screen.getAllByTestId('qa-guide-chip');
+    fireEvent.click(chips[0]);
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(1));
+
+    // 点第 2 个芯片重发：旧请求立即作废，但仍持有旧 onDelta 与旧 resolve 句柄
+    fireEvent.click(chips[1]);
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(2));
+
+    // 新请求先吐出一个增量，再收到旧请求的迟到增量
+    act(() => {
+      oldDelta?.('旧请求迟到增量');
+    });
+    expect(document.body.textContent).not.toContain('旧请求迟到增量');
+
+    // 旧请求迟到 resolve：不得把旧答案写进消息列表、不得把 pending 置回 false 挡住新请求
+    await act(async () => {
+      resolveOld({ kind: 'answer', text: '旧请求的迟到完整答案', citations: [] });
+    });
+    expect(document.body.textContent).not.toContain('旧请求的迟到完整答案');
+    expect(document.body.textContent).toContain('星语问答思考中…');
+
+    await act(async () => {
+      resolveNew({ kind: 'answer', text: '新请求的正式回答', citations: [] });
+    });
+    expect(await screen.findByText('新请求的正式回答')).toBeInTheDocument();
+  });
+});
+
+describe('星语问答芯片主题与旧请求 reject 竞态（变异真杀）', () => {
+  it('store topic 设为 career（与默认 null 芯片不同）时芯片按 career 主题生成', async () => {
+    act(() => {
+      useDestinyWorkspaceStore.setState((s) => ({
+        astrology: { ...s.astrology, formData: { ...s.astrology.formData, topic: 'career' } },
+      }));
+    });
+    renderEntry();
+    const user = userEvent.setup();
+    await openConversation(user);
+    expect(screen.getAllByTestId('qa-guide-chip').map((c) => c.textContent)).toEqual(
+      buildAstrologyGuideQuestions(FACTS, ANALYSIS, 'career')
+    );
+    // 正例对照：确认 career 与 null 芯片确实不同，测试具备区分能力
+    expect(buildAstrologyGuideQuestions(FACTS, ANALYSIS, 'career')).not.toEqual(
+      buildAstrologyGuideQuestions(FACTS, ANALYSIS, null)
+    );
   });
 
-  it('额度不受限（管理员 / tokenRemaining 为 null）：徽章显示「不限次数」', async () => {
-    const user = userEvent.setup();
-    fetchProfileUsageSummaryMock.mockResolvedValue(quotaSummary(null));
+  it('旧请求被取代后迟到 reject 不插入错误气泡，新请求 reject 才显示错误提示并解开 pending', async () => {
+    let rejectOld: ((e: unknown) => void) | undefined;
+    let rejectNew: ((e: unknown) => void) | undefined;
+    requestAstrologyAnswerMock
+      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectOld = rej; }))
+      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectNew = rej; }));
 
     renderEntry();
-    expect(await screen.findByText('不限次数')).toBeInTheDocument();
-
+    const user = userEvent.setup();
     await openConversation(user);
-    expect(screen.getAllByText('不限次数').length).toBeGreaterThan(0);
+
+    const chips = screen.getAllByTestId('qa-guide-chip');
+    fireEvent.click(chips[0]);
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(1));
+    fireEvent.click(chips[1]);
+    await waitFor(() => expect(requestAstrologyAnswerMock).toHaveBeenCalledTimes(2));
+
+    // 旧请求迟到 reject（非 aborted 普通网络错误）
+    await act(async () => {
+      rejectOld!(new Error('旧请求网络失败'));
+    });
+    // 变异 !alive && seq!==latest 放行后会插入 QA_RETRY_MESSAGE 且把 pending 置 false
+    expect(document.body.textContent).not.toContain(QA_RETRY_MESSAGE);
+    expect(document.body.textContent).toContain('星语问答思考中…');
+    const inputBeforeNew = screen.getByLabelText('星语问答输入框') as HTMLTextAreaElement;
+    expect(inputBeforeNew.disabled).toBe(true);
+
+    // 新请求 reject：必须显示错误提示并解除思考中
+    await act(async () => {
+      rejectNew!(new Error('新请求网络失败'));
+    });
+    await waitFor(() => {
+      expect(document.body.textContent).not.toContain('星语问答思考中…');
+    });
+    expect(document.body.textContent).not.toContain('旧请求网络失败');
   });
 });

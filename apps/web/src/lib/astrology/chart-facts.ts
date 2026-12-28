@@ -3,13 +3,13 @@
  *
  * 依据设计文档 docs/designs/2026-07-26-constellation-universe-design.md §9.3「推荐数据模型」
  * 的八实体字段清单定义类型；本文件只承载类型与接口签名，不包含任何实现与 AI 生成内容。
- * 真实实现见 ./chart-engine.ts（服务端：circular-natal-horoscope-js 星历）；
+ * 真实实现见 ./chart-engine.ts（服务端：@astrologer/ephemera 星历）；
  * 示例盘 / 预览盘使用 ./sample-chart.ts 的预冻结产物（该冻结档案由真实引擎产出，
  * 可复现性由 sample-chart.test.ts 守住）。
  *
- * 接缝分工（12 工单异步接缝改造；02 工单起提交链路走真实报告流）：
- * - 提交链路走服务端报告流 POST /api/destiny/astrology/report（协议见 ./report-events.ts，
- *   调用侧守则见 ./chart-request.ts）：chart-facts 帧即真值，真值在仪式窗内到达，转场等它就位；
+ * 接缝分工（ADR-0095：首屏本地确定性生成，零模型零配额）：
+ * - 提交链路走服务端单次 JSON 接口 POST /api/destiny/astrology/report（调用侧见 ./chart-request.ts），
+ *   一次返回 { schemaVersion: 2, chartFacts, analysis, report }；
  * - 示例盘 / 预览盘走同步 computeChartFacts（入口首页与表单预览需要即时盘面）。
  *
  * 计算口径固定（文档 §9.2）：
@@ -22,7 +22,7 @@
  *   执行全区间稳定性校验；不稳定的度数、月亮、相位、角点、宫位一律为 null（不生成伪单值），
  *   不取区间中点或 12:00 等任意时刻补算。时间未知以当地民用日 [00:00, 次日 00:00) 计，
  *   不计算上升、天顶、宫位，仅展示整日内稳定的星座与主要相位。
- * - 行运：以请求时刻所在自然周（周一 00:00 UTC 起）为窗口按日采样，产出 TransitFact[]。
+ * - 行运：以请求时刻所在出生城市当地时区自然周（当地周一 00:00 至下周一 00:00）为窗口检索，产出 TransitFact[]。
  */
 
 /** 时间精度三档：准确到分钟 / 大约时段 / 完全未知（文档 §6.3，只有三档，无第四档） */
@@ -180,6 +180,27 @@ export interface HouseFact {
   stability: PlacementStability;
 }
 
+/** 南北交与凯龙的标识（不进入 PlanetBody 十星定义，也不进 ORB_TABLE 本命相位） */
+export type ExtraPointId = 'chiron' | 'northNode' | 'southNode';
+
+/** 补充星点落点（凯龙、北交点、南交点）：字段与 PlanetPlacement 语义对齐并附绝对黄经与中文名 */
+export interface PointPlacement {
+  point: ExtraPointId;
+  /** 黄道绝对经度（0-360）；区间隐藏时为 null */
+  longitude: number | null;
+  /** 星座；null = 区间内星座不稳定或不可得 */
+  sign: ZodiacSign | null;
+  /** 星座内度数（0-30）；度数不稳定或未知档不展示度数时为 null */
+  degreeInSign: number | null;
+  /** 宫位号（1-12）：区间所有采样点一致才填，无宫位档为 null */
+  house: number | null;
+  /** 逆行状态：凯龙按黄经速度判定；南北交共用北交速度判定口径；隐藏时为 null */
+  retrograde: boolean | null;
+  stability: PlacementStability;
+  /** 中文展示名（凯龙 / 北交点 / 南交点） */
+  label: string;
+}
+
 /**
  * 实体四：相位事实（文档 §9.3）。
  * 供星盘轮、相位卡和 AI 引用；不稳定相位不进入可见解释（orb/strength 为 null）。
@@ -196,8 +217,8 @@ export interface AspectFact {
 }
 
 /**
- * 实体五：行运事实（文档 §9.3）。
- * 由计算域以「请求时刻所在自然周（周一 00:00 UTC 起）」为窗口按日采样产出：
+ * 实体五：行运事实（文档 §9.3，ADR-0095 升级为精确极小值检索）。
+ * 由计算域以「请求时刻出生城市当地自然周（当地周一 00:00 至下周一 00:00）」为窗口采样并精搜极小值：
  * startsAt / endsAt 为该行运相位落在容许度内的 UTC 时段（与窗口取交集）；
  * theme 为固定词汇表生成的短主题（非 AI 内容，解读层可改写文案但不得改变事实）。
  */
@@ -208,11 +229,19 @@ export interface TransitFact {
   natalTarget: PlanetBody;
   aspect: AspectType;
   theme: string;
+  /** 本周内最接近精确成相的最小偏差（度，四舍五入到 2 位小数） */
+  minOrb: number;
+  /** 最接近精确成相的时刻（ISO 8601 字符串） */
+  peakAt: string;
+  /** 是否接近精确成相（minOrb <= 0.05） */
+  exact: boolean;
+  /** 以计算参考时刻比较：参考时刻早于峰值时刻为正在接近（applying），否则为已经过峰（separating） */
+  phase: 'applying' | 'separating';
 }
 
 /**
- * 实体六：AI 解读报告（文档 §9.3 解读层）。允许重新生成，但不得改变事实层；
- * 每段保留事实引用键（factReferences）。P0 由 AI 分区解读填充。
+ * 实体六：历史结构化报告包装类型（早期契约保留；现行解读四分区见 ./interpretation.ts
+ * 的 AstrologyInterpretationReport，首屏由本地断语库确定性生成）。
  */
 export interface AstrologyReport {
   headline: string | null;
@@ -296,6 +325,8 @@ export interface AstrologyChartFacts {
   houseSystem: HouseSystem | null;
   /** 计算时刻（ISO） */
   calculatedAt: string;
+  /** 出生地 IANA 时区（由引擎写入，供报告层格式化当地周与行运峰值日期；旧手工 fixture 可选不填） */
+  timezone?: string;
   /** 占星计算引擎版本（冻结示例盘与真实计算域同源，由冻结脚本固化） */
   engineVersion: string;
   /** 相位容许度表版本（文档 §9.2，由 orbTableVersion 标识） */
@@ -304,6 +335,8 @@ export interface AstrologyChartFacts {
   calculationRevision: string;
   /** 十星体落点 */
   planets: PlanetPlacement[];
+  /** 补充星点：凯龙、北交点、南交点（引擎对三档均填充；旧手工 fixture 可选不填） */
+  extraPoints?: { chiron: PointPlacement; northNode: PointPlacement; southNode: PointPlacement };
   angles: {
     ascendant: AngleFact;
     midheaven: AngleFact;
@@ -312,9 +345,8 @@ export interface AstrologyChartFacts {
   houses: HouseFact[];
   aspects: AspectFact[];
   /**
-   * 行运事实（文档 §9.3 实体五）：以计算时刻所在自然周为窗口；本命落点度数不稳定时
-   * 不产出对应行运，未知时间档整体为空数组（文档 §11.1：行运不可用则隐藏本周行动三角）。
-   * 冻结示例盘不含行运（示例仅展示本命盘），该字段为空数组。
+   * 行运事实（文档 §9.3 实体五）：以计算时刻所在当地自然周为窗口，本命目标仅取稳定落点；
+   * 冻结示例盘与 unknown 档不含行运（该字段为空数组）。
    */
   transits: TransitFact[];
   factStability: FactStability;
@@ -326,7 +358,7 @@ export interface AstrologyChartFacts {
  * 占星真值计算域同步接口（示例盘 / 预览盘专用）：
  * 输入出生档案，立即输出不可变星盘事实层。
  * 真实实现见 ./chart-engine.ts（仅服务端）；示例盘与前端预览使用 ./sample-chart.ts 的冻结产物。
- * 注意：提交链路不用本接口——提交走服务端报告流的 chart-facts 帧（./chart-request.ts）。
+ * 注意：提交链路不用本接口——提交走服务端单次 JSON 报告接口（./chart-request.ts）。
  */
 export interface ComputeChartFacts {
   (profile: AstroBirthProfile): AstrologyChartFacts;

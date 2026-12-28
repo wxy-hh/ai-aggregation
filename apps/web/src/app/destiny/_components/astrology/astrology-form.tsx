@@ -73,7 +73,13 @@ export function AstrologyForm() {
       for (const k of Object.keys(p) as Array<keyof AstrologyFormData>) {
         delete nextErrors[k];
       }
-      return { formData: { ...cur.formData, ...p }, fieldErrors: nextErrors };
+      const touchesTime =
+        'birthDate' in p || 'birthTime' in p || 'location' in p || 'timePrecision' in p;
+      const nextForm: AstrologyFormData = { ...cur.formData, ...p };
+      if (touchesTime && !('localTimeDisambiguation' in p)) {
+        nextForm.localTimeDisambiguation = null;
+      }
+      return { formData: nextForm, fieldErrors: nextErrors };
     });
   };
 

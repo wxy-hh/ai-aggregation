@@ -19,13 +19,8 @@ import type {
   ZiweiReport,
 } from '@/app/destiny/_components/types';
 import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
-import type {
-  AstrologyBigThree,
-  AstrologyHeadline,
-  AstrologyInterpretationReport,
-  AstrologyTransitsSection,
-  ModuleReading,
-} from '@/lib/astrology/interpretation';
+import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
+import type { AstrologyInterpretationReport } from '@/lib/astrology/interpretation';
 import type { DestinyModuleKey } from '@/app/destiny/_components/layout/left-nav';
 
 export type DestinyWorkspaceStep = 'form' | 'result';
@@ -70,7 +65,7 @@ export type DestinyWorkspaceUIPatchState = {
   bazi: BaziUIPatchState;
   ziwei: ZiweiUIPatchState;
   qimen: QimenUIPatchState;
-  astrology: DestinyWorkspaceCacheState['astrology'];
+  astrology: Omit<AstrologyWorkspaceCache, 'chartFacts' | 'analysis' | 'interpretation'>;
 };
 
 export type DestinyWorkspacePatch<TModule extends DestinyModuleKey> = Partial<
@@ -95,14 +90,6 @@ export type RestoreQimenWorkspacePayload = {
 export type RestoreZiweiWorkspacePayload = {
   report: ZiweiReport;
   formData: BaziFormData;
-};
-
-/** 星座寰宇解读分区增量补丁 */
-export type AstrologyInterpretationSectionPatch = {
-  headline?: AstrologyHeadline;
-  bigThree?: AstrologyBigThree;
-  modules?: ModuleReading[];
-  transits?: AstrologyTransitsSection;
 };
 
 type BaseWorkspaceCache<TFormData, TFieldErrors, TErrorKind> = {
@@ -151,51 +138,35 @@ export type QimenWorkspaceCache = BaseWorkspaceCache<
 
 export type AstrologyErrorKind = 'validation' | 'model' | 'timeout' | 'unknown';
 
-/** 解读层状态：未发起 / 在途 / 暂不可用（降级）/ 就绪（03 工单：分区事件到达后为 ready） */
-export type AstrologyInterpretationStatus = 'idle' | 'pending' | 'unavailable' | 'ready';
+/** 解读状态：未发起 / 在途 / 就绪（单次 JSON 原子落盘，不再有 unavailable 半份降级态） */
+export type AstrologyInterpretationStatus = 'idle' | 'pending' | 'ready';
 
-/**
- * 解读暂不可用的原因档：
- * 额度不足 / 解读服务未接入 / 解读未完成（模型超时、报错、校验不过）/ 未取得结论。
- */
-export type AstrologyInterpretationReason = 'quota' | 'not-wired' | 'model' | 'unknown';
-
-/**
- * 解读层状态 + 原因 + 已到达的解读内容。
- * - status 'pending'：流已发起、分区未到（结果页按分区骨架占位）
- * - status 'ready'：至少一个分区已到达（03 工单：分区陆续填充，界面逐区替换骨架）
- * - status 'unavailable'：解读层降级（report 同时清空，绝不留半份冒充产出）
- */
+/** 解读层状态 + 完整报告（ready 时 report 必非空，由 applyAstrologyResult 一次写入） */
 export type AstrologyInterpretationState = {
   status: AstrologyInterpretationStatus;
-  reason: AstrologyInterpretationReason | null;
-  /** 累计到达的解读分区（未到达的分区为 null / 空数组） */
   report: AstrologyInterpretationReport | null;
 };
 
-/** 解读层默认态：未发起（首次进入 / 从历史记录恢复的旧结果） */
+/** 解读层默认态：未发起 */
 export function createIdleAstrologyInterpretation(): AstrologyInterpretationState {
-  return { status: 'idle', reason: null, report: null };
+  return { status: 'idle', report: null };
 }
 
-/** 星座寰宇工作区缓存（01 骨架；03 加入口视图；04 加表单步骤与真值缓存） */
+/** 星座寰宇工作区缓存（ADR-0095：analysis 与 chartFacts 同次原子写入） */
 export type AstrologyWorkspaceCache = BaseWorkspaceCache<
   AstrologyFormData,
   Partial<Record<keyof AstrologyFormData, string>>,
   AstrologyErrorKind
 > & {
-  /** 入口视图：首页（首次进入/重新测算）、两步表单（§6.2）或加载仪式（05：真值在仪式窗内送达，双条件满足即转场进结果页） */
+  /** 入口视图：首页、两步表单或加载仪式 */
   entryView: 'home' | 'form' | 'loading';
-  /** 两步表单当前步骤（切模块保留进度） */
+  /** 两步表单当前步骤 */
   formStep: 1 | 2;
-  /** 提交后经异步接缝送达的星盘真值（结果页/分享/问答的真值来源）；null = 真值在途（仪式等待室） */
+  /** 单次 JSON 返回的星盘事实；null = 在途或未完成 */
   chartFacts: AstrologyChartFacts | null;
-  /**
-   * 解读层状态（02 工单建立，03 工单接入 LLM 后启用 ready）：真值到达后由报告流事件驱动——
-   * 解读分区事件把 status 推进到 ready 并累计 report；interpretation-unavailable 把它落为
-   * unavailable 并清空 report（解读失败绝不留半份冒充产出）。结果页据此逐区渲染骨架 / 内容 /
-   * 诚实的「解读暂不可用」卡。
-   */
+  /** 规则分析层结果（与 chartFacts 同源同次产出） */
+  analysis: AstrologyChartAnalysis | null;
+  /** 本地合成报告状态（单次 JSON 返回即 ready） */
   interpretation: AstrologyInterpretationState;
 };
 
@@ -251,23 +222,22 @@ type DestinyWorkspaceStore = DestinyWorkspaceCacheState & {
   returnZiweiToForm: () => void;
   /** 紫微：从历史记录无损恢复工作区 */
   restoreZiweiWorkspace: (payload: RestoreZiweiWorkspacePayload) => void;
-  /** 发起全新测算或重试真值：进入加载仪式态并重置解读为待就绪 */
+  /** 发起全新测算或整单重试：进入加载仪式态并重置 facts/analysis 与解读 pending */
   beginAstrologySession: () => void;
-  /** 解读重试：重置解读为待就绪，保持星盘真值与布局不动 */
-  beginAstrologyInterpretationRetry: () => void;
-  /** 星盘会话失败：记录失败错误与原因档，保持解读状态不动 */
+  /** 星盘会话失败：记录失败错误与原因档，解读状态回落 idle（可立即重试） */
   failAstrologySession: (error: string, errorKind: AstrologyErrorKind) => void;
-  /** 星盘真值送达：写入真值数据并清理错误 */
-  applyAstrologyChartFacts: (facts: AstrologyChartFacts) => void;
-  /** 解读分区送达：累积合入解读报告并推进至就绪（非待就绪/就绪时拒绝迟到分区） */
-  applyAstrologyInterpretationSection: (section: AstrologyInterpretationSectionPatch) => void;
-  /** 落定解读状态：设置最终解读状态 */
-  settleAstrologyInterpretation: (next: AstrologyInterpretationState) => void;
-  /** 从历史记录恢复星座寰宇工作区：直达结果视图并回填真值与解读 */
+  /** 单次 JSON 完整结果原子落盘：一次写入 chartFacts、analysis 与 ready report，留在仪式窗由 900ms 闸门切结果步 */
+  applyAstrologyResult: (payload: {
+    chartFacts: AstrologyChartFacts;
+    analysis: AstrologyChartAnalysis;
+    report: AstrologyInterpretationReport;
+  }) => void;
+  /** 从历史记录恢复星座寰宇工作区：直达结果视图并回填真值、分析与完整报告 */
   restoreAstrologyWorkspace: (payload: {
     formData: AstrologyFormData;
     chartFacts: AstrologyChartFacts;
-    interpretation: AstrologyInterpretationState;
+    analysis: AstrologyChartAnalysis;
+    interpretation: AstrologyInterpretationReport;
   }) => void;
 };
 
@@ -330,6 +300,7 @@ function createDefaultAstrologyWorkspaceCache(): AstrologyWorkspaceCache {
     entryView: 'home',
     formStep: 1,
     chartFacts: null,
+    analysis: null,
     interpretation: createIdleAstrologyInterpretation(),
     formData: createDefaultAstrologyFormData(),
     fieldErrors: {},
@@ -653,95 +624,55 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
           },
         })),
 
-      // 发起全新测算或重试真值：进入加载仪式态并重置解读为待就绪
+      // 发起全新测算或整单重试：进入加载仪式态并重置 facts/analysis 与解读 pending
       beginAstrologySession: () =>
         set((state) => ({
           ...state,
           astrology: {
             ...state.astrology,
             step: 'form',
-            chartFacts: null,
             entryView: 'loading',
+            chartFacts: null,
+            analysis: null,
+            interpretation: { status: 'pending', report: null },
             error: null,
             errorKind: null,
-            interpretation: { status: 'pending', reason: null, report: null },
           },
         })),
 
-      // 解读重试：重置解读为待就绪，保持星盘真值与布局不动
-      beginAstrologyInterpretationRetry: () =>
-        set((state) => ({
-          ...state,
-          astrology: {
-            ...state.astrology,
-            interpretation: { status: 'pending', reason: null, report: null },
-          },
-        })),
-
-      // 星盘会话失败：记录失败错误与原因档，保持解读状态不动
+      // 星盘会话失败：记录错误并把 interpretation.status 回落 idle（可立即重试）
       failAstrologySession: (error, errorKind) =>
         set((state) => ({
           ...state,
           astrology: {
             ...state.astrology,
             step: 'form',
-            chartFacts: null,
             entryView: 'loading',
+            interpretation: { status: 'idle', report: null },
             error,
             errorKind,
           },
         })),
 
-      // 星盘真值送达：写入真值数据并清理错误
-      applyAstrologyChartFacts: (facts) =>
+      // 单次 JSON 完整结果原子落盘：保持 step: 'form' + entryView: 'loading'，避免绕过 900ms 仪式转场闸门
+      applyAstrologyResult: ({ chartFacts, analysis, report }) =>
         set((state) => ({
           ...state,
           astrology: {
             ...state.astrology,
-            chartFacts: facts,
+            step: 'form',
+            entryView: 'loading',
+            lastView: 'form',
+            hasResult: false,
+            chartFacts,
+            analysis,
+            interpretation: { status: 'ready', report },
             error: null,
             errorKind: null,
           },
         })),
 
-      // 解读分区送达：累积合入解读报告并推进至就绪（非待就绪/就绪时拒绝迟到分区）
-      applyAstrologyInterpretationSection: (section) =>
-        set((state) => {
-          const previous = state.astrology.interpretation;
-          // 已降级（unavailable）或未发起（idle）时不接受迟到分区：结论只认本次流
-          if (previous.status !== 'pending' && previous.status !== 'ready') {
-            return state;
-          }
-          const report: AstrologyInterpretationReport = {
-            headline: section.headline ?? previous.report?.headline ?? null,
-            bigThree: section.bigThree ?? previous.report?.bigThree ?? null,
-            modules: section.modules ?? previous.report?.modules ?? [],
-            transits: section.transits ?? previous.report?.transits ?? null,
-          };
-          return {
-            ...state,
-            astrology: {
-              ...state.astrology,
-              interpretation: {
-                status: 'ready',
-                reason: null,
-                report,
-              },
-            },
-          };
-        }),
-
-      // 落定解读状态：设置最终解读状态
-      settleAstrologyInterpretation: (next) =>
-        set((state) => ({
-          ...state,
-          astrology: {
-            ...state.astrology,
-            interpretation: next,
-          },
-        })),
-
-      // 从历史记录恢复星座寰宇工作区：直达结果视图并回填真值与解读
+      // 从历史记录恢复星座寰宇工作区：直达结果视图并回填真值、分析与完整报告
       restoreAstrologyWorkspace: (payload) =>
         set((state) => ({
           ...state,
@@ -751,7 +682,8 @@ export const useDestinyWorkspaceStore = create<DestinyWorkspaceStore>()((set) =>
             lastView: 'result',
             hasResult: true,
             chartFacts: payload.chartFacts,
-            interpretation: payload.interpretation,
+            analysis: payload.analysis,
+            interpretation: { status: 'ready', report: payload.interpretation },
             formData: payload.formData,
             fieldErrors: {},
             error: null,

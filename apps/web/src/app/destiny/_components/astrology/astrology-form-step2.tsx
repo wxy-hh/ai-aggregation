@@ -15,7 +15,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowUp, CheckCircle2, ChevronDown, Clock3, Info, MapPin, SunMedium } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { SAMPLE_CHART_UNKNOWN } from '@/lib/astrology/sample-chart';
-import { searchBirthplacesForAstrology } from '@repo/shared';
+import { resolveLocalWallTime, searchBirthplacesForAstrology } from '@repo/shared';
 
 /** 星座城市候选（兼容带完整行政区划名的区县级条目） */
 type AstroCityOption = {
@@ -314,15 +314,48 @@ export function AstrologyFormStep2({
     setHighlightedIndex(-1);
     onPatch({
       location: { name: displayName, lat: city.lat, lon: city.lon, timezone: city.timezone },
+      localTimeDisambiguation: null,
     });
   };
 
   const patchTime = (key: 'hour' | 'minute', value: string) => {
-    onPatch({ birthTime: { ...formData.birthTime, [key]: value } });
+    onPatch({ birthTime: { ...formData.birthTime, [key]: value }, localTimeDisambiguation: null });
   };
 
   const hourSelected = formData.birthTime.hour !== '';
   const minuteSelected = formData.birthTime.minute !== '';
+
+  /** 夏令时回拨歧义检测：精确档 + 日期合法 + 城市时区齐全 + 时刻已填时即时预检 */
+  const localTimeAmbiguous = useMemo(() => {
+    if (
+      formData.timePrecision !== 'accurate' ||
+      !formData.birthDate ||
+      !formData.location.timezone ||
+      !hourSelected ||
+      !minuteSelected
+    ) {
+      return false;
+    }
+    const hour = Number(formData.birthTime.hour);
+    const minute = Number(formData.birthTime.minute);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) return false;
+    const res = resolveLocalWallTime(
+      { year: formData.birthDate.year, month: formData.birthDate.month, day: formData.birthDate.day, hour, minute },
+      formData.location.timezone,
+      { disambiguation: formData.localTimeDisambiguation || 'first' } // qa-mutate-ignore: 此处仅读取 res.ambiguous，disambiguation 不影响歧义布尔值
+    );
+    return res.ambiguous;
+  }, [
+    formData.timePrecision,
+    formData.birthDate,
+    formData.location.timezone,
+    formData.birthTime.hour,
+    formData.birthTime.minute,
+    formData.localTimeDisambiguation,
+    hourSelected,
+    minuteSelected,
+  ]);
+  const chosenDisambiguation = formData.localTimeDisambiguation || 'first';
 
   /** 完全未知档的无宫位示例圆盘（真实计算域冻结档案，真正看得清的视觉锚点，非装饰） */
   const unknownFacts = useMemo(
@@ -356,7 +389,7 @@ export function AstrologyFormStep2({
                 role="radio"
                 aria-checked={active}
                 disabled={disabled}
-                onClick={() => onPatch({ timePrecision: p.value })}
+                onClick={() => onPatch({ timePrecision: p.value, localTimeDisambiguation: null })}
                 className={cn(
                   'relative flex h-11 items-center justify-center rounded-xl text-[13px] font-medium sm:text-sm',
                   'transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent',
@@ -478,6 +511,45 @@ export function AstrologyFormStep2({
                 不默认当前时刻或任何推测值，以你填写的为准
               </p>
               <AstrologyFieldError id={BIRTH_TIME_ERROR_ID} message={fieldErrors.birthTime} />
+              {localTimeAmbiguous && !fieldErrors.birthTime && (
+                <div className="mt-3" data-testid="dst-ambiguous-chooser">
+                  <p className="mb-2 text-xs leading-relaxed text-slate-500 dark:text-night-muted">
+                    当天夏令时回拨，这个时刻在当地出现了两次，请选择你出生的那一次：
+                  </p>
+                  <div
+                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                    role="radiogroup"
+                    aria-label="重复时刻选择"
+                  >
+                    {(
+                      [
+                        { value: 'first', label: '第一次出现（夏令时）' },
+                        { value: 'second', label: '第二次出现（标准时）' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = chosenDisambiguation === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={disabled}
+                          onClick={() => onPatch({ localTimeDisambiguation: opt.value })}
+                          className={cn(
+                            'flex min-h-11 items-center justify-start rounded-xl border px-3 py-2 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 disabled:opacity-60 sm:text-[13px]',
+                            active
+                              ? 'border-indigo-400 bg-indigo-50/80 text-indigo-700 dark:border-indigo-300/50 dark:bg-indigo-500/15 dark:text-indigo-200'
+                              : 'border-slate-200/90 bg-white/70 text-slate-600 hover:border-indigo-200 dark:border-white/10 dark:bg-white/5 dark:text-night-muted'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

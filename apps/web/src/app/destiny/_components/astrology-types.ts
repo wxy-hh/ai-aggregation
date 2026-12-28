@@ -23,6 +23,8 @@ export type AstrologyFormData = {
   approximateSlot: string;
   /** 出生城市（必须精确选中：保存经纬度与 IANA 时区） */
   location: { name: string; lat: number | null; lon: number | null; timezone: string | null };
+  /** 夏令时回拨重复时刻的二选一选择：默认第一次（first）；非歧义时刻为 null */
+  localTimeDisambiguation?: 'first' | 'second' | null;
 };
 
 export function createDefaultAstrologyFormData(): AstrologyFormData {
@@ -34,5 +36,6 @@ export function createDefaultAstrologyFormData(): AstrologyFormData {
     birthTime: { hour: '', minute: '' },
     approximateSlot: '',
     location: { name: '', lat: null, lon: null, timezone: null },
+    localTimeDisambiguation: null,
   };
 }

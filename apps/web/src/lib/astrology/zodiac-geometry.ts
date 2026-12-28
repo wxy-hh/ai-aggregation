@@ -26,7 +26,7 @@ export function signOfLongitude(lon: number): ZodiacSign {
   return SIGN_ORDER[Math.floor((((lon % 360) + 360) % 360) / 30) % 12];
 }
 
-/** 黄经 → 星座内度数（0-30） */
+/** 黄经 → 星座内度数（[0, 30)，防浮点取模出现 30） */
 export function degreeInSign(lon: number): number {
   return ((lon % 30) + 30) % 30;
 }
@@ -143,13 +143,13 @@ export function deriveAspectFactsFromRanges(ranges: AspectRange[]): AspectFact[]
 
 /**
  * 区间落点稳定性（约时档专用）：
- * - 星座在整个区间内不变，且星座内整度数（四舍五入）不变 → stable（展示整度数单值）
- * - 星座不变但整度数跨边界 → signOnly（只展示星座）
+ * - 星座在整个区间内不变，且星座内整度桶（Math.floor 向下取整，区间跨度须落在同一整度桶内）不变 → stable
+ * - 星座不变但整度桶跨边界 → signOnly（只展示星座）
  * - 星座本身跨座 → unstable（整颗隐藏）
- * 未知档不套用该函数：未知档不展示任何度数（见 chart-engine 注释）。
+ * 未知档不套用该函数展示度数：未知档不展示任何度数（见 chart-engine 注释）。
  */
 export function placementStability(range: LongitudeRange): PlacementStability {
   if (signOfLongitude(range.min) !== signOfLongitude(range.max)) return 'unstable';
-  if (Math.round(degreeInSign(range.min)) !== Math.round(degreeInSign(range.max))) return 'signOnly';
+  if (Math.floor(degreeInSign(range.min)) !== Math.floor(degreeInSign(range.max))) return 'signOnly';
   return 'stable';
 }

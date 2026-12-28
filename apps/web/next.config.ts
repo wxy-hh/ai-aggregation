@@ -1,6 +1,5 @@
 import type { NextConfig } from 'next';
 // 该包无官方类型定义，构建期仅作为 webpack 插件使用
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-expect-error 缺少类型声明
 import { PrismaPlugin } from '@prisma/nextjs-monorepo-workaround-plugin';
 
@@ -26,13 +25,16 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   transpilePackages: ['@repo/shared', '@repo/logger', '@repo/redis'],
   // 避免 Next 打包 Prisma 与原生模块，确保 Query Engine 原生二进制在 Vercel 运行时可用
-  serverExternalPackages: ['@prisma/client', 'prisma'],
+  serverExternalPackages: ['@prisma/client', 'prisma', '@astrologer/ephemera'],
   // monorepo + pnpm 下把 Prisma 引擎二进制纳入 Vercel 文件追踪
   outputFileTracingIncludes: {
     '/**': [
       '../../node_modules/.pnpm/@prisma+client@*/node_modules/.prisma/client/**/*',
       '../../node_modules/.pnpm/@prisma+client@*/node_modules/@prisma/client/**/*',
       '../../node_modules/.prisma/client/**/*',
+      '../../node_modules/.pnpm/@astrologer+ephemera@*/node_modules/@astrologer/ephemera/wasm/**/*',
+      '../../node_modules/.pnpm/@astrologer+ephemera@*/node_modules/@astrologer/ephemera/*.mjs',
+      '../../node_modules/.pnpm/@astrologer+ephemera@*/node_modules/@astrologer/ephemera/package.json',
     ],
   },
   experimental: {

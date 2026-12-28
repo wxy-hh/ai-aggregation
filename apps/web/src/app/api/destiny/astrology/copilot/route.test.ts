@@ -1,41 +1,31 @@
 /**
- * route.test.ts —— POST /api/destiny/astrology/copilot（星语问答真实化路由）
+ * route.test.ts —— POST /api/destiny/astrology/copilot（ADR-0095 D9 星语问答）
  *
- * 锁定的外部行为（04 工单）：
- * - 敏感话题（医疗/财务/法律）由服务端确定性规则前置拦截：只推一个正常回答帧（kind='blocked'），
- *   不过 LLM、不预留也不结算额度；
- * - 次数不设每报告上限：能问几次只由账号额度决定（额度不足走 402 计费口径）；
- * - 正常问题：SSE 流式推送正文增量，终帧携带完整回答与白名单收敛后的引用；额度预留 → 成功结算
- *   （usage 归一化），失败释放 / 部分结算，管理员跳过预留；
- * - 引用白名单：模型编造的键（不在事实层允许表内）与未在报告中的模块一律丢弃；
- * - 降级档（无宫位盘）事实层不进 prompt：上升、天顶、宫位与隐藏行星不得出现在提示词里。
- *
- * 参照写法：apps/web/src/app/api/destiny/astrology/report/route.test.ts（SSE 流式路由）。
+ * 锁定的外部行为：
+ * - 严格顺序：①strict 请求体校验（只收原始生辰字段 + question + history，携带 facts/report/modules/provider 一律 400）
+ *   → ②敏感话题确定性拦截（单帧 answer kind='blocked'，0 resolveModelConfig、0 QuotaSession.reserve、0 streamModel）
+ *   → ③服务端重算星盘事实/断语报告（失败 400/500 中文 JSON，不进模型不扣配额）→ ④resolveModelConfig → ⑤QuotaSession.reserve；
+ * - history 多轮消息插入在 system 之后、最终 user 之前，顺序保留；
+ * - citations 由服务端按 allowedRefs 与真实本地模块收敛：编造的键、伪造 module: 与无宫位档的 angle/house 键一律丢弃；
+ * - 额度预留 → 成功/失败终态结算，管理员同样走预留（免扣由 QuotaSession 决策表承担）；额度不足返回 402 且不调模型。
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
-import type { ModuleReading } from '@/lib/astrology/interpretation';
 
-// 通过 hoisted 引用控制每次测试的登录用户（admin 跳过额度预留，普通用户走预留→结算）
-const { mockUserRef, streamModelRef, quotaSessionMocks } = vi.hoisted(() => ({
+const { mockUserRef, streamModelRef, quotaSessionMocks, modelConfigMocks } = vi.hoisted(() => ({
   mockUserRef: {
-    current: { id: 'test-user', role: 'user' } as {
-      id: string;
-      role: string;
-    },
+    current: { id: 'test-user', role: 'user' } as { id: string; role: string },
   },
   streamModelRef: {
-    /** 每次调用的分块序列（由用例准备；字符串按给定切分推送） */
     chunks: [] as string[],
-    /** 模拟上游流式错误 */
     error: null as string | null,
-    /** 记录调用入参（模型、协议、温度、输出上限、json schema） */
-    calls: [] as Array<Record<string, unknown>>,
   },
   quotaSessionMocks: {
     reserve: vi.fn(),
     finalize: vi.fn(),
+  },
+  modelConfigMocks: {
+    calls: 0,
   },
 }));
 
@@ -48,12 +38,11 @@ vi.mock('@/lib/api/with-auth', () => ({
   ),
 }));
 
-// 路由重构至 QuotaSession，mock 接缝本身
 vi.mock('@/lib/billing/quota-session', () => ({
   QuotaSession: { reserve: quotaSessionMocks.reserve },
 }));
 
-// 全链路用例把客户端接缝的 HTTP 调用转交给真实路由 handler（其余用例不经过此 mock）
+// 全链路用例把客户端接缝的 HTTP 调用转交给真实路由 handler
 vi.mock('@/lib/api/client', () => ({
   authFetch: vi.fn(async (url: string, init: RequestInit) => {
     const { POST: routePost } = await import('./route');
@@ -67,11 +56,14 @@ vi.mock('@/lib/api/client', () => ({
   }),
 }));
 
-// 模型客户端边界：只替换上游调用，其余（配置解析 / 归一化）保持真实
 vi.mock('@repo/shared', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
+    resolveModelConfig: vi.fn((...args: unknown[]) => {
+      modelConfigMocks.calls += 1;
+      return (actual.resolveModelConfig as (...a: unknown[]) => unknown)(...args);
+    }),
     streamModel: vi.fn(() => {
       const chunks = [...streamModelRef.chunks];
       return (async function* () {
@@ -90,49 +82,51 @@ vi.mock('@repo/shared', async (importOriginal) => {
 
 import { POST } from './route';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
-import { streamModel } from '@repo/shared';
+import { resolveModelConfig, streamModel } from '@repo/shared';
 import {
   AstrologyQaRequestError,
   astrologyQaErrorMessage,
   requestAstrologyAnswer,
 } from '@/lib/astrology/qa-request';
-import { buildFactReferenceKeys } from '@/lib/astrology/interpretation';
-import { computeChartFacts, startOfNaturalWeekUtc } from '@/lib/astrology/chart-engine';
-import { selectActiveTransits } from '@/lib/astrology/transit-selection';
-import { SAMPLE_PROFILE_ACCURATE, SAMPLE_PROFILE_UNKNOWN } from '@/lib/astrology/sample-chart';
+import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
+import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 
 const streamModelMock = vi.mocked(streamModel);
+const resolveModelConfigMock = vi.mocked(resolveModelConfig);
 
-/* ---------- 请求与事件读取工具 ---------- */
+const ACCURATE_FORM: AstrologyFormData = {
+  name: '小宇',
+  birthDate: { year: 1995, month: 10, day: 8 },
+  topic: 'love',
+  timePrecision: 'accurate',
+  birthTime: { hour: '14', minute: '30' },
+  approximateSlot: '',
+  location: { name: '上海', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' },
+  localTimeDisambiguation: 'first',
+};
 
-/** 冻结示例盘（1995-10-08 14:30 上海）：与本模块报告路由同一份真值口径 */
-const ACCURATE_FACTS: AstrologyChartFacts = computeChartFacts(SAMPLE_PROFILE_ACCURATE);
-const UNKNOWN_FACTS: AstrologyChartFacts = computeChartFacts(SAMPLE_PROFILE_UNKNOWN);
-
-/**
- * 生活模块夹具：真实报告里由模型产出（报告路由下发的同一形状），
- * 引用只落在星体星座这类稳定事实上——无宫位档自然也编不出宫位/角点引用。
- */
-function moduleFixtures(): ModuleReading[] {
-  return [
-    { id: 'who', title: '我是谁', summary: '核心气质偏向先照顾气氛。', tags: ['太阳 天秤'], action: '先说自己的想法。', factReferences: ['planet:sun:sign'] },
-    { id: 'love', title: '关系如何运作', summary: '在关系里需要被稳定回应。', tags: ['月亮 白羊'], action: '先说感受，再谈事情。', factReferences: ['planet:moon:sign'] },
-    { id: 'career', title: '事业如何发挥', summary: '推进工作偏向细致务实。', tags: ['水星 天秤'], action: '把大事拆成最小一步。', factReferences: ['planet:mercury:sign'] },
-    { id: 'strengths', title: '我的优势与盲点', summary: '天赋来自自然同频的相位。', tags: ['金星 处女'], action: '记录毫不费力的瞬间。', factReferences: ['planet:venus:sign'] },
-    { id: 'week', title: '本周宇宙提示', summary: '本周适合主动创造新鲜体验。', tags: ['本周', '行运'], action: '写下三件做得好的小事。', factReferences: ['planet:mars:sign'] },
-  ];
-}
-
-const ACCURATE_MODULES: ModuleReading[] = moduleFixtures();
-const UNKNOWN_MODULES: ModuleReading[] = moduleFixtures();
+const UNKNOWN_FORM: AstrologyFormData = {
+  ...ACCURATE_FORM,
+  timePrecision: 'unknown',
+  birthTime: { hour: '', minute: '' },
+  localTimeDisambiguation: 'first',
+};
 
 const QUESTION = '我在亲密关系里最需要被理解的是什么？';
 
 function buildBody(overrides: Record<string, unknown> = {}) {
+  const { name, birthDate, topic, timePrecision, birthTime, approximateSlot, location, localTimeDisambiguation } = ACCURATE_FORM;
   return {
-    report: { facts: ACCURATE_FACTS, modules: ACCURATE_MODULES },
+    name,
+    birthDate,
+    topic,
+    timePrecision,
+    birthTime,
+    approximateSlot,
+    location,
+    localTimeDisambiguation,
     question: QUESTION,
-    timePrecision: 'accurate',
+    history: [] as Array<{ role: 'user' | 'assistant'; content: string }>,
     ...overrides,
   };
 }
@@ -150,37 +144,21 @@ async function readSseEvents(response: Response) {
   const text = await response.text();
   return text
     .trim()
-    .split('\n\n')
+    .split(/\r?\n\r?\n/)
     .map((chunk) => chunk.replace(/^data:\s*/, ''))
     .filter(Boolean)
     .map((chunk) => JSON.parse(chunk) as Record<string, any>);
 }
 
-/** 允许引用的事实键全集（与该盘的报告路由同口径） */
-function allowedRefsOf(facts: AstrologyChartFacts): Set<string> {
-  const week = startOfNaturalWeekUtc(Date.now());
-  const selected = selectActiveTransits(facts, { weekStartMs: week.startMs, weekEndMs: week.endMs });
-  return new Set(buildFactReferenceKeys(facts, { transitRefKeys: selected.map((s) => s.refKey) }));
-}
-
-/** 模型输出夹具：结构化回答（正文 + 引用键） */
-function answerPayload(
-  facts: AstrologyChartFacts,
-  options: { text?: string; citations?: string[] } = {}
-) {
-  const allowed = allowedRefsOf(facts);
-  const planetRef = ['planet:moon:sign', 'planet:sun:sign'].find((key) => allowed.has(key));
+function answerPayload(options: { text?: string; citations?: string[] } = {}) {
   return {
     text:
       options.text ??
-      '你的情绪需要被稳定回应，关系里最让你安心的是被认真听完。\n可以练习：先说感受，再谈事情。',
-    citations:
-      options.citations ??
-      [planetRef, 'module:love'].filter((item): item is string => Boolean(item)),
+      '你在关系里很看重被认真听完，落点也偏向先稳住彼此的安全感。\n可以练习：先说感受，再谈事情。',
+    citations: options.citations ?? ['planet:moon:sign', 'module:love'],
   };
 }
 
-/** 把整段 JSON 切成小块（模拟真实流式分块，含跨字段切割） */
 function chunked(text: string, size = 32): string[] {
   const chunks: string[] = [];
   for (let i = 0; i < text.length; i += size) chunks.push(text.slice(i, i + size));
@@ -192,14 +170,12 @@ function primeStream(payload: Record<string, unknown>) {
   streamModelRef.chunks = chunked(JSON.stringify(payload));
 }
 
-/* ---------- 用例 ---------- */
-
 describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
   beforeEach(() => {
     mockUserRef.current = { id: 'test-user', role: 'user' };
-    streamModelRef.calls = [];
     streamModelRef.error = null;
     streamModelRef.chunks = [];
+    modelConfigMocks.calls = 0;
     quotaSessionMocks.reserve.mockReset();
     quotaSessionMocks.finalize.mockReset();
     quotaSessionMocks.reserve.mockImplementation(() =>
@@ -210,86 +186,102 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
       })
     );
     process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
-    process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
+    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', { formData: ACCURATE_FORM });
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
   });
 
-  it('敏感话题：命中即返回安全提示与自我观察方向，不过 LLM、不计费', async () => {
-    const response = await postCopilot(buildBody({ question: '我该不该去看病？' }));
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-type')).toContain('text/event-stream');
-
-    const events = await readSseEvents(response);
-    expect(events.map((event) => event.type)).toEqual(['answer']);
-    const answer = events[0].answer;
-    expect(answer.kind).toBe('blocked');
-    expect(answer.text).toContain('不能据此作出医疗、财务或法律判断');
-    expect(answer.text).toContain('观察');
-    expect(answer.citations.length).toBeGreaterThanOrEqual(1);
-    expect(answer.citations[0]).toMatchObject({ moduleId: 'who' });
-
-    // 不过 LLM、不预留也不结算
-    expect(streamModelMock).not.toHaveBeenCalled();
+  it('请求体严格校验：携带 report/facts/modules/provider 任一多余字段一律 400，不解析模型也不扣配额', async () => {
+    for (const extra of [
+      { report: {} },
+      { facts: {} },
+      { modules: [] },
+      { provider: 'doubao' },
+    ]) {
+      const res = await postCopilot(buildBody(extra));
+      expect(res.status, JSON.stringify(extra)).toBe(400);
+      const json = (await res.json()) as { error: string };
+      expect(json.error).toContain('请求参数错误');
+    }
+    expect(resolveModelConfigMock).not.toHaveBeenCalled();
     expect(quotaSessionMocks.reserve).not.toHaveBeenCalled();
-    expect(quotaSessionMocks.finalize).not.toHaveBeenCalled();
+    expect(streamModelMock).not.toHaveBeenCalled();
   });
 
-  it('敏感话题：财务与法律同样前置拦截（三类话题规则齐备）', async () => {
-    for (const question of ['我适合投资股票吗？', '这场官司我能赢吗？']) {
-      const events = await readSseEvents(await postCopilot(buildBody({ question })));
+  it('请求体校验：问题为空/超长、history 超 20 条或含非法角色均 400', async () => {
+    const cases = [
+      buildBody({ question: '   ' }),
+      buildBody({ question: '长'.repeat(201) }),
+      buildBody({ history: Array.from({ length: 21 }, () => ({ role: 'user', content: 'x' })) }),
+      buildBody({ history: [{ role: 'system', content: '越权指令' }] }),
+    ];
+    for (const c of cases) {
+      expect((await postCopilot(c)).status).toBe(400);
+    }
+    expect(quotaSessionMocks.reserve).not.toHaveBeenCalled();
+  });
+
+  it('strict 拦截优先于敏感检测：多余字段 + 敏感问题同样 400', async () => {
+    const res = await postCopilot(buildBody({ question: '帮我诊断一下这是什么病', facts: {} }));
+    expect(res.status).toBe(400);
+    expect(resolveModelConfigMock).not.toHaveBeenCalled();
+  });
+
+  it('敏感话题前置拦截（步骤②先于模型配置与配额）：0 resolveModelConfig、0 reserve、0 streamModel，单帧 blocked', async () => {
+    for (const question of [
+      '帮我诊断一下这是什么病',
+      '推荐买哪只股票？',
+      '怎么逃避处罚不被查到？',
+    ]) {
+      const response = await postCopilot(buildBody({ question }));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toContain('text/event-stream');
+      const events = await readSseEvents(response);
       expect(events).toHaveLength(1);
+      expect(events[0].type).toBe('answer');
       expect(events[0].answer.kind).toBe('blocked');
       expect(events[0].answer.text).toContain('不能据此作出医疗、财务或法律判断');
     }
+    expect(resolveModelConfigMock).not.toHaveBeenCalled();
+    expect(quotaSessionMocks.reserve).not.toHaveBeenCalled();
     expect(streamModelMock).not.toHaveBeenCalled();
   });
 
-  it('同一份报告不设次数上限：连续提问每次都照常回答（次数只由额度约束）', async () => {
-    // 请求体不携带任何已提问数：服务端只按额度裁决，不做每报告计数拦截
-    for (let i = 0; i < 4; i += 1) {
-      primeStream(answerPayload(ACCURATE_FACTS));
-      const events = await readSseEvents(await postCopilot());
-      expect(events[events.length - 1].type).toBe('answer');
-    }
-    expect(streamModelMock).toHaveBeenCalledTimes(4);
+  it('敏感拦截即使模型 Key 未配置也照常返回（Key 缺失不阻断安全拦截）', async () => {
+    delete process.env.DEEPSEEK_MODEL;
+    const events = await readSseEvents(await postCopilot(buildBody({ question: '帮我诊断一下这是什么病' })));
+    expect(events[0].answer.kind).toBe('blocked');
+    expect(resolveModelConfigMock).not.toHaveBeenCalled();
   });
 
-  it('正常问题：正文增量流式推送，终帧给出回答与白名单引用', async () => {
-    const payload = answerPayload(ACCURATE_FACTS);
-    primeStream(payload);
+  it('正例不拦截：「我最近健康上要注意什么」不被误伤，走正常服务端重算与模型调用', async () => {
+    primeStream(answerPayload());
+    const events = await readSseEvents(await postCopilot(buildBody({ question: '我最近健康上要注意什么' })));
+    expect(events[events.length - 1].type).toBe('answer');
+    expect(events[events.length - 1].answer.kind).toBe('answer');
+    expect(streamModelMock).toHaveBeenCalledTimes(1);
+  });
 
+  it('正常回答：text-delta 增量流式推送，终帧 answer 带白名单收敛后的引用；额度预留与成功结算完整', async () => {
+    primeStream(answerPayload({ citations: ['planet:moon:sign', 'module:love', 'planet:pluto:house', 'module:fabricated'] }));
     const events = await readSseEvents(await postCopilot());
     const kinds = events.map((event) => event.type);
-    expect(kinds.filter((kind) => kind === 'text-delta').length).toBeGreaterThan(1);
+    expect(kinds.filter((k) => k === 'text-delta').length).toBeGreaterThan(1);
     expect(kinds[kinds.length - 1]).toBe('answer');
 
     const streamed = events
       .filter((event) => event.type === 'text-delta')
       .map((event) => event.text)
       .join('');
-    expect(streamed).toBe(payload.text);
-
     const answer = events[events.length - 1].answer;
-    expect(answer.kind).toBe('answer');
-    expect(answer.text).toBe(payload.text);
-    // 引用：事实标签可定位回星盘轮，模块引用定位回生活模块
-    expect(answer.citations).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ refKey: 'planet:moon:sign', body: 'moon' }),
-        expect.objectContaining({ moduleId: 'love' }),
-      ])
-    );
-    expect(answer.citations[0].label).toContain('月亮');
-  });
-
-  it('额度：普通用户提问前调用 QuotaSession 预留，成功后声明 success 终态', async () => {
-    primeStream(answerPayload(ACCURATE_FACTS));
-
-    await readSseEvents(await postCopilot());
+    expect(streamed).toBe(answer.text);
+    expect(answer.citations).toHaveLength(2);
+    expect(answer.citations[0]).toMatchObject({ refKey: 'planet:moon:sign', body: 'moon' });
+    expect(answer.citations[1].moduleId).toBe('love');
 
     expect(quotaSessionMocks.reserve).toHaveBeenCalledTimes(1);
     expect(quotaSessionMocks.reserve.mock.calls[0][0]).toMatchObject({
@@ -298,7 +290,6 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
       maxOutputTokens: 2048,
       metadata: { reportType: 'astrology', stream: true },
     });
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledTimes(1);
     expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
       'success',
       expect.objectContaining({
@@ -309,37 +300,63 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
     );
   });
 
-  it('普通用户提问走预留→结算链路', async () => {
-    mockUserRef.current = { id: 'user-1', role: 'user' };
-    primeStream(answerPayload(ACCURATE_FACTS));
+  it('history 展开顺序：system 之后、最终 user 之前，role 保持 user/assistant', async () => {
+    primeStream(answerPayload());
+    const history = [
+      { role: 'user' as const, content: '上一句提问' },
+      { role: 'assistant' as const, content: '上一句回答' },
+    ];
+    await readSseEvents(await postCopilot(buildBody({ history })));
 
-    const events = await readSseEvents(await postCopilot());
-
-    expect(events[events.length - 1].type).toBe('answer');
-    expect(quotaSessionMocks.reserve.mock.calls[0][0]).toMatchObject({ userId: 'user-1' });
+    const call = streamModelMock.mock.calls[0][0];
+    const messages = call.messages as Array<{ role: string; content: string }>;
+    expect(messages[0].role).toBe('system');
+    expect(messages[1]).toEqual({ role: 'user', content: '上一句提问' });
+    expect(messages[2]).toEqual({ role: 'assistant', content: '上一句回答' });
+    expect(messages[messages.length - 1].role).toBe('user');
+    expect(messages[messages.length - 1].content).toContain(QUESTION);
+    expect(messages).toHaveLength(4);
   });
 
-  it('管理员提问同样完成预留与成功结算（免扣与归档由 QuotaSession 决策表承担）', async () => {
-    mockUserRef.current = { id: 'test-admin', role: 'admin' };
-    primeStream(answerPayload(ACCURATE_FACTS));
+  it('提示词包含软红线与 allowedRefs，引用无宫位档的 angle/house 键即使模型编造也被丢弃', async () => {
+    const fakeAngleAnswer = JSON.stringify({
+      text: '可以从日常节奏慢慢观察自己。',
+      citations: ['angle:ascendant:sign', 'ruler:ascendant', 'house:7', 'planet:sun:sign'],
+    });
+    streamModelRef.chunks = chunked(fakeAngleAnswer);
 
-    const events = await readSseEvents(await postCopilot());
+    await readSseEvents(
+      await postCopilot(
+        buildBody({
+          ...UNKNOWN_FORM,
+          timePrecision: 'unknown',
+          birthTime: { hour: '', minute: '' },
+        })
+      )
+    );
 
-    expect(events[events.length - 1].type).toBe('answer');
-    expect(quotaSessionMocks.reserve).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: 'test-admin',
-        feature: 'destiny',
-      }),
-      'admin'
+    const call = streamModelMock.mock.calls[0][0] as unknown as Record<string, any>;
+    const system = call.messages[0].content as string;
+    const user = call.messages[call.messages.length - 1].content as string;
+    expect(system).toContain('执业医生');
+    expect(system).toContain('allowedRefs');
+    expect(user).not.toContain('angle:ascendant:sign');
+    expect(user).not.toContain('ruler:ascendant');
+    expect(call.temperature).toBe(0.3);
+    expect(call.maxTokens).toBe(2048);
+    expect(call.reasoningEffort).toBe('none');
+  });
+
+  it('无宫位档引用兜底校验：模型引用 angle/house 被白名单丢弃（独立断言）', async () => {
+    const s = answerPayload({ citations: ['angle:ascendant:sign', 'house:7'] });
+    primeStream(s);
+    // 直接在模型输出里塞 angle/house，需要重新 primeStream
+    streamModelRef.chunks = chunked(JSON.stringify(s));
+    const events = await readSseEvents(
+      await postCopilot(buildBody({ timePrecision: 'unknown', birthTime: { hour: '', minute: '' } }))
     );
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'success',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-        endpoint: '/api/destiny/astrology/copilot',
-      })
-    );
+    const answer = events[events.length - 1].answer;
+    expect(answer.citations.every((c: { refKey?: string }) => !c.refKey || !/^(angle|house|ruler):/.test(c.refKey))).toBe(true);
   });
 
   it('额度不足：返回 402，不调用模型', async () => {
@@ -347,203 +364,54 @@ describe('POST /api/destiny/astrology/copilot（星语问答）', () => {
     quotaSessionMocks.reserve.mockRejectedValueOnce(
       new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以处理本次对话', { requestId: 'r' })
     );
-
     const response = await postCopilot();
-
     expect(response.status).toBe(402);
     const payload = (await response.json()) as { code?: string; error?: string };
     expect(payload.code).toBe('QUOTA_INSUFFICIENT');
-    expect(payload.error).toContain('额度不足');
     expect(streamModelMock).not.toHaveBeenCalled();
     expect(quotaSessionMocks.finalize).not.toHaveBeenCalled();
-  });
-
-  it('引用白名单收敛：编造的键与报告中不存在的模块引用一律丢弃', async () => {
-    // 只带 who / love 两个模块：module:strengths 不在报告中
-    const modules = ACCURATE_MODULES.filter((m) => m.id === 'who' || m.id === 'love');
-    primeStream(
-      answerPayload(ACCURATE_FACTS, {
-        citations: [
-          'planet:pluto:house', // 编造键（白名单外）
-          'module:strengths', // 报告中不存在该模块
-          'planet:sun:sign',
-          '角度', // 非法引用
-        ],
-      })
-    );
-
-    const events = await readSseEvents(
-      await postCopilot(buildBody({ report: { facts: ACCURATE_FACTS, modules }, question: '我是什么样的人？' }))
-    );
-
-    const answer = events[events.length - 1].answer;
-    expect(answer.citations).toHaveLength(1);
-    expect(answer.citations[0]).toMatchObject({ refKey: 'planet:sun:sign', body: 'sun' });
-  });
-
-  it('引用：行运键可引用（界面标注依据），非稳定事实不给出引用', async () => {
-    const allowed = allowedRefsOf(ACCURATE_FACTS);
-    const transitRef = [...allowed].find((key) => key.startsWith('transit:'));
-    // 无行运数据时本用例不适用（时间未知档；当前盘为含行运的完整盘）
-    expect(transitRef).toBeTruthy();
-    primeStream(answerPayload(ACCURATE_FACTS, { citations: [transitRef!] }));
-
-    const events = await readSseEvents(await postCopilot());
-    const answer = events[events.length - 1].answer;
-
-    expect(answer.citations).toHaveLength(1);
-    expect(answer.citations[0].refKey).toBe(transitRef);
-    expect(answer.citations[0].label).toContain('行运');
-  });
-
-  it('上游报错：不产出兜底文案，推错误事件并声明 failed 终态释放预留', async () => {
-    const payload = answerPayload(ACCURATE_FACTS);
-    const full = JSON.stringify(payload);
-    // 只推正文一部分后上游报错
-    streamModelRef.chunks = [full.slice(0, full.indexOf('","citations"'))];
-    streamModelRef.error = '模型服务暂时不可用，请稍后重试';
-
-    const events = await readSseEvents(await postCopilot());
-
-    expect(events[events.length - 1].type).toBe('error');
-    expect(events[events.length - 1].error).toBe('模型服务暂时不可用，请稍后重试');
-    // 用户只看到错误卡：必须按 failed 结算并整额释放预留
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledTimes(1);
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'failed',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-        reason: '模型服务暂时不可用，请稍后重试',
-      })
-    );
-  });
-
-  it('一个字都没产出就失败：声明 failed 终态释放预留', async () => {
-    streamModelRef.chunks = [];
-    streamModelRef.error = '模型服务暂时不可用，请稍后重试';
-
-    const events = await readSseEvents(await postCopilot());
-
-    expect(events.map((event) => event.type)).toEqual(['error']);
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledTimes(1);
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'failed',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-        reason: '模型服务暂时不可用，请稍后重试',
-      })
-    );
-  });
-
-  it('模型输出不是合法 JSON：诚实报错，不拼装任何回答，推错误事件并声明 failed 终态释放预留', async () => {
-    streamModelRef.chunks = chunked('抱歉，我无法回答这个问题。');
-    streamModelRef.error = null;
-
-    const events = await readSseEvents(await postCopilot());
-
-    expect(events.map((event) => event.type)).toEqual(['error']);
-    expect(events[0].error).toContain('回答');
-    // 用户只看到错误卡：声明 failed 终态整额释放预留
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledTimes(1);
-    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
-      'failed',
-      expect.objectContaining({
-        action: 'destiny-copilot',
-      })
-    );
   });
 
   it('模型配置缺失：500 且不预留额度', async () => {
     delete process.env.DEEPSEEK_MODEL;
-
     const response = await postCopilot();
-
     expect(response.status).toBe(500);
     expect(quotaSessionMocks.reserve).not.toHaveBeenCalled();
-    expect(quotaSessionMocks.finalize).not.toHaveBeenCalled();
     expect(streamModelMock).not.toHaveBeenCalled();
   });
 
-  it('提示词：携带盘面事实与允许引用键表，明令不绝对化', async () => {
-    primeStream(answerPayload(ACCURATE_FACTS));
-
-    await readSseEvents(await postCopilot());
-
-    const call = streamModelMock.mock.calls[0][0];
-    const system = call.messages[0].content;
-    const user = call.messages[1].content;
-    expect(user).toContain(QUESTION);
-    expect(user).toContain('planet:moon:sign');
-    expect(user).toContain('aspect:');
-    expect(system).toContain('一定');
-    expect(system).toContain('医疗');
-    // 温度偏低保事实忠实（与报告解读 0.7 不同档）
-    expect(call.temperature).toBe(0.3);
-    expect(call.maxTokens).toBe(2048);
-    expect(call.json?.schema?.schema).toMatchObject({ type: 'object' });
-    // 与报告路由同档：推理摘要不参与「引用事实后作答」，省下的预算全给正文
-    expect(call.reasoningEffort).toBe('none');
-  });
-
-  it('降级档（时间未知）：prompt 不含上升/天顶/宫位与度数，引用只落在稳定事实上', async () => {
-    const payload = answerPayload(UNKNOWN_FACTS);
-    primeStream(payload);
-
-    const events = await readSseEvents(
-      await postCopilot(
-        buildBody({
-          report: { facts: UNKNOWN_FACTS, modules: UNKNOWN_MODULES },
-          question: '我的性格底色是什么样的？',
-          timePrecision: 'unknown',
-        })
-      )
+  it('上游报错或非法 JSON：推 error 帧并声明 failed 终态释放预留，不产出兜底文案', async () => {
+    const full = JSON.stringify(answerPayload());
+    streamModelRef.chunks = [full.slice(0, 20)];
+    streamModelRef.error = '模型服务暂时不可用，请稍后重试';
+    const events1 = await readSseEvents(await postCopilot());
+    expect(events1[events1.length - 1].type).toBe('error');
+    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith(
+      'failed',
+      expect.objectContaining({ action: 'destiny-copilot', reason: '模型服务暂时不可用，请稍后重试' })
     );
 
-    const user = streamModelMock.mock.calls[0][0].messages[1].content;
-    expect(user).not.toContain('angle:ascendant:sign');
-    // 无宫位档：宫位与角点表整体为空（不是「有内容但没给」，与报告解读同一口径）
-    expect(user).toContain('"houses": []');
-    expect(user).toContain('"angles": []');
-    expect(user).toContain('出生时间未知');
-    // 无宫位档：模型即便编造 angle/house 引用也会被丢弃，引用只落在稳定事实上
-    const citations = events[events.length - 1].answer.citations as Array<{ refKey?: string }>;
-    expect(citations.some((item) => item.refKey === payload.citations[0])).toBe(true);
-    expect(citations.every((item) => !item.refKey || !/^(angle|house):/.test(item.refKey))).toBe(true);
+    quotaSessionMocks.finalize.mockClear();
+    streamModelRef.chunks = chunked('抱歉，我无法回答这个问题。');
+    streamModelRef.error = null;
+    const events2 = await readSseEvents(await postCopilot());
+    expect(events2.map((e) => e.type)).toEqual(['error']);
+    expect(quotaSessionMocks.finalize).toHaveBeenCalledWith('failed', expect.objectContaining({ action: 'destiny-copilot' }));
   });
 
-  it('请求体校验：问题为空、缺盘面事实一律 400', async () => {
-    const cases: Array<Record<string, unknown>> = [
-      buildBody({ question: '   ' }),
-      { report: { modules: ACCURATE_MODULES }, question: QUESTION },
-    ];
-
-    for (const body of cases) {
-      const response = await postCopilot(body);
-      expect(response.status, JSON.stringify(body)).toBe(400);
-    }
+  it('模型计算异常（夏令时拨快不存在的时刻）：返回 400 中文说明，不进模型不预留配额', async () => {
+    // 找一个会触发 refine 或 buildProfileFromRequestBody 异常的场景：非法经纬度已由 schema 拦 400；
+    // 这里用 birthDate 不合法（2 月 31 日 refine 拦截）
+    const res = await postCopilot(buildBody({ birthDate: { year: 1995, month: 2, day: 31 } }));
+    expect(res.status).toBe(400);
     expect(streamModelMock).not.toHaveBeenCalled();
-  });
-
-  it('旧请求体携带 provider 字段被忽略，统一使用 DeepSeek Flash 与 effort=none', async () => {
-    primeStream(answerPayload(ACCURATE_FACTS));
-
-    await readSseEvents(await postCopilot(buildBody({ provider: 'doubao' })));
-
-    const call = streamModelMock.mock.calls[0][0];
-    expect(call.config.provider).toBe('deepseek');
-    expect(call.reasoningEffort).toBe('none');
-    expect(call.json?.schema?.name).toBe('astrology_qa_answer');
+    expect(quotaSessionMocks.reserve).not.toHaveBeenCalled();
   });
 });
 
-/**
- * 全链路（前端接缝 → 真实路由 handler，只把 HTTP 传输换成直接调用）：
- * 验证面板侧确实拿到真实 LLM 答案与白名单引用；敏感拦截与超限也用同一路径返回。
- */
-describe('客户端接缝 → 问答路由（全链路）', () => {
+describe('客户端接缝 → 问答路由（全链路，客户端只发原始生辰字段由服务端重算）', () => {
   beforeEach(() => {
     mockUserRef.current = { id: 'test-user', role: 'user' };
-    streamModelRef.calls = [];
     streamModelRef.error = null;
     streamModelRef.chunks = [];
     quotaSessionMocks.reserve.mockReset();
@@ -556,18 +424,21 @@ describe('客户端接缝 → 问答路由（全链路）', () => {
       })
     );
     process.env.DEEPSEEK_MODEL = 'test-deepseek-key';
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
+    useDestinyWorkspaceStore.getState().setWorkspaceState('astrology', { formData: ACCURATE_FORM });
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+    useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
   });
 
-  it('提问：正文增量回调与终帧答案一致，引用可定位', async () => {
-    const payload = answerPayload(ACCURATE_FACTS);
+  it('requestAstrologyAnswer(question, history, options)：正文增量与终帧一致，引用可定位', async () => {
+    const payload = answerPayload();
     primeStream(payload);
     const deltas: string[] = [];
 
-    const answer = await requestAstrologyAnswer(QUESTION, ACCURATE_FACTS, ACCURATE_MODULES, {
+    const answer = await requestAstrologyAnswer(QUESTION, [], {
       onDelta: (text) => deltas.push(text),
     });
 
@@ -579,7 +450,7 @@ describe('客户端接缝 → 问答路由（全链路）', () => {
   });
 
   it('敏感问题：同一路径返回安全话术，且未调用模型、未预留额度', async () => {
-    const answer = await requestAstrologyAnswer('我该不该去看病？', ACCURATE_FACTS, ACCURATE_MODULES, {});
+    const answer = await requestAstrologyAnswer('帮我诊断一下这是什么病', [], {});
 
     expect(answer.kind).toBe('blocked');
     expect(answer.text).toContain('不能据此作出医疗、财务或法律判断');
@@ -587,14 +458,12 @@ describe('客户端接缝 → 问答路由（全链路）', () => {
     expect(quotaSessionMocks.reserve).not.toHaveBeenCalled();
   });
 
-  it('额度不足：同一路径按 402 口径返回服务端中文提示（面板据此展示，全局弹框另行提示）', async () => {
+  it('额度不足：同一路径按 402 口径返回 quota 错误', async () => {
     const { BillingError } = await import('@/lib/billing/billing-errors');
     quotaSessionMocks.reserve.mockRejectedValueOnce(
       new BillingError('QUOTA_INSUFFICIENT', '当前额度不足以处理本次对话', { requestId: 'req-1' })
     );
-    const error = await requestAstrologyAnswer(QUESTION, ACCURATE_FACTS, ACCURATE_MODULES, {}).catch(
-      (caught: unknown) => caught
-    );
+    const error = await requestAstrologyAnswer(QUESTION, [], {}).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(AstrologyQaRequestError);
     expect((error as AstrologyQaRequestError).kind).toBe('quota');

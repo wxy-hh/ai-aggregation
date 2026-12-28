@@ -1,7 +1,7 @@
 /**
  * chart-engine-isolation.test.ts —— 客户端包隔离守卫（验收项：星历库不进客户端 bundle）
  *
- * 星历库 circular-natal-horoscope-js 及其依赖 moment / moment-timezone / tz-lookup 只能被
+ * 星历库 @astrologer/ephemera（含 WASM 二进制）只能被
  * 服务端代码引用。本测试从 apps/web/src 下每个 'use client' 文件出发遍历 import 图
  * （含静态 import / export ... from / 动态 import()），一旦触达 chart-engine.ts 或星历库包名即失败，
  * 并在报错里给出完整引用链，便于定位是从哪个组件泄漏出去的。
@@ -16,7 +16,7 @@ const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 
 /** 只允许服务端引用的模块与包 */
 const SERVER_ONLY_MODULES = ['chart-engine.ts'];
-const SERVER_ONLY_PACKAGES = ['circular-natal-horoscope-js', 'moment', 'moment-timezone', 'tz-lookup'];
+const SERVER_ONLY_PACKAGES = ['@astrologer/ephemera'];
 
 const IMPORT_PATTERN =
   /(?:^|[^\w$])(?:import|export)[\s\S]*?from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;

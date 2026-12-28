@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
+import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
 import type { ModuleId, ModuleReading } from '@/lib/astrology/interpretation';
 import { AstrologyQaEntry } from './astrology-qa';
 import { AstrologyShareEntry, isAstrologyShareAvailable } from './astrology-share-entry';
@@ -95,10 +96,10 @@ function MobileCollapse({
 
 export type AstrologyInsightsSectionProps = {
   chartFacts: AstrologyChartFacts;
+  analysis: AstrologyChartAnalysis | null;
   formData: AstrologyFormData;
   headlineReading: { text: string } | null;
   fullHeadline: string;
-  interpretationUnavailable: boolean;
   modulesArrived: boolean;
   modules: ModuleReading[];
   onRecalculate: () => void;
@@ -108,10 +109,10 @@ export type AstrologyInsightsSectionProps = {
 
 export function AstrologyInsightsSection({
   chartFacts,
+  analysis,
   formData,
   headlineReading,
   fullHeadline,
-  interpretationUnavailable,
   modulesArrived,
   modules,
   onRecalculate,
@@ -190,10 +191,10 @@ export function AstrologyInsightsSection({
           </div>
           <p className="mt-2.5 text-xs leading-relaxed text-slate-500 dark:text-night-muted">
             {withHouses
-              ? '当前为含宫位完整盘：行星、十二宫、轴线与主要相位已全部精确校准。'
+              ? '当前为含宫位完整盘：行星、十二宫、四轴与主要相位已全部精确校准。'
               : degradeReason === 'unstable-in-range'
-                ? '约时已降级为无宫位行星盘：上升、天顶与宫位在所选时段内不稳定，仅呈现高稳定事实。'
-                : '当前为无宫位行星盘：呈现整日内稳定的行星星座与主要相位。补充出生时间可解锁上升与十二宫。'}
+                ? '约时按无宫位行星盘呈现：四轴与宫位在所选时段内不稳定，仅呈现高稳定事实。'
+                : '当前为无宫位行星盘：呈现整日内稳定的行星星座与主要相位。补充出生时间可解锁完整四轴与十二宫。'}
           </p>
           <div className="mt-3.5 border-t border-slate-100 pt-3 dark:border-white/[0.08]">
             <button
@@ -208,10 +209,8 @@ export function AstrologyInsightsSection({
         </div>
       </section>
 
-      {/* 2. 分享星语海报（脱敏海报卡预览弹层；主轴缺失时入口与折叠壳一并隐藏。
-             主轴分区未到：同档卡片骨架占位，避免洞察轨在解读到达时整体下移；解读降级：整卡隐藏
-             ——分享卡的主语是主轴金句，没有解读就没有可分享的一句话，不做空入口） */}
-      {interpretationUnavailable ? null : headlineReading === null ? (
+      {/* 2. 分享星语海报（脱敏海报卡预览弹层；主轴缺失时入口与折叠壳一并隐藏） */}
+      {headlineReading === null ? (
         <RailCardSkeleton />
       ) : (
         <MobileCollapse
@@ -228,25 +227,20 @@ export function AstrologyInsightsSection({
         </MobileCollapse>
       )}
 
-      {/* 3. 星语问答（真功能：桌面内联面板 / 移动端底部抽屉，引用可定位）
-          摘要文案不计数：剩余次数由面板内徽章呈现（按账号可用额度折算，不设每报告上限），
-          静态文案不会与状态失配。
-          桌面端展开问答舱后撑满本轨剩余高度：面板底部与左栏要素卡底部齐平（收拢态不撑高，
-          卡片保持内容高度）。折叠壳的两层都要参与伸缩，内容卡才能以 flex-1 吃到剩余高度。
-          模块分区未到：问答只引用已确认的模块事实，先占位骨架（不出「无模块可引用」的假答案）；
-          解读降级：整卡隐藏（模块事实不在，问答无可引用真值） */}
-      {interpretationUnavailable ? null : !modulesArrived ? (
+      {/* 3. AI 星语问答（桌面内联面板 / 移动端底部抽屉，引用可定位；唯一消耗额度的 AI 功能） */}
+      {!modulesArrived ? (
         <RailCardSkeleton />
       ) : (
         <MobileCollapse
-          title="星语问答"
-          hint="AI 解读问答"
+          title="AI 星语问答"
+          hint="按次计费"
           icon={MessageCircleQuestion}
           className="xl:flex xl:min-h-0 xl:flex-1 xl:flex-col"
           bodyClassName="xl:flex xl:min-h-0 xl:flex-1 xl:flex-col"
         >
           <AstrologyQaEntry
             facts={chartFacts}
+            analysis={analysis}
             modules={modules}
             onLocateBody={onLocateBody}
             onLocateModule={onLocateModule}

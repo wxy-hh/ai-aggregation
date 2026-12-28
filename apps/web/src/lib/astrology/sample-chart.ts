@@ -125,7 +125,7 @@ export const SAMPLE_CHART_ANCHOR = {
 export const SAMPLE_CHART_META = {
   generatedBy: 'node scripts/freeze-sample-chart.mjs --write',
   frozenAt: '2026-09-20T00:00:00.000Z',
-  engineVersion: 'astro-engine-1.0.0+chjs1.1.0',
+  engineVersion: 'astro-engine-2.0.0+ephemera1.3.0',
   orbTableVersion: '2026-07-26-v1',
 } as const;
 
@@ -133,9 +133,10 @@ export const SAMPLE_CHART_META = {
 export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
   "zodiacSystem": "tropical",
   "calculatedAt": "2026-09-20T00:00:00.000Z",
-  "engineVersion": "astro-engine-1.0.0+chjs1.1.0",
+  "timezone": "Asia/Shanghai",
+  "engineVersion": "astro-engine-2.0.0+ephemera1.3.0",
   "orbTableVersion": "2026-07-26-v1",
-  "calculationRevision": "astro-7cbb4152",
+  "calculationRevision": "astro-993970c5",
   "transits": [],
   "houseSystem": "placidus",
   "dataCompleteness": "with-houses",
@@ -143,7 +144,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "body": "sun",
       "sign": "libra",
-      "degree": 14.5079,
+      "degree": 14.5086,
       "house": 8,
       "retrograde": false,
       "stability": "stable"
@@ -151,7 +152,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "body": "moon",
       "sign": "aries",
-      "degree": 9.7897,
+      "degree": 9.799,
       "house": 2,
       "retrograde": false,
       "stability": "stable"
@@ -159,7 +160,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "body": "mercury",
       "sign": "libra",
-      "degree": 7.889,
+      "degree": 7.8883,
       "house": 8,
       "retrograde": true,
       "stability": "stable"
@@ -167,7 +168,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "body": "venus",
       "sign": "libra",
-      "degree": 27.4429,
+      "degree": 27.4438,
       "house": 8,
       "retrograde": false,
       "stability": "stable"
@@ -175,7 +176,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "body": "mars",
       "sign": "scorpio",
-      "degree": 21.0816,
+      "degree": 21.0821,
       "house": 9,
       "retrograde": false,
       "stability": "stable"
@@ -215,25 +216,57 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "body": "pluto",
       "sign": "scorpio",
-      "degree": 28.8049,
+      "degree": 28.8052,
       "house": 10,
       "retrograde": false,
       "stability": "stable"
     }
   ],
+  "extraPoints": {
+    "chiron": {
+      "point": "chiron",
+      "longitude": 184.15763973113752,
+      "sign": "libra",
+      "degreeInSign": 4.1576,
+      "house": 8,
+      "retrograde": false,
+      "stability": "stable",
+      "label": "凯龙"
+    },
+    "northNode": {
+      "point": "northNode",
+      "longitude": 206.47028845972204,
+      "sign": "libra",
+      "degreeInSign": 26.4703,
+      "house": 8,
+      "retrograde": true,
+      "stability": "stable",
+      "label": "北交点"
+    },
+    "southNode": {
+      "point": "southNode",
+      "longitude": 26.470288459722042,
+      "sign": "aries",
+      "degreeInSign": 26.4703,
+      "house": 2,
+      "retrograde": true,
+      "stability": "stable",
+      "label": "南交点"
+    }
+  },
   "angles": {
     "ascendant": {
       "point": "ascendant",
       "sign": "aquarius",
-      "degree": 12.1512,
-      "longitude": 312.1512,
+      "degree": 12.1513,
+      "longitude": 312.1513,
       "stability": "stable"
     },
     "midheaven": {
       "point": "midheaven",
       "sign": "scorpio",
-      "degree": 27.6663,
-      "longitude": 237.6663,
+      "degree": 27.6672,
+      "longitude": 237.6672,
       "stability": "stable"
     }
   },
@@ -241,73 +274,73 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
     {
       "number": 1,
       "sign": "aquarius",
-      "cuspDegree": 12.1512,
+      "cuspDegree": 12.1513,
       "stability": "stable"
     },
     {
       "number": 2,
       "sign": "pisces",
-      "cuspDegree": 23.9236,
+      "cuspDegree": 23.9244,
       "stability": "stable"
     },
     {
       "number": 3,
       "sign": "aries",
-      "cuspDegree": 29.8152,
+      "cuspDegree": 29.8223,
       "stability": "stable"
     },
     {
       "number": 4,
       "sign": "taurus",
-      "cuspDegree": 27.6663,
+      "cuspDegree": 27.6672,
       "stability": "stable"
     },
     {
       "number": 5,
       "sign": "gemini",
-      "cuspDegree": 21.2168,
+      "cuspDegree": 21.1711,
       "stability": "stable"
     },
     {
       "number": 6,
       "sign": "cancer",
-      "cuspDegree": 14.4473,
+      "cuspDegree": 14.3891,
       "stability": "stable"
     },
     {
       "number": 7,
       "sign": "leo",
-      "cuspDegree": 12.1512,
+      "cuspDegree": 12.1513,
       "stability": "stable"
     },
     {
       "number": 8,
       "sign": "virgo",
-      "cuspDegree": 23.9236,
+      "cuspDegree": 23.9244,
       "stability": "stable"
     },
     {
       "number": 9,
       "sign": "libra",
-      "cuspDegree": 29.8152,
+      "cuspDegree": 29.8223,
       "stability": "stable"
     },
     {
       "number": 10,
       "sign": "scorpio",
-      "cuspDegree": 27.6663,
+      "cuspDegree": 27.6672,
       "stability": "stable"
     },
     {
       "number": 11,
       "sign": "sagittarius",
-      "cuspDegree": 21.2168,
+      "cuspDegree": 21.1711,
       "stability": "stable"
     },
     {
       "number": 12,
       "sign": "capricorn",
-      "cuspDegree": 14.4473,
+      "cuspDegree": 14.3891,
       "stability": "stable"
     }
   ],
@@ -316,23 +349,23 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "sun",
       "target": "moon",
       "type": "opposition",
-      "orb": 4.7182,
-      "strength": 0.41,
+      "orb": 4.7096,
+      "strength": 0.411,
       "stability": "stable"
     },
     {
       "source": "sun",
       "target": "mercury",
       "type": "conjunction",
-      "orb": 6.6189,
-      "strength": 0.173,
+      "orb": 6.6203,
+      "strength": 0.172,
       "stability": "stable"
     },
     {
       "source": "sun",
       "target": "jupiter",
       "type": "sextile",
-      "orb": 2.8822,
+      "orb": 2.8829,
       "strength": 0.279,
       "stability": "stable"
     },
@@ -340,23 +373,23 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "moon",
       "target": "mercury",
       "type": "opposition",
-      "orb": 1.9007,
-      "strength": 0.762,
+      "orb": 1.9107,
+      "strength": 0.761,
       "stability": "stable"
     },
     {
       "source": "moon",
       "target": "jupiter",
       "type": "trine",
-      "orb": 1.836,
-      "strength": 0.694,
+      "orb": 1.8267,
+      "strength": 0.696,
       "stability": "stable"
     },
     {
       "source": "mercury",
       "target": "jupiter",
       "type": "sextile",
-      "orb": 3.7367,
+      "orb": 3.7374,
       "strength": 0.066,
       "stability": "stable"
     },
@@ -364,7 +397,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "venus",
       "target": "uranus",
       "type": "square",
-      "orb": 0.9157,
+      "orb": 0.9166,
       "strength": 0.847,
       "stability": "stable"
     },
@@ -372,7 +405,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "venus",
       "target": "neptune",
       "type": "square",
-      "orb": 4.666,
+      "orb": 4.6669,
       "strength": 0.222,
       "stability": "stable"
     },
@@ -380,7 +413,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "mars",
       "target": "saturn",
       "type": "trine",
-      "orb": 1.4768,
+      "orb": 1.4773,
       "strength": 0.754,
       "stability": "stable"
     },
@@ -388,7 +421,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "mars",
       "target": "neptune",
       "type": "sextile",
-      "orb": 1.6953,
+      "orb": 1.6948,
       "strength": 0.576,
       "stability": "stable"
     },
@@ -396,7 +429,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "mars",
       "target": "pluto",
       "type": "conjunction",
-      "orb": 7.7233,
+      "orb": 7.7231,
       "strength": 0.035,
       "stability": "stable"
     },
@@ -420,7 +453,7 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
       "source": "uranus",
       "target": "pluto",
       "type": "sextile",
-      "orb": 2.2777,
+      "orb": 2.278,
       "strength": 0.431,
       "stability": "stable"
     }
@@ -501,9 +534,10 @@ export const SAMPLE_CHART_ACCURATE: AstrologyChartFacts = {
 export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
   "zodiacSystem": "tropical",
   "calculatedAt": "2026-09-20T00:00:00.000Z",
-  "engineVersion": "astro-engine-1.0.0+chjs1.1.0",
+  "timezone": "Asia/Shanghai",
+  "engineVersion": "astro-engine-2.0.0+ephemera1.3.0",
   "orbTableVersion": "2026-07-26-v1",
-  "calculationRevision": "astro-9a550585",
+  "calculationRevision": "astro-aea9e2e2",
   "transits": [],
   "houseSystem": null,
   "dataCompleteness": "without-houses",
@@ -511,10 +545,10 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "sun",
       "sign": "libra",
-      "degree": null,
+      "degree": 14,
       "house": null,
       "retrograde": false,
-      "stability": "signOnly"
+      "stability": "stable"
     },
     {
       "body": "moon",
@@ -527,7 +561,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "mercury",
       "sign": "libra",
-      "degree": 8,
+      "degree": 7,
       "house": null,
       "retrograde": true,
       "stability": "stable"
@@ -535,10 +569,10 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "venus",
       "sign": "libra",
-      "degree": null,
+      "degree": 27,
       "house": null,
       "retrograde": false,
-      "stability": "signOnly"
+      "stability": "stable"
     },
     {
       "body": "mars",
@@ -551,7 +585,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "jupiter",
       "sign": "sagittarius",
-      "degree": 12,
+      "degree": 11,
       "house": null,
       "retrograde": false,
       "stability": "stable"
@@ -559,7 +593,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "saturn",
       "sign": "pisces",
-      "degree": 20,
+      "degree": 19,
       "house": null,
       "retrograde": true,
       "stability": "stable"
@@ -567,7 +601,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "uranus",
       "sign": "capricorn",
-      "degree": 27,
+      "degree": 26,
       "house": null,
       "retrograde": false,
       "stability": "stable"
@@ -575,7 +609,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "neptune",
       "sign": "capricorn",
-      "degree": 23,
+      "degree": 22,
       "house": null,
       "retrograde": false,
       "stability": "stable"
@@ -583,12 +617,44 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
     {
       "body": "pluto",
       "sign": "scorpio",
-      "degree": 29,
+      "degree": 28,
       "house": null,
       "retrograde": false,
       "stability": "stable"
     }
   ],
+  "extraPoints": {
+    "chiron": {
+      "point": "chiron",
+      "longitude": 184.1486,
+      "sign": "libra",
+      "degreeInSign": 4,
+      "house": null,
+      "retrograde": false,
+      "stability": "stable",
+      "label": "凯龙"
+    },
+    "northNode": {
+      "point": "northNode",
+      "longitude": 206.4711,
+      "sign": "libra",
+      "degreeInSign": 26,
+      "house": null,
+      "retrograde": true,
+      "stability": "stable",
+      "label": "北交点"
+    },
+    "southNode": {
+      "point": "southNode",
+      "longitude": 26.4711,
+      "sign": "aries",
+      "degreeInSign": 26,
+      "house": null,
+      "retrograde": true,
+      "stability": "stable",
+      "label": "南交点"
+    }
+  },
   "angles": {
     "ascendant": {
       "point": "ascendant",
@@ -611,23 +677,23 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "sun",
       "target": "moon",
       "type": "opposition",
-      "orb": 4.7182,
-      "strength": 0.41,
+      "orb": 4.7096,
+      "strength": 0.411,
       "stability": "stable"
     },
     {
       "source": "sun",
       "target": "mercury",
       "type": "conjunction",
-      "orb": 6.6189,
-      "strength": 0.173,
+      "orb": 6.6203,
+      "strength": 0.172,
       "stability": "stable"
     },
     {
       "source": "sun",
       "target": "jupiter",
       "type": "sextile",
-      "orb": 2.8822,
+      "orb": 2.8829,
       "strength": 0.279,
       "stability": "stable"
     },
@@ -635,23 +701,23 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "moon",
       "target": "mercury",
       "type": "opposition",
-      "orb": 1.9007,
-      "strength": 0.762,
+      "orb": 1.9107,
+      "strength": 0.761,
       "stability": "stable"
     },
     {
       "source": "moon",
       "target": "jupiter",
       "type": "trine",
-      "orb": 1.836,
-      "strength": 0.694,
+      "orb": 1.8267,
+      "strength": 0.696,
       "stability": "stable"
     },
     {
       "source": "mercury",
       "target": "jupiter",
       "type": "sextile",
-      "orb": 3.7367,
+      "orb": 3.7374,
       "strength": 0.066,
       "stability": "stable"
     },
@@ -659,7 +725,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "venus",
       "target": "uranus",
       "type": "square",
-      "orb": 0.9157,
+      "orb": 0.9166,
       "strength": 0.847,
       "stability": "stable"
     },
@@ -667,7 +733,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "venus",
       "target": "neptune",
       "type": "square",
-      "orb": 4.666,
+      "orb": 4.6669,
       "strength": 0.222,
       "stability": "stable"
     },
@@ -675,7 +741,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "mars",
       "target": "saturn",
       "type": "trine",
-      "orb": 1.4768,
+      "orb": 1.4773,
       "strength": 0.754,
       "stability": "stable"
     },
@@ -683,7 +749,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "mars",
       "target": "neptune",
       "type": "sextile",
-      "orb": 1.6953,
+      "orb": 1.6948,
       "strength": 0.576,
       "stability": "stable"
     },
@@ -691,7 +757,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "mars",
       "target": "pluto",
       "type": "conjunction",
-      "orb": 7.7233,
+      "orb": 7.7231,
       "strength": 0.035,
       "stability": "stable"
     },
@@ -715,7 +781,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "source": "uranus",
       "target": "pluto",
       "type": "sextile",
-      "orb": 2.2777,
+      "orb": 2.278,
       "strength": 0.431,
       "stability": "stable"
     }
@@ -735,7 +801,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "sun": {
         "displayable": true,
         "reason": null,
-        "detail": "该星体在所选时段内度数不稳定，仅展示星座"
+        "detail": null
       },
       "moon": {
         "displayable": true,
@@ -750,7 +816,7 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
       "venus": {
         "displayable": true,
         "reason": null,
-        "detail": "该星体在所选时段内度数不稳定，仅展示星座"
+        "detail": null
       },
       "mars": {
         "displayable": true,
@@ -796,9 +862,10 @@ export const SAMPLE_CHART_APPROXIMATE: AstrologyChartFacts = {
 export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
   "zodiacSystem": "tropical",
   "calculatedAt": "2026-09-20T00:00:00.000Z",
-  "engineVersion": "astro-engine-1.0.0+chjs1.1.0",
+  "timezone": "Asia/Shanghai",
+  "engineVersion": "astro-engine-2.0.0+ephemera1.3.0",
   "orbTableVersion": "2026-07-26-v1",
-  "calculationRevision": "astro-798432f6",
+  "calculationRevision": "astro-8d623ae9",
   "transits": [],
   "houseSystem": null,
   "dataCompleteness": "without-houses",
@@ -825,7 +892,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "degree": null,
       "house": null,
       "retrograde": true,
-      "stability": "signOnly"
+      "stability": "stable"
     },
     {
       "body": "venus",
@@ -841,7 +908,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "degree": null,
       "house": null,
       "retrograde": false,
-      "stability": "signOnly"
+      "stability": "stable"
     },
     {
       "body": "jupiter",
@@ -849,7 +916,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "degree": null,
       "house": null,
       "retrograde": false,
-      "stability": "stable"
+      "stability": "signOnly"
     },
     {
       "body": "saturn",
@@ -857,7 +924,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "degree": null,
       "house": null,
       "retrograde": true,
-      "stability": "signOnly"
+      "stability": "stable"
     },
     {
       "body": "uranus",
@@ -884,6 +951,38 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "stability": "stable"
     }
   ],
+  "extraPoints": {
+    "chiron": {
+      "point": "chiron",
+      "longitude": null,
+      "sign": "libra",
+      "degreeInSign": null,
+      "house": null,
+      "retrograde": false,
+      "stability": "stable",
+      "label": "凯龙"
+    },
+    "northNode": {
+      "point": "northNode",
+      "longitude": null,
+      "sign": "libra",
+      "degreeInSign": null,
+      "house": null,
+      "retrograde": false,
+      "stability": "stable",
+      "label": "北交点"
+    },
+    "southNode": {
+      "point": "southNode",
+      "longitude": null,
+      "sign": "aries",
+      "degreeInSign": null,
+      "house": null,
+      "retrograde": false,
+      "stability": "stable",
+      "label": "南交点"
+    }
+  },
   "angles": {
     "ascendant": {
       "point": "ascendant",
@@ -911,42 +1010,10 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "stability": "unstable"
     },
     {
-      "source": "moon",
-      "target": "venus",
-      "type": "opposition",
-      "orb": null,
-      "strength": null,
-      "stability": "unstable"
-    },
-    {
-      "source": "moon",
-      "target": "uranus",
-      "type": "square",
-      "orb": null,
-      "strength": null,
-      "stability": "unstable"
-    },
-    {
-      "source": "moon",
-      "target": "neptune",
-      "type": "square",
-      "orb": null,
-      "strength": null,
-      "stability": "unstable"
-    },
-    {
-      "source": "venus",
-      "target": "uranus",
-      "type": "square",
-      "orb": 3.2704,
-      "strength": 0.455,
-      "stability": "stable"
-    },
-    {
       "source": "mars",
       "target": "saturn",
       "type": "trine",
-      "orb": 2.9289,
+      "orb": 2.9293,
       "strength": 0.512,
       "stability": "stable"
     },
@@ -962,7 +1029,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "source": "mars",
       "target": "neptune",
       "type": "sextile",
-      "orb": 0.3707,
+      "orb": 0.3701,
       "strength": 0.907,
       "stability": "stable"
     },
@@ -970,7 +1037,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "source": "mars",
       "target": "pluto",
       "type": "conjunction",
-      "orb": 6.4532,
+      "orb": 6.453,
       "strength": 0.193,
       "stability": "stable"
     },
@@ -978,7 +1045,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "source": "saturn",
       "target": "neptune",
       "type": "sextile",
-      "orb": 3.2996,
+      "orb": 3.2994,
       "strength": 0.175,
       "stability": "stable"
     },
@@ -986,7 +1053,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "source": "uranus",
       "target": "neptune",
       "type": "conjunction",
-      "orb": 3.7503,
+      "orb": 3.7504,
       "strength": 0.531,
       "stability": "stable"
     },
@@ -994,7 +1061,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "source": "uranus",
       "target": "pluto",
       "type": "sextile",
-      "orb": 2.3322,
+      "orb": 2.3325,
       "strength": 0.417,
       "stability": "stable"
     }
@@ -1024,7 +1091,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "mercury": {
         "displayable": true,
         "reason": null,
-        "detail": "该星体星座在整日内稳定，度数不展示"
+        "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
       },
       "venus": {
         "displayable": false,
@@ -1034,17 +1101,17 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
       "mars": {
         "displayable": true,
         "reason": null,
-        "detail": "该星体星座在整日内稳定，度数不展示"
+        "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
       },
       "jupiter": {
         "displayable": true,
         "reason": null,
-        "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
+        "detail": "该星体星座在整日内稳定，度数不展示"
       },
       "saturn": {
         "displayable": true,
         "reason": null,
-        "detail": "该星体星座在整日内稳定，度数不展示"
+        "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
       },
       "uranus": {
         "displayable": true,
@@ -1065,7 +1132,7 @@ export const SAMPLE_CHART_UNKNOWN: AstrologyChartFacts = {
     "aspects": {
       "displayable": true,
       "reason": null,
-      "detail": "整日内成相且稳定的相位共 7 条"
+      "detail": "整日内成相且稳定的相位共 6 条"
     },
     "note": "出生时间未知：未计算上升、天顶与宫位；仅展示整日内稳定的星体星座与主要相位"
   }

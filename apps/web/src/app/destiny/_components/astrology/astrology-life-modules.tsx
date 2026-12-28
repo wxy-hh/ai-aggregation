@@ -8,10 +8,9 @@
  *
  * 交互规则：
  * - 移动端默认露出前三张卡的标题与摘要，其余折叠为标题；一次只展开一张（手风琴，状态由结果页托管）。
- * - 每张卡「展开依据」只列出已确认事实，点击事实片可定位回星盘轮对应星体。
+ * - 每张卡「展开依据」只列出已确认事实：结构类引用优先定位对应核心结构卡，其余回星盘轮选中星体。
  * - 每张卡带 `astrology-module-{id}` 锚点：首屏事实卡的「相关模块」可反向展开并滚动至此（08）。
- * - 本周行动三角含周一～周日起止与依据行运；行运不可用时隐藏三角并说明
- *   「本命盘报告不受影响」（当前 mock 层用真实近似天文计算，始终可得）。
+ * - 本周行动三角含周一～周日起止与依据行运；本周无密集触发时隐藏空三角并如实说明可回看本命结构。
  */
 
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
@@ -85,7 +84,20 @@ const MODULE_THEME: Record<
   },
 };
 
-/** 事实引用键 → 事实片标签与轮上定位目标（angle/house 只滚动不选星体） */
+const PATTERN_SLUG_LABEL: Record<string, string> = {
+  stellium: '群星汇聚',
+  'grand-trine': '大三角',
+  't-square': 'T 三角',
+  'grand-cross': '大十字',
+};
+
+const EXTRA_POINT_LABEL: Record<string, string> = {
+  chiron: '凯龙',
+  northNode: '北交点',
+  southNode: '南交点',
+};
+
+/** 事实引用键 → 事实片标签与轮上定位目标（angle/house/point/pattern 只定位卡或滚动不选星体） */
 function factChipOf(
   ref: string,
   facts: AstrologyChartFacts
@@ -125,6 +137,21 @@ function factChipOf(
       body: null,
     };
   }
+  if (parts[0] === 'point') {
+    const id = parts[1] as keyof NonNullable<AstrologyChartFacts['extraPoints']>;
+    const label = EXTRA_POINT_LABEL[parts[1]] ?? parts[1];
+    const pt = facts.extraPoints?.[id];
+    return { label: pt?.sign ? `${label} · ${ZODIAC_CN[pt.sign]}` : label, body: null };
+  }
+  if (parts[0] === 'ruler') {
+    return {
+      label: parts[1] === 'ascendant' ? '命主星（1 宫主）' : `${parts[1]} 宫主`,
+      body: null,
+    };
+  }
+  if (parts[0] === 'pattern') {
+    return { label: `格局 · ${PATTERN_SLUG_LABEL[parts[1]] ?? parts[1]}`, body: null };
+  }
   if (parts[0] === 'transit') {
     // 行运引用：标签标注「行运」，定位目标取本命一方（行运星体不在本命盘轮上）
     const [, transiting, type, target] = parts;
@@ -134,6 +161,19 @@ function factChipOf(
     };
   }
   return { label: ref, body: null };
+}
+
+/** 点击模块事实片：结构类引用优先定位核心结构区对应卡（排除按钮自身），否则回星盘轮星体定位 */
+function locateFactRef(ref: string, chipBody: PlanetBody | null, button: HTMLElement, onLocateBody: (b: PlanetBody | null) => void) {
+  const root = button.closest('[data-testid="astrology-result"]') ?? document;
+  const target = Array.from(root.querySelectorAll<HTMLElement>('[data-ref-key]')).find(
+    (el) => el.getAttribute('data-ref-key') === ref && el !== button && !button.contains(el)
+  );
+  if (target) {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  onLocateBody(chipBody);
 }
 
 export type AstrologyLifeModulesProps = {
@@ -288,10 +328,9 @@ function ModuleCard({
           </p>
         )}
 
-        {/* 本周行动三角（week 模块正文本体；行运不可用时隐藏并说明） */}
+        {/* 本周行动三角（week 模块正文本体；本周无密集触发或三角为空时隐藏并说明） */}
         {m.id === 'week' &&
-          (m.weekly ? (
-            // 周区间与行运说明已并入主摘要，此处只保留行动三角本体
+          (m.weekly && (m.weekly.opportunity || m.weekly.caution || m.weekly.action) ? (
             <div className="mt-3 grid gap-2 sm:grid-cols-3">
               {[
                 {
@@ -312,21 +351,23 @@ function ModuleCard({
                   text: m.weekly.action,
                   tone: 'text-indigo-600 dark:text-indigo-300',
                 },
-              ].map(({ Icon: TIcon, label, text, tone }) => (
-                <div key={label} className="rounded-xl bg-slate-50/90 p-3 dark:bg-white/[0.04]">
-                  <p className={cn('flex items-center gap-1.5 text-xs font-bold', tone)}>
-                    <TIcon className="h-3.5 w-3.5" strokeWidth={2} />
-                    {label}
-                  </p>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                    {text}
-                  </p>
-                </div>
-              ))}
+              ]
+                .filter((c) => c.text.trim().length > 0)
+                .map(({ Icon: TIcon, label, text, tone }) => (
+                  <div key={label} className="rounded-xl bg-slate-50/90 p-3 dark:bg-white/[0.04]">
+                    <p className={cn('flex items-center gap-1.5 text-xs font-bold', tone)}>
+                      <TIcon className="h-3.5 w-3.5" strokeWidth={2} />
+                      {label}
+                    </p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                      {text}
+                    </p>
+                  </div>
+                ))}
             </div>
           ) : (
             <p className="mt-3 rounded-xl bg-slate-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-slate-500 dark:bg-white/[0.04] dark:text-night-muted">
-              本周行运数据暂不可用——你的本命盘报告不受影响，以上结论依然成立。
+              本周主要行运未密集触发你的核心落点，可把重心放在本命长期结构上，以上本命结论依然成立。
             </p>
           ))}
 
@@ -349,7 +390,7 @@ function ModuleCard({
             >
               <div className="mt-3 rounded-xl bg-slate-50/90 p-3.5 dark:bg-[#090E20]">
                 <p className="text-[11px] font-semibold text-slate-500 dark:text-night-muted">
-                  依据（点击可在星盘轮上定位）
+                  依据（点击可定位对应结构卡或星盘轮位置）
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {m.factReferences.map((ref) => {
@@ -358,8 +399,9 @@ function ModuleCard({
                       <button
                         key={ref}
                         type="button"
-                        onClick={() => onLocateBody(chip.body)}
-                        className="inline-flex min-h-11 items-center rounded-full border border-indigo-200/70 bg-white px-3 text-[11px] font-medium text-indigo-600 transition-colors hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent dark:border-indigo-300/20 dark:bg-white/[0.04] dark:text-indigo-200 dark:hover:bg-indigo-400/10"
+                        data-ref-key={ref}
+                        onClick={(e) => locateFactRef(ref, chip.body, e.currentTarget, onLocateBody)}
+                        className="inline-flex min-h-11 items-center rounded-full border border-indigo-200/70 bg-white px-3 text-xs font-medium text-indigo-600 transition-colors hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent dark:border-indigo-300/20 dark:bg-white/[0.04] dark:text-indigo-200 dark:hover:bg-indigo-400/10"
                       >
                         {chip.label}
                       </button>

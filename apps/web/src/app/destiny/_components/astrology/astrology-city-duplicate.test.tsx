@@ -34,13 +34,15 @@ describe('F7：星座区县级城市候选消歧与唯一 key', () => {
     expect(dupKey).toBe(false);
 
     // 模拟真实鼠标 mousedown 选择
-    options[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    expect(onPatch).toHaveBeenCalledWith({
+    act(() => {
+      options[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    });
+    expect(onPatch).toHaveBeenCalledWith(expect.objectContaining({
       location: expect.objectContaining({
         name: expect.stringContaining('朝阳区'),
         timezone: 'Asia/Shanghai',
       }),
-    });
+    }));
     const name = onPatch.mock.calls[0][0].location.name as string;
     expect(name.length).toBeGreaterThan('朝阳区'.length);
   });

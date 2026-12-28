@@ -117,7 +117,7 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
     } as unknown as HistoryItem;
   }
 
-  it('merge 删除 schemaVersion !== 2 的紫微、八字与旧版合盘记录；合盘与八字清理不置提示计数，奇门/星盘/v2 全保留', () => {
+  it('merge 删除 schemaVersion !== 2 的紫微、八字、旧版合盘与非 v2 星盘；不置提示计数，奇门/v2 星盘保留', () => {
     const legacy1 = itemOf('ziwei', { report: {} }, 'z-old-1');
     const legacy2 = itemOf('ziwei', { schemaVersion: 1, report: {} }, 'z-old-2');
     const fresh = itemOf('ziwei', { schemaVersion: 2, report: {} }, 'z-new');
@@ -127,7 +127,7 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
       itemOf('bazi', { report: {} }, 'b-old3'),
       itemOf('bazi-compatibility', {}, 'c1'),
       itemOf('bazi-compatibility', { report: { totalScore: 80 } }, 'c2'),
-      itemOf('qimen', { schemaVersion: 2 }, 'q1'), itemOf('astrology', {}, 'a1'),
+      itemOf('qimen', { schemaVersion: 2 }, 'q1'), itemOf('astrology', { schemaVersion: 2 }, 'a1'),
       itemOf('bazi', { schemaVersion: 2, report: {} }, 'b-new'),
     ];
     const all = [legacy1, legacy2, fresh, ...others];
@@ -137,6 +137,7 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
     const merged = persistApi.getOptions().merge({ items: all }, current);
 
     expect(merged.items.map((i) => i.id).sort()).toEqual(['a1', 'b-new', 'q1', 'z-new'].sort());
+    expect(merged.items.find((i) => i.id === 'a1')).toBeTruthy();
     expect(merged.legacyCleanupNoticeCount).toBe(1); // 只因旧紫微置 1，合盘删除静默
 
     const mergedAgain = persistApi.getOptions().merge({ items: merged.items }, current);
@@ -155,7 +156,7 @@ describe('旧版紫微档案清理守卫（US-9，ADR-0091）', () => {
       itemOf('bazi-compatibility', { schemaVersion: 2, report: {} }, 'compat-v2'),
       itemOf('ziwei', { schemaVersion: 2, report: {} }, 'zw-v2'),
       itemOf('qimen', { schemaVersion: 2 }, 'qm-1'),
-      itemOf('astrology', {}, 'as-1'),
+      itemOf('astrology', { schemaVersion: 2 }, 'as-1'),
     ];
     const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[]; legacyCleanupNoticeCount: number } } } }).persist;
     const merged = persistApi.getOptions().merge({ items }, useHistoryStore.getState());
@@ -281,16 +282,60 @@ describe('奇门旧版档案静默清理与跨学科守卫（ADR-0094 第 18 条
     expect(kept.map((i) => i.id)).toEqual(['q-new', 'b-new', 'b-old', 'zi', 'as', 'compat']);
   });
 
-  it('水合 merge：旧奇门记录被静默清除且不增加 legacyCleanupNoticeCount，新奇门与其他学科保留并触发回写', () => {
+  it('水合 merge：旧奇门与非 v2 星座记录被静默清除且不增加 legacyCleanupNoticeCount，v2 记录保留并触发回写', () => {
     const persisted = [
       { ...({} as Record<string, unknown>), id: 'q-old', type: 'destiny', subType: 'qimen', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: {} },
       { id: 'q-v2', type: 'destiny', subType: 'qimen', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: { schemaVersion: 2 } },
-      { id: 'as-1', type: 'destiny', subType: 'astrology', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: {} },
+      { id: 'as-1', type: 'destiny', subType: 'astrology', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: { schemaVersion: 2 } },
+      { id: 'as-old', type: 'destiny', subType: 'astrology', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: {} },
       { id: 'zi-1', type: 'destiny', subType: 'ziwei', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', reportData: { schemaVersion: 2 } },
     ];
     const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (a: unknown, b: unknown) => { items: Array<{ id: string }>; legacyCleanupNoticeCount: number } } } }).persist;
     const merged = persistApi.getOptions().merge({ items: persisted }, useHistoryStore.getState());
     expect(merged.items.map((i) => i.id).sort()).toEqual(['as-1', 'q-v2', 'zi-1']);
     expect(merged.legacyCleanupNoticeCount).toBe(0);
+  });
+});
+
+
+describe('cleanLegacyAstrologyItems 旧版星座静默清理（ADR-0095 US-10）', () => {
+  function itemOf(subType: string, reportData: Record<string, unknown> | null, id: string) {
+    return {
+      id, type: 'destiny', subType, title: id, preview: '', date: '2026-01-01',
+      createdAt: '2026-01-01', updatedAt: '2026-01-01', model: 'm', formData: {}, reportData, coreTone: '',
+    } as unknown as HistoryItem;
+  }
+
+  it('cleanLegacyAstrologyItems 同构返回 { kept, removed }：只剔非 v2 星座，保留 v2 星座与其他学科', async () => {
+    const { cleanLegacyAstrologyItems } = await import('./history-store');
+    const items = [
+      itemOf('astrology', { schemaVersion: 1 }, 'old-1'),
+      itemOf('astrology', {}, 'old-2'),
+      itemOf('astrology', null, 'old-3'),
+      itemOf('astrology', { schemaVersion: 2 }, 'v2-1'),
+      itemOf('qimen', {}, 'q1'),
+      itemOf('ziwei', { schemaVersion: 2 }, 'z1'),
+    ];
+    const res = cleanLegacyAstrologyItems(items);
+    expect(res.removed).toBe(3);
+    expect(res.kept.map((i) => i.id).sort()).toEqual(['q1', 'v2-1', 'z1']);
+    expect(items.length).toBe(6);
+  });
+
+  it('merge 链静默剔除非 v2 星座且不增 legacyCleanupNoticeCount（正/反双态）', () => {
+    const persistApi = (useHistoryStore as unknown as { persist: { getOptions: () => { merge: (p: unknown, c: unknown) => { items: HistoryItem[]; legacyCleanupNoticeCount: number } } } }).persist;
+    const withLegacy = persistApi.getOptions().merge(
+      { items: [itemOf('astrology', {}, 'a-old'), itemOf('astrology', { schemaVersion: 2 }, 'a-v2'), itemOf('qimen', { schemaVersion: 2 }, 'q-v2')] },
+      useHistoryStore.getState()
+    );
+    expect(withLegacy.items.map((i) => i.id).sort()).toEqual(['a-v2', 'q-v2']);
+    expect(withLegacy.legacyCleanupNoticeCount).toBe(0);
+
+    const onlyFresh = persistApi.getOptions().merge(
+      { items: [itemOf('astrology', { schemaVersion: 2 }, 'a-v2'), itemOf('astrology', { schemaVersion: 2 }, 'a-v2b')] },
+      useHistoryStore.getState()
+    );
+    expect(onlyFresh.items.map((i) => i.id).sort()).toEqual(['a-v2', 'a-v2b']);
+    expect(onlyFresh.legacyCleanupNoticeCount).toBe(0);
   });
 });

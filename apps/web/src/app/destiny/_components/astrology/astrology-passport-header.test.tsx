@@ -65,7 +65,7 @@ describe('AstrologyPassportHeader', () => {
     fireEvent.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/回归黄道 · 普拉西德制/)).toBeInTheDocument();
-    expect(screen.getByText(/天秤座 14°30′ · 第 8 宫/)).toBeInTheDocument();
+    expect(screen.getByText(/天秤座 14°31′ · 第 8 宫/)).toBeInTheDocument();
 
     // 点击收起
     fireEvent.click(toggleBtn);
