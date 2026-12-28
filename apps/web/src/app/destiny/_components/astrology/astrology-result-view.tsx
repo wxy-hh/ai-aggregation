@@ -146,8 +146,9 @@ export function AstrologyResultView() {
           onLocateModule={handleLocateModule}
         />
 
-        {/* ── 4. 交互星盘轮（全宽章节带：轮盘列 + 白话清单 + 解构台 + 移动端抽屉） ── */}
+        {/* ── 4. 交互星盘轮（全宽章节带；无宫位档在桌面提前到主栏左侧次行展示） ── */}
         <AstrologyWheelSection
+          promoteToMainColumn={chartFacts.dataCompleteness !== 'with-houses'}
           chartFacts={chartFacts}
           modules={modules}
           selectedBody={selectedBody}

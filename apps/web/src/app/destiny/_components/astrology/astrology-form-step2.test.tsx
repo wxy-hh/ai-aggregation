@@ -83,3 +83,35 @@ describe('AstrologyFormStep2 歧义预检守卫精确分支', () => {
     expect(queryByRole('radiogroup', { name: '重复时刻选择' })).toBeNull();
   });
 });
+
+describe('星座时区确认条白话展示（US-10）', () => {
+  it('中国城市确认条显示「北京时间（UTC+8）」而非裸 IANA 名 Asia/Shanghai（IANA 收进 title）', () => {
+    const base = createDefaultAstrologyFormData();
+    render(
+      <AstrologyFormStep2
+        formData={{
+          ...base,
+          birthDate: { year: 1992, month: 3, day: 20 },
+          timePrecision: 'accurate',
+          location: { name: '成都 · 双流区', lat: 30.57, lon: 104.07, timezone: 'Asia/Shanghai' },
+        } as never}
+        fieldErrors={{}}
+        disabled={false}
+        onPatch={() => {}}
+      />
+    );
+    const line = Array.from(document.querySelectorAll('p')).find((p) => (p.textContent || '').includes('UTC'));
+    expect(line).toBeTruthy();
+    expect(line!.textContent).toContain('北京时间（UTC+8）');
+    expect(line!.textContent).not.toContain('Asia/Shanghai');
+    expect(line!.getAttribute('title')).toContain('Asia/Shanghai');
+  });
+});
+
+it('只选小时未选分钟时不渲染钟面（hourSelected && minuteSelected 双真才出图）', () => {
+  const f = formOf({ birthTime: { hour: '8', minute: '' } });
+  const { unmount } = render(<AstrologyFormStep2 formData={f} fieldErrors={{}} disabled={false} onPatch={() => {}} />);
+  expect(document.querySelector('svg[aria-label*="已选时刻"]')).toBeNull();
+  expect(screen.queryByLabelText('出生时刻钟面预览')).toBeNull();
+  unmount();
+});

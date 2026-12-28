@@ -74,7 +74,7 @@ shadcn `button.tsx` 已品牌化：default 变体 = `from-primary to-[#7B8FFF]` 
 
 **紫微·夜幕星宫**：鎏金 `#E7C873`（四化·权、金边、金钮 `.zw-gold-btn`）、紫微紫 `#A78BFA`（选中宫辉光）；四化语义色：禄=绿(pos)、权=金(gold)、科=蓝(info)、忌=红(danger)；白昼面板 `rgba(255,255,255,0.62)`。
 
-**奇门·金局**：amber 金系（宫位卡 `border-amber-200 dark:border-amber-700/30`、选中 `from-amber-50` 加深），八门九星神煞用 violet/rose/indigo/emerald/amber 多彩区分。
+**奇门·金局**：amber 金系（宫位卡 `border-amber-200 dark:border-amber-700/30`、选中 `from-amber-50` 加深），八门九星神煞用 violet/rose/indigo/emerald/amber 多彩区分。**amber 金系仅用于九宫盘器物，页面主 CTA 统一按 §8.1 蓝紫**（2026-12-28 定）。
 
 **星座寰宇·十星宝珠**（`PLANET_ORB`，astrology-chart-wheel.tsx：core=高光色 / mid=主色 / edge=边缘色 / glyph=符号色 / glow=光晕色）：
 
@@ -336,7 +336,7 @@ destiny 全域共享：白昼/夜幕双层底 + 3 档漂浮光斑（tone: blue /
 | 简历 resume | Operate | 浅色工作台 | `#2F6BFF` 得分环、AI 抽屉、移动 tab 表单 |
 | 八字 | Experience | 五行命盘 | 五行 orb 角光斑卡、`#5D7CFA` 雷达与选中、IO 揭示 |
 | 紫微 | Experience | 夜幕星宫 | 页级入夜、鎏金+紫微紫、宋体星曜、专属滚动条 |
-| 奇门 | Experience | 金色局盘 | amber 金系宫卡、多彩门星神煞 |
+| 奇门 | Experience | 金色局盘 | amber 金系宫卡、多彩门星神煞（仅盘器物用金，主 CTA 按 §8.1 蓝紫） |
 | 星座寰宇 astrology | Experience | 悬浮天象仪 | 「星渊」WebGL 深空星盘（星云/星野/宝珠溢光/相位流光）、仪式揭示、金句主轴 |
 
 新功能面加入时，先在此表登记模式与基调，再动手。认证/账号/管理/调试类系统页（login / register / forgot-password / reset-password / profile / admin / feedback / debug-history）不入册，默认按 Operate 模式执行。

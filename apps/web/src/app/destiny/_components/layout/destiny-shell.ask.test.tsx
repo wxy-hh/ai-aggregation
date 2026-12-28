@@ -63,3 +63,54 @@ describe('DestinyShell 性格模块一键追问透传（US-1）', () => {
     expect(q!.text).toContain('【性格】');
   });
 });
+
+describe('八字结果壳「修改生辰」次按钮与隐藏步隔离（US-7 / US-14）', () => {
+  it('重排入口文案为「修改生辰」且为 outline 次按钮而非实心主按钮', () => {
+    render(
+      <DestinyShell
+        report={report}
+        activeModule="bazi"
+        onModuleChange={vi.fn()}
+        onRecalculate={vi.fn()}
+      />
+    );
+    const btn = screen.getByRole('button', { name: '修改生辰' });
+    expect(btn).toBeTruthy();
+    expect(btn.className).not.toContain('from-blue-600 to-indigo-600');
+    expect(btn.textContent).toBe('修改生辰');
+    expect(screen.queryByRole('button', { name: '重新排盘' })).toBeNull();
+  });
+
+  it('BaziWorkspace 表单/结果互斥层在非当前步同时带 aria-hidden 与 inert', async () => {
+    const { BaziWorkspace } = await import('../bazi-workspace');
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    useDestinyWorkspaceStore.getState().resetWorkspace('bazi');
+    useDestinyWorkspaceStore.setState((s) => ({ bazi: { ...s.bazi, step: 'form', hasResult: false } }));
+
+    const { container, unmount } = render(<BaziWorkspace isActive={false} activeModule="bazi" />);
+    const formLayer = container.querySelector('[data-step-layer="form"]')!;
+    const resultLayer = container.querySelector('[data-step-layer="result"]')!;
+    expect(formLayer).not.toBeNull();
+    expect(resultLayer).not.toBeNull();
+    expect(formLayer.getAttribute('aria-hidden')).toBe('false');
+    expect(formLayer.hasAttribute('inert')).toBe(false);
+    expect(resultLayer.getAttribute('aria-hidden')).toBe('true');
+    expect(resultLayer.hasAttribute('inert')).toBe(true);
+    unmount();
+  });
+});
+
+it('BaziWorkspace 在结果步时表单层 inert=true、结果层 inert=false（含合盘隔离外的非当前步）', async () => {
+  const { BaziWorkspace } = await import('../bazi-workspace');
+  const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+  useDestinyWorkspaceStore.getState().resetWorkspace('bazi');
+  useDestinyWorkspaceStore.setState((s) => ({ bazi: { ...s.bazi, step: 'result', hasResult: true } }));
+  const { container, unmount } = render(<BaziWorkspace isActive={false} activeModule="bazi" />);
+  const formLayer = container.querySelector('[data-step-layer="form"]') as HTMLElement;
+  const resultLayer = container.querySelector('[data-step-layer="result"]') as HTMLElement;
+  expect(formLayer.hasAttribute('inert')).toBe(true);
+  expect(resultLayer.hasAttribute('inert')).toBe(false);
+  expect(resultLayer.getAttribute('aria-hidden')).toBe('false');
+  unmount();
+  useDestinyWorkspaceStore.getState().resetWorkspace('bazi');
+});

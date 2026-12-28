@@ -333,13 +333,13 @@ export function ReportRightRail({
                         >
                           <div className="flex items-center gap-2">
                             {isFirst && (
-                              <span className="rounded-full bg-[#F3F6FF] px-2 py-0.5 text-[10px] font-bold text-[#3C58D8] dark:bg-[#1E2A55] dark:text-[#9BADFF]">
+                              <span className="shrink-0 whitespace-nowrap rounded-full bg-[#F3F6FF] px-2 py-0.5 text-[10px] font-bold text-[#3C58D8] dark:bg-[#1E2A55] dark:text-[#9BADFF]">
                                 今年
                               </span>
                             )}
                             <span
                               className={cn(
-                                'text-xs sm:text-sm font-extrabold',
+                                'min-w-0 text-xs leading-snug sm:text-sm font-extrabold',
                                 isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-600'
                               )}
                             >

@@ -41,3 +41,12 @@ describe('ReportRightRail 性格 Tab 与模块追问入口（审查修复 F-4）
     expect(onAskYear).toHaveBeenCalledWith(2026);
   });
 });
+
+describe('流年时间轴「今年」胶囊排版（US-7）', () => {
+  it('「今年」胶囊带 shrink-0 whitespace-nowrap，不被挤成竖排', () => {
+    render(<ReportRightRail report={report} />);
+    const badge = screen.getByText('今年');
+    expect(badge.className).toContain('shrink-0');
+    expect(badge.className).toContain('whitespace-nowrap');
+  });
+});

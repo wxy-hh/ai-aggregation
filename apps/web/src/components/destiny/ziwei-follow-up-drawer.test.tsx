@@ -417,3 +417,30 @@ describe('Post-Review F4：历史过滤精确条件（错误气泡与 20 条临�
     expect(lastCallBody.history.filter((h: { content: string }) => h.content === lastCallBody.question)).toHaveLength(0);
   });
 });
+
+describe('紫微追问抽屉底部化、副标与追问芯片降级（US-4 / US-6）', () => {
+  it('DialogContent 采用 <lg 底部抽屉 / lg: 右侧抽屉互斥类，副标去服务端重排盘话术', () => {
+    render(
+      <ZiweiFollowUpDrawer
+        open
+        onOpenChange={() => {}}
+        formData={{ ...createDefaultBaziFormData(), name: '追问人' }}
+      />
+    );
+    const drawer = screen.getByTestId('ziwei-follow-up-drawer');
+    expect(drawer.className).toContain('max-lg:rounded-t-[28px]');
+    expect(drawer.className).toContain('max-lg:h-[85dvh]');
+    expect(drawer.className).toContain('max-lg:!top-auto');
+    expect(drawer.className).toContain('lg:w-[560px]');
+    expect(drawer.textContent).not.toContain('服务端按你的生辰重新排盘');
+    expect(drawer.textContent).toContain('已结合你的紫微命盘作答');
+  });
+
+  it('ZiweiAskChip 使用低权重文字链样式（zw-ask-chip 不带 rounded-full 填充胶囊类，热区仍 ≥44px）', () => {
+    render(<ZiweiAskChip label="追问财帛" onClick={() => {}} />);
+    const btn = screen.getByRole('button', { name: /追问财帛/ });
+    expect(btn.className).toContain('zw-ask-chip');
+    expect(btn.className).not.toContain('rounded-full');
+    expect(btn.className).toContain('min-h-[44px]');
+  });
+});

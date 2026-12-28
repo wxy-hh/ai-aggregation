@@ -293,13 +293,14 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
           <div className={cn('relative min-h-0 flex-1', step === 'form' && 'mt-4 sm:mt-6')}>
             <div
               className={cn(
-                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar',
+                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar max-lg:transform-none',
                 stepTransitionClass,
                 step === 'form'
                   ? 'pointer-events-auto z-10 opacity-100 translate-y-0'
                   : 'pointer-events-none z-0 opacity-0 translate-y-2 motion-reduce:translate-y-0'
               )}
               style={stepTransitionStyle}
+              data-testid="ziwei-form-scroll"
               aria-hidden={step !== 'form'}
               inert={step !== 'form'}
             >
@@ -568,27 +569,38 @@ function ZiweiResultView({
               {/* 十二宫逐宫断语（十二宫齐全，无需逐宫点击即可阅读） */}
               <div data-testid="ziwei-palace-analysis" className="col-span-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-8 xl:col-start-1 xl:row-start-3">
                 {palaceAnalyses.map((pa) => (
-                  <article key={pa.label} data-palace={pa.label} className="zw-card p-4">
-                    <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label === '命宫' ? '命宫' : `${pa.label}宫`}</h3>
-                    {pa.borrowed && (
-                      <p className="zw-text-3 mt-1 text-xs">空宫借对宫（{pa.borrowed.oppositeLabel}）星曜：{pa.borrowed.stars.join('、')}</p>
-                    )}
-                    <p className="zw-text-2 mt-2 text-sm leading-relaxed">{pa.summary}</p>
-                    {(pa.cautions?.length ?? 0) > 0 && (
-                      <ul className="zw-text-warn mt-2 space-y-1 text-sm leading-relaxed">
-                        {pa.cautions!.map((c, i) => (
-                          <li key={i}>{c.startsWith('需留意') ? c : `需留意：${c}`}</li>
-                        ))}
-                      </ul>
-                    )}
-                    <ZiweiAskChip
-                      testId="ziwei-palace-ask"
-                      label={`追问${pa.label}`}
-                      onClick={() => onAsk?.({
-                        focusPalace: pa.label,
-                        question: `请重点解读我的${pa.label.endsWith('宫') ? pa.label : `${pa.label}宫`}，结合宫内星曜与四化分析对我的具体影响与建议。`,
-                      })}
-                    />
+                  <article
+                    key={pa.label}
+                    id={`ziwei-palace-card-${pa.label}`}
+                    data-palace={pa.label}
+                    className="zw-card flex flex-col p-4"
+                  >
+                    <div>
+                      <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label === '命宫' ? '命宫' : `${pa.label}宫`}</h3>
+                      {pa.borrowed && (
+                        <p className="zw-text-3 mt-1 text-xs">空宫借对宫（{pa.borrowed.oppositeLabel}）星曜：{pa.borrowed.stars.join('、')}</p>
+                      )}
+                    </div>
+                    <div className="min-h-[5.5rem] flex-1">
+                      <p className="zw-text-2 mt-2 text-sm leading-relaxed">{pa.summary}</p>
+                      {(pa.cautions?.length || 0) > 0 && (
+                        <ul className="zw-text-warn mt-2 space-y-1 text-sm leading-relaxed">
+                          {pa.cautions!.map((c, i) => (
+                            <li key={i}>{c.startsWith('需留意') ? c : `需留意：${c}`}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                    <div className="mt-3 flex min-h-11 items-center">
+                      <ZiweiAskChip
+                        testId="ziwei-palace-ask"
+                        label={`追问${pa.label}`}
+                        onClick={() => onAsk?.({
+                          focusPalace: pa.label,
+                          question: `请重点解读我的${pa.label.endsWith('宫') ? pa.label : `${pa.label}宫`}，结合宫内星曜与四化分析对我的具体影响与建议。`,
+                        })}
+                      />
+                    </div>
                   </article>
                 ))}
               </div>
@@ -635,26 +647,32 @@ function PatternCard({ pattern, hiddenOnMobile = false }: { pattern: ZiweiPatter
     <article
       data-testid="ziwei-pattern-card"
       data-pattern-name={pattern.name}
-      className={cn('zw-card relative overflow-hidden p-4', hiddenOnMobile && 'hidden lg:block')}
+      className={cn('zw-card relative p-4', hiddenOnMobile && 'hidden lg:block')}
     >
       <span className="zw-gold-divider-soft" aria-hidden />
       <div className="mb-2 flex items-center justify-between gap-2">
         <h2 className="zw-text-gold font-heading text-base font-bold">{pattern.name}</h2>
-        <span className={cn('text-[11px]', excellent ? 'zw-gold-badge' : 'zw-violet-badge')}>{excellent ? '上格' : '吉格'}</span>
+        <span className={cn('text-[10px]', excellent ? 'zw-gold-badge' : 'zw-violet-badge')}>{excellent ? '上格' : '吉格'}</span>
       </div>
-      <div className="space-y-2 text-sm leading-relaxed">
-        <p className="zw-text-2"><span className="zw-text-1 font-semibold">成立条件：</span>{pattern.condition}</p>
-        {pattern.bonus.length > 0 && (
-          <div>
-            <span className="zw-text-1 font-semibold">加分项：</span>
-            <ul className="mt-1 space-y-1">
-              {pattern.bonus.map((b, i) => <li key={i} className="zw-text-2">· {b}</li>)}
-            </ul>
-          </div>
-        )}
-        <p className="zw-text-2"><span className="zw-text-1 font-semibold">破格提示：</span>{pattern.breakHint}</p>
-        <p className="zw-text-3 border-t border-[color:var(--zw-border-subtle)] pt-2 text-[11px]">出处：{pattern.source}</p>
-      </div>
+      <p className="zw-text-2 text-sm leading-relaxed line-clamp-2">{pattern.condition}</p>
+      <details className="mt-2">
+        <summary className="zw-text-violet-soft inline-flex min-h-11 cursor-pointer items-center rounded-lg text-xs font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)]">
+          查看依据
+        </summary>
+        <div className="mt-2 space-y-2 text-sm leading-relaxed">
+          <p className="zw-text-2"><span className="zw-text-1 font-semibold">成立条件：</span>{pattern.condition}</p>
+          {pattern.bonus.filter((b) => b.trim().length > 0).length > 0 && (
+            <div>
+              <span className="zw-text-1 font-semibold">加分项：</span>
+              <ul className="mt-1 space-y-1">
+                {pattern.bonus.filter((b) => b.trim().length > 0).map((b, i) => <li key={i} className="zw-text-2">· {b}</li>)}
+              </ul>
+            </div>
+          )}
+          <p className="zw-text-2"><span className="zw-text-1 font-semibold">破格提示：</span>{pattern.breakHint}</p>
+          <p className="zw-text-3 border-t border-[color:var(--zw-border-subtle)] pt-2 text-[11px]">出处：{pattern.source}</p>
+        </div>
+      </details>
     </article>
   );
 }
@@ -1135,7 +1153,26 @@ function OverviewTab({
 
       <details open className={detailPanelClass}>
         <summary className={cn(summaryClass, 'zw-text-pos')}>宫位概述</summary>
-        <p className="zw-text-2b mt-2 text-sm leading-relaxed">{summary || summaryFallback}</p>
+        <div className="mt-2 space-y-2 text-sm">
+          <p className="zw-text-3 text-xs">
+            本宫主星：{mainStars.length > 0 ? mainStars.map((s) => s.name).join('、') : '空宫（借对宫星曜）'}
+          </p>
+          {summary ? (
+            <p className="zw-text-2b leading-relaxed line-clamp-2">{summary.split(/[。！？]/)[0]}{/[。！？]/.test(summary) ? '。' : ''}</p>
+          ) : (
+            <p className="zw-text-2b leading-relaxed">{summaryFallback}</p>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const target = document.getElementById(`ziwei-palace-card-${activePalaceLabel}`);
+              if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }}
+            className="zw-text-violet-soft inline-flex min-h-11 items-center text-xs font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--zw-violet-a60)] rounded-lg"
+          >
+            查看本宫完整断语 ↓
+          </button>
+        </div>
       </details>
 
       <details className={detailPanelClass}>
@@ -1240,7 +1277,15 @@ function OverviewTab({
       </details>
 
       <details className={detailPanelClass}>
-        <summary className={cn(summaryClass, 'zw-text-warn')}>三方四正联动</summary>
+        <summary
+          className={cn(summaryClass, 'zw-text-warn')}
+          onClick={(e) => {
+            // 鼠标点击展开后浏览器会把 summary 留在 focus-visible 紫框态；键盘触发（detail=0）保留焦点环
+            if (e.detail > 0) e.currentTarget.blur();
+          }}
+        >
+          三方四正联动
+        </summary>
         <div className="zw-text-2b mt-2 text-sm">
           {tripartite ? (
             <div className="space-y-1">

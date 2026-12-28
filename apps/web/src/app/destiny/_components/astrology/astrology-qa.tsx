@@ -16,7 +16,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { MessageCircleQuestion, SendHorizontal, X } from 'lucide-react';
+import { MessageCircleQuestion, SendHorizontal, Square, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
@@ -189,6 +189,22 @@ export function AstrologyQaEntry({
     entryRef.current?.focus();
   };
 
+  /** 停止当前流式回答：保留已输出文字为普通回答，清理流式缓冲并中止底层请求，不弹错误气泡 */
+  const stop = () => {
+    const partial = streaming;
+    if (partial.trim()) {
+      const next = [...messagesRef.current, { id: ++idRef.current, role: 'assistant' as const, text: partial, kind: 'answer' as const }];
+      messagesRef.current = next;
+      setMessages(next);
+    }
+    setStreaming('');
+    // 主动递增序号使随后 abort 引起的迟到 reject/resolve 被忽略；同时立即解锁 pending（兼容挂起的流）
+    latestSeqRef.current = seqRef.current + 1;
+    seqRef.current = latestSeqRef.current;
+    setPending(false);
+    abortAstrologyQaRequest();
+  };
+
   const conversationProps = {
     messages,
     pending,
@@ -198,6 +214,7 @@ export function AstrologyQaEntry({
     onSend: send,
     onLocateBody,
     onLocateModule,
+    onStop: stop,
   };
 
   return (
@@ -207,7 +224,7 @@ export function AstrologyQaEntry({
       className={cn(
         'relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs transition-all duration-300 dark:border-white/10 dark:bg-[#0D1226] dark:shadow-[inset_0_1px_0_rgba(196,181,253,0.10)]',
         open && isDesktop ? 'p-0' : 'p-5',
-        open && isDesktop && 'xl:min-h-0 xl:flex-1'
+        open && isDesktop && 'xl:h-[540px] xl:max-h-[calc(100dvh-140px)] xl:flex xl:flex-col xl:flex-none'
       )}
     >
       <div
@@ -216,7 +233,7 @@ export function AstrologyQaEntry({
       />
 
       {open && isDesktop ? (
-        <div id="astro-qa-conversation" className="h-full">
+        <div id="astro-qa-conversation" className="flex min-h-0 flex-1 flex-col">
           <QaConversation {...conversationProps} onRequestClose={closeInline} />
         </div>
       ) : (
@@ -288,6 +305,7 @@ function QaConversation({
   onLocateBody,
   onLocateModule,
   onRequestClose,
+  onStop,
 }: {
   messages: QaMessage[];
   pending: boolean;
@@ -298,6 +316,7 @@ function QaConversation({
   onLocateBody: (body: PlanetBody | null) => void;
   onLocateModule: (id: ModuleId) => void;
   onRequestClose: () => void;
+  onStop: () => void;
 }) {
   const reduceMotion = useReducedMotion();
   const [draft, setDraft] = useState('');
@@ -370,7 +389,7 @@ function QaConversation({
         role="log"
         aria-live="polite"
         aria-label="问答消息"
-        className="max-h-[250px] min-h-[140px] flex-1 space-y-3 overflow-y-auto px-4 py-3 custom-scrollbar xl:max-h-none xl:[contain:size]"
+        className="flex-1 min-h-0 space-y-3 overflow-y-auto px-4 py-3 custom-scrollbar"
       >
         {messages.length === 0 && (
           <p className="text-xs leading-relaxed text-day-muted dark:text-night-faint">
@@ -487,7 +506,7 @@ function QaConversation({
       )}
 
       <form
-        className="flex items-center gap-2 border-t border-slate-100 px-3 py-2.5 dark:border-white/[0.08]"
+        className="flex shrink-0 items-center gap-2 border-t border-slate-100 px-3 py-2.5 dark:border-white/[0.08]"
         onSubmit={(e) => {
           e.preventDefault();
           sendDraft();
@@ -503,15 +522,27 @@ function QaConversation({
           disabled={pending}
           className="h-11 min-w-0 flex-1 rounded-full border border-slate-200/90 bg-white/70 px-4 text-base text-slate-800 placeholder:text-day-muted focus:outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm dark:border-white/[0.12] dark:bg-white/[0.05] dark:text-slate-100 dark:placeholder:text-night-faint"
         />
-        <AstrologyCtaButton
-          type="submit"
-          size="icon"
-          disabled={!draft.trim() || pending}
-          aria-label="发送问题"
-          className="h-11 min-h-11 w-11 min-w-11 shrink-0"
-        >
-          <SendHorizontal className="h-4 w-4" strokeWidth={2.2} />
-        </AstrologyCtaButton>
+        {pending ? (
+          <button
+            type="button"
+            onClick={onStop}
+            aria-label="停止星语问答"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/40 dark:border-white/25 dark:bg-white/10 dark:text-white"
+          >
+            <Square className="h-3.5 w-3.5" />
+            停止
+          </button>
+        ) : (
+          <AstrologyCtaButton
+            type="submit"
+            size="icon"
+            disabled={!draft.trim()}
+            aria-label="发送问题"
+            className="h-11 min-h-11 w-11 min-w-11 shrink-0"
+          >
+            <SendHorizontal className="h-4 w-4" strokeWidth={2.2} />
+          </AstrologyCtaButton>
+        )}
       </form>
     </div>
   );

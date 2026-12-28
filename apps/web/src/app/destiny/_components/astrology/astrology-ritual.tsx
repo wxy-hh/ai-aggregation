@@ -593,7 +593,7 @@ export function AstrologyRitualResult() {
             onClick={skipRitual}
             disabled={!factsReady || !reportReady}
             aria-label={factsReady && reportReady ? '跳过动画，直接查看结果' : '星盘仍在计算，稍后才能跳过动画'}
-            className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-20 inline-flex min-h-11 min-w-11 items-center justify-center px-3 text-xs font-medium text-day-muted transition-colors hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:pointer-events-none disabled:opacity-40 lg:bottom-6 lg:right-6 dark:text-night-faint dark:hover:text-indigo-200"
+            className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-20 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-white/80 bg-white/85 px-4 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-white hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 lg:bottom-6 lg:right-6 dark:border-white/20 dark:bg-slate-900/85 dark:text-slate-200"
           >
             跳过动画
           </button>

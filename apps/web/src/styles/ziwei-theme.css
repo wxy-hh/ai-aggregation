@@ -569,15 +569,17 @@
   color: #ffffff;
 }
 
-/* 一键追问胶囊（宫位卡 / 流年卡），随昼夜令牌切换 */
+/* 一键追问文字链（宫位卡 / 流年卡）：低权重文字链，不抢顶部主「AI 追问」视觉权重 */
 .zw-ask-chip {
-  border: 1px solid var(--zw-violet-a40);
-  background: var(--zw-violet-a10);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--zw-violet-soft);
-  transition: all 0.2s;
+  text-decoration: none;
+  transition: background-color 0.2s, color 0.2s;
 }
 .zw-ask-chip:hover {
-  background: var(--zw-violet-a15);
+  background: var(--zw-violet-a08);
+  text-decoration: underline;
 }
 .zw-ask-chip:focus-visible {
   outline: none;
@@ -825,7 +827,7 @@
 /* 四化印章（命牒头，含 hover 加亮） */
 .zw-seal-lu {
   border-color: var(--zw-acc-wealth-a35);
-  background: var(--zw-acc-wealth-a08);
+  background: var(--zw-acc-wealth-a14);
   color: var(--zw-pos);
 }
 .zw-seal-lu:hover {
@@ -834,7 +836,7 @@
 }
 .zw-seal-quan {
   border-color: var(--zw-gold-a35);
-  background: var(--zw-gold-a08);
+  background: var(--zw-gold-a14);
   color: var(--zw-gold);
 }
 .zw-seal-quan:hover {
@@ -843,7 +845,7 @@
 }
 .zw-seal-ke {
   border-color: var(--zw-info-a35);
-  background: var(--zw-info-a08);
+  background: var(--zw-info-a14);
   color: var(--zw-info);
 }
 .zw-seal-ke:hover {
@@ -852,7 +854,7 @@
 }
 .zw-seal-ji {
   border-color: var(--zw-acc-love-a35);
-  background: var(--zw-acc-love-a08);
+  background: var(--zw-acc-love-a14);
   color: var(--zw-danger);
 }
 .zw-seal-ji:hover {

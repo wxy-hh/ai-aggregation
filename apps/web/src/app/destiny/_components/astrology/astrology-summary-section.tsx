@@ -209,7 +209,7 @@ export function AstrologySummarySection({
 
       {/* ── 2. 一句主轴（阅读焦点；逐字浮现，依据标签立即可点定位） ── */}
       {headlineReading ? (
-        <section className="mt-12" aria-label="你的核心主题">
+        <section className={withHouses ? "mt-12" : "mt-6"} aria-label="你的核心主题">
           <div className="max-sm:[&_h2]:text-xl max-sm:[&_h2]:leading-[1.25]">
             <TypewriterHeadline text={fullHeadline} onDone={handleHeadlineDone} />
           </div>
@@ -238,13 +238,13 @@ export function AstrologySummarySection({
           </motion.div>
         </section>
       ) : (
-        <section className="mt-12" aria-label="你的核心主题">
+        <section className={withHouses ? "mt-12" : "mt-6"} aria-label="你的核心主题">
           <HeadlineSkeleton />
         </section>
       )}
 
       {/* ── 3. 大三要素（时间未知切「核心要素」，只展示区间内稳定要素） ── */}
-      <section className="mt-12" aria-label={withHouses ? '大三要素' : '核心要素'}>
+      <section className={withHouses ? "mt-12" : "mt-6"} aria-label={withHouses ? '大三要素' : '核心要素'}>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h3 className="font-heading text-lg font-bold text-slate-900 dark:text-white">
             {withHouses ? '大三要素' : '核心要素'}

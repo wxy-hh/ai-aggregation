@@ -61,6 +61,8 @@ export type DestinyResultHeaderProps = {
   metaChips?: React.ReactNode;
   onRecalculate?: () => void;
   recalculateLabel?: string;
+  /** 重排按钮变体：默认主按钮；低频返回修改用 outline 次按钮（避免与主 CTA 争视觉权重） */
+  recalculateVariant?: 'default' | 'outline';
   /** 主按钮左侧的次要操作（如八字「深度报告」） */
   leadingActions?: React.ReactNode;
   /** 主按钮右侧的额外操作（如「查看合盘」） */
@@ -78,6 +80,7 @@ export function DestinyResultHeader({
   metaChips,
   onRecalculate,
   recalculateLabel = '重新排盘',
+  recalculateVariant = 'default',
   leadingActions,
   trailingActions,
   className,
@@ -123,7 +126,12 @@ export function DestinyResultHeader({
         <div className="relative z-10 flex shrink-0 flex-wrap items-center gap-2 sm:pt-0.5">
           {leadingActions}
           {onRecalculate ? (
-            <Button type="button" onClick={onRecalculate} className={destinyPrimaryBtnClass}>
+            <Button
+              type="button"
+              variant={recalculateVariant === 'outline' ? 'outline' : 'default'}
+              onClick={onRecalculate}
+              className={recalculateVariant === 'outline' ? destinySecondaryBtnClass : destinyPrimaryBtnClass}
+            >
               <span
                 className="pointer-events-none absolute inset-x-0 top-0 h-px bg-white/20"
                 aria-hidden

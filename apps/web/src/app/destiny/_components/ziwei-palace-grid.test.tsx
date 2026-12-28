@@ -181,3 +181,153 @@ describe('第③档 T3-1：盘面只保留一次性入场，无无限呼吸与�
     expect(container.querySelectorAll('animateMotion').length).toBe(0);
   });
 });
+
+import { ZiweiWorkspace } from './ziwei-workspace';
+import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
+import type { ZiweiReport } from '@/app/destiny/_components/types';
+
+function buildMockZiweiReport(): ZiweiReport {
+  const palaceNames = ['命宫', '兄弟', '夫妻', '子女', '财帛', '疾厄', '迁移', '仆役', '官禄', '田宅', '福德', '父母'];
+  return {
+    schemaVersion: 2,
+    model: 'local-corpus',
+    patterns: [
+      {
+        name: '双禄朝垣',
+        level: 'excellent',
+        condition: '生年禄与禄存同时会照命宫三方，财禄与福气有双重支撑。',
+        bonus: ['正财基础较稳，适合长期经营主业。'],
+        breakHint: '避免安逸守成，给收入增长保留学习投入。',
+        source: '《紫微斗数全书·双禄朝垣》',
+      },
+    ],
+    overviewModules: [],
+    palaceAnalysis: palaceNames.map((label, i) => ({
+      label: label === '命宫' ? '命宫' : label,
+      summary: `这是${label}的专属完整断语第${i}条，用来核对右栏与下方宫卡去重。`,
+      cautions: i === 0 ? ['需要留意休息'] : [],
+      suggestions: ['先做好眼前事'],
+    })),
+    timeline: [],
+    relations: [],
+    disclaimer: '本地排盘生成，供参考。',
+  } as unknown as ZiweiReport;
+}
+
+describe('紫微首屏吉格原位紧凑折叠与宫卡/右栏收口（US-8）', () => {
+  afterEach(() => {
+    cleanup();
+    useDestinyWorkspaceStore.getState().resetWorkspace('ziwei');
+  });
+
+  function renderResult() {
+    const report = buildMockZiweiReport();
+    const chartData = makeChart();
+    useDestinyWorkspaceStore.getState().resetWorkspace('ziwei');
+    useDestinyWorkspaceStore.setState((s) => ({
+      ziwei: {
+        ...s.ziwei,
+        step: 'result',
+        lastView: 'result',
+        hasResult: true,
+        report,
+        chartData,
+        activePalaceLabel: '命宫',
+        tab: 'overview',
+      },
+    }));
+    return render(<ZiweiWorkspace isActive={false} />);
+  }
+
+  it('吉格卡保留在总论顶部且原位紧凑折叠，点「查看依据」展开完整四要素', () => {
+    renderResult();
+    const patternSection = screen.getByTestId('ziwei-patterns');
+    const card = withinCard(patternSection);
+    expect(card.getAttribute('data-pattern-name')).toBe('双禄朝垣');
+    // 默认收起时四段长文不平铺展示，但卡面有白话条件摘要与等级小徽标
+    const badge = card.querySelector('.zw-gold-badge, .zw-violet-badge') as HTMLElement;
+    expect(badge.className).toContain('text-[10px]');
+
+    const detailsEl = card.querySelector('details')!;
+    expect(detailsEl).not.toBeNull();
+    expect(detailsEl.open).toBe(false);
+    expect(detailsEl.textContent).toContain('查看依据');
+    expect(detailsEl.textContent).toContain('《紫微斗数全书·双禄朝垣》');
+    expect(detailsEl.textContent).toContain('避免安逸守成');
+
+    // 展开 details
+    fireEvent.click(detailsEl.querySelector('summary')!);
+    expect(detailsEl.open).toBe(true);
+    expect(detailsEl.textContent).toContain('成立条件');
+    expect(detailsEl.textContent).toContain('加分项');
+  });
+
+  it('下方 12 宫卡带稳定 id 与三槽等高结构；右栏「宫位概述」提供查看本宫完整断语锚点且不全文复读', () => {
+    renderResult();
+    const firstCard = document.getElementById('ziwei-palace-card-命宫')!;
+    expect(firstCard).not.toBeNull();
+    expect(firstCard.getAttribute('data-palace')).toBe('命宫');
+    expect(firstCard.className).toContain('flex');
+    expect(firstCard.className).toContain('flex-col');
+
+    const anchorBtn = screen.getByRole('button', { name: /查看本宫完整断语/ });
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
+    fireEvent.click(anchorBtn);
+    expect(scrollSpy).toHaveBeenCalled();
+    scrollSpy.mockRestore();
+  });
+
+  it('三方四正 summary 鼠标点击（detail>0）后 blur 去紫框，键盘触发（detail=0）保留焦点', () => {
+    renderResult();
+    const summaries = Array.from(document.querySelectorAll('summary'));
+    const sanfang = summaries.find((s) => (s.textContent || '').includes('三方四正联动'))!;
+    expect(sanfang).toBeTruthy();
+    sanfang.focus();
+    expect(document.activeElement).toBe(sanfang);
+    fireEvent.click(sanfang, { detail: 1 });
+    expect(document.activeElement).not.toBe(sanfang);
+
+    sanfang.focus();
+    fireEvent.click(sanfang, { detail: 0 });
+    expect(document.activeElement).toBe(sanfang);
+  });
+});
+
+function withinCard(section: HTMLElement): HTMLElement {
+  const el = section.querySelector('[data-testid="ziwei-pattern-card"]') as HTMLElement;
+  expect(el).not.toBeNull();
+  return el;
+}
+
+it('宫卡标题与「需留意」边界：非命宫带「宫」后缀、命宫不叠加宫；无 cautions 不渲染列表', () => {
+  const report = buildMockZiweiReport();
+  useDestinyWorkspaceStore.getState().resetWorkspace('ziwei');
+  useDestinyWorkspaceStore.setState((s) => ({ ziwei: { ...s.ziwei, step: 'result', lastView: 'result', hasResult: true, report, chartData: makeChart(), activePalaceLabel: '命宫', tab: 'overview' } }));
+  render(<ZiweiWorkspace isActive={false} />);
+  const ming = document.getElementById('ziwei-palace-card-命宫')!;
+  expect(ming.querySelector('h3')!.textContent).toBe('命宫');
+  const fuqi = document.getElementById('ziwei-palace-card-夫妻')!;
+  expect(fuqi.querySelector('h3')!.textContent).toBe('夫妻宫');
+  // 夫妻宫无 cautions，不应有空的 ul
+  expect(fuqi.querySelectorAll('ul').length).toBe(0);
+  expect(ming.textContent).toContain('需要留意休息');
+});
+
+it('吉格卡移动端折叠标记与空加分项处理：hiddenOnMobile 隐藏非首屏卡，bonus 为空时不渲染「加分项：」', () => {
+  const report = buildMockZiweiReport();
+  report.patterns = [
+    ...report.patterns,
+    { name: '吉格二', level: 'good', condition: '第二条条件', bonus: [], breakHint: '提示二', source: '书二' },
+    { name: '吉格三', level: 'good', condition: '第三条条件', bonus: [''], breakHint: '提示三', source: '书三' },
+    { name: '吉格四', level: 'good', condition: '第四条条件', bonus: [], breakHint: '提示四', source: '书四' },
+  ] as never;
+  useDestinyWorkspaceStore.setState((s) => ({ ziwei: { ...s.ziwei, step: 'result', hasResult: true, report, chartData: makeChart() } }));
+  cleanup();
+  const { container } = render(<ZiweiWorkspace isActive={false} />);
+  const cards = Array.from(container.querySelectorAll('[data-testid="ziwei-pattern-card"]'));
+  expect(cards).toHaveLength(4);
+  expect(cards[0].className).not.toContain('hidden');
+  expect(cards[2].className).toContain('hidden');
+  expect(cards[2].className).toContain('lg:block');
+  expect(cards[2].textContent).not.toContain('加分项：');
+});

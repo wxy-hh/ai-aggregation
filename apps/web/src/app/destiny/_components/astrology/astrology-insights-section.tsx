@@ -137,7 +137,8 @@ export function AstrologyInsightsSection({
       className="order-4 min-w-0 space-y-4 xl:order-2 xl:col-span-4 xl:flex xl:flex-col"
       aria-label="洞察轨"
     >
-      {/* 1. 星盘档案校准状态（合并原盘面范围与重新测算，消除重复卡片与双重紫色按钮） */}
+      {/* 紧凑工具组：星盘校准状态与分享海报合并进同一工具区，让 AI 星语问答上移 */}
+      <div data-testid="astrology-rail-tools" className="space-y-3">
       <section className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-white/10 dark:bg-[#0D1226] dark:shadow-[inset_0_1px_0_rgba(196,181,253,0.10)]">
         {/* 控制台顶缘星光（深色模式的一线辉光） */}
         <div
@@ -226,6 +227,7 @@ export function AstrologyInsightsSection({
           />
         </MobileCollapse>
       )}
+      </div>
 
       {/* 3. AI 星语问答（桌面内联面板 / 移动端底部抽屉，引用可定位；唯一消耗额度的 AI 功能） */}
       {!modulesArrived ? (

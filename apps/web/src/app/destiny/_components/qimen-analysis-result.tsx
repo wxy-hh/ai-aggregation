@@ -42,6 +42,8 @@ type QimenAnalysisResultProps = {
   baseResult: QimenAnalysisBaseResult | null;
   sections: QimenAsyncSections;
   error: string | null;
+  /** 错误类别：纯前端本地字段校验错误（validation）不渲染「分析失败」卡 */
+  errorKind?: string | null;
   onBackToForm: () => void;
   onRetry: () => void;
   /** 追问回调（主 CTA / 预设芯片 / 单宫追问，工单 06 接入） */
@@ -146,6 +148,13 @@ const META_INFO_TONE_MAP: Record<
   },
 };
 
+/** 从 timeCorrectionSummary 提取「北京标准时 HH:mm」一行短注（完整明细由折叠区展示） */
+function formatSolarShortHint(summary: string): string {
+  const bj = summary.match(/北京标准时.*?([0-2]\d:[0-5]\d)/);
+  if (bj) return `北京时间 ${bj[1]} · 已按出生地校准`;
+  return '已按出生地经度与夏令时口径校准';
+}
+
 function MetaInfoCard({
   toneKey,
   icon: Icon,
@@ -153,6 +162,7 @@ function MetaInfoCard({
   hint,
   className,
   dataTestId,
+  children,
 }: {
   toneKey: MetaInfoToneKey;
   icon: LucideIcon;
@@ -160,6 +170,7 @@ function MetaInfoCard({
   hint: string;
   className?: string;
   dataTestId?: string;
+  children?: React.ReactNode;
 }) {
   const tone = META_INFO_TONE_MAP[toneKey];
 
@@ -208,7 +219,8 @@ function MetaInfoCard({
         </div>
         <div className="min-w-0 flex-1">
           <div className={cn('text-sm font-semibold leading-snug line-clamp-2', tone.title)}>{title}</div>
-          <p className={cn('mt-1 text-xs leading-relaxed line-clamp-2', tone.hint)}>{hint}</p>
+          {hint ? <p className="mt-1 text-xs leading-relaxed text-day-muted dark:text-night-muted line-clamp-2">{hint}</p> : null}
+          {children}
         </div>
       </div>
     </div>
@@ -1617,6 +1629,7 @@ export function QimenAnalysisResult({
   baseResult,
   sections,
   error,
+  errorKind = null,
   onBackToForm,
   onRetry,
   onAsk,
@@ -1659,9 +1672,16 @@ export function QimenAnalysisResult({
     Boolean(sections.strategyOverview?.riskAlerts?.length) ||
     Boolean(sections.strategyOverview?.actionSuggestions?.length) ||
     Boolean(sections.timingWindows?.length);
-  const progressLabel = '本地排盘与断语库已就绪 · 未消耗模型配额';
+  const progressLabel = '本地排盘生成 · 未消耗配额';
+  const stanceTitleMap: Record<string, string> = {
+    偏顺: '顺势推进之局',
+    中性: '稳中求进之局',
+    偏阻: '守稳待时之局',
+  };
+  const stanceLabel = baseResult?.stance?.label || '';
+  const headlineTitle = (stanceLabel ? stanceTitleMap[stanceLabel] : undefined) || baseResult?.chartTitle || '奇门遁甲排盘生成中';
 
-  if (error && !baseResult) {
+  if (error && !baseResult && errorKind !== 'validation') {
     return (
       <DestinyResultHeader
         title="奇门演化分析"
@@ -1730,19 +1750,19 @@ export function QimenAnalysisResult({
   return (
     <div className="space-y-4 sm:space-y-5">
       <DestinyResultHeader
-        title={baseResult?.chartTitle ?? '奇门遁甲排盘生成中'}
+        title={headlineTitle}
         moduleBadge="奇门演化分析"
         tone="indigo"
         subtitle={progressLabel}
         titleTrailing={chartTitleHelp}
         onRecalculate={onBackToForm}
-        leadingActions={
-          <Button type="button" variant="outline" className={destinySecondaryBtnClass} onClick={onRetry}>
-            重新演化分析
-          </Button>
-        }
+        recalculateLabel="修改起局信息"
+        recalculateVariant="outline"
         metaChips={
           <>
+            {baseResult?.chartTitle ? (
+              <span className={metaBadgeClass}>{baseResult.chartTitle}</span>
+            ) : null}
             {meta ? (
               <span className={metaBadgeClass}>
                 {meta.dun} · {meta.ju}
@@ -1757,7 +1777,7 @@ export function QimenAnalysisResult({
       />
 
       <div className={g3ShellClass}>
-        {error && (
+        {error && errorKind !== 'validation' && (
           <div className="mb-4 rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-300">
             {error ?? '起局失败，请返回重试'}
           </div>
@@ -1767,8 +1787,10 @@ export function QimenAnalysisResult({
           <div className="mt-4 rounded-2xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50/85 via-white/80 to-violet-50/70 p-4 dark:border-indigo-500/25 dark:from-indigo-950/30 dark:via-slate-900/50 dark:to-violet-950/20" data-testid="qimen-copilot-entry">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div>
-                <p className="text-sm font-bold text-slate-900 dark:text-slate-100">盘局与三档定调已就绪（本地零 AI 生成）</p>
-                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">想结合你的具体谈判背景、时间节点与备选条件深入权衡？按需发起一事一断追问。</p>
+                <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {baseResult?.stance ? `本局态势：${baseResult.stance.label} · ${headlineTitle}` : '结合本局做具体决策权衡'}
+                </p>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">补充你的背景、时间节点与备选方案，向 AI 一事一断追问。</p>
               </div>
               <Button
                 type="button"
@@ -1776,7 +1798,7 @@ export function QimenAnalysisResult({
                 onClick={() => onAsk({ initialDraft: description })}
                 className="min-h-11 rounded-full px-5 text-sm font-bold"
               >
-                结合我的具体问题，让 AI 深度一断
+                AI 深度一断
               </Button>
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
@@ -1824,13 +1846,27 @@ export function QimenAnalysisResult({
                       ? `真太阳时 ${meta.trueSolarTime}`
                       : '北京时间（未校准真太阳时）'
                   }
-                  hint={
-                    meta.timeCorrectionSummary
-                      ? meta.timeCorrectionSummary
-                      : '子初 23:00 换日，按出生地真太阳时定日时柱'
-                  }
+                  hint=""
                   dataTestId={meta.timeCorrectionSummary ? 'time-correction-summary' : undefined}
-                />
+                >
+                  {meta.timeCorrectionSummary ? (
+                    <>
+                      <p data-testid="solar-time-short-hint" className="mt-1 text-xs leading-relaxed text-day-muted dark:text-night-muted">
+                        {formatSolarShortHint(meta.timeCorrectionSummary)}
+                      </p>
+                      <details className="mt-1.5 text-xs text-day-muted dark:text-night-muted">
+                        <summary className="inline-flex min-h-11 cursor-pointer items-center font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 rounded-md">
+                          查看校准明细
+                        </summary>
+                        <p className="mt-1 leading-relaxed">{meta.timeCorrectionSummary}</p>
+                      </details>
+                    </>
+                  ) : (
+                    <p className="mt-1 text-xs leading-relaxed text-day-muted dark:text-night-muted">
+                      子初 23:00 换日，按出生地真太阳时定日时柱
+                    </p>
+                  )}
+                </MetaInfoCard>
                 <MetaInfoCard
                   toneKey="layout"
                   icon={Layers}

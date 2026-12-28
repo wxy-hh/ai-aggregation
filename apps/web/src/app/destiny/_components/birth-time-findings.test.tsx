@@ -261,3 +261,31 @@ describe('变异击杀补充：闰月月份边界与空修正说明', () => {
     expect(screen.getByTestId('time-correction-summary').textContent).toBe('排盘时间说明');
   });
 });
+
+describe('四化印章星名与落宫缺省展示（US-8 对比度收尾）', () => {
+  it('有星名有宫名时展示星名与（宫名）；星名为空显示「—」、无落宫宫名时不显示括号宫名', () => {
+    const base = makeChartForHeader();
+    const view = render(<ZiweiChartHeader chart={base} name="测" gender="male" />);
+    expect(document.body.textContent).toContain('太阳');
+    expect(document.body.textContent).toContain('(命宫)');
+
+    // 四化星为 null/空且不在任何宫星曜中：宫名为 null，显示占位破折号
+    const emptyChart = { ...base, sihua: { lu: '', quan: '', ke: '', ji: '' } } as typeof base;
+    view.rerender(<ZiweiChartHeader chart={emptyChart} name="测" gender="male" />);
+    expect(document.body.textContent).toContain('—');
+    view.unmount();
+  });
+});
+
+function makeChartForHeader(): ZiweiChartData {
+  const names = ['命宫', '兄弟', '夫妻', '子女', '财帛', '疾厄', '迁移', '仆役', '官禄', '田宅', '福德', '父母'];
+  return {
+    solarDate: '1990-5-15', lunarDate: '一九九〇年', chineseDate: '庚午', time: '午时', timeRange: '', sign: '', zodiac: '',
+    yearStem: '庚', yearBranch: '午', soulPalaceBranch: '寅', bodyPalaceBranch: '午', soul: '禄存', body: '火星',
+    fiveElementsClass: '木三局', sihua: { lu: '太阳', quan: '武曲', ke: '太阴', ji: '天同' },
+    palaces: names.map((name, i) => ({
+      name, heavenlyStem: '甲', earthlyBranch: ['寅','卯','辰','巳','午','未','申','酉','戌','亥','子','丑'][i], isBodyPalace: false, isOriginalPalace: false,
+      majorStars: i === 0 ? [{ name: '太阳', type: 'major' }] : [], minorStars: [], adjectiveStars: [], changsheng12: '', stageRange: [1, 10], stageStem: '甲', ages: [],
+    })),
+  } as unknown as ZiweiChartData;
+}

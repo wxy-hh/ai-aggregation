@@ -376,3 +376,43 @@ describe('农历闰月开关还原与城市回显（BUG-01 / BUG-10）', () => {
     expect(document.body.textContent).not.toContain('北京市北京城区东城区');
   });
 });
+
+describe('八字表单外壳去裁切/去套娃与移动端吸底提交（US-3）', () => {
+  it('全 DOM 仅一套提交按钮，面板无 backdrop-blur 玻璃套娃，按钮容器为移动端吸底+桌面流内复位', () => {
+    const { container, unmount } = render(
+      <BaziInputForm
+        value={{
+          name: '张三',
+          gender: 'male',
+          calendarType: 'solar',
+          isLeapMonth: false,
+          birthDate: { year: '2001', month: '4', day: '1' },
+          birthTime: { hour: '12', minute: '00', isDstStandard: false },
+          location: { name: '北京 · 东城区', lat: 39.92, lon: 116.41, timezone: 'Asia/Shanghai' },
+        } as never}
+        submitting={false}
+        error={null}
+        fieldErrors={{}}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+      />
+    );
+    const submitBtns = Array.from(container.querySelectorAll('button')).filter((b) => (b.textContent || '').trim() === '开始测算');
+    expect(submitBtns).toHaveLength(1);
+    const bar = submitBtns[0].parentElement!;
+    expect(bar.getAttribute('data-testid')).toBe('bazi-action-bar');
+    expect(bar.className).toContain('fixed');
+    expect(bar.className).toContain('lg:static');
+    expect(bar.className).toContain('bottom-[calc(5.5rem+env(safe-area-inset-bottom))]');
+
+    const sections = Array.from(container.querySelectorAll('section'));
+    expect(sections.length).toBeGreaterThan(0);
+    for (const sec of sections) {
+      expect(sec.className).not.toContain('backdrop-blur');
+    }
+    const root = container.firstElementChild as HTMLElement;
+    expect(root.className).not.toContain('overflow-hidden');
+    unmount();
+  });
+});

@@ -13,7 +13,7 @@
  * 落定后一次性朗读完整主轴。prefers-reduced-motion：跳过逐字，立即完整呈现并落定。
  *
  * 视觉契约（像素级不变）：第一个逗号前的观察句用琥珀金点亮、行动句保持高对比白/墨，
- * 未落定时末尾闪烁 ✦——类名与拆分逻辑与迁移前完全一致。
+ * 未落定时末尾闪烁细竖线光标，落定后消失，避免星形符号被误认为文案乱码。
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -95,12 +95,10 @@ export function TypewriterHeadline({
         {!done && (
           <motion.span
             aria-hidden
-            className="ml-1 inline-block text-indigo-400 dark:text-indigo-300"
+            className="ml-1 inline-block h-[0.85em] w-0.5 bg-[#B47818] align-middle dark:bg-[#F3D17A]"
             animate={reduceMotion ? {} : { opacity: [1, 0.15, 1] }}
             transition={{ duration: 0.8, repeat: Infinity }}
-          >
-            ✦
-          </motion.span>
+          />
         )}
       </h2>
     </>

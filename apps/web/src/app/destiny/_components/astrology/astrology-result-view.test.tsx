@@ -179,3 +179,31 @@ describe('AstrologyResultView（首屏零 AI 单次 JSON 结果页）', () => {
   });
 });
 
+
+describe('无宫位档星盘序位前移与打字光标细竖线（US-11 / US-13）', () => {
+  it('时间未知档：星盘区 xl 桌面序位前移紧贴护照主轴，右栏工具区紧凑包裹；准确分钟盘保持原序', () => {
+    primeWorkspace(SAMPLE_PROFILE_UNKNOWN);
+    const { container, unmount } = render(<AstrologyResultView />);
+    // 找带 order 类的星盘根 section
+    const wheelRoot = Array.from(container.querySelectorAll('section')).find((s) => (s.className || '').includes('order-2'))!;
+    expect(wheelRoot).toBeTruthy();
+    expect(wheelRoot.className).toContain('xl:order-2');
+    expect(wheelRoot.className).toContain('xl:col-span-8');
+    const toolsGroup = screen.getByTestId('astrology-rail-tools');
+    expect(toolsGroup).toBeTruthy();
+    unmount();
+
+    primeWorkspace(SAMPLE_PROFILE_ACCURATE);
+    const exactView = render(<AstrologyResultView />);
+    const exactWheel = Array.from(exactView.container.querySelectorAll('section')).find((s) => (s.className || '').includes('xl:col-span-12'))!;
+    expect(exactWheel.className).toContain('xl:order-3');
+    expect(exactWheel.className).toContain('xl:col-span-12');
+  });
+
+  it('主轴打字未落定时末尾渲染细竖线光标而非 ✦ 星形符号', async () => {
+    const { TypewriterHeadline } = await import('./astrology-typewriter-headline');
+    const { container } = render(<TypewriterHeadline text="感受很深，表达很轻，练习把情绪翻译成别人懂的话。" />);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(container.textContent).not.toContain('✦');
+  });
+});

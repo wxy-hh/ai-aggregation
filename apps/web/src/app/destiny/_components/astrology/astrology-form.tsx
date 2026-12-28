@@ -144,7 +144,6 @@ export function AstrologyForm() {
               <ChevronLeft className="h-4 w-4" strokeWidth={2} />
               {formStep === 1 ? '星座寰宇' : '上一步'}
             </button>
-            <span className="text-xs tracking-wide text-day-muted dark:text-night-faint">出生资料 · 两步完成</span>
           </header>
 
           <div className="mt-4 grid flex-1 gap-8 sm:mt-6 xl:grid-cols-[1.02fr_0.98fr] xl:gap-12">
@@ -223,16 +222,13 @@ export function AstrologyForm() {
               <div className="mb-7">
                 <div className="flex items-center justify-between gap-2 pb-3">
                   <div className="flex items-center gap-2">
-                    <span
+                                        <span
+                      data-testid="astrology-step-indicator-1"
                       className={cn(
-                        'flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition-all duration-300',
-                        formStep === 1
-                          ? cn('text-white shadow-[0_0_12px_rgba(73,105,233,0.5)]', ASTROLOGY_CTA_GRADIENT_CLASS)
-                          : 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                        'h-2 w-5 rounded-full transition-all duration-300',
+                        formStep === 1 ? ASTROLOGY_CTA_GRADIENT_CLASS : 'bg-emerald-500/45'
                       )}
-                    >
-                      {formStep > 1 ? '✓' : '01'}
-                    </span>
+                    />
                     <span
                       className={cn(
                         'text-xs font-semibold tracking-wide transition-colors duration-200',
@@ -241,7 +237,7 @@ export function AstrologyForm() {
                           : 'text-day-muted dark:text-night-muted'
                       )}
                     >
-                      黄道历法基准
+                      出生日期
                     </span>
                   </div>
 
@@ -257,16 +253,13 @@ export function AstrologyForm() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <span
+                                        <span
+                      data-testid="astrology-step-indicator-2"
                       className={cn(
-                        'flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold transition-all duration-300',
-                        formStep === 2
-                          ? cn('text-white shadow-[0_0_12px_rgba(73,105,233,0.5)]', ASTROLOGY_CTA_GRADIENT_CLASS)
-                          : 'border border-slate-200 bg-white/50 text-day-muted dark:border-white/10 dark:bg-white/5 dark:text-night-faint'
+                        'h-2 w-5 rounded-full transition-all duration-300',
+                        formStep === 2 ? ASTROLOGY_CTA_GRADIENT_CLASS : 'bg-slate-200 dark:bg-white/15'
                       )}
-                    >
-                      02
-                    </span>
+                    />
                     <span
                       className={cn(
                         'text-xs font-semibold tracking-wide transition-colors duration-200',
@@ -275,16 +268,16 @@ export function AstrologyForm() {
                           : 'text-day-muted dark:text-night-muted'
                       )}
                     >
-                      地平经纬校准
+                      时间与城市
                     </span>
                   </div>
                 </div>
 
                 <h1 className="mt-2 font-heading text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-                  {formStep === 1 ? '黄道时空定位' : '地平经纬校准'}
+                  {formStep === 1 ? '你的出生日期' : '出生时间与城市'}
                 </h1>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-500 dark:text-night-muted">
-                  {formStep === 1 ? '确立太阳与各行星的运行基准，只需一分钟' : '校准出生时间与地点，让星盘更完整'}
+                <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-night-muted">
+                  {formStep === 1 ? '选择公历出生的年、月、日，本地确定太阳落座' : '填写出生时刻与出生城市，校准上升星座与宫位'}
                 </p>
               </div>
 
@@ -310,7 +303,7 @@ export function AstrologyForm() {
           {/* 主操作位：移动端 fixed 抬升避开全局底部导航（移动端命运页为文档级滚动，sticky 无效）；
               桌面端在内部滚动容器内 sticky 贴底。预留安全区，不是第二条底部导航 */}
           <div className="fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 px-5 pb-2 pt-2 sm:px-8 xl:sticky xl:inset-x-auto xl:bottom-0 xl:mt-8 xl:px-0 xl:pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-200/80 bg-white/90 p-3 shadow-[0_-8px_32px_-8px_rgba(15,23,42,0.12)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/10 dark:bg-[#0B1024]/[0.88] dark:shadow-[0_-12px_40px_-16px_rgba(2,6,23,0.8)]">
+            <div data-testid="astrology-submit-bar" className="flex max-w-md items-center gap-3 rounded-2xl border border-slate-200/80 bg-white/90 p-3 shadow-[0_-8px_32px_-8px_rgba(15,23,42,0.12)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/10 dark:bg-[#0B1024]/[0.88] dark:shadow-[0_-12px_40px_-16px_rgba(2,6,23,0.8)] max-xl:max-w-none">
               {formStep === 2 && (
                 <button
                   type="button"

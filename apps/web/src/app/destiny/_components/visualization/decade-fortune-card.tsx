@@ -171,15 +171,15 @@ export function DecadeFortuneCard({
 
       {/* 大运横向时间轴 */}
       <div className="mt-3">
-        <div className="flex items-end gap-1.5 sm:gap-1">
+        <div data-testid="decade-track" className="flex items-end gap-1.5 overflow-x-auto pb-1 sm:gap-1">
           {decadeFortunes.map((decade, idx) => {
             const isActive = decade.active;
             const isPast = idx < activeIndex;
             const insight = decadeInsights[idx];
 
             return (
+              <div key={decade.index} className="flex min-w-[44px] flex-1 flex-col items-stretch">
               <Popover
-                key={decade.index}
                 open={openDecadeIndex === decade.index}
                 onOpenChange={(open) => setOpenDecadeIndex(open ? decade.index : null)}
               >
@@ -286,6 +286,16 @@ export function DecadeFortuneCard({
                   ) : null}
                 </PopoverContent>
               </Popover>
+              <span
+                data-testid="decade-stem-branch"
+                className={cn(
+                  'mt-1 text-center text-[11px] tabular-nums leading-tight',
+                  isActive ? 'font-bold text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-600 dark:text-slate-300'
+                )}
+              >
+                {decade.name}
+              </span>
+              </div>
             );
           })}
         </div>

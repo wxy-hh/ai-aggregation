@@ -43,17 +43,17 @@ const hourOptions = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '
 const minuteOptions = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
 
 const shellClass = cn(
-  'relative overflow-hidden rounded-[32px] border border-white/60 p-4 sm:p-6 md:p-8',
+  'relative rounded-[32px] border border-white/60 p-4 pb-28 sm:p-6 sm:pb-32 md:p-8 md:pb-32 lg:pb-8',
   'bg-gradient-to-b from-white/[0.72] via-white/[0.42] to-white/[0.16]',
   'shadow-[0_20px_40px_-15px_rgba(59,130,246,0.14),0_8px_20px_-10px_rgba(0,0,0,0.05)]',
   'backdrop-blur-xl backdrop-saturate-150 lg:backdrop-blur-2xl',
   'dark:border-white/10 dark:from-slate-900/[0.72] dark:via-slate-900/[0.38] dark:to-slate-900/[0.12]'
 );
 
+/** 内层分组：实色浅半透不加 blur，遵循玻璃不套玻璃（DESIGN §11.1） */
 const panelClass = cn(
-  'relative overflow-hidden rounded-3xl border border-white/55 px-4 py-4 sm:px-6 sm:py-6',
-  'bg-white/70 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.05)] backdrop-blur-lg backdrop-saturate-150',
-  'dark:border-white/10 dark:bg-slate-900/65'
+  'relative rounded-2xl border border-slate-200/50 px-4 py-4 sm:px-5',
+  'bg-white/70 dark:border-white/10 dark:bg-slate-900/45'
 );
 
 const labelClass = 'text-xs font-semibold text-slate-500 dark:text-slate-400';
@@ -668,10 +668,13 @@ export function BaziInputForm({
         </div>
       )}
 
-      <div className="mt-6 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center">
+      <div
+        data-testid="bazi-action-bar"
+        className="fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 mx-4 flex items-center gap-2 rounded-2xl border border-white/60 bg-white/90 p-3 shadow-[0_-8px_32px_-8px_rgba(15,23,42,0.14)] backdrop-blur-xl lg:static lg:mx-0 lg:mt-6 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none lg:backdrop-blur-none"
+      >
         <Button
           type="button"
-          className={primaryBtnClass}
+          className={cn(primaryBtnClass, 'flex-1 lg:flex-none')}
           onClick={onSubmit}
           disabled={submitting || !canSubmit}
           aria-describedby={!canSubmit ? submitHintId : undefined}
@@ -682,7 +685,7 @@ export function BaziInputForm({
         <Button
           type="button"
           variant="outline"
-          className={secondaryBtnClass}
+          className={cn(secondaryBtnClass, 'min-h-11 shrink-0')}
           onClick={onReset}
           disabled={submitting}
         >

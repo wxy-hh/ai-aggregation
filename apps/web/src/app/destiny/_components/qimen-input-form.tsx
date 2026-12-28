@@ -69,20 +69,25 @@ function formatDateTimePreview(date: Date): string {
 
 
 const shellClass = cn(
-  'relative overflow-hidden rounded-[32px] border border-white/60 p-4 sm:p-6 md:p-8',
+  'relative rounded-[32px] border border-white/60 p-4 pb-28 sm:p-6 sm:pb-32 md:p-8 md:pb-32 lg:pb-8',
   'bg-gradient-to-b from-white/60 via-white/30 to-white/10',
   'shadow-[0_20px_40px_-15px_rgba(124,58,237,0.12),0_8px_20px_-10px_rgba(0,0,0,0.05)]',
-  'backdrop-blur-xl backdrop-saturate-150 lg:backdrop-blur-2xl',
-  'bg-white/[0.92] lg:from-white/60 lg:via-white/30 lg:to-white/10 lg:bg-transparent',
+  'max-lg:[backdrop-filter:none] backdrop-blur-xl backdrop-saturate-150 lg:backdrop-blur-2xl',
+  'bg-white/[0.95] lg:from-white/60 lg:via-white/30 lg:to-white/10 lg:bg-transparent',
   'dark:border-white/10 dark:from-slate-900/60 dark:via-slate-900/30 dark:to-slate-900/10',
   'dark:bg-slate-900/[0.92] lg:dark:bg-transparent'
 );
 
-/** 内嵌 panel：实体半透明，避免玻璃套玻璃 */
+/** 内嵌 panel：去玻璃套娃，使用轻边框浅分区不叠 blur */
 const panelClass = cn(
-  'relative overflow-hidden rounded-3xl border border-slate-200/50 px-4 py-4 sm:px-6 sm:py-6',
-  'bg-white/85 shadow-[0_4px_12px_-2px_rgba(15,23,42,0.04),0_2px_6px_-1px_rgba(15,23,42,0.03)]',
-  'dark:border-white/10 dark:bg-slate-900/85'
+  'relative rounded-2xl border border-slate-200/45 px-4 py-4 sm:px-5',
+  'bg-white/45 dark:border-white/10 dark:bg-slate-900/40'
+);
+
+/** 高级排盘口径：单行折叠条，不与左卡强行等高 */
+const advancedPanelClass = cn(
+  'self-start rounded-2xl border border-slate-200/45 px-4 py-2',
+  'bg-white/35 dark:border-white/10 dark:bg-slate-900/30'
 );
 
 const labelClass = 'text-xs font-semibold text-slate-500 dark:text-slate-400';
@@ -97,9 +102,10 @@ const inputClass = cn(
 );
 
 const primaryBtnClass = cn(
-  'min-h-11 w-full rounded-full px-6 text-sm font-bold text-white sm:w-auto',
-  'bg-gradient-to-r from-violet-600 to-indigo-500',
-  'shadow-[0_10px_24px_rgba(124,58,237,0.28)] transition-all duration-200 hover:brightness-[1.03]'
+  'min-h-11 flex-1 rounded-full px-6 text-sm font-bold text-white lg:w-auto lg:flex-none',
+  'bg-gradient-to-r from-blue-600 to-indigo-600',
+  'shadow-[0_10px_24px_rgba(37,99,235,0.24)] transition-all duration-200 hover:brightness-[1.03]',
+  'disabled:pointer-events-none disabled:bg-none disabled:bg-slate-200 disabled:text-slate-600 disabled:opacity-100 disabled:shadow-none dark:disabled:bg-slate-800 dark:disabled:text-slate-300'
 );
 
 const secondaryBtnClass = cn(
@@ -190,7 +196,7 @@ export function QimenInputForm({
         </div>
       </div>
 
-      <div className="relative mt-4 grid grid-cols-1 items-stretch gap-3 sm:mt-6 sm:gap-5 xl:grid-cols-2">
+      <div className="relative mt-4 grid grid-cols-1 items-start gap-3 sm:mt-6 sm:gap-5 xl:grid-cols-2">
         <section className={panelClass}>
           <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">基础时空信息</h3>
           <div className="mt-4 space-y-4">
@@ -278,13 +284,14 @@ export function QimenInputForm({
               <Popover open={cityPopoverOpen} onOpenChange={setCityPopoverOpen}>
                 <PopoverTrigger asChild>
                   <Button
+                    id="qimen-location-trigger"
                     variant="outline"
                     role="combobox"
                     aria-expanded={cityPopoverOpen}
                     className={cn(
-                      'w-full justify-between h-10 font-normal text-sm',
+                      'w-full justify-between h-11 font-normal text-sm',
                       inputClass,
-                      !value.location.name && 'text-slate-400 dark:text-slate-500'
+                      !value.location.name && 'text-slate-500 dark:text-slate-400'
                     )}
                     disabled={submitting}
                   >
@@ -477,7 +484,7 @@ export function QimenInputForm({
           </div>
         </section>
 
-        <section className={panelClass}>
+        <section className={advancedPanelClass}>
           <button
             type="button"
             aria-expanded={advancedOpen}
@@ -519,14 +526,18 @@ export function QimenInputForm({
         </div>
       )}
 
-      <div className="mt-5 flex flex-col gap-3 sm:mt-7 sm:flex-row sm:flex-wrap sm:items-center">
+      {/* 移动端（<lg）吸底提交条抬升至全局底栏之上；桌面恢复普通流内，页面只保留这一套提交/重置按钮 */}
+      <div
+        data-testid="qimen-action-bar"
+        className="fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 mx-4 flex items-center gap-2 rounded-2xl border border-white/60 bg-white/90 p-3 shadow-[0_-8px_32px_-8px_rgba(15,23,42,0.14)] backdrop-blur-xl lg:static lg:mx-0 lg:mt-6 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none lg:backdrop-blur-none"
+      >
         <Button type="button" className={primaryBtnClass} onClick={onSubmit} disabled={submitting}>
           {submitting ? '演化分析中...' : '开始演化分析'}
         </Button>
         <Button
           type="button"
           variant="outline"
-          className={secondaryBtnClass}
+          className={cn(secondaryBtnClass, 'min-h-11 shrink-0')}
           onClick={onReset}
           disabled={submitting}
         >

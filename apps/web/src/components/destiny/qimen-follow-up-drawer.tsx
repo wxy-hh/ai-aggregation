@@ -288,13 +288,13 @@ export function QimenFollowUpDrawer({
         data-testid="qimen-follow-up-drawer"
         data-sending={sending ? "true" : "false"}
         style={{ left: 'auto', top: 0, right: 0, transform: 'none' }}
-        className="fixed inset-y-0 right-0 left-auto top-0 flex h-dvh w-[min(560px,calc(100vw-0.5rem))] max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none border-l border-indigo-200/70 bg-slate-50 p-0 shadow-2xl dark:border-white/10 dark:bg-slate-950 sm:w-[min(560px,calc(100vw-2rem))]"
+        className="fixed flex w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 bg-white/95 p-0 dark:bg-[#0D1226]/95 max-lg:inset-x-0 max-lg:bottom-0 max-lg:!top-auto max-lg:h-[85dvh] max-lg:max-h-[85dvh] max-lg:rounded-t-[28px] max-lg:rounded-b-none max-lg:border-t max-lg:border-indigo-200/70 max-lg:pb-[env(safe-area-inset-bottom)] lg:inset-y-0 lg:left-auto lg:right-0 lg:h-dvh lg:w-[min(560px,calc(100vw-2rem))] lg:rounded-none lg:border-l lg:border-indigo-200/70 dark:lg:border-white/10"
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-4 py-4 dark:border-white/10">
           <div className="min-w-0">
             <DialogTitle className="text-base font-bold text-slate-900 dark:text-slate-100">奇门一事一断顾问</DialogTitle>
             <DialogDescription className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-              服务端按你的起局参数重新排盘作答（{CATEGORY_LABEL[category]}）· 对话仅保留在当前页面，最多记最近 10 轮
+              已结合你的盘局（{CATEGORY_LABEL[category]}）作答 · 对话仅保留在当前页面（最多记 10 轮）
             </DialogDescription>
             {activeFocus ? (
               <span data-testid="qimen-follow-up-focus-badge" className="mt-2 inline-block rounded-full bg-indigo-100 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
@@ -330,7 +330,7 @@ export function QimenFollowUpDrawer({
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4" aria-live="polite">
           {messages.length === 0 && (
             <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-600 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300">
-              输入框已为你预填或可直接填写具体背景（如对方给出的截止时间、你的备选方案）。点「发送」后服务端按当前盘局实时重算并由 AI 深度作答；也可点上方高频问题直接发问。
+              输入框已为你预填或可直接填写具体背景（如对方给出的截止时间、你的备选方案）。点「发送」后将结合当前盘局由 AI 深度作答；也可点上方高频问题直接发问。
             </div>
           )}
           {messages.map((m) => (
@@ -386,7 +386,7 @@ export function QimenFollowUpDrawer({
               type="button"
               aria-label="停止生成"
               onClick={() => abortRef.current?.abort()}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full bg-slate-700 px-4 text-sm font-semibold text-white"
+              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 hover:bg-slate-50 dark:border-white/25 dark:bg-white/10 dark:text-white"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               <span>停止</span>

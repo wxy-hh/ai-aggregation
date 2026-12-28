@@ -295,16 +295,15 @@ export function AstrologyFormStep2({
     }
   };
 
-  /** 时区确认条：「{城市} · {IANA 时区} · {YYYY 年当地时间} UTC±n」（历史夏令时由浏览器 tzdb 换算） */
+  /** 时区确认条：主文案用白话「北京时间（UTC+8）」或「当地时间（UTC±n）」，IANA 原名收进 title */
   const timezoneConfirm = useMemo(() => {
     if (!citySelected || !formData.location.timezone) return null;
     const tz = formData.location.timezone;
     const d = formData.birthDate;
     const at = d ? new Date(Date.UTC(d.year, d.month - 1, d.day, 4)) : new Date();
     const offset = formatUtcOffset(utcOffsetMinutesFor(tz, at));
-    return d
-      ? `${formData.location.name} · ${tz} · ${d.year} 年当地时间 ${offset}`
-      : `${formData.location.name} · ${tz} · ${offset}`;
+    const tzLabel = tz === 'Asia/Shanghai' || tz === 'Asia/Chongqing' ? `北京时间（${offset}）` : `当地时间（${offset}）`;
+    return d ? `${formData.location.name} · ${tzLabel} · ${d.year} 年` : `${formData.location.name} · ${tzLabel}`;
   }, [citySelected, formData.location.name, formData.location.timezone, formData.birthDate]);
 
   const selectCity = (city: AstroCityOption) => {
@@ -500,12 +499,14 @@ export function AstrologyFormStep2({
                     </select>
                   </div>
                 </div>
-                {/* 小型可视化钟面：即时反馈，未选时只画空盘 */}
-                <MiniClock
-                  hour={hourSelected && minuteSelected ? Number(formData.birthTime.hour) : null}
-                  minute={hourSelected && minuteSelected ? Number(formData.birthTime.minute) : null}
-                  slot={null}
-                />
+                {/* 小型可视化钟面：已选时分后即时反馈，未选时不画空盘 */}
+                {hourSelected && minuteSelected ? (
+                  <MiniClock
+                    hour={Number(formData.birthTime.hour)}
+                    minute={Number(formData.birthTime.minute)}
+                    slot={null}
+                  />
+                ) : null}
               </div>
               <p className="mt-2 text-xs text-day-muted dark:text-night-faint">
                 不默认当前时刻或任何推测值，以你填写的为准
@@ -757,7 +758,6 @@ export function AstrologyFormStep2({
                               )}
                             </span>
                             <span className="shrink-0 text-xs text-day-muted dark:text-night-faint">
-                              {c.timezone}
                             </span>
                           </button>
                         </li>
@@ -795,6 +795,7 @@ export function AstrologyFormStep2({
         <AnimatePresence initial={false}>
           {citySelected && timezoneConfirm && (
             <motion.p
+              title={formData.location.timezone || undefined}
               initial={{ opacity: 0, height: 0 }}
               animate={{ opacity: 1, height: 'auto' }}
               exit={{ opacity: 0, height: 0 }}

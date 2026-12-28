@@ -696,14 +696,17 @@ export function BaziWorkspace({
             {/* 表单步 */}
             <div
               className={cn(
-                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar',
+                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar max-lg:transform-none',
                 stepTransitionClass,
                 step === 'form' && !inCompatFlow
                   ? 'pointer-events-auto z-10 opacity-100 translate-y-0'
                   : 'pointer-events-none z-0 opacity-0 translate-y-2 motion-reduce:translate-y-0'
               )}
               style={stepTransitionStyle}
+              data-testid="bazi-form-scroll"
               aria-hidden={step !== 'form' || inCompatFlow}
+              inert={step !== 'form' || inCompatFlow}
+              data-step-layer="form"
             >
               <BaziInputForm
                 value={formData}
@@ -730,6 +733,8 @@ export function BaziWorkspace({
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'result' || inCompatFlow}
+              inert={step !== 'result' || inCompatFlow}
+              data-step-layer="result"
               data-testid="bazi-report"
             >
 

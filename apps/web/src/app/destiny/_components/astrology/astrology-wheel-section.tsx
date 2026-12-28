@@ -40,6 +40,8 @@ export type AstrologyWheelSectionProps = {
   onSelectBody: (body: PlanetBody | null) => void;
   onLocateModule: (id: ModuleId) => void;
   reduceMotion: boolean | null;
+  /** 无宫位档在桌面主栏次行紧凑展示星盘，避免首屏只见半环 */
+  promoteToMainColumn?: boolean;
 };
 
 export function AstrologyWheelSection({
@@ -49,6 +51,7 @@ export function AstrologyWheelSection({
   onSelectBody,
   onLocateModule,
   reduceMotion,
+  promoteToMainColumn = false,
 }: AstrologyWheelSectionProps) {
   const [showAllTerms, setShowAllTerms] = useState(false);
   /** 白话清单默认只露前 4 颗（防长页）；展开后显示全部行星 */
@@ -87,7 +90,7 @@ export function AstrologyWheelSection({
     <section
       id="astrology-wheel-section"
       aria-label="交互星盘轮"
-      className="order-2 relative -mx-5 overflow-hidden border-y border-indigo-100/80 bg-[radial-gradient(ellipse_at_top_left,rgba(224,231,255,0.7),transparent_50%),radial-gradient(ellipse_at_bottom_right,rgba(245,243,255,0.8),transparent_50%),linear-gradient(135deg,#F6F8FF_0%,#FFFFFF_50%,#F3F5FF_100%)] p-5 shadow-[0_24px_64px_-32px_rgba(30,41,82,0.15)] dark:border-white/[0.08] dark:bg-[radial-gradient(ellipse_at_20%_20%,rgba(67,56,202,0.18),transparent_48%),radial-gradient(ellipse_at_80%_80%,rgba(147,51,234,0.12),transparent_48%),linear-gradient(155deg,#040711_0%,#090E20_50%,#0C132B_100%)] sm:mx-0 sm:rounded-[32px] sm:border sm:p-8 xl:order-3 xl:col-span-12 xl:p-10"
+      className={cn('order-2 relative -mx-5 overflow-hidden border-y border-indigo-100/80 bg-[radial-gradient(ellipse_at_top_left,rgba(224,231,255,0.7),transparent_50%),radial-gradient(ellipse_at_bottom_right,rgba(245,243,255,0.8),transparent_50%),linear-gradient(135deg,#F6F8FF_0%,#FFFFFF_50%,#F3F5FF_100%)] p-5 shadow-[0_24px_64px_-32px_rgba(30,41,82,0.15)] dark:border-white/[0.08] dark:bg-[radial-gradient(ellipse_at_20%_20%,rgba(67,56,202,0.18),transparent_48%),radial-gradient(ellipse_at_80%_80%,rgba(147,51,234,0.12),transparent_48%),linear-gradient(155deg,#040711_0%,#090E20_50%,#0C132B_100%)] sm:mx-0 sm:rounded-[32px] sm:border sm:p-8', promoteToMainColumn ? 'xl:order-2 xl:col-span-8 xl:p-6' : 'xl:order-3 xl:col-span-12 xl:p-10')}
     >
       {/* 章节带氛围：顶缘微晶星光线 + 轮盘列后方双层液态星云辉光（纯装饰） */}
       <div

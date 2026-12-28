@@ -63,9 +63,13 @@ export function resolveCoreToneDisplay(coreTone?: DestinyCoreTone): CoreToneDisp
     };
   }
 
+  // 展示层剥离句首格局括号到术语小胶囊，正文直接从白话开始（不改语料库原数据）
+  const bracketMatch = description ? description.match(/^（([^）]+)）/) : null;
+  const cleanedDescription = bracketMatch ? description!.slice(bracketMatch[0].length).trim() : description;
   return {
     primaryTitle: headline,
     chartSummary,
-    description,
+    patternLabel: bracketMatch ? bracketMatch[1].trim() : undefined,
+    description: cleanedDescription,
   };
 }

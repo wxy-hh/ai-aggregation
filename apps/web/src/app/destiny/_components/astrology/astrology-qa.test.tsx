@@ -457,3 +457,44 @@ describe('星语问答徽章与引用片定位（BUG-04 / BUG-05）', () => {
     expect(onLocateBody).not.toHaveBeenCalled();
   });
 });
+
+describe('星座内联问答定高内滚与停止生成（US-12）', () => {
+  it('内联容器高度受控且消息列表内部滚动；流式期间点「停止星语问答」保留已输出文字且不插错误气泡', async () => {
+    const user = userEvent.setup();
+    let deltaFn: ((s: string) => void) | null = null;
+    requestAstrologyAnswerMock.mockImplementation((_q, _h, callbacks) => {
+      deltaFn = callbacks?.onDelta ?? null;
+      return new Promise<AstrologyQaAnswer>(() => {}); // 挂起模拟长流
+    });
+
+    renderEntry();
+    const input = await openConversation(user);
+    const section = screen.getByTestId('astrology-qa-section');
+    expect(section.className).toContain('xl:h-[540px]');
+    const log = screen.getByRole('log', { name: '问答消息' });
+    expect(log.className).toContain('flex-1');
+    expect(log.className).toContain('min-h-0');
+    expect(log.className).toContain('overflow-y-auto');
+    expect(log.className).not.toContain('max-h-[250px]');
+
+    // 非 pending 时显示发送按钮，不显示停止按钮
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '停止星语问答' })).toBeNull();
+
+    await user.type(input, '压力大了月亮天秤怎么安顿？');
+    await user.click(screen.getByRole('button', { name: '发送问题' }));
+    act(() => { deltaFn && deltaFn('先深呼吸，把节奏放慢。'); });
+
+    const stopBtn = await screen.findByRole('button', { name: '停止星语问答' });
+    expect(stopBtn.className).toContain('min-h-11');
+    await user.click(stopBtn);
+
+    // mock 下 Promise 挂起不 reject，组件应主动解锁 pending 并保留已输出文字
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '停止星语问答' })).toBeNull();
+    });
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeTruthy();
+    expect(log.textContent).toContain('先深呼吸，把节奏放慢。');
+    expect(log.textContent).not.toContain('星语问答思考中');
+  });
+});

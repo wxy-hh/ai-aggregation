@@ -46,6 +46,7 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
     fieldErrors,
     blockingLoading,
     error,
+    errorKind,
     baseResult,
     sections,
     setWorkspaceState,
@@ -103,16 +104,42 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
     setCopilotOpen(true);
   };
 
+  // 本地校验失败待聚焦的字段键：结果态切回表单后也要等 DOM 可交互再定位聚焦
+  const pendingFocusKeyRef = React.useRef<keyof QimenFormData | null>(null);
+
+  useEffect(() => {
+    if (step !== 'form') return;
+    const pendingKey = pendingFocusKeyRef.current;
+    if (!pendingKey) return;
+    pendingFocusKeyRef.current = null;
+    const idMap: Partial<Record<keyof QimenFormData, string>> = {
+      datetime: 'qimen-datetime',
+      location: 'qimen-location-trigger',
+      description: 'qimen-description',
+    };
+    const target = idMap[pendingKey] ? document.getElementById(idMap[pendingKey]!) : null;
+    if (!target) return;
+    const reduceMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    target.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
+    target.focus();
+  }, [step, fieldErrors]);
+
   const submit = async () => {
     const errors = validateQimenForm(formData);
-    setWorkspaceState('qimen', { fieldErrors: errors });
     if (Object.keys(errors).length > 0) {
+      // BUG-11：前端本地格式校验只写 fieldErrors，不写全局 error；服务端接口错误才走全局通道
+      const firstKey = (['datetime', 'location', 'description'] as const).find((k) => Boolean(errors[k])) || null;
+      pendingFocusKeyRef.current = firstKey;
       setWorkspaceState('qimen', {
-        errorKind: 'validation',
-        error: '参数错误：请先完善表单信息后再开始分析',
+        fieldErrors: errors,
+        error: null,
+        errorKind: null,
+        ...(step !== 'form' ? { step: 'form' as const, lastView: 'form' as const } : {}),
       });
       return;
     }
+    pendingFocusKeyRef.current = null;
+    setWorkspaceState('qimen', { fieldErrors: errors });
 
     await qimenSession.start(formData);
   };
@@ -152,13 +179,14 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
           <div className="relative mt-4 min-h-0 flex-1 sm:mt-6">
             <div
               className={cn(
-                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar',
+                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar max-lg:transform-none',
                 stepTransitionClass,
                 step === 'form'
                   ? 'pointer-events-auto z-10 opacity-100 translate-y-0'
                   : 'pointer-events-none z-0 opacity-0 translate-y-2 motion-reduce:translate-y-0'
               )}
               style={stepTransitionStyle}
+              data-testid="qimen-form-scroll"
               aria-hidden={step !== 'form'}
             >
               <QimenInputForm
@@ -190,6 +218,7 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
                 baseResult={baseResult}
                 sections={sections}
                 error={error}
+                errorKind={errorKind}
                 onAsk={handleAsk}
                 description={formData.description}
                 onBackToForm={() =>

@@ -160,8 +160,8 @@ function SihuaSeal({
       <GlossaryTooltip term={label} chartData={chart}>
         <span className="font-song font-bold">{label}</span>
       </GlossaryTooltip>
-      <span className="font-song opacity-80">{star || '—'}</span>
-      {palaceName && <span className="text-[11px] opacity-90">({palaceName})</span>}
+      <span className="font-song">{star || '—'}</span>
+      {palaceName && <span className="text-[11px]">({palaceName})</span>}
     </>
   );
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AICoPilotDrawer } from './ai-copilot-drawer';
 import { buildCompatQuickAsks, type CompatibilityCopilotConfig } from './compat-copilot-config';
 import { clearCopilotMemory } from '@/lib/destiny/bazi-copilot-memory';
@@ -67,9 +67,10 @@ describe('AICoPilotDrawer 合盘模式', () => {
     expect(screen.getByLabelText('关闭追问抽屉')).toHaveClass('h-11', 'w-11', 'shrink-0');
   });
 
-  it('不传 compatConfig 时保持个人八字行为原样', () => {
+  it('不传 compatConfig 时保持个人八字行为（默认折叠摘要，点详情展开完整盘面上下文）', () => {
     render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={personalReport} />);
     expect(screen.getAllByText('命理顾问追问').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /详情/ }));
     expect(screen.getByText(/盘面摘要：乾造/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '性格底色' })).toBeInTheDocument();
   });

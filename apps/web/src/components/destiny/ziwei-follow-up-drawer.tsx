@@ -231,14 +231,15 @@ export function ZiweiFollowUpDrawer({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showClose={false}
+        contentAnimation="none"
         data-testid="ziwei-follow-up-drawer"
-        className="zw-dialog fixed inset-y-0 right-0 left-auto top-0 flex h-full w-full max-w-none translate-x-0 translate-y-0 lg:w-[560px] flex-col gap-0 rounded-none border-l border-[color:var(--zw-panel-border)] p-0 shadow-2xl"
+        className="zw-dialog flex w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 p-0 lg:w-[560px] max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:!top-auto max-lg:h-[85dvh] max-lg:max-h-[85dvh] max-lg:rounded-t-[28px] max-lg:rounded-b-none max-lg:border-t max-lg:pb-[env(safe-area-inset-bottom)] lg:fixed lg:inset-y-0 lg:left-auto lg:right-0 lg:h-full lg:rounded-none lg:border-l lg:border-t-0"
       >
         <div className="flex items-start justify-between gap-3 border-b border-[color:var(--zw-border-subtle)] px-4 py-4">
           <div>
             <DialogTitle className="text-sm font-bold text-[color:var(--zw-text-1)]">紫微命理顾问追问</DialogTitle>
             <DialogDescription className="mt-1 text-xs text-[color:var(--zw-text-3)]">
-              服务端按你的生辰重新排盘作答 · 对话仅保留在当前页面，最多记最近 10 轮
+              已结合你的紫微命盘作答 · 对话仅保留在当前页面，最多记最近 10 轮
             </DialogDescription>
           </div>
           <button
@@ -374,7 +375,7 @@ export function ZiweiAskChip({
       type="button"
       data-testid={testId}
       onClick={onClick}
-      className="zw-ask-chip mt-3 inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold"
+      className="zw-ask-chip mt-3 inline-flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded-lg px-1 text-xs font-semibold"
     >
       <MessageCircleQuestion className="h-3.5 w-3.5" />
       <span>{label}</span>

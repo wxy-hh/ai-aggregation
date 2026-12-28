@@ -128,5 +128,38 @@ describe('纯命理工作台导航壳层（US-1, US-2）', () => {
       expect(a.getAttribute('aria-current')).toBeNull();
     }
     pathnameMock.mockReturnValue('/destiny');
+    window.history.replaceState({}, '', '/destiny');
+  });
+});
+
+describe('全局侧栏入夜标签与激活色规范（US-11）', () => {
+  it('入夜态下「命理推演 / 记录与沉淀」标签用高对比 #A6AED2 而非低对比 #6E6A86，激活项渐变统一 #5D7CFA→#7D91FF', async () => {
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    const { useZiweiThemeStore } = await import('@/stores/ziwei-theme-store');
+    // 模拟紫微入夜结果步让 usePageEffectiveTheme 返回 night
+    pathnameMock.mockReturnValue('/destiny');
+    window.history.replaceState({}, '', '/destiny?tab=ziwei');
+    useDestinyWorkspaceStore.setState((s) => ({
+      activeModule: 'ziwei',
+      ziwei: { ...s.ziwei, step: 'result', hasResult: true },
+    }));
+    useZiweiThemeStore.setState({ pref: 'night' });
+
+    const { unmount, container } = render(<GlobalSidebar />);
+    const { waitFor } = await import('@testing-library/react');
+    await waitFor(() => expect(screen.getByText('命理推演').className).toContain('text-[#A6AED2]'));
+    const label = screen.getByText('命理推演');
+    expect(label.className).not.toContain('text-[#6E6A86]');
+    const activeLink = container.querySelector('a[aria-current="page"]') as HTMLElement;
+    expect(activeLink.className).toContain('from-[#5D7CFA]');
+    expect(activeLink.className).toContain('to-[#7D91FF]');
+    expect(activeLink.className).not.toContain('#8B5CF6');
+
+    unmount();
+    useDestinyWorkspaceStore.getState().resetWorkspace('ziwei');
+    useDestinyWorkspaceStore.setState({ activeModule: 'bazi' });
+    useZiweiThemeStore.setState({ pref: null });
+    pathnameMock.mockReturnValue('/destiny');
+    window.history.replaceState({}, '', '/destiny');
   });
 });

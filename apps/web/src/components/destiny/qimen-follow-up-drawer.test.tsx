@@ -275,3 +275,24 @@ describe('奇门追问首字前等待反馈（BUG-07）', () => {
     unmount();
   });
 });
+
+describe('奇门追问抽屉底部化、副标与停止按钮提亮（US-4 / US-6）', () => {
+  it('DialogContent <lg 底部抽屉 / lg: 右侧抽屉互斥类，副标白话不含「重新排盘/服务端」', () => {
+    render(
+      <QimenFollowUpDrawer
+        open
+        onOpenChange={() => {}}
+        context={{ datetime: '2026-12-28 10:00', location: '杭州', longitude: 120, timezone: 'Asia/Shanghai', isStandardTime: false, juMethod: 'chaibu' }}
+        category="decision"
+      />
+    );
+    const drawer = screen.getByTestId('qimen-follow-up-drawer');
+    expect(drawer.className).toContain('max-lg:rounded-t-[28px]');
+    expect(drawer.className).toContain('max-lg:h-[85dvh]');
+    expect(drawer.className).toContain('max-lg:!top-auto');
+    expect(drawer.className).toContain('bg-white/95');
+    expect(drawer.textContent).not.toContain('重新排盘');
+    expect(drawer.textContent).not.toContain('服务端按');
+    expect(drawer.textContent).toContain('已结合你的盘局');
+  });
+});

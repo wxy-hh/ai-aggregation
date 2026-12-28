@@ -269,7 +269,7 @@ export function PersonalityDashboardCard({
                         <TraitLine
                           kind="规避"
                           text={item.negative}
-                          className="border-amber-200/35 bg-amber-50/40 text-amber-800/90 dark:border-amber-500/15 dark:bg-amber-950/20 dark:text-amber-200/90"
+                          className="border-amber-200/60 bg-amber-50/60 text-slate-700 dark:border-amber-500/20 dark:bg-amber-950/30 dark:text-slate-200"
                         />
                       ) : null}
                       {!item.positive && !item.negative && item.description ? (

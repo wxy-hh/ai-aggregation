@@ -122,3 +122,194 @@ describe('奇门表单徽章与城市回显（BUG-08 / BUG-10）', () => {
     expect(document.body.textContent).not.toContain('浙江省杭州市上城区');
   });
 });
+
+describe('奇门表单 BUG-11 校验错误分层与自动滚聚（US-1 / US-2 / US-3）', () => {
+  it('城市触发按钮带稳定 id，本地校验错误不依赖全局参数红条', () => {
+    const view = render(
+      <QimenInputForm
+        value={{ ...createDefaultQimenFormData(), location: { name: '成都', lat: 30.57, lon: 104.07, timezone: 'Asia/Shanghai' }, description: '只有三个字' }}
+        submitting={false}
+        error={null}
+        fieldErrors={{ location: '请从城市列表选择起局地点', description: '问题描述至少 10 个字' }}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        onReset={vi.fn()}
+      />
+    );
+    expect(document.getElementById('qimen-location-trigger')).not.toBeNull();
+    expect(document.body.textContent).not.toContain('参数错误：请先完善表单信息后再开始分析');
+    expect(document.body.textContent).toContain('问题描述至少 10 个字');
+    // 奇门表单只有一套提交按钮，且外层容器具备 <lg 吸底与 lg: 复位类
+    const submitBtns = Array.from(document.querySelectorAll('button')).filter((b) => (b.textContent || '').trim() === '开始演化分析');
+    expect(submitBtns).toHaveLength(1);
+    const actionBar = submitBtns[0].closest('[data-testid="qimen-action-bar"]') || submitBtns[0].parentElement!;
+    expect(actionBar.className).toContain('fixed');
+    expect(actionBar.className).toContain('lg:static');
+    view.unmount();
+  });
+
+  it('本地字段校验失败只写 fieldErrors、不发请求、不写全局 error 并聚焦首个出错字段', async () => {
+    const { QimenWorkspace } = await import('./qimen-workspace');
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    const { qimenSession } = await import('@/lib/destiny/qimen-session');
+    const { waitFor } = await import('@testing-library/react');
+
+    const startSpy = vi.spyOn(qimenSession, 'start').mockResolvedValue();
+    useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+    useDestinyWorkspaceStore.getState().setWorkspaceState('qimen', {
+      formData: { ...createDefaultQimenFormData(), description: '短' },
+      error: '上一次服务端错误残留',
+      errorKind: 'unknown',
+    });
+
+    const view = render(<QimenWorkspace isActive={true} />);
+    const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
+    fireEvent.click(screen.getByRole('button', { name: '开始演化分析' }));
+
+    await waitFor(() => {
+      const st = useDestinyWorkspaceStore.getState().qimen;
+      expect(st.fieldErrors.location).toBeTruthy();
+      expect(st.fieldErrors.description).toBe('问题描述至少 10 个字');
+    });
+    const st = useDestinyWorkspaceStore.getState().qimen;
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(st.error).toBeNull();
+    expect(st.errorKind).toBeNull();
+    expect(screen.queryByText('参数错误：请先完善表单信息后再开始分析')).toBeNull();
+    expect(document.body.textContent).not.toContain('上一次服务端错误残留');
+
+    await waitFor(() => {
+      const locBtn = document.getElementById('qimen-location-trigger');
+      expect(document.activeElement).toBe(locBtn);
+    });
+    expect(scrollSpy).toHaveBeenCalled();
+
+    scrollSpy.mockRestore();
+    startSpy.mockRestore();
+    view.unmount();
+    useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+  });
+
+  it('结果态触发本地校验失败时切回表单、不显示「分析失败」卡并聚焦错误字段', async () => {
+    const { QimenWorkspace } = await import('./qimen-workspace');
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    const { qimenSession } = await import('@/lib/destiny/qimen-session');
+    const { waitFor } = await import('@testing-library/react');
+
+    const startSpy = vi.spyOn(qimenSession, 'start').mockResolvedValue();
+    useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+    useDestinyWorkspaceStore.setState((s) => ({
+      qimen: {
+        ...s.qimen,
+        step: 'result',
+        lastView: 'result',
+        hasResult: false,
+        baseResult: null,
+        error: '上一次起局失败',
+        errorKind: 'unknown',
+        formData: { ...createDefaultQimenFormData(), description: '短' },
+      },
+    }));
+
+    const view = render(<QimenWorkspace isActive={false} />);
+    // 结果层直接挂载「重试分析」或在结果态触发 submit；此处模拟无 baseResult 结果态的「重试分析」按钮
+    const retryBtn = screen.getByRole('button', { name: '重试分析' });
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(useDestinyWorkspaceStore.getState().qimen.step).toBe('form');
+    });
+    const st = useDestinyWorkspaceStore.getState().qimen;
+    expect(st.error).toBeNull();
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText('分析失败')).toBeNull();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(document.getElementById('qimen-location-trigger'));
+    });
+
+    startSpy.mockRestore();
+    view.unmount();
+    useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+  });
+
+  it('正态反例：表单参数齐全时本地校验放行，正常调用 qimenSession.start 并进入推演', async () => {
+    const { QimenWorkspace } = await import('./qimen-workspace');
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    const { qimenSession } = await import('@/lib/destiny/qimen-session');
+
+    const startSpy = vi.spyOn(qimenSession, 'start').mockResolvedValue();
+    useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+    useDestinyWorkspaceStore.getState().setWorkspaceState('qimen', {
+      formData: {
+        ...createDefaultQimenFormData(),
+        location: { name: '杭州 · 上城区', lat: 30.24, lon: 120.17, timezone: 'Asia/Shanghai' },
+        description: '我明年春节后准备跳槽到新消费品牌做负责人，想评估合适的推进时机和谈判边界。',
+      },
+      error: null,
+      fieldErrors: {},
+    });
+
+    const view = render(<QimenWorkspace isActive={true} />);
+    fireEvent.click(screen.getByRole('button', { name: '开始演化分析' }));
+
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(useDestinyWorkspaceStore.getState().qimen.fieldErrors).toEqual({});
+
+    startSpy.mockRestore();
+    view.unmount();
+    useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+  });
+});
+
+it('地点已选时不加未选提示色，未选时加 text-slate-500；空值使用 || 与 ?? 不混同（空串 firstKey 兜底）', () => {
+  const { container, unmount } = render(
+    <QimenInputForm
+      value={{ ...createDefaultQimenFormData(), location: { name: '', lat: null, lon: null } }}
+      submitting={false} error={null} fieldErrors={{}} onChange={vi.fn()} onSubmit={vi.fn()} onReset={vi.fn()}
+    />
+  );
+  const trig = container.querySelector('#qimen-location-trigger') as HTMLElement;
+  expect(trig.className).toContain('text-slate-500');
+  expect(trig.className).not.toContain('dark:text-slate-500');
+  unmount();
+});
+
+it('已在 form 步且重复触发校验失败时仍重新定位首错字段；prefer-reduced-motion 时滚动 behavior=auto', async () => {
+  const { QimenWorkspace } = await import('./qimen-workspace');
+  const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+  const { waitFor } = await import('@testing-library/react');
+  useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+  const origMatchMedia = window.matchMedia;
+  window.matchMedia = ((q: string) => ({ matches: q.includes('reduce'), media: q, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, onchange: null, dispatchEvent: () => false })) as unknown as typeof window.matchMedia;
+  const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
+  const view = render(<QimenWorkspace isActive={false} />);
+
+  fireEvent.click(screen.getByRole('button', { name: '开始演化分析' }));
+  await waitFor(() => expect(scrollSpy).toHaveBeenCalled());
+  expect(scrollSpy.mock.calls[0][0]).toEqual({ block: 'center', behavior: 'auto' });
+  scrollSpy.mockClear();
+
+  // 第二次点击同一份错误表单：ref 已被清空但 fieldErrors 对象换新生成也会触发；且 step 已是 form
+  fireEvent.click(screen.getByRole('button', { name: '开始演化分析' }));
+  await waitFor(() => expect(scrollSpy).toHaveBeenCalled());
+  expect(document.activeElement).toBe(document.getElementById('qimen-location-trigger'));
+
+  scrollSpy.mockRestore();
+  window.matchMedia = origMatchMedia;
+  view.unmount();
+  useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+});
+
+it('QimenWorkspace 表单滚动层在 <lg 带 transform-none 且外壳无 backdrop-blur 劫持，避免 fixed 吸底失效（US-3）', async () => {
+  const { QimenWorkspace } = await import('./qimen-workspace');
+  const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+  useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+  const { container, unmount } = render(<QimenWorkspace isActive={false} />);
+  const formScrollLayer = container.querySelector('[data-testid="qimen-form-scroll"]') as HTMLElement;
+  expect(formScrollLayer).not.toBeNull();
+  expect(formScrollLayer.className).toContain('max-lg:transform-none');
+  const shell = container.querySelector('.rounded-\\[32px\\]') as HTMLElement;
+  expect(shell.className).toContain('max-lg:[backdrop-filter:none]');
+  unmount();
+  useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+});

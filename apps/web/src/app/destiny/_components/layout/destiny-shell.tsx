@@ -147,6 +147,8 @@ export function DestinyShell({
               tone="blue"
               subtitle={<ProfileSubtitle text={subtitle} />}
               onRecalculate={onRecalculate}
+              recalculateLabel="修改生辰"
+              recalculateVariant="outline"
               leadingActions={
                 <>
                   {/* 分享入口：仅在完整报告就绪后可点（流式中不展示） */}

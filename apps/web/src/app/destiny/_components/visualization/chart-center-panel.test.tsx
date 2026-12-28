@@ -542,3 +542,61 @@ describe('ChartCenterPanel', () => {
     expect(screen.getByText(/已按东八区标准经线 120E 做经度修正/)).toBeInTheDocument();
   });
 });
+
+import { DecadeFortuneCard } from './decade-fortune-card';
+import { PersonalityDashboardCard } from './personality-dashboard-card';
+import { CoreToneCard } from './core-tone-card';
+
+describe('八字报告可读性收口（US-7）：金句括号剥离、大运干支常驻、规避小字提亮', () => {
+  it('CoreToneCard 展示纯白话正文，格局括号剥离进术语胶囊', () => {
+    const report = createBaseReport();
+    render(
+      <CoreToneCard
+        coreTone={{
+          ...report.coreTone!,
+          description: '（阳刃格，强弱相当）你的自身力量不差，遇到压力更愿意自己扛，适合先把权责边界说清楚。',
+        }}
+      />
+    );
+    expect(screen.getByText('术语：阳刃格，强弱相当')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('（阳刃格，强弱相当）你的自身力量');
+    expect(document.body.textContent).toContain('你的自身力量不差，遇到压力更愿意自己扛');
+  });
+
+  it('大运条无需悬停即可读到每步干支，当前步高亮且热区宽度 ≥44px 可横向滑动', () => {
+    const decades = [
+      { index: 0, name: '己丑', sixtyCycle: '己丑', startAge: 3, endAge: 12, startYear: 2004, endYear: 2013, active: false },
+      { index: 1, name: '庚寅', sixtyCycle: '庚寅', startAge: 13, endAge: 22, startYear: 2014, endYear: 2023, active: false },
+      { index: 2, name: '辛卯', sixtyCycle: '辛卯', startAge: 23, endAge: 32, startYear: 2024, endYear: 2033, active: true },
+      { index: 3, name: '壬辰', sixtyCycle: '壬辰', startAge: 33, endAge: 42, startYear: 2034, endYear: 2043, active: false },
+    ] as never;
+    const basis = { ...createBaziBasis(), decadeFortunes: decades } as never;
+    const { container } = render(<DecadeFortuneCard baziBasis={basis} />);
+    expect(container.textContent).toContain('己丑');
+    expect(container.textContent).toContain('庚寅');
+    expect(container.textContent).toContain('辛卯');
+    expect(container.textContent).toContain('壬辰');
+    const track = container.querySelector('[data-testid="decade-track"]') as HTMLElement;
+    expect(track).not.toBeNull();
+    expect(track.className).toContain('overflow-x-auto');
+    const labels = track.querySelectorAll('[data-testid="decade-stem-branch"]');
+    expect(labels.length).toBe(4);
+    expect(labels[2].className).toContain('font-bold');
+  });
+
+  it('「规避」小字使用对比度达标的深字色类，不落浅灰半透明字', () => {
+    render(
+      <PersonalityDashboardCard
+        tenGodDomains={[
+          { key: 'self', label: '自我与社交', technicalLabel: '比劫', value: 20, description: '同伴协作', positive: '愿意合作', negative: '别硬撑面子' },
+          { key: 'expression', label: '表达与创造', technicalLabel: '食伤', value: 20, description: '表达输出', positive: '表达顺畅', negative: '少尖锐直评' },
+          { key: 'wealth', label: '财资与务实', technicalLabel: '财星', value: 20, description: '资源务实', positive: '会算账', negative: '别为面子超额承诺' },
+          { key: 'order', label: '规则与担当', technicalLabel: '官杀', value: 20, description: '规则压力', positive: '有担当', negative: '别过度紧绷' },
+          { key: 'resource', label: '资源与支持', technicalLabel: '印星', value: 20, description: '学习支持', positive: '善吸收', negative: '别拖延准备' },
+        ] as never}
+      />
+    );
+    const el = screen.getByText(/别为面子超额承诺/).closest('p')!;
+    expect(el.className).not.toContain('text-amber-800/90');
+  });
+});

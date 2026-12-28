@@ -249,7 +249,7 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
               <div
                 className={cn(
                   'px-3 pb-1.5 text-[11px] font-semibold tracking-[0.04em]',
-                  night ? 'text-[#6E6A86]' : 'text-day-muted dark:text-night-faint'
+                  night ? 'text-[#A6AED2]' : 'text-day-muted dark:text-night-faint'
                 )}
               >
                 命理推演
@@ -277,7 +277,7 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
                     collapsed ? 'mx-auto w-11 justify-center px-0' : 'w-full gap-3 px-3',
                     active
                       ? night
-                        ? 'bg-gradient-to-r from-[#8B5CF6] to-[#6D28D9] font-semibold text-white shadow-[0_8px_20px_-6px_rgba(139,92,246,0.55)]'
+                        ? 'bg-gradient-to-r from-[#5D7CFA] to-[#7D91FF] font-semibold text-white shadow-[0_8px_20px_-6px_rgba(93,124,250,0.48)]'
                         : 'bg-gradient-to-r from-[#5D7CFA] to-[#7D91FF] font-semibold text-white shadow-[0_8px_20px_-6px_rgba(93,124,250,0.48)]'
                       : night
                         ? 'text-[#B9B3CC] hover:bg-white/10 hover:text-[#EDE7DA]'
@@ -302,7 +302,7 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
               <div
                 className={cn(
                   'px-3 pb-1.5 text-[11px] font-semibold tracking-[0.04em]',
-                  night ? 'text-[#6E6A86]' : 'text-day-muted dark:text-night-faint'
+                  night ? 'text-[#A6AED2]' : 'text-day-muted dark:text-night-faint'
                 )}
               >
                 记录与沉淀

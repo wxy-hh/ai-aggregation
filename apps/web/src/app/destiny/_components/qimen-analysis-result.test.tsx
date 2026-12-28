@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import React from 'react';
+import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QimenAnalysisResult } from './qimen-analysis-result';
 import type { QimenAnalysisBaseResult, QimenAsyncSections } from './qimen-types';
@@ -139,4 +140,80 @@ describe('局级白名单格局区可见性（F3）', () => {
     expect(section!.textContent).toContain('门伏吟');
     expect(section!.textContent).toContain('九星归回原位');
   });
+});
+
+describe('奇门结果页 BUG-11 入口收敛与展示收口（US-2 / US-9）', () => {
+  const renderResult = (props: Partial<React.ComponentProps<typeof QimenAnalysisResult>> = {}) =>
+    render(
+      <QimenAnalysisResult
+        baseResult={baseResult}
+        sections={sections}
+        error={null}
+        onBackToForm={() => {}}
+        onRetry={() => {}}
+        onAsk={vi.fn()}
+        {...props}
+      />
+    );
+
+  it('结果右上只保留一个「修改起局信息」次按钮，无并列重排按钮；白话主标题与原局名副注同在', () => {
+    renderResult();
+    expect(screen.getByRole('button', { name: '修改起局信息' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新排盘' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '重新演化分析' })).toBeNull();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('顺势推进之局');
+    expect(document.body.textContent).toContain('立春 下元 阳遁2局');
+    expect(screen.getByRole('button', { name: 'AI 深度一断' })).toBeTruthy();
+    expect(document.body.textContent).not.toContain('盘局与三档定调已就绪（本地零 AI 生成）');
+  });
+
+  it('真太阳时短注时刻与标题一致，完整修正明细在查看校准明细折叠内', () => {
+    const customMeta = {
+      ...baseResult,
+      chartMeta: {
+        ...baseResult.chartMeta!,
+        trueSolarTime: '21:16',
+        timeCorrectionSummary: '北京标准时 2026年12月28日 21:18；修正后时间 2026年12月28日 21:16；子初 23:00 换日',
+      },
+    };
+    renderResult({ baseResult: customMeta });
+    const card = document.querySelector('[data-testid="time-correction-summary"]')!;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain('真太阳时');
+    expect(card.textContent).toContain('21:16');
+    expect(card.textContent).toContain('查看校准明细');
+    expect(card.textContent).toContain('子初 23:00 换日');
+    const shortLine = card.querySelector('[data-testid="solar-time-short-hint"]')!;
+    expect(shortLine.textContent).toContain('21:18');
+    expect(shortLine.textContent).not.toContain('子初 23:00 换日');
+  });
+
+  it('无 stance 时回退原 chartTitle 主标题；纯前端校验残留 errorKind=validation 不渲染「分析失败」卡', () => {
+    const { stance: _omitStance, ...noStanceRest } = baseResult;
+    const noStance = noStanceRest as unknown as typeof baseResult;
+    const view = renderResult({ baseResult: noStance });
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('立春 下元 阳遁2局');
+    view.unmount();
+
+    renderResult({ baseResult: null, error: '参数错误：请先完善表单信息后再开始分析', errorKind: 'validation' });
+    expect(screen.queryByText('分析失败')).toBeNull();
+
+    view.unmount();
+    renderResult({ baseResult: null, error: '请求超时，请稍后重试', errorKind: 'timeout' });
+    expect(screen.getByText('分析失败')).toBeTruthy();
+  });
+});
+
+it('stance.label 为空字符串时主标题回退原 chartTitle（?? 与 || 差异边界）；有盘时 validation 错误不显示内嵌错误条', () => {
+  const emptyLabel = { ...baseResult, stance: { ...baseResult.stance, label: '' as never } };
+  const view = render(<QimenAnalysisResult baseResult={emptyLabel} sections={sections} error={null} onBackToForm={() => {}} onRetry={() => {}} />);
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('立春 下元 阳遁2局');
+  view.unmount();
+
+  const v2 = render(<QimenAnalysisResult baseResult={baseResult} sections={sections} error="服务端提示" errorKind="validation" onBackToForm={() => {}} onRetry={() => {}} />);
+  expect(screen.queryByText('服务端提示')).toBeNull();
+  v2.unmount();
+
+  render(<QimenAnalysisResult baseResult={baseResult} sections={sections} error="上游异常详情" errorKind="unknown" onBackToForm={() => {}} onRetry={() => {}} />);
+  expect(screen.getByText('上游异常详情')).toBeTruthy();
 });

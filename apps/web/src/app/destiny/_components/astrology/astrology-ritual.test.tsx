@@ -274,3 +274,15 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
     expect(screen.getAllByText('最后校准中…').length).toBeGreaterThan(0);
   });
 });
+
+describe('仪式页跳过动画按钮可发现性（US-11）', () => {
+  it('「跳过动画」渲染为带底边与半透明白底的实体小胶囊', () => {
+    const view = render(<AstrologyRitualResult />);
+    const btn = screen.getByRole('button', { name: /跳过动画|稍后才能跳过动画/ });
+    expect(btn.className).toContain('rounded-full');
+    expect(btn.className).toContain('border');
+    expect(btn.className).toContain('bg-white/85');
+    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    view.unmount();
+  });
+});
