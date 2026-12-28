@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => {
     deleteFaq: vi.fn(),
     toggleFaq: vi.fn(),
     getFaqs: vi.fn(),
+    confirmIndependent: vi.fn(),
     embedText: vi.fn().mockResolvedValue(new Array(1024).fill(0)),
     segmentText: vi.fn().mockReturnValue('分 词'),
   };
@@ -36,6 +37,7 @@ vi.mock('@repo/db', () => ({
   deleteFaq: mocks.deleteFaq,
   toggleFaqStatus: mocks.toggleFaq,
   getFaqsByKnowledgeBase: mocks.getFaqs,
+  confirmFaqIndependentUse: mocks.confirmIndependent,
 }));
 
 vi.mock('@/lib/rag/faq-service', () => ({
@@ -49,6 +51,7 @@ vi.mock('@repo/text', () => ({
 import { GET as getFaqsList, POST as createFaq } from '../route';
 import { PUT as updateFaq, DELETE as deleteFaqRoute } from '../[faqId]/route';
 import { PATCH as toggleFaqRoute } from '../[faqId]/toggle/route';
+import { POST as reviewFaqRoute } from '../[faqId]/review/route';
 
 describe('FAQ 管理 API 路由契约与权限测试 (TC08 / ADR-0027)', () => {
   beforeEach(() => {
@@ -253,6 +256,117 @@ describe('FAQ 管理 API 路由契约与权限测试 (TC08 / ADR-0027)', () => {
 
       expect(res.status).toBe(200);
       expect(mocks.toggleFaq).toHaveBeenCalledWith('user_1', 'faq_1', false);
+    });
+  });
+
+  describe('POST /api/knowledge-bases/[id]/faqs/[faqId]/review', () => {
+    it('未登录返回 401，非本人知识库返回 404，非法 action 返回 400', async () => {
+      mocks.currentUser = null as any;
+      const unauthReq = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/faqs/faq_1/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'confirm_independent' }),
+        }
+      );
+      const unauthRes = await reviewFaqRoute(unauthReq, {
+        params: Promise.resolve({ id: 'kb_1', faqId: 'faq_1' }),
+      });
+      expect(unauthRes.status).toBe(401);
+
+      mocks.currentUser = { id: 'user_1', username: 'testuser' };
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_other',
+        userId: 'user_other',
+        name: '他人私有库',
+        status: 'active',
+      });
+      const forbiddenReq = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_other/faqs/faq_1/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'confirm_independent' }),
+        }
+      );
+      const forbiddenRes = await reviewFaqRoute(forbiddenReq, {
+        params: Promise.resolve({ id: 'kb_other', faqId: 'faq_1' }),
+      });
+      expect(forbiddenRes.status).toBe(404);
+
+      const badReq = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/faqs/faq_1/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'invalid_action' }),
+        }
+      );
+      const badRes = await reviewFaqRoute(badReq, {
+        params: Promise.resolve({ id: 'kb_1', faqId: 'faq_1' }),
+      });
+      expect(badRes.status).toBe(400);
+    });
+
+    it('确认独立使用成功返回 200 且透传 expectedEditRevision，版本冲突返回 409', async () => {
+      mocks.confirmIndependent.mockResolvedValueOnce({
+        status: 'updated',
+        faq: {
+          id: 'faq_1',
+          knowledgeBaseId: 'kb_1',
+          userId: 'user_1',
+          question: '报销标准？',
+          answer: '500元',
+          enabled: false,
+          hitCount: 1,
+          reviewStatus: 'approved',
+          reviewReason: null,
+          isIndependent: true,
+          sourceDocumentId: null,
+          sourceDocumentVersion: null,
+          sourceKnowledgeBaseId: null,
+          editRevision: 3,
+        },
+      });
+
+      const okReq = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/faqs/faq_1/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'confirm_independent', expectedEditRevision: 2 }),
+        }
+      );
+      const okRes = await reviewFaqRoute(okReq, {
+        params: Promise.resolve({ id: 'kb_1', faqId: 'faq_1' }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(mocks.confirmIndependent).toHaveBeenCalledWith({
+        userId: 'user_1',
+        faqId: 'faq_1',
+        expectedEditRevision: 2,
+      });
+      const okJson = await okRes.json();
+      expect(okJson.data.faq.enabled).toBe(false);
+      expect(okJson.data.faq.isIndependent).toBe(true);
+
+      mocks.confirmIndependent.mockResolvedValueOnce({
+        status: 'conflict',
+        currentEditRevision: 5,
+      });
+      const conflictReq = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/faqs/faq_1/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'confirm_independent', expectedEditRevision: 2 }),
+        }
+      );
+      const conflictRes = await reviewFaqRoute(conflictReq, {
+        params: Promise.resolve({ id: 'kb_1', faqId: 'faq_1' }),
+      });
+      expect(conflictRes.status).toBe(409);
     });
   });
 });

@@ -878,17 +878,31 @@ model RagEvalCase {
   @@map("rag_eval_cases")
 }
 
-// 知识库标准问答对主表 (ADR-0027)
+// 知识库标准问答对主表 (ADR-0027 / 工单 07：来源归属、复核资格与人工修订分离)
 model KnowledgeFaq {
-  id              String    @id @default(cuid())
-  knowledgeBaseId String    @map("knowledge_base_id")
-  userId          String    @map("user_id") // 冗余供前置 ACL
-  question        String    @db.Text
-  answer          String    @db.Text
-  enabled         Boolean   @default(true)
-  hitCount        Int       @default(0) @map("hit_count")
-  createdAt       DateTime  @default(now()) @map("created_at")
-  updatedAt       DateTime  @updatedAt @map("updated_at")
+  id                    String    @id @default(cuid())
+  knowledgeBaseId       String    @map("knowledge_base_id")
+  userId                String    @map("user_id") // 冗余供前置 ACL
+  question              String    @db.Text
+  answer                String    @db.Text
+  enabled               Boolean   @default(true)
+  hitCount              Int       @default(0) @map("hit_count")
+  // 来源复核状态："approved" | "pending_review"（严禁复用 enabled 表示来源复核）
+  reviewStatus          String    @default("approved") @map("review_status")
+  reviewReason          String?   @map("review_reason") @db.Text
+  // 来源绑定字段（独立条目为 null，依赖来源文档时记录发布快照用于确定性换版核验）
+  sourceKnowledgeBaseId String?   @map("source_knowledge_base_id")
+  sourceDocumentId      String?   @map("source_document_id")
+  sourceDocumentVersion Int?      @map("source_document_version")
+  sourceContentHash     String?   @map("source_content_hash")
+  sourceMetadataSnapshot Json?    @map("source_metadata_snapshot")
+  isIndependent         Boolean   @default(true) @map("is_independent")
+  // 仅人工编辑/启停/确认独立时递增；hitCount 与自动核验绝不递增
+  editRevision          Int       @default(1) @map("edit_revision")
+  // 换版核验纪元号（防过期核验结果覆盖）
+  revalidationEpoch     Int       @default(0) @map("revalidation_epoch")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
 
   knowledgeBase   KnowledgeBase          @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
   user            User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -896,6 +910,8 @@ model KnowledgeFaq {
 
   @@index([knowledgeBaseId, userId])
   @@index([userId, enabled])
+  @@index([knowledgeBaseId, userId, enabled, reviewStatus], map: "kfaq_kb_user_eligible_idx")
+  @@index([sourceDocumentId], map: "kfaq_source_doc_idx")
   @@map("knowledge_faqs")
 }
 

@@ -369,4 +369,41 @@ describe('TC03 决策矩阵 · 选库、仲裁、计数与降级', () => {
     ).resolves.toMatchObject({ kind: 'no-match' });
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it('工单 07: reviewStatus 非 approved（如 pending_review）在直出与口径注入两条路径均被拦截且不计数', async () => {
+    const incrementHitCount = vi.fn(async () => {});
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({
+          faqId: 'faq-pending',
+          similarity: 0.99,
+          reviewStatus: 'pending_review',
+          reviewReason: '来源文档已删除，请复核后确认可独立使用或删除该条目',
+        }),
+      ]),
+      incrementHitCount,
+    });
+
+    await expect(policy.match(directFacts())).resolves.toMatchObject({
+      kind: 'no-match',
+      reason: 'no-candidate',
+    });
+    await expect(policy.match(injectionFacts())).resolves.toMatchObject({
+      kind: 'no-match',
+      reason: 'no-candidate',
+    });
+    expect(incrementHitCount).not.toHaveBeenCalled();
+  });
+
+  it('工单 07: 缺省 reviewStatus（兼容存量调用方）或 approved 仍可正常匹配', async () => {
+    const { policy: approvedPolicy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-approved', similarity: 0.95, reviewStatus: 'approved' }),
+      ]),
+    });
+    await expect(approvedPolicy.match(directFacts())).resolves.toMatchObject({
+      kind: 'short-circuit',
+      faq: { faqId: 'faq-approved' },
+    });
+  });
 });
