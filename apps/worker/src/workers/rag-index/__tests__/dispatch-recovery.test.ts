@@ -246,4 +246,49 @@ describe('recoverPendingDocumentDispatches 补投恢复扫描器', () => {
     expect(queueAdd).not.toHaveBeenCalled();
     expect(markQueuedFn).not.toHaveBeenCalled();
   });
+
+  it('处于 paused 或 rollback 模式时跳过补投并返回 paused: true，不丢弃既有投递意图', async () => {
+    const listFn = vi.fn(async () => [
+      {
+        id: 'intent_p1',
+        userId: 'u_1',
+        knowledgeBaseId: 'kb_1',
+        documentId: 'doc_p1',
+        documentVersion: 2,
+        attemptCount: 0,
+        deliveryStage: 'received',
+        isFatal: false,
+        document: {
+          id: 'doc_p1',
+          storageKey: 'docs/u_1/doc_p1/v2/a.md',
+          name: 'a.md',
+          sourceType: 'file',
+          sourceUrl: null,
+          deletedAt: null,
+        },
+      },
+    ] as any);
+    const queueAdd = vi.fn();
+    const markQueuedFn = vi.fn();
+
+    for (const mode of ['paused', 'rollback'] as const) {
+      const result = await recoverPendingDocumentDispatches({
+        listRecoverableFn: listFn,
+        queueAddFn: queueAdd,
+        markQueuedFn,
+        env: { RAG_DUAL_VERSION_CUTOVER_MODE: mode },
+      });
+      expect(result).toEqual({
+        scanned: 0,
+        requeued: 0,
+        skipped: 0,
+        failed: 0,
+        paused: true,
+      });
+    }
+
+    expect(listFn).not.toHaveBeenCalled();
+    expect(queueAdd).not.toHaveBeenCalled();
+    expect(markQueuedFn).not.toHaveBeenCalled();
+  });
 });

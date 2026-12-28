@@ -14,6 +14,11 @@ import {
   type DispatchIntentWithDocument,
 } from '@repo/db';
 import { ragIndexQueue, type RagIndexJobData } from '@repo/queue';
+import {
+  describeCutoverPauseReason,
+  isDispatchRecoveryAllowed,
+  resolveRagCutoverMode,
+} from '@repo/shared';
 
 export interface RecoverDispatchesDependencies {
   listRecoverableFn?: typeof listRecoverableDispatchIntents;
@@ -29,6 +34,8 @@ export interface RecoverDispatchesDependencies {
   markQueuedFn?: typeof markDispatchQueued;
   limit?: number;
   now?: Date;
+  /** 可选环境变量映射，用于测试切换/回退门控 */
+  env?: Record<string, string | undefined>;
 }
 
 export interface RecoverDispatchesResult {
@@ -36,6 +43,8 @@ export interface RecoverDispatchesResult {
   requeued: number;
   skipped: number;
   failed: number;
+  /** 处于暂停或回退模式时为 true */
+  paused?: boolean;
 }
 
 /**
@@ -44,6 +53,21 @@ export interface RecoverDispatchesResult {
 export async function recoverPendingDocumentDispatches(
   deps: RecoverDispatchesDependencies = {}
 ): Promise<RecoverDispatchesResult> {
+  if (!isDispatchRecoveryAllowed(deps.env)) {
+    const mode = resolveRagCutoverMode(deps.env);
+    logger.info('RAG 切换处于暂停或回退模式，跳过待处理投递补发', {
+      mode,
+      reason: describeCutoverPauseReason(mode),
+    });
+    return {
+      scanned: 0,
+      requeued: 0,
+      skipped: 0,
+      failed: 0,
+      paused: true,
+    };
+  }
+
   const listFn = deps.listRecoverableFn ?? listRecoverableDispatchIntents;
   const queueAdd =
     deps.queueAddFn ??

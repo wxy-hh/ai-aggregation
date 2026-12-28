@@ -29,7 +29,10 @@ import { embedTexts } from '@repo/text';
 import {
   deriveParsedContentKey,
   deriveSourceFormat,
+  describeCutoverPauseReason,
+  isVersionSwitchPublishAllowed,
   requiresDerivedContent,
+  resolveRagCutoverMode,
 } from '@repo/shared';
 import { guardedFetch, SsrfSecurityError } from '@repo/shared/server';
 import type { analyzeImageWithVision } from '@repo/providers';
@@ -62,6 +65,8 @@ export interface ProcessRagIndexDependencies {
   recordDispatchFailureFn?: typeof recordDispatchFailure;
   /** 可选换版后 FAQ 确定性核验函数（用于单测注入） */
   revalidateFaqsFn?: typeof revalidateFaqsForDocumentVersion;
+  /** 可选环境变量映射，用于测试切换/回退门控 */
+  env?: Record<string, string | undefined>;
 }
 
 export interface ProcessRagIndexResult {
@@ -71,6 +76,8 @@ export interface ProcessRagIndexResult {
   chunkCount: number;
   errorMessage?: string;
   isFatal?: boolean;
+  /** 因切换暂停或回退门控而保留待恢复意图时为 true */
+  paused?: boolean;
 }
 
 type DocumentLiveness = 'alive' | 'soft_deleted' | 'hard_deleted' | 'kb_archived' | 'unknown';
@@ -796,6 +803,53 @@ export async function processRagIndexJob(
     { userId, knowledgeBaseId }
   );
   if (abortedBeforeReplace) return abortedBeforeReplace;
+
+  // 9.1 切换/回退门控：暂停或回退模式下且文档已有 servingVersion 时，绝不覆盖原可用版本，
+  // 释放执行租约并保留退避待恢复的投递意图（删除保护与迟到旧版拦截已在前方持续生效）。
+  if (!isVersionSwitchPublishAllowed(deps.env) && docServingVersion !== null) {
+    const mode = resolveRagCutoverMode(deps.env);
+    const pauseReason =
+      describeCutoverPauseReason(mode) ?? '新版本切换发布已暂停，保留原有效版本待恢复';
+    logger.info('RAG 切换处于暂停或回退模式，跳过覆盖现有服务版本并保留待处理意图', {
+      documentId,
+      version,
+      servingVersion: docServingVersion,
+      mode,
+    });
+    if (leaseToken && typeof db.documentDispatchIntent?.updateMany === 'function') {
+      try {
+        await db.documentDispatchIntent.updateMany({
+          where: {
+            documentId,
+            documentVersion: version,
+            deliveryStage: 'processing',
+            leaseToken,
+          },
+          data: {
+            deliveryStage: 'queued',
+            leaseToken: null,
+            leaseExpiresAt: null,
+            nextRetryAt: new Date(Date.now() + 60_000),
+            lastError: pauseReason,
+          },
+        });
+      } catch (releaseErr) {
+        logger.warn('暂停切换时释放投递租约失败，等待租约到期后重新恢复', {
+          documentId,
+          version,
+          error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
+        });
+      }
+    }
+    return {
+      success: false,
+      documentId,
+      version,
+      chunkCount: 0,
+      errorMessage: pauseReason,
+      paused: true,
+    };
+  }
   try {
     const derivedContentKey =
       requiresDerivedContent(sourceFormat) && parsedChunks.fullMarkdown
