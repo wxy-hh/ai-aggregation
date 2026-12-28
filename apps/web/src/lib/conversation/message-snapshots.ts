@@ -10,10 +10,38 @@
  */
 
 import {
+  parseHistorySourceProof,
   sanitizeCitationRecord,
   stripToolCallCitationSnapshots,
+  type ToolCallRecord,
 } from '@repo/shared';
-import type { ArchivedMessage, Message } from '@/types/chat-message';
+import type { ArchivedMessage, Message, MessageProvenanceStatus } from '@/types/chat-message';
+
+/** 检查工具调用记录中是否存在 knowledge_search 查库痕迹 */
+function hasKnowledgeSearchTrace(toolCalls: ToolCallRecord[] | undefined): boolean {
+  if (!toolCalls || toolCalls.length === 0) return false;
+  return toolCalls.some((call) => call.name === 'knowledge_search');
+}
+
+/** 归一化消息来源核验状态：旧归档含 knowledge_search 但缺 citations/sourceProof 时标为 unverifiable */
+function resolveProvenanceStatus(params: {
+  role: Message['role'];
+  existingStatus?: MessageProvenanceStatus;
+  sanitizedCitations?: Record<number, unknown>;
+  sourceProof?: unknown;
+  toolCalls?: ToolCallRecord[];
+}): MessageProvenanceStatus | undefined {
+  if (params.existingStatus === 'invalidated') return 'invalidated';
+  if (
+    params.role === 'assistant' &&
+    hasKnowledgeSearchTrace(params.toolCalls) &&
+    !params.sanitizedCitations &&
+    !params.sourceProof
+  ) {
+    return 'unverifiable';
+  }
+  return params.existingStatus;
+}
 
 /** 运行时 → 本地快照：拷贝保留运行时字段，并剥离 citations 与 toolCalls 中的引用原文副本 */
 export function toLocalSnapshot(messages: Message[]): Message[] {
@@ -22,17 +50,29 @@ export function toLocalSnapshot(messages: Message[]): Message[] {
     const cleanedToolCalls = message.toolCalls
       ? stripToolCallCitationSnapshots(message.toolCalls)
       : undefined;
+    const sourceProof =
+      message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
+    const provenanceStatus = resolveProvenanceStatus({
+      role: message.role,
+      existingStatus: message.provenanceStatus,
+      sanitizedCitations,
+      sourceProof,
+      toolCalls: cleanedToolCalls,
+    });
 
     return {
       ...message,
       ...(message.toolCalls !== undefined ? { toolCalls: cleanedToolCalls } : {}),
       ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
       ...(message.citations !== undefined && !sanitizedCitations ? { citations: undefined } : {}),
+      ...(sourceProof ? { sourceProof } : {}),
+      ...(message.sourceProof !== undefined && !sourceProof ? { sourceProof: undefined } : {}),
+      ...(provenanceStatus ? { provenanceStatus } : {}),
     };
   });
 }
 
-/** 运行时 → 历史归档：保留最小引用定位映射，丢弃原文副本、用户上传附件原文、过程旁白、推理、用量与产物关联 */
+/** 运行时 → 历史归档：保留最小引用定位映射与来源凭据，丢弃原文副本、用户上传附件原文、过程旁白、推理、用量与产物关联 */
 export function toArchivedMessage(message: Message): ArchivedMessage {
   const toolAttachments = message.attachments?.filter((attachment) =>
     attachment.id.startsWith('tool-')
@@ -41,6 +81,15 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
   const cleanedToolCalls = message.toolCalls?.length
     ? stripToolCallCitationSnapshots(message.toolCalls)
     : undefined;
+  const sourceProof =
+    message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
+  const provenanceStatus = resolveProvenanceStatus({
+    role: message.role,
+    existingStatus: message.provenanceStatus,
+    sanitizedCitations,
+    sourceProof,
+    toolCalls: cleanedToolCalls,
+  });
 
   return {
     role: message.role,
@@ -52,6 +101,8 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
     ...(message.plan ? { plan: message.plan } : {}),
     ...(message.approval ? { approval: message.approval } : {}),
     ...(toolAttachments?.length ? { attachments: toolAttachments } : {}),
+    ...(sourceProof ? { sourceProof } : {}),
+    ...(provenanceStatus ? { provenanceStatus } : {}),
   };
 }
 
@@ -59,12 +110,21 @@ export function toArchivedMessages(messages: Message[]): ArchivedMessage[] {
   return messages.map(toArchivedMessage);
 }
 
-/** 历史归档 → 运行时：补消息 id 并恢复最小引用定位；旧归档无 citations 时兼容不丢正文 */
+/** 历史归档 → 运行时：补消息 id 并恢复最小引用定位与来源凭据；旧归档无 citations 时兼容不丢正文 */
 export function fromArchivedMessage(message: ArchivedMessage, id: string): Message {
   const sanitizedCitations = sanitizeCitationRecord(message.citations);
   const cleanedToolCalls = message.toolCalls?.length
     ? stripToolCallCitationSnapshots(message.toolCalls)
     : undefined;
+  const sourceProof =
+    message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
+  const provenanceStatus = resolveProvenanceStatus({
+    role: message.role,
+    existingStatus: message.provenanceStatus,
+    sanitizedCitations,
+    sourceProof,
+    toolCalls: cleanedToolCalls,
+  });
 
   return {
     id,
@@ -77,6 +137,8 @@ export function fromArchivedMessage(message: ArchivedMessage, id: string): Messa
     ...(message.plan ? { plan: message.plan } : {}),
     ...(message.approval ? { approval: message.approval } : {}),
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+    ...(sourceProof ? { sourceProof } : {}),
+    ...(provenanceStatus ? { provenanceStatus } : {}),
   };
 }
 

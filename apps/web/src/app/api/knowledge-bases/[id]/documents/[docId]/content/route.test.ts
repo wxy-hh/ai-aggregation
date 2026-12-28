@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => {
     kbFindUnique: vi.fn(),
     docFindFirst: vi.fn(),
     docVersionFind: vi.fn(),
+    chunkFindMany: vi.fn(),
+    evaluateAvailability: vi.fn(),
     project: vi.fn(),
   };
 });
@@ -30,10 +32,11 @@ vi.mock('@repo/db', () => ({
       findFirst: mocks.docFindFirst,
     },
     documentChunk: {
-      findMany: vi.fn(),
+      findMany: mocks.chunkFindMany,
     },
   },
   findDocumentVersion: mocks.docVersionFind,
+  evaluateKnowledgeSourceAvailability: mocks.evaluateAvailability,
 }));
 
 vi.mock('@repo/storage', () => ({
@@ -61,6 +64,8 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
     vi.clearAllMocks();
     mocks.currentUser = { id: 'user_1', username: 'testuser' };
     mocks.kbFindUnique.mockResolvedValue({ id: 'kb_1', userId: 'user_1' });
+    mocks.chunkFindMany.mockResolvedValue([]);
+    mocks.evaluateAvailability.mockResolvedValue('unauthorized_or_missing');
   });
 
   it('TC08-1 未登录返回 401', async () => {
@@ -397,6 +402,145 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
       });
       expect(res.status).toBe(404);
       expect(mocks.project).not.toHaveBeenCalled();
+    });
+
+    it('工单 08: 当前用户自有墓碑确认已删除返回 404 且带 code=SOURCE_DELETED', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce(null);
+      mocks.evaluateAvailability.mockResolvedValueOnce('deleted');
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_tombstone/content'
+      );
+      const res = await GET(req, {
+        params: Promise.resolve({ id: 'kb_1', docId: 'doc_tombstone' }),
+      });
+      expect(res.status).toBe(404);
+      const json = await res.json();
+      expect(json.error).toContain('文档不存在');
+      expect(json.code).toBe('SOURCE_DELETED');
+      expect(mocks.project).not.toHaveBeenCalled();
+    });
+
+    it('工单 08: 跨用户越权或不存在文档返回 404 且不带 SOURCE_DELETED 不泄露详情', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce(null);
+      mocks.evaluateAvailability.mockResolvedValueOnce('unauthorized_or_missing');
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_other_user/content'
+      );
+      const res = await GET(req, {
+        params: Promise.resolve({ id: 'kb_1', docId: 'doc_other_user' }),
+      });
+      expect(res.status).toBe(404);
+      const json = await res.json();
+      expect(json.error).toBe('文档不存在');
+      expect(json.code).toBeUndefined();
+    });
+
+    it('工单 08: 归档知识库返回 409 且带 code=SOURCE_ARCHIVED', async () => {
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_arch',
+        userId: 'user_1',
+        status: 'archived',
+      });
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_arch/documents/doc_1/content'
+      );
+      const res = await GET(req, { params: Promise.resolve({ id: 'kb_arch', docId: 'doc_1' }) });
+      expect(res.status).toBe(409);
+      const json = await res.json();
+      expect(json.code).toBe('SOURCE_ARCHIVED');
+    });
+
+    it('工单 08: 请求已替代版本 ?version=1 但同版切片仍存在时仅返回同版只读切片并标记历史版本', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_dual',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: '政策.md',
+        storageKey: 'docs/user_1/doc_dual/v2/政策.md',
+        status: 'ready',
+        version: 2,
+        servingVersion: 2,
+        servingStorageKey: 'docs/user_1/doc_dual/v2/政策.md',
+        servingChunkCount: 4,
+        chunkCount: 4,
+        sourceType: 'file',
+        sourceUrl: null,
+        errorMessage: null,
+        deletedAt: null,
+      });
+      mocks.docVersionFind.mockResolvedValueOnce({
+        id: 'docv_1',
+        documentId: 'doc_dual',
+        version: 1,
+        storageKey: 'docs/user_1/doc_dual/v1/政策.md',
+        status: 'superseded',
+        errorMessage: null,
+      });
+      mocks.chunkFindMany.mockResolvedValueOnce([
+        { chunkIndex: 0, content: 'v1 原版片段', headingPath: '第一章', pageNumber: 1 },
+      ]);
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_dual/content?version=1'
+      );
+      const res = await GET(req, { params: Promise.resolve({ id: 'kb_1', docId: 'doc_dual' }) });
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.data).toMatchObject({
+        id: 'doc_dual',
+        version: 1,
+        content: '',
+        chunksOnly: true,
+        isHistoricalVersion: true,
+        currentServingVersion: 2,
+        chunks: [{ chunkIndex: 0, content: 'v1 原版片段', headingPath: '第一章', pageNumber: 1 }],
+      });
+    });
+
+    it('工单 08: 请求已替代且切片已回收的 ?version=1 时返回 409 VERSION_RECLAIMED 与最新版元数据', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_dual',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: '政策.md',
+        storageKey: 'docs/user_1/doc_dual/v2/政策.md',
+        status: 'ready',
+        version: 2,
+        servingVersion: 2,
+        servingStorageKey: 'docs/user_1/doc_dual/v2/政策.md',
+        servingChunkCount: 4,
+        chunkCount: 4,
+        sourceType: 'file',
+        sourceUrl: null,
+        errorMessage: null,
+        deletedAt: null,
+      });
+      mocks.docVersionFind.mockResolvedValueOnce({
+        id: 'docv_1',
+        documentId: 'doc_dual',
+        version: 1,
+        storageKey: 'docs/user_1/doc_dual/v1/政策.md',
+        status: 'superseded',
+        errorMessage: null,
+      });
+      mocks.chunkFindMany.mockResolvedValueOnce([]);
+
+      const req = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_dual/content?version=1'
+      );
+      const res = await GET(req, { params: Promise.resolve({ id: 'kb_1', docId: 'doc_dual' }) });
+      expect(res.status).toBe(409);
+      const json = await res.json();
+      expect(json.code).toBe('VERSION_RECLAIMED');
+      expect(json.details).toEqual({
+        requestedVersion: 1,
+        currentServingVersion: 2,
+        latestVersion: 2,
+        canViewLatest: true,
+      });
     });
   });
 });

@@ -100,8 +100,8 @@ describe('DocumentPreviewDrawer 组件', () => {
 
     renderDrawer({ documentName: '测试文档.md', documentVersion: 1 });
 
-    // 验证调用了正确的获取接口
-    expect(mockFetchWithAuth).toHaveBeenCalledWith('/api/knowledge-bases/kb_1/documents/doc_1/content');
+    // 验证调用了正确的获取接口（工单 08：显式透传 ?version=N）
+    expect(mockFetchWithAuth).toHaveBeenCalledWith('/api/knowledge-bases/kb_1/documents/doc_1/content?version=1');
 
     // 验证标题与元信息最终呈现
     await waitFor(() => {
@@ -833,5 +833,205 @@ describe('DocumentPreviewDrawer 组件', () => {
     expect(revokeObjectUrlSpy).toHaveBeenCalledWith('blob:http://localhost/mock-img-1');
     createObjectUrlSpy.mockRestore();
     revokeObjectUrlSpy.mockRestore();
+  });
+});
+
+describe('DocumentPreviewDrawer 工单 08 原版依据与重新联网核验', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+  });
+
+  it('请求 /content 透传 ?version=N 参数并展示工作表与行列定位', async () => {
+    mockPreviewSuccess(
+      createPreviewData({
+        version: 2,
+        chunks: [
+          { chunkIndex: 3, content: '表格单元格值 128', headingPath: '预算表', pageNumber: 4 },
+        ],
+      })
+    );
+
+    renderDrawer({
+      documentVersion: 2,
+      focusedAnchor: {
+        chunkIndex: 3,
+        headingPath: '预算表',
+        pageNumber: 4,
+        sheetName: 'Q4预算',
+        rowRange: '5-5',
+        columnRange: 'A-F',
+      },
+    });
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledWith(
+        '/api/knowledge-bases/kb_1/documents/doc_1/content?version=2'
+      );
+    });
+    expect(await screen.findByText(/Q4预算/)).toBeInTheDocument();
+    expect(screen.getByText(/第 5-5 行/)).toBeInTheDocument();
+    expect(screen.getByText(/A-F 列/)).toBeInTheDocument();
+  });
+
+  it('chunksOnly=true 时提示「全文暂不可用，仅展示同版授权片段」', async () => {
+    mockPreviewSuccess(
+      createPreviewData({
+        version: 1,
+        chunksOnly: true,
+        isHistoricalVersion: true,
+        currentServingVersion: 2,
+        chunks: [{ chunkIndex: 0, content: '同版授权切片内容', headingPath: '概览', pageNumber: 1 }],
+      })
+    );
+
+    renderDrawer({ documentVersion: 1 });
+    expect(await screen.findByText('全文暂不可用，仅展示同版授权片段')).toBeInTheDocument();
+    expect(screen.getByText('同版授权切片内容')).toBeInTheDocument();
+  });
+
+  it('VERSION_RECLAIMED 时提示原版已回收，点击「查看最新版」切版本并清除原高亮', async () => {
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          success: false,
+          code: 'VERSION_RECLAIMED',
+          error: '原版本 v1 已回收',
+          details: {
+            requestedVersion: 1,
+            currentServingVersion: 3,
+            latestVersion: 3,
+            canViewLatest: true,
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: createPreviewData({
+            version: 3,
+            chunks: [{ chunkIndex: 0, content: '最新版第 0 片', headingPath: '新版章节', pageNumber: 1 }],
+          }),
+        }),
+      });
+
+    renderDrawer({
+      documentVersion: 1,
+      focusedAnchor: { chunkIndex: 0, headingPath: '旧章节', pageNumber: 1 },
+    });
+
+    const latestBtn = await screen.findByRole('button', { name: /查看最新版（v3）/ });
+    expect(latestBtn.className).toContain('min-h-[44px]');
+    expect(latestBtn.className).toContain('min-w-[44px]');
+
+    fireEvent.click(latestBtn);
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenLastCalledWith(
+        '/api/knowledge-bases/kb_1/documents/doc_1/content?version=3'
+      );
+    });
+    expect(
+      await screen.findByText('当前正在查看最新版 v3，已取消原版本同序号高亮')
+    ).toBeInTheDocument();
+    const chunkCard = document.querySelector('[data-chunk-index="0"]');
+    expect(chunkCard?.className).not.toContain('ring-primary/40');
+  });
+
+  it('SOURCE_ARCHIVED 提示知识库已归档且不误报删除；5xx 提示暂时无法核验来源', async () => {
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        code: 'SOURCE_ARCHIVED',
+        error: '该知识库已归档',
+      }),
+    });
+
+    const { unmount } = renderDrawer({ documentVersion: 1 });
+    expect(await screen.findByText(/该知识库已归档/)).toBeInTheDocument();
+    expect(screen.queryByText(/已删除/)).not.toBeInTheDocument();
+    unmount();
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        success: false,
+        error: '服务繁忙',
+      }),
+    });
+    renderDrawer({ documentVersion: 1 });
+    expect(await screen.findByText('暂时无法核验来源，请稍后重试')).toBeInTheDocument();
+    expect(screen.queryByText(/已删除/)).not.toBeInTheDocument();
+  });
+
+  it('online 恢复联网重新核验返回 SOURCE_DELETED 时清掉残留片段并触发 onSourceInvalidated', async () => {
+    const onSourceInvalidated = vi.fn();
+    mockPreviewSuccess(
+      createPreviewData({
+        version: 1,
+        chunks: [{ chunkIndex: 0, content: '将被清除的旧切片原文', headingPath: null, pageNumber: 1 }],
+      })
+    );
+
+    renderDrawer({
+      documentVersion: 1,
+      onSourceInvalidated,
+    });
+
+    expect(await screen.findByText('将被清除的旧切片原文')).toBeInTheDocument();
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({
+        success: false,
+        code: 'SOURCE_DELETED',
+        error: '文档不存在或已被删除',
+      }),
+    });
+
+    fireEvent(window, new Event('online'));
+
+    await waitFor(() => {
+      expect(onSourceInvalidated).toHaveBeenCalledWith({
+        knowledgeBaseId: 'kb_1',
+        documentId: 'doc_1',
+        reason: 'deleted',
+      });
+    });
+    expect(screen.queryByText('将被清除的旧切片原文')).not.toBeInTheDocument();
+    expect(screen.getByText(/已被删除/)).toBeInTheDocument();
+  });
+
+  it('从聊天打开时渲染「前往知识库」链接并保存返回位置', async () => {
+    mockPreviewSuccess(createPreviewData({ version: 2 }));
+    renderDrawer({
+      documentVersion: 2,
+      conversationId: 'conv-chat-7',
+      messageId: 'msg-chat-9',
+      getReturnScrollTop: () => 512,
+    });
+
+    const link = await screen.findByRole('link', { name: /前往知识库/ });
+    expect(link.getAttribute('href')).toBe(
+      '/knowledge?kbId=kb_1&docId=doc_1&fromChat=1&conversationId=conv-chat-7'
+    );
+    expect(link.className).toContain('min-h-[44px]');
+    fireEvent.click(link);
+
+    const saved = JSON.parse(
+      window.sessionStorage.getItem('ai-agg:citation-return-state:v1') || '{}'
+    );
+    expect(saved).toMatchObject({
+      conversationId: 'conv-chat-7',
+      messageId: 'msg-chat-9',
+      scrollTop: 512,
+    });
   });
 });

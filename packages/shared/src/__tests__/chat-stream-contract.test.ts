@@ -230,3 +230,33 @@ describe('内部事件形状静态核对 (ADR-0074)', () => {
     expect(source).toContain("ev.status !== 'complete' && ev.status !== 'error'");
   });
 });
+
+describe('stream_end.sourceProof 来源凭据契约 (工单 06 / ADR-0106)', () => {
+  const validProof = {
+    messageId: 'msg-1',
+    mode: 'kb_grounded' as const,
+    sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 3 }],
+    faqIds: ['faq-9'],
+    token: 'sig-abc',
+  };
+
+  it('合法 sourceProof 随 stream_end 完整解析并可同源编解码', () => {
+    const event = {
+      type: 'stream_end' as const,
+      outcome: 'success' as const,
+      sourceProof: validProof,
+    };
+    const encoded = encodeChatStreamEvent(event);
+    expect(parseChatStreamEvent(JSON.parse(encoded.slice(6)))).toEqual(event);
+  });
+
+  it('非法 sourceProof 被安全丢弃，不影响 stream_end 终态本身', () => {
+    expect(
+      parseChatStreamEvent({
+        type: 'stream_end',
+        outcome: 'success',
+        sourceProof: { messageId: '', mode: 'bad', token: '' },
+      })
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
+  });
+});

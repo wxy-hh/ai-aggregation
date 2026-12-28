@@ -537,3 +537,130 @@ describe('approvalResume.editedText 契约校验 (ADR-0092)', () => {
     }
   });
 });
+
+describe('HistorySourceProof 历史来源凭据契约 (工单 06 / ADR-0106)', () => {
+  const validProof = {
+    messageId: 'msg-asst-1',
+    mode: 'kb_grounded' as const,
+    sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 2 }],
+    faqIds: ['faq-1'],
+    derivedFromMessageIds: ['msg-prev-1'],
+    token: 'hmac-sig-token-123',
+  };
+
+  it('parseChatRequestBody 保留合法的 messageId、sourceProof 与 hasKnowledgeTrace', () => {
+    const res = parseChatRequestBody({
+      messages: [
+        { role: 'user', content: '上一问', messageId: 'msg-user-1' },
+        {
+          role: 'assistant',
+          content: '根据资料 A 回答',
+          messageId: 'msg-asst-1',
+          sourceProof: validProof,
+          hasKnowledgeTrace: true,
+        },
+        { role: 'user', content: '继续追问' },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.body.messages[0]).toEqual({
+      role: 'user',
+      content: '上一问',
+      messageId: 'msg-user-1',
+    });
+    expect(res.body.messages[1]).toEqual({
+      role: 'assistant',
+      content: '根据资料 A 回答',
+      messageId: 'msg-asst-1',
+      sourceProof: validProof,
+      hasKnowledgeTrace: true,
+    });
+  });
+
+  it('parseChatRequestBody 剥离 sourceProof 内未知字段，篡改无效结构时强制保留 hasKnowledgeTrace 防绕过', () => {
+    const res = parseChatRequestBody({
+      messages: [
+        {
+          role: 'assistant',
+          content: '历史回答',
+          sourceProof: { ...validProof, extraEvil: 'x' },
+        },
+        {
+          role: 'assistant',
+          content: '损坏凭据回答',
+          sourceProof: { mode: 'invalid' },
+        },
+        { role: 'user', content: '追问' },
+      ],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.body.messages[0].sourceProof).toEqual(validProof);
+    expect(JSON.stringify(res.body.messages[0])).not.toContain('extraEvil');
+    expect(res.body.messages[1].sourceProof).toBeUndefined();
+    expect(res.body.messages[1].hasKnowledgeTrace).toBe(true);
+  });
+
+  it('projectWireHistory 投影最小来源凭据与查库痕迹，不泄漏工具详情或引用原文', () => {
+    const projected = projectWireHistory([
+      {
+        role: 'assistant',
+        id: 'msg-1',
+        content: '旧回答 1',
+        sourceProof: validProof,
+      } as unknown as Parameters<typeof projectWireHistory>[0][number],
+      {
+        role: 'assistant',
+        content: '旧归档含查库痕迹',
+        hasKnowledgeTrace: true,
+      },
+      {
+        role: 'assistant',
+        content: '无痕普通回答',
+      },
+    ]);
+    expect(projected[0]).toEqual({
+      role: 'assistant',
+      content: '旧回答 1',
+      messageId: 'msg-asst-1',
+      sourceProof: validProof,
+    });
+    expect(projected[1]).toEqual({
+      role: 'assistant',
+      content: '旧归档含查库痕迹',
+      hasKnowledgeTrace: true,
+    });
+    expect(projected[2]).toEqual({
+      role: 'assistant',
+      content: '无痕普通回答',
+    });
+  });
+
+  it('projectWireHistory 自动识别包含 knowledge_search 或 citations 的消息并打上 hasKnowledgeTrace 标记', () => {
+    const projected = projectWireHistory([
+      {
+        role: 'assistant',
+        content: '含查库工具调用的旧归档',
+        toolCalls: [{ id: 'c1', name: 'knowledge_search', argsSummary: 'q=制度' }],
+      },
+      {
+        role: 'assistant',
+        content: '含引用字典的旧回答',
+        citations: { 1: { documentId: 'doc-1' } },
+      },
+    ]);
+    expect(projected[0]).toEqual({
+      role: 'assistant',
+      content: '含查库工具调用的旧归档',
+      hasKnowledgeTrace: true,
+    });
+    expect(projected[1]).toEqual({
+      role: 'assistant',
+      content: '含引用字典的旧回答',
+      hasKnowledgeTrace: true,
+    });
+    expect(JSON.stringify(projected)).not.toContain('knowledge_search');
+    expect(JSON.stringify(projected)).not.toContain('citations');
+  });
+});

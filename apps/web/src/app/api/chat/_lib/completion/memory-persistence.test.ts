@@ -115,16 +115,14 @@ describe('ChatCompletionLifecycle 记忆输入持久化 (ADR-0058)', () => {
     expect(mockMemoryQueue.add).not.toHaveBeenCalled();
   });
 
-  it('TC01-5: partial 且正文非空时按原文写入并派发', async () => {
+  it('TC01-5: partial 截断回答不得写入记忆也不得派发索引 (ADR-0106)', async () => {
     await createLifecycle().complete(
       createContext(),
       createFinish({ outcome: 'partial', outputText: '截断回答' })
     );
 
-    expect(mockPersistMemoryTurn).toHaveBeenCalledWith(
-      expect.objectContaining({ assistantContent: '截断回答' })
-    );
-    expect(mockMemoryQueue.add).toHaveBeenCalledTimes(1);
+    expect(mockPersistMemoryTurn).not.toHaveBeenCalled();
+    expect(mockMemoryQueue.add).not.toHaveBeenCalled();
   });
 
   it('TC01-6: user 正文仅空白时不写消息也不派发', async () => {
@@ -245,5 +243,51 @@ describe('ChatCompletionLifecycle 记忆输入持久化 (ADR-0058)', () => {
     expect(mockPersistMemoryTurn).not.toHaveBeenCalled();
     expect(mockMemoryQueue.add).not.toHaveBeenCalled();
     expect(summary.sideEffects.memoryPersisted).toBe(false);
+  });
+
+  it('工单 06: 使用私库、采用 FAQ 或派生自私库历史时严禁写记忆输入及派发索引', async () => {
+    for (const eligibility of [
+      { usedPrivateKnowledge: true },
+      { usedFaq: true },
+      { derivedFromPrivateKnowledge: true },
+    ]) {
+      vi.clearAllMocks();
+      const summary = await createLifecycle().complete(
+        createContext({ memoryEligibility: eligibility }),
+        createFinish()
+      );
+      expect(mockPersistMemoryTurn).not.toHaveBeenCalled();
+      expect(mockMemoryQueue.add).not.toHaveBeenCalled();
+      expect(summary.sideEffects.memoryPersisted).toBe(false);
+      expect(summary.sideEffects.memoryJobDispatched).toBe(false);
+    }
+  });
+
+  it('工单 06: 未完成或主动停止轮次（partial / stopped / failed）严禁写记忆与派发索引', async () => {
+    const cases = [
+      createFinish({ outcome: 'partial', terminalOutcome: 'partial' }),
+      createFinish({ outcome: 'success', terminalOutcome: 'stopped' }),
+      createFinish({ outcome: 'failed', terminalOutcome: 'failed' }),
+    ];
+    for (const fact of cases) {
+      vi.clearAllMocks();
+      const summary = await createLifecycle().complete(createContext(), fact);
+      expect(mockPersistMemoryTurn).not.toHaveBeenCalled();
+      expect(mockMemoryQueue.add).not.toHaveBeenCalled();
+      expect(summary.sideEffects.memoryPersisted).toBe(false);
+      expect(summary.sideEffects.memoryJobDispatched).toBe(false);
+    }
+  });
+
+  it('工单 06: sourceProof 随完成生命周期投影到 stream_end 终止事件', async () => {
+    const lifecycle = createLifecycle();
+    const proof = {
+      messageId: 'msg-asst-1',
+      mode: 'no_kb' as const,
+      sources: [],
+      token: 'sig-1',
+    };
+    await lifecycle.complete(createContext(), createFinish({ sourceProof: proof }));
+    expect(lifecycle.terminalEvent()?.sourceProof).toEqual(proof);
   });
 });

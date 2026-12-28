@@ -33,6 +33,51 @@ export interface ProcessMemoryIndexResult {
   needsCatchup?: boolean;
 }
 
+/** 从切片元数据提取关联的消息 ID 列表 */
+function extractChunkMessageIds(chunk: {
+  messageId?: string | null;
+  metadata?: unknown;
+}): string[] {
+  const ids = new Set<string>();
+  if (chunk.messageId && typeof chunk.messageId === 'string') {
+    ids.add(chunk.messageId);
+  }
+  const meta = chunk.metadata as Record<string, unknown> | null;
+  if (meta && Array.isArray(meta.messageIds)) {
+    for (const id of meta.messageIds) {
+      if (typeof id === 'string' && id.trim()) {
+        ids.add(id.trim());
+      }
+    }
+  }
+  return [...ids];
+}
+
+/** 查询命中 KnowledgeSourceDependency（含失效或私库依赖）的消费者消息 ID 集合 */
+async function findDependentConsumerIds(
+  db: typeof prisma,
+  userId: string,
+  consumerIds: string[]
+): Promise<Set<string>> {
+  const uniqueIds = Array.from(new Set(consumerIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return new Set();
+  const findMany = (db as unknown as {
+    knowledgeSourceDependency?: {
+      findMany?: (args: unknown) => Promise<Array<{ consumerId: string }>>;
+    };
+  }).knowledgeSourceDependency?.findMany;
+  if (typeof findMany !== 'function') return new Set();
+  const rows = await findMany({
+    where: {
+      userId,
+      consumerType: { in: ['chat_message', 'derived_message', 'memory_chunk'] },
+      consumerId: { in: uniqueIds },
+    },
+    select: { consumerId: true },
+  });
+  return new Set(rows.map((r) => r.consumerId).filter(Boolean));
+}
+
 /**
  * 处理单次会话记忆增量索引任务的主管道函数
  */
@@ -63,35 +108,83 @@ export async function processMemoryIndexJob(
     };
   }
 
-  // 2. 查询已有切片的最大 chunkIndex 与已索引消息信息（水位线维护）
+  // 2. 查询已有切片（水位线维护 + 混合污染切片检测与隔离删除 · 工单 06 / ADR-0106）
   const lastChunk = await db.conversationMemoryChunk.findFirst({
     where: { sessionId },
     orderBy: { chunkIndex: 'desc' },
     select: { chunkIndex: true, metadata: true },
   });
-  const lastChunkIndex = lastChunk ? lastChunk.chunkIndex : -1;
+  let lastChunkIndex = lastChunk ? lastChunk.chunkIndex : -1;
 
-  const existingChunks = await db.conversationMemoryChunk.findMany({
+  let existingChunks = await db.conversationMemoryChunk.findMany({
     where: { sessionId },
-    select: { messageId: true, metadata: true },
+    select: { id: true, chunkIndex: true, messageId: true, metadata: true },
   });
 
-  const indexedMessageIds = new Set(
-    existingChunks.map((c) => c.messageId).filter((id): id is string => Boolean(id))
-  );
+  const existingRefIds: string[] = [];
+  for (const c of existingChunks) {
+    if (c.id) existingRefIds.push(c.id);
+    existingRefIds.push(...extractChunkMessageIds(c));
+  }
+  const existingDependentIds = await findDependentConsumerIds(db, userId, existingRefIds);
+  const contaminatedChunkIds = existingChunks
+    .filter((c) => {
+      if (c.id && existingDependentIds.has(c.id)) return true;
+      return extractChunkMessageIds(c).some((mid) => existingDependentIds.has(mid));
+    })
+    .map((c) => c.id)
+    .filter((id): id is string => Boolean(id));
+
+  let rebuildFromScratch = false;
+  if (contaminatedChunkIds.length > 0) {
+    const deleteMany = (db.conversationMemoryChunk as unknown as {
+      deleteMany?: (args: unknown) => Promise<{ count: number }>;
+    }).deleteMany;
+    if (typeof deleteMany === 'function') {
+      await deleteMany({
+        where: {
+          sessionId,
+          id: { in: contaminatedChunkIds },
+        },
+      });
+    }
+    logger.info('已隔离删除含私库或失效来源依赖的混合记忆切片', {
+      sessionId,
+      userId,
+      removedCount: contaminatedChunkIds.length,
+    });
+    existingChunks = await db.conversationMemoryChunk.findMany({
+      where: { sessionId },
+      select: { id: true, chunkIndex: true, messageId: true, metadata: true },
+    });
+    lastChunkIndex = existingChunks.reduce(
+      (max, c) => (typeof c.chunkIndex === 'number' && c.chunkIndex > max ? c.chunkIndex : max),
+      -1
+    );
+    rebuildFromScratch = true;
+  }
+
+  const indexedMessageIds = new Set<string>();
+  for (const c of existingChunks) {
+    for (const mid of extractChunkMessageIds(c)) {
+      indexedMessageIds.add(mid);
+    }
+  }
 
   let lastWatermarkTime: Date | null = null;
-  for (const c of existingChunks) {
-    const meta = c.metadata as Record<string, unknown> | null;
-    if (meta?.lastIndexedMessageCreatedAt && typeof meta.lastIndexedMessageCreatedAt === 'string') {
-      const t = new Date(meta.lastIndexedMessageCreatedAt);
-      if (!lastWatermarkTime || t > lastWatermarkTime) {
-        lastWatermarkTime = t;
+  if (!rebuildFromScratch) {
+    for (const c of existingChunks) {
+      const meta = c.metadata as Record<string, unknown> | null;
+      if (meta?.lastIndexedMessageCreatedAt && typeof meta.lastIndexedMessageCreatedAt === 'string') {
+        const t = new Date(meta.lastIndexedMessageCreatedAt);
+        if (!lastWatermarkTime || t > lastWatermarkTime) {
+          lastWatermarkTime = t;
+        }
       }
     }
   }
 
-  // 3. 查询高于水位线的新增对话消息（仅提取用户与助手真实发言）
+  // 3. 查询高于水位线（或重建时全量）的新增对话消息（仅提取用户与助手真实发言）
   const whereClause: {
     sessionId: string;
     role: { in: string[] };
@@ -110,8 +203,12 @@ export async function processMemoryIndexJob(
     orderBy: { createdAt: 'asc' },
   });
 
-  // 过滤掉已在 indexedMessageIds 中的消息，实现双重防漏防重
-  const newMessages = candidateMessages.filter((m) => !indexedMessageIds.has(m.id));
+  // 过滤掉已在 indexedMessageIds 中或命中 KnowledgeSourceDependency 的消息
+  const candidateIds = candidateMessages.map((m) => m.id);
+  const candidateDependentIds = await findDependentConsumerIds(db, userId, candidateIds);
+  const newMessages = candidateMessages.filter(
+    (m) => !indexedMessageIds.has(m.id) && !candidateDependentIds.has(m.id)
+  );
 
   if (newMessages.length === 0) {
     logger.info('会话无未索引的新消息，跳过记忆索引', { sessionId, userId });
@@ -164,6 +261,24 @@ export async function processMemoryIndexJob(
     userId,
     chunkCount: textChunks.length,
   });
+
+  // 5.5 落盘前复查依赖状态：防止向量化期间新增依赖或失效导致迟到任务写回（工单 06 / ADR-0106）
+  const lateDependentIds = await findDependentConsumerIds(db, userId, messageIds);
+  if (lateDependentIds.size > 0) {
+    logger.info('落盘前复查发现候选消息新增来源依赖，跳过迟到记忆写入', {
+      sessionId,
+      userId,
+      blockedCount: lateDependentIds.size,
+    });
+    return {
+      success: true,
+      sessionId,
+      chunkCount: 0,
+      skipped: true,
+      reason: '依赖状态已变更，跳过迟到写入',
+      needsCatchup: false,
+    };
+  }
 
   // 6. 构造切片数据并存入数据库
   const chunksToInsert: InsertMemoryChunkInput[] = textChunks.map((text, idx) => ({

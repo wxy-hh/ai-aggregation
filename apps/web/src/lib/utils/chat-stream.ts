@@ -6,6 +6,7 @@ import {
   type ChatStreamToolCall,
   type ChatStreamToolResultEvent,
   type ChatStreamUsage,
+  type HistorySourceProof,
   type ArtifactMeta,
   type AgentPlan,
   type PlanStepStatus,
@@ -88,7 +89,11 @@ export interface StreamChatResponseHandlers {
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
-  onDone?: (usage?: ChatStreamUsage, outcome?: 'success' | 'partial') => void;
+  onDone?: (
+    usage?: ChatStreamUsage,
+    outcome?: 'success' | 'partial',
+    sourceProof?: HistorySourceProof
+  ) => void;
 }
 
 export async function streamChatResponse(
@@ -188,13 +193,21 @@ export async function streamChatResponse(
         onToolApprovalRequest: withPet(handlers.onToolApprovalRequest),
         onRunAttached: withPet(handlers.onRunAttached),
         onWarning: withPet(handlers.onWarning),
-        onDone: withPet((usage?: ChatStreamUsage, outcome?: 'success' | 'partial') => {
-          if (outcome === 'partial') {
-            handlers.onDone?.(usage, 'partial');
-          } else {
-            handlers.onDone?.(usage);
+        onDone: withPet(
+          (
+            usage?: ChatStreamUsage,
+            outcome?: 'success' | 'partial',
+            sourceProof?: HistorySourceProof
+          ) => {
+            if (sourceProof !== undefined) {
+              handlers.onDone?.(usage, outcome, sourceProof);
+            } else if (outcome === 'partial') {
+              handlers.onDone?.(usage, 'partial');
+            } else {
+              handlers.onDone?.(usage);
+            }
           }
-        }),
+        ),
       });
     } catch (err) {
       // 看门狗超时 → 转为明确错误（用户主动取消维持 AbortError 透传语义）
@@ -450,7 +463,11 @@ export interface ConsumeChatResponseHandlers {
   onWarning?: (warning: string) => void;
   /** 智能体环境探针降级事件：自动切换为极速对话时回调 */
   onAgentFallback?: (reason: string) => void;
-  onDone?: (usage?: ChatStreamUsage, outcome?: 'success' | 'partial') => void;
+  onDone?: (
+    usage?: ChatStreamUsage,
+    outcome?: 'success' | 'partial',
+    sourceProof?: HistorySourceProof
+  ) => void;
 }
 
 export async function consumeChatResponse(
@@ -573,7 +590,13 @@ export async function consumeChatResponse(
               outcome: event.outcome,
             });
           }
-          if (event.outcome === 'partial') {
+          if (event.sourceProof !== undefined) {
+            onDone?.(
+              event.usage,
+              event.outcome === 'partial' ? 'partial' : undefined,
+              event.sourceProof
+            );
+          } else if (event.outcome === 'partial') {
             onDone?.(event.usage, 'partial');
           } else {
             onDone?.(event.usage);

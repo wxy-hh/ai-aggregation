@@ -23,11 +23,40 @@ export interface WireAttachment {
   name?: string;
 }
 
+/** 历史来源最小定位信息（仅保留标识与版次，严禁携带引用原文 · ADR-0106） */
+export interface HistorySourceLocator {
+  knowledgeBaseId?: string;
+  documentId?: string;
+  documentVersion?: number;
+  faqId?: string;
+}
+
+/** 历史消息来源凭据模式 */
+export const HISTORY_SOURCE_PROOF_MODES = ['no_kb', 'kb_grounded', 'derived'] as const;
+export type HistorySourceProofMode = (typeof HISTORY_SOURCE_PROOF_MODES)[number];
+
+/** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
+export interface HistorySourceProof {
+  messageId: string;
+  mode: HistorySourceProofMode;
+  sources: HistorySourceLocator[];
+  faqIds?: string[];
+  derivedFromMessageIds?: string[];
+  /** HMAC-SHA256 签名凭据，绑定用户、会话、消息 ID 与正文哈希 */
+  token: string;
+}
+
 /** 线上消息：窄化的聊天传输形状，前端快照的流式/UI 字段一律不上线 */
 export interface WireMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   attachments?: WireAttachment[];
+  /** 稳定消息 ID，用于与服务端来源凭据及依赖记录核对 */
+  messageId?: string;
+  /** 服务端签发的最小来源凭据 */
+  sourceProof?: HistorySourceProof;
+  /** 是否存在查库/引用痕迹（旧归档无有效凭据时用于触发防绕过拦截） */
+  hasKnowledgeTrace?: boolean;
 }
 
 /** 审批恢复载荷（ADR-0041 / ADR-0092）：形状由契约校验，签名与绑定由服务端验签 */
@@ -150,6 +179,87 @@ function fail(
 
 type MessageParseResult = { ok: true; message: WireMessage } | { ok: false; error: ChatRequestParseError };
 
+/** 白名单解析历史来源凭据，剥离未知字段；非法结构返回 null */
+export function parseHistorySourceProof(raw: unknown): HistorySourceProof | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const messageId = normalizeId(r.messageId, WIRE_ID_MAX);
+  if (!messageId) return null;
+  if (!HISTORY_SOURCE_PROOF_MODES.includes(r.mode as HistorySourceProofMode)) return null;
+  if (typeof r.token !== 'string' || !r.token.trim()) return null;
+  if (!Array.isArray(r.sources)) return null;
+
+  const sources: HistorySourceLocator[] = [];
+  for (const item of r.sources) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const s = item as Record<string, unknown>;
+    const locator: HistorySourceLocator = {};
+    const kbId = normalizeId(s.knowledgeBaseId, WIRE_ID_MAX);
+    const docId = normalizeId(s.documentId, WIRE_ID_MAX);
+    const faqId = normalizeId(s.faqId, WIRE_ID_MAX);
+    if (kbId) locator.knowledgeBaseId = kbId;
+    if (docId) locator.documentId = docId;
+    if (
+      typeof s.documentVersion === 'number' &&
+      Number.isInteger(s.documentVersion) &&
+      s.documentVersion >= 1
+    ) {
+      locator.documentVersion = s.documentVersion;
+    }
+    if (faqId) locator.faqId = faqId;
+    if (
+      locator.knowledgeBaseId ||
+      locator.documentId ||
+      locator.faqId
+    ) {
+      sources.push(locator);
+    }
+  }
+
+  const normalizeIdList = (input: unknown): string[] | undefined => {
+    if (!Array.isArray(input)) return undefined;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of input) {
+      const id = normalizeId(item, WIRE_ID_MAX);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out.length > 0 ? out : undefined;
+  };
+
+  const faqIds = normalizeIdList(r.faqIds);
+  const derivedFromMessageIds = normalizeIdList(r.derivedFromMessageIds);
+
+  const proof: HistorySourceProof = {
+    messageId,
+    mode: r.mode as HistorySourceProofMode,
+    sources,
+    token: r.token.trim(),
+  };
+  if (faqIds) proof.faqIds = faqIds;
+  if (derivedFromMessageIds) proof.derivedFromMessageIds = derivedFromMessageIds;
+  return proof;
+}
+
+/** 识别工具调用或引用字段中是否存在知识库检索痕迹 */
+function detectKnowledgeTrace(m: WireHistorySource): boolean {
+  if (m.hasKnowledgeTrace === true) return true;
+  if (Array.isArray(m.toolCalls)) {
+    for (const call of m.toolCalls) {
+      if (call && typeof call === 'object') {
+        const name = (call as Record<string, unknown>).name;
+        if (name === 'knowledge_search') return true;
+      }
+    }
+  }
+  if (m.citations && typeof m.citations === 'object' && !Array.isArray(m.citations)) {
+    if (Object.keys(m.citations as Record<string, unknown>).length > 0) return true;
+  }
+  return false;
+}
+
 /**
  * 解析单条线上消息。
  * isLast 为 true 时执行严格语义（末条 content 联合校验、附件缺载荷拒绝）；
@@ -233,6 +343,20 @@ function parseWireMessage(raw: unknown, index: number, isLast: boolean): Message
 
   const message: WireMessage = { role: m.role as WireRole, content: m.content };
   if (attachments) message.attachments = attachments;
+  const messageId = normalizeId(m.messageId, WIRE_ID_MAX);
+  if (messageId) message.messageId = messageId;
+  if (m.sourceProof !== undefined) {
+    const proof = parseHistorySourceProof(m.sourceProof);
+    if (proof) {
+      message.sourceProof = proof;
+    } else {
+      // 传入了非法/损坏的 sourceProof 时强制标记查库痕迹，防止客户端篡改绕过核验
+      message.hasKnowledgeTrace = true;
+    }
+  }
+  if (m.hasKnowledgeTrace === true) {
+    message.hasKnowledgeTrace = true;
+  }
   return { ok: true, message };
 }
 
@@ -427,6 +551,16 @@ export interface WireHistorySource {
   attachments?: unknown;
   /** 审批卡片展示态（只读 status/toolName；凭证等其余字段一律不进入投影输出） */
   approval?: unknown;
+  /** 可选稳定消息 ID */
+  messageId?: unknown;
+  /** 可选服务端来源凭据 */
+  sourceProof?: unknown;
+  /** 是否存在查库/引用痕迹 */
+  hasKnowledgeTrace?: unknown;
+  /** 仅用于本地检测 knowledge_search 痕迹，绝不透传至输出 */
+  toolCalls?: unknown;
+  /** 仅用于本地检测引用痕迹，绝不透传至输出 */
+  citations?: unknown;
 }
 
 interface NormalizedApproval {
@@ -449,11 +583,32 @@ function narrowAttachments(raw: unknown): { attachments?: WireAttachment[] } {
   return wires.length > 0 ? { attachments: wires } : {};
 }
 
+function buildProvenanceFields(m: WireHistorySource): Pick<
+  WireMessage,
+  'messageId' | 'sourceProof' | 'hasKnowledgeTrace'
+> {
+  const out: Pick<WireMessage, 'messageId' | 'sourceProof' | 'hasKnowledgeTrace'> = {};
+  const proof = m.sourceProof !== undefined ? parseHistorySourceProof(m.sourceProof) : null;
+  const messageId = normalizeId(m.messageId, WIRE_ID_MAX) ?? proof?.messageId;
+  if (messageId) out.messageId = messageId;
+  if (proof) {
+    out.sourceProof = proof;
+  } else if (m.sourceProof !== undefined) {
+    // 非法 sourceProof 标记查库痕迹，交服务端拦截核验
+    out.hasKnowledgeTrace = true;
+  }
+  if (detectKnowledgeTrace(m)) {
+    out.hasKnowledgeTrace = true;
+  }
+  return out;
+}
+
 /**
- * 把会话快照消息投影为线上消息历史（ADR-0041 审批剥离规则的跨端唯一事实源）：
+ * 把会话快照消息投影为线上消息历史（ADR-0041 审批剥离规则与 ADR-0106 来源凭据投影的跨端唯一事实源）：
  * - 审批卡片与其凭证绝不进历史；content 为空的审批消息整跳（不发送）；
  * - 已拒绝的卡片追加一句系统提示，让模型下一轮可见；
- * - 历史残缺附件经 toWireAttachment 自愈剥离。
+ * - 历史残缺附件经 toWireAttachment 自愈剥离；
+ * - 仅投影最小来源凭据与查库痕迹标记，绝不透传工具详情或引用原文。
  */
 export function projectWireHistory(messages: WireHistorySource[]): WireMessage[] {
   const history: WireMessage[] = [];
@@ -461,7 +616,12 @@ export function projectWireHistory(messages: WireHistorySource[]): WireMessage[]
     const approval = normalizeApproval(m.approval);
     if (approval) {
       if (typeof m.content === 'string' && m.content) {
-        history.push({ role: m.role as WireRole, content: m.content, ...narrowAttachments(m.attachments) });
+        history.push({
+          role: m.role as WireRole,
+          content: m.content,
+          ...narrowAttachments(m.attachments),
+          ...buildProvenanceFields(m),
+        });
       }
       if (approval.status === 'rejected') {
         history.push({ role: 'system', content: `用户拒绝了执行 ${approval.toolName}` });
@@ -469,7 +629,12 @@ export function projectWireHistory(messages: WireHistorySource[]): WireMessage[]
       continue;
     }
     if (typeof m.content !== 'string') continue;
-    history.push({ role: m.role as WireRole, content: m.content, ...narrowAttachments(m.attachments) });
+    history.push({
+      role: m.role as WireRole,
+      content: m.content,
+      ...narrowAttachments(m.attachments),
+      ...buildProvenanceFields(m),
+    });
   }
   return history;
 }

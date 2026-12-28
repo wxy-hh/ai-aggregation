@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { fetchWithAuth } from '@/lib/api/client';
+import { saveCitationReturnState } from '@/lib/chat/citation-return-state';
 import { cn } from '@/lib/utils';
 import { CodeBlock } from '@/components/chat/code-block';
 import { MarkdownImage } from '@/components/shared/markdown-image';
@@ -70,6 +71,18 @@ export interface DocumentPreviewDrawerProps {
   sourceUrl?: string | null;
   /** 可选删除回调（仅在 /knowledge 工作区传入，/chat 引用抽屉不展示删除入口） */
   onDelete?: (documentId: string) => void;
+  /** 从聊天引用打开时传入当前会话 ID，用于渲染「前往知识库」并保存返回位置 */
+  conversationId?: string | null;
+  /** 从聊天引用打开时传入来源消息 ID，用于保存返回位置 */
+  messageId?: string | null;
+  /** 点击「前往知识库」时读取原对话滚动位置 */
+  getReturnScrollTop?: () => number;
+  /** 重新联网核验确认来源已删除时回调，通知上层清理残留引用状态并保留旧答正文 */
+  onSourceInvalidated?: (payload: {
+    knowledgeBaseId: string;
+    documentId: string;
+    reason: 'deleted';
+  }) => void;
 }
 
 /** sourceFormat 的用户可读徽标文案；unknown 不得冒充 Markdown */
@@ -119,8 +132,32 @@ function getDownloadActionLabel(
   return sourceFormat === 'pdf' ? '查看原版 PDF' : '下载原文件';
 }
 
-/** 不可核验状态原因：离线 / 网络异常或超时 / 引用位置不明 (ADR-0106) */
-type UnverifiableReason = 'offline' | 'network' | 'unverifiable_locator' | null;
+/** 不可核验状态原因：离线 / 网络异常 / 服务端临时故障 / 引用位置不明 (ADR-0106) */
+type UnverifiableReason = 'offline' | 'network' | 'server' | 'unverifiable_locator' | null;
+
+/** 来源被拦截时的结构化错误状态（严格区分删除、归档与版本回收） */
+type SourceErrorState =
+  | { kind: 'deleted'; message: string }
+  | { kind: 'archived'; message: string }
+  | {
+      kind: 'reclaimed';
+      message: string;
+      requestedVersion: number;
+      currentServingVersion: number | null;
+      latestVersion: number | null;
+      canViewLatest: boolean;
+    }
+  | { kind: 'generic'; message: string };
+
+/** 格式化锚点的表格工作表与行列定位文案 */
+function formatSpreadsheetLocation(anchor?: FocusedCitationAnchor): string | null {
+  if (!anchor) return null;
+  const parts: string[] = [];
+  if (anchor.sheetName) parts.push(anchor.sheetName);
+  if (anchor.rowRange) parts.push(`第 ${anchor.rowRange} 行`);
+  if (anchor.columnRange) parts.push(`${anchor.columnRange} 列`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
 
 /** 判断错误是否属于离线、网络断开或请求超时等临时性无法核验场景 */
 function isTransientNetworkError(err: unknown): boolean {
@@ -178,21 +215,39 @@ export function DocumentPreviewDrawer({
   modal = true,
   sourceUrl,
   onDelete,
+  conversationId,
+  messageId,
+  getReturnScrollTop,
+  onSourceInvalidated,
 }: DocumentPreviewDrawerProps) {
   const [data, setData] = React.useState<DocumentPreviewData | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [downloading, setDownloading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [sourceError, setSourceError] = React.useState<SourceErrorState | null>(null);
   const [unverifiableReason, setUnverifiableReason] = React.useState<UnverifiableReason>(null);
+  const [activeVersionOverride, setActiveVersionOverride] = React.useState<number | null>(null);
+  const [highlightClearedForLatest, setHighlightClearedForLatest] = React.useState(false);
   const downloadInFlightRef = React.useRef(false);
   // 请求代际序号：离线切换或关闭抽屉时递增，丢弃晚到的过期响应
   const requestSeqRef = React.useRef(0);
+
+  const requestedVersion = activeVersionOverride ?? documentVersion;
+  const effectiveFocusedAnchor = highlightClearedForLatest ? undefined : focusedAnchor;
+
+  // 切换文档或关闭抽屉时重置版本覆盖与高亮清除状态
+  React.useEffect(() => {
+    setActiveVersionOverride(null);
+    setHighlightClearedForLatest(false);
+    setSourceError(null);
+  }, [open, knowledgeBaseId, documentId, documentVersion]);
 
   // 计算当前有效文档状态与错误提示 (US-12)
   const effectiveStatus = data?.status || initialStatus || 'ready';
   const effectiveErrorMessage = data?.errorMessage || initialErrorMessage || null;
   const readyChunks = data?.chunks ?? [];
   const normalizedNotice = resolveNormalizedNotice(data);
+  const spreadsheetLocation = formatSpreadsheetLocation(effectiveFocusedAnchor);
   // 可访问名与可见文案同源，窄屏隐藏文字时仍由 aria-label 朗读
   const downloadActionLabel = getDownloadActionLabel(downloading, data?.sourceFormat);
 
@@ -200,31 +255,7 @@ export function DocumentPreviewDrawer({
   const contentContainerRef = React.useRef<HTMLDivElement>(null);
   const highlightedRef = React.useRef<HTMLDivElement>(null);
 
-  // 监听网络离线/在线变化：离线立即隐藏已展开片段，绝不误报为已删除 (ADR-0106)
-  React.useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
-
-    const handleOffline = () => {
-      requestSeqRef.current += 1;
-      setData(null);
-      setError(null);
-      setLoading(false);
-      setUnverifiableReason('offline');
-    };
-
-    const handleOnline = () => {
-      setUnverifiableReason((prev) => (prev === 'offline' ? null : prev));
-    };
-
-    window.addEventListener('offline', handleOffline);
-    window.addEventListener('online', handleOnline);
-    return () => {
-      window.removeEventListener('offline', handleOffline);
-      window.removeEventListener('online', handleOnline);
-    };
-  }, [open]);
-
-  // 加载文档内容
+  // 加载文档内容（显式传入目标版本，严格区分删除/归档/回收/临时故障）
   const loadContent = React.useCallback(async () => {
     const currentSeq = ++requestSeqRef.current;
 
@@ -232,12 +263,13 @@ export function DocumentPreviewDrawer({
       isUnverifiableLocator({
         knowledgeBaseId,
         documentId,
-        documentVersion,
-        focusedAnchor,
+        documentVersion: requestedVersion,
+        focusedAnchor: effectiveFocusedAnchor,
       })
     ) {
       setData(null);
       setError(null);
+      setSourceError(null);
       setLoading(false);
       setUnverifiableReason('unverifiable_locator');
       return;
@@ -246,6 +278,7 @@ export function DocumentPreviewDrawer({
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setData(null);
       setError(null);
+      setSourceError(null);
       setLoading(false);
       setUnverifiableReason('offline');
       return;
@@ -253,19 +286,88 @@ export function DocumentPreviewDrawer({
 
     setLoading(true);
     setError(null);
+    setSourceError(null);
     setUnverifiableReason(null);
 
     try {
+      const versionQuery =
+        requestedVersion !== undefined && Number.isInteger(requestedVersion) && requestedVersion > 0
+          ? `?version=${requestedVersion}`
+          : '';
       const res = await fetchWithAuth(
-        `/api/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/content`
+        `/api/knowledge-bases/${knowledgeBaseId}/documents/${documentId}/content${versionQuery}`
       );
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
 
       // 忽略离线切换或关闭抽屉后才返回的过期响应
       if (currentSeq !== requestSeqRef.current) return;
 
       if (!res.ok || !json.success) {
-        throw new Error(json.error || json.message || '加载文档内容失败');
+        const code = typeof json.code === 'string' ? json.code : undefined;
+        const msg = json.error || json.message || '加载文档内容失败';
+
+        if (code === 'SOURCE_DELETED') {
+          setData(null);
+          setUnverifiableReason(null);
+          setSourceError({
+            kind: 'deleted',
+            message: '该来源已被删除，无法查看原版引用；原回答正文仍可阅读。',
+          });
+          setError('该来源已被删除，无法查看原版引用；原回答正文仍可阅读。');
+          if (knowledgeBaseId && documentId) {
+            onSourceInvalidated?.({ knowledgeBaseId, documentId, reason: 'deleted' });
+          }
+          return;
+        }
+
+        if (code === 'SOURCE_ARCHIVED') {
+          setData(null);
+          setUnverifiableReason(null);
+          const archivedMsg = msg.includes('归档')
+            ? msg
+            : '该知识库已归档，已暂停查看原文；恢复活跃后可继续查阅。';
+          setSourceError({ kind: 'archived', message: archivedMsg });
+          setError(archivedMsg);
+          return;
+        }
+
+        if (code === 'VERSION_RECLAIMED') {
+          const details = (json.details ?? {}) as Record<string, unknown>;
+          const reqVer =
+            typeof details.requestedVersion === 'number'
+              ? details.requestedVersion
+              : requestedVersion ?? 1;
+          const curServing =
+            typeof details.currentServingVersion === 'number'
+              ? details.currentServingVersion
+              : null;
+          const latestVer =
+            typeof details.latestVersion === 'number' ? details.latestVersion : null;
+          const canViewLatest = Boolean(details.canViewLatest) && curServing !== null;
+          setData(null);
+          setUnverifiableReason(null);
+          setSourceError({
+            kind: 'reclaimed',
+            message: `原版本 v${reqVer} 已回收，无法查看原版依据。`,
+            requestedVersion: reqVer,
+            currentServingVersion: curServing,
+            latestVersion: latestVer,
+            canViewLatest,
+          });
+          setError(`原版本 v${reqVer} 已回收，无法查看原版依据。`);
+          return;
+        }
+
+        // 5xx 临时故障一律按「暂时无法核验来源，请稍后重试」处理，绝不误报已删除
+        if (typeof res.status === 'number' && res.status >= 500) {
+          setData(null);
+          setSourceError(null);
+          setError(null);
+          setUnverifiableReason('server');
+          return;
+        }
+
+        throw new Error(msg);
       }
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -281,16 +383,53 @@ export function DocumentPreviewDrawer({
       setData(null);
       if (isTransientNetworkError(err)) {
         setError(null);
+        setSourceError(null);
         setUnverifiableReason('network');
       } else {
-        setError(err instanceof Error ? err.message : '加载文档失败，请稍后重试');
+        const message = err instanceof Error ? err.message : '加载文档失败，请稍后重试';
+        setSourceError({ kind: 'generic', message });
+        setError(message);
       }
     } finally {
       if (currentSeq === requestSeqRef.current) {
         setLoading(false);
       }
     }
-  }, [knowledgeBaseId, documentId, documentVersion, focusedAnchor]);
+  }, [knowledgeBaseId, documentId, requestedVersion, effectiveFocusedAnchor, onSourceInvalidated]);
+
+  // 监听网络离线/恢复与标签页重新可见：重新联网或切回窗口时立即核验来源状态 (ADR-0106)
+  React.useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+
+    const handleOffline = () => {
+      requestSeqRef.current += 1;
+      setData(null);
+      setError(null);
+      setSourceError(null);
+      setLoading(false);
+      setUnverifiableReason('offline');
+    };
+
+    const handleOnline = () => {
+      setUnverifiableReason((prev) => (prev === 'offline' ? null : prev));
+      void loadContent();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadContent();
+      }
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [open, loadContent]);
 
   // 依赖变化时请求内容
   React.useEffect(() => {
@@ -300,9 +439,39 @@ export function DocumentPreviewDrawer({
       requestSeqRef.current += 1;
       setData(null);
       setError(null);
+      setSourceError(null);
       setUnverifiableReason(null);
     }
   }, [open, loadContent]);
+
+  // 切换到最新版并清除原版本同序号高亮（防止误高亮最新版同序号片段）
+  const handleViewLatestVersion = React.useCallback((targetVersion: number) => {
+    setHighlightClearedForLatest(true);
+    setSourceError(null);
+    setError(null);
+    setActiveVersionOverride(targetVersion);
+  }, []);
+
+  // 前往知识库前保存原会话与滚动位置
+  const goToKnowledgeHref = React.useMemo(() => {
+    if (!conversationId || !knowledgeBaseId || !documentId) return null;
+    const params = new URLSearchParams({
+      kbId: knowledgeBaseId,
+      docId: documentId,
+      fromChat: '1',
+      conversationId,
+    });
+    return `/knowledge?${params.toString()}`;
+  }, [conversationId, knowledgeBaseId, documentId]);
+
+  const handleGoToKnowledgeClick = React.useCallback(() => {
+    if (!conversationId) return;
+    saveCitationReturnState({
+      conversationId,
+      ...(messageId ? { messageId } : {}),
+      scrollTop: getReturnScrollTop?.() ?? 0,
+    });
+  }, [conversationId, messageId, getReturnScrollTop]);
 
   // 三态分流：内部 API 附加凭据取字节，外部签名直链交给浏览器，其余地址 fail-closed
   const handleDownloadClick = React.useCallback(
@@ -354,7 +523,7 @@ export function DocumentPreviewDrawer({
 
   // 自动滚动至高亮切片（聚焦平滑滚动）
   React.useEffect(() => {
-    if (!loading && data && focusedAnchor && highlightedRef.current) {
+    if (!loading && data && effectiveFocusedAnchor && highlightedRef.current) {
       const timer = setTimeout(() => {
         highlightedRef.current?.scrollIntoView({
           behavior: 'smooth',
@@ -363,7 +532,7 @@ export function DocumentPreviewDrawer({
       }, 150);
       return () => clearTimeout(timer);
     }
-  }, [loading, data, focusedAnchor]);
+  }, [loading, data, effectiveFocusedAnchor]);
 
   // Markdown 自定义组件：将 pre 转为可一键复制代码块，表格包裹支持横向平滑滚动与热区适配
   const markdownComponents = React.useMemo(() => {
@@ -413,9 +582,9 @@ export function DocumentPreviewDrawer({
 
   // 计算当前高亮切片在列表中的序号
   const currentAnchorIndex = React.useMemo(() => {
-    if (!focusedAnchor || allMatchedAnchors.length === 0) return -1;
-    return allMatchedAnchors.findIndex((a) => a.chunkIndex === focusedAnchor.chunkIndex);
-  }, [focusedAnchor, allMatchedAnchors]);
+    if (!effectiveFocusedAnchor || allMatchedAnchors.length === 0) return -1;
+    return allMatchedAnchors.findIndex((a) => a.chunkIndex === effectiveFocusedAnchor.chunkIndex);
+  }, [effectiveFocusedAnchor, allMatchedAnchors]);
 
   // 处理跨切片穿梭跳转
   const handleNavigateAnchor = (direction: 'prev' | 'next') => {
@@ -498,8 +667,28 @@ export function DocumentPreviewDrawer({
               </div>
             </div>
 
-            {/* 右上角操作区：PDF原版链接、网页跳转原文与关闭按钮 */}
+            {/* 右上角操作区：前往知识库、PDF原版链接、网页跳转原文与关闭按钮 */}
             <div className="flex items-center space-x-1.5 shrink-0">
+              {goToKnowledgeHref && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  asChild
+                  className="min-h-[44px] min-w-[44px] px-3 rounded-xl text-xs gap-1.5 flex items-center justify-center"
+                >
+                  <a
+                    href={goToKnowledgeHref}
+                    onClick={handleGoToKnowledgeClick}
+                    data-testid="goto-knowledge-link"
+                    aria-label="前往知识库"
+                    title="前往知识库"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">前往知识库</span>
+                  </a>
+                </Button>
+              )}
+
               {(data?.sourceUrl || sourceUrl) && (
                 <Button
                   variant="outline"
@@ -584,16 +773,16 @@ export function DocumentPreviewDrawer({
           </div>
 
           {/* 跨切片导航控制器 (ChunkNavigator) */}
-          {allMatchedAnchors.length > 0 && (
+          {allMatchedAnchors.length > 0 && !highlightClearedForLatest && (
             <div className="mt-3.5 pt-3 border-t border-border/40 flex items-center justify-between text-xs">
-              <div className="flex items-center space-x-2 text-primary font-medium">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>
+              <div className="flex items-center space-x-2 text-primary font-medium min-w-0">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
                   命中切片 {currentAnchorIndex >= 0 ? currentAnchorIndex + 1 : 1} / {allMatchedAnchors.length}
                 </span>
-                {focusedAnchor?.headingPath && (
+                {effectiveFocusedAnchor?.headingPath && (
                   <span className="text-muted-foreground text-[11px] truncate max-w-[200px]">
-                    ({focusedAnchor.headingPath})
+                    ({effectiveFocusedAnchor.headingPath})
                   </span>
                 )}
               </div>
@@ -650,12 +839,14 @@ export function DocumentPreviewDrawer({
               <p className="text-sm font-medium text-foreground">
                 {unverifiableReason === 'unverifiable_locator'
                   ? '来源无法核验'
-                  : '暂时无法核验来源，请联网后重试'}
+                  : unverifiableReason === 'server'
+                    ? '暂时无法核验来源，请稍后重试'
+                    : '暂时无法核验来源，请联网后重试'}
               </p>
               <p className="text-xs text-muted-foreground max-w-sm leading-relaxed">
                 {unverifiableReason === 'unverifiable_locator'
                   ? '当前引用缺少有效的文档版本或位置信息，不会以同名文档替代展示。'
-                  : '当前网络不可用或核验请求超时，已隐藏引用片段；请恢复网络后重试。'}
+                  : '当前网络不可用或核验请求异常，已隐藏引用片段；请稍后重试。'}
               </p>
               {unverifiableReason !== 'unverifiable_locator' && (
                 <Button
@@ -673,19 +864,50 @@ export function DocumentPreviewDrawer({
 
           {error && !loading && !unverifiableReason && (
             <div className="p-8 text-center flex flex-col items-center justify-center space-y-3">
-              <div className="w-12 h-12 rounded-2xl bg-destructive/10 text-destructive flex items-center justify-center">
+              <div
+                className={cn(
+                  'w-12 h-12 rounded-2xl flex items-center justify-center',
+                  sourceError?.kind === 'archived' || sourceError?.kind === 'reclaimed'
+                    ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                    : 'bg-destructive/10 text-destructive'
+                )}
+              >
                 <AlertCircle className="w-6 h-6" />
               </div>
-              <p className="text-sm font-medium text-destructive">{error}</p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={loadContent}
-                className="min-h-[44px] min-w-[44px] rounded-xl text-xs"
+              <p
+                className={cn(
+                  'text-sm font-medium',
+                  sourceError?.kind === 'archived' || sourceError?.kind === 'reclaimed'
+                    ? 'text-foreground'
+                    : 'text-destructive'
+                )}
               >
-                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                <span>重新加载</span>
-              </Button>
+                {error}
+              </p>
+              {sourceError?.kind === 'reclaimed' &&
+                sourceError.canViewLatest &&
+                sourceError.currentServingVersion !== null && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleViewLatestVersion(sourceError.currentServingVersion!)}
+                    className="min-h-[44px] min-w-[44px] px-4 rounded-xl text-xs"
+                  >
+                    查看最新版（v{sourceError.currentServingVersion}）
+                  </Button>
+                )}
+              {sourceError?.kind !== 'deleted' && sourceError?.kind !== 'reclaimed' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={loadContent}
+                  className="min-h-[44px] min-w-[44px] rounded-xl text-xs"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                  <span>重新加载</span>
+                </Button>
+              )}
             </div>
           )}
 
@@ -726,6 +948,40 @@ export function DocumentPreviewDrawer({
 
           {!loading && !error && !unverifiableReason && effectiveStatus === 'ready' && data && (
             <div className="max-w-none text-foreground/90 text-sm leading-relaxed space-y-4">
+              {highlightClearedForLatest && (
+                <div
+                  data-testid="latest-version-no-highlight-notice"
+                  role="note"
+                  className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200"
+                >
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <p className="min-w-0 break-words">
+                    当前正在查看最新版 v{data.version}，已取消原版本同序号高亮
+                  </p>
+                </div>
+              )}
+
+              {data.chunksOnly && (
+                <div
+                  data-testid="chunks-only-notice"
+                  role="note"
+                  className="flex items-start gap-2 rounded-xl border border-border/60 bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground"
+                >
+                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" aria-hidden="true" />
+                  <p className="min-w-0 break-words">全文暂不可用，仅展示同版授权片段</p>
+                </div>
+              )}
+
+              {spreadsheetLocation && (
+                <div
+                  data-testid="spreadsheet-locator-notice"
+                  className="flex items-center gap-2 rounded-xl border border-border/60 bg-muted/20 px-3 py-2 text-xs text-muted-foreground"
+                >
+                  <Hash className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  <span className="truncate">表格定位：{spreadsheetLocation}</span>
+                </div>
+              )}
+
               {normalizedNotice && (
                 <div
                   data-testid="document-normalized-notice"
@@ -741,7 +997,7 @@ export function DocumentPreviewDrawer({
               {data.renderMode === 'pdf-chunks' && readyChunks.length > 0 ? (
                 <div className="space-y-4">
                   {readyChunks.map((c) => {
-                    const isMatched = focusedAnchor?.chunkIndex === c.chunkIndex;
+                    const isMatched = effectiveFocusedAnchor?.chunkIndex === c.chunkIndex;
                     return (
                       <div
                         key={`pdf_chk_${c.chunkIndex}`}
@@ -772,7 +1028,7 @@ export function DocumentPreviewDrawer({
                 /* Markdown / TXT 分块切片渲染并支持定位与高亮联动 (Spec 契约) */
                 <div className="space-y-4">
                   {readyChunks.map((c) => {
-                    const isMatched = focusedAnchor?.chunkIndex === c.chunkIndex;
+                    const isMatched = effectiveFocusedAnchor?.chunkIndex === c.chunkIndex;
                     return (
                       <div
                         key={`md_chk_${c.chunkIndex}`}

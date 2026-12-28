@@ -120,8 +120,14 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     }
     wireMessages = projectWireHistory(messages);
     if (mode === 'reload') {
-      // 重新生成维持既有行为：不带任何附件（ADR-0050 决策 4）
-      wireMessages = wireMessages.map(({ role, content }) => ({ role, content }));
+      // 重新生成维持既有行为：不带任何附件，但保留来源凭据与查库痕迹防绕过（ADR-0050 / ADR-0106）
+      wireMessages = wireMessages.map(({ role, content, messageId, sourceProof, hasKnowledgeTrace }) => ({
+        role,
+        content,
+        ...(messageId ? { messageId } : {}),
+        ...(sourceProof ? { sourceProof } : {}),
+        ...(hasKnowledgeTrace ? { hasKnowledgeTrace } : {}),
+      }));
     }
     if (mode === 'approval_resume' && planCheckpoint) {
       wireMessages = [...wireMessages, planCheckpoint];

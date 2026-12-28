@@ -276,4 +276,51 @@ describe('TC05 记忆检索词法降级', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('工单 06: 召回融合后过滤掉关联失效或私库依赖的记忆切片', async () => {
+    const cleanChunk = {
+      id: 'chunk-clean',
+      userId: 'user-a',
+      sessionId: 'sess-1',
+      messageId: 'msg-clean',
+      chunkIndex: 0,
+      content: '普通记忆：偏好深色主题',
+      contentSegmented: '普通 记忆 偏好 深色 主题',
+      tokenCount: 10,
+      metadata: { messageIds: ['msg-clean'] },
+      createdAt: new Date('2026-10-23T10:00:00Z'),
+      similarity: 0.88,
+    };
+    const taintedChunk = {
+      id: 'chunk-tainted',
+      userId: 'user-a',
+      sessionId: 'sess-1',
+      messageId: 'msg-tainted',
+      chunkIndex: 1,
+      content: '已删私库泄露内容',
+      contentSegmented: '已删 私库 泄露 内容',
+      tokenCount: 10,
+      metadata: { messageIds: ['msg-clean', 'msg-kb-dep'] },
+      createdAt: new Date('2026-10-23T10:01:00Z'),
+      similarity: 0.99,
+    };
+    const mockPrisma = {
+      knowledgeSourceDependency: {
+        findMany: vi.fn().mockResolvedValue([{ consumerId: 'msg-kb-dep' }]),
+      },
+    };
+
+    const tool = createMemorySearchTool({
+      embedQueryFn: async () => dummyVector,
+      searchDenseFn: async () => [taintedChunk, cleanChunk],
+      searchLexicalFn: async () => [],
+      prismaClient: mockPrisma as any,
+    });
+
+    const result = await tool.execute({ query: '偏好' }, ctx);
+    expect(result.ok).toBe(true);
+    expect(result.contentForModel).toContain('偏好深色主题');
+    expect(result.contentForModel).not.toContain('已删私库泄露内容');
+    expect(result.summaryForDisplay).toContain('检索到 1 条历史会话记忆');
+  });
 });
