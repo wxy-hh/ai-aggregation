@@ -638,18 +638,22 @@ export const MessageItem = memo(function MessageItem({
   // 附件：用户消息为用户上传件，AI 消息为 agent 工具产出件（如生成的图片）
   const hasAttachments = message.attachments && message.attachments.length > 0;
 
-  // 是否包含检索类工具调用（QA-004：知识库检索来源元信息计数）
+  // 是否包含知识库检索来源（修复既有缺陷：不再将 memory_search 计入知识库来源）
   const retrievalToolCalls = useMemo(() => {
     return (message.toolCalls ?? []).filter(
-      (tc) =>
-        (tc.name === 'knowledge_search' || tc.name === 'memory_search') &&
-        tc.status === 'success'
+      (tc) => tc.name === 'knowledge_search' && tc.status === 'success'
     );
   }, [message.toolCalls]);
-  const hasRetrievalSource = !isUser && retrievalToolCalls.length > 0;
   const citedDocumentsStats = useMemo(() => {
     return summarizeCitedDocuments(message.citations, message.content);
   }, [message.citations, message.content]);
+  const hasRetrievalSource =
+    !isUser &&
+    (retrievalToolCalls.length > 0 ||
+      (Boolean(message.retrievalResult) && citedDocumentsStats.documentCount > 0));
+  const retrievalResult = !isUser ? message.retrievalResult : undefined;
+  const effectiveRetrievalUsage =
+    !isUser ? (message.retrievalUsage ?? message.retrievalResult?.retrievalUsage) : undefined;
 
   // 接力：仅非流式、非空的 AI 助手回答可发起（REQ-007）
   const currentModel = useChatStore((s) => s.model);
@@ -998,8 +1002,101 @@ export const MessageItem = memo(function MessageItem({
                       return null;
                     })()}
                     {message.usage && (
-                      <div className="mt-2 text-xs text-day-muted dark:text-slate-400">
+                      <div className="mt-2 text-xs text-muted-foreground">
                         {formatUsageText(message.usage)}
+                      </div>
+                    )}
+                    {/* 独立检索用量行（工单 17：与模型生成用量分开呈现，免生成直出明确标示） */}
+                    {effectiveRetrievalUsage && (
+                      <div
+                        data-testid="retrieval-usage-meta"
+                        className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground tabular-nums"
+                      >
+                        <span>
+                          检索用量：查 {effectiveRetrievalUsage.queriedKnowledgeBaseCount} 个库
+                          {effectiveRetrievalUsage.embeddingCalls > 0
+                            ? ` · 向量 ${effectiveRetrievalUsage.embeddingCalls} 次`
+                            : ''}
+                          {effectiveRetrievalUsage.rerankCalls > 0
+                            ? ` · 精排 ${effectiveRetrievalUsage.rerankCalls} 次`
+                            : ''}
+                          {` · ${effectiveRetrievalUsage.durationMs} ms`}
+                        </span>
+                        {!effectiveRetrievalUsage.generationBilled && (
+                          <span className="font-medium text-foreground">
+                            免生成直出 · 未计模型生成费
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {/* 首层检索状态条（工单 17：与回答完成状态物理分离，移动端自然换行） */}
+                    {retrievalResult && (
+                      <div
+                        data-testid="retrieval-result-summary"
+                        data-status={retrievalResult.overallStatus}
+                        className={cn(
+                          'mt-2 flex flex-col gap-1 rounded-xl border px-3 py-2 text-xs break-words',
+                          retrievalResult.overallStatus === 'all_failed' ||
+                            retrievalResult.overallStatus === 'scope_invalid'
+                            ? 'border-destructive/30 bg-destructive/10 text-destructive'
+                            : retrievalResult.overallStatus === 'partial_failed'
+                              ? 'border-border bg-muted/60 text-foreground'
+                              : 'border-border bg-muted/40 text-muted-foreground'
+                        )}
+                      >
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <span className="font-medium text-foreground">
+                            检索状态：{retrievalResult.statusLabel}
+                          </span>
+                          <span className="rounded-full border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground">
+                            {retrievalResult.scopeMode === 'skipped'
+                              ? '跳过检索'
+                              : retrievalResult.scopeMode === 'auto'
+                                ? '自动范围'
+                                : '指定范围'}
+                          </span>
+                        </div>
+                        {retrievalResult.actualKnowledgeBases.length > 0 && (
+                          <div className="text-muted-foreground">
+                            实际查询：{retrievalResult.actualKnowledgeBases.map((kb) => kb.name ?? kb.id).join('、')}
+                          </div>
+                        )}
+                        {retrievalResult.adoptedFaqs && retrievalResult.adoptedFaqs.length > 0 && (
+                          <div className="text-foreground">
+                            标准问答（不计入引用文档数）：
+                            {retrievalResult.adoptedFaqs
+                              .map((f) => `「${f.question}」${f.adopted ? '（已采用）' : '（候选）'}`)
+                              .join('、')}
+                          </div>
+                        )}
+                        {retrievalResult.hasCompetingFaqs && (
+                          <div className="font-medium text-destructive">
+                            检测到存在答案差异的标准问答候选，已交由模型并列说明。
+                          </div>
+                        )}
+                        {retrievalResult.perKnowledgeBase
+                          .filter(
+                            (kb) =>
+                              kb.status === 'all_failed' ||
+                              kb.status === 'partial_failed' ||
+                              kb.status === 'scope_invalid'
+                          )
+                          .map((kb) => (
+                            <div key={kb.knowledgeBaseId} className="text-destructive">
+                              未完成核实：{kb.knowledgeBaseName ?? kb.knowledgeBaseId}
+                              {kb.errorReason ? `（${kb.errorReason}）` : ''}
+                            </div>
+                          ))}
+                        {retrievalResult.relaxationNotices?.map((notice, idx) => (
+                          <div key={`relax-${idx}`} className="text-foreground">
+                            条件调整：{notice}
+                          </div>
+                        ))}
+                        {retrievalResult.cannotComplyNotice && (
+                          <div className="font-medium text-destructive">
+                            {retrievalResult.cannotComplyNotice}
+                          </div>
+                        )}
                       </div>
                     )}
                     {/* 知识库检索来源元信息行（QA-004 / 工单 10） */}

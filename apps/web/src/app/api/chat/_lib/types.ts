@@ -7,6 +7,8 @@
 
 import type { ProviderName } from '@repo/providers';
 import type {
+  ChatStreamEvidenceGap,
+  ChatStreamRetrievalUsage,
   ChatStreamTerminalEvent,
   ChatStreamUsage,
   HistorySourceProof,
@@ -82,6 +84,10 @@ export interface StreamCompletionFact {
   memoryEligibility?: MemoryEligibility;
   /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
   sourceProof?: HistorySourceProof;
+  /** 证据缺口限制声明（工单 12 / 工单 17） */
+  evidenceGap?: ChatStreamEvidenceGap;
+  /** 检索用量统计（与生成用量 usage 分离，工单 17） */
+  retrievalUsage?: ChatStreamRetrievalUsage;
 }
 
 /** 质检审计元数据 */

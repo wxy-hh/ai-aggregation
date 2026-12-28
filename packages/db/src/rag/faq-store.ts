@@ -516,6 +516,7 @@ export async function searchFaqsDense(params: {
 
 export interface FaqKnowledgeBaseFact {
   id: string;
+  name?: string;
   updatedAt: Date;
   status: string;
 }
@@ -529,7 +530,7 @@ export async function listActiveKnowledgeBasesForFaq(
 ): Promise<FaqKnowledgeBaseFact[]> {
   return prisma.knowledgeBase.findMany({
     where: { userId, status: 'active' },
-    select: { id: true, updatedAt: true, status: true },
+    select: { id: true, name: true, updatedAt: true, status: true },
     orderBy: { updatedAt: 'desc' },
     take: limit,
   });

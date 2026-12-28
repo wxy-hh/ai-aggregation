@@ -939,3 +939,104 @@ describe('普通回答交付终态与重新生成用量确认（工单 02）', (
     expect(onRegenerate).toHaveBeenCalledWith('msg-regen-confirm');
   });
 });
+
+describe('MessageItem 工单 17：首层检索状态条、独立检索用量与 memory_search 排除', () => {
+  it('仅调用 memory_search 时不显示知识库检索来源元信息行', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-memory-only',
+          role: 'assistant',
+          content: '根据您的历史偏好回答。',
+          isStreaming: false,
+          toolCalls: [
+            {
+              id: 'call-mem-1',
+              name: 'memory_search',
+              args: { query: '偏好' },
+              status: 'success',
+              resultSummary: '命中 1 条记忆',
+            },
+          ],
+        }}
+      />
+    );
+
+    expect(screen.queryByTestId('retrieval-source-meta')).not.toBeInTheDocument();
+  });
+
+  it('普通单聊无 toolCalls 也能渲染 retrieval-source-meta、状态条（含失败库与 FAQ 单列）及独立免生成用量', () => {
+    render(
+      <MessageItem
+        message={{
+          id: 'msg-ordinary-ret',
+          role: 'assistant',
+          content: '基于规范 [^1] 解答。',
+          isStreaming: false,
+          deliveryState: 'complete',
+          citations: {
+            1: MOCK_CITATION,
+          },
+          retrievalResult: {
+            type: 'retrieval_result',
+            scopeMode: 'explicit',
+            requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+            actualKnowledgeBases: [
+              { id: 'kb-1', name: '财务库', source: 'explicit' },
+              { id: 'kb-2', name: '人事库', source: 'explicit' },
+            ],
+            overallStatus: 'partial_failed',
+            statusLabel: '部分知识库检索失败',
+            perKnowledgeBase: [
+              {
+                knowledgeBaseId: 'kb-2',
+                knowledgeBaseName: '人事库',
+                status: 'all_failed',
+                errorReason: '检索超时',
+                degradationReasons: [],
+                relaxedInferredFilter: false,
+                denseCandidateCount: 0,
+                lexicalCandidateCount: 0,
+                returnedChunkCount: 0,
+                eligibleFaqs: [],
+                skippedFaqs: [],
+                durationMs: 30,
+              },
+            ],
+            adoptedFaqs: [
+              {
+                faqId: 'faq-1',
+                knowledgeBaseId: 'kb-1',
+                question: '住宿标准？',
+                similarity: 0.95,
+                adopted: true,
+              },
+            ],
+            retrievalUsage: {
+              embeddingCalls: 2,
+              rerankCalls: 1,
+              queriedKnowledgeBaseCount: 2,
+              durationMs: 88,
+              generationBilled: false,
+            },
+          },
+        }}
+      />
+    );
+
+    expect(screen.getByTestId('retrieval-source-meta')).toHaveTextContent(
+      '已参考知识库来源 · 实际引用 1 篇文档（1 处引用）'
+    );
+    const summary = screen.getByTestId('retrieval-result-summary');
+    expect(summary).toHaveAttribute('data-status', 'partial_failed');
+    expect(summary).toHaveTextContent('部分知识库检索失败');
+    expect(summary).toHaveTextContent('财务库、人事库');
+    expect(summary).toHaveTextContent('未完成核实：人事库（检索超时）');
+    expect(summary).toHaveTextContent('标准问答（不计入引用文档数）');
+    expect(summary).toHaveTextContent('住宿标准？');
+
+    const usageMeta = screen.getByTestId('retrieval-usage-meta');
+    expect(usageMeta).toHaveTextContent('检索用量：查 2 个库');
+    expect(usageMeta).toHaveTextContent('免生成直出 · 未计模型生成费');
+  });
+});

@@ -11,6 +11,7 @@ import {
   projectFinalizeStreamingMessage,
   projectToolCall,
   projectToolResult,
+  projectRetrievalResult,
   syncPlanStepOnToolSuccess,
   projectAgentNote,
   projectArtifactStart,
@@ -468,6 +469,49 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
         locatorStatus: 'verifiable',
       });
       expect(anchor).not.toHaveProperty('snippet');
+    });
+
+    it('projectRetrievalResult 合并无原文副本的 citations 并保留既有 deliveryState（工单 17）', () => {
+      const base: Message[] = [
+        {
+          ...createBaseAssistantMessage('asst-ret'),
+          isStreaming: false,
+          deliveryState: 'complete',
+        },
+      ];
+      const res = projectRetrievalResult(base, 'asst-ret', {
+        type: 'retrieval_result',
+        scopeMode: 'explicit',
+        requestedKnowledgeBaseIds: ['kb-1'],
+        actualKnowledgeBases: [{ id: 'kb-1', name: '制度库', source: 'explicit' }],
+        overallStatus: 'partial_failed',
+        statusLabel: '部分知识库检索失败',
+        perKnowledgeBase: [],
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-1',
+            documentName: '规范.md',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '第一章',
+            snippet: '不得保留',
+          },
+        },
+        retrievalUsage: {
+          embeddingCalls: 1,
+          rerankCalls: 0,
+          queriedKnowledgeBaseCount: 1,
+          durationMs: 40,
+          generationBilled: true,
+        },
+      });
+      expect(res.changed).toBe(true);
+      expect(res.messages[0]?.deliveryState).toBe('complete');
+      expect(res.messages[0]?.citations?.[1]).not.toHaveProperty('snippet');
+      expect(res.messages[0]?.retrievalResult?.overallStatus).toBe('partial_failed');
+      expect(res.messages[0]?.retrievalUsage?.queriedKnowledgeBaseCount).toBe(1);
     });
   });
 });

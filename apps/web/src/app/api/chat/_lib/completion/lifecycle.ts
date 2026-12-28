@@ -19,7 +19,12 @@ import {
 } from '@repo/db';
 import { detectChatSensitiveTopic } from '../chat-safety';
 import { flushObservability } from '@/lib/observability/langfuse-client';
-import type { ChatStreamTerminalEvent, HistorySourceProof } from '@repo/shared';
+import type {
+  ChatStreamEvidenceGap,
+  ChatStreamRetrievalUsage,
+  ChatStreamTerminalEvent,
+  HistorySourceProof,
+} from '@repo/shared';
 import type { StreamCompletionFact } from '../types';
 import type {
   ChatCompletionContext,
@@ -479,8 +484,10 @@ export class ChatCompletionLifecycle {
       type: 'stream_end',
       outcome: terminalOutcome,
       ...(fact.displayUsage ? { usage: fact.displayUsage } : {}),
+      ...(fact.retrievalUsage ? { retrievalUsage: fact.retrievalUsage } : {}),
       ...(fact.errorMessage ? { error: fact.errorMessage } : {}),
       ...(sourceProof ? { sourceProof } : {}),
+      ...(fact.evidenceGap ? { evidenceGap: fact.evidenceGap } : {}),
     };
 
     this.completed = true;
@@ -529,6 +536,10 @@ export interface NoSettlementCompletionInput {
   errorMessage?: string;
   /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
   sourceProof?: HistorySourceProof;
+  /** 证据缺口限制声明（工单 12 / 工单 17） */
+  evidenceGap?: ChatStreamEvidenceGap;
+  /** 检索用量统计（与生成用量 usage 分离，工单 17） */
+  retrievalUsage?: ChatStreamRetrievalUsage;
 }
 
 /**
@@ -562,6 +573,8 @@ export async function declareNoSettlementCompletion(
     billable: false,
     ...(input.errorMessage ? { errorMessage: input.errorMessage } : {}),
     ...(input.sourceProof ? { sourceProof: input.sourceProof } : {}),
+    ...(input.evidenceGap ? { evidenceGap: input.evidenceGap } : {}),
+    ...(input.retrievalUsage ? { retrievalUsage: input.retrievalUsage } : {}),
   });
   return lifecycle.terminalEvent()!;
 }

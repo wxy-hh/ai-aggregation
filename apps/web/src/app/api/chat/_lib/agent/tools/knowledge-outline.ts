@@ -143,12 +143,44 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
         throw new ToolError('未获取到当前用户信息');
       }
 
+      // 0. 强制遵守会话授权知识检索范围（工单 17 / ADR-0105）
+      const authScope = ctx.authorizedKnowledgeScope;
+      if (authScope?.mode === 'skipped') {
+        return {
+          ok: false,
+          contentForModel: '用户已设置本轮不检索知识库，已拒绝查阅文档大纲。',
+          summaryForDisplay: '本轮未检索',
+        };
+      }
+      const isExplicitAuthScope = authScope?.mode === 'explicit';
+      const allowedKbSet = isExplicitAuthScope
+        ? new Set(authScope.allowedKnowledgeBaseIds ?? [])
+        : null;
+      const allowedDocTargets = isExplicitAuthScope ? authScope.allowedDocumentTargets ?? [] : [];
+      const allowedDocSet =
+        allowedDocTargets.length > 0 ? new Set(allowedDocTargets.map((d) => d.documentId)) : null;
+
       // 场景 1：精准查询指定单篇文档的大纲树
       if (documentId && documentId.trim()) {
-        const doc = await findDocFn(userId, documentId.trim());
+        const trimmedDocId = documentId.trim();
+        if (allowedDocSet && !allowedDocSet.has(trimmedDocId)) {
+          return {
+            ok: false,
+            contentForModel: `请求的文档（documentId: ${trimmedDocId}）超出当前会话授权范围，已拒绝查阅大纲。`,
+            summaryForDisplay: '文档超出授权范围',
+          };
+        }
+        const doc = await findDocFn(userId, trimmedDocId);
         if (!doc) {
           // 越权或不存在时物理拦截抛错，严禁模型产生错觉 (P-W3 / QA-010)
           throw new ToolError('指定的文档不存在或无权访问');
+        }
+        if (allowedKbSet && !allowedKbSet.has(doc.knowledgeBaseId)) {
+          return {
+            ok: false,
+            contentForModel: `文档《${doc.name}》所属知识库超出当前会话授权范围，已拒绝查阅大纲。`,
+            summaryForDisplay: '文档超出授权范围',
+          };
         }
 
         const outline = doc.metadata?.outline as DocumentOutline | undefined;
@@ -181,12 +213,20 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
       // 按名称寻址：库名不在索引正文里，只能由名称解析到库；命中后文档查询仍以用户域过滤兜底
       let targetKbId = knowledgeBaseId?.trim() || undefined;
       let targetKbName = '';
+      if (targetKbId && allowedKbSet && !allowedKbSet.has(targetKbId)) {
+        return {
+          ok: false,
+          contentForModel: `指定的知识库（knowledgeBaseId: ${targetKbId}）超出当前会话授权范围，已拒绝查阅大纲。`,
+          summaryForDisplay: '知识库超出授权范围',
+        };
+      }
       if (!documentId?.trim() && !targetKbId && knowledgeBaseName?.trim()) {
         const trimmedName = knowledgeBaseName.trim();
         const kbs = await findKbsFn(userId);
         const matched = matchKnowledgeBaseByName(trimmedName, kbs, 0.8);
         if (!matched) {
-          const available = kbs.map((kb) => `《${kb.name}》`).join('、');
+          const visibleKbs = allowedKbSet ? kbs.filter((kb) => allowedKbSet.has(kb.id)) : kbs;
+          const available = visibleKbs.map((kb) => `《${kb.name}》`).join('、');
           return {
             ok: true,
             contentForModel:
@@ -197,11 +237,25 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
             summaryForDisplay: '未找到该知识库',
           };
         }
+        if (allowedKbSet && !allowedKbSet.has(matched.kbId)) {
+          return {
+            ok: false,
+            contentForModel: `知识库《${trimmedName}》超出当前会话授权范围，已拒绝查阅大纲。`,
+            summaryForDisplay: '知识库超出授权范围',
+          };
+        }
         targetKbId = matched.kbId;
         targetKbName = matched.kbName;
       }
 
-      const docs = await findDocsFn(userId, targetKbId);
+      let docs = await findDocsFn(userId, targetKbId);
+      if (isExplicitAuthScope) {
+        docs = docs.filter((d) => {
+          if (allowedKbSet && !allowedKbSet.has(d.knowledgeBaseId)) return false;
+          if (allowedDocSet && !allowedDocSet.has(d.id)) return false;
+          return true;
+        });
+      }
       if (!docs || docs.length === 0) {
         return {
           ok: true,

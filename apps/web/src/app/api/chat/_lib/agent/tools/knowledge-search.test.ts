@@ -770,7 +770,7 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     warnSpy.mockRestore();
   });
 
-  it('17. FAQ 政策输入只含知识库级范围，不携带文档/章节/元数据过滤', async () => {
+  it('17. FAQ 政策按 ADR-0105 透传文档与明确筛选条件，headingPath 仍不限制 FAQ', async () => {
     const mockRetrieval = vi.fn().mockResolvedValue({
       query: '角色定义',
       preparedLexicalQuery: '角色 定义',
@@ -809,8 +809,9 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
       form: 'context-injection',
       userId: 'user-alice',
       query: '角色定义',
+      documentId: 'doc-1',
+      explicitFilter: { tags: ['财务'] },
     });
-    expect(policyInput).not.toHaveProperty('documentId');
     expect(policyInput).not.toHaveProperty('headingPath');
     expect(policyInput).not.toHaveProperty('filter');
   });
@@ -1424,6 +1425,125 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     expect(Object.keys(result.citations ?? {})).toEqual(['1']);
     expect(result.citations?.[1].documentId).toBe('doc-1');
     expect(result.contentForModel).not.toContain('超预算文档');
+  });
+
+  it('26. 显式授权范围仅允许收窄，拒绝越界库/文档并锁定用户明确筛选条件（工单 17）', async () => {
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '差旅',
+      preparedLexicalQuery: '差旅',
+      topK: 5,
+      chunks: [createMockChunk({ chunkId: 'c-auth', content: '授权库切片' })],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 5,
+      stats: { embeddingDurationMs: 1, denseDurationMs: 1, lexicalDurationMs: 1, fusionDurationMs: 1, totalDurationMs: 5 },
+    });
+    const onRetrievalResult = vi.fn();
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([
+        { id: 'kb-allowed', name: '授权库' },
+        { id: 'kb-other', name: '其他库' },
+      ]),
+      verifyKnowledgeBaseFn: vi.fn(async (_u, id) => ({ id, name: id === 'kb-allowed' ? '授权库' : '其他库' })),
+    });
+
+    const authContext = {
+      ...mockContext,
+      authorizedKnowledgeScope: {
+        mode: 'explicit' as const,
+        allowedKnowledgeBaseIds: ['kb-allowed'],
+        allowedDocumentTargets: [{ knowledgeBaseId: 'kb-allowed', documentId: 'doc-allowed', documentVersion: 2 }],
+        explicitFilter: { year: 2026 },
+      },
+      onRetrievalResult,
+    };
+
+    const deniedKb = await tool.execute({ query: '差旅', knowledgeBaseId: 'kb-other' }, authContext);
+    expect(deniedKb.ok).toBe(false);
+    expect(deniedKb.contentForModel).toContain('超出当前会话授权范围');
+
+    const deniedDoc = await tool.execute({ query: '差旅', documentId: 'doc-other' }, authContext);
+    expect(deniedDoc.ok).toBe(false);
+    expect(deniedDoc.contentForModel).toContain('超出当前会话授权范围');
+
+    // 省略库参数时严格限定在授权白名单内，且工具 filter 不得覆盖用户明确年份 2026
+    const okRes = await tool.execute({ query: '差旅', filter: { year: 2020, tags: ['差旅'] } }, authContext);
+    expect(okRes.ok).toBe(true);
+    expect(mockRetrieval).toHaveBeenCalledTimes(1);
+    const callArg = mockRetrieval.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(callArg.knowledgeBaseId).toBe('kb-allowed');
+    expect(callArg.documentId).toBe('doc-allowed');
+    expect(callArg.documentVersion).toBe(2);
+    expect(callArg.filter).toEqual({ year: 2026, tags: ['差旅'] });
+    expect(onRetrievalResult).toHaveBeenCalledTimes(1);
+    expect(onRetrievalResult.mock.calls[0]?.[0]).toMatchObject({
+      type: 'retrieval_result',
+      scopeMode: 'explicit',
+      overallStatus: 'ok',
+    });
+  });
+
+  it('27. 单库失败不静默吞成 []：保留 partial_failed 事实并明确告知失败库名与冲突 FAQ（工单 17）', async () => {
+    const onRetrievalResult = vi.fn();
+    const mockRetrieval = vi.fn().mockImplementation(async ({ knowledgeBaseId }) => {
+      if (knowledgeBaseId === 'kb-fail') {
+        throw new Error('pgvector 超时');
+      }
+      return {
+        query: '差旅',
+        preparedLexicalQuery: '差旅',
+        topK: 5,
+        chunks: [createMockChunk({ chunkId: 'c-ok', content: '正常库内容' })],
+        denseMatches: [],
+        lexicalMatches: [],
+        durationMs: 5,
+        stats: { embeddingDurationMs: 1, denseDurationMs: 1, lexicalDurationMs: 1, fusionDurationMs: 1, totalDurationMs: 5 },
+      };
+    });
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([
+        { id: 'kb-ok', name: '财务库' },
+        { id: 'kb-fail', name: '人事库' },
+      ]),
+      matchFaqFn: vi.fn().mockResolvedValue({
+        kind: 'ground-truth',
+        faq: { faqId: 'f1', knowledgeBaseId: 'kb-ok', question: '差旅？', answer: '500 元', matchedQuestionText: '差旅？', similarity: 0.9 },
+        competingFaqs: [
+          { faqId: 'f1', knowledgeBaseId: 'kb-ok', question: '差旅？', answer: '500 元', matchedQuestionText: '差旅？', similarity: 0.9 },
+          { faqId: 'f2', knowledgeBaseId: 'kb-fail', question: '差旅？', answer: '600 元', matchedQuestionText: '差旅？', similarity: 0.89 },
+        ],
+      }),
+    });
+
+    const result = await tool.execute({ query: '差旅' }, { ...mockContext, onRetrievalResult });
+    expect(result.ok).toBe(true);
+    expect(result.contentForModel).toContain('部分知识库检索失败');
+    expect(result.contentForModel).toContain('人事库');
+    expect(result.contentForModel).toContain('存在冲突的标准问答候选');
+    expect(result.contentForModel).toContain('500 元');
+    expect(result.contentForModel).toContain('600 元');
+    const event = onRetrievalResult.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(event.overallStatus).toBe('partial_failed');
+    expect(event.hasCompetingFaqs).toBe(true);
+  });
+
+  it('28. authorizedKnowledgeScope.mode === skipped 时不查库并发射 not_queried（工单 17）', async () => {
+    const mockRetrieval = vi.fn();
+    const onRetrievalResult = vi.fn();
+    const tool = createTestTool({ hybridRetrievalFn: mockRetrieval });
+    const res = await tool.execute(
+      { query: '差旅' },
+      { ...mockContext, authorizedKnowledgeScope: { mode: 'skipped' }, onRetrievalResult }
+    );
+    expect(res.ok).toBe(true);
+    expect(mockRetrieval).not.toHaveBeenCalled();
+    expect(onRetrievalResult.mock.calls[0]?.[0]).toMatchObject({
+      type: 'retrieval_result',
+      scopeMode: 'skipped',
+      overallStatus: 'not_queried',
+    });
   });
 });
 

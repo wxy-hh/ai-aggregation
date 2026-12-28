@@ -290,4 +290,47 @@ describe('knowledge_outline 只读大纲工具单元测试 (TC06 / ADR-0036)', (
     expect(mockFindDocs.mock.calls[0]?.[1]).toBeUndefined();
     expect(result.contentForModel).toContain('任意库的文档');
   });
+
+  it('12. 显式授权范围下拒绝越界库/文档，未传参时过滤文档清单不越界（工单 17）', async () => {
+    const tool = createKnowledgeOutlineTool({
+      findDocumentFn: async (_u, id) => ({
+        id,
+        name: id === 'doc-ok' ? '授权文档' : '越界文档',
+        knowledgeBaseId: id === 'doc-ok' ? 'kb-ok' : 'kb-other',
+        metadata: {},
+      }),
+      findDocumentsWithOutlinesFn: async () => [
+        { id: 'doc-ok', name: '授权文档', knowledgeBaseId: 'kb-ok', metadata: {} },
+        { id: 'doc-other', name: '越界文档', knowledgeBaseId: 'kb-other', metadata: {} },
+      ],
+      countDocumentsFn: async () => 2,
+    });
+    const authCtx = {
+      ...mockContext,
+      authorizedKnowledgeScope: {
+        mode: 'explicit' as const,
+        allowedKnowledgeBaseIds: ['kb-ok'],
+      },
+    };
+
+    const denied = await tool.execute({ knowledgeBaseId: 'kb-other' }, authCtx);
+    expect(denied.ok).toBe(false);
+    expect(denied.contentForModel).toContain('超出当前会话授权范围');
+
+    const deniedDoc = await tool.execute({ documentId: 'doc-other' }, authCtx);
+    expect(deniedDoc.ok).toBe(false);
+    expect(deniedDoc.contentForModel).toContain('超出当前会话授权范围');
+
+    const listed = await tool.execute({}, authCtx);
+    expect(listed.ok).toBe(true);
+    expect(listed.contentForModel).toContain('授权文档');
+    expect(listed.contentForModel).not.toContain('越界文档');
+
+    const skipped = await tool.execute(
+      {},
+      { ...mockContext, authorizedKnowledgeScope: { mode: 'skipped' } }
+    );
+    expect(skipped.ok).toBe(false);
+    expect(skipped.summaryForDisplay).toBe('本轮未检索');
+  });
 });

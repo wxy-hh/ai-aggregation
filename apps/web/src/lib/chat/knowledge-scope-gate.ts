@@ -118,6 +118,10 @@ export type KnowledgeScopePreFlightResult =
       effectiveScope?: ConversationKnowledgeScope;
       turnTarget?: TurnKnowledgeTarget;
       statusEvent?: ChatStreamScopeStatusEvent;
+      /** 是否已由用户单独确认放宽明确筛选条件（仅放宽明确条件，绝不扩大库/文档边界） */
+      relaxedExplicitConditions?: boolean;
+      /** 无法被底层检索引擎遵守的明确条件提示（存在时禁止静默丢弃或扩大范围） */
+      cannotComplyNotice?: string;
       transientErrors: string[];
     };
 
@@ -308,6 +312,55 @@ function extractMentionedHints(query: string, explicitNames?: string[]): string[
     hints.push(query.trim());
   }
   return [...new Set(hints)];
+}
+
+/** 不被底层检索引擎支持的明确条件运算符（命中时拒绝静默丢弃或降级） */
+const UNSUPPORTED_EXPLICIT_OPERATORS = new Set(['$regex', '$ne', '$not', '$exists', '$nin']);
+
+/** 校验明确条件列表是否含不可执行或含糊值 */
+function detectInvalidExplicitCondition(conditions?: ScopedConditionItem[]): {
+  kind: 'ambiguous' | 'unsupported';
+  label: string;
+} | null {
+  if (!conditions || conditions.length === 0) return null;
+  for (const item of conditions) {
+    if (!item.key || !item.key.trim()) {
+      return { kind: 'unsupported', label: '空筛选键名' };
+    }
+    const val = item.value;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (!trimmed) {
+        return { kind: 'unsupported', label: `「${item.key}」的空值` };
+      }
+      const ambiguous = detectAmbiguousCondition(trimmed);
+      if (ambiguous) {
+        return { kind: 'ambiguous', label: ambiguous };
+      }
+    } else if (Array.isArray(val)) {
+      if (val.length === 0) {
+        return { kind: 'unsupported', label: `「${item.key}」的空列表` };
+      }
+      for (const elem of val) {
+        if (typeof elem === 'string') {
+          if (!elem.trim()) {
+            return { kind: 'unsupported', label: `「${item.key}」含空字符串值` };
+          }
+          const ambiguous = detectAmbiguousCondition(elem);
+          if (ambiguous) {
+            return { kind: 'ambiguous', label: ambiguous };
+          }
+        }
+      }
+    } else if (val && typeof val === 'object') {
+      for (const op of Object.keys(val as Record<string, unknown>)) {
+        if (UNSUPPORTED_EXPLICIT_OPERATORS.has(op)) {
+          return { kind: 'unsupported', label: `不支持的运算符 ${op}` };
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /** 识别含糊时间/条件表达 */
@@ -588,8 +641,24 @@ export async function evaluateKnowledgeScopePreFlight(
     `${canonicalizeScope(input.knowledgeScope)}|${canonicalizeConditions(input.explicitConditions)}`
   );
 
-  // 3. 含糊条件澄清（例如「去年下半年」「大概前几年」）
-  const ambiguousConditionLabel = detectAmbiguousCondition(input.query);
+  // 3. 含糊条件澄清（例如「去年下半年」「大概前几年」）与不可执行明确条件拦截
+  const explicitCheck = detectInvalidExplicitCondition(input.explicitConditions);
+  if (explicitCheck?.kind === 'unsupported') {
+    return {
+      status: 'proceed',
+      skipPrivateKnowledge: false,
+      effectiveScope: input.knowledgeScope,
+      cannotComplyNotice: `无法遵守明确筛选条件（${explicitCheck.label}），已停止检索且未扩大范围。请调整筛选条件后重试。`,
+      statusEvent: {
+        type: 'scope_status',
+        label: '筛选条件无法执行，未扩大检索范围',
+      },
+      transientErrors: [],
+    };
+  }
+  const ambiguousConditionLabel =
+    (explicitCheck?.kind === 'ambiguous' ? explicitCheck.label : null) ??
+    detectAmbiguousCondition(input.query);
   if (ambiguousConditionLabel) {
     const binding: TokenBinding = {
       userId: input.userId,
@@ -631,6 +700,7 @@ export async function evaluateKnowledgeScopePreFlight(
   }
 
   // 4. 放宽明确条件需单独确认（不扩大库或文档边界）
+  let relaxedExplicitConditions = false;
   if (input.scopeConfirmation?.kind === 'relax_explicit_condition') {
     const binding: TokenBinding = {
       userId: input.userId,
@@ -662,6 +732,7 @@ export async function evaluateKnowledgeScopePreFlight(
     }
     const stopOutcome = resolveNonConfirmOutcome(cached);
     if (stopOutcome) return stopOutcome;
+    relaxedExplicitConditions = true;
   }
 
   let effectiveScope = input.knowledgeScope;
@@ -866,6 +937,7 @@ export async function evaluateKnowledgeScopePreFlight(
             skipPrivateKnowledge: false,
             effectiveScope,
             turnTarget: { knowledgeBaseIds: recheck.validKbIds },
+            ...(relaxedExplicitConditions ? { relaxedExplicitConditions: true } : {}),
             statusEvent: statusEvent ?? {
               type: 'scope_status',
               label: '仅本次跨范围查询已授权（不改变会话范围）',
@@ -900,6 +972,7 @@ export async function evaluateKnowledgeScopePreFlight(
     skipPrivateKnowledge: false,
     effectiveScope,
     ...(candidateTurnKbIds.length > 0 ? { turnTarget: { knowledgeBaseIds: candidateTurnKbIds } } : {}),
+    ...(relaxedExplicitConditions ? { relaxedExplicitConditions: true } : {}),
     ...(statusEvent ? { statusEvent } : {}),
     transientErrors,
   };

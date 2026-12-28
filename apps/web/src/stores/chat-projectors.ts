@@ -25,6 +25,8 @@ import {
   type AgentPlan,
   type PlanStepStatus,
   type ChatStreamEvidenceGap,
+  type ChatStreamRetrievalResultEvent,
+  type ChatStreamRetrievalUsage,
   type ChatStreamUsage,
   type ChatStreamToolStatus,
   type ChatStreamToolAttachment,
@@ -172,6 +174,7 @@ export function projectFinalizeStreamingMessage(
     sourceProof?: HistorySourceProof;
     provenanceStatus?: Message['provenanceStatus'];
     evidenceGap?: ChatStreamEvidenceGap;
+    retrievalUsage?: ChatStreamRetrievalUsage;
   }
 ): Message {
   const content = options.latestText !== undefined ? options.latestText : message.content;
@@ -190,6 +193,7 @@ export function projectFinalizeStreamingMessage(
     isStreaming: false,
     ...(options.deliveryState ? { deliveryState: options.deliveryState } : {}),
     ...(options.usage ? { usage: options.usage } : {}),
+    ...(options.retrievalUsage ? { retrievalUsage: options.retrievalUsage } : {}),
     ...(options.sourceProof ? { sourceProof: options.sourceProof } : {}),
     ...(options.provenanceStatus ? { provenanceStatus: options.provenanceStatus } : {}),
     ...(options.evidenceGap ? { evidenceGap: options.evidenceGap } : {}),
@@ -548,4 +552,41 @@ export function projectRejectApproval(
       approval: { ...m.approval, status: 'rejected' as const },
     };
   });
+}
+
+// ==================== 5. 检索结果与引用投影（工单 17） ====================
+
+/**
+ * 投影分库检索结果事件：合并清理后的 citations 至消息（普通单聊无需 toolCalls 即可展示角标），
+ * 写入 retrievalResult 与 retrievalUsage，绝不覆盖 deliveryState。
+ */
+export function projectRetrievalResult(
+  messages: readonly Message[],
+  assistantId: string,
+  event: ChatStreamRetrievalResultEvent
+): { messages: Message[]; changed: boolean } {
+  let changed = false;
+  const sanitizedCitations = sanitizeCitationRecord(event.citations);
+  const safeEvent: ChatStreamRetrievalResultEvent = {
+    ...event,
+    ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
+  };
+  if (!sanitizedCitations) {
+    delete safeEvent.citations;
+  }
+
+  const next = messages.map((m) => {
+    if (m.id !== assistantId) return m;
+    changed = true;
+    const nextCitations = sanitizedCitations
+      ? { ...(m.citations ?? {}), ...sanitizedCitations }
+      : m.citations;
+    return {
+      ...m,
+      ...(nextCitations ? { citations: nextCitations } : {}),
+      retrievalResult: safeEvent,
+      ...(safeEvent.retrievalUsage ? { retrievalUsage: safeEvent.retrievalUsage } : {}),
+    };
+  });
+  return { messages: next, changed };
 }
