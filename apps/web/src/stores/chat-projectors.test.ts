@@ -99,6 +99,20 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
       expect(finalized.isStreaming).toBe(false);
       expect(finalized.usage?.totalTokens).toBe(30);
     });
+
+    it('收尾流式消息时保留可选 evidenceGap 限制字段（工单 12）', () => {
+      const msg = createBaseAssistantMessage();
+      const finalized = projectFinalizeStreamingMessage(msg, {
+        latestText: '已回答部分',
+        deliveryState: 'complete',
+        evidenceGap: { partial: true, missingSummary: '缺少 2026 年 Q4 数据' },
+      });
+      expect(finalized.deliveryState).toBe('complete');
+      expect(finalized.evidenceGap).toEqual({
+        partial: true,
+        missingSummary: '缺少 2026 年 Q4 数据',
+      });
+    });
   });
 
   describe('TC02: 工具调用与结果纯函数投影', () => {

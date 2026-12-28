@@ -29,7 +29,7 @@ import { ArtifactCard } from './artifacts/artifact-card';
 import { DistillFaqDialog } from './distill-faq-dialog';
 import { CitationBadge, wrapCitationsInReactNode, injectCitationBadges } from './citation-badge';
 import { CitationReferenceCard } from './citation-reference-card';
-import { extractCitationIndices } from '@/lib/rag/citation';
+import { summarizeCitedDocuments } from '@repo/shared';
 import type { Attachment, Message } from '@/stores/chat-store';
 import { useChatStore } from '@/stores/chat-store';
 import { useAuthStore } from '@/stores/auth-store';
@@ -647,9 +647,9 @@ export const MessageItem = memo(function MessageItem({
     );
   }, [message.toolCalls]);
   const hasRetrievalSource = !isUser && retrievalToolCalls.length > 0;
-  const citationIndices = useMemo(() => {
-    return extractCitationIndices(message.content);
-  }, [message.content]);
+  const citedDocumentsStats = useMemo(() => {
+    return summarizeCitedDocuments(message.citations, message.content);
+  }, [message.citations, message.content]);
 
   // 接力：仅非流式、非空的 AI 助手回答可发起（REQ-007）
   const currentModel = useChatStore((s) => s.model);
@@ -924,18 +924,37 @@ export const MessageItem = memo(function MessageItem({
                       </div>
                     )}
                     {message.runUnavailable && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
-                        <AlertCircle className="h-3 w-3" />
-                        <span>任务已不可用，可重新执行</span>
+                      <div
+                        data-testid="run-unrecoverable-notice"
+                        className="mt-2 flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400"
+                      >
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>原任务不可恢复</span>
+                        <span aria-hidden="true">·</span>
+                        <span>回答未完成</span>
                         {onRegenerate && (
                           <button
                             type="button"
                             onClick={handleRequestRegenerate}
                             className="inline-flex min-h-[44px] items-center px-1 underline underline-offset-2"
                           >
-                            重新执行
+                            重新生成
                           </button>
                         )}
+                      </div>
+                    )}
+                    {!isUser && message.evidenceGap?.partial && (
+                      <div
+                        data-testid="evidence-gap-notice"
+                        className="mt-2 flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span className="break-words">
+                          部分缺证
+                          {message.evidenceGap.missingSummary
+                            ? ` · ${message.evidenceGap.missingSummary}`
+                            : ''}
+                        </span>
                       </div>
                     )}
                     {(() => {
@@ -983,16 +1002,18 @@ export const MessageItem = memo(function MessageItem({
                         {formatUsageText(message.usage)}
                       </div>
                     )}
-                    {/* 知识库检索来源元信息行（QA-004） */}
+                    {/* 知识库检索来源元信息行（QA-004 / 工单 10） */}
                     {hasRetrievalSource && (
                       <div
                         data-testid="retrieval-source-meta"
-                        className="mt-2 flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium"
+                        className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-primary font-medium"
                       >
-                        <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                        <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>
                           已参考知识库来源
-                          {citationIndices.length > 0 ? ` · ${citationIndices.length} 处引用` : ''}
+                          {citedDocumentsStats.documentCount > 0
+                            ? ` · 实际引用 ${citedDocumentsStats.documentCount} 篇文档（${citedDocumentsStats.citationCount} 处引用）`
+                            : ''}
                         </span>
                       </div>
                     )}
@@ -1015,10 +1036,11 @@ export const MessageItem = memo(function MessageItem({
                         <span>引用来源已删除或失效</span>
                       </div>
                     )}
-                    {/* 知识库引用来源折叠卡片 (ADR-0025 / TC04) */}
+                    {/* 知识库引用来源折叠卡片 (ADR-0025 / 工单 10) */}
                     {!isUser && message.citations && Object.keys(message.citations).length > 0 && (
                       <CitationReferenceCard
                         citations={message.citations}
+                        answerText={message.content}
                         onSelectCitation={onOpenCitation}
                       />
                     )}

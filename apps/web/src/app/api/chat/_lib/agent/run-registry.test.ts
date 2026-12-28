@@ -203,3 +203,82 @@ describe('mapTerminalOutcomeToLiveRunStatus (ADR-0074 / TC04-7)', () => {
     expect(mapTerminalOutcomeToLiveRunStatus('stopped')).toBe('aborted');
   });
 });
+
+describe('sanitizeReplayFrame 重放引用安全过滤（工单 12 / ADR-0106）', () => {
+  it('即时剥离引用原文副本并过滤已删除/失权来源的旧引用载荷', async () => {
+    const { sanitizeReplayFrame } = await import('./run-stream');
+    const raw = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'tool_result',
+        callId: 'c1',
+        name: 'knowledge_search',
+        status: 'success',
+        summary: '命中 2 条切片',
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-alive',
+            documentName: '存活手册',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '第一章',
+            snippet: '必须剥离的原文片段',
+            content: '必须剥离的正文',
+          },
+          2: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-deleted',
+            documentName: '已删手册',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '第二章',
+            snippet: '绝不能重发的已删原文',
+          },
+        },
+      })}\n\n`
+    );
+
+    const sanitized = sanitizeReplayFrame(raw, {
+      isSourceActive: (anchor) => anchor.documentId !== 'doc-deleted',
+    });
+
+    expect(sanitized.ok).toBe(true);
+    if (!sanitized.ok) return;
+    const decoded = new TextDecoder().decode(sanitized.frame);
+    expect(decoded).not.toContain('必须剥离的原文片段');
+    expect(decoded).not.toContain('必须剥离的正文');
+    expect(decoded).not.toContain('doc-deleted');
+    expect(decoded).toContain('doc-alive');
+  });
+
+  it('损坏或无法安全剥离的旧运行帧返回不可恢复', async () => {
+    const { sanitizeReplayFrame } = await import('./run-stream');
+    const brokenJson = new TextEncoder().encode('data: {broken json\n\n');
+    expect(sanitizeReplayFrame(brokenJson).ok).toBe(false);
+
+    const corruptCitations = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'tool_result',
+        callId: 'c1',
+        name: 'knowledge_search',
+        status: 'success',
+        summary: '异常引用载荷',
+        citations: '无法剥离的字符串载荷',
+      })}\n\n`
+    );
+    expect(sanitizeReplayFrame(corruptCitations).ok).toBe(false);
+  });
+
+  it('peekFrames 校验归属并同步返回历史帧快照供重挂安全预检', () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(frame('片段一'));
+
+    expect(registry.peekFrames?.(run.runId, 'u2')).toBeNull();
+    expect(registry.peekFrames?.('non-exist', 'u1')).toBeNull();
+    const snapshot = registry.peekFrames?.(run.runId, 'u1');
+    expect(snapshot).toHaveLength(1);
+  });
+});

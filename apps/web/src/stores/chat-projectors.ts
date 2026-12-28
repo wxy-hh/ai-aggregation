@@ -24,6 +24,7 @@ import {
   type ArtifactMeta,
   type AgentPlan,
   type PlanStepStatus,
+  type ChatStreamEvidenceGap,
   type ChatStreamUsage,
   type ChatStreamToolStatus,
   type ChatStreamToolAttachment,
@@ -170,6 +171,7 @@ export function projectFinalizeStreamingMessage(
     planStatus?: 'completed' | 'aborted' | 'failed';
     sourceProof?: HistorySourceProof;
     provenanceStatus?: Message['provenanceStatus'];
+    evidenceGap?: ChatStreamEvidenceGap;
   }
 ): Message {
   const content = options.latestText !== undefined ? options.latestText : message.content;
@@ -190,6 +192,7 @@ export function projectFinalizeStreamingMessage(
     ...(options.usage ? { usage: options.usage } : {}),
     ...(options.sourceProof ? { sourceProof: options.sourceProof } : {}),
     ...(options.provenanceStatus ? { provenanceStatus: options.provenanceStatus } : {}),
+    ...(options.evidenceGap ? { evidenceGap: options.evidenceGap } : {}),
   };
 
   const withPlan: Message =

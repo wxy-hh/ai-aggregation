@@ -27,7 +27,7 @@ vi.mock('@repo/db', async (importOriginal) => {
   };
 });
 import type { WireMessage } from '@repo/shared';
-import type { AgentToolSpec, ToolRegistry } from '@/lib/agent/registry';
+import type { AgentToolSpec, ToolExecutionContext, ToolRegistry } from '@/lib/agent/registry';
 import { createToolRegistry } from '@/lib/agent/registry';
 import { AGENT_MAX_TOOL_CALLS_PER_ROUND } from './agent-config';
 import { computeHasPendingSteps, runAgent } from './agent-runner';
@@ -6497,5 +6497,119 @@ describe('agent-runner 补查 empty_finish 边界与 options 默认（ADR-0104�
       events.filter((e) => e.type === 'agent_note').map((e) => e.text)
     ).toEqual(['补查检索完成，正在撰写更新后的报告']);
     expect(events.some((e) => e.type === 'text-delta' && e.text === '空决策后的补查报告')).toBe(true);
+  });
+});
+
+describe('agent-runner 消息级证据登记表共享（工单 10）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubEnv('ARK_API_KEY', 'test-ark-key');
+    vi.stubEnv('DEEPSEEK_MODEL', 'test-deepseek-key');
+    evaluateAgentProgressMock.mockResolvedValue({ passed: true, missingAspects: [] });
+    generateAgentPlanMock.mockResolvedValue(null);
+  });
+
+  it('单次运行内多次工具调用共享同一 MessageEvidenceRegistry 实例与 callId', async () => {
+    const seenRegistries: unknown[] = [];
+    const seenCallIds: Array<string | undefined> = [];
+
+    const searchTool: AgentToolSpec = {
+      name: 'knowledge_search',
+      description: '测试检索工具',
+      parameters: z.object({ query: z.string() }),
+      execute: vi.fn(async (params: Record<string, unknown>, ctx: ToolExecutionContext) => {
+        seenRegistries.push(ctx.evidenceRegistry);
+        seenCallIds.push(ctx.callId);
+        const reg = ctx.evidenceRegistry!;
+        const packed = reg.registerAndPack({
+          chunks: [
+            {
+              chunkId: 'chk-shared',
+              documentId: 'doc-shared',
+              documentName: '共享规范',
+              documentVersion: 1,
+              content: '共享规范正文。',
+              contentSegmented: '共享 规范 正文',
+              score: 0.9,
+              denseRank: 1,
+              lexicalRank: 1,
+              citationAnchor: {
+                knowledgeBaseId: 'kb-1',
+                documentId: 'doc-shared',
+                documentName: '共享规范',
+                documentVersion: 1,
+                pageNumber: 1,
+                headingPath: '1. 总则',
+                chunkIndex: 0,
+              },
+            },
+          ],
+          callId: ctx.callId ?? 'fallback',
+          maxContextChars: 4000,
+        });
+        return {
+          ok: true,
+          contentForModel: `query=${String(params.query)}`,
+          summaryForDisplay: '命中 1 条切片',
+          citations: Object.fromEntries(packed.packedEntries.map((e) => [e.index, e.citationAnchor])),
+        };
+      }),
+    };
+
+    const registry = createToolRegistry([searchTool]);
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [
+            { toolCallId: 'c-first', toolName: 'knowledge_search', input: { query: 'q1' } },
+            { toolCallId: 'c-second', toolName: 'knowledge_search', input: { query: 'q2' } },
+          ],
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['阶段小结：已检索到共享规范'],
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['根据共享规范 [^1] 回答。'],
+        })
+      );
+
+    const runtime = createAgentRuntimeScope(
+      await createAgentRuntimeContext({
+        userId: 'u1',
+        loadUserTools: async () => [],
+        hasKnowledgeBases: async () => true,
+        baseRegistry: registry,
+      })
+    );
+
+    const events = await readSseEvents(
+      runAgent({
+        userId: 'u1',
+        provider: 'doubao',
+        model: 'doubao-seed-evolving',
+        messages: [{ role: 'user', content: '查共享规范' }],
+        stepOutputLimit: 2048,
+        enablePlanning: false,
+        disableEvaluator: true,
+        signal: new AbortController().signal,
+        errorId: 'ev-shared-reg',
+        runtime,
+        onFinish: vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const)),
+      })
+    );
+
+    expect(seenRegistries).toHaveLength(2);
+    expect(seenRegistries[0]).toBeTruthy();
+    expect(seenRegistries[0]).toBe(seenRegistries[1]);
+    expect(seenCallIds).toEqual(['c-first', 'c-second']);
+
+    const toolResults = events.filter((e) => e.type === 'tool_result');
+    expect(toolResults).toHaveLength(2);
+    const secondCitations = toolResults[1].citations as Record<string, { callIds?: string[] }>;
+    expect(secondCitations['1'].callIds).toEqual(['c-first', 'c-second']);
   });
 });

@@ -33,10 +33,42 @@ export interface CitationAnchor {
   headingPath: string | null;
   /** 切片在文档中的全局序号 (0-based) */
   chunkIndex: number;
+  /** 超长切片拆分后的子段序号（0-based，工单 10） */
+  subSegmentIndex?: number;
+  /** 超长切片拆分后的子段总数（工单 10） */
+  subSegmentCount?: number;
+  /** 命中或复用该证据的工具调用 ID 列表（工单 10） */
+  callIds?: string[];
+  /** 表格工作表名称（工单 10） */
+  sheetName?: string;
+  /** 表格行范围（工单 10，如 "2-15"） */
+  rowRange?: string;
+  /** 表格列范围（工单 10，如 "A-H"） */
+  columnRange?: string;
   /** 定位可核验状态（ADR-0106） */
   locatorStatus?: CitationLocatorStatus;
   /** 已废弃：切片摘要快照，仅作存量类型兼容；经剥离工具处理后会彻底移除 (ADR-0106) */
   snippet?: string;
+}
+
+/** 实际引用文档去重摘要（工单 10） */
+export interface CitedDocumentSummary {
+  /** 文档唯一标识 */
+  documentId: string;
+  /** 文档名称 */
+  documentName: string;
+  /** 文档版本号 */
+  documentVersion: number;
+}
+
+/** 实际引用文档统计结果（工单 10） */
+export interface CitedDocumentsStats {
+  /** 去重后的实际引用文档篇数（按文档 ID + 版本号去重） */
+  documentCount: number;
+  /** 正文中实际映射到有效文档来源的唯一引用编号数 */
+  citationCount: number;
+  /** 去重后的实际引用文档清单 */
+  documents: CitedDocumentSummary[];
 }
 
 /** 禁止出现在持久化、流事件、运行审计与快照中的引用原文副本字段清单 */
@@ -85,6 +117,37 @@ export function sanitizeCitationAnchor(anchor: unknown): CitationAnchor {
     typeof raw.pageNumber === 'number' && Number.isFinite(raw.pageNumber) ? raw.pageNumber : null;
   const headingPath = typeof raw.headingPath === 'string' ? raw.headingPath : null;
 
+  const subSegmentIndex =
+    typeof raw.subSegmentIndex === 'number' &&
+    Number.isInteger(raw.subSegmentIndex) &&
+    raw.subSegmentIndex >= 0
+      ? raw.subSegmentIndex
+      : undefined;
+  const subSegmentCount =
+    typeof raw.subSegmentCount === 'number' &&
+    Number.isInteger(raw.subSegmentCount) &&
+    raw.subSegmentCount > 0
+      ? raw.subSegmentCount
+      : undefined;
+  const callIds = Array.isArray(raw.callIds)
+    ? Array.from(
+        new Set(
+          raw.callIds
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter(Boolean)
+        )
+      )
+    : [];
+  const sheetName =
+    typeof raw.sheetName === 'string' && raw.sheetName.trim() ? raw.sheetName.trim() : undefined;
+  const rowRange =
+    typeof raw.rowRange === 'string' && raw.rowRange.trim() ? raw.rowRange.trim() : undefined;
+  const columnRange =
+    typeof raw.columnRange === 'string' && raw.columnRange.trim()
+      ? raw.columnRange.trim()
+      : undefined;
+
   const isVerifiable =
     raw.locatorStatus !== 'unverifiable' &&
     documentId.trim().length > 0 &&
@@ -99,7 +162,104 @@ export function sanitizeCitationAnchor(anchor: unknown): CitationAnchor {
     chunkIndex,
     pageNumber,
     headingPath,
+    ...(subSegmentIndex !== undefined ? { subSegmentIndex } : {}),
+    ...(subSegmentCount !== undefined ? { subSegmentCount } : {}),
+    ...(callIds.length > 0 ? { callIds } : {}),
+    ...(sheetName ? { sheetName } : {}),
+    ...(rowRange ? { rowRange } : {}),
+    ...(columnRange ? { columnRange } : {}),
     locatorStatus: isVerifiable ? 'verifiable' : 'unverifiable',
+  };
+}
+
+/**
+ * 生成跨调用稳定的证据规范唯一键（工单 10）
+ * 区分知识库、文档 ID、文档版本号、切片序号与子段序号（默认 0）
+ */
+export function buildEvidenceCanonicalKey(
+  anchor: Pick<
+    CitationAnchor,
+    'knowledgeBaseId' | 'documentId' | 'documentVersion' | 'chunkIndex' | 'subSegmentIndex'
+  >
+): string {
+  const kbId = anchor.knowledgeBaseId?.trim() ?? '';
+  const subIdx =
+    typeof anchor.subSegmentIndex === 'number' &&
+    Number.isInteger(anchor.subSegmentIndex) &&
+    anchor.subSegmentIndex >= 0
+      ? anchor.subSegmentIndex
+      : 0;
+  return `${kbId}|${anchor.documentId}|${anchor.documentVersion}|${anchor.chunkIndex}|${subIdx}`;
+}
+
+/** 提取正文中的去重正整数引用编号（保持首次出现顺序） */
+function extractUniqueCitationNumbers(text: string): number[] {
+  const pattern = /\[\^(\d+)\]/g;
+  const seen = new Set<number>();
+  const result: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const num = Number.parseInt(match[1], 10);
+    if (Number.isInteger(num) && num > 0 && !seen.has(num)) {
+      seen.add(num);
+      result.push(num);
+    }
+  }
+  return result;
+}
+
+/** 判断引用锚点是否属于可计入统计的有效文档引用（排除 FAQ、记忆与无效占位） */
+function isValidDocumentCitation(anchor: CitationAnchor | undefined): anchor is CitationAnchor {
+  if (!anchor || typeof anchor !== 'object') return false;
+  if (anchor.locatorStatus === 'unverifiable') return false;
+  if (!anchor.documentId || !anchor.documentId.trim()) return false;
+  if (!isValidDocumentVersion(anchor.documentVersion)) return false;
+  return true;
+}
+
+/**
+ * 统计实际引用的有效文档篇数与版本清单（工单 10）
+ * 传入回答正文时，仅统计正文中实际引用且映射成功的文档引用，自动排除未用候选、FAQ 与记忆。
+ */
+export function summarizeCitedDocuments(
+  citations: Record<number, CitationAnchor> | undefined | null,
+  text?: string
+): CitedDocumentsStats {
+  if (!citations || typeof citations !== 'object') {
+    return { documentCount: 0, citationCount: 0, documents: [] };
+  }
+
+  const orderedIndices =
+    text !== undefined
+      ? extractUniqueCitationNumbers(text)
+      : Object.keys(citations)
+          .map((key) => Number(key))
+          .filter((idx) => Number.isInteger(idx) && idx > 0)
+          .sort((a, b) => a - b);
+
+  const seenDocs = new Set<string>();
+  const documents: CitedDocumentSummary[] = [];
+  let citationCount = 0;
+
+  for (const idx of orderedIndices) {
+    const anchor = citations[idx];
+    if (!isValidDocumentCitation(anchor)) continue;
+    citationCount += 1;
+    const docKey = `${anchor.documentId}|${anchor.documentVersion}`;
+    if (!seenDocs.has(docKey)) {
+      seenDocs.add(docKey);
+      documents.push({
+        documentId: anchor.documentId,
+        documentName: anchor.documentName,
+        documentVersion: anchor.documentVersion,
+      });
+    }
+  }
+
+  return {
+    documentCount: documents.length,
+    citationCount,
+    documents,
   };
 }
 

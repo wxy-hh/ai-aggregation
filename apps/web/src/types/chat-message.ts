@@ -8,6 +8,7 @@
 import type {
   AgentNote,
   AgentPlan,
+  ChatStreamEvidenceGap,
   ChatStreamUsage,
   CitationAnchor,
   HistorySourceProof,
@@ -94,6 +95,8 @@ export interface Message {
   sourceProof?: HistorySourceProof;
   // 消息来源可核验状态（verified | unverifiable | invalidated）
   provenanceStatus?: MessageProvenanceStatus;
+  // 证据缺口限制声明（工单 12）：可与 complete 或 incomplete 并存
+  evidenceGap?: ChatStreamEvidenceGap;
 }
 
 /**

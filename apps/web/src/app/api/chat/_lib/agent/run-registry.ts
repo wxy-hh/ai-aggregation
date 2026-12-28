@@ -111,6 +111,8 @@ export interface RunRegistry {
   hasUserCapacity(userId: string): boolean;
   /** 主动中止：只触发信号，终态由运行器收尾后写入 */
   abort(runId: string, userId: string): RunAbortResult;
+  /** 仅检视历史帧快照（校验归属，不注册订阅；供重挂返回前预检帧安全性，工单 12） */
+  peekFrames?(runId: string, userId: string): Uint8Array[] | null;
   /** 检视运行态（不存在或已过期返回 null） */
   inspect(runId: string): RunInspection | null;
   /** 当前注册表内的 run 数量（含终态保留期内的 run） */
@@ -375,6 +377,13 @@ export function createRunRegistry(deps: RunRegistryDeps = {}): RunRegistry {
       record.lastAccessAt = now();
       record.controller.abort();
       return { outcome: 'aborted' };
+    },
+
+    peekFrames(runId, userId) {
+      purge();
+      const record = runs.get(runId);
+      if (!record || record.userId !== userId) return null;
+      return [...record.frames];
     },
 
     inspect(runId) {

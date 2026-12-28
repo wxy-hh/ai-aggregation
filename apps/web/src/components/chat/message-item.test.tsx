@@ -69,6 +69,16 @@ describe('MessageItem 引用角标与来源', () => {
       role: 'assistant',
       content: '根据珀金协议 [^1] 的规定，连续失败 3 次将触发熔断 [^2]。',
       isStreaming: false,
+      citations: {
+        1: MOCK_CITATION,
+        2: {
+          ...MOCK_CITATION,
+          documentId: 'doc-2',
+          documentName: '熔断补充规范',
+          documentVersion: 2,
+          chunkIndex: 1,
+        },
+      },
       toolCalls: [
         {
           id: 'call-1',
@@ -90,10 +100,10 @@ describe('MessageItem 引用角标与来源', () => {
     expect(cite1).toHaveTextContent('[^1]');
     expect(cite2).toHaveTextContent('[^2]');
 
-    // 2. 气泡元信息行展示检索类来源计数（QA-004 步骤 1）
+    // 2. 气泡元信息行展示实际引用的有效文档数与引用数（QA-004 / 工单 10）
     const metaRow = screen.getByTestId('retrieval-source-meta');
     expect(metaRow).toBeInTheDocument();
-    expect(metaRow).toHaveTextContent('已参考知识库来源 · 2 处引用');
+    expect(metaRow).toHaveTextContent('已参考知识库来源 · 实际引用 2 篇文档（2 处引用）');
   });
 
   it('点击引用角标或参考来源折叠卡片触发 onOpenCitation 回调 (TC01/TC04 / ADR-0025)', async () => {
@@ -111,19 +121,20 @@ describe('MessageItem 引用角标与来源', () => {
 
     render(<MessageItem message={message} onOpenCitation={onOpenCitation} />);
 
-    // 1. 验证底部渲染参考来源卡片 (CitationReferenceCard)
+    // 1. 验证底部渲染参考来源卡片 (CitationReferenceCard，首层展示实际引用文档数及版本)
     const refCard = screen.getByTestId('citation-reference-card');
     expect(refCard).toBeInTheDocument();
-    expect(refCard).toHaveTextContent('参考来源');
+    expect(refCard).toHaveTextContent('实际引用 1 篇文档');
     expect(refCard).toHaveTextContent('1 处引用');
+    expect(refCard).toHaveTextContent(`《${MOCK_CITATION.documentName}》(v${MOCK_CITATION.documentVersion})`);
 
     // 2. 展开参考来源列表
     const toggleBtn = screen.getByTestId('citation-reference-card-toggle');
     fireEvent.click(toggleBtn);
-    expect(screen.getByText(/珀金协议规范/)).toBeInTheDocument();
+    const itemBtn = screen.getByTestId('citation-ref-item-1');
+    expect(itemBtn).toHaveTextContent(MOCK_CITATION.documentName);
 
     // 3. 点击折叠列表中的条目，触发 onOpenCitation
-    const itemBtn = screen.getByTestId('citation-ref-item-1');
     fireEvent.click(itemBtn);
     expect(onOpenCitation).toHaveBeenCalledWith(MOCK_CITATION);
 
@@ -268,8 +279,9 @@ describe('运行时状态入口（ADR-0061 / 工单 03-04）', () => {
 
     render(<MessageItem message={message} onRegenerate={onRegenerate} />);
 
-    expect(screen.getByText('任务已不可用，可重新执行')).toBeInTheDocument();
-    const retry = screen.getByRole('button', { name: '重新执行' });
+    expect(screen.getByText('原任务不可恢复')).toBeInTheDocument();
+    expect(screen.getByText('回答未完成')).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: '重新生成' });
     expect(retry).toBeInTheDocument();
     fireEvent.click(retry);
     expect(onRegenerate).not.toHaveBeenCalled();

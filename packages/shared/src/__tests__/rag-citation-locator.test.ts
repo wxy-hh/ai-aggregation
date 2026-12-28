@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildEvidenceCanonicalKey,
   sanitizeCitationAnchor,
   sanitizeCitationRecord,
   stripToolCallCitationSnapshots,
+  summarizeCitedDocuments,
   type CitationAnchor,
 } from '../rag-retrieval';
 
@@ -230,5 +232,152 @@ describe('引用最小定位剥离工具（ADR-0106）', () => {
     expect(orig[0].citations[1].snippet).toBe('连败 3 次触发熔断');
     expect(orig[0].chunks[0].content).toBe('切片全文不应保留');
     expect(orig[1].resultSummary.citations[1].snippet).toBe('嵌套 resultSummary 中的原文');
+  });
+});
+
+describe('引用定位扩展与实际引用文档统计（工单 10）', () => {
+  it('sanitizeCitationAnchor 保留子段、调用关联与表格定位字段，仍严格剥离原文副本', () => {
+    const raw = {
+      knowledgeBaseId: 'kb-9',
+      documentId: 'doc-tbl',
+      documentName: '预算明细.xlsx',
+      documentVersion: 2,
+      chunkIndex: 4,
+      pageNumber: null,
+      headingPath: 'Sheet1',
+      subSegmentIndex: 1,
+      subSegmentCount: 3,
+      callIds: ['call-1', 'call-2', 'call-1', ''],
+      sheetName: '年度预算',
+      rowRange: '2-15',
+      columnRange: 'A-H',
+      content: '绝不允许保留的原文',
+      snippet: '绝不允许保留的摘要',
+    } as unknown as CitationAnchor;
+
+    const cleaned = sanitizeCitationAnchor(raw);
+    expect(cleaned).toEqual({
+      knowledgeBaseId: 'kb-9',
+      documentId: 'doc-tbl',
+      documentName: '预算明细.xlsx',
+      documentVersion: 2,
+      chunkIndex: 4,
+      pageNumber: null,
+      headingPath: 'Sheet1',
+      subSegmentIndex: 1,
+      subSegmentCount: 3,
+      callIds: ['call-1', 'call-2'],
+      sheetName: '年度预算',
+      rowRange: '2-15',
+      columnRange: 'A-H',
+      locatorStatus: 'verifiable',
+    });
+    expect(cleaned).not.toHaveProperty('content');
+    expect(cleaned).not.toHaveProperty('snippet');
+  });
+
+  it('sanitizeCitationAnchor 过滤非法的子段序号与表格字段', () => {
+    const cleaned = sanitizeCitationAnchor({
+      documentId: 'doc-1',
+      documentName: '规范.md',
+      documentVersion: 1,
+      chunkIndex: 0,
+      pageNumber: null,
+      headingPath: null,
+      subSegmentIndex: -1,
+      subSegmentCount: 0,
+      callIds: ['  ', 123] as unknown as string[],
+      sheetName: '  ',
+      rowRange: '',
+      columnRange: null as unknown as string,
+    });
+
+    expect(cleaned).not.toHaveProperty('subSegmentIndex');
+    expect(cleaned).not.toHaveProperty('subSegmentCount');
+    expect(cleaned).not.toHaveProperty('callIds');
+    expect(cleaned).not.toHaveProperty('sheetName');
+    expect(cleaned).not.toHaveProperty('rowRange');
+    expect(cleaned).not.toHaveProperty('columnRange');
+  });
+
+  it('buildEvidenceCanonicalKey 区分知识库、文档、版本、切片与子段', () => {
+    const base = {
+      knowledgeBaseId: 'kb-1',
+      documentId: 'doc-1',
+      documentVersion: 1,
+      chunkIndex: 2,
+    };
+    const k0 = buildEvidenceCanonicalKey(base);
+    const k0Explicit = buildEvidenceCanonicalKey({ ...base, subSegmentIndex: 0 });
+    const k1 = buildEvidenceCanonicalKey({ ...base, subSegmentIndex: 1 });
+    const kV2 = buildEvidenceCanonicalKey({ ...base, documentVersion: 2 });
+    const kKb2 = buildEvidenceCanonicalKey({ ...base, knowledgeBaseId: 'kb-2' });
+
+    expect(k0).toBe(k0Explicit);
+    expect(k1).not.toBe(k0);
+    expect(kV2).not.toBe(k0);
+    expect(kKb2).not.toBe(k0);
+  });
+
+  it('summarizeCitedDocuments 仅统计正文中实际引用的有效文档并按版本去重', () => {
+    const citations: Record<number, CitationAnchor> = {
+      1: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-a',
+        documentName: '文档A',
+        documentVersion: 2,
+        chunkIndex: 0,
+        pageNumber: 1,
+        headingPath: null,
+      },
+      2: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-a',
+        documentName: '文档A',
+        documentVersion: 2,
+        chunkIndex: 1,
+        pageNumber: 2,
+        headingPath: null,
+      },
+      3: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-a',
+        documentName: '文档A',
+        documentVersion: 1,
+        chunkIndex: 0,
+        pageNumber: 1,
+        headingPath: null,
+      },
+      4: {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-unused',
+        documentName: '未被引用候选',
+        documentVersion: 1,
+        chunkIndex: 0,
+        pageNumber: 1,
+        headingPath: null,
+      },
+      5: {
+        documentId: '',
+        documentName: 'FAQ/记忆占位',
+        documentVersion: 0,
+        chunkIndex: -1,
+        pageNumber: null,
+        headingPath: null,
+        locatorStatus: 'unverifiable',
+      },
+    };
+
+    const summary = summarizeCitedDocuments(
+      citations,
+      '结论一来自新版 [^1] 和 [^2]，对比旧版 [^3]，另含幻觉编号 [^9] 与无效占位 [^5]。'
+    );
+
+    expect(summary.documentCount).toBe(2);
+    expect(summary.citationCount).toBe(3);
+    expect(summary.documents).toEqual([
+      { documentId: 'doc-a', documentName: '文档A', documentVersion: 2 },
+      { documentId: 'doc-a', documentName: '文档A', documentVersion: 1 },
+    ]);
   });
 });

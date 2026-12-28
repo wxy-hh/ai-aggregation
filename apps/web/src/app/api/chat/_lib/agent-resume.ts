@@ -10,16 +10,23 @@
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { createSseResponse } from './sse';
-import { createRunSubscriptionStream } from './agent/run-stream';
+import {
+  createRunSubscriptionStream,
+  sanitizeReplayFrames,
+  type ReplaySanitizeOptions,
+} from './agent/run-stream';
 import { getDefaultRunRegistry, type RunRegistry } from './agent/run-registry';
 
 const RUN_UNAVAILABLE = '任务已不可用，可重新执行';
+const RUN_UNRECOVERABLE = '原任务不可恢复，已保留已接收内容，请重新生成';
 
 export interface AgentResumeHandlerConfig {
   /** 运行注册表注入点；缺省使用进程内单例 */
   runRegistry?: RunRegistry;
   /** 鉴权注入点（测试用）；缺省使用 getCurrentUser */
   getUser?: (req: Request) => Promise<{ id: string }>;
+  /** 可选来源存活性与权限核验函数（重放路径过滤已删/失权来源引用） */
+  isSourceActive?: ReplaySanitizeOptions['isSourceActive'];
 }
 
 function jsonResponse(data: Record<string, unknown>, status: number): Response {
@@ -66,12 +73,22 @@ export function createAgentResumeHandler(config: AgentResumeHandlerConfig = {}) 
       return jsonResponse({ error: '无权访问该任务' }, 403);
     }
 
+    // 预检重放历史帧安全性：损坏或无法安全剥离时禁止原样重放，按不可恢复返回 410（工单 12 / ADR-0106）
+    const snapshot = registry.peekFrames?.(runId, user.id);
+    if (snapshot) {
+      const check = sanitizeReplayFrames(snapshot, { isSourceActive: config.isSourceActive });
+      if (!check.ok) {
+        return jsonResponse({ error: RUN_UNRECOVERABLE, code: 'RUN_UNRECOVERABLE' }, 410);
+      }
+    }
+
     const stream = createRunSubscriptionStream({
       registry,
       runId,
       userId: user.id,
       resumed: true,
       unavailableError: RUN_UNAVAILABLE,
+      isSourceActive: config.isSourceActive,
     });
     return createSseResponse(stream);
   };

@@ -297,3 +297,98 @@ describe('ADR-0074 旧终止帧负向路径（TC04-8/9/10）', () => {
     expect(registry.inspect(run.runId)?.status).toBe('completed');
   });
 });
+
+describe('重放引用安全门禁与 410 如实提示（工单 12 / ADR-0106）', () => {
+  it('重放时剥离引用原文副本并过滤已删除/失权来源的旧引用载荷', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-kb',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '命中 2 条切片',
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-ok',
+              documentName: '有效文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+              snippet: '不得重发的原文快照',
+            },
+            2: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-gone',
+              documentName: '已删文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+              snippet: '不得重发的已删原文',
+            },
+          },
+        })}\n\n`
+      )
+    );
+    run.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+    run.finalize('completed');
+
+    const getUser = vi.fn(async () => ({ id: 'u1' }));
+    const resume = createAgentResumeHandler({
+      runRegistry: registry,
+      getUser,
+      isSourceActive: (anchor) => anchor.documentId !== 'doc-gone',
+    });
+
+    const response = await resume(resumeRequest(run.runId));
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).not.toContain('不得重发的原文快照');
+    expect(body).not.toContain('doc-gone');
+    expect(body).toContain('doc-ok');
+  });
+
+  it('存在损坏或无法安全剥离的旧运行帧时拒绝原样重放并返回 410 RUN_UNRECOVERABLE', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(new TextEncoder().encode('data: {corrupted-json\n\n'));
+    const { resume } = handlers(registry);
+
+    const response = await resume(resumeRequest(run.runId));
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({
+      code: 'RUN_UNRECOVERABLE',
+      error: '原任务不可恢复，已保留已接收内容，请重新生成',
+    });
+  });
+
+  it('存在非对象损坏 citations 载荷时返回 410 RUN_UNRECOVERABLE', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-bad',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '损坏引用',
+          citations: 'not-an-object',
+        })}\n\n`
+      )
+    );
+    const { resume } = handlers(registry);
+
+    const response = await resume(resumeRequest(run.runId));
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({
+      code: 'RUN_UNRECOVERABLE',
+      error: '原任务不可恢复，已保留已接收内容，请重新生成',
+    });
+  });
+});

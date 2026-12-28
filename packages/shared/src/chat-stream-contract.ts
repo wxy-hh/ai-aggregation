@@ -268,6 +268,14 @@ export type ChatStreamRunAttachedEvent = {
   resumed: boolean;
 };
 
+/** 证据缺口说明（工单 12）：区分“完整交付但部分缺证”与“回答未完成” */
+export interface ChatStreamEvidenceGap {
+  /** 是否存在部分缺证 */
+  partial: boolean;
+  /** 缺失依据的简短中文说明（可选） */
+  missingSummary?: string;
+}
+
 /** 唯一终止事件（ADR-0074）：一次聊天流的结构化完成声明 */
 export type ChatStreamTerminalEvent = {
   type: 'stream_end';
@@ -279,6 +287,8 @@ export type ChatStreamTerminalEvent = {
   error?: string;
   /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
   sourceProof?: HistorySourceProof;
+  /** 证据缺口限制声明（工单 12）：可独立于生成终态存在 */
+  evidenceGap?: ChatStreamEvidenceGap;
 };
 /** 警告事件（不终止流） */
 export type ChatStreamWarningEvent = { type: 'warning'; warning: string };
@@ -532,6 +542,19 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         const proof = parseHistorySourceProof(ev.sourceProof);
         if (proof) {
           terminal.sourceProof = proof;
+        }
+      }
+      if (typeof ev.evidenceGap === 'object' && ev.evidenceGap !== null) {
+        const gap = ev.evidenceGap as Record<string, unknown>;
+        if (typeof gap.partial === 'boolean') {
+          if (gap.missingSummary === undefined) {
+            terminal.evidenceGap = { partial: gap.partial };
+          } else if (typeof gap.missingSummary === 'string') {
+            terminal.evidenceGap = {
+              partial: gap.partial,
+              ...(gap.missingSummary.trim() ? { missingSummary: gap.missingSummary.trim() } : {}),
+            };
+          }
         }
       }
       return terminal;

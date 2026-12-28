@@ -17,6 +17,7 @@
 
 import { z } from 'zod';
 import type { CitationAnchor } from '@repo/shared';
+import type { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { validateMcpToolArguments } from './mcp/schema';
 export { ToolError } from './tool-error';
 
@@ -27,6 +28,10 @@ export interface ToolExecutionContext {
   signal: AbortSignal;
   /** 本次请求的错误追踪 id（日志用） */
   errorId: string;
+  /** 当前工具调用 ID（由执行管道注入，供证据编号登记表关联调用来源，工单 10） */
+  callId?: string;
+  /** 消息级共享证据编号登记表（由 Agent 运行器创建并注入，工单 10） */
+  evidenceRegistry?: MessageEvidenceRegistry;
 }
 
 /** 工具执行结果（服务端内部结构） */

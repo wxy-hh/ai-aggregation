@@ -377,8 +377,9 @@ export function createToolExecutionPipeline(
             };
           }
         } else {
+          const callCtx: ToolExecutionContext = { ...ctx, callId: call.toolCallId };
           outcome = validation.ok
-            ? await runToolWithPolicy(spec, validation.args, ctx, DEFAULT_TOOL_POLICY)
+            ? await runToolWithPolicy(spec, validation.args, callCtx, DEFAULT_TOOL_POLICY)
             : {
                 ok: false,
                 contentForModel: `工具参数不合法：${validation.reason}。请修正参数后重试。`,

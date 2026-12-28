@@ -102,6 +102,7 @@ import { resolveChatStreamUsage } from '../chat-usage';
 import type { StreamCompletionFact, EvaluatorAuditMetadata } from '../types';
 import { summarizeArgs } from '@/lib/agent/tool-policy';
 import { createToolExecutionPipeline } from '@/lib/agent/tool-pipeline';
+import { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { projectDecisionStream, type RawToolCall } from '@/lib/agent/tool-projector';
 import { createChainedMessageSession } from '@/lib/agent/chained-session';
 import { issueApprovalToken } from '@/lib/agent/approval-token';
@@ -397,11 +398,14 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
       // 服务端搜索调用计数，仅观测
       let searchCallsCount = 0;
 
+      // 单次 Agent 运行共享同一消息级证据编号登记表（工单 10）
+      const evidenceRegistry = new MessageEvidenceRegistry();
+
       // 工具执行管道：本请求全部工具治理的唯一归属（去重 / 三重上限 / 连败熔断 /
       // 时间预算 / 合规二道检查 / 重试引导，见 ADR-0008）
       const pipeline = createToolExecutionPipeline({
         registry,
-        ctx: { userId: options.userId, signal, errorId },
+        ctx: { userId: options.userId, signal, errorId, evidenceRegistry },
         limits: {
           maxTotalCalls: effectiveMaxToolCallsTotal,
           maxCallsPerRound: AGENT_MAX_TOOL_CALLS_PER_ROUND,

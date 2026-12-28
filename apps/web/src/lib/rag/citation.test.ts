@@ -167,5 +167,52 @@ describe('RAG 引用溯源与锚点核验 (citation.ts)', () => {
       expect(prompt).toContain('【事实引用与回答指令】');
       expect(prompt).toContain('[^n] 引用编号显式标注出处');
     });
+
+    it('支持 subSegmentIndex 锚点文案与自定义编号映射（数组 index / Map）', () => {
+      const subAnchor: CitationAnchor = {
+        knowledgeBaseId: 'kb-1',
+        documentId: 'doc-sub',
+        documentName: '长文档规范',
+        documentVersion: 3,
+        pageNumber: 7,
+        headingPath: '3.2 细节条款',
+        chunkIndex: 4,
+        subSegmentIndex: 1,
+        subSegmentCount: 3,
+      };
+      expect(formatCitationAnchorText(subAnchor)).toBe(
+        '《长文档规范》(v3) · 第 7 页 · 3.2 细节条款 · 子段 2/3'
+      );
+
+      const promptFromArray = formatRetrievedChunksWithCitations(
+        [{ index: 4, citationAnchor: subAnchor, content: '子段二内容。' }],
+        '细节条款'
+      );
+      expect(promptFromArray).toContain('[^4] 来源：《长文档规范》(v3) · 第 7 页 · 3.2 细节条款 · 子段 2/3');
+      expect(promptFromArray).not.toContain('[^1] 来源：');
+
+      const promptFromMap = formatRetrievedChunksWithCitations(
+        new Map([[7, { citationAnchor: subAnchor, content: '映射子段内容。' }]]),
+        '细节条款'
+      );
+      expect(promptFromMap).toContain('[^7] 来源：《长文档规范》(v3) · 第 7 页 · 3.2 细节条款 · 子段 2/3');
+    });
+
+    it('表格定位字段（工作表、行范围、列范围）展示在锚点文案中', () => {
+      const tableAnchor: CitationAnchor = {
+        documentId: 'doc-tbl',
+        documentName: '销售台账',
+        documentVersion: 2,
+        pageNumber: null,
+        headingPath: null,
+        chunkIndex: 2,
+        sheetName: 'Q4明细',
+        rowRange: '10-18',
+        columnRange: 'A-F',
+      };
+      expect(formatCitationAnchorText(tableAnchor)).toBe(
+        '《销售台账》(v2) · 工作表「Q4明细」 · 行 10-18 · 列 A-F'
+      );
+    });
   });
 });
