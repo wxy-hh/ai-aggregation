@@ -49,6 +49,8 @@ export interface UseKnowledgeLifecycleResult {
   loading: boolean;
   docsLoading: boolean;
   isPolling: boolean;
+  /** 最近一次成功刷新文档列表的时间戳（毫秒） */
+  lastSyncedAt: number | null;
 
   setSelectedKbId: (id: string | null) => void;
   refreshAll: () => Promise<void>;
@@ -71,6 +73,7 @@ export function useKnowledgeLifecycle(
   const [loading, setLoading] = React.useState(true);
   const [documents, setDocuments] = React.useState<DocumentItem[]>([]);
   const [docsLoading, setDocsLoading] = React.useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = React.useState<number | null>(null);
 
   // 竞态保护与同步引用
   const selectedKbIdRef = React.useRef<string | null>(selectedKbId);
@@ -80,14 +83,30 @@ export function useKnowledgeLifecycle(
   activeTabRef.current = activeTab;
 
   const docRequestIdRef = React.useRef(0);
+  const pollTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 安全切换选中知识库
-  const setSelectedKbId = React.useCallback((id: string | null) => {
-    selectedKbIdRef.current = id;
-    setSelectedKbIdState(id);
+  // 清理在途轮询定时器
+  const clearPollTimer = React.useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
   }, []);
 
-  // 加载文档列表（具备请求序号与竞态阻断）
+  // 安全切换选中知识库：递增请求序号并取消旧库轮询定时器，彻底隔离迟到响应
+  const setSelectedKbId = React.useCallback(
+    (id: string | null) => {
+      if (selectedKbIdRef.current !== id) {
+        docRequestIdRef.current += 1;
+        clearPollTimer();
+      }
+      selectedKbIdRef.current = id;
+      setSelectedKbIdState(id);
+    },
+    [clearPollTimer]
+  );
+
+  // 加载文档列表（具备请求序号、竞态阻断与最近成功刷新时间记录）
   const loadDocuments = React.useCallback(
     async (kbId: string, options?: { silent?: boolean }) => {
       const requestId = ++docRequestIdRef.current;
@@ -101,6 +120,7 @@ export function useKnowledgeLifecycle(
           return;
         }
         setDocuments(docs);
+        setLastSyncedAt(Date.now());
       } catch (err) {
         if (docRequestIdRef.current !== requestId || selectedKbIdRef.current !== kbId) {
           return;
@@ -163,7 +183,7 @@ export function useKnowledgeLifecycle(
     }
   }, [selectedKbId, activeTab, loadDocuments]);
 
-  // 受控轻量轮询判定与调度
+  // 受控串行轮询判定与调度：前一次请求结束后才调度下一次 setTimeout，杜绝并发叠发
   const isPolling = shouldPollDocuments({
     selectedKbId,
     activeTab,
@@ -171,17 +191,53 @@ export function useKnowledgeLifecycle(
   });
 
   React.useEffect(() => {
-    if (!isPolling || !selectedKbId) return;
+    if (!isPolling || !selectedKbId) {
+      clearPollTimer();
+      return;
+    }
 
+    let cancelled = false;
     const currentKbId = selectedKbId;
-    const timer = setInterval(() => {
-      loadDocuments(currentKbId, { silent: true });
-    }, pollingIntervalMs);
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      clearPollTimer();
+      pollTimerRef.current = setTimeout(async () => {
+        if (cancelled) return;
+        await loadDocuments(currentKbId, { silent: true });
+        if (!cancelled && selectedKbIdRef.current === currentKbId && activeTabRef.current === 'documents') {
+          scheduleNext();
+        }
+      }, pollingIntervalMs);
+    };
+
+    scheduleNext();
 
     return () => {
-      clearInterval(timer);
+      cancelled = true;
+      clearPollTimer();
     };
-  }, [isPolling, selectedKbId, pollingIntervalMs, loadDocuments]);
+  }, [isPolling, selectedKbId, pollingIntervalMs, loadDocuments, clearPollTimer]);
+
+  // 页面从后台切回可见且处于文档管理视图时，立即静默刷新一次文档列表
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return;
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        activeTabRef.current === 'documents' &&
+        selectedKbIdRef.current
+      ) {
+        void loadDocuments(selectedKbIdRef.current, { silent: true });
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [loadDocuments]);
 
   // 统一由纯规则规划器 (KnowledgeRefreshScope) 驱动定向刷新执行
   const applyRefreshPlan = React.useCallback(
@@ -298,6 +354,7 @@ export function useKnowledgeLifecycle(
     loading,
     docsLoading,
     isPolling,
+    lastSyncedAt,
 
     setSelectedKbId,
     refreshAll,

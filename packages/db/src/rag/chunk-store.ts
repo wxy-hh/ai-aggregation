@@ -18,6 +18,7 @@ import {
   type ChunkInheritanceFacts,
 } from '@repo/shared';
 import { buildMetadataFilterClause, type MetadataFilter } from './metadata-filter';
+import { DispatchLeaseLostError, completeDispatchIntent } from './document-dispatch-store';
 
 /**
  * 文档切片记录自声明类型
@@ -217,6 +218,8 @@ export async function replaceDocumentChunksInTransaction(params: {
   chunks: InsertDocumentChunkInput[];
   metadata?: Record<string, unknown>;
   inheritance?: ChunkInheritanceFacts;
+  /** 可选执行权租约令牌：传入时必须在同一事务内校验并原子推进投递意图为 ready */
+  leaseToken?: string;
 }): Promise<{ chunkCount: number }> {
   const inheritedMetadata = params.inheritance
     ? buildChunkInheritedMetadata(params.inheritance)
@@ -229,6 +232,21 @@ export async function replaceDocumentChunksInTransaction(params: {
     : params.chunks;
 
   return prisma.$transaction(async (tx) => {
+    // 0. 若携带执行权租约令牌，最先原子核对并占用发布权，防止旧执行者删改切片
+    if (params.leaseToken) {
+      const completed = await completeDispatchIntent(
+        {
+          documentId: params.documentId,
+          documentVersion: params.version,
+          leaseToken: params.leaseToken,
+        },
+        tx
+      );
+      if (!completed.updated) {
+        throw new DispatchLeaseLostError(params.documentId, params.version);
+      }
+    }
+
     // 1. 事务内清理该文档的旧版本切片与当前版本（幂等防重）
     await tx.$executeRaw`
       DELETE FROM "document_chunks"

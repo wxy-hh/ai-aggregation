@@ -41,11 +41,19 @@ export {
   type SourceFormat,
   type TimestampedStorageKeyFacts,
 } from './document-storage-layout';
-// 文档生命周期状态纯契约：四态、运行时清单与边界守卫
+// 文档生命周期状态与投递阶段纯契约：四态兼容、五态投递阶段、运行时清单与边界守卫
 export {
   DOCUMENT_STATUSES,
+  DOCUMENT_DELIVERY_STAGES,
   isDocumentStatus,
+  isDocumentDeliveryStage,
+  deriveDocumentDeliveryStage,
+  isDocumentSearchable,
+  isDocumentInFlightStage,
+  formatDocumentDeliveryLabel,
   type DocumentStatus,
+  type DocumentDeliveryStage,
+  type DocumentDeliveryLabelOptions,
 } from './document-status';
 export * from './rag-outline';
 export * from './rag-retrieval';

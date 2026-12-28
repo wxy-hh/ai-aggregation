@@ -729,9 +729,10 @@ model Document {
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
 
-  knowledgeBase   KnowledgeBase   @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
-  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  knowledgeBase   KnowledgeBase            @relation(fields: [knowledgeBaseId], references: [id], onDelete: Cascade)
+  user            User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   chunks          DocumentChunk[]
+  dispatchIntents DocumentDispatchIntent[]
 
   @@index([knowledgeBaseId])
   @@index([userId])
@@ -739,6 +740,39 @@ model Document {
   @@index([userId, contentHash])
   @@index([userId, sourceUrl])
   @@map("documents")
+}
+
+// 文档索引投递意图表（ADR-0108：文档与投递意图同事务提交，确认入队才推进 queued，支撑租约执行权与补投恢复）
+model DocumentDispatchIntent {
+  id              String    @id @default(cuid())
+  userId          String    @map("user_id")
+  knowledgeBaseId String    @map("knowledge_base_id")
+  documentId      String    @map("document_id")
+  documentVersion Int       @map("document_version")
+  channel         String    @default("web_file")
+  requestId       String?   @map("request_id")
+  contentHash     String    @map("content_hash")
+  deliveryStage   String    @default("received") @map("delivery_stage") // "received" | "queued" | "processing" | "ready" | "failed"
+  leaseToken      String?   @map("lease_token")
+  leaseExpiresAt  DateTime? @map("lease_expires_at")
+  attemptCount    Int       @default(0) @map("attempt_count")
+  maxAttempts     Int       @default(3) @map("max_attempts")
+  nextRetryAt     DateTime? @map("next_retry_at")
+  lastError       String?   @map("last_error") @db.Text
+  isFatal         Boolean   @default(false) @map("is_fatal")
+  dispatchedAt    DateTime? @map("dispatched_at")
+  completedAt     DateTime? @map("completed_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  document Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, documentVersion])
+  @@unique([userId, knowledgeBaseId, channel, requestId])
+  @@index([deliveryStage, nextRetryAt])
+  @@index([documentId])
+  @@index([userId])
+  @@map("document_dispatch_intents")
 }
 
 // 文档切片表（稠密向量 + 词法检索，HNSW 索引，版本化唯一约束）

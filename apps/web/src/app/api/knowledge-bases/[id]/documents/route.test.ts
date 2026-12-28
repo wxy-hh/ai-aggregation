@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { buildFileStorageKey } from '@repo/shared';
@@ -16,6 +17,11 @@ const mocks = vi.hoisted(() => {
     docUpdateMany: vi.fn(),
     taskFindUnique: vi.fn(),
     taskCreate: vi.fn(),
+    dispatchCreate: vi.fn(),
+    dispatchFindByKey: vi.fn(),
+    dispatchFindLatestMap: vi.fn(),
+    dispatchMarkQueued: vi.fn(),
+    queueAdd: vi.fn(),
     storageUpload: vi.fn(),
     storageDelete: vi.fn(),
   };
@@ -29,6 +35,12 @@ vi.mock('@/lib/auth/get-current-user', () => ({
     }
     return mocks.currentUser;
   }),
+}));
+
+vi.mock('@repo/queue', () => ({
+  ragIndexQueue: {
+    add: mocks.queueAdd,
+  },
 }));
 
 vi.mock('@repo/db', () => ({
@@ -62,11 +74,18 @@ vi.mock('@repo/db', () => ({
           task: {
             create: mocks.taskCreate,
           },
+          documentDispatchIntent: {
+            create: mocks.dispatchCreate,
+          },
         });
       }
       return Promise.all(callback);
     }),
   },
+  createDispatchIntentInTransaction: mocks.dispatchCreate,
+  findDispatchIntentByRequestKey: mocks.dispatchFindByKey,
+  findLatestDispatchIntentsByDocumentIds: mocks.dispatchFindLatestMap,
+  markDispatchQueued: mocks.dispatchMarkQueued,
 }));
 
 vi.mock('@repo/storage', () => ({
@@ -89,12 +108,35 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       id: 'kb_1',
       userId: 'user_1',
       name: '测试知识库',
+      status: 'active',
     });
     mocks.docCount.mockResolvedValue(0);
     mocks.chunkCount.mockResolvedValue(0);
     mocks.docFindFirst.mockResolvedValue(null);
     mocks.docFindUnique.mockResolvedValue(null);
     mocks.taskFindUnique.mockResolvedValue(null);
+    mocks.dispatchFindByKey.mockResolvedValue(null);
+    mocks.dispatchFindLatestMap.mockResolvedValue(new Map());
+    mocks.dispatchCreate.mockResolvedValue({
+      id: 'intent_1',
+      deliveryStage: 'received',
+      attemptCount: 0,
+      maxAttempts: 3,
+      isFatal: false,
+      nextRetryAt: null,
+    });
+    mocks.dispatchMarkQueued.mockResolvedValue({
+      updated: true,
+      intent: {
+        id: 'intent_1',
+        deliveryStage: 'queued',
+        attemptCount: 0,
+        maxAttempts: 3,
+        isFatal: false,
+        nextRetryAt: null,
+      },
+    });
+    mocks.queueAdd.mockResolvedValue({ id: 'job_1' });
     mocks.storageUpload.mockResolvedValue('http://storage.local/uploaded');
   });
 
@@ -394,6 +436,167 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       // 上传对象与主表持久化使用同一 key，且与共享 file 构造器输出完全一致
       expect(uploadedKey).toBe(expectedKey);
       expect(persisted.storageKey).toBe(expectedKey);
+    });
+
+    it('归档知识库拒绝上传，返回 409 中文提示', async () => {
+      mocks.kbFindUnique.mockResolvedValueOnce({
+        id: 'kb_1',
+        userId: 'user_1',
+        name: '已归档知识库',
+        status: 'archived',
+      });
+
+      const req = createMultipartRequest('hello', 'doc.md', 'text/markdown');
+      const res = await POST(req, routeContext);
+
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('归档');
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+      expect(mocks.docCreate).not.toHaveBeenCalled();
+    });
+
+    it('队列不可用时保持 deliveryStage=received 并返回 202「文档已接收，等待投递」', async () => {
+      mocks.docCreate.mockImplementationOnce(async ({ data }: any) => ({ ...data }));
+      mocks.queueAdd.mockRejectedValueOnce(new Error('Redis 暂不可用'));
+
+      const req = createMultipartRequest('content', 'wait.md', 'text/markdown');
+      const res = await POST(req, routeContext);
+
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.message).toContain('已接收，等待投递');
+      expect(body.data.document.deliveryStage).toBe('received');
+      expect(mocks.dispatchMarkQueued).not.toHaveBeenCalled();
+    });
+
+    it('队列确认入队后推进为 queued 并返回「文档已上传并加入排队」', async () => {
+      mocks.docCreate.mockImplementationOnce(async ({ data }: any) => ({ ...data }));
+
+      const req = createMultipartRequest('content', 'queued.md', 'text/markdown');
+      const res = await POST(req, routeContext);
+
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.message).toBe('文档已上传并加入排队');
+      expect(body.data.document.deliveryStage).toBe('queued');
+      expect(mocks.dispatchCreate).toHaveBeenCalledTimes(1);
+      expect(mocks.dispatchMarkQueued).toHaveBeenCalledTimes(1);
+    });
+
+    it('requestId 幂等核对：contentHash 一致返回已有文档真实阶段；不一致返回 409', async () => {
+      const sameContent = 'same-content-bytes';
+      const sameHash = createHash('sha256').update(sameContent).digest('hex');
+
+      mocks.dispatchFindByKey.mockResolvedValueOnce({
+        id: 'intent_existing',
+        userId: 'user_1',
+        knowledgeBaseId: 'kb_1',
+        channel: 'web_file',
+        requestId: 'req-hash-1',
+        contentHash: sameHash,
+        deliveryStage: 'received',
+        attemptCount: 0,
+        maxAttempts: 3,
+        isFatal: false,
+        nextRetryAt: null,
+        document: {
+          id: 'doc_hash_1',
+          knowledgeBaseId: 'kb_1',
+          userId: 'user_1',
+          name: 'same.md',
+          status: 'pending',
+          version: 1,
+          chunkCount: 0,
+          contentHash: sameHash,
+        },
+      });
+
+      const resSame = await POST(
+        createMultipartRequest(sameContent, 'same.md', 'text/markdown', {
+          requestId: 'req-hash-1',
+        }),
+        routeContext
+      );
+      expect(resSame.status).toBe(202);
+      const bodySame = await resSame.json();
+      expect(bodySame.data.document.id).toBe('doc_hash_1');
+      expect(bodySame.data.document.deliveryStage).toBe('received');
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+      expect(mocks.queueAdd).not.toHaveBeenCalled();
+
+      mocks.dispatchFindByKey.mockResolvedValueOnce({
+        id: 'intent_existing',
+        userId: 'user_1',
+        knowledgeBaseId: 'kb_1',
+        channel: 'web_file',
+        requestId: 'req-hash-1',
+        contentHash: sameHash,
+        deliveryStage: 'queued',
+        document: {
+          id: 'doc_hash_1',
+          contentHash: sameHash,
+        },
+      });
+
+      const resConflict = await POST(
+        createMultipartRequest('different-content', 'same.md', 'text/markdown', {
+          requestId: 'req-hash-1',
+        }),
+        routeContext
+      );
+      expect(resConflict.status).toBe(409);
+      const bodyConflict = await resConflict.json();
+      expect(bodyConflict.success).toBe(false);
+      expect(bodyConflict.error).toContain('冲突');
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+    });
+
+    it('GET 返回投递阶段、重试时间、致命标识与尝试次数', async () => {
+      const retryTime = new Date('2026-12-28T12:30:00.000Z');
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          id: 'doc_p1',
+          name: '重试中.md',
+          status: 'pending',
+          version: 1,
+          chunkCount: 0,
+          deletedAt: null,
+          createdAt: new Date(),
+        },
+      ]);
+      mocks.dispatchFindLatestMap.mockResolvedValueOnce(
+        new Map([
+          [
+            'doc_p1',
+            {
+              id: 'intent_p1',
+              documentId: 'doc_p1',
+              documentVersion: 1,
+              deliveryStage: 'queued',
+              nextRetryAt: retryTime,
+              isFatal: false,
+              attemptCount: 1,
+              maxAttempts: 3,
+            },
+          ],
+        ])
+      );
+
+      const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents');
+      const res = await GET(req, routeContext);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data.documents[0]).toMatchObject({
+        id: 'doc_p1',
+        deliveryStage: 'queued',
+        nextRetryAt: retryTime.toISOString(),
+        isFatal: false,
+        attemptCount: 1,
+        maxAttempts: 3,
+        searchable: false,
+      });
     });
   });
 

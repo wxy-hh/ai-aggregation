@@ -1,13 +1,20 @@
 /**
  * 知识库工作区生命周期纯函数规则集 (KnowledgeLifecycleRules)
- * 对应 ARCH-CK-06 / TC01
+ * 对应 ARCH-CK-06 / TC01 / ADR-0108
  */
+
+import {
+  deriveDocumentDeliveryStage,
+  isDocumentInFlightStage,
+  type DocumentDeliveryStage,
+} from '@repo/shared';
 
 export type DocumentProcessingStatus = 'pending' | 'processing' | 'ready' | 'failed';
 
 export interface DocumentStatusLike {
   id: string;
   status: DocumentProcessingStatus;
+  deliveryStage?: DocumentDeliveryStage;
 }
 
 export interface KnowledgeBaseLike {
@@ -28,6 +35,12 @@ export interface DocumentItem {
   id: string;
   name: string;
   status: DocumentProcessingStatus;
+  deliveryStage?: DocumentDeliveryStage;
+  nextRetryAt?: string | null;
+  isFatal?: boolean;
+  attemptCount?: number;
+  maxAttempts?: number;
+  searchable?: boolean;
   version: number;
   chunkCount: number;
   errorMessage: string | null;
@@ -60,15 +73,16 @@ export function resolveSelectedKbId(
 
 /**
  * 文档终态判定 (isAllDocumentsTerminal)
- * 文档列表中所有项均为 ready 或 failed 时返回 true；空列表视为终态。
+ * 文档列表中所有项的投递阶段均为 ready 或 failed 时返回 true；空列表视为终态。
  */
 export function isAllDocumentsTerminal(documents: DocumentStatusLike[]): boolean {
   if (!documents || documents.length === 0) {
     return true;
   }
-  return documents.every(
-    (doc) => doc.status === 'ready' || doc.status === 'failed'
-  );
+  return documents.every((doc) => {
+    const stage = deriveDocumentDeliveryStage(doc.status, doc.deliveryStage);
+    return !isDocumentInFlightStage(stage);
+  });
 }
 
 /**

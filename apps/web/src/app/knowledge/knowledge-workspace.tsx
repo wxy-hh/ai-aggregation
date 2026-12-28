@@ -44,6 +44,10 @@ import {
   type DocumentItem,
 } from './_lib/knowledge-lifecycle-rules';
 import {
+  deriveDocumentDeliveryStage,
+  formatDocumentDeliveryLabel,
+} from '@repo/shared';
+import {
   BookOpen,
   Plus,
   FileText,
@@ -155,6 +159,7 @@ export function KnowledgeWorkspace() {
     documents,
     loading,
     docsLoading,
+    lastSyncedAt,
     setSelectedKbId,
     refreshAll,
     refreshCurrentDocs,
@@ -316,8 +321,9 @@ export function KnowledgeWorkspace() {
 
     for (const doc of documents) {
       totalChunks += doc.chunkCount || 0;
-      if (doc.status === 'ready') readyCount += 1;
-      else if (doc.status === 'failed') failedCount += 1;
+      const stage = deriveDocumentDeliveryStage(doc.status, doc.deliveryStage);
+      if (stage === 'ready') readyCount += 1;
+      else if (stage === 'failed') failedCount += 1;
       else processingCount += 1;
     }
 
@@ -641,28 +647,66 @@ export function KnowledgeWorkspace() {
     }
   };
 
-  const renderStatusPill = (status: DocumentItem['status']) => {
-    if (status === 'ready') {
+  /** 格式化下次重试时间或最近成功刷新时间（本地时分秒） */
+  const formatClockTime = (value: string | number | null | undefined) => {
+    if (value == null) return null;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return null;
+    return date.toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+  };
+
+  /** 渲染五态文档投递状态胶囊（严格区分已接收等待投递、已排队/等待重试、处理中、已可检索、失败/文件异常） */
+  const renderStatusPill = (doc: DocumentItem) => {
+    const stage = deriveDocumentDeliveryStage(doc.status, doc.deliveryStage);
+    const label = formatDocumentDeliveryLabel(stage, {
+      isFatal: doc.isFatal,
+      attemptCount: doc.attemptCount,
+      maxAttempts: doc.maxAttempts,
+      nextRetryAt: doc.nextRetryAt,
+    });
+    if (stage === 'ready') {
       return (
         <span className="kb-status-ready inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shrink-0">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          <span>就绪</span>
+          <span>{label}</span>
         </span>
       );
     }
-    if (status === 'failed') {
+    if (stage === 'failed') {
       return (
         <span className="kb-status-failed inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shrink-0">
           <span className="h-1.5 w-1.5 rounded-full bg-red-500" />
-          <span>失败</span>
+          <span>{label}</span>
         </span>
       );
     }
     return (
       <span className="kb-status-processing inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold shrink-0">
-        <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
-        <span>索引中</span>
+        <span
+          className={`h-1.5 w-1.5 rounded-full bg-amber-500 ${
+            stage === 'processing' ? 'animate-pulse' : ''
+          }`}
+        />
+        <span>{label}</span>
       </span>
+    );
+  };
+
+  /** 渲染投递重试时间提示（不依赖 hover，移动端自动换行） */
+  const renderRetryHint = (doc: DocumentItem) => {
+    const stage = deriveDocumentDeliveryStage(doc.status, doc.deliveryStage);
+    if (stage !== 'queued' || !doc.nextRetryAt) return null;
+    const retryClock = formatClockTime(doc.nextRetryAt);
+    if (!retryClock) return null;
+    return (
+      <p className="mt-1 text-[11px] tabular-nums text-muted-foreground">
+        下次重试 {retryClock}（第 {(doc.attemptCount ?? 0) + 1}/{doc.maxAttempts ?? 3} 次）
+      </p>
     );
   };
 
@@ -1030,6 +1074,12 @@ export function KnowledgeWorkspace() {
                           ))}
                         </div>
 
+                        {lastSyncedAt && (
+                          <span className="text-[11px] tabular-nums text-muted-foreground shrink-0">
+                            最近刷新 {formatClockTime(lastSyncedAt)}
+                          </span>
+                        )}
+
                         {/* 列表 / 卡片视图切换（中大屏展示，移动端统一自适应卡片流） */}
                         <div
                           className="hidden items-center rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] p-0.5 md:inline-flex"
@@ -1255,6 +1305,7 @@ export function KnowledgeWorkspace() {
                                           )}
                                         </div>
                                       )}
+                                      {renderRetryHint(doc)}
                                       {doc.errorMessage && (
                                         <button
                                           type="button"
@@ -1271,7 +1322,7 @@ export function KnowledgeWorkspace() {
 
                                   {/* 移动端右上角状态胶囊 */}
                                   <div className="md:hidden shrink-0">
-                                    {renderStatusPill(doc.status)}
+                                    {renderStatusPill(doc)}
                                   </div>
                                 </div>
 
@@ -1282,7 +1333,7 @@ export function KnowledgeWorkspace() {
 
                                 {/* 列 3：状态胶囊（桌面端独立列） */}
                                 <div className="hidden md:block">
-                                  {renderStatusPill(doc.status)}
+                                  {renderStatusPill(doc)}
                                 </div>
 
                                 {/* 列 4：移动端底部元信息 + 触区 >= 44px 操作按钮 */}
@@ -1369,7 +1420,7 @@ export function KnowledgeWorkspace() {
                                         {fmt.label}
                                       </Badge>
                                     </div>
-                                    {renderStatusPill(doc.status)}
+                                    {renderStatusPill(doc)}
                                   </div>
 
                                   <div
@@ -1378,6 +1429,8 @@ export function KnowledgeWorkspace() {
                                   >
                                     {doc.name}
                                   </div>
+
+                                  {renderRetryHint(doc)}
 
                                   {doc.errorMessage ? (
                                     <button

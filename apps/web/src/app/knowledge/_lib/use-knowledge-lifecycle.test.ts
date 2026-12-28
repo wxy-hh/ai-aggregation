@@ -845,4 +845,127 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       expect(retrievalResult.current.docsLoading).toBe(false);
     });
   });
+
+  describe('TC05: 串行轮询、切回刷新、最近成功刷新时间与切库隔离', () => {
+    it('串行 setTimeout 轮询：前一次慢请求未结束时不并发叠发下一次请求', async () => {
+      let callCount = 0;
+      let resolveSecond!: (docs: DocumentItem[]) => void;
+
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation(() => {
+          callCount += 1;
+          if (callCount === 1) {
+            return Promise.resolve([{ ...mockDocProcessing, deliveryStage: 'queued' as const }]);
+          }
+          return new Promise<DocumentItem[]>((resolve) => {
+            resolveSecond = resolve;
+          });
+        }),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', pollingIntervalMs: 3000, client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(callCount).toBe(1);
+      expect(typeof result.current.lastSyncedAt).toBe('number');
+
+      // 推进 3000ms，发起第 2 次慢请求（暂不 resolve）
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+        await Promise.resolve();
+      });
+      expect(callCount).toBe(2);
+
+      // 再次推进 9000ms，因为第 2 次请求未结束，绝不允许重叠发起第 3 次
+      await act(async () => {
+        vi.advanceTimersByTime(9000);
+        await Promise.resolve();
+      });
+      expect(callCount).toBe(2);
+
+      // 慢请求完成后，再推进 3000ms 才会调度第 3 次
+      await act(async () => {
+        resolveSecond([{ ...mockDocProcessing, deliveryStage: 'processing' }]);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+        await Promise.resolve();
+      });
+      expect(callCount).toBe(3);
+    });
+
+    it('页面切回可见且处于 documents 视图时立即刷新并更新 lastSyncedAt', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocReady]),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(client.fetchDocuments).toHaveBeenCalledTimes(1);
+      const firstSyncedAt = result.current.lastSyncedAt;
+      expect(firstSyncedAt).not.toBeNull();
+
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: 'visible',
+        });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await Promise.resolve();
+      });
+
+      expect(client.fetchDocuments).toHaveBeenCalledTimes(2);
+      expect((result.current.lastSyncedAt ?? 0) >= (firstSyncedAt ?? 0)).toBe(true);
+    });
+
+    it('切换知识库取消旧定时器并拦截旧库迟到响应', async () => {
+      let resolveOld!: (docs: DocumentItem[]) => void;
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockImplementation((kbId) => {
+          if (kbId === 'kb-1') {
+            return new Promise<DocumentItem[]>((resolve) => {
+              resolveOld = resolve;
+            });
+          }
+          return Promise.resolve([{ ...mockDocReady, id: 'doc-kb2', name: '新库文档.md' }]);
+        }),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // 立刻切到 kb-2
+      await act(async () => {
+        result.current.setSelectedKbId('kb-2');
+        await Promise.resolve();
+      });
+      expect(result.current.documents.map((d) => d.id)).toEqual(['doc-kb2']);
+
+      // 旧库迟到返回，不得混入当前库列表
+      await act(async () => {
+        resolveOld([{ ...mockDocProcessing, id: 'doc-kb1-stale', name: '旧库文档.md' }]);
+        await Promise.resolve();
+      });
+      expect(result.current.documents.map((d) => d.id)).toEqual(['doc-kb2']);
+    });
+  });
 });

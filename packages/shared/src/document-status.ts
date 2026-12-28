@@ -1,8 +1,9 @@
 /**
- * 文档生命周期状态纯契约 (ADR-0053, C7)
+ * 文档生命周期状态与投递阶段纯契约 (ADR-0053, C7 / ADR-0108)
  *
- * 只描述 Document.status 的四个合法写入值；数据库列本身是字符串，
- * 读取侧必须经 isDocumentStatus 收窄后再进入领域逻辑，不得用类型断言绕过。
+ * 1. 保留 Document.status 四态向后兼容（pending / processing / ready / failed）；
+ * 2. 新增 DocumentDeliveryStage 五态投递阶段（received / queued / processing / ready / failed），
+ *    区分「已接收，等待投递」与「已排队」，确保确认入队前不显示「已排队」、构建完成前不显示「已可检索」。
  */
 
 /** 文档生命周期四态，顺序与状态机推进一致 */
@@ -13,4 +14,92 @@ export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
 /** 运行时收窄：只有四态字符串才进入领域逻辑 */
 export function isDocumentStatus(value: unknown): value is DocumentStatus {
   return typeof value === 'string' && (DOCUMENT_STATUSES as readonly string[]).includes(value);
+}
+
+/** 文档投递阶段五态，顺序与接收 -> 排队 -> 处理 -> 就绪/失败一致 */
+export const DOCUMENT_DELIVERY_STAGES = [
+  'received',
+  'queued',
+  'processing',
+  'ready',
+  'failed',
+] as const;
+
+export type DocumentDeliveryStage = (typeof DOCUMENT_DELIVERY_STAGES)[number];
+
+/** 运行时收窄：只有五态投递阶段字符串才被视为合法 */
+export function isDocumentDeliveryStage(value: unknown): value is DocumentDeliveryStage {
+  return (
+    typeof value === 'string' &&
+    (DOCUMENT_DELIVERY_STAGES as readonly string[]).includes(value)
+  );
+}
+
+/**
+ * 综合 Document.status 与关联投递意图阶段，派生对外展示与判断使用的投递阶段。
+ * 规则：若提供了合法的 intentStage 则以其为准；否则按旧四态向后兼容映射，未知值回退为 received。
+ */
+export function deriveDocumentDeliveryStage(
+  status: string,
+  intentStage?: string | null
+): DocumentDeliveryStage {
+  if (isDocumentDeliveryStage(intentStage)) {
+    return intentStage;
+  }
+  switch (status) {
+    case 'ready':
+      return 'ready';
+    case 'processing':
+      return 'processing';
+    case 'failed':
+      return 'failed';
+    case 'pending':
+    default:
+      return 'received';
+  }
+}
+
+/** 仅当投递阶段为 ready 时才允许对外声明「已可检索」 */
+export function isDocumentSearchable(stage: DocumentDeliveryStage): boolean {
+  return stage === 'ready';
+}
+
+/** 是否为需要持续轮询的非终态在途阶段 */
+export function isDocumentInFlightStage(stage: DocumentDeliveryStage): boolean {
+  return stage === 'received' || stage === 'queued' || stage === 'processing';
+}
+
+export interface DocumentDeliveryLabelOptions {
+  /** 是否为不可重试的致命文件错误（坏文件、不支持格式、空内容等） */
+  isFatal?: boolean;
+  /** 已经历的尝试次数 */
+  attemptCount?: number;
+  /** 最大尝试次数 */
+  maxAttempts?: number;
+  /** 下一次计划重试时间（ISO 字符串或 Date） */
+  nextRetryAt?: string | Date | null;
+}
+
+/**
+ * 格式化文档投递阶段的简体中文用户文案。
+ */
+export function formatDocumentDeliveryLabel(
+  stage: DocumentDeliveryStage,
+  opts?: DocumentDeliveryLabelOptions
+): string {
+  switch (stage) {
+    case 'received':
+      return '已接收，等待投递';
+    case 'queued':
+      if (opts?.nextRetryAt && (opts.attemptCount ?? 0) > 0) {
+        return '等待重试';
+      }
+      return '已排队';
+    case 'processing':
+      return '处理中';
+    case 'ready':
+      return '已可检索';
+    case 'failed':
+      return opts?.isFatal ? '文件异常，请修复' : '处理失败';
+  }
 }

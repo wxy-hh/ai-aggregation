@@ -1,32 +1,88 @@
 /**
- * 知识库文档列表、上传与批量软删除路由（工单 04 / 知识检索 RAG）
+ * 知识库文档列表、上传与批量软删除路由（工单 04 / 知识检索 RAG / ADR-0108）
  *
  * 接口契约：
- * - GET    /api/knowledge-bases/[id]/documents：获取指定知识库的未删除文档列表
+ * - GET    /api/knowledge-bases/[id]/documents：获取指定知识库的未删除文档列表及投递阶段
  * - POST   /api/knowledge-bases/[id]/documents：向知识库上传文档（multipart/form-data）
  *   - 仅支持 PDF/Markdown/TXT，超限与非法文件立即拒绝且 DB/Storage 零残留
+ *   - 已归档知识库拒绝写入（409）
  *   - 配额检查（50 文档/20000 切片）超限返回 429
  *   - 对象存储 key 由 @repo/shared 的 buildFileStorageKey 统一构造：docs/{userId}/{documentId}/v{version}/{filename}
- *   - 幂等性：相同 userId+requestId 不产生重复行
- *   - 同文档重上传：version+1 且状态置为 pending
- *   - DB 行 status=pending 即返回 202
+ *   - 幂等性：携带 requestId 时核对 (userId, kbId, channel, requestId) 与 SHA-256 contentHash，一致返回已有状态，不同返回 409
+ *   - 同事务写入 Document(status=pending, contentHash) 与 DocumentDispatchIntent(deliveryStage=received)
+ *   - 队列确认入队后推进为 queued；队列异常保持 received 并返回 202「文档已接收，等待投递」
  * - DELETE /api/knowledge-bases/[id]/documents：批量软删除文档（请求体 { documentIds: string[] }，单次上限 100 篇）
  */
 
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { prisma } from '@repo/db';
+import {
+  prisma,
+  createDispatchIntentInTransaction,
+  findDispatchIntentByRequestKey,
+  findLatestDispatchIntentsByDocumentIds,
+  markDispatchQueued,
+} from '@repo/db';
 import {
   RAG_CAPACITY_LIMITS,
   RAG_CAPACITY_ERROR_MESSAGES,
   buildFileStorageKey,
   validateRagDocument,
+  deriveDocumentDeliveryStage,
+  isDocumentSearchable,
 } from '@repo/shared';
 import { createStorageProvider } from '@repo/storage';
 import { ragIndexQueue } from '@repo/queue';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
-import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
+import {
+  ApiError,
+  ErrorCode,
+  createErrorResponse,
+  createSuccessResponse,
+  handleAuthError,
+} from '@/lib/api/responses';
 import { reclaimDocumentStorageAssets } from '@/lib/rag/storage-reclaim';
+
+/**
+ * 规范化文档对外响应结构，附加投递阶段与可检索标志。
+ */
+function attachDeliveryFields<
+  T extends {
+    id: string;
+    status: string;
+    version?: number;
+  },
+>(
+  doc: T,
+  intent?: {
+    documentVersion?: number;
+    deliveryStage?: string | null;
+    nextRetryAt?: Date | string | null;
+    isFatal?: boolean;
+    attemptCount?: number;
+    maxAttempts?: number;
+  } | null
+) {
+  const matchedIntent =
+    intent && (intent.documentVersion == null || doc.version == null || intent.documentVersion === doc.version)
+      ? intent
+      : null;
+  const deliveryStage = deriveDocumentDeliveryStage(doc.status, matchedIntent?.deliveryStage);
+  const nextRetryAtValue = matchedIntent?.nextRetryAt;
+  return {
+    ...doc,
+    deliveryStage,
+    nextRetryAt:
+      nextRetryAtValue instanceof Date
+        ? nextRetryAtValue.toISOString()
+        : nextRetryAtValue ?? null,
+    isFatal: matchedIntent?.isFatal ?? false,
+    attemptCount: matchedIntent?.attemptCount ?? 0,
+    maxAttempts: matchedIntent?.maxAttempts ?? 3,
+    searchable: isDocumentSearchable(deliveryStage),
+  };
+}
 
 /**
  * 修复部分环境（如 Node.js / multipart 解析器）对 UTF-8 文件名的 latin1 误解码
@@ -74,7 +130,14 @@ export async function GET(req: NextRequest, context: RouteContext) {
       orderBy: { createdAt: 'desc' },
     });
 
-    return createSuccessResponse({ documents });
+    const intentMap = await findLatestDispatchIntentsByDocumentIds(
+      documents.map((doc) => doc.id)
+    );
+    const enrichedDocuments = documents.map((doc) =>
+      attachDeliveryFields(doc, intentMap.get(doc.id))
+    );
+
+    return createSuccessResponse({ documents: enrichedDocuments });
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);
@@ -99,6 +162,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     if (!kb || kb.userId !== user.id) {
       return ApiError.notFound('知识库不存在');
+    }
+
+    if (kb.status === 'archived') {
+      return createErrorResponse(
+        '该知识库已归档，暂停写入新文档',
+        ErrorCode.INVALID_REQUEST,
+        409
+      );
     }
 
     // 2. 解析 multipart/form-data
@@ -140,8 +211,36 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const safeFileName = validation.safeName;
 
-    // 4. 幂等检查（userId + requestId）：若已处理过直接返回已有文档
+    // 读取文件内容并计算 SHA-256 指纹，供幂等冲突检测与投递意图落库使用
+    const buffer = Buffer.from(await file.arrayBuffer());
+    const contentHash = createHash('sha256').update(buffer).digest('hex');
+
+    // 4. 幂等检查：优先核对 DocumentDispatchIntent（校验 contentHash），兼容旧 Task
     if (requestId) {
+      const existingIntent = await findDispatchIntentByRequestKey({
+        userId: user.id,
+        knowledgeBaseId,
+        channel: 'web_file',
+        requestId,
+      });
+
+      if (existingIntent) {
+        if (existingIntent.contentHash !== contentHash) {
+          return createErrorResponse(
+            '相同请求标识对应的文件内容不一致，存在幂等冲突，请使用新的请求标识重新上传',
+            ErrorCode.INVALID_REQUEST,
+            409
+          );
+        }
+        return createSuccessResponse(
+          {
+            document: attachDeliveryFields(existingIntent.document, existingIntent),
+          },
+          '文档已接收（幂等）',
+          202
+        );
+      }
+
       const existingTask = await prisma.task.findUnique({
         where: {
           userId_requestId: {
@@ -158,7 +257,11 @@ export async function POST(req: NextRequest, context: RouteContext) {
             where: { id: docId },
           });
           if (doc) {
-            return createSuccessResponse({ document: doc }, '文档已接收（幂等）', 202);
+            return createSuccessResponse(
+              { document: attachDeliveryFields(doc) },
+              '文档已接收（幂等）',
+              202
+            );
           }
         }
       }
@@ -228,12 +331,11 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
 
     // 9. 将文件写入对象存储
-    const buffer = Buffer.from(await file.arrayBuffer());
     const storage = createStorageProvider();
     await storage.upload(storageKey, buffer, fileType || 'application/octet-stream');
 
-    // 10. 数据库事务落库：写 Document + 若有 requestId 写 Task 记录
-    const document = await prisma.$transaction(async (tx) => {
+    // 10. 数据库事务落库：同事务写 Document(pending, contentHash) + DocumentDispatchIntent(received) + 兼容 Task
+    const { document, dispatchIntent } = await prisma.$transaction(async (tx) => {
       let doc;
       if (existingDoc) {
         doc = await tx.document.update({
@@ -243,6 +345,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
             storageKey,
             status: 'pending',
             version: targetVersion,
+            contentHash,
             errorMessage: null,
           },
         });
@@ -257,9 +360,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
             status: 'pending',
             version: 1,
             chunkCount: 0,
+            contentHash,
           },
         });
       }
+
+      const intent = await createDispatchIntentInTransaction(tx, {
+        userId: user.id,
+        knowledgeBaseId,
+        documentId: doc.id,
+        documentVersion: doc.version,
+        channel: 'web_file',
+        requestId,
+        contentHash,
+      });
 
       if (requestId) {
         await tx.task.create({
@@ -277,10 +391,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
         });
       }
 
-      return doc;
+      return { document: doc, dispatchIntent: intent };
     });
 
-    // 11. 将新文档或重传文档投递至 rag-index 索引队列进行异步解析切片与向量化
+    // 11. 事务提交后再投递至 rag-index 索引队列：仅确认入队成功才推进 queued
+    let finalIntent = dispatchIntent;
+    let queuedConfirmed = false;
     try {
       await ragIndexQueue.add(
         'index-document',
@@ -301,15 +417,23 @@ export async function POST(req: NextRequest, context: RouteContext) {
           },
         }
       );
+      const queuedRes = await markDispatchQueued({
+        documentId: document.id,
+        documentVersion: document.version,
+      });
+      if (queuedRes.intent) {
+        finalIntent = queuedRes.intent;
+      }
+      queuedConfirmed = true;
     } catch (queueError) {
       console.error('[knowledge-bases/documents] 派发 rag-index 队列任务失败:', queueError);
-      // 队列故障不阻断上传 202 响应，后台有补发或重试机制
+      // 队列故障时保持 deliveryStage = 'received'，由后台补投扫描器恢复投递
     }
 
-    // 12. 返回 202，状态 pending 为当前阶段的正确终态
+    // 12. 返回 202，明确区分「已上传并加入排队」与「已接收，等待投递」
     return createSuccessResponse(
-      { document },
-      '文档上传成功，已加入排队队列',
+      { document: attachDeliveryFields(document, finalIntent) },
+      queuedConfirmed ? '文档已上传并加入排队' : '文档已接收，等待投递',
       202
     );
   } catch (error) {

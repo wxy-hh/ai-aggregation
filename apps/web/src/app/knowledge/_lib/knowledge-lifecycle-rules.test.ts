@@ -61,6 +61,30 @@ describe('knowledge-lifecycle-rules (TC01)', () => {
     it('空列表判定为终态', () => {
       expect(isAllDocumentsTerminal([])).toBe(true);
     });
+
+    it('deliveryStage 为 received / queued / processing 时判定为非终态，ready / failed 为终态', () => {
+      expect(
+        isAllDocumentsTerminal([
+          { id: 'd-1', status: 'pending', deliveryStage: 'received' },
+        ])
+      ).toBe(false);
+      expect(
+        isAllDocumentsTerminal([
+          { id: 'd-2', status: 'pending', deliveryStage: 'queued' },
+        ])
+      ).toBe(false);
+      expect(
+        isAllDocumentsTerminal([
+          { id: 'd-3', status: 'processing', deliveryStage: 'processing' },
+        ])
+      ).toBe(false);
+      expect(
+        isAllDocumentsTerminal([
+          { id: 'd-4', status: 'pending', deliveryStage: 'ready' },
+          { id: 'd-5', status: 'pending', deliveryStage: 'failed' },
+        ])
+      ).toBe(true);
+    });
   });
 
   describe('shouldPollDocuments', () => {

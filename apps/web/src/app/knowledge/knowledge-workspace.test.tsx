@@ -160,6 +160,7 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       loading: false,
       docsLoading: false,
       isPolling: false,
+      lastSyncedAt: null,
       setSelectedKbId: vi.fn(),
       refreshAll: vi.fn(),
       refreshCurrentDocs: vi.fn(),
@@ -795,5 +796,59 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
       expect(screen.getByTestId('mock-preview-drawer')).toHaveAttribute('data-open', 'true');
     });
     expect(window.location.search).toBe('');
+  });
+
+  it('清晰展示五态投递阶段、下次重试时间、坏文件修复提示与最近成功刷新时间', () => {
+    const receivedDoc: DocumentItem = {
+      id: 'doc-received',
+      name: '等待投递.pdf',
+      status: 'pending',
+      deliveryStage: 'received',
+      version: 1,
+      chunkCount: 0,
+      errorMessage: null,
+      createdAt: '2026-12-28T10:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    };
+    const retryingDoc: DocumentItem = {
+      id: 'doc-retry',
+      name: '暂时故障.md',
+      status: 'pending',
+      deliveryStage: 'queued',
+      attemptCount: 1,
+      maxAttempts: 3,
+      nextRetryAt: '2026-12-28T12:30:00.000Z',
+      version: 1,
+      chunkCount: 0,
+      errorMessage: '向量化接口 503',
+      createdAt: '2026-12-28T10:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    };
+    const fatalDoc: DocumentItem = {
+      id: 'doc-fatal',
+      name: '损坏文件.pdf',
+      status: 'failed',
+      deliveryStage: 'failed',
+      isFatal: true,
+      version: 1,
+      chunkCount: 0,
+      errorMessage: 'PDF 文件损坏，请重新导出后上传',
+      createdAt: '2026-12-28T10:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    };
+
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [receivedDoc, retryingDoc, fatalDoc],
+      lastSyncedAt: new Date('2026-12-28T12:00:05.000Z').getTime(),
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    expect(screen.getAllByText('已接收，等待投递').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('等待重试').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/下次重试/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('文件异常，请修复').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/最近刷新/)).toBeInTheDocument();
   });
 });

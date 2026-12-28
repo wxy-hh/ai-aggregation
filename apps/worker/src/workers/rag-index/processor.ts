@@ -12,7 +12,13 @@
  */
 
 import { logger } from '@repo/logger';
-import { prisma, replaceDocumentChunksInTransaction } from '@repo/db';
+import {
+  prisma,
+  replaceDocumentChunksInTransaction,
+  claimDispatchExecution,
+  recordDispatchFailure,
+  DispatchLeaseLostError,
+} from '@repo/db';
 import { createStorageProvider, StorageProvider } from '@repo/storage';
 import { embedTexts } from '@repo/text';
 import {
@@ -45,6 +51,10 @@ export interface ProcessRagIndexDependencies {
   useStoredMarkdown?: boolean;
   /** 是否在 Worker 抓取 URL 时顺带转存高防盗链配图；注入自定义 guardedFetchFn 时默认关闭以保护离线单测 */
   enableImageMirror?: boolean;
+  /** 可选租约领取函数（用于投递执行权并发保护与单测注入） */
+  claimDispatchFn?: typeof claimDispatchExecution;
+  /** 可选故障分级记录函数（用于致命错误与暂时故障指数退避管理） */
+  recordDispatchFailureFn?: typeof recordDispatchFailure;
 }
 
 export interface ProcessRagIndexResult {
@@ -215,6 +225,100 @@ export async function processRagIndexJob(
     };
   }
 
+  // 1.1 领取当前文档版本的执行权（租约令牌 leaseToken）
+  // 兼容未提供 documentDispatchIntent 的旧单测桩对象；真实数据库及显式注入桩始终执行租约校验
+  const hasDispatchSupport =
+    Boolean(deps.claimDispatchFn) ||
+    !deps.prismaClient ||
+    typeof (db as { documentDispatchIntent?: unknown }).documentDispatchIntent === 'object';
+  const claimDispatch = deps.claimDispatchFn ?? claimDispatchExecution;
+  const recordFailure =
+    deps.recordDispatchFailureFn ??
+    (hasDispatchSupport ? recordDispatchFailure : undefined);
+
+  let leaseToken: string | undefined;
+  if (hasDispatchSupport) {
+    const claim = await claimDispatch(
+      {
+        documentId,
+        documentVersion: version,
+      },
+      db
+    );
+    if (claim.status === 'already_ready') {
+      logger.info('投递意图已就绪，跳过重复处理', { documentId, version });
+      return {
+        success: true,
+        documentId,
+        version,
+        chunkCount: (doc as { chunkCount?: number }).chunkCount ?? 0,
+      };
+    }
+    if (claim.status === 'busy') {
+      logger.info('投递意图正由其他活跃执行者处理，本次跳过', { documentId, version });
+      return {
+        success: false,
+        documentId,
+        version,
+        chunkCount: 0,
+        errorMessage: '任务正在由其他执行者处理',
+      };
+    }
+    if (claim.status === 'fatal_failed') {
+      logger.info('投递意图已标记为致命文件错误，不再重试', { documentId, version });
+      return {
+        success: false,
+        documentId,
+        version,
+        chunkCount: 0,
+        errorMessage: claim.intent.lastError || '文件异常，请修复后重新上传',
+        isFatal: true,
+      };
+    }
+    if (claim.status === 'exhausted_failed') {
+      logger.info('投递意图重试次数已耗尽，不再执行', { documentId, version });
+      return {
+        success: false,
+        documentId,
+        version,
+        chunkCount: 0,
+        errorMessage: claim.intent.lastError || '处理重试次数已耗尽',
+      };
+    }
+    if (claim.status === 'claimed') {
+      leaseToken = claim.leaseToken;
+    }
+  }
+
+  /**
+   * 统一记录索引失败：持有租约时走分级记录器（致命错误立即 failed，暂时故障退避重试且未耗尽不置 failed）；
+   * 存量无意图文档保持兼容直接更新文档状态。
+   */
+  const recordIndexedFailure = async (errorMessage: string, isFatal: boolean) => {
+    if (leaseToken && recordFailure) {
+      try {
+        await recordFailure(
+          {
+            documentId,
+            documentVersion: version,
+            leaseToken,
+            errorMessage,
+            isFatal,
+          },
+          db
+        );
+      } catch (recordErr) {
+        logger.warn('记录投递意图失败状态异常，保留原始异常路径', {
+          documentId,
+          version,
+          error: recordErr instanceof Error ? recordErr.message : String(recordErr),
+        });
+      }
+      return;
+    }
+    await safeMarkDocumentFailed(db, documentId, errorMessage);
+  };
+
   // 2. 派生源格式：Document.sourceType 优先，jobData.sourceType 兼容旧任务回退，最后按 file-like 处理。
   //    必须使用任务自带的 storageKey（与实际下载 buffer 同源），不得使用可能已指向重传新版本的 document.storageKey。
   const sourceType = doc.sourceType || jobData.sourceType || 'file';
@@ -253,13 +357,7 @@ export async function processRagIndexJob(
       } catch (err) {
         if (err instanceof SsrfSecurityError) {
           logger.error('RAG 外链抓取触发 SSRF 防御拦截', err, { documentId, targetUrl });
-          await db.document.update({
-            where: { id: documentId },
-            data: {
-              status: 'failed',
-              errorMessage: `安全拦截: ${err.message}`,
-            },
-          });
+          await recordIndexedFailure(`安全拦截: ${err.message}`, true);
           return {
             success: false,
             documentId,
@@ -274,13 +372,7 @@ export async function processRagIndexJob(
             err.status === 404 || err.status === 403 || err.status === 410;
           const errorMsg = err.message;
           logger.error(errorMsg, undefined, { documentId, targetUrl, status: err.status });
-          await db.document.update({
-            where: { id: documentId },
-            data: {
-              status: 'failed',
-              errorMessage: errorMsg,
-            },
-          });
+          await recordIndexedFailure(errorMsg, isFatalStatus);
           return {
             success: false,
             documentId,
@@ -417,7 +509,7 @@ export async function processRagIndexJob(
         fileName,
       });
 
-      await safeMarkDocumentFailed(db, documentId, error.message);
+      await recordIndexedFailure(error.message, true);
 
       return {
         success: false,
@@ -429,11 +521,11 @@ export async function processRagIndexJob(
       };
     }
 
-    // 下载失败或其他未知异常：记录状态并向外抛出交由 BullMQ 重试
+    // 下载失败或其他未知异常：按分级策略记录状态并向外抛出交由队列重试
     const errorMsg = error instanceof Error ? error.message : '文档下载或解析异常';
     logger.error('RAG 文档处理阶段出现异常', error as Error, { documentId });
 
-    await safeMarkDocumentFailed(db, documentId, `处理异常: ${errorMsg}`);
+    await recordIndexedFailure(`处理异常: ${errorMsg}`, false);
 
     throw error;
   }
@@ -464,7 +556,7 @@ export async function processRagIndexJob(
     const errorMsg = error instanceof Error ? error.message : 'Embedding 接口调用失败';
     logger.error('RAG 文档向量化失败', error as Error, { documentId });
 
-    await safeMarkDocumentFailed(db, documentId, `向量化失败: ${errorMsg}`);
+    await recordIndexedFailure(`向量化失败: ${errorMsg}`, false);
 
     throw error;
   }
@@ -523,6 +615,7 @@ export async function processRagIndexJob(
         tags: (doc as { tags?: string[] }).tags || [],
         metadata: cleanDocMetadata,
       },
+      ...(leaseToken ? { leaseToken } : {}),
     });
 
     logger.info('RAG 文档索引成功入库', {
@@ -538,6 +631,21 @@ export async function processRagIndexJob(
       chunkCount: chunksToInsert.length,
     };
   } catch (error) {
+    if (error instanceof DispatchLeaseLostError) {
+      logger.warn('发布阶段发现执行权已失效，放弃覆写且不标记失败', {
+        documentId,
+        version,
+        error: error.message,
+      });
+      return {
+        success: false,
+        documentId,
+        version,
+        chunkCount: 0,
+        errorMessage: error.message,
+      };
+    }
+
     const abortedInReplace = await abortIfDocumentDeleted(
       db,
       storage,
@@ -552,7 +660,7 @@ export async function processRagIndexJob(
     const errorMsg = error instanceof Error ? error.message : '数据库事务提交失败';
     logger.error('RAG 文档切片事务落库失败', error as Error, { documentId });
 
-    await safeMarkDocumentFailed(db, documentId, `切片落库失败: ${errorMsg}`);
+    await recordIndexedFailure(`切片落库失败: ${errorMsg}`, false);
 
     throw error;
   }
