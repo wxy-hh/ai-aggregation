@@ -11,11 +11,18 @@
  */
 
 import { NextRequest } from 'next/server';
+import { findDocumentVersion } from '@repo/db';
 import { createStorageProvider } from '@repo/storage';
 import { isDocumentStatus } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
-import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
+import {
+  ApiError,
+  ErrorCode,
+  createErrorResponse,
+  createSuccessResponse,
+  handleAuthError,
+} from '@/lib/api/responses';
 import { loadOwnedDocument } from '@/lib/api/owned-document';
 import { createDocumentPreviewChunkLoader } from '@/lib/rag/document-preview-chunk-loader';
 import type { DocumentPreviewData } from '@/lib/rag/document-preview-contract';
@@ -25,10 +32,41 @@ interface RouteContext {
   params: Promise<{ id: string; docId: string }>;
 }
 
+/** 构造不可用版本的中文提示 */
+function buildUnavailableVersionMessage(
+  version: number,
+  status: string,
+  errorMessage?: string | null
+): string {
+  switch (status) {
+    case 'failed':
+      return errorMessage
+        ? `所请求的版本 v${version} 构建失败：${errorMessage}，暂不可预览`
+        : `所请求的版本 v${version} 构建失败，暂不可预览`;
+    case 'processing':
+      return `所请求的版本 v${version} 正在处理中，暂不可预览`;
+    case 'superseded':
+      return `所请求的版本 v${version} 已被新版本替代，请查看当前检索版本`;
+    case 'pending':
+    default:
+      return `所请求的版本 v${version} 尚未就绪，暂不可预览`;
+  }
+}
+
 export async function GET(req: NextRequest, context: RouteContext) {
   try {
     const user = await getCurrentUser(req);
     const { id: knowledgeBaseId, docId } = await context.params;
+
+    // 解析可选 ?version=N 查询参数
+    const rawVersionParam = req.nextUrl.searchParams.get('version');
+    let requestedVersion: number | null = null;
+    if (rawVersionParam !== null) {
+      if (!/^\d+$/.test(rawVersionParam) || Number(rawVersionParam) < 1) {
+        return ApiError.badRequest('查询参数 version 必须为正整数');
+      }
+      requestedVersion = Number(rawVersionParam);
+    }
 
     // 1-2. 认证后的知识库与文档归属校验由共享读取器统一完成（越权统一 404）
     const access = await loadOwnedDocument({
@@ -42,17 +80,77 @@ export async function GET(req: NextRequest, context: RouteContext) {
     }
 
     const { document } = access;
+    const latestVersion = document.version;
+    const servingVersion = document.servingVersion ?? null;
+    const servingStorageKey = document.servingStorageKey ?? null;
+    const servingChunkCount = document.servingChunkCount ?? 0;
 
-    // 3. Prisma 列是 string；进入投影前收窄为四态，脏数据落 500 而不是伪装成索引中
-    if (!isDocumentStatus(document.status)) {
+    // 3. 明确指定 ?version=N 时严格核对对应版本状态，绝不拿旧版代答
+    let targetDocForProjection: {
+      id: string;
+      knowledgeBaseId: string;
+      name: string;
+      version: number;
+      status: string;
+      storageKey: string;
+      sourceType: string;
+      sourceUrl: string | null;
+      errorMessage: string | null;
+    };
+
+    if (requestedVersion !== null) {
+      const versionRow = await findDocumentVersion({
+        documentId: document.id,
+        version: requestedVersion,
+      });
+
+      if (!versionRow) {
+        return ApiError.notFound(`文档版本 v${requestedVersion} 不存在`);
+      }
+
+      if (versionRow.status !== 'ready' || requestedVersion !== servingVersion) {
+        return createErrorResponse(
+          buildUnavailableVersionMessage(
+            requestedVersion,
+            versionRow.status,
+            versionRow.errorMessage
+          ),
+          ErrorCode.INVALID_REQUEST,
+          409
+        );
+      }
+
+      targetDocForProjection = {
+        ...document,
+        version: versionRow.version,
+        storageKey: versionRow.storageKey,
+        status: 'ready',
+        errorMessage: null,
+      };
+    } else if (servingVersion !== null) {
+      // 未指定 version 且存在有效检索版本：按服务版事实投影，即使最新版处理中或失败仍可预览旧版
+      targetDocForProjection = {
+        ...document,
+        version: servingVersion,
+        storageKey: servingStorageKey || document.storageKey,
+        status: 'ready',
+        errorMessage: null,
+      };
+    } else {
+      // 首次构建尚未完成（servingVersion 为空）：保持非 ready 状态门控
+      targetDocForProjection = document;
+    }
+
+    // 4. Prisma 列是 string；进入投影前收窄为四态，脏数据落 500 而不是伪装成索引中
+    if (!isDocumentStatus(targetDocForProjection.status)) {
       console.error('[knowledge-bases/documents/[docId]/content] 文档状态异常:', {
         documentId: document.id,
-        status: document.status,
+        status: targetDocForProjection.status,
       });
       return ApiError.internalError('文档状态异常，请稍后重试');
     }
 
-    // 4. 依赖装配：存储与当前版本切片加载器由投影按状态与来源决定是否使用
+    // 5. 依赖装配：存储与对应版本切片加载器由投影按状态与来源决定是否使用
     const projection = new DocumentPreviewProjection({
       getStorage: createStorageProvider,
       loadCurrentVersionChunks: createDocumentPreviewChunkLoader({
@@ -61,8 +159,16 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }),
     });
 
-    const { data } = await projection.project({ ...document, status: document.status });
-    return createSuccessResponse<DocumentPreviewData>(data);
+    const { data } = await projection.project({
+      ...targetDocForProjection,
+      status: targetDocForProjection.status,
+    });
+    return createSuccessResponse<DocumentPreviewData>({
+      ...data,
+      latestVersion,
+      servingVersion,
+      servingChunkCount,
+    });
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);

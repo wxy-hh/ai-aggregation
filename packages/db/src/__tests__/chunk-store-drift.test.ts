@@ -44,6 +44,8 @@ describe('RAG 数据库 Schema Drift 与 ChunkStore 契约验证', () => {
         name: 'test-spec.md',
         storageKey: `docs/${testUserId}/${testKbId}/v1/test-spec.md`,
         version: 1,
+        servingVersion: 1,
+        servingStorageKey: `docs/${testUserId}/${testKbId}/v1/test-spec.md`,
       },
     });
     testDocId = doc.id;

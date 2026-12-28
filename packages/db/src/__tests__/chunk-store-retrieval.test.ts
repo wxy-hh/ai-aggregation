@@ -69,6 +69,9 @@ describe('ChunkStore 检索增强集成测试 (工单 06)', () => {
         name: 'architecture-guide.md',
         storageKey: `docs/${userAId}/${kbAId}/v1/architecture-guide.md`,
         version: 1,
+        servingVersion: 1,
+        servingStorageKey: `docs/${userAId}/${kbAId}/v1/architecture-guide.md`,
+        servingChunkCount: 2,
         status: 'ready',
       },
     });
@@ -118,6 +121,9 @@ describe('ChunkStore 检索增强集成测试 (工单 06)', () => {
         name: 'versioned-doc.md',
         storageKey: `docs/${userAId}/${kbAId}/v2/versioned-doc.md`,
         version: 2, // 当前有效版本为 2
+        servingVersion: 2,
+        servingStorageKey: `docs/${userAId}/${kbAId}/v2/versioned-doc.md`,
+        servingChunkCount: 1,
         status: 'ready',
       },
     });
@@ -418,6 +424,9 @@ describe('ChunkStore 切片系统字段保留 (C1 / ADR-0032 2026-11-10 修订)'
         name,
         storageKey: `docs/${userId}/${kbId}/v1/${name}`,
         version: 1,
+        servingVersion: 1,
+        servingStorageKey: `docs/${userId}/${kbId}/v1/${name}`,
+        servingChunkCount: 2,
         status: 'ready',
         sourceType: 'file',
         tags: ['原始标签'],
@@ -686,11 +695,12 @@ describe('ChunkStore 切片系统字段保留 (C1 / ADR-0032 2026-11-10 修订)'
 
     const after = await fetchChunkMetadata(doc.id);
     expect(after.length).toBe(1);
+    // ADR-0108：发布事务内锁表重读主表最新 tags，防止用构建前的过期标签覆盖用户编辑
     const expected = buildChunkInheritedMetadata({
       sourceType: 'file',
       name: 'c1-replace.md',
       storageKey: `docs/${userId}/${kbId}/v1/c1-replace.md`,
-      tags: ['重建标签'],
+      tags: ['旧标签'],
       metadata: { author: 'alice', outline: { title: '应被剔除' } },
     });
     expect(after[0]).toEqual(expected);

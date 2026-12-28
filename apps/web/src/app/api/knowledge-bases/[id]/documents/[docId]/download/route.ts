@@ -11,15 +11,42 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { findDocumentVersion } from '@repo/db';
 import { createStorageProvider } from '@repo/storage';
 import { deriveSourceFormat, type SourceFormat } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
-import { ApiError, handleAuthError } from '@/lib/api/responses';
+import {
+  ApiError,
+  ErrorCode,
+  createErrorResponse,
+  handleAuthError,
+} from '@/lib/api/responses';
 import { loadOwnedDocument } from '@/lib/api/owned-document';
 
 interface RouteContext {
   params: Promise<{ id: string; docId: string }>;
+}
+
+/** 构造不可用版本下载的中文提示 */
+function buildUnavailableDownloadMessage(
+  version: number,
+  status: string,
+  errorMessage?: string | null
+): string {
+  switch (status) {
+    case 'failed':
+      return errorMessage
+        ? `所请求的版本 v${version} 构建失败：${errorMessage}，暂不可下载`
+        : `所请求的版本 v${version} 构建失败，暂不可下载`;
+    case 'processing':
+      return `所请求的版本 v${version} 正在处理中，暂不可下载`;
+    case 'superseded':
+      return `所请求的版本 v${version} 已被新版本替代，请下载当前检索版本`;
+    case 'pending':
+    default:
+      return `所请求的版本 v${version} 尚未就绪，暂不可下载`;
+  }
 }
 
 /** 最小安全映射：未知格式不猜测具体 MIME */
@@ -53,6 +80,16 @@ export async function GET(req: NextRequest, context: RouteContext) {
     const user = await getCurrentUser(req);
     const { id: knowledgeBaseId, docId } = await context.params;
 
+    // 解析可选 ?version=N 查询参数
+    const rawVersionParam = req.nextUrl.searchParams.get('version');
+    let requestedVersion: number | null = null;
+    if (rawVersionParam !== null) {
+      if (!/^\d+$/.test(rawVersionParam) || Number(rawVersionParam) < 1) {
+        return ApiError.badRequest('查询参数 version 必须为正整数');
+      }
+      requestedVersion = Number(rawVersionParam);
+    }
+
     const access = await loadOwnedDocument({
       userId: user.id,
       knowledgeBaseId,
@@ -64,11 +101,39 @@ export async function GET(req: NextRequest, context: RouteContext) {
     }
 
     const { document } = access;
+    let targetStorageKey = document.servingStorageKey || document.storageKey;
+
+    // 明确指定 ?version=N 时严格核对对应版本状态，绝不拿旧版原件冒充
+    if (requestedVersion !== null) {
+      const versionRow = await findDocumentVersion({
+        documentId: document.id,
+        version: requestedVersion,
+      });
+
+      if (!versionRow) {
+        return ApiError.notFound(`文档版本 v${requestedVersion} 不存在`);
+      }
+
+      if (versionRow.status !== 'ready') {
+        return createErrorResponse(
+          buildUnavailableDownloadMessage(
+            requestedVersion,
+            versionRow.status,
+            versionRow.errorMessage
+          ),
+          ErrorCode.INVALID_REQUEST,
+          409
+        );
+      }
+
+      targetStorageKey = versionRow.storageKey;
+    }
+
     const storage = createStorageProvider();
-    const bytes = await storage.download(document.storageKey);
+    const bytes = await storage.download(targetStorageKey);
     const sourceFormat = deriveSourceFormat({
       sourceType: document.sourceType,
-      storageKey: document.storageKey,
+      storageKey: targetStorageKey,
     });
 
     return new NextResponse(new Uint8Array(bytes), {

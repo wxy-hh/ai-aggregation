@@ -398,17 +398,46 @@ export async function recordDispatchFailure(
       };
     }
 
-    // 仅在致命错误或重试耗尽时将 Document.status 置为 failed；可重试暂时故障保持 pending 避免误导用户
-    await tx.document.updateMany({
+    // 同步更新对应文档版本记录（仅在未进入 ready/superseded 终态时写入）
+    await tx.documentVersion.updateMany({
       where: {
-        id: params.documentId,
-        deletedAt: null,
+        documentId: params.documentId,
+        version: params.documentVersion,
+        status: { notIn: ['ready', 'superseded'] },
       },
       data: {
         status: exhausted ? 'failed' : 'pending',
         errorMessage: params.errorMessage,
       },
     });
+
+    // 锁定文档主表核对版本与当前服务版本，防止迟到旧任务或失败新版破坏正在服务的旧版
+    const lockedDocs = await tx.$queryRaw<
+      Array<{ version: number; serving_version: number | null; deleted_at: Date | null }>
+    >`
+      SELECT "version", "serving_version", "deleted_at"
+      FROM "documents"
+      WHERE "id" = ${params.documentId}
+      FOR UPDATE;
+    `;
+    const lockedDoc = lockedDocs[0];
+
+    if (
+      lockedDoc &&
+      lockedDoc.deleted_at === null &&
+      lockedDoc.version === params.documentVersion &&
+      lockedDoc.serving_version === null
+    ) {
+      // 仅当任务等于最新提交版本且尚无可用服务版本时，才更新 Document.status
+      // 若已有可用旧版（serving_version 非空），保留主表 ready 与原服务版本可继续检索/预览/下载
+      await tx.document.update({
+        where: { id: params.documentId },
+        data: {
+          status: exhausted ? 'failed' : 'pending',
+          errorMessage: params.errorMessage,
+        },
+      });
+    }
 
     const refreshed = await tx.documentDispatchIntent.findUnique({
       where: { id: current.id },

@@ -851,4 +851,35 @@ describe('KnowledgeWorkspace (TC05 页面级装配测试)', () => {
     expect(screen.getAllByText('文件异常，请修复').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/最近刷新/)).toBeInTheDocument();
   });
+
+  it('双版本展示：新版处理中或失败且旧版有效时清晰提示「当前检索 v1 · 最新提交 v2（处理失败）」', () => {
+    const dualDoc: DocumentItem = {
+      id: 'doc-dual',
+      name: '双版本制度.pdf',
+      status: 'ready',
+      deliveryStage: 'failed',
+      version: 2,
+      latestVersion: 2,
+      servingVersion: 1,
+      servingChunkCount: 6,
+      latestVersionStatus: 'failed',
+      latestVersionError: '第二版解析损坏',
+      chunkCount: 6,
+      errorMessage: null,
+      createdAt: '2026-12-28T10:00:00.000Z',
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    };
+
+    mockLifecycle({
+      knowledgeBases: [mockKb1],
+      documents: [dualDoc],
+    });
+
+    render(<KnowledgeWorkspace />);
+
+    expect(
+      screen.getAllByText('当前检索 v1 · 最新提交 v2（处理失败）').length
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/v2.*第二版解析损坏/).length).toBeGreaterThanOrEqual(1);
+  });
 });

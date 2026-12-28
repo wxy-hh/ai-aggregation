@@ -19,6 +19,10 @@ import {
 } from '@repo/shared';
 import { buildMetadataFilterClause, type MetadataFilter } from './metadata-filter';
 import { DispatchLeaseLostError, completeDispatchIntent } from './document-dispatch-store';
+import {
+  DocumentUnavailableError,
+  StaleDocumentVersionError,
+} from './document-version-store';
 
 /**
  * 文档切片记录自声明类型
@@ -203,14 +207,23 @@ export async function deleteDocumentChunks(
 }
 
 /**
- * 在事务内原子替换文档切片并更新文档为就绪态（对齐 QA-007 与工单 05 契约）
- * 步骤：
- * 1. 事务内删除同文档旧版本切片（或当前版本残留）
- * 2. 事务内批量插入新版本切片
- * 3. 事务内更新 Document 状态为 ready 与 chunkCount，并清除错误信息
- *
- * 传入 inheritance（文档继承事实）时，切片 metadata 由共享构造规则统一拼装（C1 / ADR-0032 修订），
- * 调用者不再自行拼元数据；chunk 上显式给出的 metadata 作为切片私有键叠加在继承层之上。
+ * 解析阶段负责合并写入 Document.metadata 的字段白名单。
+ * 发布事务重读最新用户编辑的 metadata 后，仅用本次解析结果覆盖这些字段（若本次提供），
+ * 其余用户自定义属性一律以锁内最新读到的为准，防止覆盖构建期间的人工编辑。
+ */
+const PARSER_OWNED_METADATA_KEYS = new Set<string>(['outline', 'storedAssetKeys']);
+
+/**
+ * 在事务内原子替换文档切片并切换当前检索版本（对齐 QA-007 与 ADR-0108）
+ * 严格门控与并发安全步骤：
+ * 1. 最先对 documents 行加 FOR UPDATE 锁，校验所属知识库为 active、文档未删除且归属匹配；
+ * 2. 校验 params.version === doc.version（拒绝迟到旧任务，防止 v2 晚于 v3 受理后覆写）；
+ * 3. 校验该版本尚未成功发布（防重复发布）；
+ * 4. 若携带 leaseToken，在同一事务内校验并原子推进投递意图为 ready；
+ * 5. 在锁内重读最新 doc.tags 与 doc.metadata，仅合并本次解析负责的字段（如 outline）；
+ * 6. 原子写入新版本切片、更新 document_versions（旧版标 superseded，新版标 ready）、
+ *    切换 Document.servingVersion / servingStorageKey / servingChunkCount。
+ *    任一步骤失败均整体回滚，保留原可用服务版本。
  */
 export async function replaceDocumentChunksInTransaction(params: {
   documentId: string;
@@ -218,21 +231,96 @@ export async function replaceDocumentChunksInTransaction(params: {
   chunks: InsertDocumentChunkInput[];
   metadata?: Record<string, unknown>;
   inheritance?: ChunkInheritanceFacts;
+  /** 可选源资产对象键（来自索引任务 jobData.storageKey），缺省取文档当前 storageKey */
+  storageKey?: string;
+  /** 可选派生提纯 Markdown 对象键（DOCX/XLSX/CSV） */
+  derivedContentKey?: string | null;
   /** 可选执行权租约令牌：传入时必须在同一事务内校验并原子推进投递意图为 ready */
   leaseToken?: string;
 }): Promise<{ chunkCount: number }> {
-  const inheritedMetadata = params.inheritance
-    ? buildChunkInheritedMetadata(params.inheritance)
-    : null;
-  const chunksToInsert = inheritedMetadata
-    ? params.chunks.map((chunk) => ({
-        ...chunk,
-        metadata: { ...inheritedMetadata, ...(chunk.metadata ?? {}) },
-      }))
-    : params.chunks;
-
   return prisma.$transaction(async (tx) => {
-    // 0. 若携带执行权租约令牌，最先原子核对并占用发布权，防止旧执行者删改切片
+    // 1. 最先锁定文档行，并读取最新元数据、标签、版本及知识库状态
+    interface LockedDocForPublish {
+      id: string;
+      knowledge_base_id: string;
+      user_id: string;
+      name: string;
+      source_type: string;
+      storage_key: string;
+      content_hash: string | null;
+      version: number;
+      serving_version: number | null;
+      tags: string[] | null;
+      metadata: Record<string, unknown> | null;
+      deleted_at: Date | null;
+      kb_status: string;
+    }
+
+    const lockedRows = await tx.$queryRaw<LockedDocForPublish[]>`
+      SELECT
+        d."id",
+        d."knowledge_base_id",
+        d."user_id",
+        d."name",
+        d."source_type",
+        d."storage_key",
+        d."content_hash",
+        d."version",
+        d."serving_version",
+        d."tags",
+        d."metadata",
+        d."deleted_at",
+        kb."status" AS "kb_status"
+      FROM "documents" d
+      INNER JOIN "knowledge_bases" kb ON d."knowledge_base_id" = kb."id"
+      WHERE d."id" = ${params.documentId}
+      FOR UPDATE OF d;
+    `;
+
+    const lockedDoc = lockedRows[0];
+    if (!lockedDoc || lockedDoc.deleted_at !== null || lockedDoc.kb_status !== 'active') {
+      throw new DocumentUnavailableError(
+        params.documentId,
+        !lockedDoc || lockedDoc.deleted_at !== null
+          ? '文档不存在或已删除，放弃发布'
+          : '所属知识库已归档或不可用，放弃发布'
+      );
+    }
+
+    // 2. 校验任务版本等于最新提交版本，绝不允许迟到旧任务（如 v2）覆盖新任务（如 v3）
+    if (params.version !== lockedDoc.version) {
+      throw new StaleDocumentVersionError(
+        params.documentId,
+        params.version,
+        lockedDoc.version,
+        lockedDoc.serving_version
+      );
+    }
+
+    // 3. 校验该版本尚未成功发布
+    const existingVersionRow = await tx.documentVersion.findUnique({
+      where: {
+        documentId_version: {
+          documentId: params.documentId,
+          version: params.version,
+        },
+      },
+      select: { status: true },
+    });
+    if (
+      existingVersionRow?.status === 'ready' ||
+      lockedDoc.serving_version === params.version
+    ) {
+      throw new StaleDocumentVersionError(
+        params.documentId,
+        params.version,
+        lockedDoc.version,
+        lockedDoc.serving_version,
+        `文档版本 v${params.version} 已发布，拒绝重复发布`
+      );
+    }
+
+    // 4. 若携带执行权租约令牌，原子核对并推进投递意图为 ready
     if (params.leaseToken) {
       const completed = await completeDispatchIntent(
         {
@@ -247,29 +335,107 @@ export async function replaceDocumentChunksInTransaction(params: {
       }
     }
 
-    // 1. 事务内清理该文档的旧版本切片与当前版本（幂等防重）
+    // 5. 锁内重读并合并最新 tags 与 metadata：仅覆盖解析负责的字段，保留用户并发编辑的属性
+    const latestTags = Array.isArray(lockedDoc.tags) ? lockedDoc.tags : [];
+    const latestMetadata =
+      lockedDoc.metadata &&
+      typeof lockedDoc.metadata === 'object' &&
+      !Array.isArray(lockedDoc.metadata)
+        ? { ...lockedDoc.metadata }
+        : {};
+
+    const mergedDocMetadata: Record<string, unknown> = { ...latestMetadata };
+    if (params.metadata) {
+      // 若本次解析未产出新的 outline，则清理旧版遗留的 outline
+      if (!('outline' in params.metadata)) {
+        delete mergedDocMetadata.outline;
+      }
+      for (const [key, value] of Object.entries(params.metadata)) {
+        if (PARSER_OWNED_METADATA_KEYS.has(key) || !(key in mergedDocMetadata)) {
+          mergedDocMetadata[key] = value;
+        }
+      }
+    }
+
+    const effectiveStorageKey = params.storageKey ?? lockedDoc.storage_key;
+    const inheritedMetadata = buildChunkInheritedMetadata({
+      sourceType: params.inheritance?.sourceType ?? lockedDoc.source_type,
+      name: params.inheritance?.name ?? lockedDoc.name,
+      storageKey: effectiveStorageKey,
+      tags: latestTags,
+      metadata: mergedDocMetadata,
+    });
+
+    const chunksToInsert = params.chunks.map((chunk) => ({
+      ...chunk,
+      metadata: { ...inheritedMetadata, ...(chunk.metadata ?? {}) },
+    }));
+
+    // 6. 事务内清理旧版本与当前版本残留切片（所有门控通过后才执行，任一失败整体回滚保留原服务版）
     await tx.$executeRaw`
       DELETE FROM "document_chunks"
       WHERE "document_id" = ${params.documentId}
         AND ("document_version" < ${params.version} OR "document_version" = ${params.version});
     `;
 
-    // 2. 事务内插入新切片
+    // 7. 事务内插入新版本切片
     await insertDocumentChunks(chunksToInsert, tx);
 
-    // 3. 事务内原子更新文档状态为 ready 与切片数，同步更新元数据（包含大纲树）
-    const updateData: { status: string; chunkCount: number; errorMessage: null; metadata?: Prisma.InputJsonValue } = {
-      status: 'ready',
-      chunkCount: chunksToInsert.length,
-      errorMessage: null,
-    };
-    if (params.metadata) {
-      updateData.metadata = params.metadata as Prisma.InputJsonValue;
-    }
+    // 8. 原子切换 document_versions：旧的 ready 版本标记为 superseded，当前版本标记为 ready
+    const now = new Date();
+    await tx.documentVersion.updateMany({
+      where: {
+        documentId: params.documentId,
+        version: { not: params.version },
+        status: 'ready',
+      },
+      data: {
+        status: 'superseded',
+      },
+    });
 
+    await tx.documentVersion.upsert({
+      where: {
+        documentId_version: {
+          documentId: params.documentId,
+          version: params.version,
+        },
+      },
+      create: {
+        documentId: params.documentId,
+        knowledgeBaseId: lockedDoc.knowledge_base_id,
+        userId: lockedDoc.user_id,
+        version: params.version,
+        storageKey: effectiveStorageKey,
+        derivedContentKey: params.derivedContentKey ?? null,
+        contentHash: lockedDoc.content_hash,
+        status: 'ready',
+        chunkCount: chunksToInsert.length,
+        errorMessage: null,
+        publishedAt: now,
+      },
+      update: {
+        storageKey: effectiveStorageKey,
+        derivedContentKey: params.derivedContentKey ?? undefined,
+        status: 'ready',
+        chunkCount: chunksToInsert.length,
+        errorMessage: null,
+        publishedAt: now,
+      },
+    });
+
+    // 9. 事务内原子切换主表当前检索版本与就绪态
     await tx.document.update({
       where: { id: params.documentId },
-      data: updateData,
+      data: {
+        status: 'ready',
+        servingVersion: params.version,
+        servingStorageKey: effectiveStorageKey,
+        servingChunkCount: chunksToInsert.length,
+        chunkCount: chunksToInsert.length,
+        errorMessage: null,
+        metadata: mergedDocMetadata as Prisma.InputJsonValue,
+      },
     });
 
     return { chunkCount: chunksToInsert.length };
@@ -379,7 +545,7 @@ export async function reconcileChunkMetadataFields(params?: {
       const beforeChunks = await prisma.$queryRaw<Array<{ metadata: Record<string, unknown> }>>`
         SELECT "metadata" FROM "document_chunks"
         WHERE "document_id" = ${doc.id} AND "document_version" = (
-          SELECT "version" FROM "documents" WHERE "id" = ${doc.id}
+          SELECT COALESCE("serving_version", "version") FROM "documents" WHERE "id" = ${doc.id}
         )
         LIMIT 1;
       `;
@@ -400,7 +566,7 @@ export async function reconcileChunkMetadataFields(params?: {
         FROM "documents" d
         WHERE dc."document_id" = d.id
           AND dc."document_id" = ${doc.id}
-          AND dc."document_version" = d."version"
+          AND dc."document_version" = COALESCE(d."serving_version", d."version")
           AND (
             NOT (dc."metadata" ? 'sourceType')
             OR NOT (dc."metadata" ? 'storageKey')
@@ -427,7 +593,7 @@ function escapeLikeWildcards(text: string): string {
 }
 
 /**
- * 稠密向量相似度检索（基于 cosine 距离 <=>，SQL 层前置执行用户/知识库 ACL、软删除过滤、最新版本过滤与章节路径前缀收敛）
+ * 稠密向量相似度检索（基于 cosine 距离 <=>，SQL 层前置执行用户/知识库 ACL、软删除过滤、有效服务版本过滤与章节路径前缀收敛）
  */
 export async function searchDocumentChunksDense(params: {
   userId: string;
@@ -437,8 +603,19 @@ export async function searchDocumentChunksDense(params: {
   filter?: MetadataFilter;
   headingPath?: string | null;
   documentId?: string | null;
+  /** 可选显式指定检索版本；若不等于当前 servingVersion（未就绪或已失效）则不返回旧版代答 */
+  documentVersion?: number | null;
 }): Promise<DocumentChunkDenseMatch[]> {
-  const { userId, knowledgeBaseId, queryVector, topK = 20, filter, headingPath, documentId } = params;
+  const {
+    userId,
+    knowledgeBaseId,
+    queryVector,
+    topK = 20,
+    filter,
+    headingPath,
+    documentId,
+    documentVersion,
+  } = params;
   const vectorStr = formatVector(queryVector);
 
   const filterRes = buildMetadataFilterClause(filter, 4, 'dc');
@@ -446,7 +623,8 @@ export async function searchDocumentChunksDense(params: {
     `dc."user_id" = $2`,
     `dc."knowledge_base_id" = $3`,
     `d."deleted_at" IS NULL`,
-    `dc."document_version" = d."version"`,
+    `d."serving_version" IS NOT NULL`,
+    `dc."document_version" = d."serving_version"`,
     `dc."embedding" IS NOT NULL`,
     ...filterRes.sqlClauses,
   ];
@@ -464,6 +642,12 @@ export async function searchDocumentChunksDense(params: {
   if (documentId) {
     whereClauses.push(`dc."document_id" = $${currentParamIndex}`);
     extraParams.push(documentId);
+    currentParamIndex++;
+  }
+
+  if (typeof documentVersion === 'number') {
+    whereClauses.push(`dc."document_version" = $${currentParamIndex}`);
+    extraParams.push(documentVersion);
     currentParamIndex++;
   }
 
@@ -535,7 +719,7 @@ export async function searchDocumentChunksDense(params: {
 }
 
 /**
- * 词法全文检索（基于 ts_rank_cd 与 content_tsv 生成列，SQL 层前置执行用户/知识库 ACL、软删除过滤、最新版本过滤与章节路径前缀收敛）
+ * 词法全文检索（基于 ts_rank_cd 与 content_tsv 生成列，SQL 层前置执行用户/知识库 ACL、软删除过滤、有效服务版本过滤与章节路径前缀收敛）
  */
 export async function searchDocumentChunksLexical(params: {
   userId: string;
@@ -545,15 +729,27 @@ export async function searchDocumentChunksLexical(params: {
   filter?: MetadataFilter;
   headingPath?: string | null;
   documentId?: string | null;
+  /** 可选显式指定检索版本；若不等于当前 servingVersion（未就绪或已失效）则不返回旧版代答 */
+  documentVersion?: number | null;
 }): Promise<DocumentChunkLexicalMatch[]> {
-  const { userId, knowledgeBaseId, query, topK = 20, filter, headingPath, documentId } = params;
+  const {
+    userId,
+    knowledgeBaseId,
+    query,
+    topK = 20,
+    filter,
+    headingPath,
+    documentId,
+    documentVersion,
+  } = params;
 
   const filterRes = buildMetadataFilterClause(filter, 4, 'dc');
   const baseWhereClauses = [
     `dc."user_id" = $2`,
     `dc."knowledge_base_id" = $3`,
     `d."deleted_at" IS NULL`,
-    `dc."document_version" = d."version"`,
+    `d."serving_version" IS NOT NULL`,
+    `dc."document_version" = d."serving_version"`,
     ...filterRes.sqlClauses,
   ];
 
@@ -570,6 +766,12 @@ export async function searchDocumentChunksLexical(params: {
   if (documentId) {
     baseWhereClauses.push(`dc."document_id" = $${currentParamIndex}`);
     extraParams.push(documentId);
+    currentParamIndex++;
+  }
+
+  if (typeof documentVersion === 'number') {
+    baseWhereClauses.push(`dc."document_version" = $${currentParamIndex}`);
+    extraParams.push(documentVersion);
     currentParamIndex++;
   }
 
@@ -698,15 +900,25 @@ export async function getSequentialChapterChunks(params: {
   knowledgeBaseId: string;
   headingPath?: string | null;
   documentId?: string | null;
+  /** 可选显式指定检索版本；若不等于当前 servingVersion 则不返回旧版代答 */
+  documentVersion?: number | null;
   limit?: number;
 }): Promise<DocumentChunkRow[]> {
-  const { userId, knowledgeBaseId, headingPath, documentId, limit = 20 } = params;
+  const {
+    userId,
+    knowledgeBaseId,
+    headingPath,
+    documentId,
+    documentVersion,
+    limit = 20,
+  } = params;
 
   const whereClauses = [
     `dc."user_id" = $1`,
     `dc."knowledge_base_id" = $2`,
     `d."deleted_at" IS NULL`,
-    `dc."document_version" = d."version"`,
+    `d."serving_version" IS NOT NULL`,
+    `dc."document_version" = d."serving_version"`,
   ];
   const queryParams: unknown[] = [userId, knowledgeBaseId];
   let paramIdx = 3;
@@ -721,6 +933,12 @@ export async function getSequentialChapterChunks(params: {
   if (documentId) {
     whereClauses.push(`dc."document_id" = $${paramIdx}`);
     queryParams.push(documentId);
+    paramIdx++;
+  }
+
+  if (typeof documentVersion === 'number') {
+    whereClauses.push(`dc."document_version" = $${paramIdx}`);
+    queryParams.push(documentVersion);
     paramIdx++;
   }
 
@@ -1057,27 +1275,45 @@ export async function updateDocumentMetadataInPlace(params: {
   const { documentId, userId, tags, metadata = {}, client } = params;
 
   const runWithClient = async (tx: Prisma.TransactionClient | typeof prisma) => {
-    // 1. 验证文档归属并获取当前版本与系统字段权威来源
-    const doc = await tx.document.findFirst({
-      where: { id: documentId, userId, deletedAt: null },
-      select: { id: true, version: true, sourceType: true, name: true, storageKey: true },
-    });
+    // 1. 先以 FOR UPDATE 锁定文档行，与 replaceDocumentChunksInTransaction 串行化，防止发布覆盖标签与属性
+    const lockedRows = await tx.$queryRaw<
+      Array<{
+        id: string;
+        version: number;
+        serving_version: number | null;
+        serving_storage_key: string | null;
+        source_type: string;
+        name: string;
+        storage_key: string;
+      }>
+    >`
+      SELECT "id", "version", "serving_version", "serving_storage_key", "source_type", "name", "storage_key"
+      FROM "documents"
+      WHERE "id" = ${documentId}
+        AND "user_id" = ${userId}
+        AND "deleted_at" IS NULL
+      FOR UPDATE;
+    `;
 
+    const doc = lockedRows[0];
     if (!doc) {
       throw new Error('文档不存在或无权操作');
     }
 
+    const targetVersion = doc.serving_version ?? doc.version;
+    const targetStorageKey = doc.serving_storage_key ?? doc.storage_key;
+
     // 2. 构造打平继承后的切片元数据载荷（A 层编辑后值 + B 层主表重算值，剔除 outline）
     const mergedChunkMetadata = buildChunkInheritedMetadata({
-      sourceType: doc.sourceType,
+      sourceType: doc.source_type,
       name: doc.name,
-      storageKey: doc.storageKey,
+      storageKey: targetStorageKey,
       tags,
       metadata,
     });
     const metadataJsonStr = JSON.stringify(mergedChunkMetadata);
 
-    // 3. 原地批量合并更新该版本的所有切片（切片私有键保留，B 层自愈）
+    // 3. 原地批量合并更新当前服务版本的所有切片（切片私有键保留，B 层自愈）
     const updatedChunkCount = await tx.$executeRawUnsafe(
       `
       UPDATE "document_chunks"
@@ -1088,7 +1324,7 @@ export async function updateDocumentMetadataInPlace(params: {
       `,
       metadataJsonStr,
       documentId,
-      doc.version,
+      targetVersion,
       userId
     );
 
@@ -1097,7 +1333,7 @@ export async function updateDocumentMetadataInPlace(params: {
       where: { id: documentId },
       data: {
         tags,
-        metadata: metadata as any,
+        metadata: metadata as Prisma.InputJsonValue,
       },
     });
 

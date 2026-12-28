@@ -18,6 +18,8 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
   let mockDoc: {
     id: string;
     status: string;
+    version?: number;
+    servingVersion?: number | null;
     deletedAt: Date | null;
     errorMessage: string | null;
     tags?: string[];
@@ -1629,6 +1631,121 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
       expect(recordDispatchFailureFn).not.toHaveBeenCalled();
       const failedUpdates = updateCalls.filter((c) => c.data.status === 'failed');
       expect(failedUpdates).toHaveLength(0);
+    });
+  });
+
+  describe('双版本与迟到任务保护 (ADR-0108 · 工单 03)', () => {
+    it('迟到旧任务（job.version < doc.version）直接跳过，绝不修改文档状态或发布切片', async () => {
+      mockDoc = {
+        id: dummyJobData.documentId,
+        status: 'ready',
+        version: 3,
+        servingVersion: 1,
+        deletedAt: null,
+        errorMessage: null,
+      };
+      const replaceChunksFn = vi.fn();
+      const downloadFn = vi.fn();
+
+      const result = await processRagIndexJob(
+        { ...dummyJobData, version: 2 },
+        {
+          prismaClient: createMockDb(),
+          storage: { download: downloadFn, upload: vi.fn(), delete: vi.fn(), getUrl: vi.fn() } as any,
+          embedTextsFn: vi.fn() as any,
+          replaceChunksFn: replaceChunksFn as any,
+        }
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toContain('过期');
+      expect(downloadFn).not.toHaveBeenCalled();
+      expect(replaceChunksFn).not.toHaveBeenCalled();
+      expect(updateCalls).toHaveLength(0);
+    });
+
+    it('已有 servingVersion 服务时，处理新版 v2 不将 Document.status 改为 processing', async () => {
+      mockDoc = {
+        id: dummyJobData.documentId,
+        status: 'ready',
+        version: 2,
+        servingVersion: 1,
+        deletedAt: null,
+        errorMessage: null,
+      };
+      const replaceChunksFn = vi.fn(async (params: any) => {
+        replaceCalls.push(params);
+        return { chunkCount: params.chunks.length };
+      });
+
+      const result = await processRagIndexJob(
+        {
+          ...dummyJobData,
+          version: 2,
+          storageKey: 'docs/user_test_789/doc_test_123/v2/test.md',
+        },
+        {
+          prismaClient: createMockDb(),
+          storage: {
+            download: vi.fn(async () => Buffer.from('# 第二版\n\n新正文内容。', 'utf-8')),
+            upload: vi.fn(),
+            delete: vi.fn(),
+            getUrl: vi.fn(),
+          } as any,
+          embedTextsFn: vi.fn(async (texts: string[]) => texts.map(() => new Array(1024).fill(0.1))) as any,
+          replaceChunksFn: replaceChunksFn as any,
+        }
+      );
+
+      expect(result.success).toBe(true);
+      const processingUpdates = updateCalls.filter((c) => c.data.status === 'processing');
+      expect(processingUpdates).toHaveLength(0);
+      expect(replaceChunksFn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentId: dummyJobData.documentId,
+          version: 2,
+          storageKey: 'docs/user_test_789/doc_test_123/v2/test.md',
+        })
+      );
+    });
+
+    it('发布阶段抛出 StaleDocumentVersionError 时安全跳过，不标记失败也不抛异常', async () => {
+      const { StaleDocumentVersionError } = await import('@repo/db');
+      mockDoc = {
+        id: dummyJobData.documentId,
+        status: 'ready',
+        version: 2,
+        servingVersion: 1,
+        deletedAt: null,
+        errorMessage: null,
+      };
+      const recordDispatchFailureFn = vi.fn();
+
+      const result = await processRagIndexJob(
+        {
+          ...dummyJobData,
+          version: 2,
+          storageKey: 'docs/user_test_789/doc_test_123/v2/test.md',
+        },
+        {
+          prismaClient: createMockDb(),
+          storage: {
+            download: vi.fn(async () => Buffer.from('# 第二版\n\n新正文。', 'utf-8')),
+            upload: vi.fn(),
+            delete: vi.fn(),
+            getUrl: vi.fn(),
+          } as any,
+          embedTextsFn: vi.fn(async (texts: string[]) => texts.map(() => new Array(1024).fill(0.1))) as any,
+          replaceChunksFn: vi.fn(async () => {
+            throw new StaleDocumentVersionError(dummyJobData.documentId, 2, 3, 1);
+          }) as any,
+          recordDispatchFailureFn,
+        }
+      );
+
+      expect(result.success).toBe(false);
+      expect(recordDispatchFailureFn).not.toHaveBeenCalled();
+      expect(updateCalls.filter((c) => c.data.status === 'failed')).toHaveLength(0);
     });
   });
 });

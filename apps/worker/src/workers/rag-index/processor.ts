@@ -18,6 +18,8 @@ import {
   claimDispatchExecution,
   recordDispatchFailure,
   DispatchLeaseLostError,
+  StaleDocumentVersionError,
+  DocumentUnavailableError,
 } from '@repo/db';
 import { createStorageProvider, StorageProvider } from '@repo/storage';
 import { embedTexts } from '@repo/text';
@@ -225,6 +227,43 @@ export async function processRagIndexJob(
     };
   }
 
+  // 1.0 迟到旧版本任务门控：任务版本不等于主表最新提交版本时直接跳过，绝不改动新版或服务版状态
+  const docVersion = (doc as { version?: number }).version;
+  const docServingVersion = (doc as { servingVersion?: number | null }).servingVersion ?? null;
+  if (typeof docVersion === 'number' && version !== docVersion) {
+    logger.warn('RAG 索引任务版本已过期，跳过处理', {
+      documentId,
+      jobVersion: version,
+      latestVersion: docVersion,
+      servingVersion: docServingVersion,
+    });
+    const docVersionModel = (
+      db as { documentVersion?: { updateMany?: (args: unknown) => Promise<unknown> } }
+    ).documentVersion;
+    if (typeof docVersionModel?.updateMany === 'function') {
+      await docVersionModel
+        .updateMany({
+          where: {
+            documentId,
+            version,
+            status: { notIn: ['ready', 'superseded'] },
+          },
+          data: {
+            status: 'failed',
+            errorMessage: `任务版本 v${version} 已过期（最新提交 v${docVersion}）`,
+          },
+        })
+        .catch(() => {});
+    }
+    return {
+      success: false,
+      documentId,
+      version,
+      chunkCount: 0,
+      errorMessage: `文档版本 v${version} 已过期（当前最新提交版本 v${docVersion}），跳过处理`,
+    };
+  }
+
   // 1.1 领取当前文档版本的执行权（租约令牌 leaseToken）
   // 兼容未提供 documentDispatchIntent 的旧单测桩对象；真实数据库及显式注入桩始终执行租约校验
   const hasDispatchSupport =
@@ -292,7 +331,7 @@ export async function processRagIndexJob(
 
   /**
    * 统一记录索引失败：持有租约时走分级记录器（致命错误立即 failed，暂时故障退避重试且未耗尽不置 failed）；
-   * 存量无意图文档保持兼容直接更新文档状态。
+   * 存量无意图文档保持兼容：仅当无可用服务版本且任务仍是最新版本时才更新文档状态。
    */
   const recordIndexedFailure = async (errorMessage: string, isFatal: boolean) => {
     if (leaseToken && recordFailure) {
@@ -316,6 +355,10 @@ export async function processRagIndexJob(
       }
       return;
     }
+    // 已有可用服务版本时绝不将主表改为 failed，避免破坏旧版检索/预览/下载
+    if (docServingVersion !== null) {
+      return;
+    }
     await safeMarkDocumentFailed(db, documentId, errorMessage);
   };
 
@@ -324,14 +367,34 @@ export async function processRagIndexJob(
   const sourceType = doc.sourceType || jobData.sourceType || 'file';
   const sourceFormat = deriveSourceFormat({ sourceType, storageKey });
 
-  // 3. 将文档状态标记为处理中 (processing)
-  await db.document.update({
-    where: { id: documentId },
-    data: {
-      status: 'processing',
-      errorMessage: null,
-    },
-  });
+  // 3. 标记版本进入处理中 (processing)；若已有可用 servingVersion 在服务，绝不改写主表 status，保持旧版可用
+  const docVersionModel = (
+    db as { documentVersion?: { updateMany?: (args: unknown) => Promise<unknown> } }
+  ).documentVersion;
+  if (typeof docVersionModel?.updateMany === 'function') {
+    await docVersionModel
+      .updateMany({
+        where: {
+          documentId,
+          version,
+          status: { in: ['pending', 'failed'] },
+        },
+        data: {
+          status: 'processing',
+          errorMessage: null,
+        },
+      })
+      .catch(() => {});
+  }
+  if (docServingVersion === null) {
+    await db.document.update({
+      where: { id: documentId },
+      data: {
+        status: 'processing',
+        errorMessage: null,
+      },
+    });
+  }
 
   let parsedChunks: ParsedDocumentChunks;
   // 记录本次索引过程中新写入对象存储的键，便于并发删库/删文档时回收孤儿对象
@@ -603,9 +666,15 @@ export async function processRagIndexJob(
   );
   if (abortedBeforeReplace) return abortedBeforeReplace;
   try {
+    const derivedContentKey =
+      requiresDerivedContent(sourceFormat) && parsedChunks.fullMarkdown
+        ? deriveParsedContentKey(storageKey)
+        : null;
     await replaceChunks({
       documentId,
       version,
+      storageKey,
+      ...(derivedContentKey ? { derivedContentKey } : {}),
       chunks: chunksToInsert,
       metadata: updatedDocMetadata,
       inheritance: {
@@ -631,10 +700,15 @@ export async function processRagIndexJob(
       chunkCount: chunksToInsert.length,
     };
   } catch (error) {
-    if (error instanceof DispatchLeaseLostError) {
-      logger.warn('发布阶段发现执行权已失效，放弃覆写且不标记失败', {
+    if (
+      error instanceof DispatchLeaseLostError ||
+      error instanceof StaleDocumentVersionError ||
+      error instanceof DocumentUnavailableError
+    ) {
+      logger.warn('发布阶段触发并发门控保护，放弃覆写且不标记失败', {
         documentId,
         version,
+        errorName: error.name,
         error: error.message,
       });
       return {

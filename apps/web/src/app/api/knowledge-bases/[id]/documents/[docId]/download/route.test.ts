@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => {
     currentUser: { id: 'user_1', username: 'testuser' } as { id: string; username: string } | null,
     kbFindUnique: vi.fn(),
     docFindFirst: vi.fn(),
+    docVersionFind: vi.fn(),
     download: vi.fn(),
   };
 });
@@ -29,6 +30,7 @@ vi.mock('@repo/db', () => ({
       findFirst: mocks.docFindFirst,
     },
   },
+  findDocumentVersion: mocks.docVersionFind,
 }));
 
 vi.mock('@repo/storage', () => ({
@@ -139,5 +141,57 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/download (同源源资
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('application/octet-stream');
     expect(mocks.download).toHaveBeenCalledWith('docs/user_1/doc_1/v1/未知归档.bin');
+  });
+
+  it('未指定 version 时优先下载 servingStorageKey 有效服务版原件', async () => {
+    mocks.docFindFirst.mockResolvedValueOnce({
+      id: 'doc_dual',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: '规范.md',
+      storageKey: 'docs/user_1/doc_dual/v2/规范.md',
+      servingVersion: 1,
+      servingStorageKey: 'docs/user_1/doc_dual/v1/规范.md',
+      sourceType: 'file',
+      deletedAt: null,
+    });
+    mocks.download.mockResolvedValueOnce(Buffer.from('v1-content'));
+
+    const req = new NextRequest(
+      'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_dual/download'
+    );
+    const res = await GET(req, { params: Promise.resolve({ id: 'kb_1', docId: 'doc_dual' }) });
+    expect(res.status).toBe(200);
+    expect(mocks.download).toHaveBeenCalledWith('docs/user_1/doc_dual/v1/规范.md');
+  });
+
+  it('明确指定未就绪 ?version=2 下载返回 409 中文说明，绝不拿旧版原件冒充', async () => {
+    mocks.docFindFirst.mockResolvedValueOnce({
+      id: 'doc_dual',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: '规范.md',
+      storageKey: 'docs/user_1/doc_dual/v2/规范.md',
+      servingVersion: 1,
+      servingStorageKey: 'docs/user_1/doc_dual/v1/规范.md',
+      sourceType: 'file',
+      deletedAt: null,
+    });
+    mocks.docVersionFind.mockResolvedValueOnce({
+      id: 'docv_2',
+      documentId: 'doc_dual',
+      version: 2,
+      storageKey: 'docs/user_1/doc_dual/v2/规范.md',
+      status: 'processing',
+      errorMessage: null,
+    });
+
+    const req = new NextRequest(
+      'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_dual/download?version=2'
+    );
+    const res = await GET(req, { params: Promise.resolve({ id: 'kb_1', docId: 'doc_dual' }) });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain('v2');
+    expect(mocks.download).not.toHaveBeenCalled();
   });
 });
