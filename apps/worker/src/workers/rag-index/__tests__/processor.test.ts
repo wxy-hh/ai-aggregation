@@ -1462,5 +1462,174 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
       expect(storage.delete).toHaveBeenCalledWith(expectedDerivedKey);
     });
   });
+
+  describe('投递执行权、租约防覆写与故障分级 (ADR-0108)', () => {
+    it('投递意图已为 ready 时直接返回 success=true，不重复下载、向量化或写切片', async () => {
+      const { deps, storage, embedTextsFn, replaceChunksFn } = createDefaultDeps();
+      const claimDispatchFn = vi.fn(async () => ({
+        status: 'already_ready' as const,
+        intent: { id: 'intent_1', deliveryStage: 'ready' } as any,
+      }));
+
+      const result = await processRagIndexJob(dummyJobData, {
+        ...deps,
+        claimDispatchFn,
+      });
+
+      expect(result.success).toBe(true);
+      expect(claimDispatchFn).toHaveBeenCalledTimes(1);
+      expect(storage.download).not.toHaveBeenCalled();
+      expect(embedTextsFn).not.toHaveBeenCalled();
+      expect(replaceChunksFn).not.toHaveBeenCalled();
+    });
+
+    it('租约被其他活跃执行者持有时直接跳过，不下载或向量化', async () => {
+      const { deps, storage, embedTextsFn, replaceChunksFn } = createDefaultDeps();
+      const claimDispatchFn = vi.fn(async () => ({
+        status: 'busy' as const,
+        intent: { id: 'intent_1', deliveryStage: 'processing' } as any,
+      }));
+
+      const result = await processRagIndexJob(dummyJobData, {
+        ...deps,
+        claimDispatchFn,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorMessage).toContain('其他执行者');
+      expect(storage.download).not.toHaveBeenCalled();
+      expect(embedTextsFn).not.toHaveBeenCalled();
+      expect(replaceChunksFn).not.toHaveBeenCalled();
+    });
+
+    it('成功领取租约后将 leaseToken 传递给 replaceDocumentChunksInTransaction 原子发布', async () => {
+      const { deps, replaceChunksFn } = createDefaultDeps();
+      const claimDispatchFn = vi.fn(async () => ({
+        status: 'claimed' as const,
+        leaseToken: 'lease_token_abc',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        intent: { id: 'intent_1', deliveryStage: 'processing', attemptCount: 1, maxAttempts: 3 } as any,
+      }));
+
+      const result = await processRagIndexJob(dummyJobData, {
+        ...deps,
+        claimDispatchFn,
+      });
+
+      expect(result.success).toBe(true);
+      expect(replaceChunksFn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentId: dummyJobData.documentId,
+          version: dummyJobData.version,
+          leaseToken: 'lease_token_abc',
+        })
+      );
+    });
+
+    it('致命解析错误调用 recordDispatchFailure(isFatal=true) 并返回中文修复提示', async () => {
+      const corruptedJob = {
+        ...dummyJobData,
+        fileName: 'bad.pdf',
+        storageKey: 'docs/user_test_789/doc_test_123/v1/bad.pdf',
+      };
+      const { deps } = createDefaultDeps({
+        download: async () => Buffer.from('not-a-pdf'),
+      });
+      const claimDispatchFn = vi.fn(async () => ({
+        status: 'claimed' as const,
+        leaseToken: 'lease_fatal_1',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        intent: { id: 'intent_1', deliveryStage: 'processing', attemptCount: 1, maxAttempts: 3 } as any,
+      }));
+      const recordDispatchFailureFn = vi.fn(async () => ({
+        updated: true,
+        exhausted: true,
+        intent: null,
+      }));
+
+      const result = await processRagIndexJob(corruptedJob, {
+        ...deps,
+        claimDispatchFn,
+        recordDispatchFailureFn,
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.isFatal).toBe(true);
+      expect(recordDispatchFailureFn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          documentId: corruptedJob.documentId,
+          documentVersion: corruptedJob.version,
+          leaseToken: 'lease_fatal_1',
+          isFatal: true,
+        }),
+        expect.anything()
+      );
+    });
+
+    it('暂时向量化故障调用 recordDispatchFailure(isFatal=false) 且不提前将文档置为 failed', async () => {
+      const { deps } = createDefaultDeps({
+        embedMany: vi.fn(async () => {
+          throw new Error('503 Service Unavailable');
+        }),
+      });
+      const claimDispatchFn = vi.fn(async () => ({
+        status: 'claimed' as const,
+        leaseToken: 'lease_temp_1',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        intent: { id: 'intent_1', deliveryStage: 'processing', attemptCount: 1, maxAttempts: 3 } as any,
+      }));
+      const recordDispatchFailureFn = vi.fn(async () => ({
+        updated: true,
+        exhausted: false,
+        intent: null,
+      }));
+
+      await expect(
+        processRagIndexJob(dummyJobData, {
+          ...deps,
+          claimDispatchFn,
+          recordDispatchFailureFn,
+        })
+      ).rejects.toThrow('503 Service Unavailable');
+
+      expect(recordDispatchFailureFn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          leaseToken: 'lease_temp_1',
+          isFatal: false,
+        }),
+        expect.anything()
+      );
+      // 未直接调用 db.document.update 置 failed（由 recordDispatchFailure 统一判定是否耗尽）
+      const failedUpdates = updateCalls.filter((c) => c.data.status === 'failed');
+      expect(failedUpdates).toHaveLength(0);
+    });
+
+    it('发布阶段遇到租约失效异常时不覆写文档为 failed 也不向外重抛', async () => {
+      const { DispatchLeaseLostError } = await import('@repo/db');
+      const { deps } = createDefaultDeps({
+        replaceChunks: vi.fn(async () => {
+          throw new DispatchLeaseLostError(dummyJobData.documentId, dummyJobData.version);
+        }),
+      });
+      const claimDispatchFn = vi.fn(async () => ({
+        status: 'claimed' as const,
+        leaseToken: 'lease_stale_1',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        intent: { id: 'intent_1', deliveryStage: 'processing', attemptCount: 1, maxAttempts: 3 } as any,
+      }));
+      const recordDispatchFailureFn = vi.fn();
+
+      const result = await processRagIndexJob(dummyJobData, {
+        ...deps,
+        claimDispatchFn,
+        recordDispatchFailureFn,
+      });
+
+      expect(result.success).toBe(false);
+      expect(recordDispatchFailureFn).not.toHaveBeenCalled();
+      const failedUpdates = updateCalls.filter((c) => c.data.status === 'failed');
+      expect(failedUpdates).toHaveLength(0);
+    });
+  });
 });
 
