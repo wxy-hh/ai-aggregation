@@ -260,3 +260,39 @@ describe('stream_end.sourceProof 来源凭据契约 (工单 06 / ADR-0106)', () 
     ).toEqual({ type: 'stream_end', outcome: 'success' });
   });
 });
+
+describe('stream_end.evidenceGap 缺证限制契约 (工单 12)', () => {
+  it('合法 evidenceGap 随 stream_end 完整解析并可同源编解码', () => {
+    const event = {
+      type: 'stream_end' as const,
+      outcome: 'success' as const,
+      evidenceGap: { partial: true, missingSummary: '缺少 2026 年 Q4 明细' },
+    };
+    const encoded = encodeChatStreamEvent(event);
+    expect(parseChatStreamEvent(JSON.parse(encoded.slice(6)))).toEqual(event);
+  });
+
+  it('partial 终态可同时携带 evidenceGap', () => {
+    expect(
+      parseChatStreamEvent({
+        type: 'stream_end',
+        outcome: 'partial',
+        evidenceGap: { partial: true },
+      })
+    ).toEqual({
+      type: 'stream_end',
+      outcome: 'partial',
+      evidenceGap: { partial: true },
+    });
+  });
+
+  it('非法 evidenceGap 被安全丢弃，不影响终态', () => {
+    expect(
+      parseChatStreamEvent({
+        type: 'stream_end',
+        outcome: 'success',
+        evidenceGap: { partial: 'yes', missingSummary: 123 },
+      })
+    ).toEqual({ type: 'stream_end', outcome: 'success' });
+  });
+});

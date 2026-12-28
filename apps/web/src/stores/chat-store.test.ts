@@ -2278,3 +2278,122 @@ describe('单聊后台并行输出与活流重挂（Route 1）', () => {
     expect(useChatStore.getState().notifyFeishuOnComplete).toBe(false);
   });
 });
+
+describe('Agent 原运行重挂与双限制终态（工单 12）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    resetState();
+    useChatStore.setState({
+      activeConversationId: 'conv-reattach',
+      messages: [
+        { id: 'u-1', role: 'user', content: '查规范' },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: '旧前缀正文',
+          isStreaming: false,
+          runId: 'run-reattach-1',
+          runPending: true,
+          citations: {
+            99: {
+              knowledgeBaseId: 'kb-old',
+              documentId: 'doc-stale',
+              documentName: '旧引用',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+            },
+          },
+        },
+      ],
+    });
+  });
+
+  it('重挂收到 run_attached(resumed=true) 时重置累加状态并重建原消息，绝不重复追加正文', async () => {
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-reattach-1","resumed":true}\n\n',
+        'data: {"type":"text-delta","text":"完整重放"}\n\n',
+        'data: {"type":"text-delta","text":"内容。"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    await useChatStore.getState().attachAgentRun('run-reattach-1', 'a-1');
+    const msg = useChatStore.getState().messages.find((m) => m.id === 'a-1')!;
+    expect(msg.content).toBe('完整重放内容。');
+    expect(msg.content).not.toContain('旧前缀正文');
+    expect(msg.citations).toBeUndefined();
+    expect(msg.deliveryState).toBe('complete');
+    expect(msg.runPending).toBe(false);
+  });
+
+  it('重挂返回 410 时保留已接收正文、标明未完成与不可恢复，并保留已有 evidenceGap', async () => {
+    useChatStore.setState({
+      messages: [
+        { id: 'u-1', role: 'user', content: '查规范' },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: '已收到的半截正文',
+          isStreaming: false,
+          runId: 'run-410',
+          runPending: true,
+          evidenceGap: { partial: true, missingSummary: '缺少附件 B' },
+        },
+      ],
+    });
+
+    mockedAuthFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          code: 'RUN_UNRECOVERABLE',
+          error: '原任务不可恢复，已保留已接收内容，请重新生成',
+        }),
+        { status: 410, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await useChatStore.getState().attachAgentRun('run-410', 'a-1');
+    const msg = useChatStore.getState().messages.find((m) => m.id === 'a-1')!;
+    expect(msg.content).toBe('已收到的半截正文');
+    expect(msg.runUnavailable).toBe(true);
+    expect(msg.deliveryState).toBe('incomplete');
+    expect(msg.evidenceGap).toEqual({ partial: true, missingSummary: '缺少附件 B' });
+    expect(mockedAuthFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('outcome=success 且携带 evidenceGap 时保持 complete 终态，绝不误标未完成', async () => {
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-reattach-1","resumed":true}\n\n',
+        'data: {"type":"text-delta","text":"基于现有证据回答。"}\n\n',
+        'data: {"type":"stream_end","outcome":"success","evidenceGap":{"partial":true,"missingSummary":"未检索到 2025 补充协议"}}\n\n',
+      ])
+    );
+
+    await useChatStore.getState().attachAgentRun('run-reattach-1', 'a-1');
+    const msg = useChatStore.getState().messages.find((m) => m.id === 'a-1')!;
+    expect(msg.deliveryState).toBe('complete');
+    expect(msg.evidenceGap).toEqual({
+      partial: true,
+      missingSummary: '未检索到 2025 补充协议',
+    });
+  });
+
+  it('outcome=partial 且携带 evidenceGap 时同时保留 incomplete 与缺证限制', async () => {
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"run_attached","runId":"run-reattach-1","resumed":true}\n\n',
+        'data: {"type":"text-delta","text":"部分回答"}\n\n',
+        'data: {"type":"stream_end","outcome":"partial","evidenceGap":{"partial":true,"missingSummary":"库 B 暂缺明细"}}\n\n',
+      ])
+    );
+
+    await useChatStore.getState().attachAgentRun('run-reattach-1', 'a-1');
+    const msg = useChatStore.getState().messages.find((m) => m.id === 'a-1')!;
+    expect(msg.deliveryState).toBe('incomplete');
+    expect(msg.evidenceGap).toEqual({ partial: true, missingSummary: '库 B 暂缺明细' });
+  });
+});

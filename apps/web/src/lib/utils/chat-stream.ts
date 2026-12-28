@@ -3,6 +3,7 @@
 // 任何未在契约内的事件（未知类型、非标准帧）按「显式忽略」处理，不回调、不终止流。
 import {
   parseChatStreamEvent,
+  type ChatStreamEvidenceGap,
   type ChatStreamToolCall,
   type ChatStreamToolResultEvent,
   type ChatStreamUsage,
@@ -92,7 +93,8 @@ export interface StreamChatResponseHandlers {
   onDone?: (
     usage?: ChatStreamUsage,
     outcome?: 'success' | 'partial',
-    sourceProof?: HistorySourceProof
+    sourceProof?: HistorySourceProof,
+    evidenceGap?: ChatStreamEvidenceGap
   ) => void;
 }
 
@@ -197,9 +199,12 @@ export async function streamChatResponse(
           (
             usage?: ChatStreamUsage,
             outcome?: 'success' | 'partial',
-            sourceProof?: HistorySourceProof
+            sourceProof?: HistorySourceProof,
+            evidenceGap?: ChatStreamEvidenceGap
           ) => {
-            if (sourceProof !== undefined) {
+            if (evidenceGap !== undefined) {
+              handlers.onDone?.(usage, outcome, sourceProof, evidenceGap);
+            } else if (sourceProof !== undefined) {
               handlers.onDone?.(usage, outcome, sourceProof);
             } else if (outcome === 'partial') {
               handlers.onDone?.(usage, 'partial');
@@ -311,7 +316,15 @@ export async function resumeAgentRun(
         onPlanCreated: handlers.onPlanCreated,
         onPlanStepUpdate: handlers.onPlanStepUpdate,
         onToolApprovalRequest: handlers.onToolApprovalRequest,
-        onRunAttached: handlers.onRunAttached,
+        onRunAttached: (attachedRunId, resumed) => {
+          if (resumed) {
+            // 重连重建时同步清空本地累计缓冲，防止重复追加正文/推理/旁白（工单 12）
+            accumulated = '';
+            accumulatedReasoning = '';
+            accumulatedAgentNote = '';
+          }
+          handlers.onRunAttached?.(attachedRunId, resumed);
+        },
         onWarning: handlers.onWarning,
         onDone: handlers.onDone,
       }),
@@ -466,7 +479,8 @@ export interface ConsumeChatResponseHandlers {
   onDone?: (
     usage?: ChatStreamUsage,
     outcome?: 'success' | 'partial',
-    sourceProof?: HistorySourceProof
+    sourceProof?: HistorySourceProof,
+    evidenceGap?: ChatStreamEvidenceGap
   ) => void;
 }
 
@@ -579,7 +593,7 @@ export async function consumeChatResponse(
           return;
         case 'stream_end':
           // 唯一公共终止事件（ADR-0074）：failed / stopped 是终态失败，
-          // 成功与部分交付走正常收尾并携带展示用量。
+          // 成功与部分交付走正常收尾并携带展示用量与可选缺证限制。
           isDone = true;
           if (event.outcome === 'failed' || event.outcome === 'stopped') {
             const message =
@@ -588,9 +602,17 @@ export async function consumeChatResponse(
             throw Object.assign(new Error(message), {
               terminal: true,
               outcome: event.outcome,
+              ...(event.evidenceGap ? { evidenceGap: event.evidenceGap } : {}),
             });
           }
-          if (event.sourceProof !== undefined) {
+          if (event.evidenceGap !== undefined) {
+            onDone?.(
+              event.usage,
+              event.outcome === 'partial' ? 'partial' : undefined,
+              event.sourceProof,
+              event.evidenceGap
+            );
+          } else if (event.sourceProof !== undefined) {
             onDone?.(
               event.usage,
               event.outcome === 'partial' ? 'partial' : undefined,

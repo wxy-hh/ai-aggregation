@@ -22,6 +22,7 @@ import {
   buildArtifactContextRequest,
   type ArtifactContextRequest,
   type DerivationMetadata,
+  type ChatStreamEvidenceGap,
   type ChatStreamUsage,
   type HistorySourceProof,
   type ToolCallRecord,
@@ -301,13 +302,13 @@ type LatestStreamContent = Pick<ContentFlushEntry, 'text' | 'reasoning'>;
 
 /** 一次运行的语义终态事实：由调用方按各自生命周期判定后传入共享收尾器 */
 export type StreamTerminalFact =
-  | { kind: 'done'; usage?: ChatStreamUsage; partial?: boolean }
-  | { kind: 'incomplete'; retainContent?: boolean }
+  | { kind: 'done'; usage?: ChatStreamUsage; partial?: boolean; evidenceGap?: ChatStreamEvidenceGap }
+  | { kind: 'incomplete'; retainContent?: boolean; evidenceGap?: ChatStreamEvidenceGap }
   | { kind: 'aborted' }
   | { kind: 'stop_requested' }
   | { kind: 'stopped' }
-  | { kind: 'failed'; retainContent?: boolean }
-  | { kind: 'unavailable' }
+  | { kind: 'failed'; retainContent?: boolean; evidenceGap?: ChatStreamEvidenceGap }
+  | { kind: 'unavailable'; evidenceGap?: ChatStreamEvidenceGap }
   | { kind: 'reconnect-failed' }
   | { kind: 'detached' };
 
@@ -370,6 +371,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
   let streamUsage: ChatStreamUsage | undefined;
   let streamTerminalOutcome: 'success' | 'partial' | undefined;
   let streamSourceProof: HistorySourceProof | undefined;
+  let streamEvidenceGap: ChatStreamEvidenceGap | undefined;
   let content = '';
   let noteConsumed = 0;
   // 章节补丁埋点已上报游标：artifactId -> 已上报条数（避免重放或多次 end 重复上报）
@@ -579,12 +581,17 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
             ...(latest?.reasoning !== undefined ? { reasoningContent: latest.reasoning } : {}),
             ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
           };
+          const finalEvidenceGap =
+            ('evidenceGap' in fact && fact.evidenceGap ? fact.evidenceGap : undefined) ??
+            streamEvidenceGap ??
+            (fact.kind === 'unavailable' ? m.evidenceGap : undefined);
           const finalized = projectFinalizeStreamingMessage(seeded, {
             ...(latest !== undefined ? { latestText: latest.text } : {}),
             ...(latest?.reasoning !== undefined ? { latestReasoning: latest.reasoning } : {}),
             ...(reasoningDurationMs !== undefined ? { reasoningDurationMs } : {}),
             ...(finalUsage ? { usage: finalUsage } : {}),
             ...(streamSourceProof ? { sourceProof: streamSourceProof, provenanceStatus: 'verified' as const } : {}),
+            ...(finalEvidenceGap ? { evidenceGap: finalEvidenceGap } : {}),
             planStatus,
           });
           return { ...finalized, ...statusFlags };
@@ -728,6 +735,10 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
         flushLatestContentAndClear(assistantId);
         content = '';
         noteConsumed = 0;
+        streamUsage = undefined;
+        streamTerminalOutcome = undefined;
+        streamSourceProof = undefined;
+        streamEvidenceGap = undefined;
         lastPersistAt = Date.now();
         fastForwarding = true;
         updateAssistant((m) => ({
@@ -744,6 +755,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
           usage: undefined,
           sourceProof: undefined,
           provenanceStatus: undefined,
+          evidenceGap: undefined,
           truncationWarning: undefined,
           isStreaming: true,
           stopped: false,
@@ -768,12 +780,13 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
     onWarning: (warning) => {
       updateAssistant((m) => ({ ...m, truncationWarning: warning }));
     },
-    onDone: (usage, outcome, sourceProof) => {
+    onDone: (usage, outcome, sourceProof, evidenceGap) => {
       streamUsage = usage;
       streamTerminalOutcome = outcome;
       streamSourceProof = sourceProof;
+      streamEvidenceGap = evidenceGap;
       fastForwarding = false;
-      // 记账 usage、来源凭据与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
+      // 记账 usage、来源凭据、缺证限制与终态，统一收尾由调用方在流结束后调用 finalize（避免与 rAF 兜底 flush 竞争）
     },
   };
 
@@ -1853,13 +1866,14 @@ export const useChatStore = create<ChatState>((set, get) => {
         // ADR-0074：重放到的 stream_end(outcome='stopped') 是服务端明确停止终态，
         // 他端挂载也必须显示「已停止」，不能与 failed 混为一种收尾。
         const outcome = (error as { outcome?: string }).outcome;
+        const errorEvidenceGap = (error as { evidenceGap?: ChatStreamEvidenceGap }).evidenceGap;
         if (status === 410) {
-          // 进程重启或日志过期：保留半截内容，明确提示可重新执行（ADR-0061 §5，永不空删）
-          finalize({ kind: 'unavailable' });
+          // 进程重启、日志过期或旧运行帧不可安全恢复：保留半截内容与已有缺证限制，明确提示不可恢复（ADR-0061 §5 / 工单 12）
+          finalize({ kind: 'unavailable', ...(errorEvidenceGap ? { evidenceGap: errorEvidenceGap } : {}) });
         } else if (aborted || outcome === 'stopped') {
           finalize({ kind: 'stopped' });
         } else if (isTerminal) {
-          finalize({ kind: 'failed' });
+          finalize({ kind: 'failed', ...(errorEvidenceGap ? { evidenceGap: errorEvidenceGap } : {}) });
         } else {
           // 自动重连放弃：保留 runPending，等待网络恢复或用户手动重新连接；
           // 只清转圈态，后续重连由 onRunAttached 全量重建（Q5 收尾矩阵）
