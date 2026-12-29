@@ -1,34 +1,58 @@
 /**
- * FAQ 列表获取与单条创建路由 (ADR-0027)
+ * FAQ 列表获取与单条创建/确认入库路由 (ADR-0027 / ADR-0107 / 工单 23)
  */
 
-import { NextRequest } from 'next/server';
-import { z } from 'zod';
+import { NextRequest, NextResponse } from 'next/server';
 import { prisma, insertFaqWithQuestions, getFaqsByKnowledgeBase } from '@repo/db';
-import { RAG_FAQ_CONFIG } from '@repo/shared';
+import { depositFaqSchema } from '@repo/shared';
 import { getCurrentUser } from '@/lib/auth/get-current-user';
 import { AuthError } from '@/lib/auth/errors';
 import { ApiError, createSuccessResponse, handleAuthError } from '@/lib/api/responses';
 import { embedText } from '@repo/text';
 import { segmentFaqText } from '@/lib/rag/faq-service';
+import {
+  FaqDepositAlreadyExistsError,
+  FaqDepositCompletenessRequiredError,
+  FaqDepositConflictError,
+  FaqDepositTargetNotFoundError,
+  FaqDepositTargetUnavailableError,
+  depositFaqToKnowledgeBase,
+} from '@/lib/rag/faq-deposit-service';
 
-const createFaqSchema = z.object({
-  question: z
-    .string()
-    .trim()
-    .min(1, '标准问题不能为空')
-    .max(RAG_FAQ_CONFIG.maxQuestionLength, `标准问题不能超过 ${RAG_FAQ_CONFIG.maxQuestionLength} 个字符`),
-  answer: z
-    .string()
-    .trim()
-    .min(1, '标准答案不能为空')
-    .max(RAG_FAQ_CONFIG.maxAnswerLength, `标准答案不能超过 ${RAG_FAQ_CONFIG.maxAnswerLength} 个字符`),
-  similarQuestions: z
-    .array(z.string().trim().min(1).max(RAG_FAQ_CONFIG.maxQuestionLength))
-    .max(RAG_FAQ_CONFIG.maxSimilarQuestionsPerFaq, `相似问最多添加 ${RAG_FAQ_CONFIG.maxSimilarQuestionsPerFaq} 条`)
-    .optional(),
-  enabled: z.boolean().optional().default(true),
-});
+function createDepositErrorResponse(
+  message: string,
+  code: string,
+  status: number,
+  details?: Record<string, unknown>
+) {
+  return NextResponse.json(
+    {
+      success: false as const,
+      error: message,
+      code,
+      errorCode: code,
+      ...(details ? { details } : {}),
+    },
+    { status }
+  );
+}
+
+/**
+ * 判断请求是否包含确认入库语义字段；不含时保留管理端手动创建兼容路径。
+ */
+function hasDepositIntentFields(rawBody: unknown): boolean {
+  if (!rawBody || typeof rawBody !== 'object') return false;
+  const obj = rawBody as Record<string, unknown>;
+  return (
+    obj.operationKey !== undefined ||
+    obj.saveMode !== undefined ||
+    obj.sourceSessionId !== undefined ||
+    obj.sourceMessageId !== undefined ||
+    obj.sourceDeliveryState !== undefined ||
+    obj.completenessConfirmed !== undefined ||
+    obj.provenance !== undefined
+  );
+}
 
 /**
  * 校验知识库归属
@@ -86,7 +110,7 @@ export async function GET(
 }
 
 /**
- * 创建新问答对并同步向量化
+ * 创建新问答对或执行确认入库（防重、完整性确认与来源绑定）
  */
 export async function POST(
   req: NextRequest,
@@ -108,14 +132,48 @@ export async function POST(
       return ApiError.badRequest('请求体格式不正确');
     }
 
-    const parsed = createFaqSchema.safeParse(body);
+    const parsed = depositFaqSchema.safeParse(body);
     if (!parsed.success) {
       const errorMsg = parsed.error.issues[0]?.message || '参数校验失败';
       return ApiError.badRequest(errorMsg);
     }
 
-    const { question, answer, similarQuestions = [], enabled } = parsed.data;
+    // 确认入库路径（包含操作身份、来源、交付状态、另存或完整性确认字段）
+    if (hasDepositIntentFields(body)) {
+      const result = await depositFaqToKnowledgeBase({
+        userId: user.id,
+        knowledgeBaseId,
+        input: parsed.data,
+      });
 
+      if (result.outcome === 'processing') {
+        return createSuccessResponse(
+          { depositIntent: result.depositIntent },
+          '正在保存处理中',
+          202
+        );
+      }
+
+      if (result.outcome === 'revoked') {
+        return createSuccessResponse(
+          { depositIntent: result.depositIntent },
+          '该入库记录已撤销',
+          200
+        );
+      }
+
+      return createSuccessResponse(
+        {
+          faq: result.faq,
+          depositIntent: result.depositIntent,
+        },
+        result.deduplicated ? '已保存，等待验证' : '已保存，等待验证',
+        result.deduplicated ? 200 : 201
+      );
+    }
+
+    // 管理端手动创建 FAQ 兼容路径
+    const { question, answer, similarQuestions = [], enabled } = parsed.data;
     const faq = await insertFaqWithQuestions({
       userId: user.id,
       knowledgeBaseId,
@@ -131,6 +189,27 @@ export async function POST(
   } catch (error) {
     if (error instanceof AuthError || (error as { name?: string })?.name === 'AuthError') {
       return handleAuthError(error as AuthError);
+    }
+    if (error instanceof FaqDepositTargetNotFoundError) {
+      return createDepositErrorResponse(error.message, 'NOT_FOUND', 404);
+    }
+    if (error instanceof FaqDepositTargetUnavailableError) {
+      return createDepositErrorResponse(error.message, 'INVALID_REQUEST', 409);
+    }
+    if (error instanceof FaqDepositCompletenessRequiredError) {
+      return createDepositErrorResponse(
+        error.message,
+        'COMPLETENESS_CONFIRMATION_REQUIRED',
+        400
+      );
+    }
+    if (error instanceof FaqDepositAlreadyExistsError) {
+      return createDepositErrorResponse(error.message, 'ALREADY_DEPOSITED', 409, {
+        existingItems: error.existingItems,
+      });
+    }
+    if (error instanceof FaqDepositConflictError) {
+      return createDepositErrorResponse(error.message, 'DEPOSIT_CONTENT_CONFLICT', 409);
     }
     console.error('[faqs] 创建问答对失败:', error);
     return ApiError.internalError('创建问答对失败，请稍后重试');

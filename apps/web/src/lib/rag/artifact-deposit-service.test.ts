@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { prisma, claimDispatchExecution } from '@repo/db';
+import { prisma, claimDispatchExecution, revokeDepositIntent } from '@repo/db';
 import {
   RAG_CAPACITY_LIMITS,
   buildChunkInheritedMetadata,
@@ -38,6 +38,8 @@ vi.mock('@repo/storage', () => ({
 
 import {
   ArtifactCapacityExceededError,
+  ArtifactDepositAlreadyExistsError,
+  ArtifactDepositCompletenessRequiredError,
   ArtifactDepositConflictError,
   ArtifactTargetNotFoundError,
   ArtifactTargetUnavailableError,
@@ -59,9 +61,9 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
 
   beforeAll(async () => {
     const dbUrl = process.env.DATABASE_URL ?? '';
-    if (!dbUrl.includes('ai_aggregation_wt_chat')) {
+    if (!/ai_aggregation_wt_(kb|chat)\b/.test(dbUrl)) {
       throw new Error(
-        `拒绝运行：artifact-deposit-service.test.ts 必须连接隔离库 ai_aggregation_wt_chat，当前 DATABASE_URL=${dbUrl}`
+        `拒绝运行：artifact-deposit-service.test.ts 必须连接隔离库 ai_aggregation_wt_kb 或 ai_aggregation_wt_chat，当前 DATABASE_URL=${dbUrl}`
       );
     }
 
@@ -115,6 +117,9 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     storageMocks.deleted.length = 0;
 
     // 每个用例前清理业务数据，保持用例独立可重跑
+    await prisma.knowledgeDepositIntent.deleteMany({
+      where: { userId: { in: [userId, otherUserId] } },
+    });
     await prisma.documentChunk.deleteMany({ where: { userId: { in: [userId, otherUserId] } } });
     await prisma.documentDispatchIntent.deleteMany({
       where: { userId: { in: [userId, otherUserId] } },
@@ -125,6 +130,9 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
 
   afterAll(async () => {
     if (userId || otherUserId) {
+      await prisma.knowledgeDepositIntent.deleteMany({
+        where: { userId: { in: [userId, otherUserId].filter(Boolean) } },
+      });
       await prisma.user.deleteMany({
         where: { id: { in: [userId, otherUserId].filter(Boolean) } },
       });
@@ -159,19 +167,19 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     expect(result.deduplicated).toBe(false);
     expect(result.inProgress).toBe(false);
     expect(result.servingVersion).toBe(1);
-    expect(result.document.status).toBe('ready');
-    expect(result.document.version).toBe(1);
-    expect(result.document.servingVersion).toBe(1);
-    expect(result.document.servingStorageKey).toBe(result.document.storageKey);
-    expect(result.document.servingChunkCount).toBe(result.chunkCount);
-    expect(result.document.storageKey).toMatch(
+    expect(result.document!.status).toBe('ready');
+    expect(result.document!.version).toBe(1);
+    expect(result.document!.servingVersion).toBe(1);
+    expect(result.document!.servingStorageKey).toBe(result.document!.storageKey);
+    expect(result.document!.servingChunkCount).toBe(result.chunkCount);
+    expect(result.document!.storageKey).toMatch(
       new RegExp(`^docs/${userId}/artifact-.+/v1/content\\.md$`)
     );
 
     const versionRow = await prisma.documentVersion.findUnique({
       where: {
         documentId_version: {
-          documentId: result.document.id,
+          documentId: result.document!.id,
           version: 1,
         },
       },
@@ -182,7 +190,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     const intentRow = await prisma.documentDispatchIntent.findUnique({
       where: {
         documentId_documentVersion: {
-          documentId: result.document.id,
+          documentId: result.document!.id,
           documentVersion: 1,
         },
       },
@@ -191,7 +199,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     expect(intentRow?.deliveryStage).toBe('ready');
 
     const storedChunks = await prisma.documentChunk.findMany({
-      where: { documentId: result.document.id, documentVersion: 1 },
+      where: { documentId: result.document!.id, documentVersion: 1 },
       orderBy: { chunkIndex: 'asc' },
     });
     expect(storedChunks).toHaveLength(result.chunkCount);
@@ -200,7 +208,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
       const meta = chunk.metadata as Record<string, unknown>;
       expect(meta.sourceType).toBe('chat_artifact');
       expect(meta.fileName).toBe('竞品分析报告');
-      expect(meta.parsedContentKey).toBe(result.document.storageKey);
+      expect(meta.parsedContentKey).toBe(result.document!.storageKey);
       expect(meta).not.toHaveProperty('chunkIndex');
       expect(meta.sourceSessionId).toBe('sess_1');
       expect(meta.sourceArtifactId).toBe(input.artifactId);
@@ -213,9 +221,9 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     const composed = buildChunkInheritedMetadata({
       sourceType: 'chat_artifact',
       name: input.title,
-      storageKey: result.document.storageKey,
+      storageKey: result.document!.storageKey,
       tags: input.tags,
-      metadata: result.document.metadata as Record<string, unknown>,
+      metadata: result.document!.metadata as Record<string, unknown>,
     });
     expect(composed.sourceType).toBe('chat_artifact');
   });
@@ -285,7 +293,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     expect(retry.deliveryStage).toBe('ready');
     expect(retry.searchable).toBe(true);
     expect(retry.servingVersion).toBe(1);
-    expect(retry.document.id).toBe(first.document.id);
+    expect(retry.document!.id).toBe(first.document!.id);
     expect(embedTextsFn).toHaveBeenCalledTimes(1);
 
     expect(
@@ -304,8 +312,8 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
       })
     ).rejects.toBeInstanceOf(ArtifactDepositConflictError);
 
-    const persisted = await prisma.document.findUnique({ where: { id: first.document.id } });
-    expect(persisted?.contentHash).toBe(first.document.contentHash);
+    const persisted = await prisma.document.findUnique({ where: { id: first.document!.id } });
+    expect(persisted?.contentHash).toBe(first.document!.contentHash);
     expect(persisted?.servingVersion).toBe(1);
   });
 
@@ -368,7 +376,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     expect(busyRes.inProgress).toBe(true);
     expect(busyRes.searchable).toBe(false);
     expect(busyRes.deliveryStage).toBe('processing');
-    expect(busyRes.document.id).toBe(interruptedDoc!.id);
+    expect(busyRes.document!.id).toBe(interruptedDoc!.id);
 
     // 模拟可重试 failed 状态（非致命且未耗尽）-> 重试复用原 documentId 与 v1 并成功发布
     await prisma.documentDispatchIntent.update({
@@ -389,7 +397,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
       input,
       embedTextsFn: async (values) => values.map(() => makeVector(0.4)),
     });
-    expect(resumed.document.id).toBe(interruptedDoc!.id);
+    expect(resumed.document!.id).toBe(interruptedDoc!.id);
     expect(resumed.deliveryStage).toBe('ready');
     expect(resumed.searchable).toBe(true);
     expect(resumed.servingVersion).toBe(1);
@@ -432,7 +440,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
       input: expiredInput,
       embedTextsFn: async (values) => values.map(() => makeVector(0.5)),
     });
-    expect(takenOver.document.id).toBe(doc.id);
+    expect(takenOver.document!.id).toBe(doc.id);
     expect(takenOver.deliveryStage).toBe('ready');
     expect(takenOver.searchable).toBe(true);
 
@@ -498,7 +506,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
       }),
     ]);
 
-    expect(resA.document.id).toBe(resB.document.id);
+    expect(resA.document!.id).toBe(resB.document!.id);
     expect(
       await prisma.document.count({ where: { knowledgeBaseId: kbId, deletedAt: null } })
     ).toBe(1);
@@ -546,7 +554,7 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
       embedTextsFn: async (values) => values.map(() => makeVector(0.1)),
     });
     await prisma.document.update({
-      where: { id: created.document.id },
+      where: { id: created.document!.id },
       data: { deletedAt: new Date() },
     });
     await expect(
@@ -609,9 +617,112 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
 
     // 验证 claimDispatchExecution 真实函数可用（保障直接依赖导入闭合）
     const claimCheck = await claimDispatchExecution({
-      documentId: fiftieth.document.id,
+      documentId: fiftieth.document!.id,
       documentVersion: 1,
     });
     expect(claimCheck.status).toBe('already_ready');
+  });
+
+  it('工单 23: 确认入库意图记录 pending_verification、中断完整性校验、同来源提示与 save_as_new 及已撤销不复活', async () => {
+    const embedTextsFn = vi.fn(async (values: string[]) => values.map(() => makeVector(0.25)));
+
+    // 中断状态缺完整性确认必须拒绝且零向量化
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input: makeBaseInput({
+          artifactId: 'art_kdi_stopped',
+          operationKey: 'op_art_stopped_1',
+          sourceDeliveryState: 'stopped',
+          completenessConfirmed: false,
+        }),
+        embedTextsFn,
+      })
+    ).rejects.toBeInstanceOf(ArtifactDepositCompletenessRequiredError);
+    expect(embedTextsFn).not.toHaveBeenCalled();
+
+    // 首次保存携带 operationKey 与完整性确认 -> 生成 saved + pending_verification 意图
+    const first = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({
+        artifactId: 'art_kdi_v1',
+        artifactVersion: 1,
+        operationKey: 'op_art_save_1',
+        sourceMessageId: 'msg_art_1',
+        sourceDeliveryState: 'stopped',
+        completenessConfirmed: true,
+      }),
+      embedTextsFn,
+    });
+    expect(first.deliveryStage).toBe('ready');
+    expect(first.depositIntent.status).toBe('saved');
+    expect(first.depositIntent.verificationStatus).toBe('pending_verification');
+    expect(first.depositIntent.verificationLabel).toBe('已保存，等待验证');
+    expect(first.depositIntent.initialVersion).toBe(1);
+    expect(first.depositIntent.initialEditRevision).toBe(1);
+    expect(first.depositIntent.targetDocumentId).toBe(first.document!.id);
+
+    // 新操作键保存同来源且未选 save_as_new -> 抛 ArtifactDepositAlreadyExistsError 并携带已有条目
+    await expect(
+      depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input: makeBaseInput({
+          artifactId: 'art_kdi_v1',
+          artifactVersion: 1,
+          operationKey: 'op_art_save_2',
+          sourceMessageId: 'msg_art_1',
+          saveMode: 'default',
+          sourceDeliveryState: 'stopped',
+          completenessConfirmed: true,
+        }),
+        embedTextsFn,
+      })
+    ).rejects.toBeInstanceOf(ArtifactDepositAlreadyExistsError);
+
+    // 明确 save_as_new -> 创建独立副本
+    const copy = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({
+        artifactId: 'art_kdi_v1',
+        artifactVersion: 1,
+        operationKey: 'op_art_save_3',
+        sourceMessageId: 'msg_art_1',
+        saveMode: 'save_as_new',
+        sourceDeliveryState: 'stopped',
+        completenessConfirmed: true,
+      }),
+      embedTextsFn,
+    });
+    expect(copy.document!.id).not.toBe(first.document!.id);
+    expect(copy.depositIntent.verificationStatus).toBe('pending_verification');
+
+    // 撤销首次记录并软删文档后重放 -> 返回 revoked 且绝不复活
+    await revokeDepositIntent({ intentId: first.depositIntent.id, userId });
+    await prisma.document.update({
+      where: { id: first.document!.id },
+      data: { deletedAt: new Date() },
+    });
+    const replayedRevoked = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({
+        artifactId: 'art_kdi_v1',
+        artifactVersion: 1,
+        operationKey: 'op_art_save_1',
+        sourceMessageId: 'msg_art_1',
+        sourceDeliveryState: 'stopped',
+        completenessConfirmed: true,
+      }),
+      embedTextsFn,
+    });
+    expect(replayedRevoked.revoked).toBe(true);
+    expect(replayedRevoked.searchable).toBe(false);
+    expect(replayedRevoked.depositIntent.status).toBe('revoked');
+    expect(replayedRevoked.depositIntent.revoked).toBe(true);
+    expect(replayedRevoked.depositIntent.verificationLabel).toBe('该入库记录已撤销');
   });
 });

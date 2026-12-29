@@ -722,6 +722,7 @@ model Document {
   servingStorageKey String?   @map("serving_storage_key") // 当前检索版本源资产 key
   servingChunkCount Int       @default(0) @map("serving_chunk_count") // 当前检索版本有效切片数
   chunkCount        Int       @default(0) @map("chunk_count")
+  editRevision      Int       @default(1) @map("edit_revision") // 仅人工修订（标题/正文/标签/元数据）时递增，自动流程不递增
   errorMessage      String?   @map("error_message") @db.Text
   sourceType        String    @default("file") @map("source_type") // "file" | "url"
   sourceUrl         String?   @map("source_url") @db.Text
@@ -1195,6 +1196,50 @@ model KnowledgeSourceDependency {
   @@index([userId, parentConsumerType, parentConsumerId], map: "ksd_user_parent_consumer_idx")
   @@index([userId, consumerKnowledgeBaseId], map: "ksd_user_consumer_kb_idx")
   @@map("knowledge_source_dependencies")
+}
+
+// ============================================
+// 确认入库意图与防重身份记录 (工单 23 / ADR-0107)
+// 注意：不建指向 KnowledgeBase / Document / KnowledgeFaq 的级联外键，
+// 确保撤销或硬删目标库/资产后，入库意图、初始版本基线与已撤销标记依然完整留存，
+// 防止重放请求误复活已撤销资产。
+// ============================================
+model KnowledgeDepositIntent {
+  id                    String    @id @default(cuid())
+  userId                String    @map("user_id")
+  knowledgeBaseId       String    @map("knowledge_base_id")
+  assetKind             String    @map("asset_kind") // "faq" | "artifact"
+  operationKey          String    @map("operation_key")
+  sourceSessionId       String?   @map("source_session_id")
+  sourceMessageId       String?   @map("source_message_id")
+  sourceArtifactId      String?   @map("source_artifact_id")
+  sourceArtifactVersion Int?      @map("source_artifact_version")
+  sourceDeliveryState   String    @default("complete") @map("source_delivery_state") // "complete" | "incomplete" | "stop_requested" | "stopped"
+  completenessConfirmed Boolean   @default(false) @map("completeness_confirmed")
+  saveMode              String    @default("default") @map("save_mode") // "default" | "save_as_new"
+  contentHash           String    @map("content_hash")
+  provenanceSnapshot    Json?     @map("provenance_snapshot")
+  status                String    @default("pending") // "pending" | "processing" | "saved" | "revoked" | "failed"
+  verificationStatus    String    @default("pending_verification") @map("verification_status") // "pending_verification" | "verified" | "verification_failed"
+  verificationReason    String?   @map("verification_reason") @db.Text
+  verificationEpoch     Int       @default(0) @map("verification_epoch")
+  leaseToken            String?   @map("lease_token")
+  leaseExpiresAt        DateTime? @map("lease_expires_at")
+  targetFaqId           String?   @map("target_faq_id")
+  targetDocumentId      String?   @map("target_document_id")
+  initialVersion        Int       @default(1) @map("initial_version")
+  initialEditRevision   Int       @default(1) @map("initial_edit_revision")
+  lastError             String?   @map("last_error") @db.Text
+  revokedAt             DateTime? @map("revoked_at")
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+
+  @@unique([userId, knowledgeBaseId, assetKind, operationKey], map: "kdi_user_kb_kind_op_key")
+  @@index([userId, knowledgeBaseId, assetKind, sourceMessageId], map: "kdi_user_kb_kind_src_msg_idx")
+  @@index([userId, knowledgeBaseId, assetKind, sourceArtifactId, sourceArtifactVersion], map: "kdi_user_kb_kind_src_art_idx")
+  @@index([targetFaqId], map: "kdi_target_faq_idx")
+  @@index([targetDocumentId], map: "kdi_target_doc_idx")
+  @@map("knowledge_deposit_intents")
 }
 
 

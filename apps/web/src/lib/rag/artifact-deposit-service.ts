@@ -12,20 +12,26 @@
  *    Document.servingVersion 与投递意图完成态。
  */
 
-import { createHash, randomUUID } from 'node:crypto';
 import {
+  DEPOSIT_VERIFICATION_LABELS,
+  acquireKnowledgeDepositExecution,
   claimDispatchExecution,
+  completeKnowledgeDepositIntent,
+  computeArtifactDepositContentHash,
   countActiveServingChunksByUser,
   createDispatchIntentInTransaction,
   createDocumentVersionInTransaction,
   DispatchLeaseLostError,
   DocumentUnavailableError,
+  failKnowledgeDepositIntent,
   findDispatchIntentByRequestKey,
   prisma,
   recordDispatchFailure,
   replaceDocumentChunksInTransaction,
   type DispatchIntentWithDocument,
   type Document,
+  type ExistingDepositItem,
+  type Prisma,
 } from '@repo/db';
 import { createStorageProvider, type StorageProvider } from '@repo/storage';
 import { embedTexts, segmentForIndex } from '@repo/text';
@@ -35,7 +41,11 @@ import {
   RAG_CAPACITY_ERROR_MESSAGES,
   RAG_CAPACITY_LIMITS,
   type DepositArtifactInput,
+  type DepositProvenanceInput,
+  type DepositVerificationStatus,
 } from '@repo/shared';
+
+import { randomUUID } from 'node:crypto';
 
 const ARTIFACT_DEPOSIT_CHANNEL = 'web_artifact' as const;
 const MAX_PENDING_ARTIFACTS_PER_KB = 20 as const;
@@ -72,9 +82,35 @@ export class ArtifactTargetUnavailableError extends Error {
  * 同一产物版本内容变更冲突或并发争写/失租冲突错误（HTTP 409）。
  */
 export class ArtifactDepositConflictError extends Error {
-  constructor(message = '当前产物版本发生内容冲突或执行权变更，请刷新后重试') {
+  constructor(
+    message = '当前产物版本发生内容冲突或执行权变更，请刷新后重试',
+    public readonly code: string = 'DEPOSIT_CONTENT_CONFLICT'
+  ) {
     super(message);
     this.name = 'ArtifactDepositConflictError';
+  }
+}
+
+/**
+ * 中断/未完成/已停止回答缺少额外完整性确认错误（HTTP 400）。
+ */
+export class ArtifactDepositCompletenessRequiredError extends Error {
+  constructor(message = '该回答未完整交付或已停止，请补充确认最终答案完整后再保存启用') {
+    super(message);
+    this.name = 'ArtifactDepositCompletenessRequiredError';
+  }
+}
+
+/**
+ * 同来源已存在已保存产物且未明确选择另存错误（HTTP 409）。
+ */
+export class ArtifactDepositAlreadyExistsError extends Error {
+  constructor(
+    message = '该来源内容已保存到目标知识库，如需独立副本请明确选择另存',
+    public readonly existingItems: ExistingDepositItem[] = []
+  ) {
+    super(message);
+    this.name = 'ArtifactDepositAlreadyExistsError';
   }
 }
 
@@ -88,16 +124,39 @@ export class ArtifactCapacityExceededError extends Error {
   }
 }
 
-export type ArtifactDeliveryStage = 'received' | 'queued' | 'processing' | 'ready' | 'failed';
+export type ArtifactDeliveryStage =
+  | 'received'
+  | 'queued'
+  | 'processing'
+  | 'ready'
+  | 'failed'
+  | 'revoked';
+
+export interface ArtifactDepositIntentSummary {
+  id: string;
+  operationKey: string;
+  status: 'saved' | 'processing' | 'revoked';
+  verificationStatus: DepositVerificationStatus;
+  verificationLabel: string;
+  deduplicated?: boolean;
+  inProgress?: boolean;
+  revoked?: boolean;
+  initialVersion?: number;
+  initialEditRevision?: number;
+  targetDocumentId?: string | null;
+  knowledgeBaseId?: string;
+}
 
 export interface DepositArtifactResult {
-  document: Document;
+  document: Document | null;
   chunkCount: number;
   deliveryStage: ArtifactDeliveryStage;
   searchable: boolean;
   deduplicated: boolean;
   inProgress: boolean;
+  revoked?: boolean;
   servingVersion: number | null;
+  depositIntent: ArtifactDepositIntentSummary;
 }
 
 /**
@@ -245,20 +304,18 @@ export interface DepositArtifactServiceParams {
   nowFn?: () => Date;
 }
 
-function computeArtifactContentHash(input: DepositArtifactInput): string {
-  return createHash('sha256')
-    .update(
-      JSON.stringify({
-        title: input.title.trim(),
-        type: input.type,
-        content: input.content,
-      })
-    )
-    .digest('hex');
+function resolveArtifactOperationKey(input: DepositArtifactInput): string {
+  return (
+    input.operationKey?.trim() ||
+    input.requestId?.trim() ||
+    `artifact:${input.artifactId}:v${input.artifactVersion ?? 1}`
+  );
 }
 
-function resolveArtifactOperationKey(input: DepositArtifactInput): string {
-  return input.requestId?.trim() || `artifact:${input.artifactId}:v${input.artifactVersion ?? 1}`;
+function getVerificationLabel(status: string): string {
+  if (status === 'verified') return DEPOSIT_VERIFICATION_LABELS.verified;
+  if (status === 'verification_failed') return DEPOSIT_VERIFICATION_LABELS.verification_failed;
+  return DEPOSIT_VERIFICATION_LABELS.pending_verification;
 }
 
 function isUniqueConstraintError(err: unknown): boolean {
@@ -269,11 +326,61 @@ function buildArtifactMetadata(input: DepositArtifactInput, depositedAtIso: stri
   return {
     sourceType: 'chat_artifact',
     sourceSessionId: input.sourceSessionId || null,
+    sourceMessageId: input.sourceMessageId || null,
     sourceArtifactId: input.artifactId,
     artifactVersion: input.artifactVersion ?? 1,
     depositedAt: depositedAtIso,
     artifactType: input.type,
+    ...(input.provenance ? { provenance: input.provenance } : {}),
   };
+}
+
+/**
+ * 校验产物携带的来源知识库/文档归属与活跃态。
+ */
+async function validateArtifactProvenance(
+  userId: string,
+  provenance?: DepositProvenanceInput
+): Promise<void> {
+  if (!provenance || (!provenance.sourceKnowledgeBaseId && !provenance.sourceDocumentId)) {
+    return;
+  }
+  if (provenance.sourceKnowledgeBaseId) {
+    const srcKb = await prisma.knowledgeBase.findUnique({
+      where: { id: provenance.sourceKnowledgeBaseId },
+      select: { id: true, userId: true, status: true },
+    });
+    if (!srcKb || srcKb.userId !== userId) {
+      throw new ArtifactTargetNotFoundError('来源知识库不存在或无权访问');
+    }
+    if (srcKb.status !== 'active') {
+      throw new ArtifactTargetUnavailableError('来源知识库已归档或不可用，无法绑定该来源保存');
+    }
+  }
+  if (provenance.sourceDocumentId) {
+    const srcDoc = await prisma.document.findUnique({
+      where: { id: provenance.sourceDocumentId },
+      select: {
+        id: true,
+        userId: true,
+        knowledgeBaseId: true,
+        deletedAt: true,
+        knowledgeBase: { select: { status: true } },
+      },
+    });
+    if (!srcDoc || srcDoc.userId !== userId) {
+      throw new ArtifactTargetNotFoundError('来源文档不存在或无权访问');
+    }
+    if (srcDoc.deletedAt !== null || srcDoc.knowledgeBase.status !== 'active') {
+      throw new ArtifactTargetUnavailableError('来源文档已删除或所属知识库已归档，无法绑定该来源保存');
+    }
+    if (
+      provenance.sourceKnowledgeBaseId &&
+      provenance.sourceKnowledgeBaseId !== srcDoc.knowledgeBaseId
+    ) {
+      throw new ArtifactTargetUnavailableError('来源文档与来源知识库归属不匹配');
+    }
+  }
 }
 
 async function cleanupUnpublishedObject(storage: StorageProvider | null, key: string | null) {
@@ -298,7 +405,11 @@ async function ensureActiveKnowledgeBase(userId: string, knowledgeBaseId: string
   }
 }
 
-function buildReadyResult(doc: Document, deduplicated: boolean): DepositArtifactResult {
+function buildReadyResult(
+  doc: Document,
+  deduplicated: boolean,
+  depositIntent: ArtifactDepositIntentSummary
+): DepositArtifactResult {
   return {
     document: doc,
     chunkCount: doc.servingChunkCount || doc.chunkCount,
@@ -307,10 +418,14 @@ function buildReadyResult(doc: Document, deduplicated: boolean): DepositArtifact
     deduplicated,
     inProgress: false,
     servingVersion: doc.servingVersion,
+    depositIntent,
   };
 }
 
-function buildInProgressResult(doc: Document): DepositArtifactResult {
+function buildInProgressResult(
+  doc: Document | null,
+  depositIntent: ArtifactDepositIntentSummary
+): DepositArtifactResult {
   return {
     document: doc,
     chunkCount: 0,
@@ -318,8 +433,23 @@ function buildInProgressResult(doc: Document): DepositArtifactResult {
     searchable: false,
     deduplicated: true,
     inProgress: true,
-    servingVersion: doc.servingVersion,
+    servingVersion: doc?.servingVersion ?? null,
+    depositIntent,
   };
+}
+
+/** 并发碰撞 in_progress 时短暂回查关联文档 ID，确保并发调用方返回同一份文档身份 */
+async function waitForTargetDocumentId(intentId: string): Promise<string | null> {
+  for (let i = 0; i < 10; i++) {
+    const latest = await prisma.knowledgeDepositIntent.findUnique({
+      where: { id: intentId },
+      select: { targetDocumentId: true, status: true },
+    });
+    if (latest?.targetDocumentId) return latest.targetDocumentId;
+    if (!latest || latest.status !== 'processing') return null;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return null;
 }
 
 function buildFatalArtifactError(message: string): Error {
@@ -329,7 +459,7 @@ function buildFatalArtifactError(message: string): Error {
 }
 
 /**
- * 产物同步切块向量化入库核心服务（含幂等、中断恢复、并发控制与双版本原子发布）。
+ * 产物同步切块向量化入库核心服务（含确认入库防重意图、中断恢复、并发控制与双版本原子发布）。
  */
 export async function depositArtifactToKnowledgeBase(
   params: DepositArtifactServiceParams
@@ -344,11 +474,140 @@ export async function depositArtifactToKnowledgeBase(
     nowFn = () => new Date(),
   } = params;
 
-  const contentHash = computeArtifactContentHash(input);
+  const contentHash = computeArtifactDepositContentHash(input);
   const operationKey = resolveArtifactOperationKey(input);
   const now = nowFn();
 
-  // 辅助：解析已存在的同操作身份意图（幂等复用、冲突拒绝、进行中透出或继续恢复）
+  // 0. 若携带来源归属，先校验来源知识库/文档归属与活跃态
+  await validateArtifactProvenance(userId, input.provenance);
+
+  // 1. 先在事务锁内领取确认入库唯一执行权（含中断确认、同键幂等/冲突/撤销、同来源提示与 save_as_new）
+  const acquired = await acquireKnowledgeDepositExecution({
+    userId,
+    knowledgeBaseId,
+    assetKind: 'artifact',
+    operationKey,
+    contentHash,
+    sourceSessionId: input.sourceSessionId ?? null,
+    sourceMessageId: input.sourceMessageId ?? null,
+    sourceArtifactId: input.artifactId,
+    sourceArtifactVersion: input.artifactVersion ?? 1,
+    sourceDeliveryState: input.sourceDeliveryState ?? 'complete',
+    completenessConfirmed: input.completenessConfirmed === true,
+    saveMode: input.saveMode ?? 'default',
+    provenanceSnapshot: input.provenance ?? null,
+    leaseMs,
+    now,
+  });
+
+  if (acquired.status === 'target_not_found') {
+    throw new ArtifactTargetNotFoundError('知识库不存在');
+  }
+  if (acquired.status === 'target_unavailable') {
+    throw new ArtifactTargetUnavailableError(acquired.reason);
+  }
+  if (acquired.status === 'completeness_confirmation_required') {
+    throw new ArtifactDepositCompletenessRequiredError(acquired.reason);
+  }
+  if (acquired.status === 'content_conflict') {
+    throw new ArtifactDepositConflictError(
+      '该产物版本已保存且内容不同，无法覆盖首次保存结果，请升版或另存',
+      'DEPOSIT_CONTENT_CONFLICT'
+    );
+  }
+  if (acquired.status === 'existing_found') {
+    throw new ArtifactDepositAlreadyExistsError(
+      '该来源产物已保存到目标知识库，如需独立副本请明确选择另存',
+      acquired.existingItems
+    );
+  }
+  if (acquired.status === 'revoked') {
+    return {
+      document: null,
+      chunkCount: 0,
+      deliveryStage: 'revoked',
+      searchable: false,
+      deduplicated: true,
+      inProgress: false,
+      revoked: true,
+      servingVersion: null,
+      depositIntent: {
+        id: acquired.intent.id,
+        operationKey: acquired.intent.operationKey,
+        status: 'revoked',
+        revoked: true,
+        verificationStatus: 'pending_verification',
+        verificationLabel: DEPOSIT_VERIFICATION_LABELS.revoked,
+      },
+    };
+  }
+  if (acquired.status === 'in_progress') {
+    const resolvedDocId =
+      acquired.intent.targetDocumentId ?? (await waitForTargetDocumentId(acquired.intent.id));
+    const doc = resolvedDocId
+      ? await prisma.document.findUnique({ where: { id: resolvedDocId } })
+      : null;
+    return buildInProgressResult(doc, {
+      id: acquired.intent.id,
+      operationKey: acquired.intent.operationKey,
+      status: 'processing',
+      verificationStatus: 'pending_verification',
+      verificationLabel: DEPOSIT_VERIFICATION_LABELS.processing,
+      inProgress: true,
+    });
+  }
+  if (acquired.status === 'already_saved') {
+    const existingDoc = acquired.intent.targetDocumentId
+      ? await prisma.document.findUnique({ where: { id: acquired.intent.targetDocumentId } })
+      : null;
+    if (!existingDoc || existingDoc.deletedAt !== null) {
+      throw new ArtifactTargetUnavailableError('原保存文档已删除，无法继续原操作');
+    }
+    return buildReadyResult(existingDoc, true, {
+      id: acquired.intent.id,
+      operationKey: acquired.intent.operationKey,
+      status: 'saved',
+      verificationStatus: acquired.intent.verificationStatus as DepositVerificationStatus,
+      verificationLabel: getVerificationLabel(acquired.intent.verificationStatus),
+      deduplicated: true,
+      inProgress: false,
+      initialVersion: acquired.intent.initialVersion,
+      initialEditRevision: acquired.intent.initialEditRevision,
+      targetDocumentId: existingDoc.id,
+      knowledgeBaseId: acquired.intent.knowledgeBaseId,
+    });
+  }
+
+  const depositIntentId = acquired.intent.id;
+  const depositLeaseToken = acquired.leaseToken;
+
+  const finalizeSavedIntent = async (doc: Document, version: number, deduplicated: boolean) => {
+    const completed = await completeKnowledgeDepositIntent({
+      intentId: depositIntentId,
+      leaseToken: depositLeaseToken,
+      targetDocumentId: doc.id,
+      initialVersion: version,
+      initialEditRevision: doc.editRevision,
+    });
+    if (!completed.updated || !completed.intent) {
+      throw new ArtifactDepositConflictError('保存完成时执行权已失效，请刷新后确认条目状态');
+    }
+    return {
+      id: completed.intent.id,
+      operationKey: completed.intent.operationKey,
+      status: 'saved' as const,
+      verificationStatus: 'pending_verification' as DepositVerificationStatus,
+      verificationLabel: DEPOSIT_VERIFICATION_LABELS.pending_verification,
+      deduplicated,
+      inProgress: false,
+      initialVersion: completed.intent.initialVersion,
+      initialEditRevision: completed.intent.initialEditRevision,
+      targetDocumentId: doc.id,
+      knowledgeBaseId: completed.intent.knowledgeBaseId,
+    };
+  };
+
+  // 辅助：解析已存在的同操作身份投递意图（幂等复用、冲突拒绝、进行中透出或继续恢复）
   const evaluateExistingIntent = async (
     existing: DispatchIntentWithDocument
   ): Promise<{ returnResult: DepositArtifactResult } | { resumeDocId: string; resumeVersion: number }> => {
@@ -363,7 +622,12 @@ export async function depositArtifactToKnowledgeBase(
     }
 
     if (existing.deliveryStage === 'ready' && existing.document.servingVersion !== null) {
-      return { returnResult: buildReadyResult(existing.document, true) };
+      const intentSummary = await finalizeSavedIntent(
+        existing.document,
+        existing.document.servingVersion,
+        true
+      );
+      return { returnResult: buildReadyResult(existing.document, true, intentSummary) };
     }
 
     if (
@@ -371,7 +635,22 @@ export async function depositArtifactToKnowledgeBase(
       existing.leaseExpiresAt &&
       existing.leaseExpiresAt.getTime() > now.getTime()
     ) {
-      return { returnResult: buildInProgressResult(existing.document) };
+      // 释放本次刚领取的入库意图租约，避免阻断后续在对方释放后的重试接管
+      await failKnowledgeDepositIntent({
+        intentId: depositIntentId,
+        leaseToken: depositLeaseToken,
+        errorMessage: '已有其他执行者正在处理该产物',
+      }).catch(() => undefined);
+      return {
+        returnResult: buildInProgressResult(existing.document, {
+          id: depositIntentId,
+          operationKey,
+          status: 'processing',
+          verificationStatus: 'pending_verification',
+          verificationLabel: DEPOSIT_VERIFICATION_LABELS.processing,
+          inProgress: true,
+        }),
+      };
     }
 
     // 校验目标库仍活跃后允许继续恢复
@@ -403,166 +682,187 @@ export async function depositArtifactToKnowledgeBase(
     };
   };
 
-  // 1. 先按操作身份查重，命中已就绪/进行中/冲突时立即返回或拒绝（不触发任何切块/向量化/容量占用）
+  // 2. 按投递操作身份查重，兼容工单 13 已有 DocumentDispatchIntent 恢复链路
   let targetDocumentId: string;
   let targetVersion = 1;
   let deduplicated = false;
   let cachedChunks: ReturnType<typeof splitArtifactMarkdown> | null = null;
 
-  const existingBefore = await findDispatchIntentByRequestKey({
-    userId,
-    knowledgeBaseId,
-    channel: ARTIFACT_DEPOSIT_CHANNEL,
-    requestId: operationKey,
-  });
-
-  if (existingBefore) {
-    const decision = await evaluateExistingIntent(existingBefore);
-    if ('returnResult' in decision) {
-      return decision.returnResult;
-    }
-    targetDocumentId = decision.resumeDocId;
-    targetVersion = decision.resumeVersion;
-    deduplicated = true;
-  } else {
-    // 2. 纯内存切块预检，提前计算片数以便事务锁内精准校验用户有效切片容量
-    cachedChunks = splitArtifactMarkdown(input.content);
-    if (cachedChunks.length === 0) {
-      throw buildFatalArtifactError('产物内容不能为空或无法切块');
-    }
-
-    const depositedAtIso = now.toISOString();
-    const initialStorageKey = buildArtifactStorageKey({
+  try {
+    const existingBefore = await findDispatchIntentByRequestKey({
       userId,
-      timestamp: now.getTime(),
-      randomToken: randomUUID().slice(0, 8),
+      knowledgeBaseId,
+      channel: ARTIFACT_DEPOSIT_CHANNEL,
+      requestId: operationKey,
     });
 
-    // 3. 首次受理事务：锁目标库、核对有效容量、同事务写 Document + DocumentVersion + DocumentDispatchIntent
-    try {
-      const created = await prisma.$transaction(async (tx) => {
-        const lockedKbs = await tx.$queryRaw<
-          Array<{ id: string; user_id: string; status: string }>
-        >`
-          SELECT "id", "user_id", "status"
-          FROM "knowledge_bases"
-          WHERE "id" = ${knowledgeBaseId}
-          FOR UPDATE;
-        `;
-        const lockedKb = lockedKbs[0];
-        if (!lockedKb || lockedKb.user_id !== userId) {
-          throw new ArtifactTargetNotFoundError('知识库不存在');
-        }
-        if (lockedKb.status !== 'active') {
-          throw new ArtifactTargetUnavailableError('该知识库已归档或不可用，暂停保存产物');
-        }
-
-        // 单库有效文档数仅统计已发布 servingVersion 非空的未删除文档
-        const activeDocCount = await tx.document.count({
-          where: {
-            knowledgeBaseId,
-            deletedAt: null,
-            servingVersion: { not: null },
-          },
-        });
-        if (activeDocCount >= RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase) {
-          throw new ArtifactCapacityExceededError(RAG_CAPACITY_ERROR_MESSAGES.maxDocuments);
-        }
-
-        // 在途未发布文档保护上限，防止无界堆积
-        const pendingDocCount = await tx.document.count({
-          where: {
-            knowledgeBaseId,
-            deletedAt: null,
-            servingVersion: null,
-            status: { in: ['pending', 'processing'] },
-          },
-        });
-        if (pendingDocCount >= MAX_PENDING_ARTIFACTS_PER_KB) {
-          throw new ArtifactCapacityExceededError(
-            '当前知识库有过多未完成的入库任务，请稍后重试'
-          );
-        }
-
-        // 用户有效切片数仅统计未删除文档的 servingVersion
-        const activeChunkCount = await countActiveServingChunksByUser(userId, tx);
-        if (
-          activeChunkCount >= RAG_CAPACITY_LIMITS.maxChunksPerUser ||
-          activeChunkCount + cachedChunks!.length > RAG_CAPACITY_LIMITS.maxChunksPerUser
-        ) {
-          throw new ArtifactCapacityExceededError(RAG_CAPACITY_ERROR_MESSAGES.maxChunks);
-        }
-
-        const docMetadata = buildArtifactMetadata(input, depositedAtIso);
-        const doc = await tx.document.create({
-          data: {
-            knowledgeBaseId,
-            userId,
-            name: input.title,
-            storageKey: initialStorageKey,
-            status: 'pending',
-            version: 1,
-            servingVersion: null,
-            servingStorageKey: null,
-            servingChunkCount: 0,
-            chunkCount: 0,
-            contentHash,
-            sourceType: 'chat_artifact',
-            tags: input.tags ?? [],
-            metadata: docMetadata,
-          },
-        });
-
-        await createDocumentVersionInTransaction(tx, {
-          documentId: doc.id,
-          knowledgeBaseId,
-          userId,
-          version: 1,
-          storageKey: initialStorageKey,
-          contentHash,
-          status: 'pending',
-        });
-
-        await createDispatchIntentInTransaction(tx, {
-          userId,
-          knowledgeBaseId,
-          documentId: doc.id,
-          documentVersion: 1,
-          channel: ARTIFACT_DEPOSIT_CHANNEL,
-          requestId: operationKey,
-          contentHash,
-        });
-
-        return doc;
-      });
-
-      targetDocumentId = created.id;
-      targetVersion = 1;
-    } catch (err) {
-      if (!isUniqueConstraintError(err)) {
-        throw err;
-      }
-      // 并发争写触发唯一键冲突：回查胜者意图按幂等/冲突规则响应
-      const winner = await findDispatchIntentByRequestKey({
-        userId,
-        knowledgeBaseId,
-        channel: ARTIFACT_DEPOSIT_CHANNEL,
-        requestId: operationKey,
-      });
-      if (!winner) {
-        throw new ArtifactDepositConflictError('并发写入冲突，请稍后重试');
-      }
-      const decision = await evaluateExistingIntent(winner);
+    if (existingBefore) {
+      const decision = await evaluateExistingIntent(existingBefore);
       if ('returnResult' in decision) {
         return decision.returnResult;
       }
       targetDocumentId = decision.resumeDocId;
       targetVersion = decision.resumeVersion;
       deduplicated = true;
+    } else {
+      // 3. 纯内存切块预检，提前计算片数以便事务锁内精准校验用户有效切片容量
+      cachedChunks = splitArtifactMarkdown(input.content);
+      if (cachedChunks.length === 0) {
+        throw buildFatalArtifactError('产物内容不能为空或无法切块');
+      }
+
+      const depositedAtIso = now.toISOString();
+      const initialStorageKey = buildArtifactStorageKey({
+        userId,
+        timestamp: now.getTime(),
+        randomToken: randomUUID().slice(0, 8),
+      });
+
+      // 4. 首次受理事务：锁目标库、核对有效容量、同事务写 Document + DocumentVersion + DocumentDispatchIntent
+      try {
+        const created = await prisma.$transaction(async (tx) => {
+          const lockedKbs = await tx.$queryRaw<
+            Array<{ id: string; user_id: string; status: string }>
+          >`
+            SELECT "id", "user_id", "status"
+            FROM "knowledge_bases"
+            WHERE "id" = ${knowledgeBaseId}
+            FOR UPDATE;
+          `;
+          const lockedKb = lockedKbs[0];
+          if (!lockedKb || lockedKb.user_id !== userId) {
+            throw new ArtifactTargetNotFoundError('知识库不存在');
+          }
+          if (lockedKb.status !== 'active') {
+            throw new ArtifactTargetUnavailableError('该知识库已归档或不可用，暂停保存产物');
+          }
+
+          // 单库有效文档数仅统计已发布 servingVersion 非空的未删除文档
+          const activeDocCount = await tx.document.count({
+            where: {
+              knowledgeBaseId,
+              deletedAt: null,
+              servingVersion: { not: null },
+            },
+          });
+          if (activeDocCount >= RAG_CAPACITY_LIMITS.maxDocumentsPerKnowledgeBase) {
+            throw new ArtifactCapacityExceededError(RAG_CAPACITY_ERROR_MESSAGES.maxDocuments);
+          }
+
+          // 在途未发布文档保护上限，防止无界堆积
+          const pendingDocCount = await tx.document.count({
+            where: {
+              knowledgeBaseId,
+              deletedAt: null,
+              servingVersion: null,
+              status: { in: ['pending', 'processing'] },
+            },
+          });
+          if (pendingDocCount >= MAX_PENDING_ARTIFACTS_PER_KB) {
+            throw new ArtifactCapacityExceededError(
+              '当前知识库有过多未完成的入库任务，请稍后重试'
+            );
+          }
+
+          // 用户有效切片数仅统计未删除文档的 servingVersion
+          const activeChunkCount = await countActiveServingChunksByUser(userId, tx);
+          if (
+            activeChunkCount >= RAG_CAPACITY_LIMITS.maxChunksPerUser ||
+            activeChunkCount + cachedChunks!.length > RAG_CAPACITY_LIMITS.maxChunksPerUser
+          ) {
+            throw new ArtifactCapacityExceededError(RAG_CAPACITY_ERROR_MESSAGES.maxChunks);
+          }
+
+          const docMetadata = buildArtifactMetadata(input, depositedAtIso);
+          const doc = await tx.document.create({
+            data: {
+              knowledgeBaseId,
+              userId,
+              name: input.title,
+              storageKey: initialStorageKey,
+              status: 'pending',
+              version: 1,
+              servingVersion: null,
+              servingStorageKey: null,
+              servingChunkCount: 0,
+              chunkCount: 0,
+              contentHash,
+              sourceType: 'chat_artifact',
+              tags: input.tags ?? [],
+              metadata: docMetadata as unknown as Prisma.InputJsonValue,
+            },
+          });
+
+          await createDocumentVersionInTransaction(tx, {
+            documentId: doc.id,
+            knowledgeBaseId,
+            userId,
+            version: 1,
+            storageKey: initialStorageKey,
+            contentHash,
+            status: 'pending',
+          });
+
+          await createDispatchIntentInTransaction(tx, {
+            userId,
+            knowledgeBaseId,
+            documentId: doc.id,
+            documentVersion: 1,
+            channel: ARTIFACT_DEPOSIT_CHANNEL,
+            requestId: operationKey,
+            contentHash,
+          });
+
+          await tx.knowledgeDepositIntent.updateMany({
+            where: { id: depositIntentId, leaseToken: depositLeaseToken },
+            data: { targetDocumentId: doc.id },
+          });
+
+          return doc;
+        });
+
+        targetDocumentId = created.id;
+        targetVersion = 1;
+      } catch (err) {
+        if (!isUniqueConstraintError(err)) {
+          throw err;
+        }
+        // 并发争写触发唯一键冲突：回查胜者意图按幂等/冲突规则响应
+        const winner = await findDispatchIntentByRequestKey({
+          userId,
+          knowledgeBaseId,
+          channel: ARTIFACT_DEPOSIT_CHANNEL,
+          requestId: operationKey,
+        });
+        if (!winner) {
+          throw new ArtifactDepositConflictError('并发写入冲突，请稍后重试');
+        }
+        const decision = await evaluateExistingIntent(winner);
+        if ('returnResult' in decision) {
+          return decision.returnResult;
+        }
+        targetDocumentId = decision.resumeDocId;
+        targetVersion = decision.resumeVersion;
+        deduplicated = true;
+      }
     }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await failKnowledgeDepositIntent({
+      intentId: depositIntentId,
+      leaseToken: depositLeaseToken,
+      errorMessage: message,
+    }).catch(() => undefined);
+    throw err;
   }
 
-  // 4. 向量化与上传前领取执行权租约
+  // 关联恢复路径上的文档 ID，确保并发观察者可查到同一文档
+  await prisma.knowledgeDepositIntent.updateMany({
+    where: { id: depositIntentId, leaseToken: depositLeaseToken, targetDocumentId: null },
+    data: { targetDocumentId },
+  });
+
+  // 5. 向量化与上传前领取执行权租约
   const claim = await claimDispatchExecution({
     documentId: targetDocumentId,
     documentVersion: targetVersion,
@@ -573,24 +873,58 @@ export async function depositArtifactToKnowledgeBase(
   if (claim.status === 'already_ready') {
     const readyDoc = await prisma.document.findUnique({ where: { id: targetDocumentId } });
     if (!readyDoc || readyDoc.deletedAt !== null) {
+      await failKnowledgeDepositIntent({
+        intentId: depositIntentId,
+        leaseToken: depositLeaseToken,
+        errorMessage: '原保存文档已删除',
+      }).catch(() => undefined);
       throw new ArtifactTargetUnavailableError('原保存文档已删除');
     }
-    return buildReadyResult(readyDoc, true);
+    const intentSummary = await finalizeSavedIntent(readyDoc, targetVersion, true);
+    return buildReadyResult(readyDoc, true, intentSummary);
   }
 
   if (claim.status === 'busy') {
     const busyDoc = await prisma.document.findUnique({ where: { id: targetDocumentId } });
     if (!busyDoc || busyDoc.deletedAt !== null) {
+      await failKnowledgeDepositIntent({
+        intentId: depositIntentId,
+        leaseToken: depositLeaseToken,
+        errorMessage: '原保存文档已删除',
+      }).catch(() => undefined);
       throw new ArtifactTargetUnavailableError('原保存文档已删除');
     }
-    return buildInProgressResult(busyDoc);
+    await failKnowledgeDepositIntent({
+      intentId: depositIntentId,
+      leaseToken: depositLeaseToken,
+      errorMessage: '已有其他执行者正在处理该产物',
+    }).catch(() => undefined);
+    return buildInProgressResult(busyDoc, {
+      id: depositIntentId,
+      operationKey,
+      status: 'processing',
+      verificationStatus: 'pending_verification',
+      verificationLabel: DEPOSIT_VERIFICATION_LABELS.processing,
+      inProgress: true,
+    });
   }
 
   if (claim.status === 'fatal_failed' || claim.status === 'exhausted_failed') {
-    throw buildFatalArtifactError(claim.intent.lastError || '产物入库已失败且不可继续自动重试');
+    const msg = claim.intent.lastError || '产物入库已失败且不可继续自动重试';
+    await failKnowledgeDepositIntent({
+      intentId: depositIntentId,
+      leaseToken: depositLeaseToken,
+      errorMessage: msg,
+    }).catch(() => undefined);
+    throw buildFatalArtifactError(msg);
   }
 
   if (claim.status === 'not_found') {
+    await failKnowledgeDepositIntent({
+      intentId: depositIntentId,
+      leaseToken: depositLeaseToken,
+      errorMessage: '原保存文档或投递意图不存在',
+    }).catch(() => undefined);
     throw new ArtifactTargetUnavailableError('原保存文档或投递意图不存在');
   }
 
@@ -606,13 +940,13 @@ export async function depositArtifactToKnowledgeBase(
   let uploadedAttemptKey: string | null = null;
 
   try {
-    // 5. 内存切块（若从已有中断记录恢复则重新切块）
+    // 6. 内存切块（若从已有中断记录恢复则重新切块）
     const rawChunks = cachedChunks ?? splitArtifactMarkdown(input.content);
     if (rawChunks.length === 0) {
       throw buildFatalArtifactError('产物内容不能为空或无法切块');
     }
 
-    // 6. 按写入尝试隔离上传对象存储备份（失败时优雅降级由切片聚合）
+    // 7. 按写入尝试隔离上传对象存储备份（失败时优雅降级由切片聚合）
     try {
       storage = params.storage ?? createStorageProvider();
       await storage.upload(attemptStorageKey, Buffer.from(input.content, 'utf-8'), 'text/markdown');
@@ -621,7 +955,7 @@ export async function depositArtifactToKnowledgeBase(
       console.warn('[depositArtifact] 对象存储上传备份警告 (已优雅降级由切片聚合):', storageErr);
     }
 
-    // 7. 统一批量向量化与应用层分词（顺序保持，失败即中止且不置 ready）
+    // 8. 统一批量向量化与应用层分词（顺序保持，失败即中止且不置 ready）
     const embeddings = await embedTextsFn(
       rawChunks.map((chunk) => chunk.content),
       {
@@ -649,7 +983,7 @@ export async function depositArtifactToKnowledgeBase(
       embedding: pc.embedding,
     }));
 
-    // 8. 单事务原子发布切片、版本记录、servingVersion 与投递意图完成态
+    // 9. 单事务原子发布切片、版本记录、servingVersion 与投递意图完成态
     const published = await replaceDocumentChunksInTransaction({
       documentId: targetDocumentId,
       version: targetVersion,
@@ -684,6 +1018,8 @@ export async function depositArtifactToKnowledgeBase(
       throw new ArtifactTargetUnavailableError('发布完成时目标文档已不可用');
     }
 
+    const intentSummary = await finalizeSavedIntent(refreshedDoc, targetVersion, deduplicated);
+
     return {
       document: refreshedDoc,
       chunkCount: published.chunkCount,
@@ -692,10 +1028,18 @@ export async function depositArtifactToKnowledgeBase(
       deduplicated,
       inProgress: false,
       servingVersion: refreshedDoc.servingVersion,
+      depositIntent: intentSummary,
     };
   } catch (err) {
     // 任一阶段失败立即回收本次未发布隔离对象，绝不污染既有有效版本
     await cleanupUnpublishedObject(storage, uploadedAttemptKey);
+
+    const message = err instanceof Error ? err.message : String(err);
+    await failKnowledgeDepositIntent({
+      intentId: depositIntentId,
+      leaseToken: depositLeaseToken,
+      errorMessage: message,
+    }).catch(() => undefined);
 
     if (err instanceof DispatchLeaseLostError) {
       throw new ArtifactDepositConflictError(err.message);
@@ -713,7 +1057,6 @@ export async function depositArtifactToKnowledgeBase(
       throw new ArtifactTargetUnavailableError(err.message);
     }
 
-    const message = err instanceof Error ? err.message : String(err);
     const isFatal = Boolean((err as { isFatal?: boolean })?.isFatal);
 
     await recordDispatchFailure({
