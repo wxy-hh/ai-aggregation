@@ -14,7 +14,66 @@ import {
   formatOutlineTreeToMarkdown,
   matchKnowledgeBaseByName,
   type DocumentOutline,
+  type DocumentParseCoverage,
 } from '@repo/shared';
+
+/**
+ * 将文档 metadata.parseCoverage 格式化为紧凑的中文覆盖与遗漏披露文本（工单 20）
+ */
+function formatParseCoverageNotice(rawCoverage: unknown): string {
+  if (!rawCoverage || typeof rawCoverage !== 'object' || Array.isArray(rawCoverage)) {
+    return '';
+  }
+  const cov = rawCoverage as Partial<DocumentParseCoverage>;
+  const isPartial = cov.status === 'partial' || cov.fullTableExtremumSafe === false;
+  const lines: string[] = [];
+
+  lines.push(
+    `【解析覆盖范围】：${isPartial ? '部分收录' : '完整收录'}`
+  );
+
+  if (Array.isArray(cov.sheets) && cov.sheets.length > 0) {
+    for (const sheet of cov.sheets) {
+      lines.push(
+        `- 工作表「${sheet.name}」：行 ${sheet.includedRows}/${sheet.totalRows}（遗漏 ${sheet.omittedRows}），列 ${sheet.includedColumns}/${sheet.totalColumns}（遗漏 ${sheet.omittedColumns}）${sheet.columnSplit ? '，已按行身份拆列' : ''}`
+      );
+      if (Array.isArray(sheet.reasons) && sheet.reasons.length > 0) {
+        lines.push(`  原因：${sheet.reasons.join('；')}`);
+      }
+    }
+  }
+
+  if (cov.pages) {
+    const emptyText =
+      Array.isArray(cov.pages.emptyPages) && cov.pages.emptyPages.length > 0
+        ? `，空/未提取页：第 ${cov.pages.emptyPages.join('、')} 页`
+        : '';
+    lines.push(
+      `- 页面覆盖：有效 ${cov.pages.includedPages}/${cov.pages.totalPages} 页${emptyText}`
+    );
+    if (Array.isArray(cov.pages.reasons) && cov.pages.reasons.length > 0) {
+      lines.push(`  原因：${cov.pages.reasons.join('；')}`);
+    }
+  }
+
+  if (cov.chunks && cov.chunks.omitted > 0) {
+    lines.push(
+      `- 切片配额：已生成 ${cov.chunks.generated} 片，受上限 ${cov.chunks.maxChunksLimit} 影响遗漏约 ${cov.chunks.omitted} 片`
+    );
+  }
+
+  if (Array.isArray(cov.omissionReasons) && cov.omissionReasons.length > 0) {
+    lines.push(`- 遗漏原因汇总：${cov.omissionReasons.join('；')}`);
+  }
+
+  if (cov.fullTableExtremumSafe === false || isPartial) {
+    lines.push(
+      '- 重要限制：未覆盖全部相关行时不得宣称全表极值。'
+    );
+  }
+
+  return lines.join('\n');
+}
 import { ToolError, type AgentToolSpec, type ToolExecutionResult } from '@/lib/agent/registry';
 import { defaultFindKnowledgeBases } from './knowledge-search';
 
@@ -184,11 +243,13 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
         }
 
         const outline = doc.metadata?.outline as DocumentOutline | undefined;
+        const coverageNotice = formatParseCoverageNotice(doc.metadata?.parseCoverage);
+        const coverageBlock = coverageNotice ? `\n\n${coverageNotice}` : '';
         if (!outline || !outline.tree || outline.tree.length === 0) {
           return {
             ok: true,
             contentForModel:
-              `【知识库大纲提示】：文档《${doc.name}》(ID: ${doc.id}) 暂无多级章节大纲（hasOutline: false，属于扁平纯文本或存量文档）。\n` +
+              `【知识库大纲提示】：文档《${doc.name}》(ID: ${doc.id}) 暂无多级章节大纲（hasOutline: false，属于扁平纯文本或存量文档）。${coverageBlock}\n` +
               `建议直接调用 knowledge_search 工具输入具体关键词进行全局混合检索。`,
             summaryForDisplay: `文档《${doc.name}》暂无多级大纲`,
           };
@@ -203,7 +264,7 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
         return {
           ok: true,
           contentForModel:
-            `【知识库文档层级大纲】：\n${markdownOutline}\n\n` +
+            `【知识库文档层级大纲】：\n${markdownOutline}${coverageBlock}\n\n` +
             `提示：请根据大纲中的章节名称或 headingPath，若需深入某章节细节，可调用 knowledge_search 并传入参数 headingPath 进行定向下钻。`,
           summaryForDisplay: `已获取《${doc.name}》大纲 (${outline.totalNodes} 个章节)`,
         };
@@ -279,6 +340,8 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
 
       for (const d of docs) {
         const outline = d.metadata?.outline as DocumentOutline | undefined;
+        const coverageNotice = formatParseCoverageNotice(d.metadata?.parseCoverage);
+        const coverageSuffix = coverageNotice ? `\n${coverageNotice}` : '';
         if (outline && outline.tree && outline.tree.length > 0) {
           totalNodesCount += outline.totalNodes;
           const formatted = formatOutlineTreeToMarkdown(outline, {
@@ -286,9 +349,11 @@ export function createKnowledgeOutlineTool(deps: KnowledgeOutlineDeps = {}): Age
             docTitle: d.name,
             docId: d.id,
           });
-          outlinesSummary.push(formatted);
+          outlinesSummary.push(`${formatted}${coverageSuffix}`);
         } else {
-          outlinesSummary.push(`# 《${d.name}》 (文档 ID: ${d.id})\n(暂无多级章节大纲)`);
+          outlinesSummary.push(
+            `# 《${d.name}》 (文档 ID: ${d.id})\n(暂无多级章节大纲)${coverageSuffix}`
+          );
         }
       }
 

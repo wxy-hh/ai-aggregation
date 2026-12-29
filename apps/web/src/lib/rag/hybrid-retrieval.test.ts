@@ -1305,4 +1305,149 @@ describe('TC06 词法路降级与空查询', () => {
 
     expect(result.chunks).toEqual([]);
   });
+
+  it('工单 20: sequentialMode 透出 sequentialReadMeta（已读范围、续读位置、换版重置与极值禁令）并保留表格定位锚点', async () => {
+    const mockWindow = {
+      chunks: [
+        {
+          id: 'seq_0',
+          documentId: 'doc_tbl',
+          documentName: 'wide.xlsx',
+          knowledgeBaseId: 'kb1',
+          userId: 'u1',
+          documentVersion: 2,
+          chunkIndex: 0,
+          content: '| 行号 | 主键 | 字段16 |\n| 行 #1 | K1 | ZX94 |',
+          contentSegmented: '主键 字段16 ZX94',
+          headingPath: 'wide.xlsx > 宽表',
+          pageNumber: null,
+          tokenCount: 100,
+          metadata: { sheetName: '宽表', rowRange: '1-10', columnRange: 'C1-C16' },
+          createdAt: new Date(),
+        },
+      ],
+      readChunkRange: [0, 0] as [number, number],
+      totalChunksInScope: 3,
+      hasMore: true,
+      nextChunkIndex: 1,
+      documentVersion: 2,
+      versionChanged: true,
+      resetToStart: true,
+      partialCoverageWarning: '该文档为部分收录，未覆盖全部相关行前不得宣称全表极值。',
+    };
+
+    const result = await hybridRetrieval(
+      {
+        userId: 'u1',
+        knowledgeBaseId: 'kb1',
+        documentId: 'doc_tbl',
+        headingPath: 'wide.xlsx > 宽表',
+        query: '*',
+        startChunkIndex: 2,
+        cursorDocumentVersion: 1,
+        maxTokens: 150,
+      },
+      {
+        getSequentialWindowFn: async () => mockWindow,
+      }
+    );
+
+    expect(result.chunks[0]?.citationAnchor).toMatchObject({
+      sheetName: '宽表',
+      rowRange: '1-10',
+      columnRange: 'C1-C16',
+    });
+    expect(result.sequentialReadMeta).toMatchObject({
+      readChunkRange: [0, 0],
+      totalChunksInScope: 3,
+      hasMore: true,
+      nextChunkIndex: 1,
+      documentVersion: 2,
+      versionChanged: true,
+      resetToStart: true,
+    });
+    expect(result.sequentialReadMeta?.partialCoverageWarning).toContain('不得宣称全表极值');
+  });
+
+  it('工单 21: enhancements 默认全关不改基线；显式开启 enableMultiSourceSupplement 后补证并透出 subTargetCoverage', async () => {
+    const dense1: DocumentChunkDenseMatch = {
+      id: 'd1',
+      documentId: 'doc-fare',
+      documentName: '北京南站票价.md',
+      knowledgeBaseId: 'kb1',
+      userId: 'u1',
+      documentVersion: 1,
+      chunkIndex: 0,
+      content: '北京南站至上海虹桥二等座票价 662 元。',
+      contentSegmented: '北京 南站 上海 虹桥 二等座 票价 662',
+      headingPath: null,
+      pageNumber: 1,
+      tokenCount: 20,
+      metadata: {},
+      createdAt: new Date(),
+      similarity: 0.9,
+    };
+    const dense2: DocumentChunkDenseMatch = {
+      id: 'd2',
+      documentId: 'doc-refund',
+      documentName: '退票规则.md',
+      knowledgeBaseId: 'kb1',
+      userId: 'u1',
+      documentVersion: 1,
+      chunkIndex: 0,
+      content: '上海虹桥站退票手续费为发车前 48 小时内收取 10%。',
+      contentSegmented: '上海 虹桥 退票 手续费 10%',
+      headingPath: null,
+      pageNumber: 1,
+      tokenCount: 20,
+      metadata: {},
+      createdAt: new Date(),
+      similarity: 0.82,
+    };
+    const mockRerank = {
+      name: 'mock',
+      model: 'mock-rerank',
+      rerank: vi.fn(async () => [{ index: 0, relevanceScore: 0.95 }]),
+    };
+
+    // 默认关闭 enhancements：维持精排结果（只有 doc-fare），不产出补证
+    const baseline = await hybridRetrieval(
+      {
+        userId: 'u1',
+        knowledgeBaseId: 'kb1',
+        query: '北京南站至上海虹桥二等座票价；上海虹桥站退票手续费',
+        topK: 2,
+        enableRerank: true,
+      },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async () => [dense1, dense2],
+        searchLexicalFn: async () => [],
+        rerankProvider: mockRerank,
+      }
+    );
+    expect(baseline.chunks.map((c) => c.documentId)).toEqual(['doc-fare']);
+    expect(baseline.subTargetCoverage).toBeUndefined();
+
+    // 开启 enableMultiSourceSupplement：从融合候选池补回被挤出的 doc-refund
+    const enhanced = await hybridRetrieval(
+      {
+        userId: 'u1',
+        knowledgeBaseId: 'kb1',
+        query: '北京南站至上海虹桥二等座票价；上海虹桥站退票手续费',
+        topK: 2,
+        enableRerank: true,
+        enhancements: { enableMultiSourceSupplement: true },
+      },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async () => [dense1, dense2],
+        searchLexicalFn: async () => [],
+        rerankProvider: mockRerank,
+      }
+    );
+    expect(enhanced.chunks.map((c) => c.documentId)).toContain('doc-refund');
+    expect(enhanced.supplementedChunks?.map((c) => c.documentId)).toContain('doc-refund');
+    expect(enhanced.subTargetCoverage?.items.length).toBeGreaterThanOrEqual(2);
+  });
 });

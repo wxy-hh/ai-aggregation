@@ -6,7 +6,7 @@ import {
   defaultAblationGroups,
   type AblationGroup,
 } from '../ablation';
-import { createDryRunReplayAdapter } from '../runner';
+import { createDryRunReplayAdapter, loadBenchmarkDataset } from '../runner';
 import { REAL_ADAPTER_CAPABILITIES } from '../../../packages/shared/src/eval/real-adapter-facts';
 import {
   BASELINE_ABLATION_CONFIG,
@@ -707,8 +707,9 @@ describe('TC05: 真实档跳过适配器未声明支持的对照组', () => {
       },
     });
     expect(result.runs.length).toBe(3);
+    const datasetSize = loadBenchmarkDataset().cases.length;
     const noRerankCall = calls.find((c) => c.config.disableRerank === true)!;
-    expect(noRerankCall.executeCount).toBe(40);
+    expect(noRerankCall.executeCount).toBe(datasetSize);
     const logs = captureLogs();
     try {
       printAblationMatrix(result);
@@ -775,8 +776,9 @@ describe('TC06: 开关注入探针透传到每题结果', () => {
     const control = result.runs.find(
       (r) => ablationConfigDiff(r.configSnapshot, BASELINE_ABLATION_CONFIG).length === 1
     );
+    const datasetSize = loadBenchmarkDataset().cases.length;
     expect(control).toBeDefined();
-    expect(control!.caseResults.length).toBe(40);
+    expect(control!.caseResults.length).toBe(datasetSize);
     for (const c of control!.caseResults) {
       expect(c.appliedConfig?.enablePlanning).toBe(false);
     }
@@ -800,8 +802,9 @@ describe('TC06: 开关注入探针透传到每题结果', () => {
     const baseline = result.runs.find(
       (r) => ablationConfigDiff(r.configSnapshot, BASELINE_ABLATION_CONFIG).length === 0
     );
+    const datasetSize = loadBenchmarkDataset().cases.length;
     expect(baseline).toBeDefined();
-    expect(baseline!.caseResults.length).toBe(40);
+    expect(baseline!.caseResults.length).toBe(datasetSize);
     for (const c of baseline!.caseResults) {
       expect(c.appliedConfig?.enablePlanning).toBe(true);
     }
@@ -867,13 +870,15 @@ describe('TC08: 真实档矩阵输出绝对值与基于执行事实的 Δ', () =
     expect(result.deltas[0].delta.avgLatencyMsDelta).toBe(-100);
   });
 
-  it('TC08-5: 对照组每题少 50 Token 时总 Token Δ 为 -2000', async () => {
+  it('TC08-5: 对照组每题少 50 Token 时总 Token Δ 等于 -50 * datasetSize (-1950)', async () => {
+    const datasetSize = loadBenchmarkDataset().cases.length;
     const result = await runAblationSuite({
       isDryRun: false,
       confirmRealRun: true,
       adapterFactory: stubByConfig({ tokenOffset: -50 }),
     });
-    expect(result.deltas[0].delta.totalTokensDelta).toBe(-2000);
+    expect(result.deltas[0].delta.totalTokensDelta).toBe(-50 * datasetSize);
+    expect(result.deltas[0].delta.totalTokensDelta).toBe(-1950);
   });
 
   it('TC08-6: 已评分为 0 时通过率 Δ 不可计算而时延 Δ 仍为数值', async () => {
@@ -998,8 +1003,9 @@ describe('TC08: 真实档矩阵输出绝对值与基于执行事实的 Δ', () =
     } finally {
       logs.restore();
     }
+    const datasetSize = loadBenchmarkDataset().cases.length;
     expect(logs.text).toContain('质检节点执行题数');
-    expect(logs.text).toContain('3/40');
+    expect(logs.text).toContain(`3/${datasetSize}`);
   });
 
   it('TC08-11: 反例——未上报质检事实时显示不可计算而非 0', async () => {

@@ -382,10 +382,13 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
       'text/markdown'
     );
 
-    // 验证切片经继承事实构造后含 parsedContentKey（C1：processor 不再自行拼 metadata，
-    // 由共享构造规则在 chunk-store 层统一拼装）
+    // 验证切片经继承事实构造后含 parsedContentKey（C1：processor 不再自行拼继承层 metadata，
+    // 仅透传表格切片级定位元信息 rowRange / columnRange，继承层由共享构造规则在 chunk-store 层统一拼装）
     expect(replaceCalls.length).toBe(1);
-    expect(replaceCalls[0].chunks[0].metadata).toBeUndefined();
+    expect(replaceCalls[0].chunks[0].metadata).toEqual({
+      rowRange: '1-2',
+      columnRange: 'C1-C3',
+    });
     expect(replaceCalls[0].inheritance.storageKey).toBe(
       'docs/user_test_789/doc_test_123/v1/inventory.csv'
     );
@@ -1834,6 +1837,51 @@ describe('RAG 索引处理器单元测试 (processRagIndexJob)', () => {
       expect(createdReclaimTasks[0]).toMatchObject({
         storageKey: derivedKey,
         reason: 'late_worker_orphan',
+      });
+    });
+
+    it('工单 20: 表格解析覆盖统计写入 metadata.parseCoverage 且切片元数据透传 sheetName/rowRange/columnRange', async () => {
+      const csvKey = 'docs/user_test_789/doc_csv_cov/v1/wide.csv';
+      mockDoc = {
+        id: dummyJobData.documentId,
+        status: 'pending',
+        version: 1,
+        servingVersion: null,
+        deletedAt: null,
+        errorMessage: null,
+      };
+      const replaceChunksFn = vi.fn(async () => ({ chunkCount: 1 }));
+      const headers = Array.from({ length: 16 }, (_, i) => `C${i + 1}`).join(',');
+      const row = Array.from({ length: 16 }, (_, i) => (i === 15 ? 'ZX94' : `V${i + 1}`)).join(',');
+      const csvBuffer = Buffer.from(`${headers}\n${row}\n`, 'utf-8');
+
+      const result = await processRagIndexJob(
+        {
+          ...dummyJobData,
+          storageKey: csvKey,
+          fileName: 'wide.csv',
+        },
+        {
+          prismaClient: createMockDb(),
+          storage: {
+            download: vi.fn(async () => csvBuffer),
+            upload: vi.fn(async () => {}),
+            delete: vi.fn(async () => {}),
+            getUrl: vi.fn(),
+          } as any,
+          embedTextsFn: vi.fn(async () => [[0.1, 0.2]]) as any,
+          replaceChunksFn: replaceChunksFn as any,
+        }
+      );
+
+      expect(result.success).toBe(true);
+      expect(replaceChunksFn).toHaveBeenCalledTimes(1);
+      const callArg = (replaceChunksFn as any).mock.calls[0][0];
+      expect(callArg.metadata.parseCoverage).toBeDefined();
+      expect(callArg.metadata.parseCoverage.status).toBe('full');
+      expect(callArg.chunks[0].metadata).toMatchObject({
+        rowRange: expect.any(String),
+        columnRange: expect.any(String),
       });
     });
   });

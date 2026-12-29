@@ -21,9 +21,11 @@ import {
   searchDocumentChunksDense,
   searchDocumentChunksLexical,
   getSequentialChapterChunks,
+  getSequentialChapterWindow,
   type DocumentChunkDenseMatch,
   type DocumentChunkLexicalMatch,
   type MetadataFilter,
+  type SequentialChapterWindowResult,
 } from '@repo/db';
 import {
   RAG_RETRIEVAL_CONFIG,
@@ -40,6 +42,11 @@ import { embedText, segmentForQuery } from '@repo/text';
 import { reciprocalRankFusion } from './rrf';
 import type { RerankProvider } from '@repo/providers';
 import { applyCrossEncoderRerank } from './rerank-policy';
+import {
+  supplementMissingSourcesFromFusionPool,
+  type RetrievalEnhancementFlags,
+  type SubTargetCoverageReport,
+} from './retrieval-enhancements';
 
 // 导出共享传输契约类型供平滑迁移过渡
 export type {
@@ -70,10 +77,40 @@ export interface HybridRetrievalOptions {
   documentId?: string | null; // 特定文档 ID 下钻 (ADR-0036)
   /** 可选显式指定检索版本（透传至双路检索，防止返回错误版本切片） */
   documentVersion?: number | null;
+  /** 顺序通读续读起始切片序号（0-based，工单 20） */
+  startChunkIndex?: number;
+  /** 上一批顺序通读游标绑定的文档版本，不一致时强制重置从新版开头读取（工单 20） */
+  cursorDocumentVersion?: number | null;
+  /** 顺序通读单窗口 Token 预算上限（工单 20） */
+  maxTokens?: number;
+  /** 可选检索增强开关（默认全部关闭保持基线，工单 21） */
+  enhancements?: Partial<RetrievalEnhancementFlags>;
 }
 
 /**
- * 混合检索扩展结果（在共享基础契约上附加降级与明确/推断放宽事实，避免改动独占共享文件）
+ * 顺序通读元信息（工单 20）
+ */
+export interface SequentialReadMeta {
+  /** 本次实际已读切片闭区间 [start, end] */
+  readChunkRange: [number, number] | null;
+  /** 目标范围内总切片数 */
+  totalChunksInScope: number;
+  /** 后续是否仍有未读切片 */
+  hasMore: boolean;
+  /** 建议的下一批续读起点 chunk_index */
+  nextChunkIndex: number | null;
+  /** 本次读取的当前文档服务版本号 */
+  documentVersion: number | null;
+  /** 游标版本与当前服务版本是否发生变化 */
+  versionChanged: boolean;
+  /** 是否因换版拒绝沿用旧位置并重置从新版开头读取 */
+  resetToStart: boolean;
+  /** 未覆盖全部相关行时的禁止全表极值提示 */
+  partialCoverageWarning: string | null;
+}
+
+/**
+ * 混合检索扩展结果（在共享基础契约上附加降级、明确/推断放宽与顺序续读元信息）
  */
 export interface HybridRetrievalExtendedResult extends HybridRetrievalResult {
   /** 本轮实际发生的降级原因列表 */
@@ -86,6 +123,14 @@ export interface HybridRetrievalExtendedResult extends HybridRetrievalResult {
   relaxedInferredFilter?: boolean;
   /** 放宽系统推断条件的中文说明 */
   relaxationNotice?: string;
+  /** 顺序通读续读窗口元信息（仅 sequentialMode 透出，工单 20） */
+  sequentialReadMeta?: SequentialReadMeta;
+  /** 开启多来源补证增强时补充的独立来源切片（工单 21） */
+  supplementedChunks?: RetrievedChunk[];
+  /** 开启多来源补证增强时的子目标覆盖与缺口报告（工单 21） */
+  subTargetCoverage?: SubTargetCoverageReport;
+  /** 开启多来源补证增强时的干扰片进入率（工单 21） */
+  interferenceRate?: number;
 }
 
 /**
@@ -97,7 +142,35 @@ export interface HybridRetrievalDeps {
   searchDenseFn?: typeof searchDocumentChunksDense;
   searchLexicalFn?: typeof searchDocumentChunksLexical;
   getSequentialChunksFn?: typeof getSequentialChapterChunks;
+  getSequentialWindowFn?: typeof getSequentialChapterWindow;
   rerankProvider?: RerankProvider;
+}
+
+/**
+ * 从切片元数据中提取表格物理定位字段，供引用锚点透传（工单 20）
+ */
+function extractTableAnchorLocation(metadata: unknown): {
+  sheetName?: string;
+  rowRange?: string;
+  columnRange?: string;
+} {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return {};
+  }
+  const meta = metadata as Record<string, unknown>;
+  const sheetName =
+    typeof meta.sheetName === 'string' && meta.sheetName.trim() ? meta.sheetName.trim() : undefined;
+  const rowRange =
+    typeof meta.rowRange === 'string' && meta.rowRange.trim() ? meta.rowRange.trim() : undefined;
+  const columnRange =
+    typeof meta.columnRange === 'string' && meta.columnRange.trim()
+      ? meta.columnRange.trim()
+      : undefined;
+  return {
+    ...(sheetName ? { sheetName } : {}),
+    ...(rowRange ? { rowRange } : {}),
+    ...(columnRange ? { columnRange } : {}),
+  };
 }
 
 /**
@@ -171,18 +244,52 @@ export async function hybridRetrieval(
     throw new Error('检索查询词不能为空');
   }
 
-  // 章节顺序通读模式：直接按切片序号升序连续提取该章节全部内容 (ADR-0036)
+  // 章节顺序通读模式：直接按切片序号升序连续提取该章节内容，支持续读窗口与换版重置 (ADR-0036 / 工单 20)
   if (sequentialMode) {
-    const fetchSequential = deps.getSequentialChunksFn || getSequentialChapterChunks;
     // 通读模式默认切片上限提升至 100，若调用方显式传入 topK 则尊重显式入参 (P-W5)
     const sequentialLimit = options.topK ?? 100;
-    const rawChunks = await fetchSequential({
-      userId,
-      knowledgeBaseId,
-      headingPath: options.headingPath,
-      documentId: options.documentId,
-      limit: sequentialLimit,
-    });
+    const useWindowMode =
+      Boolean(deps.getSequentialWindowFn) ||
+      options.startChunkIndex !== undefined ||
+      options.cursorDocumentVersion !== undefined ||
+      options.maxTokens !== undefined;
+
+    let windowMeta: SequentialReadMeta | undefined;
+    let rawChunks;
+    if (useWindowMode) {
+      const fetchWindow = deps.getSequentialWindowFn || getSequentialChapterWindow;
+      const win: SequentialChapterWindowResult = await fetchWindow({
+        userId,
+        knowledgeBaseId,
+        headingPath: options.headingPath,
+        documentId: options.documentId,
+        documentVersion: options.documentVersion,
+        startChunkIndex: options.startChunkIndex,
+        cursorDocumentVersion: options.cursorDocumentVersion,
+        limit: sequentialLimit,
+        maxTokens: options.maxTokens,
+      });
+      rawChunks = win.chunks;
+      windowMeta = {
+        readChunkRange: win.readChunkRange,
+        totalChunksInScope: win.totalChunksInScope,
+        hasMore: win.hasMore,
+        nextChunkIndex: win.nextChunkIndex,
+        documentVersion: win.documentVersion,
+        versionChanged: win.versionChanged,
+        resetToStart: win.resetToStart,
+        partialCoverageWarning: win.partialCoverageWarning,
+      };
+    } else {
+      const fetchSequential = deps.getSequentialChunksFn || getSequentialChapterChunks;
+      rawChunks = await fetchSequential({
+        userId,
+        knowledgeBaseId,
+        headingPath: options.headingPath,
+        documentId: options.documentId,
+        limit: sequentialLimit,
+      });
+    }
     const totalDurationMs = Math.round(performance.now() - totalStartTime);
 
     // 采用稳定递减序列生成有序模拟分数，避免负数 (S-J2)
@@ -210,6 +317,7 @@ export async function hybridRetrieval(
           headingPath: c.headingPath,
           chunkIndex: c.chunkIndex,
           snippet: c.content.slice(0, 100),
+          ...extractTableAnchorLocation(c.metadata),
         },
       };
     });
@@ -230,6 +338,7 @@ export async function hybridRetrieval(
         totalDurationMs,
       },
       appliedFilter: options.filter as MetadataFilterLoose | undefined,
+      ...(windowMeta ? { sequentialReadMeta: windowMeta } : {}),
     };
   }
 
@@ -518,6 +627,7 @@ export async function hybridRetrieval(
         headingPath: raw.headingPath,
         chunkIndex: raw.chunkIndex,
         snippet: raw.content ? raw.content.slice(0, 300) : undefined,
+        ...extractTableAnchorLocation(raw.metadata),
       },
     };
   });
@@ -535,13 +645,34 @@ export async function hybridRetrieval(
     degradationReasons.push('语义重排服务异常，已降级为 RRF 融合排序');
   }
 
+  // 7. 可选多来源补证增强（默认关闭不改基线；仅在候选池 <= 30 时触发，工单 21）
+  let finalChunks = rerankOutcome.chunks;
+  let supplementedChunks: RetrievedChunk[] | undefined;
+  let subTargetCoverage: SubTargetCoverageReport | undefined;
+  let interferenceRate: number | undefined;
+  if (
+    options.enhancements?.enableMultiSourceSupplement === true &&
+    candidateChunks.length <= 30
+  ) {
+    const supplement = supplementMissingSourcesFromFusionPool({
+      query,
+      rerankedChunks: rerankOutcome.chunks,
+      fusionPool: candidateChunks,
+      maxFinalChunks: Math.max(topK, rerankOutcome.chunks.length + 4),
+    });
+    finalChunks = supplement.finalChunks;
+    supplementedChunks = supplement.supplementedChunks;
+    subTargetCoverage = supplement.subTargetCoverage;
+    interferenceRate = supplement.interferenceRate;
+  }
+
   const totalDurationMs = Math.round(performance.now() - totalStartTime);
 
   return {
     query,
     preparedLexicalQuery: preparedLexicalQuery ?? '',
     topK,
-    chunks: rerankOutcome.chunks,
+    chunks: finalChunks,
     denseMatches: denseMatchesWithRank,
     lexicalMatches: lexicalMatchesWithRank,
     durationMs: totalDurationMs,
@@ -560,6 +691,9 @@ export async function hybridRetrieval(
     appliedFilter: appliedFilterFinal as MetadataFilterLoose | undefined,
     explicitFilterApplied: effectiveExplicitFilter as MetadataFilterLoose | undefined,
     inferredFilterApplied: inferredFilterApplied as MetadataFilterLoose | undefined,
+    ...(supplementedChunks !== undefined ? { supplementedChunks } : {}),
+    ...(subTargetCoverage !== undefined ? { subTargetCoverage } : {}),
+    ...(interferenceRate !== undefined ? { interferenceRate } : {}),
     stats: {
       embeddingDurationMs,
       denseDurationMs,

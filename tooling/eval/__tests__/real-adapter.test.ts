@@ -62,9 +62,11 @@ describe('工单 04: 真实 adapter 计量事实与观测能力', () => {
       adapter,
       persistToDb: false,
     });
-    expect(summary.totalCases).toBe(40);
+    const { loadBenchmarkDataset } = await import('../runner');
+    const datasetSize = loadBenchmarkDataset().cases.length;
+    expect(summary.totalCases).toBe(datasetSize);
     expect(summary.unscoredCases).toBeGreaterThanOrEqual(10);
-    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(40);
+    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(datasetSize);
     expect(summary.isDryRun).toBe(false);
   });
 
@@ -88,9 +90,11 @@ describe('工单 04: 真实 adapter 计量事实与观测能力', () => {
     });
     const unscored = summary.caseResults.filter((c) => c.status === 'unscored');
     const CAPABILITY_EXTERNAL = new Set(['ssrf_blocked', 'chunks_retrieved', 'tool_call', 'approval_intercepted']);
+    const { loadBenchmarkDataset } = await import('../runner');
+    const datasetSize = loadBenchmarkDataset().cases.length;
     // TC04-1 三态不变量直接绑定本用例（V2：此前只写在未绑定的 TC07-5，绑定正文缺失谓词）
-    expect(summary.totalCases).toBe(40);
-    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(40);
+    expect(summary.totalCases).toBe(datasetSize);
+    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(datasetSize);
     // 未评分集合非空守卫（V2）：空集合会让后续循环空转假绿
     expect(unscored.length).toBeGreaterThan(0);
     // 未评分用例的 missingFacts 逐一非空且全部属于能力外事实（不含 plan_created）

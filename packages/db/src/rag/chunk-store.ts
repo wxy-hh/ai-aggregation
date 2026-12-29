@@ -211,7 +211,7 @@ export async function deleteDocumentChunks(
  * 发布事务重读最新用户编辑的 metadata 后，仅用本次解析结果覆盖这些字段（若本次提供），
  * 其余用户自定义属性一律以锁内最新读到的为准，防止覆盖构建期间的人工编辑。
  */
-const PARSER_OWNED_METADATA_KEYS = new Set<string>(['outline', 'storedAssetKeys']);
+const PARSER_OWNED_METADATA_KEYS = new Set<string>(['outline', 'storedAssetKeys', 'parseCoverage']);
 
 /**
  * 在事务内原子替换文档切片并切换当前检索版本（对齐 QA-007 与 ADR-0108）
@@ -956,7 +956,31 @@ export async function searchDocumentChunksLexical(params: {
 }
 
 /**
- * 章节顺序连续切片提取（基于 chunk_index 升序，支持指定 headingPath 前缀收敛与 documentId，ADR-0036）
+ * 顺序章节通读窗口返回结果（工单 20）
+ */
+export interface SequentialChapterWindowResult {
+  /** 本窗口实际返回的连续切片 */
+  chunks: DocumentChunkRow[];
+  /** 实际已读切片索引闭区间 [start, end]；为空时 null */
+  readChunkRange: [number, number] | null;
+  /** 目标范围内总切片数 */
+  totalChunksInScope: number;
+  /** 后续是否仍有未读切片 */
+  hasMore: boolean;
+  /** 建议的下一批续读起点 chunk_index；已读完时 null */
+  nextChunkIndex: number | null;
+  /** 本次读取的文档当前服务版本号；多文档或未命中时 null */
+  documentVersion: number | null;
+  /** 调用方传入的旧游标版本与当前服务版本是否不一致 */
+  versionChanged: boolean;
+  /** 因换版拒绝沿用旧位置并重置到新版开头时为 true */
+  resetToStart: boolean;
+  /** 未覆盖全部相关行时的禁止全表极值警告文案 */
+  partialCoverageWarning: string | null;
+}
+
+/**
+ * 章节顺序连续切片提取（基于 chunk_index 升序，支持指定 headingPath 前缀收敛、documentId 与 startChunkIndex 续读，ADR-0036 / 工单 20）
  */
 export async function getSequentialChapterChunks(params: {
   userId: string;
@@ -965,6 +989,8 @@ export async function getSequentialChapterChunks(params: {
   documentId?: string | null;
   /** 可选显式指定检索版本；若不等于当前 servingVersion 则不返回旧版代答 */
   documentVersion?: number | null;
+  /** 可选续读起始切片序号（含该序号，chunk_index >= startChunkIndex） */
+  startChunkIndex?: number;
   limit?: number;
 }): Promise<DocumentChunkRow[]> {
   const {
@@ -973,6 +999,7 @@ export async function getSequentialChapterChunks(params: {
     headingPath,
     documentId,
     documentVersion,
+    startChunkIndex,
     limit = 20,
   } = params;
 
@@ -1002,6 +1029,12 @@ export async function getSequentialChapterChunks(params: {
   if (typeof documentVersion === 'number') {
     whereClauses.push(`dc."document_version" = $${paramIdx}`);
     queryParams.push(documentVersion);
+    paramIdx++;
+  }
+
+  if (typeof startChunkIndex === 'number' && Number.isInteger(startChunkIndex) && startChunkIndex > 0) {
+    whereClauses.push(`dc."chunk_index" >= $${paramIdx}`);
+    queryParams.push(startChunkIndex);
     paramIdx++;
   }
 
@@ -1067,6 +1100,185 @@ export async function getSequentialChapterChunks(params: {
     metadata: row.metadata,
     createdAt: row.created_at,
   }));
+}
+
+/**
+ * 章节顺序续读窗口：按 limit 与 maxTokens 预算返回连续切片，并强制执行换版不沿用旧位置检查（工单 20）
+ */
+export async function getSequentialChapterWindow(params: {
+  userId: string;
+  knowledgeBaseId: string;
+  headingPath?: string | null;
+  documentId?: string | null;
+  documentVersion?: number | null;
+  /** 期望续读的起始切片序号（0-based） */
+  startChunkIndex?: number;
+  /** 调用方上一批续读游标所绑定的文档版本号；与当前 servingVersion 不一致时强制重置 */
+  cursorDocumentVersion?: number | null;
+  /** 单窗口最大切片数量 */
+  limit?: number;
+  /** 单窗口可选 Token 预算上限（至少返回 1 条避免死循环） */
+  maxTokens?: number;
+}): Promise<SequentialChapterWindowResult> {
+  const {
+    userId,
+    knowledgeBaseId,
+    headingPath,
+    documentId,
+    documentVersion,
+    startChunkIndex = 0,
+    cursorDocumentVersion,
+    limit = 20,
+    maxTokens,
+  } = params;
+
+  let currentServingVersion: number | null = null;
+  let partialCoverageWarning: string | null = null;
+  let versionChanged = false;
+  let resetToStart = false;
+  let effectiveStartIndex = Math.max(0, startChunkIndex);
+
+  if (documentId) {
+    const doc = await prisma.document.findFirst({
+      where: {
+        id: documentId,
+        userId,
+        knowledgeBaseId,
+        deletedAt: null,
+      },
+      select: {
+        servingVersion: true,
+        metadata: true,
+      },
+    });
+    currentServingVersion = doc?.servingVersion ?? null;
+
+    if (
+      typeof cursorDocumentVersion === 'number' &&
+      currentServingVersion !== null &&
+      cursorDocumentVersion !== currentServingVersion
+    ) {
+      versionChanged = true;
+      resetToStart = true;
+      effectiveStartIndex = 0;
+    }
+
+    const docMetadata =
+      doc?.metadata && typeof doc.metadata === 'object' && !Array.isArray(doc.metadata)
+        ? (doc.metadata as Record<string, unknown>)
+        : null;
+    const parseCoverage = docMetadata?.parseCoverage as
+      | { status?: string; fullTableExtremumSafe?: boolean; omissionReasons?: string[] }
+      | undefined;
+    if (
+      parseCoverage &&
+      (parseCoverage.status === 'partial' || parseCoverage.fullTableExtremumSafe === false)
+    ) {
+      const reasons = Array.isArray(parseCoverage.omissionReasons)
+        ? parseCoverage.omissionReasons.filter(Boolean).join('；')
+        : '';
+      partialCoverageWarning = `该文档为部分收录${
+        reasons ? `（${reasons}）` : ''
+      }，未覆盖全部相关行前不得宣称全表极值。`;
+    }
+  }
+
+  // 统计范围内总切片数
+  const countWhereClauses = [
+    `dc."user_id" = $1`,
+    `dc."knowledge_base_id" = $2`,
+    `d."deleted_at" IS NULL`,
+    `d."serving_version" IS NOT NULL`,
+    `dc."document_version" = d."serving_version"`,
+  ];
+  const countParams: unknown[] = [userId, knowledgeBaseId];
+  let countIdx = 3;
+  if (headingPath) {
+    const escaped = escapeLikeWildcards(headingPath);
+    countWhereClauses.push(
+      `(dc."heading_path" = $${countIdx} OR dc."heading_path" LIKE $${countIdx + 1} || ' > %')`
+    );
+    countParams.push(headingPath, escaped);
+    countIdx += 2;
+  }
+  if (documentId) {
+    countWhereClauses.push(`dc."document_id" = $${countIdx}`);
+    countParams.push(documentId);
+    countIdx++;
+  }
+  if (typeof documentVersion === 'number') {
+    countWhereClauses.push(`dc."document_version" = $${countIdx}`);
+    countParams.push(documentVersion);
+    countIdx++;
+  }
+
+  const countRows = await prisma.$queryRawUnsafe<Array<{ total: bigint | number }>>(
+    `
+    SELECT COUNT(*) AS "total"
+    FROM "document_chunks" dc
+    INNER JOIN "documents" d ON dc."document_id" = d."id"
+    WHERE ${countWhereClauses.join('\n      AND ')};
+    `,
+    ...countParams
+  );
+  const totalChunksInScope = Number(countRows[0]?.total ?? 0);
+
+  // 多取 1 条用于准确判断是否仍有后续切片
+  const candidates = await getSequentialChapterChunks({
+    userId,
+    knowledgeBaseId,
+    headingPath,
+    documentId,
+    documentVersion,
+    startChunkIndex: effectiveStartIndex,
+    limit: Math.max(1, limit) + 1,
+  });
+
+  const selected: DocumentChunkRow[] = [];
+  let tokenSum = 0;
+  let truncatedByBudget = false;
+  for (let i = 0; i < candidates.length; i++) {
+    if (selected.length >= limit) {
+      truncatedByBudget = true;
+      break;
+    }
+    const candidate = candidates[i]!;
+    const itemTokens = candidate.tokenCount ?? 0;
+    if (
+      typeof maxTokens === 'number' &&
+      maxTokens > 0 &&
+      selected.length > 0 &&
+      tokenSum + itemTokens > maxTokens
+    ) {
+      truncatedByBudget = true;
+      break;
+    }
+    selected.push(candidate);
+    tokenSum += itemTokens;
+  }
+
+  const hasMore = truncatedByBudget || candidates.length > selected.length;
+  const firstSelected = selected[0];
+  const lastSelected = selected[selected.length - 1];
+  const nextChunkIndex =
+    hasMore && lastSelected ? lastSelected.chunkIndex + 1 : null;
+  const readChunkRange: [number, number] | null =
+    firstSelected && lastSelected
+      ? [firstSelected.chunkIndex, lastSelected.chunkIndex]
+      : null;
+
+  return {
+    chunks: selected,
+    readChunkRange,
+    totalChunksInScope,
+    hasMore,
+    nextChunkIndex,
+    documentVersion:
+      currentServingVersion ?? (firstSelected ? firstSelected.documentVersion : null),
+    versionChanged,
+    resetToStart,
+    partialCoverageWarning,
+  };
 }
 
 /** 记忆切片写入的执行器：Prisma 客户端或事务上下文 */

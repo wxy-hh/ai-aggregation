@@ -41,6 +41,8 @@ describe('工单 03: 三态集成与诚实报告', () => {
   });
 
   it('TC06-3: 已知至少 10 题中依赖 chunks_retrieved / ssrf_blocked 观测的用例被诚实呈现为不可评分', async () => {
+    const { loadBenchmarkDataset } = await import('../runner');
+    const datasetSize = loadBenchmarkDataset().cases.length;
     const summary = await runRealAgentBenchmark({
       mode: 'full',
       confirmRealRun: true,
@@ -50,7 +52,7 @@ describe('工单 03: 三态集成与诚实报告', () => {
       persistToDb: false,
     });
     expect(summary.unscoredCases).toBeGreaterThanOrEqual(10);
-    expect(summary.totalCases).toBe(40);
+    expect(summary.totalCases).toBe(datasetSize);
   });
 
   it('TC06-4: 结果不变量与通过率分母均为已评分题，且每项事实带来源标记', async () => {
