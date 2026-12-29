@@ -171,16 +171,13 @@ describe('DistillFaqDialog 组件交互 (工单 24 / ADR-0107)', () => {
     expect(payload.sourceDeliveryState).toBe('stopped');
     expect(payload.sourceMessageId).toBe('msg_stopped');
     expect(payload.sourceSessionId).toBe('sess_2');
-    expect(payload.saveMode).toBe('create');
+    expect(payload.saveMode).toBe('default');
     expect(payload.operationKey).toBeTruthy();
-    expect(payload.provenance.sources).toEqual([
-      {
-        knowledgeBaseId: 'kb_1',
-        documentId: 'doc_1',
-        documentName: '财务报销制度',
-        documentVersion: 2,
-      },
-    ]);
+    expect(payload.provenance).toEqual({
+      sourceKnowledgeBaseId: 'kb_1',
+      sourceDocumentId: 'doc_1',
+      sourceDocumentVersion: 2,
+    });
     expect(stoppedMessage.deliveryState).toBe('stopped');
   });
 
@@ -374,7 +371,7 @@ describe('DistillFaqDialog 组件交互 (工单 24 / ADR-0107)', () => {
     expect(faqCalls).toHaveLength(2);
     const firstBody = JSON.parse(faqCalls[0][1].body as string);
     const secondBody = JSON.parse(faqCalls[1][1].body as string);
-    expect(firstBody.saveMode).toBe('create');
+    expect(firstBody.saveMode).toBe('default');
     expect(secondBody.saveMode).toBe('save_as_new');
     expect(secondBody.operationKey).not.toBe(firstBody.operationKey);
   });
@@ -451,6 +448,110 @@ describe('DistillFaqDialog 组件交互 (工单 24 / ADR-0107)', () => {
     fireEvent.click(screen.getByTestId('confirm-distill-faq-btn'));
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledWith(expect.stringContaining('已撤销'));
+    });
+  });
+
+  it('断言 8 (工单 25): 保存返回 depositIntent 后展示 DepositResultPanel 并通过 onDepositSaved 同步给原消息', async () => {
+    const onDepositSaved = vi.fn();
+    mockFetchWithAuth.mockImplementation(async (url: string) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ id: 'kb_1', name: '财务知识库' }] }),
+        };
+      }
+      if (url === '/api/chat/distill-faq') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              question: '2025 年差旅报销标准是多少？',
+              answer: '500 元/天。',
+              similarQuestions: [],
+              isFallback: false,
+            },
+          }),
+        };
+      }
+      if (url.endsWith('/faqs')) {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            success: true,
+            data: {
+              faq: { id: 'faq_saved_9' },
+              depositIntent: {
+                id: 'int_faq_9',
+                knowledgeBaseId: 'kb_1',
+                targetFaqId: 'faq_saved_9',
+                status: 'saved',
+                verificationStatus: 'pending_verification',
+              },
+            },
+          }),
+        };
+      }
+      if (url.includes('/deposits/int_faq_9/verify')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              intentId: 'int_faq_9',
+              knowledgeBaseId: 'kb_1',
+              assetKind: 'faq',
+              status: 'saved',
+              revoked: false,
+              verificationStatus: 'verified',
+              verificationLabel: '已可检索',
+              reasonCode: 'verified',
+              reason: '核验通过',
+              queryUsed: '2025 年差旅报销标准是多少？',
+              verificationDurationMs: 28,
+              discardedStale: false,
+              targetFaqId: 'faq_saved_9',
+              targetDocumentId: null,
+              targetUrl: '/knowledge?kbId=kb_1&tab=faqs&faqId=faq_saved_9&fromChat=1&conversationId=sess_1',
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ success: false }) };
+    });
+
+    render(
+      <DistillFaqDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        userQuery="2025 报销标准"
+        aiResponse="500 元/天"
+        sessionId="sess_1"
+        sourceMessage={baseMessage}
+        onDepositSaved={onDepositSaved}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByTestId('confirm-distill-faq-btn')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('confirm-distill-faq-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('deposit-result-panel')).toBeInTheDocument();
+    });
+    expect(onDepositSaved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        intentId: 'int_faq_9',
+        knowledgeBaseId: 'kb_1',
+        assetKind: 'faq',
+        targetFaqId: 'faq_saved_9',
+      })
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('deposit-status-badge')).toHaveTextContent('已可检索');
     });
   });
 });

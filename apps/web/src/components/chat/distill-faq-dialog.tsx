@@ -41,6 +41,10 @@ import {
 } from 'lucide-react';
 import type { Message } from '@/types/chat-message';
 import {
+  DepositResultPanel,
+  type DepositResultRecord,
+} from '@/components/chat/deposit-result-panel';
+import {
   createDraftNonce,
   createDraftOperationKey,
   deriveMessageDraftRestrictions,
@@ -56,6 +60,10 @@ export interface DistillFaqDialogProps {
   aiResponse: string;
   sessionId?: string | null;
   sourceMessage?: Message | null;
+  /** 保存成功并拿到入库意图时回调，便于原消息挂载核验结果面板 */
+  onDepositSaved?: (record: DepositResultRecord) => void;
+  /** 核验或撤销状态变化回调，避免弹窗关闭后重复发起核验 */
+  onDepositStateChange?: (record: DepositResultRecord) => void;
 }
 
 interface KnowledgeBaseOption {
@@ -85,6 +93,8 @@ export function DistillFaqDialog({
   aiResponse,
   sessionId,
   sourceMessage,
+  onDepositSaved,
+  onDepositStateChange,
 }: DistillFaqDialogProps) {
   const restrictions = React.useMemo(
     () => deriveMessageDraftRestrictions(sourceMessage),
@@ -115,6 +125,7 @@ export function DistillFaqDialog({
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [validationErrors, setValidationErrors] = React.useState<string[]>([]);
+  const [savedRecord, setSavedRecord] = React.useState<DepositResultRecord | null>(null);
 
   const submitInFlightRef = React.useRef(false);
 
@@ -232,6 +243,7 @@ export function DistillFaqDialog({
       setFallbackReferenceOnly(false);
       setReferenceOriginalQuery(userQuery);
       setReferenceOriginalAnswer(aiResponse);
+      setSavedRecord(null);
       setOperationKey(
         createDraftOperationKey('faq', sourceMessage?.id || sessionId || 'chat', createDraftNonce())
       );
@@ -272,7 +284,7 @@ export function DistillFaqDialog({
   };
 
   // 提交写入知识库 FAQ（支持幂等重试与显式另存独立副本）
-  const submitFaq = async (options?: { saveMode: 'create' | 'save_as_new'; opKey: string }) => {
+  const submitFaq = async (options?: { saveMode: 'default' | 'save_as_new'; opKey: string }) => {
     if (submitInFlightRef.current) return;
 
     const validation = validateDepositDraftBeforeConfirm({
@@ -292,7 +304,7 @@ export function DistillFaqDialog({
       return;
     }
 
-    const saveMode = options?.saveMode ?? 'create';
+    const saveMode = options?.saveMode ?? 'default';
     const effectiveOpKey =
       options?.opKey ||
       operationKey ||
@@ -307,6 +319,24 @@ export function DistillFaqDialog({
     setValidationErrors([]);
 
     try {
+      // 按 depositProvenanceSchema 契约映射最小来源定位字段
+      const primarySource = restrictions.provenance.sources.find(
+        (s) => s.knowledgeBaseId || s.documentId || s.documentVersion
+      );
+      const provenancePayload = primarySource
+        ? {
+            ...(primarySource.knowledgeBaseId
+              ? { sourceKnowledgeBaseId: primarySource.knowledgeBaseId }
+              : {}),
+            ...(primarySource.documentId
+              ? { sourceDocumentId: primarySource.documentId }
+              : {}),
+            ...(primarySource.documentVersion && primarySource.documentVersion >= 1
+              ? { sourceDocumentVersion: primarySource.documentVersion }
+              : {}),
+          }
+        : undefined;
+
       const payload = {
         question: question.trim(),
         answer: answer.trim(),
@@ -318,18 +348,13 @@ export function DistillFaqDialog({
         sourceMessageId: sourceMessage?.id || undefined,
         sourceDeliveryState: restrictions.sourceDeliveryState,
         completenessConfirmed: restrictions.isIncomplete ? completenessConfirmed : undefined,
-        provenance: restrictions.provenance.hasBoundSources
-          ? {
-              mode: restrictions.provenance.mode,
-              sources: restrictions.provenance.sources,
-              faqIds: restrictions.provenance.faqIds,
-              ...(restrictions.provenance.sourceProofToken
-                ? { sourceProofToken: restrictions.provenance.sourceProofToken }
-                : {}),
-            }
-          : undefined,
+        provenance:
+          provenancePayload && Object.keys(provenancePayload).length > 0
+            ? provenancePayload
+            : undefined,
       };
 
+      const writeStart = performance.now();
       const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}/faqs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -337,6 +362,7 @@ export function DistillFaqDialog({
       });
 
       const json = await res.json();
+      const writeDurationMs = Math.max(0, Math.round(performance.now() - writeStart));
 
       if (res.status === 409) {
         const items = extractExistingDepositItems(json);
@@ -370,7 +396,26 @@ export function DistillFaqDialog({
       }
 
       toast.success('已保存，等待验证');
-      onOpenChange(false);
+      const intent = json.data?.depositIntent;
+      if (intent?.id) {
+        const targetKb = knowledgeBases.find((kb) => kb.id === (intent.knowledgeBaseId || selectedKbId));
+        const record: DepositResultRecord = {
+          intentId: intent.id,
+          knowledgeBaseId: intent.knowledgeBaseId || selectedKbId,
+          knowledgeBaseName: targetKb?.name || selectedKb?.name,
+          assetKind: 'faq',
+          title: question.trim(),
+          targetFaqId: intent.targetFaqId ?? json.data?.faq?.id ?? json.data?.id ?? null,
+          conversationId: sessionId ?? null,
+          writeDurationMs,
+          initialVerificationStatus: intent.verificationStatus ?? 'pending_verification',
+          status: 'saved',
+        };
+        setSavedRecord(record);
+        onDepositSaved?.(record);
+      } else {
+        onOpenChange(false);
+      }
     } catch (err: unknown) {
       console.error('[DistillFaqDialog] 提交异常:', err);
       setError(err instanceof Error ? err.message : '保存问答对异常，请重试');
@@ -420,6 +465,29 @@ export function DistillFaqDialog({
           </div>
         </DialogHeader>
 
+        {/* 保存成功后切换为先写后验结果面板 */}
+        {savedRecord ? (
+          <div className="space-y-4">
+            <DepositResultPanel
+              key={savedRecord.intentId}
+              record={savedRecord}
+              onRecordChange={(next) => {
+                setSavedRecord(next);
+                onDepositStateChange?.(next);
+              }}
+            />
+            <DialogFooter className="flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-border">
+              <Button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                className="min-h-[44px] px-5 rounded-xl text-xs"
+              >
+                完成
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+        <>
         {/* 提炼加载骨架屏 */}
         {distilling ? (
           <div data-testid="distill-loading-skeleton" className="space-y-4 py-4 animate-pulse">
@@ -804,6 +872,8 @@ export function DistillFaqDialog({
             )}
           </Button>
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );
