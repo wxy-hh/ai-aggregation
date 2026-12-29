@@ -1269,7 +1269,7 @@ export const MessageItem = memo(function MessageItem({
         </div>
       </div>
 
-      {/* 提炼为知识库 FAQ 弹窗 (ADR-0034) */}
+      {/* 提炼为知识库 FAQ 弹窗 (ADR-0034 / ADR-0107 / 工单 24) */}
       {!isUser && (
         <DistillFaqDialog
           open={distillDialogOpen}
@@ -1277,6 +1277,7 @@ export const MessageItem = memo(function MessageItem({
           userQuery={previousUserQuery || message.content}
           aiResponse={message.content}
           sessionId={activeConversationId}
+          sourceMessage={message}
         />
       )}
 

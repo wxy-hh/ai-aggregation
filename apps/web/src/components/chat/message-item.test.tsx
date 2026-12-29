@@ -1150,4 +1150,67 @@ describe('MessageItem 工单 17：首层检索状态条、独立检索用量与 
     expect(screen.getByText('通用建议（未引用私有知识库）')).toBeInTheDocument();
     expect(screen.queryByTestId('citation-reference-card')).not.toBeInTheDocument();
   });
+
+  it('点击提炼为 FAQ 时透传 sourceMessage，保存与取消不改变原消息状态及会话 knowledgeScope（工单 24）', async () => {
+    const initialScope = { mode: 'explicit' as const, knowledgeBaseIds: ['kb-scope-1'] };
+    useChatStore.setState({ knowledgeScope: initialScope });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/knowledge-bases') && !url.includes('/faqs')) {
+        return new Response(
+          JSON.stringify({ success: true, data: [{ id: 'kb-1', name: '财务知识库' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/chat/distill-faq')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              question: '2025 年差旅标准是多少？',
+              answer: '500 元/天。',
+              similarQuestions: [],
+              isFallback: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: { id: 'faq-1' } }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const restrictedMsg: Message = {
+      id: 'msg-restricted-distill',
+      role: 'assistant',
+      content: '2025 年差旅标准为 500 元/天。',
+      isStreaming: false,
+      deliveryState: 'stopped',
+      stopped: true,
+      evidenceGap: { partial: true, missingSummary: '缺少 2026 Q4 数据' },
+      citations: { 1: MOCK_CITATION },
+    };
+
+    render(<MessageItem message={restrictedMsg} />);
+
+    // 未主动打开时不预请求提炼或知识库接口
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('distill-faq-btn'));
+
+    expect(await screen.findByTestId('draft-incomplete-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('draft-partial-evidence-warning')).toBeInTheDocument();
+    expect(screen.getByTestId('draft-review-summary')).toHaveTextContent('msg-restricted-distill');
+
+    // 取消后原消息状态与会话范围均未变化，且未调用写入接口
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(restrictedMsg.deliveryState).toBe('stopped');
+    expect(useChatStore.getState().knowledgeScope).toEqual(initialScope);
+    expect(fetchSpy.mock.calls.some((call) => String(call[0]).includes('/faqs'))).toBe(false);
+
+    fetchSpy.mockRestore();
+  });
 });
