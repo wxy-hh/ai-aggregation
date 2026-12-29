@@ -199,4 +199,143 @@ describe('DepositArtifactDialog 组件交互 (TC07 / ADR-0034)', () => {
       expect(stored?.kbDeposit?.versionId).toBe('v1');
     });
   });
+
+  it('断言 6: open=false 不预请求；展示来源、目标库、版本与可编辑正文核对区，取消不写入', async () => {
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <DepositArtifactDialog open={false} onOpenChange={onOpenChange} artifact={sampleArtifact} />
+    );
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
+
+    rerender(
+      <DepositArtifactDialog
+        open={true}
+        onOpenChange={onOpenChange}
+        artifact={sampleArtifact}
+        sessionId="sess_art_1"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-review-summary')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('artifact-review-summary')).toHaveTextContent('技术知识库');
+    expect(screen.getByTestId('artifact-review-summary')).toHaveTextContent('v1');
+    expect(screen.getByTestId('artifact-review-summary')).toHaveTextContent('sess_art_1');
+
+    const contentInput = screen.getByTestId('artifact-content-input');
+    fireEvent.change(contentInput, { target: { value: '# 修订后的正文' } });
+    expect(contentInput).toHaveValue('# 修订后的正文');
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(
+      mockFetchWithAuth.mock.calls.some((c) => String(c[0]).includes('/documents/artifact'))
+    ).toBe(false);
+  });
+
+  it('断言 7: 产物未完成时必须勾选完整性确认才可提交，且成功提示为「已保存，等待验证」', async () => {
+    const { toast } = await import('sonner');
+    const streamingArt: Artifact = {
+      ...sampleArtifact,
+      id: 'art_inc_1',
+      status: 'streaming',
+    };
+    useChatStore.setState({ artifacts: [streamingArt], activeArtifactId: streamingArt.id });
+
+    render(
+      <DepositArtifactDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        artifact={streamingArt}
+        sessionId="sess_inc"
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-incomplete-warning')).toBeInTheDocument();
+    });
+
+    const confirmBtn = screen.getByTestId('confirm-deposit-btn');
+    expect(confirmBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('artifact-completeness-confirm-checkbox'));
+    expect(confirmBtn).not.toBeDisabled();
+
+    fireEvent.click(confirmBtn);
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('已保存，等待验证');
+    });
+
+    const call = mockFetchWithAuth.mock.calls.find((c) => String(c[0]).includes('/documents/artifact'))!;
+    const body = JSON.parse(call[1].body as string);
+    expect(body.completenessConfirmed).toBe(true);
+    expect(body.operationKey).toBeTruthy();
+    expect(body.saveMode).toBe('create');
+    expect(body.sourceDeliveryState).toBe('incomplete');
+  });
+
+  it('断言 8: 遇 409 ALREADY_DEPOSITED 先展示已有条目，点击确认另存新文档才换新 operationKey 与 save_as_new 提交', async () => {
+    const { toast } = await import('sonner');
+    let attempt = 0;
+    mockFetchWithAuth.mockImplementation(async (url: string) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ id: 'kb_1', name: '技术知识库' }] }),
+        };
+      }
+      if (url.includes('/documents/artifact')) {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              success: false,
+              code: 'ALREADY_DEPOSITED',
+              error: '该产物版本已保存',
+              details: {
+                existingItems: [
+                  { id: 'doc_old_1', title: '深度对比分析表', knowledgeBaseName: '技术知识库' },
+                ],
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ success: true, data: { id: 'doc_copy_2', name: '深度对比分析表' } }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ success: false }) };
+    });
+
+    render(
+      <DepositArtifactDialog open={true} onOpenChange={vi.fn()} artifact={sampleArtifact} />
+    );
+
+    await waitFor(() => expect(screen.getByTestId('confirm-deposit-btn')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('confirm-deposit-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-existing-deposit-items')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('artifact-existing-deposit-items')).toHaveTextContent('深度对比分析表');
+
+    fireEvent.click(screen.getByTestId('artifact-save-as-new-btn'));
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith('已保存，等待验证');
+    });
+
+    const calls = mockFetchWithAuth.mock.calls.filter((c) => String(c[0]).includes('/documents/artifact'));
+    expect(calls).toHaveLength(2);
+    const first = JSON.parse(calls[0][1].body as string);
+    const second = JSON.parse(calls[1][1].body as string);
+    expect(first.saveMode).toBe('create');
+    expect(second.saveMode).toBe('save_as_new');
+    expect(second.operationKey).not.toBe(first.operationKey);
+  });
 });

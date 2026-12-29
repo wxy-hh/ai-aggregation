@@ -97,6 +97,103 @@ describe('POST /api/chat/distill-faq (TC06: 对话提炼 FAQ API)', () => {
     expect(json.data.question).toBe('口语化问题内容');
     expect(json.data.answer).toBe('口语化回答内容');
     expect(Array.isArray(json.data.similarQuestions)).toBe(true);
+    expect(json.data.similarQuestions).toEqual([]);
     expect(json.data.isFallback).toBe(true);
+    expect(json.data.fallbackReferenceOnly).toBe(true);
+    expect(json.data.referenceOriginalQuery).toBe('口语化问题内容');
+    expect(json.data.referenceOriginalAnswer).toBe('口语化回答内容');
+  });
+
+  it('断言 5: 部分有据时升级提示词并二次清洗含缺失主题的相似问', async () => {
+    generateTextMock.mockResolvedValueOnce({
+      text: JSON.stringify({
+        question: '2025 年差旅报销标准是多少？',
+        answer: '2025 年差旅报销标准为 500 元/天。',
+        similarQuestions: [
+          '2025 出差补贴多少',
+          '2026 Q4 报销标准是多少',
+          '补充协议里的差旅标准',
+        ],
+      }),
+    } as any);
+
+    const req = new NextRequest('http://localhost:3000/api/chat/distill-faq', {
+      method: 'POST',
+      body: JSON.stringify({
+        userQuery: '2025 年和 2026 Q4 的差旅报销标准分别是多少？补充协议有变化吗？',
+        aiResponse: '2025 年为 500 元/天；暂未查到 2026 Q4 数据与补充协议。',
+        evidenceGap: { partial: true, missingSummary: '缺少 2026 Q4、补充协议 数据' },
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data.isFallback).toBe(false);
+    expect(json.data.requiresScopeNarrowing).toBe(true);
+    expect(json.data.similarQuestions).toEqual(['2025 出差补贴多少']);
+    expect(json.data.removedSimilarQuestions).toEqual([
+      '2026 Q4 报销标准是多少',
+      '补充协议里的差旅标准',
+    ]);
+
+    const promptArg = generateTextMock.mock.calls[0]?.[0] as { system?: string; prompt?: string };
+    expect(promptArg?.system).toContain('仅提炼有据部分');
+    expect(promptArg?.prompt).toContain('2026 Q4');
+  });
+
+  it('断言 6: 中断回答且模型失败时返回仅对照降级，不编造相似问且要求完整性确认', async () => {
+    generateTextMock.mockRejectedValueOnce(new Error('LLM_TIMEOUT'));
+
+    const req = new NextRequest('http://localhost:3000/api/chat/distill-faq', {
+      method: 'POST',
+      body: JSON.stringify({
+        userQuery: '请问退款和违约金的区别是什么？',
+        aiResponse: '退款是指退还已付款项，关于违约金的部分',
+        sourceDeliveryState: 'stopped',
+        evidenceGap: { partial: true, missingSummary: '缺少违约金条款' },
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data.isFallback).toBe(true);
+    expect(json.data.fallbackReferenceOnly).toBe(true);
+    expect(json.data.similarQuestions).toEqual([]);
+    expect(json.data.referenceOriginalQuery).toBe('请问退款和违约金的区别是什么？');
+    expect(json.data.referenceOriginalAnswer).toBe('退款是指退还已付款项，关于违约金的部分');
+    expect(json.data.requiresCompletenessConfirmation).toBe(true);
+    expect(json.data.requiresScopeNarrowing).toBe(true);
+  });
+
+  it('断言 7: 中断回答正常提炼时提示词禁止脑补缺失后文并返回 requiresCompletenessConfirmation=true', async () => {
+    generateTextMock.mockResolvedValueOnce({
+      text: JSON.stringify({
+        question: '如何提交报销？',
+        answer: '登录财务系统填写单据。',
+        similarQuestions: ['报销怎么提交'],
+      }),
+    } as any);
+
+    const req = new NextRequest('http://localhost:3000/api/chat/distill-faq', {
+      method: 'POST',
+      body: JSON.stringify({
+        userQuery: '如何提交报销？',
+        aiResponse: '登录财务系统填写单据，后续审批',
+        sourceDeliveryState: 'incomplete',
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.success).toBe(true);
+    expect(json.data.requiresCompletenessConfirmation).toBe(true);
+    expect(json.data.requiresScopeNarrowing).toBe(false);
+    const promptArg = generateTextMock.mock.calls[0]?.[0] as { system?: string };
+    expect(promptArg?.system).toContain('禁止脑补缺失后文');
   });
 });
