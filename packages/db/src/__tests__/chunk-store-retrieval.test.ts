@@ -833,5 +833,123 @@ describe('ChunkStore 切片系统字段保留 (C1 / ADR-0032 2026-11-10 修订)'
     expect(after[0]).toEqual(expected);
     expect(after[0].parsedContentKey).toBe(`docs/${userId}/${kbId}/v1/content.md`);
   });
+
+  it('工单 20: 顺序通读续读窗口（startChunkIndex + token 预算）与换版拒绝沿用旧位置', async () => {
+    const seqUser = await prisma.user.create({
+      data: { username: `rag_seq_win_${Date.now()}`, tokens: 10000 },
+    });
+    try {
+      const seqKb = await prisma.knowledgeBase.create({
+        data: { userId: seqUser.id, name: '顺序通读知识库' },
+      });
+      const partialCoverage = {
+        status: 'partial',
+        sheets: [
+          {
+            name: '超长明细',
+            totalRows: 600,
+            includedRows: 500,
+            omittedRows: 100,
+            totalColumns: 18,
+            includedColumns: 18,
+            omittedColumns: 0,
+            columnSplit: false,
+            reasons: ['仅收录前 500 行'],
+          },
+        ],
+        chunks: { generated: 4, omitted: 0, maxChunksLimit: 50 },
+        omissionReasons: ['仅收录前 500 行'],
+        fullTableExtremumSafe: false,
+      };
+      const seqDoc = await prisma.document.create({
+        data: {
+          knowledgeBaseId: seqKb.id,
+          userId: seqUser.id,
+          name: 'long-report.md',
+          storageKey: `docs/${seqUser.id}/${seqKb.id}/v2/long-report.md`,
+          version: 2,
+          servingVersion: 2,
+          servingStorageKey: `docs/${seqUser.id}/${seqKb.id}/v2/long-report.md`,
+          servingChunkCount: 4,
+          status: 'ready',
+          metadata: { parseCoverage: partialCoverage },
+        },
+      });
+      await insertDocumentChunksWithInheritance(
+        [0, 1, 2, 3].map((idx) => ({
+          documentId: seqDoc.id,
+          knowledgeBaseId: seqKb.id,
+          userId: seqUser.id,
+          documentVersion: 2,
+          chunkIndex: idx,
+          content: `第 ${idx + 1} 段正文`,
+          contentSegmented: `第 ${idx + 1} 段 正文`,
+          headingPath: '第一章',
+          pageNumber: null,
+          tokenCount: 100,
+          embedding: baseVector,
+          metadata: { sheetName: '超长明细', rowRange: `${idx * 10 + 1}-${(idx + 1) * 10}`, columnRange: 'C1-C18' },
+        })),
+        {
+          sourceType: 'file',
+          name: 'long-report.md',
+          storageKey: `docs/${seqUser.id}/${seqKb.id}/v2/long-report.md`,
+          tags: [],
+          metadata: { parseCoverage: partialCoverage },
+        }
+      );
+
+      const chunkStore = await import('../rag/chunk-store');
+
+      // 1. startChunkIndex 支持从第 2 片（chunkIndex=2）续读
+      const resumed = await chunkStore.getSequentialChapterChunks({
+        userId: seqUser.id,
+        knowledgeBaseId: seqKb.id,
+        documentId: seqDoc.id,
+        headingPath: '第一章',
+        startChunkIndex: 2,
+        limit: 10,
+      });
+      expect(resumed.map((c) => c.chunkIndex)).toEqual([2, 3]);
+
+      // 2. getSequentialChapterWindow 按 maxTokens 预算截断并给出续读位置与部分覆盖警告
+      const firstWindow = await chunkStore.getSequentialChapterWindow({
+        userId: seqUser.id,
+        knowledgeBaseId: seqKb.id,
+        documentId: seqDoc.id,
+        headingPath: '第一章',
+        startChunkIndex: 0,
+        maxTokens: 220,
+        limit: 10,
+      });
+      expect(firstWindow.chunks.map((c) => c.chunkIndex)).toEqual([0, 1]);
+      expect(firstWindow.readChunkRange).toEqual([0, 1]);
+      expect(firstWindow.totalChunksInScope).toBe(4);
+      expect(firstWindow.hasMore).toBe(true);
+      expect(firstWindow.nextChunkIndex).toBe(2);
+      expect(firstWindow.documentVersion).toBe(2);
+      expect(firstWindow.versionChanged).toBe(false);
+      expect(firstWindow.partialCoverageWarning).toContain('不得宣称全表极值');
+
+      // 3. 换版不沿用旧位置：传入旧游标版本 1 与当前 servingVersion 2 不一致
+      const staleCursorWindow = await chunkStore.getSequentialChapterWindow({
+        userId: seqUser.id,
+        knowledgeBaseId: seqKb.id,
+        documentId: seqDoc.id,
+        headingPath: '第一章',
+        startChunkIndex: 3,
+        cursorDocumentVersion: 1,
+        limit: 2,
+      });
+      expect(staleCursorWindow.versionChanged).toBe(true);
+      expect(staleCursorWindow.resetToStart).toBe(true);
+      expect(staleCursorWindow.chunks.map((c) => c.chunkIndex)).toEqual([0, 1]);
+      expect(staleCursorWindow.documentVersion).toBe(2);
+      expect(staleCursorWindow.nextChunkIndex).toBe(2);
+    } finally {
+      // 清理测试用户与级联数据
+      await prisma.user.delete({ where: { id: seqUser.id } });
+    }
+  });
 });
 

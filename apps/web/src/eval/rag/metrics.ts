@@ -385,3 +385,154 @@ export function calculateRejectionRate(
 
   return Number((rejectedCount / targetCases.length).toFixed(4));
 }
+
+/**
+ * 多来源证据齐全率单题样本
+ */
+export interface MultiSourceCompletenessSample {
+  /** 本题要求同时命中的独立文档名称列表 */
+  requiredDocumentNames: string[];
+  /** 实际召回切片列表 */
+  retrievedList: RetrievedItem[];
+}
+
+/**
+ * 计算多来源证据齐全率：仅当本题要求的全部独立文档来源均至少命中 1 片时才计为齐全
+ */
+export function calculateMultiSourceCompleteness(
+  samples: MultiSourceCompletenessSample[]
+): number {
+  const valid = (samples || []).filter(
+    (s) => Array.isArray(s.requiredDocumentNames) && s.requiredDocumentNames.length > 0
+  );
+  if (valid.length === 0) return 0;
+
+  let completeCount = 0;
+  for (const sample of valid) {
+    const foundDocs = new Set(
+      (sample.retrievedList || []).map((item) => normalizeDocName(item.documentName))
+    );
+    const allPresent = sample.requiredDocumentNames.every((doc) =>
+      foundDocs.has(normalizeDocName(doc))
+    );
+    if (allPresent) completeCount += 1;
+  }
+
+  return Number((completeCount / valid.length).toFixed(4));
+}
+
+/**
+ * 计算干扰片进入率（干扰片数量 / 实际返回切片总数）
+ */
+export function calculateInterferenceChunkRate(input: {
+  interferenceCount: number;
+  totalReturnedCount: number;
+}): number {
+  if (!input || input.totalReturnedCount <= 0) return 0;
+  return Number((input.interferenceCount / input.totalReturnedCount).toFixed(4));
+}
+
+/**
+ * 计算最近秩百分位数（如 P50、P95）；空样本返回 null，避免伪造 0
+ */
+export function calculateNearestRankPercentile(
+  values: number[],
+  percentile: number
+): number | null {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const rank = Math.max(1, Math.ceil((percentile / 100) * sorted.length));
+  return sorted[Math.min(rank - 1, sorted.length - 1)]!;
+}
+
+/**
+ * 按题集与聊天模式分桶汇总输入项（工单 21）
+ */
+export interface EvalBucketEntry {
+  suiteKind: 'special_25' | 'general_39' | 'extended_blind';
+  chatMode: 'single_chat' | 'agent';
+  passed: boolean;
+  latencyMs: number;
+  costRmb: number | null;
+  costSource: 'reported' | 'estimated' | 'unknown';
+  interferenceCount: number;
+  returnedCount: number;
+  retries: number;
+}
+
+/**
+ * 按题集与聊天模式分桶汇总输出
+ */
+export interface EvalBucketSummary {
+  suiteKind: 'special_25' | 'general_39' | 'extended_blind';
+  chatMode: 'single_chat' | 'agent';
+  denominator: number;
+  passedCount: number;
+  passRate: number;
+  p50LatencyMs: number | null;
+  p95LatencyMs: number | null;
+  interferenceRate: number;
+  reportedCostRmb: number;
+  estimatedCostRmb: number;
+  unknownCostCount: number;
+  totalRetries: number;
+}
+
+/**
+ * 按题集与聊天模式严格分桶汇总评测结果（端到端 P95 取真实样本最近秩，绝不相加分段 P95）
+ */
+export function summarizeEvalBySuiteAndMode(
+  entries: EvalBucketEntry[]
+): EvalBucketSummary[] {
+  const groups = new Map<string, EvalBucketEntry[]>();
+  for (const entry of entries || []) {
+    const key = `${entry.suiteKind}__${entry.chatMode}`;
+    const bucket = groups.get(key) ?? [];
+    bucket.push(entry);
+    groups.set(key, bucket);
+  }
+
+  const summaries: EvalBucketSummary[] = [];
+  for (const bucket of groups.values()) {
+    const first = bucket[0]!;
+    const denominator = bucket.length;
+    const passedCount = bucket.filter((item) => item.passed).length;
+    const latencies = bucket.map((item) => item.latencyMs);
+    const totalInterference = bucket.reduce((sum, item) => sum + item.interferenceCount, 0);
+    const totalReturned = bucket.reduce((sum, item) => sum + item.returnedCount, 0);
+    const totalRetries = bucket.reduce((sum, item) => sum + item.retries, 0);
+
+    let reportedCostRmb = 0;
+    let estimatedCostRmb = 0;
+    let unknownCostCount = 0;
+    for (const item of bucket) {
+      if (item.costSource === 'reported' && typeof item.costRmb === 'number') {
+        reportedCostRmb += item.costRmb;
+      } else if (item.costSource === 'estimated' && typeof item.costRmb === 'number') {
+        estimatedCostRmb += item.costRmb;
+      } else {
+        unknownCostCount += 1;
+      }
+    }
+
+    summaries.push({
+      suiteKind: first.suiteKind,
+      chatMode: first.chatMode,
+      denominator,
+      passedCount,
+      passRate: denominator > 0 ? Number((passedCount / denominator).toFixed(4)) : 0,
+      p50LatencyMs: calculateNearestRankPercentile(latencies, 50),
+      p95LatencyMs: calculateNearestRankPercentile(latencies, 95),
+      interferenceRate: calculateInterferenceChunkRate({
+        interferenceCount: totalInterference,
+        totalReturnedCount: totalReturned,
+      }),
+      reportedCostRmb: Number(reportedCostRmb.toFixed(6)),
+      estimatedCostRmb: Number(estimatedCostRmb.toFixed(6)),
+      unknownCostCount,
+      totalRetries,
+    });
+  }
+
+  return summaries;
+}

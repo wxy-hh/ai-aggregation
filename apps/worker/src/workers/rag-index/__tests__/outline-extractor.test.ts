@@ -229,4 +229,28 @@ describe('RAG 文档层级大纲树抽取器单元测试 (outline-extractor - TC
     expect(result.outline?.tree[0].title).toBe('系统规范');
     expect(result.outline?.tree[0].children[0].title).toBe('模块清单');
   });
+
+  it('工单 20: 围栏长度严格匹配（4 反引号内含 3 反引号及 # 注释不误闭合也不污染大纲）', () => {
+    const md = [
+      '# 主章',
+      '````markdown',
+      '```bash',
+      '# 围栏内注释',
+      '```',
+      '# 仍在 4 反引号围栏内',
+      '````',
+      '~~~python',
+      '# 波浪号围栏注释',
+      '~~',
+      '# 两个波浪号不得提前闭合',
+      '~~~',
+      '## 真子章',
+      '内容',
+    ].join('\n');
+
+    const outline = buildDocumentOutline(md, []);
+    expect(outline.totalNodes).toBe(2);
+    expect(outline.tree[0]!.title).toBe('主章');
+    expect(outline.tree[0]!.children.map((c) => c.title)).toEqual(['真子章']);
+  });
 });

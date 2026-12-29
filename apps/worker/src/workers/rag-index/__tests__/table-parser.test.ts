@@ -67,10 +67,16 @@ P-102,机械键盘 (青轴),399,200`;
     expect(chunk.tokenCount).toBeGreaterThan(0);
   });
 
-  it('单元格换行清洗与超宽列 (超过 15 列) 修剪保护', async () => {
+  it('单元格换行清洗与 16+ 列宽表保留（废除 15 列静默截断，第 16 列 ZX94 可核验）', async () => {
     const wb = XLSX.utils.book_new();
     const headers = Array.from({ length: 20 }, (_, i) => `字段${i + 1}`);
-    const rowData = Array.from({ length: 20 }, (_, i) => (i === 0 ? '首列内容\n换行测试' : `数据${i + 1}`));
+    const rowData = Array.from({ length: 20 }, (_, i) => {
+      if (i === 0) return '首列内容\n换行测试';
+      if (i === 4) return '区域-华东';
+      if (i === 15) return 'ZX94';
+      if (i === 17) return 'VALUE-R1-C18';
+      return `数据${i + 1}`;
+    });
 
     const ws = XLSX.utils.aoa_to_sheet([headers, rowData]);
     XLSX.utils.book_append_sheet(wb, ws, '宽表');
@@ -78,20 +84,112 @@ P-102,机械键盘 (青轴),399,200`;
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     const result = await parseTableBuffer(buffer, '宽表测试.xlsx');
 
+    expect(result.chunks.length).toBeGreaterThanOrEqual(1);
+    const allContent = result.chunks.map((c) => c.content).join('\n');
+
+    // 验证换行符被清洗为空格
+    expect(allContent).not.toContain('首列内容\n换行测试');
+    expect(allContent).toContain('首列内容 换行测试');
+
+    // 验证第 16 列 ZX94 与第 18 列取值均保留且未静默裁剪
+    expect(allContent).toContain('字段16');
+    expect(allContent).toContain('ZX94');
+    expect(allContent).toContain('字段18');
+    expect(allContent).toContain('VALUE-R1-C18');
+    expect(result.chunks[0]!.sheetName).toBe('宽表');
+    expect(result.chunks[0]!.rowRange).toBeTruthy();
+    expect(result.chunks[0]!.columnRange).toBeTruthy();
+    expect(result.coverage.status).toBe('full');
+    expect(result.coverage.fullTableExtremumSafe).toBe(true);
+  });
+
+  it('跨列筛选（第 5 列）与取值（第 18 列）始终绑定同一行，超宽拆列也保留工作表名、行号与主键', async () => {
+    const wb = XLSX.utils.book_new();
+    const headers = Array.from({ length: 24 }, (_, i) => `列${i + 1}`);
+    const row1 = Array.from({ length: 24 }, (_, i) => {
+      if (i === 0) return 'KEY-ALPHA';
+      if (i === 4) return 'FILTER-TARGET';
+      if (i === 17) return 'VAL-ALPHA-18';
+      return `A${i + 1}-` + '长文本内容'.repeat(8);
+    });
+    const row2 = Array.from({ length: 24 }, (_, i) => {
+      if (i === 0) return 'KEY-BETA';
+      if (i === 4) return 'FILTER-OTHER';
+      if (i === 17) return 'VAL-BETA-18';
+      return `B${i + 1}-` + '长文本内容'.repeat(8);
+    });
+
+    const ws = XLSX.utils.aoa_to_sheet([headers, row1, row2]);
+    XLSX.utils.book_append_sheet(wb, ws, '跨列宽表');
+
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+    const result = await parseTableBuffer(buffer, '跨列核验.xlsx');
+
+    // 验证包含第 18 列取值 VAL-ALPHA-18 的切片必须同时包含同一行身份 KEY-ALPHA 与行号
+    const alphaC18Chunk = result.chunks.find((c) => c.content.includes('VAL-ALPHA-18'));
+    expect(alphaC18Chunk).toBeDefined();
+    expect(alphaC18Chunk!.content).toContain('跨列宽表');
+    expect(alphaC18Chunk!.content).toContain('KEY-ALPHA');
+    expect(alphaC18Chunk!.content).toContain('行 #1');
+    expect(alphaC18Chunk!.content).toContain('列18');
+    // 绝不把 BETA 行的值混入同一行
+    const alphaLines = alphaC18Chunk!.content.split('\n').filter((l) => l.includes('VAL-ALPHA-18'));
+    expect(alphaLines.length).toBeGreaterThanOrEqual(1);
+    for (const line of alphaLines) {
+      expect(line).toContain('KEY-ALPHA');
+      expect(line).not.toContain('VAL-BETA-18');
+    }
+    expect(result.coverage.sheets[0]!.columnSplit).toBe(true);
+    expect(result.coverage.sheets[0]!.includedColumns).toBe(24);
+  });
+
+  it('严格 RFC 4180 CSV 状态机：UTF-8 BOM、双引号内逗号、字段内换行、双引号转义与 CRLF', async () => {
+    const csv =
+      '\uFEFF编号,名称,备注,金额\r\n' +
+      'R01,"项目A,含逗号","第一行\r\n第二行 ""重点""",1200\r\n' +
+      'R02,"项目B","普通备注",3400\r\n';
+
+    const result = await parseCsvString(csv, '合同台账.csv');
     expect(result.chunks.length).toBe(1);
     const content = result.chunks[0]!.content;
 
-    // 验证换行符被清洗为空格
-    expect(content).not.toContain('首列内容\n换行测试');
-    expect(content).toContain('首列内容 换行测试');
-
-    // 验证仅保留前 15 列，第 16 列被裁剪
-    expect(content).toContain('字段15');
-    expect(content).not.toContain('字段16');
-    expect(content).not.toContain('字段20');
+    // 去除 UTF-8 BOM 后首列标题必须是「编号」
+    expect(content).toContain('| 编号 | 名称 | 备注 | 金额 |');
+    // 双引号内逗号与转义引号必须保留在同一行
+    const r01Line = content.split('\n').find((l) => l.includes('R01'));
+    expect(r01Line).toBeDefined();
+    expect(r01Line).toContain('项目A,含逗号');
+    expect(r01Line).toContain('第一行 第二行 "重点"');
+    expect(r01Line).toContain('1200');
+    // 不能把字段内换行拆成新行错配到 R02
+    const r02Line = content.split('\n').find((l) => l.includes('R02'));
+    expect(r02Line).toBeDefined();
+    expect(r02Line).toContain('项目B');
+    expect(r02Line).toContain('3400');
+    expect(r02Line).not.toContain('重点');
+    expect(result.coverage.status).toBe('full');
   });
 
-  it('超大表格 500 行截断防线生效并追加说明', async () => {
+  it('超过 64 列时披露 partial 覆盖、遗漏列数并禁止宣称全表极值', async () => {
+    const wb = XLSX.utils.book_new();
+    const headers = Array.from({ length: 70 }, (_, i) => `C${i + 1}`);
+    const row = Array.from({ length: 70 }, (_, i) => `V${i + 1}`);
+    const ws = XLSX.utils.aoa_to_sheet([headers, row]);
+    XLSX.utils.book_append_sheet(wb, ws, '超宽表');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+    const result = await parseTableBuffer(buffer, '超宽.xlsx');
+    expect(result.coverage.status).toBe('partial');
+    expect(result.coverage.fullTableExtremumSafe).toBe(false);
+    expect(result.coverage.sheets[0]!.totalColumns).toBe(70);
+    expect(result.coverage.sheets[0]!.includedColumns).toBe(64);
+    expect(result.coverage.sheets[0]!.omittedColumns).toBe(6);
+    expect(result.coverage.omissionReasons.length).toBeGreaterThan(0);
+    expect(result.fullMarkdown).toContain('部分收录');
+    expect(result.fullMarkdown).toContain('不得宣称全表极值');
+  });
+
+  it('超过 500 行截断防线生效：披露 partial 覆盖、遗漏行数与禁止宣称全表极值', async () => {
     const wb = XLSX.utils.book_new();
     const headers = ['ID', '指标名称', '数值'];
     // 构造 600 行数据
@@ -112,7 +210,33 @@ P-102,机械键盘 (青轴),399,200`;
     expect(allContent).not.toContain('ID-501');
     expect(allContent).not.toContain('ID-600');
 
-    // 尾部包含截断提示
+    // 尾部包含截断提示与全表极值禁令
     expect(allContent).toContain('仅收录前 500 行');
+    expect(allContent).toContain('不得宣称全表极值');
+    expect(result.coverage.status).toBe('partial');
+    expect(result.coverage.fullTableExtremumSafe).toBe(false);
+    expect(result.coverage.sheets[0]!.totalRows).toBe(600);
+    expect(result.coverage.sheets[0]!.includedRows).toBe(500);
+    expect(result.coverage.sheets[0]!.omittedRows).toBe(100);
+  });
+
+  it('超过单文件 50 切片上限时披露 partial 覆盖与切片遗漏统计', async () => {
+    const wb = XLSX.utils.book_new();
+    const headers = ['ID', '长文本说明'];
+    const rows = [headers];
+    for (let i = 1; i <= 200; i++) {
+      rows.push([`ID-${i}`, `详情内容_${i}_`.repeat(40)]);
+    }
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, '长表');
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+    const result = await parseTableBuffer(buffer, '超片表.xlsx');
+    expect(result.chunks.length).toBeLessThanOrEqual(RAG_TABLE_CONFIG.maxChunksPerDocument);
+    expect(result.coverage.status).toBe('partial');
+    expect(result.coverage.fullTableExtremumSafe).toBe(false);
+    expect(result.coverage.chunks.omitted).toBeGreaterThan(0);
+    expect(result.coverage.omissionReasons.join('；')).toContain('切片');
+    expect(result.fullMarkdown).toContain('不得宣称全表极值');
   });
 });

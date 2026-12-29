@@ -22,7 +22,30 @@ interface NodeBuilder {
 }
 
 /**
- * 从 Markdown 文本中提取多叉大纲树骨架（自动跳过围栏代码块中的 # 注释，S-J4）
+ * 解析 Markdown 围栏代码块的开/闭状态（遵循 CommonMark 规则：0-3 个前导空格，至少 3 个反引号或波浪号）
+ */
+function parseFenceMarker(line: string): { char: '`' | '~'; length: number } | null {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})/);
+  if (!match) return null;
+  const marker = match[1]!;
+  return {
+    char: marker[0] as '`' | '~',
+    length: marker.length,
+  };
+}
+
+/**
+ * 判断当前行是否闭合指定的围栏代码块（需同字符且长度 >= 开围栏长度，闭合后仅允许空白）
+ */
+function isClosingFence(line: string, activeFence: { char: '`' | '~'; length: number }): boolean {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+  if (!match) return false;
+  const marker = match[1]!;
+  return marker[0] === activeFence.char && marker.length >= activeFence.length;
+}
+
+/**
+ * 从 Markdown 文本中提取多叉大纲树骨架（严格匹配围栏字符与长度，自动跳过代码围栏中的 # 注释，工单 20）
  */
 function extractOutlineSkeleton(markdown: string): { roots: NodeBuilder[]; allNodes: NodeBuilder[] } {
   const lines = markdown.split(/\r?\n/);
@@ -30,15 +53,21 @@ function extractOutlineSkeleton(markdown: string): { roots: NodeBuilder[]; allNo
   const stack: NodeBuilder[] = [];
   const allNodes: NodeBuilder[] = [];
   let nodeIdCounter = 1;
-  let inCodeBlock = false;
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
 
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
-      inCodeBlock = !inCodeBlock;
+    if (activeFence) {
+      if (isClosingFence(line, activeFence)) {
+        activeFence = null;
+      }
       continue;
     }
-    if (inCodeBlock) continue;
+
+    const openedFence = parseFenceMarker(line);
+    if (openedFence) {
+      activeFence = openedFence;
+      continue;
+    }
 
     const match = line.match(/^(#{1,6})\s+(.+)$/);
     if (!match) continue;

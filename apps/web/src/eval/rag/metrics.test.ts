@@ -21,6 +21,10 @@ import {
   calculateCitationAccuracy,
   calculateBatchCitationAccuracy,
   calculateRejectionRate,
+  calculateMultiSourceCompleteness,
+  calculateInterferenceChunkRate,
+  calculateNearestRankPercentile,
+  summarizeEvalBySuiteAndMode,
   isAnchorMatch,
   isHitAtK,
   isRejectionResponse,
@@ -326,6 +330,90 @@ describe('RAG 核心指标手算对拍与边界测试 (Metrics Verification)', (
       ];
 
       expect(calculateRejectionRate(results)).toBe(0.75);
+    });
+  });
+
+  describe('6. 工单 21: 多来源齐全率、干扰片率、最近秩 P95 与分桶汇总', () => {
+    it('多来源证据齐全率：需同时覆盖 2 个独立文档来源才算齐全', () => {
+      const rate = calculateMultiSourceCompleteness([
+        {
+          requiredDocumentNames: ['docA.md', 'docB.md'],
+          retrievedList: [
+            { documentName: 'docA.md' },
+            { documentName: 'docB.md' },
+          ],
+        },
+        {
+          requiredDocumentNames: ['docA.md', 'docB.md'],
+          retrievedList: [
+            { documentName: 'docA.md' },
+            { documentName: 'docC.md' },
+          ],
+        },
+      ]);
+      expect(rate).toBe(0.5);
+    });
+
+    it('干扰片进入率：按干扰片数 / 实际返回切片总数计算', () => {
+      expect(calculateInterferenceChunkRate({ interferenceCount: 1, totalReturnedCount: 4 })).toBe(0.25);
+      expect(calculateInterferenceChunkRate({ interferenceCount: 0, totalReturnedCount: 0 })).toBe(0);
+    });
+
+    it('最近秩 P95：空样本返回 null，非空样本取 ceil(0.95 * n) 位次值', () => {
+      expect(calculateNearestRankPercentile([], 95)).toBeNull();
+      const samples = Array.from({ length: 20 }, (_, i) => (i + 1) * 100);
+      expect(calculateNearestRankPercentile(samples, 50)).toBe(1000);
+      expect(calculateNearestRankPercentile(samples, 95)).toBe(1900);
+      expect(calculateNearestRankPercentile([150], 95)).toBe(150);
+    });
+
+    it('summarizeEvalBySuiteAndMode 按题集与聊天模式严格分桶且不相加分段 P95', () => {
+      const buckets = summarizeEvalBySuiteAndMode([
+        {
+          suiteKind: 'special_25',
+          chatMode: 'agent',
+          passed: true,
+          latencyMs: 1200,
+          costRmb: 0.02,
+          costSource: 'reported',
+          interferenceCount: 0,
+          returnedCount: 4,
+          retries: 0,
+        },
+        {
+          suiteKind: 'special_25',
+          chatMode: 'agent',
+          passed: false,
+          latencyMs: 2400,
+          costRmb: 0.03,
+          costSource: 'estimated',
+          interferenceCount: 1,
+          returnedCount: 4,
+          retries: 1,
+        },
+        {
+          suiteKind: 'general_39',
+          chatMode: 'single_chat',
+          passed: true,
+          latencyMs: 800,
+          costRmb: 0.01,
+          costSource: 'reported',
+          interferenceCount: 0,
+          returnedCount: 3,
+          retries: 0,
+        },
+      ]);
+
+      expect(buckets.length).toBe(2);
+      const spAgent = buckets.find((b) => b.suiteKind === 'special_25' && b.chatMode === 'agent')!;
+      expect(spAgent.denominator).toBe(2);
+      expect(spAgent.passRate).toBe(0.5);
+      expect(spAgent.p50LatencyMs).toBe(1200);
+      expect(spAgent.p95LatencyMs).toBe(2400);
+      expect(spAgent.interferenceRate).toBe(0.125);
+      expect(spAgent.reportedCostRmb).toBeCloseTo(0.02, 4);
+      expect(spAgent.estimatedCostRmb).toBeCloseTo(0.03, 4);
+      expect(spAgent.totalRetries).toBe(1);
     });
   });
 });

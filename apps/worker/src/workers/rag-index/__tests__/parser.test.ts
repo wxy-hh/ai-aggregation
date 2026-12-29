@@ -401,4 +401,69 @@ describe('RAG 文档解析器单元测试 (parser)', () => {
       }
     });
   });
+
+  describe('工单 20: Markdown 围栏状态机与标题词法增强开关', () => {
+    it('围栏代码块（反引号/波浪号、前导 0-3 空格、不同长度）内的 # 注释绝不切成章节标题', () => {
+      const md = [
+        '# 部署手册',
+        '正文说明。',
+        '  ```bash',
+        '# 这是 shell 注释，不是标题',
+        'echo ok',
+        '  ```',
+        '````markdown',
+        '# 嵌套围栏前注释',
+        '```python',
+        '# 内层 python 注释',
+        'print(1)',
+        '```',
+        '# 仍在外层围栏内',
+        '````',
+        '~~~yaml',
+        '# yaml 注释',
+        'key: value',
+        '~~~',
+        '## 后续真实章节',
+        '真实章节正文。',
+      ].join('\n');
+
+      const sections = extractMarkdownSections(md);
+      expect(sections.map((s) => s.headingPath)).toEqual([
+        '部署手册',
+        '部署手册 > 后续真实章节',
+      ]);
+      expect(sections[0]!.text).toContain('# 这是 shell 注释，不是标题');
+      expect(sections[0]!.text).toContain('# 内层 python 注释');
+      expect(sections[0]!.text).toContain('# yaml 注释');
+    });
+
+    it('enhanceLexicalWithHeading 默认关闭；开启后仅增强 contentSegmented，绝不改 content 原文', async () => {
+      const md = '# 退款规则\n## 超时补偿\n超过 48 小时未到账自动补偿。';
+      const baseline = await parseMarkdownString(md);
+      expect(baseline[0]!.contentSegmented).toBe(segmentForIndex(baseline[0]!.content));
+
+      const enhanced = await parseMarkdownString(md, {
+        enhanceLexicalWithHeading: true,
+        fileName: '售后SLA手册.md',
+      });
+      expect(enhanced[0]!.content).toBe(baseline[0]!.content);
+      expect(enhanced[0]!.contentSegmented).toContain('售后');
+      expect(enhanced[0]!.contentSegmented).toContain('退款');
+      expect(enhanced[0]!.contentSegmented).toContain('超时');
+    });
+
+    it('PDF 解析产出 pages 覆盖统计（总页数、有效页数、空页与原因）', async () => {
+      const result = await parseDocument(
+        buildMinimalPdfBuffer('Hello PDF Coverage'),
+        'sample.pdf',
+        'pdf'
+      );
+      expect(result.coverage).toBeDefined();
+      expect(result.coverage?.pages).toBeDefined();
+      expect(result.coverage?.pages?.totalPages).toBe(1);
+      expect(result.coverage?.pages?.includedPages).toBe(1);
+      expect(result.coverage?.pages?.emptyPages).toEqual([]);
+      expect(result.coverage?.status).toBe('full');
+    });
+  });
 });

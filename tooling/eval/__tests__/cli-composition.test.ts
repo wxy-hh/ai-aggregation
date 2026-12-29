@@ -91,8 +91,10 @@ describe('工单 05: 三入口组合根决策', () => {
     // 组数由契约决定（基准组 + 无规划组），断言差分结构而非标签字面量
     expect(result.runs.length).toBe(2);
     expect(result.corpusFingerprintValid).toBe(true);
+    const { loadBenchmarkDataset } = await import('../runner');
+    const datasetSize = loadBenchmarkDataset().cases.length;
     for (const run of result.runs) {
-      expect(run.totalCases).toBe(40);
+      expect(run.totalCases).toBe(datasetSize);
       expect(run.unscoredCases).toBeGreaterThanOrEqual(10);
       expect(run.isDryRun).toBe(false);
     }

@@ -117,11 +117,14 @@ describe('TC10: 反向断言同样要求观测能力', () => {
     }
   });
 
-  it('TC10-3: 真实能力集合下三态分布为 17 已评分 / 23 未评分 / 0 执行错误', async () => {
-    const { createDryRunReplayAdapter, runRealAgentBenchmark } = await import('../runner');
+  it('TC10-3: 真实能力集合下三态分布与真实数据集一致（17 已评分 / 22 未评分 / 0 执行错误，缺 tool_call 工具题 9 题）', async () => {
+    const { createDryRunReplayAdapter, loadBenchmarkDataset, runRealAgentBenchmark } = await import(
+      '../runner'
+    );
     const { REAL_ADAPTER_CAPABILITIES } = await import(
       '../../../packages/shared/src/eval/real-adapter-facts'
     );
+    const dataset = loadBenchmarkDataset();
     const adapter = {
       ...createDryRunReplayAdapter(),
       kind: 'real' as const,
@@ -136,11 +139,18 @@ describe('TC10: 反向断言同样要求观测能力', () => {
       adapter,
       persistToDb: false,
     });
-    expect(summary.totalCases).toBe(40);
+    const missingToolCallCases = summary.caseResults.filter(
+      (c) => c.category === 'tools' && c.missingFacts?.includes('tool_call')
+    );
+    expect(missingToolCallCases.length).toBe(9);
+    expect(summary.totalCases).toBe(dataset.cases.length);
+    expect(summary.totalCases).toBe(39);
     expect(summary.scoredCases).toBe(17);
-    expect(summary.unscoredCases).toBe(23);
+    expect(summary.unscoredCases).toBe(22);
     expect(summary.executionErrors).toBe(0);
-    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(40);
+    expect(summary.scoredCases + summary.unscoredCases + summary.executionErrors).toBe(
+      dataset.cases.length
+    );
   });
 
   it('TC10-4: 反例——能力集合含 tool_call 时三道题进入裁决而非未评分', async () => {

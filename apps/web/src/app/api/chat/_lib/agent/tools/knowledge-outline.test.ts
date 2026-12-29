@@ -333,4 +333,53 @@ describe('knowledge_outline 只读大纲工具单元测试 (TC06 / ADR-0036)', (
     expect(skipped.ok).toBe(false);
     expect(skipped.summaryForDisplay).toBe('本轮未检索');
   });
+
+  it('13. 工单 20: metadata.parseCoverage 存在时显式披露收录/遗漏范围与原因，未全覆盖时禁宣称全表极值', async () => {
+    const tool = createKnowledgeOutlineTool({
+      findDocumentFn: async () => ({
+        id: 'doc-wide',
+        name: '监控宽表.xlsx',
+        knowledgeBaseId: 'kb-1',
+        metadata: {
+          outline: sampleOutline,
+          parseCoverage: {
+            status: 'partial',
+            sheets: [
+              {
+                name: '指标明细',
+                totalRows: 600,
+                includedRows: 500,
+                omittedRows: 100,
+                totalColumns: 70,
+                includedColumns: 64,
+                omittedColumns: 6,
+                columnSplit: true,
+                reasons: ['仅收录前 500 行', '仅收录前 64 列'],
+              },
+            ],
+            pages: {
+              totalPages: 5,
+              includedPages: 4,
+              emptyPages: [3],
+              omittedPages: [3],
+              reasons: ['第 3 页为空白页'],
+            },
+            chunks: { generated: 50, omitted: 4, maxChunksLimit: 50 },
+            omissionReasons: ['仅收录前 500 行', '超出 50 切片上限'],
+            fullTableExtremumSafe: false,
+          },
+        },
+      }),
+    });
+
+    const result = await tool.execute({ documentId: 'doc-wide' }, mockContext);
+    expect(result.ok).toBe(true);
+    expect(result.contentForModel).toContain('部分收录');
+    expect(result.contentForModel).toContain('指标明细');
+    expect(result.contentForModel).toContain('500/600');
+    expect(result.contentForModel).toContain('64/70');
+    expect(result.contentForModel).toContain('第 3 页');
+    expect(result.contentForModel).toContain('仅收录前 500 行');
+    expect(result.contentForModel).toContain('不得宣称全表极值');
+  });
 });

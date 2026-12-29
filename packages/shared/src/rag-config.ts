@@ -81,18 +81,92 @@ export const RAG_FILE_CONFIG = {
 } as const;
 
 /**
- * 结构化表格切块与防御规格配置 (ADR-0029)
+ * 结构化表格切块与防御规格配置 (ADR-0029 / 工单 20)
  */
 export const RAG_TABLE_CONFIG = {
   /** 单个工作表最大允许解析的有效数据行数 */
   maxRowsPerSheet: 500,
-  /** 单个表格文件跨 Sheet 生成切片数量上限 */
+  /** 单个表格文件跨工作表生成切片数量上限 */
   maxChunksPerDocument: 50,
-  /** 宽表最多保留的列数（多余列被修剪） */
+  /** 兼容保留字段：内联单行默认列数阈值（旧版静默裁剪上限） */
   maxColumns: 15,
+  /** 单行内联紧凑表达列数参考阈值；超过时仍优先完整行，必要时按行身份拆列 */
+  maxInlineColumns: 15,
+  /** 单个工作表允许收录的最大列数（超出后显式标记 partial 并披露遗漏列） */
+  maxColumnsPerTable: 64,
+  /** 拆列时固定重复保留的前导行键/主键列数 */
+  rowKeyColumns: 1,
   /** 单个表格切片目标 Token 数 */
   chunkTargetTokens: 600,
 } as const;
+
+/**
+ * 单个工作表的解析覆盖明细（工单 20）
+ */
+export interface SheetParseCoverage {
+  /** 工作表名称（CSV 等单表格式可为空字符串或文件名） */
+  name: string;
+  /** 检测到的有效数据总行数（不含表头） */
+  totalRows: number;
+  /** 实际已收录进切片的数据行数 */
+  includedRows: number;
+  /** 未能收录的数据行数 */
+  omittedRows: number;
+  /** 检测到的总列数 */
+  totalColumns: number;
+  /** 实际已收录的列数 */
+  includedColumns: number;
+  /** 未能收录的列数 */
+  omittedColumns: number;
+  /** 是否因超宽或超单切片预算触发了保留行身份的拆列 */
+  columnSplit: boolean;
+  /** 遗漏或截断原因列表（简体中文） */
+  reasons: string[];
+}
+
+/**
+ * PDF 页面解析覆盖统计（工单 20）
+ */
+export interface PagesParseCoverage {
+  /** 文档总页数 */
+  totalPages: number;
+  /** 实际提取出有效文本并入切片的页数 */
+  includedPages: number;
+  /** 空文本或未提取出有效文本的页码列表（1-based） */
+  emptyPages: number[];
+  /** 未收录的页码列表（1-based） */
+  omittedPages: number[];
+  /** 跳过或遗漏原因列表（简体中文） */
+  reasons: string[];
+}
+
+/**
+ * 文档解析与切片覆盖统计（工单 20）
+ *
+ * 用于向检索、大纲工具与回答端如实披露收录与遗漏范围；
+ * 任一工作表/页面/切片被截断时 status 必须为 'partial' 且 fullTableExtremumSafe 为 false。
+ */
+export interface DocumentParseCoverage {
+  /** 覆盖完整性：全部收录为 full，存在任何遗漏或超限截断为 partial */
+  status: 'full' | 'partial';
+  /** 表格工作表覆盖统计 */
+  sheets: SheetParseCoverage[];
+  /** PDF 等分页文档的页面覆盖统计 */
+  pages?: PagesParseCoverage;
+  /** 切片配额统计 */
+  chunks: {
+    /** 实际生成的切片数 */
+    generated: number;
+    /** 因切片数量上限而遗漏的预估切片数 */
+    omitted: number;
+    /** 单文档切片数量上限 */
+    maxChunksLimit: number;
+  };
+  /** 汇总遗漏原因列表（简体中文） */
+  omissionReasons: string[];
+  /** 是否已覆盖全部相关行，可安全用于全表极值类结论 */
+  fullTableExtremumSafe: boolean;
+}
 
 /**
  * 校验 RAG 上传文档的格式与大小

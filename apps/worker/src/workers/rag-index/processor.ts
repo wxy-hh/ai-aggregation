@@ -766,8 +766,8 @@ export async function processRagIndexJob(
     doc.metadata && typeof doc.metadata === 'object' && !Array.isArray(doc.metadata)
       ? (doc.metadata as Record<string, unknown>)
       : {};
-  // 显式解构剔除历史旧 outline，确保 Document 主表 metadata 干净且更新时不会残留过期大纲 (P-W7 / ADR-0036)
-  const { outline: _oldOutline, ...cleanDocMetadata } = rawDocMetadata;
+  // 显式解构剔除历史旧 outline 与 parseCoverage，确保 Document 主表 metadata 干净且更新时不会残留过期结构 (P-W7 / ADR-0036 / 工单 20)
+  const { outline: _oldOutline, parseCoverage: _oldCoverage, ...cleanDocMetadata } = rawDocMetadata;
 
   const updatedDocMetadata: Record<string, unknown> = {
     ...cleanDocMetadata,
@@ -775,20 +775,31 @@ export async function processRagIndexJob(
   if (parsedChunks.outline) {
     updatedDocMetadata.outline = parsedChunks.outline;
   }
+  if (parsedChunks.coverage) {
+    updatedDocMetadata.parseCoverage = parsedChunks.coverage;
+  }
 
-  const chunksToInsert = parsedChunks.map((chunk, idx) => ({
-    documentId,
-    knowledgeBaseId,
-    userId,
-    documentVersion: version,
-    chunkIndex: chunk.chunkIndex,
-    content: chunk.content,
-    contentSegmented: chunk.contentSegmented,
-    headingPath: chunk.headingPath,
-    pageNumber: chunk.pageNumber,
-    tokenCount: chunk.tokenCount,
-    embedding: allEmbeddings[idx],
-  }));
+  const chunksToInsert = parsedChunks.map((chunk, idx) => {
+    const chunkPrivateMetadata: Record<string, unknown> = {};
+    if (chunk.sheetName) chunkPrivateMetadata.sheetName = chunk.sheetName;
+    if (chunk.rowRange) chunkPrivateMetadata.rowRange = chunk.rowRange;
+    if (chunk.columnRange) chunkPrivateMetadata.columnRange = chunk.columnRange;
+
+    return {
+      documentId,
+      knowledgeBaseId,
+      userId,
+      documentVersion: version,
+      chunkIndex: chunk.chunkIndex,
+      content: chunk.content,
+      contentSegmented: chunk.contentSegmented,
+      headingPath: chunk.headingPath,
+      pageNumber: chunk.pageNumber,
+      tokenCount: chunk.tokenCount,
+      embedding: allEmbeddings[idx],
+      ...(Object.keys(chunkPrivateMetadata).length > 0 ? { metadata: chunkPrivateMetadata } : {}),
+    };
+  });
 
   // 9. 事务内原子删旧版本切片 + 插入新切片 + 更新 Document 状态为 ready 与 chunkCount，并持久化大纲元数据 (ADR-0036)
   // 落库前无条件复查文档存活状态：避免并发硬删残留孤儿对象，也防止 MD/TXT/PDF 软删后被错误回写为 ready

@@ -16,6 +16,8 @@ import {
   RAG_CHUNK_CONFIG,
   estimateTokenCount,
   type DocumentOutline,
+  type DocumentParseCoverage,
+  type PagesParseCoverage,
   type SourceFormat,
 } from '@repo/shared';
 import { SegmentationUnavailableError, segmentForIndex } from '@repo/text';
@@ -27,9 +29,23 @@ import { buildDocumentOutline } from './outline-extractor';
 export { estimateTokenCount };
 
 /**
- * 带有可选完整 Markdown 提纯快照与层级大纲树的切片集合 (ADR-0036)
+ * 文档解析可选增强参数（默认全关以保持 800/80 基线不变，工单 20）
  */
-export type ParsedDocumentChunks = ParsedChunk[] & { fullMarkdown?: string; outline?: DocumentOutline };
+export interface ParseDocumentOptions {
+  /** 开启时仅向 contentSegmented 词法索引追加文件名与 headingPath 分词，绝不改动 content 原文与向量化输入 */
+  enhanceLexicalWithHeading?: boolean;
+  /** 参与词法增强的可选文件名 */
+  fileName?: string;
+}
+
+/**
+ * 带有可选完整 Markdown 提纯快照、层级大纲树与覆盖统计的切片集合 (ADR-0036 / 工单 20)
+ */
+export type ParsedDocumentChunks = ParsedChunk[] & {
+  fullMarkdown?: string;
+  outline?: DocumentOutline;
+  coverage?: DocumentParseCoverage;
+};
 
 /**
  * 文档解析与切块产生的切片结构
@@ -41,6 +57,12 @@ export interface ParsedChunk {
   headingPath: string | null;
   pageNumber: number | null;
   tokenCount: number;
+  /** 表格工作表名（表格文档可选） */
+  sheetName?: string;
+  /** 表格数据行区间（如 "1-20"） */
+  rowRange?: string;
+  /** 表格列区间（如 "C1-C16"） */
+  columnRange?: string;
 }
 
 /**
@@ -57,7 +79,53 @@ export class DocumentParseError extends Error {
 }
 
 /**
- * Markdown 章节扫描与标题层级提取
+ * 解析 Markdown 围栏代码块开围栏标记（0-3 个前导空格，至少 3 个 ` 或 ~）
+ */
+function parseMarkdownFenceOpen(line: string): { char: '`' | '~'; length: number } | null {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})/);
+  if (!match) return null;
+  const marker = match[1]!;
+  return { char: marker[0] as '`' | '~', length: marker.length };
+}
+
+/**
+ * 判断当前行是否闭合给定的围栏代码块（同字符且长度 >= 开围栏长度，后续仅空白）
+ */
+function isMarkdownFenceClose(line: string, fence: { char: '`' | '~'; length: number }): boolean {
+  const match = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+  if (!match) return false;
+  const marker = match[1]!;
+  return marker[0] === fence.char && marker.length >= fence.length;
+}
+
+/**
+ * 构造词法索引文本；仅当显式开启 enhanceLexicalWithHeading 时才追加文件名与章节路径分词
+ */
+function buildLexicalSegmentedText(
+  content: string,
+  headingPath: string | null,
+  options?: ParseDocumentOptions
+): string {
+  const base = segmentForIndex(content);
+  if (!options?.enhanceLexicalWithHeading) {
+    return base;
+  }
+  const extraParts: string[] = [];
+  if (options.fileName?.trim()) {
+    extraParts.push(options.fileName.trim());
+  }
+  if (headingPath?.trim()) {
+    extraParts.push(headingPath.trim());
+  }
+  if (extraParts.length === 0) {
+    return base;
+  }
+  const extraSeg = segmentForIndex(extraParts.join(' '));
+  return extraSeg ? `${base} ${extraSeg}`.trim() : base;
+}
+
+/**
+ * Markdown 章节扫描与标题层级提取（完整围栏状态机，代码围栏内 # 注释绝不成章节）
  */
 export interface MarkdownSection {
   headingPath: string | null;
@@ -69,6 +137,7 @@ export function extractMarkdownSections(markdown: string): MarkdownSection[] {
   const sections: MarkdownSection[] = [];
   const headingStack: Array<{ level: number; text: string }> = [];
   let currentLines: string[] = [];
+  let activeFence: { char: '`' | '~'; length: number } | null = null;
 
   function getHeadingPath(): string | null {
     if (headingStack.length === 0) return null;
@@ -87,6 +156,21 @@ export function extractMarkdownSections(markdown: string): MarkdownSection[] {
   }
 
   for (const line of lines) {
+    if (activeFence) {
+      currentLines.push(line);
+      if (isMarkdownFenceClose(line, activeFence)) {
+        activeFence = null;
+      }
+      continue;
+    }
+
+    const openedFence = parseMarkdownFenceOpen(line);
+    if (openedFence) {
+      activeFence = openedFence;
+      currentLines.push(line);
+      continue;
+    }
+
     const headingMatch = line.match(/^(#{1,6})\s+(.+)$/);
     if (headingMatch) {
       flushCurrent();
@@ -115,9 +199,11 @@ const textSplitter = new RecursiveCharacterTextSplitter({
 });
 
 /**
- * 解析并切分 PDF 缓冲区
+ * 解析并切分 PDF 缓冲区（附带页面覆盖统计 coverage.pages）
  */
-export async function parsePdfBuffer(buffer: Buffer): Promise<ParsedChunk[]> {
+export async function parsePdfBuffer(
+  buffer: Buffer
+): Promise<ParsedChunk[] & { coverage?: DocumentParseCoverage }> {
   let result;
   try {
     const parser = new PDFParse({ data: buffer });
@@ -133,11 +219,17 @@ export async function parsePdfBuffer(buffer: Buffer): Promise<ParsedChunk[]> {
 
   const chunks: ParsedChunk[] = [];
   let chunkIndex = 0;
+  const emptyPages: number[] = [];
+  const includedPageNums: number[] = [];
 
   for (const page of result.pages) {
     const pageText = (page.text || '').trim();
-    if (!pageText) continue;
+    if (!pageText) {
+      emptyPages.push(page.num);
+      continue;
+    }
 
+    includedPageNums.push(page.num);
     // 对单页文本执行切块
     const splitTexts = await textSplitter.splitText(pageText);
     for (const piece of splitTexts) {
@@ -162,13 +254,40 @@ export async function parsePdfBuffer(buffer: Buffer): Promise<ParsedChunk[]> {
     );
   }
 
-  return chunks;
+  const reasons: string[] = [];
+  if (emptyPages.length > 0) {
+    reasons.push(`第 ${emptyPages.join('、')} 页未提取到有效文本（可能为空白页或扫描图片页）`);
+  }
+  const pagesCoverage: PagesParseCoverage = {
+    totalPages: result.pages.length,
+    includedPages: includedPageNums.length,
+    emptyPages,
+    omittedPages: [...emptyPages],
+    reasons,
+  };
+  const coverage: DocumentParseCoverage = {
+    status: emptyPages.length > 0 ? 'partial' : 'full',
+    sheets: [],
+    pages: pagesCoverage,
+    chunks: {
+      generated: chunks.length,
+      omitted: 0,
+      maxChunksLimit: 0,
+    },
+    omissionReasons: reasons,
+    fullTableExtremumSafe: emptyPages.length === 0,
+  };
+
+  return Object.assign(chunks, { coverage });
 }
 
 /**
- * 解析并切分 Markdown 字符串
+ * 解析并切分 Markdown 字符串（保留 800/80 基线，可选标题词法增强默认关闭）
  */
-export async function parseMarkdownString(content: string): Promise<ParsedChunk[]> {
+export async function parseMarkdownString(
+  content: string,
+  options?: ParseDocumentOptions
+): Promise<ParsedChunk[]> {
   const trimmedAll = content.trim();
   if (!trimmedAll) {
     throw new DocumentParseError('Markdown 文档内容为空', true);
@@ -191,7 +310,7 @@ export async function parseMarkdownString(content: string): Promise<ParsedChunk[
       chunks.push({
         chunkIndex: chunkIndex++,
         content: trimmed,
-        contentSegmented: segmentForIndex(trimmed),
+        contentSegmented: buildLexicalSegmentedText(trimmed, section.headingPath, options),
         headingPath: section.headingPath,
         pageNumber: null,
         tokenCount: estimateTokenCount(trimmed),
@@ -247,13 +366,18 @@ export async function parseTxtString(content: string): Promise<ParsedChunk[]> {
 export async function parseDocument(
   buffer: Buffer,
   fileName: string,
-  sourceFormat: SourceFormat
+  sourceFormat: SourceFormat,
+  options?: ParseDocumentOptions
 ): Promise<ParsedDocumentChunks> {
   try {
     switch (sourceFormat) {
       case 'pdf': {
         const chunks = await parsePdfBuffer(buffer);
-        return Object.assign(chunks, { fullMarkdown: undefined, outline: undefined });
+        return Object.assign(chunks, {
+          fullMarkdown: undefined,
+          outline: undefined,
+          coverage: chunks.coverage,
+        });
       }
 
       case 'docx': {
@@ -263,18 +387,24 @@ export async function parseDocument(
       }
 
       case 'xlsx': {
-        const { chunks, fullMarkdown } = await parseTableBuffer(buffer, fileName);
-        return Object.assign(chunks, { fullMarkdown, outline: undefined });
+        const { chunks, fullMarkdown, coverage } = await parseTableBuffer(buffer, fileName);
+        return Object.assign(chunks, { fullMarkdown, outline: undefined, coverage });
       }
 
       case 'csv': {
-        const { chunks, fullMarkdown } = await parseCsvString(buffer.toString('utf-8'), fileName);
-        return Object.assign(chunks, { fullMarkdown, outline: undefined });
+        const { chunks, fullMarkdown, coverage } = await parseCsvString(
+          buffer.toString('utf-8'),
+          fileName
+        );
+        return Object.assign(chunks, { fullMarkdown, outline: undefined, coverage });
       }
 
       case 'md': {
         const textContent = buffer.toString('utf-8');
-        const chunks = await parseMarkdownString(textContent);
+        const chunks = await parseMarkdownString(textContent, {
+          ...options,
+          fileName: options?.fileName ?? fileName,
+        });
         const outline = buildDocumentOutline(textContent, chunks);
         return Object.assign(chunks, { fullMarkdown: textContent, outline });
       }
