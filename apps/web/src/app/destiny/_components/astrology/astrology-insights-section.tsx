@@ -16,7 +16,6 @@ import {
   MessageCircleQuestion,
   Orbit,
   RotateCcw,
-  Share2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
@@ -111,7 +110,6 @@ export function AstrologyInsightsSection({
   chartFacts,
   analysis,
   formData,
-  headlineReading,
   fullHeadline,
   modulesArrived,
   modules,

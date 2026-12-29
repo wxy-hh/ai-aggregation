@@ -166,7 +166,6 @@ const TOPICS: Array<{ value: AstrologyTopic; label: string }> = [
   { value: 'recent', label: '近期状态' },
 ];
 
-export type { AstrologySectionProps as AstrologyFormStepProps };
 
 /** 日期部分选择器错误说明 id */
 const BIRTH_DATE_ERROR_ID = 'astrology-birth-date-error';
@@ -869,8 +868,6 @@ export function AstrologyTimeCitySection({
                                   {c.fullName}
                                 </span>
                               )}
-                            </span>
-                            <span className="shrink-0 text-xs text-day-muted dark:text-night-faint">
                             </span>
                           </button>
                         </li>

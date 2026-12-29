@@ -89,7 +89,6 @@ const META_INFO_TONE_MAP: Record<
     iconShell: string;
     title: string;
     hint: string;
-    iconColor: string;
   }
 > = {
   time: {
@@ -99,7 +98,6 @@ const META_INFO_TONE_MAP: Record<
       'border-cyan-200/70 bg-gradient-to-br from-cyan-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(6,182,212,0.28)] dark:border-cyan-500/25 dark:from-cyan-950/55 dark:to-slate-900/65',
     title: 'text-cyan-950 dark:text-cyan-50',
     hint: 'text-cyan-800/75 dark:text-cyan-200/75',
-    iconColor: 'currentColor',
   },
   layout: {
     card: 'border-emerald-200/60 dark:border-emerald-700/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-emerald-50/[0.48] dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-emerald-950/[0.28] hover:border-emerald-300/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(16,185,129,0.22),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -108,7 +106,6 @@ const META_INFO_TONE_MAP: Record<
       'border-emerald-200/70 bg-gradient-to-br from-emerald-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(16,185,129,0.24)] dark:border-emerald-500/25 dark:from-emerald-950/55 dark:to-slate-900/65',
     title: 'text-emerald-950 dark:text-emerald-50',
     hint: 'text-emerald-800/75 dark:text-emerald-200/75',
-    iconColor: 'currentColor',
   },
   stems: {
     card: 'border-slate-300/70 dark:border-slate-600/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-slate-100/45 dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-slate-800/40 hover:border-slate-400/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(71,85,105,0.16),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -117,7 +114,6 @@ const META_INFO_TONE_MAP: Record<
       'border-slate-200/80 bg-gradient-to-br from-slate-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(100,116,139,0.18)] dark:border-slate-500/25 dark:from-slate-800/55 dark:to-slate-900/65',
     title: 'text-slate-900 dark:text-slate-50',
     hint: 'text-day-muted dark:text-night-muted',
-    iconColor: 'currentColor',
   },
   leaders: {
     card: 'border-amber-200/60 dark:border-amber-700/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-amber-50/50 dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-amber-950/30 hover:border-amber-300/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(245,158,11,0.24),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -126,7 +122,6 @@ const META_INFO_TONE_MAP: Record<
       'border-amber-200/70 bg-gradient-to-br from-amber-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(245,158,11,0.28)] dark:border-amber-500/25 dark:from-amber-950/55 dark:to-slate-900/65',
     title: 'text-amber-950 dark:text-amber-50',
     hint: 'text-amber-800/75 dark:text-amber-200/75',
-    iconColor: 'currentColor',
   },
   void: {
     card: 'border-rose-200/55 dark:border-rose-700/[0.28] bg-gradient-to-br from-white/[0.92] via-white/70 to-rose-50/[0.42] dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-rose-950/[0.26] hover:border-rose-300/65 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(244,63,94,0.2),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -135,7 +130,6 @@ const META_INFO_TONE_MAP: Record<
       'border-rose-200/70 bg-gradient-to-br from-rose-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(244,63,94,0.22)] dark:border-rose-500/[0.22] dark:from-rose-950/50 dark:to-slate-900/65',
     title: 'text-rose-900 dark:text-rose-100',
     hint: 'text-rose-700/80 dark:text-rose-300/80',
-    iconColor: 'currentColor',
   },
   horse: {
     card: 'border-violet-200/60 dark:border-violet-700/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-violet-50/[0.48] dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-violet-950/[0.28] hover:border-violet-300/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(139,92,246,0.22),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -144,7 +138,6 @@ const META_INFO_TONE_MAP: Record<
       'border-violet-200/70 bg-gradient-to-br from-violet-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(139,92,246,0.26)] dark:border-violet-500/25 dark:from-violet-950/55 dark:to-slate-900/65',
     title: 'text-violet-950 dark:text-violet-50',
     hint: 'text-violet-800/75 dark:text-violet-200/75',
-    iconColor: 'currentColor',
   },
 };
 
@@ -182,7 +175,7 @@ function MetaInfoCard({
   dataTestId?: string;
   children?: React.ReactNode;
 }) {
-  const tone = META_INFO_TONE_MAP[toneKey];
+  const tone: (typeof META_INFO_TONE_MAP)[keyof typeof META_INFO_TONE_MAP] = META_INFO_TONE_MAP[toneKey];
 
   return (
     <div
