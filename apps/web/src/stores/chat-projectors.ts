@@ -31,6 +31,7 @@ import {
   type ChatStreamToolStatus,
   type ChatStreamToolAttachment,
   type HistorySourceProof,
+  type TurnRetrievalRetryRecord,
 } from '@repo/shared';
 import {
   expireStaleApprovals,
@@ -586,6 +587,43 @@ export function projectRetrievalResult(
       ...(nextCitations ? { citations: nextCitations } : {}),
       retrievalResult: safeEvent,
       ...(safeEvent.retrievalUsage ? { retrievalUsage: safeEvent.retrievalUsage } : {}),
+    };
+  });
+  return { messages: next, changed };
+}
+
+/**
+ * 单列追加分库补查记录（工单 19）：
+ * 仅追加到 message.retrievalRetries，严格保持原 content、usage、deliveryState 与 retrievalResult 一字不改。
+ */
+export function projectAppendRetrievalRetry(
+  messages: readonly Message[],
+  assistantId: string,
+  retryRecord: TurnRetrievalRetryRecord
+): { messages: Message[]; changed: boolean } {
+  let changed = false;
+  const sanitizedCitations = sanitizeCitationRecord(retryRecord.result.citations);
+  const safeResult: ChatStreamRetrievalResultEvent = {
+    ...retryRecord.result,
+    ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
+  };
+  if (!sanitizedCitations) {
+    delete safeResult.citations;
+  }
+  const safeRetry: TurnRetrievalRetryRecord = {
+    ...retryRecord,
+    result: safeResult,
+    autoRegenerated: false,
+  };
+
+  const next = messages.map((m) => {
+    if (m.id !== assistantId) return m;
+    const prev = m.retrievalRetries ?? [];
+    if (prev.some((r) => r.retryId === safeRetry.retryId)) return m;
+    changed = true;
+    return {
+      ...m,
+      retrievalRetries: [...prev, safeRetry],
     };
   });
   return { messages: next, changed };

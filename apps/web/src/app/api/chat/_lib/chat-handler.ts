@@ -208,10 +208,12 @@ export function createChatHandler(config: ChatHandlerConfig) {
         knowledgeScope,
         turnKnowledgeTarget,
         skipKnowledgeRetrieval,
+        genericAdviceMode,
         explicitConditions,
         inferredConditions,
         scopeConfirmation,
       } = parsed.body;
+      const isGenericAdviceMode = genericAdviceMode === true;
       // 增量补查显式模式（ADR-0104）：仅在 agent 模式下生效，全程只读检索、不复用能力包白名单漂移
       const isResearchFollowUp = rawAgent && researchFollowUp === true;
 
@@ -373,22 +375,33 @@ export function createChatHandler(config: ChatHandlerConfig) {
 
       // 3.4 会话知识范围前置核验与零浪费额度确认门控（工单 15 / ADR-0105）
       // 必须在 FAQ 匹配与 QuotaSession.reserve 之前完成，待确认/取消绝不预留额度或发出待授权查询。
+      // 主动通用建议模式（工单 18）：不放宽明确条件、不修改会话范围，直接跳过全部私库与 FAQ 检索。
       const lastUserMsg = messages[messages.length - 1];
-      const scopePreFlight = await evaluateKnowledgeScopePreFlight(
-        {
-          userId: user.id,
-          conversationId,
-          chatScene,
-          query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
-          knowledgeScope,
-          turnKnowledgeTarget,
-          skipKnowledgeRetrieval,
-          explicitConditions,
-          inferredConditions,
-          scopeConfirmation,
-        },
-        config.scopeGateDeps
-      );
+      const scopePreFlight = isGenericAdviceMode
+        ? {
+            status: 'skip_retrieval' as const,
+            skipPrivateKnowledge: true,
+            statusEvent: {
+              type: 'scope_status' as const,
+              skipped: true,
+              label: '通用建议（未引用私有知识库）',
+            },
+          }
+        : await evaluateKnowledgeScopePreFlight(
+            {
+              userId: user.id,
+              conversationId,
+              chatScene,
+              query: typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '',
+              knowledgeScope,
+              turnKnowledgeTarget,
+              skipKnowledgeRetrieval,
+              explicitConditions,
+              inferredConditions,
+              scopeConfirmation,
+            },
+            config.scopeGateDeps
+          );
 
       if (scopePreFlight.status === 'confirm_required') {
         const terminal: ChatStreamTerminalEvent = {
@@ -557,7 +570,10 @@ export function createChatHandler(config: ChatHandlerConfig) {
           );
         }
 
-        if (scopedOrdinaryResult.kind === 'short_circuit') {
+        if (
+          scopedOrdinaryResult.kind === 'short_circuit' ||
+          scopedOrdinaryResult.kind === 'faq_verification_incomplete'
+        ) {
           const faq = scopedOrdinaryResult.adoptedFaq;
           const faqMessageId = `${requestId}-faq`;
           const faqSourceProof = signHistorySourceProof({
@@ -614,25 +630,60 @@ export function createChatHandler(config: ChatHandlerConfig) {
           );
         }
 
+        if (scopedOrdinaryResult.kind === 'all_failed_notice') {
+          const directText = scopedOrdinaryResult.directText;
+          const terminal = await declareNoSettlementCompletion({
+            userId: user.id,
+            requestId,
+            errorId,
+            effectiveProvider,
+            modelName,
+            messages,
+            outputText: directText,
+            retrievalUsage: scopedOrdinaryResult.retrievalEvent.retrievalUsage,
+          });
+          const encoder = new TextEncoder();
+          const noticeStream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ type: 'text-delta', text: directText })}\n\n`
+                )
+              );
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(terminal)}\n\n`));
+              controller.close();
+            },
+          });
+          return createSseResponse(
+            prependChatStreamEvents(noticeStream, [
+              ...prefixEvents,
+              scopedOrdinaryResult.retrievalEvent,
+            ])
+          );
+        }
+
         prefixEvents.push(scopedOrdinaryResult.retrievalEvent);
       }
 
-      // 3.5b 本轮跳过检索：显式发出 retrieval_result(not_queried)
+      // 3.5b 本轮跳过检索或主动通用建议模式：显式发出 retrieval_result(not_queried)
       if (!agent && isSkipRetrievalExplicit) {
         prefixEvents.push({
           type: 'retrieval_result',
+          turnDiagnosticsId: createErrorId(),
+          recordedAt: new Date().toISOString(),
           scopeMode: 'skipped',
           requestedKnowledgeBaseIds: [],
           actualKnowledgeBases: [],
           overallStatus: 'not_queried',
-          statusLabel: '本轮未检索',
+          statusLabel: isGenericAdviceMode ? '通用建议（未引用私有知识库）' : '本轮未检索',
           perKnowledgeBase: [],
+          ...(isGenericAdviceMode ? { genericAdviceOnly: true } : {}),
           retrievalUsage: {
             embeddingCalls: 0,
             rerankCalls: 0,
             queriedKnowledgeBaseCount: 0,
             durationMs: 0,
-            generationBilled: false,
+            generationBilled: isGenericAdviceMode,
           },
         });
       }
@@ -764,6 +815,9 @@ export function createChatHandler(config: ChatHandlerConfig) {
               ? { skippedFaqs: faqDecision.skippedFaqs }
               : {}),
             ...(isCompeting ? { hasCompetingFaqs: true } : {}),
+            ...(faqDecision.conflictSummary
+              ? { conflictSummary: faqDecision.conflictSummary }
+              : {}),
             retrievalUsage: {
               embeddingCalls: 1,
               rerankCalls: 0,
@@ -777,10 +831,14 @@ export function createChatHandler(config: ChatHandlerConfig) {
             const lines = faqDecision.competingFaqs.map(
               (f, idx) => `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
             );
+            const followUps = faqDecision.conflictSummary?.followUpQuestions ?? [];
             autoScopeCompetingFaqsBlock = [
               '【自动范围检测到冲突的标准问答候选】',
-              '以下多条高置信标准问答答案存在差异，严禁盲从单一来源，请并列向用户说明差异：',
+              '以下多条高置信标准问答答案存在差异，严禁盲从单一来源，请并列向用户说明差异并追问决定性条件：',
               ...lines,
+              ...(followUps.length > 0
+                ? ['建议追问：', ...followUps.map((q) => `- ${q}`)]
+                : []),
             ].join('\n');
           }
         }
@@ -872,9 +930,26 @@ export function createChatHandler(config: ChatHandlerConfig) {
         messages,
       });
       const sanitizedMessages = historyAudit.messages;
-      // 若普通单聊显式范围或自动范围竞争 FAQ 产出了有界证据上下文，合并至送模与预留消息中
+      // 若普通单聊显式范围、自动范围竞争 FAQ 或通用建议模式产出了提示块，合并至送模与预留消息中
       const modelMessagesForOrdinary: WireMessage[] = (() => {
         if (agent) return sanitizedMessages;
+        if (isGenericAdviceMode) {
+          const genericNotice = [
+            '【通用建议模式（未引用私有知识库）】',
+            '请在回答开头明确标注「以下为通用建议（非私有知识库依据）」。',
+            '严禁添加任何 [^n] 私有知识库引用角标，也不要假设或虚构私有制度内容。',
+          ].join('\n');
+          if (sanitizedMessages[0]?.role === 'system') {
+            return [
+              {
+                ...sanitizedMessages[0],
+                content: `${sanitizedMessages[0].content}\n\n${genericNotice}`,
+              },
+              ...sanitizedMessages.slice(1),
+            ];
+          }
+          return [{ role: 'system', content: genericNotice }, ...sanitizedMessages];
+        }
         if (scopedOrdinaryResult?.kind === 'generate_with_evidence') {
           const groundingMsg = scopedOrdinaryResult.groundedMessages[0];
           if (groundingMsg?.role === 'system') {

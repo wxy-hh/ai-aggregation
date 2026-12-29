@@ -645,11 +645,38 @@ export async function executeScopedKnowledgeRetrieval(
         // 显式保持无副作用
       }
 
+      // 如实推导排序/降级路径说明（供当轮诊断展示）
+      const denseCount = chunkResult?.denseMatches.length ?? 0;
+      const lexicalCount = chunkResult?.lexicalMatches.length ?? 0;
+      const isReranked = chunkResult ? Boolean(chunkResult.isReranked) : undefined;
+      let rankingPath: string | undefined;
+      if (chunkResult) {
+        if (denseCount > 0 && lexicalCount > 0) {
+          if (isReranked) {
+            rankingPath = 'RRF + Cross-Encoder 精排';
+          } else if (degradationReasons.some((r) => r.includes('精排') || r.toLowerCase().includes('rerank'))) {
+            rankingPath = 'RRF 融合排序（精排降级）';
+          } else {
+            rankingPath = 'RRF 融合排序';
+          }
+        } else if (denseCount > 0) {
+          rankingPath = isReranked ? '纯稠密向量降级 + 精排' : '纯稠密向量降级';
+        } else if (lexicalCount > 0) {
+          rankingPath = isReranked ? '纯词法全文降级 + 精排' : '纯词法全文降级';
+        } else {
+          rankingPath = isReranked ? 'RRF + Cross-Encoder 精排' : '无候选命中';
+        }
+      }
+
       return {
         knowledgeBaseId,
         knowledgeBaseName: kbRecord.name,
         status,
         ...(errorReason ? { errorReason } : {}),
+        ...(chunkError ? { chunkErrorReason: chunkError } : {}),
+        ...(faqError ? { faqErrorReason: faqError } : {}),
+        ...(isReranked !== undefined ? { isReranked } : {}),
+        ...(rankingPath ? { rankingPath } : {}),
         degradationReasons,
         explicitFilterApplied:
           chunkResult?.explicitFilterApplied ?? input.explicitFilter,
@@ -660,8 +687,8 @@ export async function executeScopedKnowledgeRetrieval(
         ...(chunkResult?.relaxationNotice
           ? { relaxationNotice: chunkResult.relaxationNotice }
           : {}),
-        denseCandidateCount: chunkResult?.denseMatches.length ?? 0,
-        lexicalCandidateCount: chunkResult?.lexicalMatches.length ?? 0,
+        denseCandidateCount: denseCount,
+        lexicalCandidateCount: lexicalCount,
         returnedChunkCount: chunkResult?.chunks.length ?? 0,
         eligibleFaqs,
         skippedFaqs,

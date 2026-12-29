@@ -2522,3 +2522,247 @@ describe('工单 15：chat-store 会话知识范围、本轮不查与确认防�
     expect(saveKnowledgeScope).not.toHaveBeenCalled();
   });
 });
+
+describe('useChatStore 分库补查、确认后补充生成与主动通用建议（工单 18/19）', () => {
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    mockedCheckAndWarnLowBalance.mockReset();
+    resetState();
+  });
+
+  it('retryMessageRetrieval 仅提取失败库与原 citations 调用独立补查接口，单列落盘且原回答不变', async () => {
+    const saveMessages = vi.fn();
+    setConversationPort({
+      saveMessages,
+      saveToolOverrides: vi.fn(),
+      appendHistory: vi.fn(),
+    });
+
+    try {
+      const originalUsage = { inputTokens: 12, outputTokens: 24, totalTokens: 36, estimated: false };
+      useChatStore.setState({
+        activeConversationId: 'conv-retry',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-ok', 'kb-failed'] },
+        messages: [
+          { id: 'u-1', role: 'user', content: '差旅报销标准是多少？' },
+          {
+            id: 'a-1',
+            role: 'assistant',
+            content: '原回答正文',
+            isStreaming: false,
+            deliveryState: 'complete',
+            usage: originalUsage,
+            citations: {
+              1: {
+                knowledgeBaseId: 'kb-ok',
+                documentId: 'doc-ok',
+                documentName: '财务规范.md',
+                documentVersion: 2,
+                chunkIndex: 0,
+                pageNumber: 1,
+                headingPath: null,
+              },
+            },
+            retrievalResult: {
+              type: 'retrieval_result',
+              scopeMode: 'explicit',
+              requestedKnowledgeBaseIds: ['kb-ok', 'kb-failed'],
+              actualKnowledgeBases: [
+                { id: 'kb-ok', name: '财务库', source: 'explicit' },
+                { id: 'kb-failed', name: '人事库', source: 'explicit' },
+              ],
+              overallStatus: 'partial_failed',
+              statusLabel: '部分知识库检索失败',
+              perKnowledgeBase: [
+                {
+                  knowledgeBaseId: 'kb-ok',
+                  status: 'ok',
+                  degradationReasons: [],
+                  relaxedInferredFilter: false,
+                  denseCandidateCount: 3,
+                  lexicalCandidateCount: 1,
+                  returnedChunkCount: 1,
+                  eligibleFaqs: [],
+                  skippedFaqs: [],
+                  durationMs: 20,
+                },
+                {
+                  knowledgeBaseId: 'kb-failed',
+                  status: 'all_failed',
+                  errorReason: '超时',
+                  degradationReasons: [],
+                  relaxedInferredFilter: false,
+                  denseCandidateCount: 0,
+                  lexicalCandidateCount: 0,
+                  returnedChunkCount: 0,
+                  eligibleFaqs: [],
+                  skippedFaqs: [],
+                  durationMs: 50,
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      const retryPayload = {
+        retryId: 'retry-100',
+        createdAt: '2026-12-29T01:20:00.000Z',
+        retriedKnowledgeBaseIds: ['kb-failed'],
+        retryMode: 'failed_kbs',
+        priorEvidenceStatus: 'valid',
+        autoRegenerated: false,
+        result: {
+          type: 'retrieval_result',
+          turnDiagnosticsId: 'retry-100',
+          recordedAt: '2026-12-29T01:20:00.000Z',
+          scopeMode: 'explicit',
+          requestedKnowledgeBaseIds: ['kb-failed'],
+          actualKnowledgeBases: [{ id: 'kb-failed', name: '人事库', source: 'explicit' }],
+          overallStatus: 'ok',
+          statusLabel: '已完成检索',
+          perKnowledgeBase: [],
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-failed',
+              documentId: 'doc-hr',
+              documentName: '人事新规.md',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+            },
+          },
+          retrievalUsage: {
+            embeddingCalls: 1,
+            rerankCalls: 0,
+            queriedKnowledgeBaseCount: 1,
+            durationMs: 30,
+            generationBilled: false,
+          },
+        },
+      };
+
+      mockedAuthFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, retry: retryPayload }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+      const res = await useChatStore.getState().retryMessageRetrieval('a-1');
+      expect(res).toEqual(retryPayload);
+      expect(mockedAuthFetch).toHaveBeenCalledTimes(1);
+      expect(mockedAuthFetch.mock.calls[0][0]).toBe('/api/chat/retrieval-retry');
+      const sentBody = JSON.parse(mockedAuthFetch.mock.calls[0][1]?.body as string);
+      expect(sentBody.failedKnowledgeBaseIds).toEqual(['kb-failed']);
+      expect(sentBody.priorCitations).toEqual([
+        { knowledgeBaseId: 'kb-ok', documentId: 'doc-ok', documentVersion: 2 },
+      ]);
+      expect(sentBody.retryMode).toBe('failed_kbs');
+
+      const msg = useChatStore.getState().messages[1]!;
+      expect(msg.content).toBe('原回答正文');
+      expect(msg.usage).toEqual(originalUsage);
+      expect(msg.deliveryState).toBe('complete');
+      expect(msg.retrievalResult?.overallStatus).toBe('partial_failed');
+      expect(msg.retrievalRetries).toHaveLength(1);
+      expect(msg.retrievalRetries?.[0]?.retryId).toBe('retry-100');
+      expect(saveMessages).toHaveBeenCalledTimes(1);
+    } finally {
+      resetConversationPort();
+    }
+  });
+
+  it('supplementAnswerFromRetry 发起全新请求产出新补充消息，原回答与原用量不变', async () => {
+    const originalUsage = { inputTokens: 10, outputTokens: 20, totalTokens: 30, estimated: false };
+    useChatStore.setState({
+      activeConversationId: 'conv-supp',
+      knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1', 'kb-2'] },
+      messages: [
+        { id: 'u-1', role: 'user', content: '报销标准？' },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: '原回答正文不变',
+          isStreaming: false,
+          usage: originalUsage,
+          retrievalRetries: [
+            {
+              retryId: 'retry-1',
+              createdAt: '2026-12-29T01:20:00.000Z',
+              retriedKnowledgeBaseIds: ['kb-2'],
+              retryMode: 'failed_kbs',
+              priorEvidenceStatus: 'valid',
+              autoRegenerated: false,
+              result: {
+                type: 'retrieval_result',
+                scopeMode: 'explicit',
+                requestedKnowledgeBaseIds: ['kb-2'],
+                actualKnowledgeBases: [{ id: 'kb-2', name: '人事库', source: 'explicit' }],
+                overallStatus: 'ok',
+                statusLabel: '已完成检索',
+                perKnowledgeBase: [],
+                citations: {
+                  1: {
+                    knowledgeBaseId: 'kb-2',
+                    documentId: 'doc-new',
+                    documentName: '人事新规.md',
+                    documentVersion: 2,
+                    chunkIndex: 0,
+                    pageNumber: 1,
+                    headingPath: null,
+                  },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"text-delta","text":"补充后的新回答"}\n\n',
+        'data: {"type":"stream_end","outcome":"success","usage":{"inputTokens":5,"outputTokens":10,"totalTokens":15,"estimated":false}}\n\n',
+      ])
+    );
+
+    const outcome = await useChatStore.getState().supplementAnswerFromRetry('a-1', 'retry-1');
+    expect(outcome).toBe('sent');
+
+    const msgs = useChatStore.getState().messages;
+    expect(msgs).toHaveLength(4);
+    expect(msgs[1]?.content).toBe('原回答正文不变');
+    expect(msgs[1]?.usage).toEqual(originalUsage);
+    expect(msgs[3]?.content).toBe('补充后的新回答');
+  });
+
+  it('requestGenericAdvice 发送 genericAdviceMode: true 且绝不修改会话 knowledgeScope', async () => {
+    const scope = { mode: 'explicit' as const, knowledgeBaseIds: ['kb-1'] };
+    useChatStore.setState({
+      activeConversationId: 'conv-gen',
+      knowledgeScope: scope,
+      messages: [
+        { id: 'u-1', role: 'user', content: '2026 年出差补贴怎么计算？' },
+        { id: 'a-1', role: 'assistant', content: '知识库未命中', isStreaming: false },
+      ],
+    });
+
+    mockedAuthFetch.mockResolvedValueOnce(
+      sseResponse([
+        'data: {"type":"text-delta","text":"通用参考建议"}\n\n',
+        'data: {"type":"stream_end","outcome":"success"}\n\n',
+      ])
+    );
+
+    const outcome = await useChatStore.getState().requestGenericAdvice('a-1');
+    expect(outcome).toBe('sent');
+
+    const body = JSON.parse(mockedAuthFetch.mock.calls[0][1]?.body as string);
+    expect(body.genericAdviceMode).toBe(true);
+    expect(useChatStore.getState().knowledgeScope).toEqual(scope);
+    expect(useChatStore.getState().messages).toHaveLength(4);
+    expect(useChatStore.getState().messages[3]?.content).toBe('通用参考建议');
+  });
+});

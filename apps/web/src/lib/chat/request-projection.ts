@@ -62,6 +62,8 @@ export interface BuildChatRequestInput {
   turnKnowledgeTarget?: TurnKnowledgeTarget | null;
   /** 本轮跳过知识检索 */
   skipKnowledgeRetrieval?: boolean;
+  /** 用户主动请求通用建议模式（跳过私库与 FAQ 检索，不改会话范围） */
+  genericAdviceMode?: boolean;
   /** 明确筛选条件 */
   explicitConditions?: ScopedConditionItem[];
   /** 系统推断条件 */
@@ -93,6 +95,7 @@ export interface ChatTransportBody {
   knowledgeScope?: ConversationKnowledgeScope;
   turnKnowledgeTarget?: TurnKnowledgeTarget;
   skipKnowledgeRetrieval?: boolean;
+  genericAdviceMode?: boolean;
   explicitConditions?: ScopedConditionItem[];
   inferredConditions?: ScopedConditionItem[];
   scopeConfirmation?: ScopeConfirmationDecision;
@@ -132,6 +135,7 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     knowledgeScope,
     turnKnowledgeTarget,
     skipKnowledgeRetrieval,
+    genericAdviceMode,
     explicitConditions,
     inferredConditions,
     scopeConfirmation,
@@ -195,6 +199,7 @@ export function buildChatRequestBody(input: BuildChatRequestInput): ChatTranspor
     if (knowledgeScope) body.knowledgeScope = knowledgeScope;
     if (turnKnowledgeTarget) body.turnKnowledgeTarget = turnKnowledgeTarget;
     if (skipKnowledgeRetrieval === true) body.skipKnowledgeRetrieval = true;
+    if (genericAdviceMode === true) body.genericAdviceMode = true;
     if (explicitConditions && explicitConditions.length > 0) {
       body.explicitConditions = explicitConditions;
     }

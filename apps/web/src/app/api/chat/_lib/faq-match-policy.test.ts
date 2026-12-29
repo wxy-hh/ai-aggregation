@@ -496,4 +496,51 @@ describe('TC03 决策矩阵 · 选库、仲裁、计数与降级', () => {
     ]);
     expect(incrementHitCount).not.toHaveBeenCalled();
   });
+
+  it('工单 18: 冲突候选可按适用对象或取代关系消解时仅采用胜出者并仅对其计数；无法消解时附带 conflictSummary', async () => {
+    const resolvedInc = vi.fn(async () => {});
+    const { policy: resolvedPolicy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({
+          faqId: 'faq-personal',
+          question: '个人客户退款时效？',
+          answer: '个人客户 1 个工作日到账。',
+          similarity: 0.98,
+        }),
+        candidate({
+          faqId: 'faq-enterprise',
+          question: '企业客户退款时效？',
+          answer: '企业客户 7 个工作日到账。',
+          similarity: 0.92,
+        }),
+      ]),
+      incrementHitCount: resolvedInc,
+    });
+
+    const resolved = await resolvedPolicy.match(directFacts({ query: '企业客户退款几天到账？' }));
+    expect(resolved).toMatchObject({
+      kind: 'short-circuit',
+      faq: { faqId: 'faq-enterprise' },
+    });
+    expect(resolvedInc).toHaveBeenCalledTimes(1);
+    expect(resolvedInc).toHaveBeenCalledWith('faq-enterprise');
+
+    const unresolvedInc = vi.fn(async () => {});
+    const { policy: unresolvedPolicy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-a', question: '远程补贴多少？', answer: '每月 300 元。', similarity: 0.99 }),
+        candidate({ faqId: 'faq-b', question: '远程补贴标准？', answer: '每月 500 元。', similarity: 0.92 }),
+      ]),
+      incrementHitCount: unresolvedInc,
+    });
+
+    const unresolved = await unresolvedPolicy.match(directFacts({ query: '远程补贴多少？' }));
+    expect(unresolved.kind).toBe('no-match');
+    if (unresolved.kind === 'no-match') {
+      expect(unresolved.reason).toBe('competing-conflict');
+      expect(unresolved.conflictSummary?.status).toBe('unresolved');
+      expect(unresolved.conflictSummary?.followUpQuestions.length).toBeGreaterThan(0);
+    }
+    expect(unresolvedInc).not.toHaveBeenCalled();
+  });
 });

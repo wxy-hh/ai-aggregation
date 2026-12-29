@@ -70,6 +70,14 @@ export interface PerKnowledgeBaseExecutionFact {
   status: RetrievalExecutionStatus;
   /** 失败或范围失效原因（中文说明） */
   errorReason?: string;
+  /** 正文通道独立故障原因（工单 18/19） */
+  chunkErrorReason?: string;
+  /** 标准问答通道独立故障原因（工单 18/19） */
+  faqErrorReason?: string;
+  /** 是否已完成跨编码器精排（工单 19） */
+  isReranked?: boolean;
+  /** 中文排序或降级路径说明（如「RRF + Cross-Encoder 精排」「纯词法全文降级」） */
+  rankingPath?: string;
   /** 本库实际发生的降级原因列表（向量化/分词/重排/FAQ 检索等） */
   degradationReasons: string[];
   /** 首轮实际应用的明确条件 */

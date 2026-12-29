@@ -1,9 +1,16 @@
 import { RAG_FAQ_CONFIG } from '@repo/shared';
-import type { ChatScene, MetadataFilterLoose, SkippedFaqCandidate, WireMessage } from '@repo/shared';
+import type {
+  ChatScene,
+  MetadataFilterLoose,
+  RetrievalConflictSummary,
+  SkippedFaqCandidate,
+  WireMessage,
+} from '@repo/shared';
 import {
   detectCompetingFaqs,
   evaluateFaqEligibility,
 } from '@/lib/rag/scoped-retrieval-executor';
+import { adjudicateFaqCandidates } from '@/lib/chat/evidence-adjudication';
 
 export interface FaqKnowledgeBaseFact {
   id: string;
@@ -108,6 +115,7 @@ export type KnowledgeFaqMatchDecision =
       faq: KnowledgeFaqMatchFact;
       queriedKnowledgeBases?: Array<{ id: string; name?: string }>;
       competingFaqs?: KnowledgeFaqMatchFact[];
+      conflictSummary?: RetrievalConflictSummary;
       skippedFaqs?: SkippedFaqCandidate[];
     }
   | {
@@ -115,6 +123,7 @@ export type KnowledgeFaqMatchDecision =
       faq: KnowledgeFaqMatchFact;
       queriedKnowledgeBases?: Array<{ id: string; name?: string }>;
       competingFaqs?: KnowledgeFaqMatchFact[];
+      conflictSummary?: RetrievalConflictSummary;
       skippedFaqs?: SkippedFaqCandidate[];
     }
   | {
@@ -122,6 +131,7 @@ export type KnowledgeFaqMatchDecision =
       reason: NoMatchReason;
       queriedKnowledgeBases?: Array<{ id: string; name?: string }>;
       competingFaqs?: KnowledgeFaqMatchFact[];
+      conflictSummary?: RetrievalConflictSummary;
       skippedFaqs?: SkippedFaqCandidate[];
     };
 
@@ -309,33 +319,76 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
       }
 
       // 冲突检测覆盖全部达标合格候选（绝不只保留最高分，ADR-0105）
-      const hasConflict = detectCompetingFaqs(
-        qualifying.map((c) => ({
-          faqId: c.faqId,
-          knowledgeBaseId: c.knowledgeBaseId,
-          question: c.question,
-          answer: c.answer,
-          matchedQuestionText: c.matchedQuestionText,
-          similarity: c.similarity,
-          isIndependent: c.isIndependent ?? false,
-          sourceDocumentId: c.sourceDocumentId ?? null,
-          sourceDocumentVersion: c.sourceDocumentVersion ?? null,
-          sourceMetadataSnapshot: c.sourceMetadataSnapshot ?? null,
-        }))
-      );
-      const competingFaqs = hasConflict ? qualifying.map(toFact) : undefined;
+      const eligibilityInputs = qualifying.map((c) => ({
+        faqId: c.faqId,
+        knowledgeBaseId: c.knowledgeBaseId,
+        question: c.question,
+        answer: c.answer,
+        matchedQuestionText: c.matchedQuestionText,
+        similarity: c.similarity,
+        isIndependent: c.isIndependent ?? false,
+        sourceDocumentId: c.sourceDocumentId ?? null,
+        sourceDocumentVersion: c.sourceDocumentVersion ?? null,
+        sourceMetadataSnapshot: c.sourceMetadataSnapshot ?? null,
+      }));
+      const hasConflict = detectCompetingFaqs(eligibilityInputs);
       const shouldRecordHit = input.recordHit !== false;
 
-      if (input.form === 'direct-answer') {
-        if (hasConflict) {
-          return {
-            kind: 'no-match',
-            reason: 'competing-conflict',
-            ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
-            competingFaqs,
-            ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
-          };
+      if (hasConflict) {
+        const adjudication = adjudicateFaqCandidates(trimmed, eligibilityInputs);
+        if (adjudication.status === 'resolved') {
+          const winnerFact = qualifying.find((c) => c.faqId === adjudication.winner.faqId) ?? best;
+          if (input.form === 'direct-answer') {
+            return adopt(
+              {
+                kind: 'short-circuit',
+                faq: toFact(winnerFact),
+                ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+                conflictSummary: adjudication.conflictSummary,
+                ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+              },
+              shouldRecordHit
+            );
+          }
+          return adopt(
+            {
+              kind: 'ground-truth',
+              faq: toFact(winnerFact),
+              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+              conflictSummary: adjudication.conflictSummary,
+              ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+            },
+            shouldRecordHit
+          );
         }
+
+        if (adjudication.status === 'unresolved_conflict') {
+          const competingFaqs = qualifying.map(toFact);
+          if (input.form === 'direct-answer') {
+            return {
+              kind: 'no-match',
+              reason: 'competing-conflict',
+              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+              competingFaqs,
+              conflictSummary: adjudication.conflictSummary,
+              ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+            };
+          }
+          return adopt(
+            {
+              kind: 'ground-truth',
+              faq: toFact(best),
+              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+              competingFaqs,
+              conflictSummary: adjudication.conflictSummary,
+              ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+            },
+            shouldRecordHit
+          );
+        }
+      }
+
+      if (input.form === 'direct-answer') {
         return adopt(
           {
             kind: 'short-circuit',
@@ -352,7 +405,6 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
           kind: 'ground-truth',
           faq: toFact(best),
           ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
-          ...(competingFaqs ? { competingFaqs } : {}),
           ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
         },
         shouldRecordHit

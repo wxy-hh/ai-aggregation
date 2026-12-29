@@ -301,4 +301,85 @@ describe('双快照转换', () => {
     expect(restored.content).toBe('旧版查库回答正文，应完整可读');
     expect(restored.provenanceStatus).toBe('unverifiable');
   });
+
+  it('工单 19: retrievalResult 与 retrievalRetries 完整保留并剥离全部 snippet', () => {
+    const msg: Message = {
+      id: 'm-retry-snap',
+      role: 'assistant',
+      content: '原回答正文',
+      retrievalResult: {
+        type: 'retrieval_result',
+        turnDiagnosticsId: 'diag-orig-1',
+        recordedAt: '2026-12-29T01:00:00.000Z',
+        scopeMode: 'explicit',
+        requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+        actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' }],
+        overallStatus: 'partial_failed',
+        statusLabel: '部分知识库检索失败',
+        perKnowledgeBase: [],
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-1',
+            documentName: '财务规范.md',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+            snippet: '应被剥离的原始检索快照',
+          },
+        },
+      },
+      retrievalRetries: [
+        {
+          retryId: 'retry-1',
+          createdAt: '2026-12-29T01:05:00.000Z',
+          retriedKnowledgeBaseIds: ['kb-2'],
+          retryMode: 'failed_kbs',
+          priorEvidenceStatus: 'valid',
+          autoRegenerated: false,
+          result: {
+            type: 'retrieval_result',
+            turnDiagnosticsId: 'retry-1',
+            recordedAt: '2026-12-29T01:05:00.000Z',
+            scopeMode: 'explicit',
+            requestedKnowledgeBaseIds: ['kb-2'],
+            actualKnowledgeBases: [{ id: 'kb-2', name: '人事库', source: 'explicit' }],
+            overallStatus: 'ok',
+            statusLabel: '已完成检索',
+            perKnowledgeBase: [],
+            citations: {
+              1: {
+                knowledgeBaseId: 'kb-2',
+                documentId: 'doc-2',
+                documentName: '人事制度.md',
+                documentVersion: 2,
+                chunkIndex: 1,
+                pageNumber: 3,
+                headingPath: '假期',
+                snippet: '应被剥离的补查快照',
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    const [local] = toLocalSnapshot([msg]);
+    expect(local.retrievalResult?.citations?.[1]).not.toHaveProperty('snippet');
+    expect(local.retrievalRetries).toHaveLength(1);
+    expect(local.retrievalRetries?.[0]?.result.citations?.[1]).not.toHaveProperty('snippet');
+
+    const [archived] = toArchivedMessages([msg]);
+    expect(archived.retrievalResult?.citations?.[1]).not.toHaveProperty('snippet');
+    expect(archived.retrievalRetries).toHaveLength(1);
+    expect(archived.retrievalRetries?.[0]?.result.citations?.[1]).not.toHaveProperty('snippet');
+
+    const [restored] = fromArchivedMessages([archived], 'conv-retry-1');
+    expect(restored.retrievalResult?.turnDiagnosticsId).toBe('diag-orig-1');
+    expect(restored.retrievalRetries).toHaveLength(1);
+    expect(restored.retrievalRetries?.[0]?.retryId).toBe('retry-1');
+    expect(restored.retrievalRetries?.[0]?.result.citations?.[1]).not.toHaveProperty('snippet');
+    expect(restored.retrievalRetries?.[0]?.result.citations?.[1]?.documentId).toBe('doc-2');
+  });
 });

@@ -30,6 +30,7 @@ import {
   type ConversationKnowledgeScope,
   type HistorySourceProof,
   type ToolCallRecord,
+  type TurnRetrievalRetryRecord,
   type AgentNote,
   type Artifact,
   type ArtifactPatchResult,
@@ -69,6 +70,7 @@ import {
   projectToolCall,
   projectToolResult,
   projectRetrievalResult,
+  projectAppendRetrievalRetry,
   projectAgentNote,
   projectArtifactStart,
   projectAssociateArtifact,
@@ -166,10 +168,26 @@ export interface ChatState {
       onResearchFollowUpDraftDiscarded?: () => void;
       /** 接收本轮 sendMessage 新建的 assistant 气泡 id 的容器（供补查结束精确按 id 定位气泡） */
       followUpTargetBox?: { id?: string };
+      /** 是否为用户主动请求的通用建议模式（跳过私库检索，不改变会话范围） */
+      genericAdviceMode?: boolean;
     }
   ) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>; // 发送消息（支持流式响应）；derivation 为接力派生元数据（REQ-016）；options 可携带 @ 点名工具名与补查上下文
   /** 对当前会话末条存在证据缺口的深度调研报告发起只读增量补查（ADR-0104） */
   startResearchFollowUp: (sourceMessageId: string) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>;
+  /** 针对指定助手消息的失败范围发起独立分库补查（工单 19：不覆盖原回答、不计生成费） */
+  retryMessageRetrieval: (
+    messageId: string,
+    options?: { retryMode?: 'failed_kbs' | 'chunks_only' }
+  ) => Promise<TurnRetrievalRetryRecord | null>;
+  /** 用户确认新用量弹窗后，基于指定单列补查记录发起全新补充回答请求（工单 19） */
+  supplementAnswerFromRetry: (
+    messageId: string,
+    retryId: string
+  ) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>;
+  /** 用户主动请求不带私有知识库引用的通用建议（工单 18：不改会话范围） */
+  requestGenericAdvice: (
+    messageId: string
+  ) => Promise<'sent' | 'aborted' | 'failed' | 'skipped'>;
   reload: (msgId?: string) => Promise<void>; // 重新生成AI回复
   stop: () => void; // 停止当前的AI生成
   /** 按会话 ID 精准中止指定单聊会话的在途流（删除会话时避免误杀其他并发会话） */
@@ -786,6 +804,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
           usage: undefined,
           retrievalResult: undefined,
           retrievalUsage: undefined,
+          retrievalRetries: undefined,
           sourceProof: undefined,
           provenanceStatus: undefined,
           evidenceGap: undefined,
@@ -2416,7 +2435,9 @@ export const useChatStore = create<ChatState>((set, get) => {
                 ? false
                 : get().notifyFeishuOnComplete,
               knowledgeScope: currentKnowledgeScope,
-              skipKnowledgeRetrieval: shouldSkipKnowledgeThisTurn,
+              skipKnowledgeRetrieval:
+                options?.genericAdviceMode === true ? true : shouldSkipKnowledgeThisTurn,
+              genericAdviceMode: options?.genericAdviceMode === true ? true : undefined,
             }),
             signal: requestController.signal, // 支持取消请求
           },
@@ -2563,6 +2584,167 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
 
       return outcome;
+    },
+
+    // 分库补查（工单 19）：仅提取失败库与原最小引用定位调用独立补查接口，单列落盘且原回答不变
+    retryMessageRetrieval: async (messageId, options) => {
+      const state = get();
+      const index = state.messages.findIndex((m) => m.id === messageId);
+      if (index === -1) return null;
+      const target = state.messages[index];
+      if (!target || target.role !== 'assistant' || !target.retrievalResult) return null;
+
+      let userQuery = '';
+      for (let i = index - 1; i >= 0; i -= 1) {
+        if (state.messages[i]?.role === 'user') {
+          userQuery = state.messages[i]!.content;
+          break;
+        }
+      }
+      if (!userQuery.trim()) return null;
+
+      const failedKbIds = Array.from(
+        new Set(
+          target.retrievalResult.perKnowledgeBase
+            .filter(
+              (kb) =>
+                kb.status === 'all_failed' ||
+                kb.status === 'partial_failed' ||
+                kb.status === 'scope_invalid' ||
+                Boolean(kb.chunkErrorReason)
+            )
+            .map((kb) => kb.knowledgeBaseId)
+        )
+      );
+      const retryMode: 'failed_kbs' | 'chunks_only' =
+        options?.retryMode ??
+        (failedKbIds.length > 0
+          ? 'failed_kbs'
+          : target.retrievalResult.faqVerificationStatus === 'verification_incomplete'
+            ? 'chunks_only'
+            : 'failed_kbs');
+
+      const targetKbIds =
+        failedKbIds.length > 0
+          ? failedKbIds
+          : retryMode === 'chunks_only'
+            ? Array.from(
+                new Set([
+                  ...target.retrievalResult.actualKnowledgeBases.map((kb) => kb.id),
+                  ...target.retrievalResult.requestedKnowledgeBaseIds,
+                ])
+              )
+            : [];
+      if (targetKbIds.length === 0) return null;
+
+      const priorCitations = Object.values(target.citations ?? {})
+        .filter((c) => Boolean(c && (c.knowledgeBaseId || c.documentId)))
+        .map((c) => ({
+          ...(c.knowledgeBaseId ? { knowledgeBaseId: c.knowledgeBaseId } : {}),
+          ...(c.documentId ? { documentId: c.documentId } : {}),
+          ...(typeof c.documentVersion === 'number' && c.documentVersion > 0
+            ? { documentVersion: c.documentVersion }
+            : {}),
+        }));
+
+      const targetKbSet = new Set(targetKbIds);
+      const documentTargets = (target.retrievalResult.documentTargets ?? []).filter((doc) =>
+        targetKbSet.has(doc.knowledgeBaseId)
+      );
+
+      const response = await authFetch('/api/chat/retrieval-retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: userQuery,
+          failedKnowledgeBaseIds: targetKbIds,
+          retryMode,
+          ...(documentTargets.length > 0 ? { documentTargets } : {}),
+          ...(priorCitations.length > 0 ? { priorCitations } : {}),
+        }),
+      });
+
+      if (!response.ok) {
+        const errData = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(errData?.error || '分库补查失败，请稍后重试');
+      }
+
+      const data = (await response.json()) as { ok?: boolean; retry?: TurnRetrievalRetryRecord };
+      if (!data?.retry) {
+        throw new Error('补查响应格式异常');
+      }
+
+      const currentState = get();
+      const projected = projectAppendRetrievalRetry(currentState.messages, messageId, data.retry);
+      if (projected.changed) {
+        set({ messages: projected.messages });
+        if (currentState.activeConversationId) {
+          getConversationPort().saveMessages(
+            currentState.activeConversationId,
+            projected.messages,
+            currentState.artifacts
+          );
+        }
+      }
+      return data.retry;
+    },
+
+    // 用户确认新用量弹窗后，基于单列补查记录发起全新补充回答请求（原回答与原用量不变）
+    supplementAnswerFromRetry: async (messageId, retryId) => {
+      const state = get();
+      if (state.isLoading) return 'skipped';
+      const index = state.messages.findIndex((m) => m.id === messageId);
+      if (index === -1) return 'skipped';
+      const source = state.messages[index];
+      const retryRecord = source?.retrievalRetries?.find((r) => r.retryId === retryId);
+      if (!retryRecord) return 'skipped';
+
+      let userQuery = '';
+      for (let i = index - 1; i >= 0; i -= 1) {
+        if (state.messages[i]?.role === 'user') {
+          userQuery = state.messages[i]!.content;
+          break;
+        }
+      }
+
+      const docLabels = Object.values(retryRecord.result.citations ?? {})
+        .map((c) => `《${c.documentName}》(v${c.documentVersion})`)
+        .filter(Boolean);
+      const uniqueDocs = Array.from(new Set(docLabels));
+      const invalidatedNotice =
+        retryRecord.priorEvidenceStatus === 'invalidated'
+          ? '注意：原回答部分旧依据已失效或无法复验，请勿沿用已失效旧依据。'
+          : '';
+      const prompt = [
+        `请针对原问题「${userQuery || '上一轮问题'}」，基于本次补查范围（${retryRecord.retriedKnowledgeBaseIds.join('、')}）补充回答。`,
+        uniqueDocs.length > 0 ? `新补查命中的资料包括：${uniqueDocs.join('、')}。` : '请结合当前有效资料核实并说明最新结果。',
+        invalidatedNotice,
+        '请明确区分补充依据与未完成核实的部分。',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      return get().sendMessage(prompt);
+    },
+
+    // 用户主动点击「补充通用建议」后发起独立通用建议消息（不改会话范围、不引用私库）
+    requestGenericAdvice: async (messageId) => {
+      const state = get();
+      if (state.isLoading) return 'skipped';
+      const index = state.messages.findIndex((m) => m.id === messageId);
+      let userQuery = '';
+      if (index > 0) {
+        for (let i = index - 1; i >= 0; i -= 1) {
+          if (state.messages[i]?.role === 'user') {
+            userQuery = state.messages[i]!.content;
+            break;
+          }
+        }
+      }
+      const prompt = userQuery.trim()
+        ? `请仅基于通用知识，针对以下问题给出一般性建议（不引用私有知识库，并注明为通用建议）：\n${userQuery.trim()}`
+        : '请仅基于通用知识给出一般性建议（不引用私有知识库，并注明为通用建议）。';
+      return get().sendMessage(prompt, undefined, { genericAdviceMode: true });
     },
 
     // 重新生成

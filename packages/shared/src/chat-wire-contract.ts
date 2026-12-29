@@ -165,6 +165,8 @@ export interface ChatRequestBody {
   turnKnowledgeTarget?: TurnKnowledgeTarget;
   /** 本轮跳过知识检索（严格 === true 时生效） */
   skipKnowledgeRetrieval?: boolean;
+  /** 用户主动请求通用建议模式（严格 === true 时跳过全部私库与 FAQ 检索且不改会话范围） */
+  genericAdviceMode?: boolean;
   /** 用户明确指定的筛选条件（界面/自然语言） */
   explicitConditions?: ScopedConditionItem[];
   /** 系统自行推断的筛选条件 */
@@ -592,6 +594,7 @@ export function parseChatRequestBody(input: unknown): ChatRequestParseResult {
   if (researchFollowUp) body.researchFollowUp = true;
   if (raw.notifyFeishuOnComplete === true) body.notifyFeishuOnComplete = true;
   if (raw.skipKnowledgeRetrieval === true) body.skipKnowledgeRetrieval = true;
+  if (raw.genericAdviceMode === true) body.genericAdviceMode = true;
 
   if (raw.knowledgeScope !== undefined) {
     const scope = parseConversationKnowledgeScope(raw.knowledgeScope);

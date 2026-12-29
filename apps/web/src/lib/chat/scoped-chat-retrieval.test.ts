@@ -287,10 +287,232 @@ describe('runOrdinaryChatScopedRetrieval', () => {
     if (res.kind !== 'short_circuit') return;
     expect(res.directText).toContain('本轮未找到文档正文佐证');
     expect(res.directText).not.toContain('[^1]');
+    expect(res.retrievalEvent.faqVerificationStatus).toBe('no_doc_corroboration');
     expect(res.retrievalEvent.citations).toBeUndefined();
     expect(res.retrievalEvent.retrievalUsage?.generationBilled).toBe(false);
     expect(incrementHit).toHaveBeenCalledTimes(1);
     expect(incrementHit).toHaveBeenCalledWith('faq-1');
+  });
+
+  it('工单 18: 合格 FAQ + 正文通道失败且无其他库冲突切片时返回 faq_verification_incomplete', async () => {
+    const incrementHit = vi.fn(async () => {});
+    const res = await runOrdinaryChatScopedRetrieval(
+      {
+        userId: 'u1',
+        query: '住宿标准是多少？',
+        messages: [{ role: 'user', content: '住宿标准是多少？' }],
+        effectiveScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      },
+      {
+        executeScopedRetrievalFn: vi.fn(async () =>
+          createScopedOutput({
+            overallStatus: 'partial_failed',
+            chunks: [],
+            eligibleFaqs: [
+              {
+                faqId: 'faq-1',
+                knowledgeBaseId: 'kb-1',
+                question: '住宿标准是多少？',
+                answer: '每晚 500 元。',
+                matchedQuestionText: '住宿标准是多少？',
+                similarity: 0.97,
+                isIndependent: false,
+                sourceDocumentId: 'doc-1',
+                sourceDocumentVersion: 1,
+              },
+            ],
+            perKnowledgeBase: [
+              {
+                knowledgeBaseId: 'kb-1',
+                knowledgeBaseName: '财务制度库',
+                status: 'partial_failed',
+                errorReason: '正文数据库超时',
+                chunkErrorReason: '正文数据库超时',
+                degradationReasons: [],
+                relaxedInferredFilter: false,
+                denseCandidateCount: 0,
+                lexicalCandidateCount: 0,
+                returnedChunkCount: 0,
+                eligibleFaqs: [
+                  {
+                    faqId: 'faq-1',
+                    knowledgeBaseId: 'kb-1',
+                    question: '住宿标准是多少？',
+                    answer: '每晚 500 元。',
+                    matchedQuestionText: '住宿标准是多少？',
+                    similarity: 0.97,
+                    isIndependent: false,
+                    sourceDocumentId: 'doc-1',
+                    sourceDocumentVersion: 1,
+                  },
+                ],
+                skippedFaqs: [],
+                durationMs: 25,
+              },
+            ],
+          })
+        ),
+        incrementFaqHitCountFn: incrementHit,
+      }
+    );
+
+    expect(res.kind).toBe('faq_verification_incomplete');
+    if (res.kind !== 'faq_verification_incomplete') return;
+    expect(res.directText).toContain('核验未完成');
+    expect(res.directText).toContain('正文数据库超时');
+    expect(res.directText).not.toContain('[^1]');
+    expect(res.retrievalEvent.faqVerificationStatus).toBe('verification_incomplete');
+    expect(res.retrievalEvent.faqVerificationReason).toContain('正文数据库超时');
+    expect(res.retrievalEvent.turnDiagnosticsId).toBeTruthy();
+    expect(res.retrievalEvent.recordedAt).toBeTruthy();
+    expect(res.retrievalEvent.citations).toBeUndefined();
+    expect(res.retrievalEvent.retrievalUsage?.generationBilled).toBe(false);
+    expect(incrementHit).toHaveBeenCalledTimes(1);
+    expect(incrementHit).toHaveBeenCalledWith('faq-1');
+  });
+
+  it('工单 18: A 库返回冲突正文且 B 库失败时，不得走 faq_verification_incomplete 掩盖矛盾', async () => {
+    const incrementHit = vi.fn(async () => {});
+    const res = await runOrdinaryChatScopedRetrieval(
+      {
+        userId: 'u1',
+        query: '住宿标准是多少？',
+        messages: [{ role: 'user', content: '住宿标准是多少？' }],
+        effectiveScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1', 'kb-2'] },
+      },
+      {
+        executeScopedRetrievalFn: vi.fn(async () =>
+          createScopedOutput({
+            overallStatus: 'partial_failed',
+            chunks: [
+              createChunk({
+                chunkId: 'c-conflict',
+                documentId: 'doc-1',
+                documentName: '一线城市差旅细则',
+                documentVersion: 2,
+                content: '住宿标准为每晚 300 元。',
+                citationAnchor: {
+                  knowledgeBaseId: 'kb-1',
+                  documentId: 'doc-1',
+                  documentName: '一线城市差旅细则',
+                  documentVersion: 2,
+                  chunkIndex: 0,
+                  pageNumber: 1,
+                  headingPath: null,
+                },
+              }),
+            ],
+            eligibleFaqs: [
+              {
+                faqId: 'faq-1',
+                knowledgeBaseId: 'kb-1',
+                question: '住宿标准是多少？',
+                answer: '每晚 500 元。',
+                matchedQuestionText: '住宿标准是多少？',
+                similarity: 0.97,
+                isIndependent: false,
+                sourceDocumentId: 'doc-1',
+                sourceDocumentVersion: 1,
+              },
+            ],
+            perKnowledgeBase: [
+              {
+                knowledgeBaseId: 'kb-1',
+                knowledgeBaseName: '财务制度库',
+                status: 'ok',
+                degradationReasons: [],
+                relaxedInferredFilter: false,
+                denseCandidateCount: 1,
+                lexicalCandidateCount: 0,
+                returnedChunkCount: 1,
+                eligibleFaqs: [
+                  {
+                    faqId: 'faq-1',
+                    knowledgeBaseId: 'kb-1',
+                    question: '住宿标准是多少？',
+                    answer: '每晚 500 元。',
+                    matchedQuestionText: '住宿标准是多少？',
+                    similarity: 0.97,
+                    isIndependent: false,
+                    sourceDocumentId: 'doc-1',
+                    sourceDocumentVersion: 1,
+                  },
+                ],
+                skippedFaqs: [],
+                durationMs: 20,
+              },
+              {
+                knowledgeBaseId: 'kb-2',
+                knowledgeBaseName: '人事制度库',
+                status: 'all_failed',
+                errorReason: 'B库连接超时',
+                chunkErrorReason: 'B库连接超时',
+                degradationReasons: [],
+                relaxedInferredFilter: false,
+                denseCandidateCount: 0,
+                lexicalCandidateCount: 0,
+                returnedChunkCount: 0,
+                eligibleFaqs: [],
+                skippedFaqs: [],
+                durationMs: 30,
+              },
+            ],
+          })
+        ),
+        incrementFaqHitCountFn: incrementHit,
+      }
+    );
+
+    expect(res.kind).toBe('generate_with_evidence');
+    expect(res.retrievalEvent.faqVerificationStatus).toBe('verification_incomplete');
+    expect(res.retrievalEvent.conflictSummary?.status).toBe('unresolved');
+    expect(incrementHit).not.toHaveBeenCalled();
+  });
+
+  it('工单 18: 全部库查询失败且无合格 FAQ 时返回 all_failed_notice 且绝不说查无资料', async () => {
+    const res = await runOrdinaryChatScopedRetrieval(
+      {
+        userId: 'u1',
+        query: '住宿标准是多少？',
+        messages: [{ role: 'user', content: '住宿标准是多少？' }],
+        effectiveScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      },
+      {
+        executeScopedRetrievalFn: vi.fn(async () =>
+          createScopedOutput({
+            overallStatus: 'all_failed',
+            chunks: [],
+            eligibleFaqs: [],
+            perKnowledgeBase: [
+              {
+                knowledgeBaseId: 'kb-1',
+                knowledgeBaseName: '财务制度库',
+                status: 'all_failed',
+                errorReason: '检索服务不可用',
+                chunkErrorReason: '检索服务不可用',
+                faqErrorReason: 'FAQ 通道故障',
+                degradationReasons: [],
+                relaxedInferredFilter: false,
+                denseCandidateCount: 0,
+                lexicalCandidateCount: 0,
+                returnedChunkCount: 0,
+                eligibleFaqs: [],
+                skippedFaqs: [],
+                durationMs: 15,
+              },
+            ],
+          })
+        ),
+      }
+    );
+
+    expect(res.kind).toBe('all_failed_notice');
+    if (res.kind !== 'all_failed_notice') return;
+    expect(res.directText).toContain('本次知识库查询全部失败');
+    expect(res.directText).toContain('并非查无资料');
+    expect(res.retrievalEvent.faqFailureReason).toContain('FAQ 通道故障');
+    expect(res.retrievalEvent.retrievalUsage?.generationBilled).toBe(false);
+    expect(res.retrievalEvent.citations).toBeUndefined();
   });
 
   it('同库多个 documentTargets 分别执行并无损合并执行事实，且剥离原文副本', async () => {
