@@ -1224,14 +1224,15 @@ export const MessageItem = memo(function MessageItem({
                         <span>引用来源已删除或失效</span>
                       </div>
                     )}
-                    {/* 知识库引用来源折叠卡片 (ADR-0025 / 工单 10) */}
+                    {/* 知识库引用来源折叠卡片 (ADR-0025 / 工单 10 / 工单 22) */}
                     {!isUser &&
                       !suppressPrivateDocCitations &&
-                      message.citations &&
-                      Object.keys(message.citations).length > 0 && (
+                      ((message.citations && Object.keys(message.citations).length > 0) ||
+                        Boolean(message.claimGrounding)) && (
                         <CitationReferenceCard
-                          citations={message.citations}
+                          citations={message.citations ?? {}}
                           answerText={message.content}
+                          claimGrounding={message.claimGrounding}
                           onSelectCitation={onOpenCitation}
                         />
                       )}

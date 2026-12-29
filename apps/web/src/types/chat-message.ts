@@ -18,6 +18,7 @@ import type {
   TurnRetrievalRetryRecord,
 } from '@repo/shared';
 import type { MessageApproval } from '@/lib/agent/approval-display';
+import type { ClaimGroundingSummary } from '@/lib/chat/claim-grounding';
 
 // AI 提供商类型：讯飞星火、豆包或 DeepSeek
 export type ProviderName = 'xunfei' | 'doubao' | 'deepseek';
@@ -78,6 +79,8 @@ export interface Message {
   artifactIds?: string[];
   // 结构化切片引用映射字典（ADR-0025 / KB-CHAT-CITE）
   citations?: Record<number, CitationAnchor>;
+  // 逐项结论与角标确定性核验摘要（工单 22 / D11、D12、D28）
+  claimGrounding?: ClaimGroundingSummary;
   // 智能体执行计划与阶段检查点 (AGENT-PLAN-DAG / ADR-0038)
   plan?: AgentPlan;
   // 写操作审批请求卡片 (AGENT-HITL-ACTION / ADR-0041)：一等字段随消息落盘，不进正文
