@@ -518,8 +518,10 @@ export function AstrologyChartWheel({ facts, className, planetOverrides, revealS
               const qx = (x1 + x2) / 2 + (CX - (x1 + x2) / 2) * 0.52;
               const qy = (y1 + y2) / 2 + (CY - (y1 + y2) / 2) * 0.52;
               const d = `M ${x1} ${y1} Q ${qx} ${qy} ${x2} ${y2}`;
+              // 揭示态错峰上限 10 条、单条 0.3s：最晚一条在第 3 段启动后 0.08 + 0.25 + 0.30 = 0.63s 收尾，
+              // 留出约 70ms 余量给仪式窗留给第 3 段的 0.7s（ASTROLOGY_RITUAL_TIMING：1600 − 900），不越界被转场硬切
               const arcTransition = revealing
-                ? { opacity: { duration: 0.45, delay: 0.15 + i * 0.08 }, default: slideTransition }
+                ? { opacity: { duration: 0.3, delay: 0.08 + Math.min(i, 10) * 0.025 }, default: slideTransition }
                 : slideTransition;
               return (
                 <Fragment key={`${a.source}-${a.target}-${a.type}`}>
@@ -532,7 +534,13 @@ export function AstrologyChartWheel({ facts, className, planetOverrides, revealS
                     strokeWidth={lineWidth}
                     strokeDasharray={style.dash}
                     stroke={connected ? PLANET_ORB[selectedBody!].glow : 'rgba(165,180,252,0.30)'}
-                    className="transition-[stroke,opacity] duration-300"
+                    className={cn(
+                      'transition-[stroke,opacity] duration-300',
+                      /* 揭示态必须关掉这条 CSS 过渡：framer 逐帧改写 opacity 属性，CSS 过渡每帧重启，
+                         淡入会被拖成「追不上的慢爬」——实测 1573ms 时尾部相位弧仍只有 0.03 透明度，
+                         等于在转场前几乎不可见。揭示完回到结果页/预览轮时行为不变。 */
+                      revealing && 'transition-none',
+                    )}
                   />
                   {/* 能量流：一段亮弧沿相位线 6s 行进一轮（流光丝线穿梭于星曜之间） */}
                   {!reduceMotion && (selectedBody == null || connected) && (
@@ -596,7 +604,8 @@ export function AstrologyChartWheel({ facts, className, planetOverrides, revealS
                     stroke="rgba(245,212,134,0.25)"
                     initial={revealing ? { pathLength: 0, opacity: 0.4 } : { pathLength: 1, opacity: 1 }}
                     animate={{ pathLength: 1, opacity: 1 }}
-                    transition={revealing ? { duration: 0.5, delay: i * 0.04, ease: 'easeOut' } : { duration: 0.01 }}
+                    // 宫界线错峰 0.025s：最晚一宫 11 × 0.025 + 0.35 = 0.625s 收尾，落进第 3 段的 0.7s 窗口
+                    transition={revealing ? { duration: 0.35, delay: i * 0.025, ease: 'easeOut' } : { duration: 0.01 }}
                   />
                   <motion.text
                     x={nx}
@@ -606,7 +615,8 @@ export function AstrologyChartWheel({ facts, className, planetOverrides, revealS
                     className="fill-amber-300/80 text-[10px] font-bold tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
                     initial={revealing ? { opacity: 0 } : { opacity: 1 }}
                     animate={{ opacity: 1 }}
-                    transition={revealing ? { duration: 0.3, delay: 0.3 + i * 0.04 } : { duration: 0.01 }}
+                    // 宫位号错峰 0.02s：最晚一宫 0.12 + 11 × 0.02 + 0.30 = 0.64s 收尾，同样落进第 3 段的 0.7s 窗口
+                    transition={revealing ? { duration: 0.3, delay: 0.12 + i * 0.02 } : { duration: 0.01 }}
                   >
                     {h.number}
                   </motion.text>
@@ -656,7 +666,7 @@ export function AstrologyChartWheel({ facts, className, planetOverrides, revealS
                             className="fill-amber-300 text-[11px] font-bold tracking-widest drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
                             initial={revealing ? { opacity: 0 } : { opacity: 1 }}
                             animate={{ opacity: 1 }}
-                            transition={revealing ? { duration: 0.3, delay: 0.5 } : { duration: 0.01 }}
+                            transition={revealing ? { duration: 0.3, delay: 0.25 } : { duration: 0.01 }}
                           >
                             {axis.label}
                           </motion.text>
@@ -879,8 +889,8 @@ export function AstrologyChartWheel({ facts, className, planetOverrides, revealS
                   transition={
                     revealing
                       ? {
-                          opacity: { duration: 0.35, delay: i * 0.09 },
-                          scale: { type: 'spring', stiffness: 260, damping: 16, delay: i * 0.09 },
+                          opacity: { duration: 0.35, delay: i * 0.055 },
+                          scale: { type: 'spring', stiffness: 260, damping: 16, delay: i * 0.055 },
                           default: slideTransition,
                         }
                       : slideTransition

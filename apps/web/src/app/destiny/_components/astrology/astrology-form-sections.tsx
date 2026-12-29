@@ -277,12 +277,13 @@ export function AstrologyBirthDateSection({ formData, fieldErrors, disabled, onP
                   <ZodiacSignGlyph sign={sunSign} className="h-6 w-6" />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     {/* 口径自述：预览条只按出生日期测算太阳星座，与结果页（含时间精度的完整盘）不同源 */}
                     <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
                       太阳星座（按日期测算）· {ZODIAC_CN[sunSign]}
                     </span>
-                    <span className="rounded-full border border-indigo-200/70 bg-indigo-50/90 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:border-indigo-400/20 dark:bg-indigo-400/10 dark:text-indigo-300">
+                    {/* 徽章必须单行：窄列下若允许换行会被挤成三行圆球（实测 56×50），故 shrink-0 + nowrap */}
+                    <span className="shrink-0 whitespace-nowrap rounded-full border border-indigo-200/70 bg-indigo-50/90 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:border-indigo-400/20 dark:bg-indigo-400/10 dark:text-indigo-300">
                       黄道经度已锁定
                     </span>
                   </div>
@@ -300,7 +301,8 @@ export function AstrologyBirthDateSection({ formData, fieldErrors, disabled, onP
         <FieldLabel icon={Compass} optional>
           你最想看懂哪一部分
         </FieldLabel>
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" role="radiogroup" aria-label="关注主题">
+        {/* 胶囊按内容自适应并可换行：窄列下四等分网格会把每格压到 56px，四个汉字正好顶满、零内边距（实测） */}
+        <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label="关注主题">
           {TOPICS.map((t) => {
             const selected = formData.topic === t.value;
             return (
@@ -312,7 +314,7 @@ export function AstrologyBirthDateSection({ formData, fieldErrors, disabled, onP
                 disabled={disabled}
                 onClick={() => onPatch({ topic: selected ? null : t.value })}
                 className={cn(
-                  'flex h-11 items-center justify-center rounded-full border text-sm font-medium',
+                  'flex h-11 items-center justify-center whitespace-nowrap rounded-full border px-4 text-sm font-medium',
                   'transition-all duration-200 active:scale-[0.97]',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent',
                   'disabled:cursor-not-allowed disabled:opacity-60',

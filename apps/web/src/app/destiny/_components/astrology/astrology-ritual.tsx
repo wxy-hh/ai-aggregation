@@ -14,7 +14,7 @@
  *   原子写入 store：未齐时进度停在第三段，不宣称已整理完成；
  * - 三段进度文案全部为系统本地计算口径（不出现「AI 正在」）：
  *   第 1 段校准出生地与当地时区，第 2 段定位行星与月亮，第 3 段基于星盘事实整理宇宙重点；
- * - 转场条件是「900ms 仪式窗已走满 **且** 真值就位 **且** 报告 status === 'ready'」，
+ * - 转场条件是「最小仪式窗已走满 **且** 真值就位 **且** 报告 status === 'ready'」，
  *   满足后照旧经 <AstrologyWheelTransition /> 共享元素转场进入结果页；
  * - 仪式窗走满而单次结果未到（本地计算或网络慢时）：如实显示「最后校准中…」，齐活后立即推进；
  * - 失败时呈现安静恢复卡：资料已保留 + 失败类型 + 重新计算 / 返回修改资料，不再自动转场；
@@ -44,13 +44,19 @@ import { resetAstrologyScroll } from './astrology-scroll';
 import type { AstrologyFormData } from '../astrology-types';
 import { birthSummary } from '@/lib/astrology/presentation';
 
-/* ---------- 仪式节奏（最小仪式窗 900ms，三段各约 300ms） ---------- */
+/* ---------- 仪式节奏（最小仪式窗 1600ms：第 3 段的生长动画必须播完再转场） ---------- */
 
-/** 仪式三段节奏与最小仪式窗（毫秒）：导出供测试对齐同一来源，改动节奏时测试不会静默失真 */
+/**
+ * 仪式三段节奏与最小仪式窗（毫秒）：导出供测试对齐同一来源，改动节奏时测试不会静默失真。
+ *
+ * 为什么不是更短的 900ms：第 3 段（宫位线 / 轴线 / 相位弧生长）的错峰动画最晚要 0.64s 才收尾，
+ * 窗口若在第 3 段启动后 300ms 就走满，揭示会被转场硬切——本该是页面唯一的主叙事时刻却播到一半消失。
+ * 现节奏给第 2 段 500ms（十星依序点亮）、第 3 段 700ms（生长动画收尾），仍保留「跳过动画」直达。
+ */
 export const ASTROLOGY_RITUAL_TIMING = {
-  STAGE_2_AT: 300, // 行星依序点亮
-  STAGE_3_AT: 600, // 整理宇宙重点
-  WINDOW_END_AT: 900, // 最小仪式窗走满 → 真值与完整报告均就位才转场（未齐则留等待态）
+  STAGE_2_AT: 400, // 行星依序点亮
+  STAGE_3_AT: 900, // 整理宇宙重点（宫位 / 轴线 / 相位弧生长）
+  WINDOW_END_AT: 1600, // 最小仪式窗走满 → 真值与完整报告均就位才转场（未齐则留等待态）
 } as const;
 
 const { STAGE_2_AT, STAGE_3_AT, WINDOW_END_AT } = ASTROLOGY_RITUAL_TIMING;
@@ -324,7 +330,7 @@ export function AstrologyRitualResult() {
   const isNight = useAstrologyNightResolved() === 'night';
   /** 时间轴节奏（视觉推进）：只决定第几段被点亮，是否算完成由真实事件说了算 */
   const [timelineStage, setTimelineStage] = useState<RitualStage>(1);
-  /** 最小仪式窗是否已走满（900ms 到点置真）；转场还要求真值与完整报告都已就位 */
+  /** 最小仪式窗是否已走满（到点置真）；转场还要求真值与完整报告都已就位 */
   const [windowElapsed, setWindowElapsed] = useState(false);
 
   /** 真值是否已到手：null 表示在途（未齐期间既不是失败、也不是可展示的结果） */
@@ -340,20 +346,31 @@ export function AstrologyRitualResult() {
     stage > num || (num === 3 && stage === 3 && factsReady && reportReady);
   /** 等待态：仪式窗已满而真值或报告未到——如实说明在等最后一环，不假装已完成 */
   const waitingForFacts = windowElapsed && !(factsReady && reportReady);
-  /** 阶段推进：三段节奏（300/600ms），第 900ms 只标记「仪式窗已走满」，转场由下方闸门判定。 */
+  /**
+   * 阶段推进：三段节奏（STAGE_2_AT / STAGE_3_AT），WINDOW_END_AT 只标记「仪式窗已走满」，转场由下方闸门判定。
+   *
+   * 减少动态时不等仪式窗：仪式窗的唯一职责是给揭示动画留出表演时间，而减少动态下这些动画本就不播
+   * （星盘轮 revealing=false），再让人干等 1.6s 只是在拖慢到达结果。直接置到第 3 段并标记窗满，
+   * 由转场闸门在真值与报告就位后立即放行——「不表演」不等于「不许看结果」。
+   */
   useEffect(() => {
     if (phase !== 'ritual' || error) return;
+    if (reduceMotion) {
+      setTimelineStage(3);
+      setWindowElapsed(true);
+      return;
+    }
     const timers = [
       setTimeout(() => setTimelineStage(2), STAGE_2_AT),
       setTimeout(() => setTimelineStage(3), STAGE_3_AT),
       setTimeout(() => setWindowElapsed(true), WINDOW_END_AT),
     ];
     return () => timers.forEach(clearTimeout);
-  }, [phase, error]);
+  }, [phase, error, reduceMotion]);
 
   /**
-   * 转场闸门：900ms 仪式窗走满 **且** 真值就位 **且** 本地报告 ready 才转场。
-   * - 本地 JSON 先于 900ms 返回：在窗满那一瞬经共享元素转场进结果页；
+   * 转场闸门：最小仪式窗走满 **且** 真值就位 **且** 本地报告 ready 才转场。
+   * - 本地 JSON 先于仪式窗返回：在窗满那一瞬经共享元素转场进结果页；
    * - 窗口先满：停在最后校准中，结果一到立即转场；
    * - 失败：error 非空时不转场，由失败恢复卡接管。
    */

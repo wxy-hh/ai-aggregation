@@ -33,6 +33,9 @@ import { formatDegreeMinute } from './astrology-mappers';
 import { houseSystemLabel } from '@/lib/astrology/presentation';
 import { findSignPlacement, PlanetFactCard } from './astrology-planet-fact-card';
 
+/** 清单态默认可见星体数：与右列 min-h 匹配，避免面板底部留出大片空白 */
+const DEFAULT_VISIBLE_PLANETS = 6;
+
 export type AstrologyWheelSectionProps = {
   chartFacts: AstrologyChartFacts;
   modules: ModuleReading[];
@@ -54,7 +57,7 @@ export function AstrologyWheelSection({
   promoteToMainColumn = false,
 }: AstrologyWheelSectionProps) {
   const [showAllTerms, setShowAllTerms] = useState(false);
-  /** 白话清单默认只露前 4 颗（防长页）；展开后显示全部行星 */
+  /** 白话清单默认只露前 6 颗（防长页）；展开后显示全部行星 */
   const [showAllPlanets, setShowAllPlanets] = useState(false);
 
   const withHouses = chartFacts.dataCompleteness === 'with-houses';
@@ -165,7 +168,7 @@ export function AstrologyWheelSection({
                   点选星体可在右侧直接查看深度解读与相位
                 </p>
                 <ul className="mt-3 space-y-1">
-                  {(showAllPlanets ? textListItems : textListItems.slice(0, 4)).map(
+                  {(showAllPlanets ? textListItems : textListItems.slice(0, DEFAULT_VISIBLE_PLANETS)).map(
                     (item) => {
                       const active = selectedBody === item.body;
                       return (
@@ -216,8 +219,8 @@ export function AstrologyWheelSection({
                   </p>
                 )}
                 <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-                  {/* 清单折叠：默认只露前 4 颗，展开看全部行星 */}
-                  {textListItems.length > 4 && (
+                  {/* 清单折叠：默认只露前 6 颗，展开看全部行星 */}
+                  {textListItems.length > DEFAULT_VISIBLE_PLANETS && (
                     <button
                       type="button"
                       onClick={() => setShowAllPlanets((v) => !v)}
@@ -226,7 +229,7 @@ export function AstrologyWheelSection({
                     >
                       {showAllPlanets
                         ? '收起清单'
-                        : `展开其余 ${textListItems.length - 4} 颗星`}
+                        : `展开其余 ${textListItems.length - DEFAULT_VISIBLE_PLANETS} 颗星`}
                       <ChevronDown
                         className={cn(
                           'h-3.5 w-3.5 transition-transform duration-200',
@@ -282,6 +285,38 @@ export function AstrologyWheelSection({
                     </motion.div>
                   )}
                 </AnimatePresence>
+                {/* 读盘图例：清单态右列有 min-h 防切换跳动，底部原本约 170px 空白——换成读盘线索而不是留白。
+                    只写两种轮盘（WebGL 星渊与 SVG 降级轮）都成立的事实，不描述未实现的编码 */}
+                <div className="mt-4 rounded-xl border border-slate-200/70 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#090E20]/60">
+                  <p className="text-[11px] font-semibold text-slate-600 dark:text-night-muted">
+                    读盘图例
+                  </p>
+                  <ul className="mt-2 space-y-1.5 text-[11px] leading-relaxed text-slate-500 dark:text-night-muted">
+                    <li className="flex items-start gap-2">
+                      <span
+                        aria-hidden
+                        className="mt-2 h-0.5 w-5 shrink-0 rounded-full bg-amber-300"
+                      />
+                      <span>点选星体后，与它相连的相位被点亮，其余淡出</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span
+                        aria-hidden
+                        className="mt-2 w-5 shrink-0 border-t border-dashed border-slate-400 dark:border-white/40"
+                      />
+                      <span>虚线表示六合相位</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span aria-hidden className="mt-1.5 flex shrink-0 items-center gap-1">
+                        <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+                        <span className="h-2 w-2 rounded-full bg-[#34D399]" />
+                        <span className="h-2 w-2 rounded-full bg-[#818CF8]" />
+                        <span className="h-2 w-2 rounded-full bg-[#38BDF8]" />
+                      </span>
+                      <span>扇区底色对应四元素：火 / 土 / 风 / 水</span>
+                    </li>
+                  </ul>
+                </div>
               </motion.div>
             )}
           </AnimatePresence>

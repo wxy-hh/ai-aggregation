@@ -2,7 +2,7 @@
  * astrology-ritual.test.tsx —— 首屏短仪式与转场闸门（ADR-0095 D8）
  *
  * 锁定的外部行为：
- * - 最小仪式窗 900ms（300 / 600 / 900 三档），四段压三段，无 STAGE_4_AT；
+ * - 最小仪式窗 1600ms（400 / 900 / 1600 三档），四段压三段，无 STAGE_4_AT；
  * - 第 3 段文案固定为「正在基于星盘事实整理你的宇宙重点」，全程不出现「AI 正在」；
  * - 转场条件：windowElapsed && factsReady && interpretation.status === 'ready'（缺任一不转场）；
  * - 「跳过动画」同样要求 factsReady 且 interpretation.status === 'ready'；
@@ -24,6 +24,14 @@ vi.mock('@/lib/astrology/chart-request', () => ({
     abort: vi.fn(),
   },
 }));
+
+/** 减少动态开关：默认关闭，个别用例置真以覆盖「不等仪式窗」分支 */
+const { reduceMotionRef } = vi.hoisted(() => ({ reduceMotionRef: { current: false } }));
+
+vi.mock('framer-motion', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('framer-motion')>();
+  return { ...actual, useReducedMotion: () => reduceMotionRef.current };
+});
 
 import { AstrologyRitualResult, ASTROLOGY_RITUAL_TIMING } from './astrology-ritual';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
@@ -71,22 +79,43 @@ function advance(ms: number) {
   });
 }
 
-describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () => {
+describe('AstrologyRitualResult（1600ms 短仪式与零 AI 转场闸门）', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     submitMock.mockReset();
+    reduceMotionRef.current = false;
     useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    reduceMotionRef.current = false;
     useDestinyWorkspaceStore.getState().resetWorkspace('astrology');
   });
 
-  it('仪式节奏收敛为三段且窗口 900ms，导出不包含 STAGE_4_AT', () => {
-    expect(WINDOW_END_MS).toBe(900);
-    expect(ASTROLOGY_RITUAL_TIMING.STAGE_2_AT).toBe(300);
-    expect(ASTROLOGY_RITUAL_TIMING.STAGE_3_AT).toBe(600);
+  it('减少动态：不等仪式窗，facts 与报告就位即转场', () => {
+    reduceMotionRef.current = true;
+    primeWorkspace({ chartFacts: SAMPLE_CHART_ACCURATE, interpretationStatus: 'ready' });
+    render(<AstrologyRitualResult />);
+
+    // 不推进任何定时器：仪式窗本需 1600ms 才走满，减少动态下应立即转场（揭示动画本就不播）
+    expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('result');
+    expect(screen.getByTestId('astrology-result-view')).toBeInTheDocument();
+  });
+
+  it('减少动态但报告未就位：仍不转场（闸门只放行真实就位，不因减少动态而放水）', () => {
+    reduceMotionRef.current = true;
+    primeWorkspace({ chartFacts: SAMPLE_CHART_ACCURATE, interpretationStatus: 'pending' });
+    render(<AstrologyRitualResult />);
+
+    expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('form');
+    expect(screen.getAllByText('最后校准中…').length).toBeGreaterThan(0);
+  });
+
+  it('仪式节奏收敛为三段且窗口 1600ms（第 3 段生长动画播完再转场），导出不包含 STAGE_4_AT', () => {
+    expect(WINDOW_END_MS).toBe(1600);
+    expect(ASTROLOGY_RITUAL_TIMING.STAGE_2_AT).toBe(400);
+    expect(ASTROLOGY_RITUAL_TIMING.STAGE_3_AT).toBe(900);
     expect('STAGE_4_AT' in ASTROLOGY_RITUAL_TIMING).toBe(false);
   });
 
@@ -114,7 +143,7 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
     expect(container.textContent).not.toContain('AI 正在');
   });
 
-  it('第 3 段文案固定为「正在基于星盘事实整理你的宇宙重点」，facts 到位且 interpretation ready 满 900ms 即转场', () => {
+  it('第 3 段文案固定为「正在基于星盘事实整理你的宇宙重点」，facts 到位且 interpretation ready 满仪式窗即转场', () => {
     primeWorkspace({
       chartFacts: SAMPLE_CHART_ACCURATE,
       interpretationStatus: 'ready',
@@ -146,7 +175,7 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
         report: READY_REPORT,
       });
     });
-    // applyAstrologyResult 只落数据、留在仪式相位：未走满 900ms 不自动转场，跳过按钮已可手动直达
+    // applyAstrologyResult 只落数据、留在仪式相位：未走满仪式窗不自动转场，跳过按钮已可手动直达
     expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('form');
     advance(WINDOW_END_MS - 1);
     expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('form');
@@ -204,8 +233,8 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
       '正在基于星盘事实整理你的宇宙重点',
     ]);
 
-    // advance(400)：stage=2（300 到点、600 未到），第 1 段完成，第 2、3 段未完成
-    advance(400);
+    // 越过 STAGE_2_AT 未到 STAGE_3_AT：stage=2，第 1 段完成，第 2、3 段未完成
+    advance(ASTROLOGY_RITUAL_TIMING.STAGE_2_AT + 1);
     expect(stageListTexts()).toEqual([
       '系统已校准出生地与当地时区',
       '系统正在定位行星与月亮',
@@ -213,8 +242,8 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
     ]);
     expect(screen.queryByText('最后校准中…')).toBeNull();
 
-    // advance(250)：累计 650ms（stage=3，window 900ms 未满），双 ready 时第 3 段完成
-    advance(250);
+    // 再推进到 STAGE_3_AT 之后（仪式窗未满），双 ready 时第 3 段完成
+    advance(ASTROLOGY_RITUAL_TIMING.STAGE_3_AT - ASTROLOGY_RITUAL_TIMING.STAGE_2_AT);
     expect(stageListTexts()).toEqual([
       '系统已校准出生地与当地时区',
       '系统已定位行星与月亮',
@@ -222,13 +251,13 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
     ]);
   });
 
-  it('stage=3 但只有 facts 而报告 pending：第 3 段不算完成；满 900ms 后展示「最后校准中…」', () => {
+  it('stage=3 但只有 facts 而报告 pending：第 3 段不算完成；走满仪式窗后展示「最后校准中…」', () => {
     primeWorkspace({ chartFacts: SAMPLE_CHART_ACCURATE, interpretationStatus: 'pending' });
     render(<AstrologyRitualResult />);
 
     expect(screen.queryByText('最后校准中…')).toBeNull();
 
-    advance(650);
+    advance(ASTROLOGY_RITUAL_TIMING.STAGE_3_AT + 50);
     expect(stageListTexts()).toEqual([
       '系统已校准出生地与当地时区',
       '系统已定位行星与月亮',
@@ -236,13 +265,13 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
     ]);
     expect(screen.queryByText('最后校准中…')).toBeNull();
 
-    advance(300);
+    advance(WINDOW_END_MS - ASTROLOGY_RITUAL_TIMING.STAGE_3_AT - 50);
     expect(screen.getAllByText('最后校准中…').length).toBeGreaterThan(0);
     expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('form');
   });
 
   it('reportReady 同时要求 status=ready 且 report 非空：report 存在但 status=pending 时不转场；status=ready 但 report=null 时也不转场', () => {
-    // 反例 1：status='pending' 但 report 非空（异常中间态）——&& 变 || 后 reportReady 会误判 true 并在 900ms 后转场
+    // 反例 1：status='pending' 但 report 非空（异常中间态）——&& 变 || 后 reportReady 会误判 true 并在仪式窗走满后转场
     primeWorkspace({ chartFacts: SAMPLE_CHART_ACCURATE, interpretationStatus: 'pending' });
     act(() => {
       useDestinyWorkspaceStore.setState((cur) => ({
@@ -253,7 +282,8 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
       }));
     });
     const { unmount } = render(<AstrologyRitualResult />);
-    advance(1000);
+    // 必须越过仪式窗：若只推进到窗内，即使 reportReady 被误判为 true 也不会转场，反例就失去证伪力
+    advance(WINDOW_END_MS + 200);
     expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('form');
     expect(useDestinyWorkspaceStore.getState().astrology.interpretation.status).toBe('pending');
     unmount();
@@ -269,7 +299,7 @@ describe('AstrologyRitualResult（900ms 短仪式与零 AI 转场闸门）', () 
       }));
     });
     render(<AstrologyRitualResult />);
-    advance(1000);
+    advance(WINDOW_END_MS + 200);
     expect(useDestinyWorkspaceStore.getState().astrology.step).toBe('form');
     expect(screen.getAllByText('最后校准中…').length).toBeGreaterThan(0);
   });
