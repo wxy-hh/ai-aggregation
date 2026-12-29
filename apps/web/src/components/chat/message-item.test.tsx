@@ -1213,4 +1213,105 @@ describe('MessageItem 工单 17：首层检索状态条、独立检索用量与 
 
     fetchSpy.mockRestore();
   });
+
+  it('工单 25: 多次独立保存后在原消息下方各自挂载 DepositResultPanel', async () => {
+    let saveCount = 0;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === '/api/knowledge-bases') {
+        return new Response(
+          JSON.stringify({ success: true, data: [{ id: 'kb-1', name: '财务库' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/chat/distill-faq') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              question: '退款期限是多少？',
+              answer: '7 天内可退款。',
+              similarQuestions: [],
+              isFallback: false,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/faqs')) {
+        saveCount += 1;
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              faq: { id: `faq-${saveCount}` },
+              depositIntent: {
+                id: `int-${saveCount}`,
+                knowledgeBaseId: 'kb-1',
+                targetFaqId: `faq-${saveCount}`,
+                status: 'saved',
+                verificationStatus: 'pending_verification',
+              },
+            },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/verify')) {
+        const match = url.match(/deposits\/([^/]+)\/verify/);
+        const intentId = match?.[1] ?? 'int-1';
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              intentId,
+              knowledgeBaseId: 'kb-1',
+              assetKind: 'faq',
+              status: 'saved',
+              revoked: false,
+              verificationStatus: 'verified',
+              verificationLabel: '已可检索',
+              reasonCode: 'verified',
+              reason: `核验通过 ${intentId}`,
+              queryUsed: '退款期限是多少？',
+              verificationDurationMs: 12,
+              discardedStale: false,
+              targetFaqId: 'faq-1',
+              targetDocumentId: null,
+              targetUrl: `/knowledge?kbId=kb-1&tab=faqs&faqId=faq-1&fromChat=1`,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: false }), { status: 404 });
+    });
+
+    const msg: Message = {
+      id: 'msg-multi-deposit',
+      role: 'assistant',
+      content: '退款期限为 7 天。',
+      isStreaming: false,
+      deliveryState: 'complete',
+    };
+
+    render(<MessageItem message={msg} />);
+
+    // 第一次保存
+    fireEvent.click(screen.getByTestId('distill-faq-btn'));
+    fireEvent.click(await screen.findByTestId('confirm-distill-faq-btn'));
+    expect(await screen.findByText('完成')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    // 第二次独立保存
+    fireEvent.click(screen.getByTestId('distill-faq-btn'));
+    fireEvent.click(await screen.findByTestId('confirm-distill-faq-btn'));
+    expect(await screen.findByText('完成')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+
+    const list = await screen.findByTestId('message-deposit-results');
+    expect(list.querySelectorAll('[data-testid="deposit-result-panel"]')).toHaveLength(2);
+
+    fetchSpy.mockRestore();
+  });
 });

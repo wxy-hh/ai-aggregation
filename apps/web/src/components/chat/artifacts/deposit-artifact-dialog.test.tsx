@@ -15,6 +15,7 @@ vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
     error: vi.fn(),
+    info: vi.fn(),
   },
 }));
 
@@ -271,7 +272,7 @@ describe('DepositArtifactDialog 组件交互 (TC07 / ADR-0034)', () => {
     const body = JSON.parse(call[1].body as string);
     expect(body.completenessConfirmed).toBe(true);
     expect(body.operationKey).toBeTruthy();
-    expect(body.saveMode).toBe('create');
+    expect(body.saveMode).toBe('default');
     expect(body.sourceDeliveryState).toBe('incomplete');
   });
 
@@ -334,8 +335,96 @@ describe('DepositArtifactDialog 组件交互 (TC07 / ADR-0034)', () => {
     expect(calls).toHaveLength(2);
     const first = JSON.parse(calls[0][1].body as string);
     const second = JSON.parse(calls[1][1].body as string);
-    expect(first.saveMode).toBe('create');
+    expect(first.saveMode).toBe('default');
     expect(second.saveMode).toBe('save_as_new');
     expect(second.operationKey).not.toBe(first.operationKey);
+  });
+
+  it('断言 9 (工单 25): 保存返回 depositIntent 后展示 DepositResultPanel 并通过 onDepositSaved 同步给产物区', async () => {
+    const onDepositSaved = vi.fn();
+    mockFetchWithAuth.mockImplementation(async (url: string) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ id: 'kb_1', name: '技术知识库' }] }),
+        };
+      }
+      if (url.includes('/documents/artifact')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              id: 'doc_saved_9',
+              name: '深度对比分析表',
+              depositIntent: {
+                id: 'int_art_9',
+                knowledgeBaseId: 'kb_1',
+                targetDocumentId: 'doc_saved_9',
+                status: 'saved',
+                verificationStatus: 'pending_verification',
+              },
+            },
+          }),
+        };
+      }
+      if (url.includes('/deposits/int_art_9/verify')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              intentId: 'int_art_9',
+              knowledgeBaseId: 'kb_1',
+              assetKind: 'artifact',
+              status: 'saved',
+              revoked: false,
+              verificationStatus: 'verified',
+              verificationLabel: '已可检索',
+              reasonCode: 'verified',
+              reason: '核验通过',
+              queryUsed: '方案A的取值是什么？',
+              verificationDurationMs: 36,
+              discardedStale: false,
+              targetFaqId: null,
+              targetDocumentId: 'doc_saved_9',
+              targetUrl: '/knowledge?kbId=kb_1&docId=doc_saved_9&fromChat=1&conversationId=sess_art_9',
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ success: false }) };
+    });
+
+    render(
+      <DepositArtifactDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        artifact={sampleArtifact}
+        sessionId="sess_art_9"
+        onDepositSaved={onDepositSaved}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByTestId('confirm-deposit-btn')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('confirm-deposit-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('deposit-result-panel')).toBeInTheDocument();
+    });
+    expect(onDepositSaved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        intentId: 'int_art_9',
+        knowledgeBaseId: 'kb_1',
+        assetKind: 'artifact',
+        targetDocumentId: 'doc_saved_9',
+      })
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('deposit-status-badge')).toHaveTextContent('已可检索');
+    });
   });
 });

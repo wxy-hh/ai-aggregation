@@ -12,11 +12,31 @@ vi.mock('@/lib/events/tracker', () => ({ trackEvent: trackerMock.trackEvent }));
 
 // Mock 子组件弹窗以专注测试工作台自身的交互行为
 vi.mock('./deposit-artifact-dialog', () => ({
-  DepositArtifactDialog: ({ open, artifact }: any) => {
+  DepositArtifactDialog: ({ open, artifact, onDepositSaved, onOpenChange }: any) => {
     if (!open) return null;
     return (
       <div data-testid="mock-deposit-dialog">
         <span>弹窗已打开: {artifact?.title}</span>
+        <button
+          type="button"
+          data-testid="mock-save-deposit-btn"
+          onClick={() => {
+            onDepositSaved?.({
+              intentId: `int_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              knowledgeBaseId: 'kb_1',
+              knowledgeBaseName: '技术知识库',
+              assetKind: 'artifact',
+              title: artifact?.title,
+              targetDocumentId: 'doc_saved',
+              initialVerificationStatus: 'verified',
+              initialReason: '核验通过',
+              status: 'saved',
+            });
+            onOpenChange?.(false);
+          }}
+        >
+          模拟保存完成
+        </button>
       </div>
     );
   },
@@ -604,5 +624,18 @@ describe('ArtifactWorkspace 入库版本感知 (TC10 / ADR-0037)', () => {
     openWorkspaceWith(makeVersionedArtifact({ type: 'markdown', status: 'complete' }), true);
     const sendBtn = screen.getByTestId('send-artifact-to-tool-btn');
     expect(sendBtn).toHaveClass('min-h-11', 'min-w-11', 'justify-center');
+  });
+
+  it('工单 25: 多次独立保存产物后工作区挂载对应 DepositResultPanel 列表', () => {
+    openWorkspaceWith(makeVersionedArtifact({ type: 'markdown', status: 'complete' }));
+
+    fireEvent.click(screen.getByTestId('deposit-to-kb-btn'));
+    fireEvent.click(screen.getByTestId('mock-save-deposit-btn'));
+
+    fireEvent.click(screen.getByTestId('deposit-to-kb-btn'));
+    fireEvent.click(screen.getByTestId('mock-save-deposit-btn'));
+
+    const list = screen.getByTestId('artifact-deposit-results');
+    expect(list.querySelectorAll('[data-testid="deposit-result-panel"]')).toHaveLength(2);
   });
 });

@@ -48,6 +48,10 @@ import {
 } from '@repo/shared';
 import type { MessageDeliveryState } from '@/types/chat-message';
 import {
+  DepositResultPanel,
+  type DepositResultRecord,
+} from '@/components/chat/deposit-result-panel';
+import {
   createDraftNonce,
   createDraftOperationKey,
   deriveArtifactDraftRestrictions,
@@ -62,6 +66,10 @@ export interface DepositArtifactDialogProps {
   sessionId?: string | null;
   sourceMessageId?: string | null;
   sourceDeliveryState?: MessageDeliveryState;
+  /** 保存成功并拿到入库意图时回调，便于产物工作区挂载核验结果面板 */
+  onDepositSaved?: (record: DepositResultRecord) => void;
+  /** 核验或撤销状态变化回调，避免弹窗关闭后重复发起核验 */
+  onDepositStateChange?: (record: DepositResultRecord) => void;
 }
 
 interface KnowledgeBaseOption {
@@ -77,6 +85,8 @@ export function DepositArtifactDialog({
   sessionId,
   sourceMessageId,
   sourceDeliveryState,
+  onDepositSaved,
+  onDepositStateChange,
 }: DepositArtifactDialogProps) {
   const markArtifactDeposited = useChatStore((state) => state.markArtifactDeposited);
 
@@ -93,6 +103,7 @@ export function DepositArtifactDialog({
   const [conflictMessage, setConflictMessage] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [savedRecord, setSavedRecord] = React.useState<DepositResultRecord | null>(null);
 
   const submitInFlightRef = React.useRef(false);
 
@@ -157,6 +168,7 @@ export function DepositArtifactDialog({
       setExistingItems([]);
       setConflictMessage(null);
       setError(null);
+      setSavedRecord(null);
       setOperationKey(
         createDraftOperationKey('artifact', `${artifact.id}_v${currentVersionSeq}`, createDraftNonce())
       );
@@ -200,7 +212,7 @@ export function DepositArtifactDialog({
   };
 
   // 提交沉淀（支持幂等重试与显式确认另存新文档）
-  const submitArtifact = async (options?: { saveMode: 'create' | 'save_as_new'; opKey: string }) => {
+  const submitArtifact = async (options?: { saveMode: 'default' | 'save_as_new'; opKey: string }) => {
     if (!artifact || submitInFlightRef.current) return;
     if (!selectedKbId) {
       setError('请选择要存入的目标知识库');
@@ -221,7 +233,7 @@ export function DepositArtifactDialog({
       return;
     }
 
-    const saveMode = options?.saveMode ?? 'create';
+    const saveMode = options?.saveMode ?? 'default';
     const effectiveOpKey =
       options?.opKey ||
       operationKey ||
@@ -250,6 +262,7 @@ export function DepositArtifactDialog({
         saveMode,
       };
 
+      const writeStart = performance.now();
       const res = await fetchWithAuth(
         `/api/knowledge-bases/${selectedKbId}/documents/artifact`,
         {
@@ -260,6 +273,7 @@ export function DepositArtifactDialog({
       );
 
       const json = await res.json();
+      const writeDurationMs = Math.max(0, Math.round(performance.now() - writeStart));
 
       if (res.status === 409) {
         const items = extractExistingDepositItems(json);
@@ -302,7 +316,25 @@ export function DepositArtifactDialog({
       });
 
       toast.success('已保存，等待验证');
-      onOpenChange(false);
+      const intent = json.data?.depositIntent;
+      if (intent?.id) {
+        const record: DepositResultRecord = {
+          intentId: intent.id,
+          knowledgeBaseId: intent.knowledgeBaseId || selectedKbId,
+          knowledgeBaseName: targetKb?.name || '指定知识库',
+          assetKind: 'artifact',
+          title: cleanTitle,
+          targetDocumentId: intent.targetDocumentId ?? json.data?.id ?? null,
+          conversationId: sessionId ?? null,
+          writeDurationMs,
+          initialVerificationStatus: intent.verificationStatus ?? 'pending_verification',
+          status: 'saved',
+        };
+        setSavedRecord(record);
+        onDepositSaved?.(record);
+      } else {
+        onOpenChange(false);
+      }
     } catch (err: unknown) {
       console.error('[DepositArtifactDialog] 提交异常:', err);
       setError(err instanceof Error ? err.message : '沉淀入库发生异常，请重试');
@@ -352,6 +384,29 @@ export function DepositArtifactDialog({
           </div>
         </DialogHeader>
 
+        {/* 保存成功后展示先写后验结果面板 */}
+        {savedRecord ? (
+          <div className="space-y-4">
+            <DepositResultPanel
+              key={savedRecord.intentId}
+              record={savedRecord}
+              onRecordChange={(next) => {
+                setSavedRecord(next);
+                onDepositStateChange?.(next);
+              }}
+            />
+            <DialogFooter className="flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-border">
+              <Button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                className="min-h-[44px] px-5 rounded-xl text-xs"
+              >
+                完成
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+        <>
         {/* 重复沉淀提示 */}
         {isAlreadyDeposited && (
           <div
@@ -648,6 +703,8 @@ export function DepositArtifactDialog({
             )}
           </Button>
         </DialogFooter>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );

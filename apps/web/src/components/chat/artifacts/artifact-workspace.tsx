@@ -34,6 +34,10 @@ import {
 } from '@repo/shared';
 import { CodeBlock } from '../code-block';
 import { DepositArtifactDialog } from './deposit-artifact-dialog';
+import {
+  DepositResultPanel,
+  type DepositResultRecord,
+} from '@/components/chat/deposit-result-panel';
 import { ArtifactSendToolDialog } from './artifact-send-tool-dialog';
 import { ArtifactDiffPanel } from './artifact-diff-panel';
 import { ArtifactMarkdown } from './artifact-markdown';
@@ -112,6 +116,10 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
   const [depositDialogOpen, setDepositDialogOpen] = useState(false);
   const [sendToolDialogOpen, setSendToolDialogOpen] = useState(false);
   const [showVersionMenu, setShowVersionMenu] = useState(false);
+  // 按产物 ID 保存多次独立入库的结果记录（工单 25 / ADR-0107）
+  const [depositResultsByArtifact, setDepositResultsByArtifact] = useState<
+    Record<string, DepositResultRecord[]>
+  >({});
   // 正在展示差异面板的产物 id（切换产物后自动收起）
   const [diffArtifactId, setDiffArtifactId] = useState<string | null>(null);
 
@@ -120,6 +128,30 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
     if (!artifacts || artifacts.length === 0) return null;
     return artifacts.find((a) => a.id === activeArtifactId) ?? artifacts[artifacts.length - 1];
   }, [artifacts, activeArtifactId]);
+
+  const activeDepositResults = activeArtifact
+    ? depositResultsByArtifact[activeArtifact.id] ?? []
+    : [];
+
+  const handleArtifactDepositSaved = (artifactId: string, record: DepositResultRecord) => {
+    setDepositResultsByArtifact((prev) => {
+      const current = prev[artifactId] ?? [];
+      const next = current.some((item) => item.intentId === record.intentId)
+        ? current.map((item) => (item.intentId === record.intentId ? record : item))
+        : [...current, record];
+      return { ...prev, [artifactId]: next };
+    });
+  };
+
+  const handleArtifactDepositStateChange = (artifactId: string, record: DepositResultRecord) => {
+    setDepositResultsByArtifact((prev) => {
+      const current = prev[artifactId] ?? [];
+      return {
+        ...prev,
+        [artifactId]: current.map((item) => (item.intentId === record.intentId ? record : item)),
+      };
+    });
+  };
 
   // 补丁完成后短暂高亮被改章节：仅在本次挂载期间亲眼看到「流式 → 完成」的转换时触发，
   // 打开历史会话时不会对旧补丁重复高亮
@@ -650,6 +682,25 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
         </div>
       )}
 
+      {/* 当前产物多次独立入库的核验与切库追问结果列表（工单 25 / ADR-0107） */}
+      {activeDepositResults.length > 0 && (
+        <div
+          data-testid="artifact-deposit-results"
+          className="border-b border-border bg-muted/40 px-4 py-3 flex flex-col gap-2 max-h-64 overflow-y-auto"
+        >
+          {activeDepositResults.map((record) => (
+            <DepositResultPanel
+              key={record.intentId}
+              record={record}
+              autoVerify={!depositDialogOpen}
+              onRecordChange={(next) =>
+                handleArtifactDepositStateChange(activeArtifact.id, next)
+              }
+            />
+          ))}
+        </div>
+      )}
+
       {/* 产物正文渲染区域 */}
       <div className="flex-1 overflow-y-auto px-5 py-6">
         {isDiffOpen && diffBaseVersion && shownVersion ? (
@@ -704,6 +755,10 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
         onOpenChange={setDepositDialogOpen}
         artifact={activeArtifact}
         sessionId={activeConversationId}
+        onDepositSaved={(record) => handleArtifactDepositSaved(activeArtifact.id, record)}
+        onDepositStateChange={(next) =>
+          handleArtifactDepositStateChange(activeArtifact.id, next)
+        }
       />
 
       {/* 一键发送到外部工具弹窗 */}

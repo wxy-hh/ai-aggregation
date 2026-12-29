@@ -27,6 +27,10 @@ import { ApprovalCard } from './plan/approval-card';
 import { AttachmentPreview } from './attachment-preview';
 import { ArtifactCard } from './artifacts/artifact-card';
 import { DistillFaqDialog } from './distill-faq-dialog';
+import {
+  DepositResultPanel,
+  type DepositResultRecord,
+} from './deposit-result-panel';
 import { CitationBadge, wrapCitationsInReactNode, injectCitationBadges } from './citation-badge';
 import { CitationReferenceCard } from './citation-reference-card';
 import { TurnDiagnosticsPanel } from './turn-diagnostics-panel';
@@ -580,6 +584,22 @@ export const MessageItem = memo(function MessageItem({
   const activeConversationId = useChatStore((s) => s.activeConversationId);
   const [distillDialogOpen, setDistillDialogOpen] = useState(false);
   const [regenerateConfirmOpen, setRegenerateConfirmOpen] = useState(false);
+  const [depositResults, setDepositResults] = useState<DepositResultRecord[]>([]);
+
+  const handleDepositSaved = useCallback((record: DepositResultRecord) => {
+    setDepositResults((prev) => {
+      if (prev.some((item) => item.intentId === record.intentId)) {
+        return prev.map((item) => (item.intentId === record.intentId ? record : item));
+      }
+      return [...prev, record];
+    });
+  }, []);
+
+  const handleDepositStateChange = useCallback((next: DepositResultRecord) => {
+    setDepositResults((prev) =>
+      prev.map((item) => (item.intentId === next.intentId ? next : item))
+    );
+  }, []);
 
   const handleRequestRegenerate = useCallback(() => {
     if (!onRegenerate) return;
@@ -1242,6 +1262,20 @@ export const MessageItem = memo(function MessageItem({
             )}
           </div>
 
+          {/* 本条消息多次独立入库的核验与切库追问结果列表（工单 25 / ADR-0107） */}
+          {!isUser && depositResults.length > 0 && (
+            <div data-testid="message-deposit-results" className="mt-2 flex flex-col gap-2">
+              {depositResults.map((record) => (
+                <DepositResultPanel
+                  key={record.intentId}
+                  record={record}
+                  autoVerify={!distillDialogOpen}
+                  onRecordChange={handleDepositStateChange}
+                />
+              ))}
+            </div>
+          )}
+
           {/* 操作按钮 - 同时显示给用户和 AI，但在流式传输期间不显示 */}
           {!isStreaming && !isAwaitingFirstByte && (
             <ActionButtons
@@ -1278,6 +1312,8 @@ export const MessageItem = memo(function MessageItem({
           aiResponse={message.content}
           sessionId={activeConversationId}
           sourceMessage={message}
+          onDepositSaved={handleDepositSaved}
+          onDepositStateChange={handleDepositStateChange}
         />
       )}
 
