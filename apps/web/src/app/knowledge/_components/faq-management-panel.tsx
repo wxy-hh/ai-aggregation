@@ -45,13 +45,16 @@ import { type KnowledgeFaqItem } from '@repo/shared';
 
 export interface FaqManagementPanelProps {
   knowledgeBaseId: string;
+  /** 从原对话深链跳转需要高亮定位的 FAQ ID */
+  highlightFaqId?: string | null;
 }
 
-export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps) {
+export function FaqManagementPanel({ knowledgeBaseId, highlightFaqId }: FaqManagementPanelProps) {
   const [faqs, setFaqs] = React.useState<KnowledgeFaqItem[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [search, setSearch] = React.useState('');
-  const [filterEnabled, setFilterEnabled] = React.useState<string>('all'); // 'all' | 'enabled' | 'disabled'
+  const [filterEnabled, setFilterEnabled] = React.useState<string>('all'); // 启用状态筛选：全部 | 已启用 | 已停用
+  const cardRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
 
   // 弹窗状态
   const [isEditOpen, setIsEditOpen] = React.useState(false);
@@ -89,6 +92,13 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
   React.useEffect(() => {
     loadFaqs();
   }, [loadFaqs]);
+
+  // 深链高亮定位：列表加载完成后尝试将目标问答卡滚动至视口中央
+  React.useEffect(() => {
+    if (loading || !highlightFaqId) return;
+    const targetNode = cardRefs.current[highlightFaqId];
+    targetNode?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  }, [loading, highlightFaqId, faqs]);
 
   // 2. 状态切换
   const handleToggle = async (faq: KnowledgeFaqItem) => {
@@ -396,26 +406,45 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
           </div>
 
           <div className="grid gap-3">
-            {faqs.map((faq) => (
-              <Card
-                key={faq.id}
-                className={`transition-colors border ${
-                  faq.enabled ? 'bg-card' : 'bg-muted/20 opacity-80'
-                }`}
-              >
-                <CardContent className="p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                  {/* 左侧内容区 */}
-                  <div className="space-y-2 flex-1 min-w-0 w-full">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h4 className="font-semibold text-sm sm:text-base text-foreground break-all">
-                        {faq.question}
-                      </h4>
-                      <Badge
-                        variant={faq.enabled ? 'default' : 'secondary'}
-                        className="text-[10px] py-0 px-1.5"
-                      >
-                        {faq.enabled ? '已启用' : '已停用'}
-                      </Badge>
+            {faqs.map((faq) => {
+              const isHighlighted = Boolean(highlightFaqId && faq.id === highlightFaqId);
+              return (
+                <Card
+                  key={faq.id}
+                  ref={(node) => {
+                    cardRefs.current[faq.id] = node;
+                  }}
+                  data-testid={`faq-card-${faq.id}`}
+                  data-highlighted={isHighlighted ? 'true' : 'false'}
+                  className={`transition-colors border ${
+                    isHighlighted
+                      ? 'border-primary bg-primary/5 ring-2 ring-primary/40'
+                      : faq.enabled
+                        ? 'bg-card'
+                        : 'bg-muted/20 opacity-80'
+                  }`}
+                >
+                  <CardContent className="p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                    {/* 左侧内容区 */}
+                    <div className="space-y-2 flex-1 min-w-0 w-full">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h4 className="font-semibold text-sm sm:text-base text-foreground break-all">
+                          {faq.question}
+                        </h4>
+                        {isHighlighted && (
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] py-0 px-1.5 border-primary/40 bg-primary/10 text-primary"
+                          >
+                            来自对话
+                          </Badge>
+                        )}
+                        <Badge
+                          variant={faq.enabled ? 'default' : 'secondary'}
+                          className="text-[10px] py-0 px-1.5"
+                        >
+                          {faq.enabled ? '已启用' : '已停用'}
+                        </Badge>
                       {faq.reviewStatus === 'pending_review' && (
                         <Badge
                           variant="outline"
@@ -520,10 +549,11 @@ export function FaqManagementPanel({ knowledgeBaseId }: FaqManagementPanelProps)
                         <Trash2 className="w-4 h-4" />
                       </Button>
                     </div>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
           </div>
         </div>
       )}

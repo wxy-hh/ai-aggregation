@@ -22,6 +22,7 @@ import type {
   DepositVerificationStatus,
 } from '@repo/shared';
 import { prisma } from '../client';
+import { deleteDocumentWithInvalidationInTransaction } from './source-invalidation-store';
 
 type PrismaLike = Prisma.TransactionClient | typeof prisma;
 
@@ -653,4 +654,337 @@ export async function revokeDepositIntent(
 
   const updated = await db.knowledgeDepositIntent.findUnique({ where: { id: params.intentId } });
   return { updated: true, alreadyRevoked: false, intent: updated };
+}
+
+export interface UndoKnowledgeDepositIntentParams {
+  intentId: string;
+  userId: string;
+  knowledgeBaseId?: string;
+  now?: Date;
+}
+
+export type UndoKnowledgeDepositIntentResult =
+  | {
+      status: 'revoked' | 'already_revoked' | 'already_deleted';
+      intent: KnowledgeDepositIntent;
+      reclaimTaskIds: string[];
+      reclaimTaskCount: number;
+    }
+  | {
+      status: 'modified';
+      assetKind: DepositAssetKind;
+      knowledgeBaseId: string;
+      targetFaqId: string | null;
+      targetDocumentId: string | null;
+      initialVersion: number;
+      currentVersion: number | null;
+      initialEditRevision: number;
+      currentEditRevision: number | null;
+      reason: string;
+    }
+  | {
+      status: 'in_progress' | 'not_saved';
+      intent: KnowledgeDepositIntent;
+    }
+  | {
+      status: 'not_found';
+    };
+
+/**
+ * 在单一数据库事务内按统一锁序（intent -> asset）原子撤销本次新建且未被人工修改的入库资产。
+ *
+ * 锁序说明：
+ * - FAQ 路径：先锁 knowledge_deposit_intents，再锁 knowledge_faqs，随后删除依赖与 FAQ（级联删问法向量）。
+ * - 文档路径：先锁 knowledge_deposit_intents，再锁 documents，复核版本与 editRevision 后复用
+ *   deleteDocumentWithInvalidationInTransaction（同事务重入文档行锁，安全无环）。
+ */
+export async function undoKnowledgeDepositIntent(
+  params: UndoKnowledgeDepositIntentParams,
+  db: typeof prisma = prisma
+): Promise<UndoKnowledgeDepositIntentResult> {
+  const now = params.now ?? new Date();
+
+  const markIntentRevoked = async (
+    tx: Prisma.TransactionClient,
+    intentId: string
+  ): Promise<KnowledgeDepositIntent> => {
+    return tx.knowledgeDepositIntent.update({
+      where: { id: intentId },
+      data: {
+        status: 'revoked',
+        revokedAt: now,
+        verificationEpoch: { increment: 1 },
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+  };
+
+  return db.$transaction(async (tx) => {
+    // 1. 先锁定入库意图行并校验归属与可选知识库范围
+    const lockedIntents = await tx.$queryRaw<
+      Array<{
+        id: string;
+        user_id: string;
+        knowledge_base_id: string;
+        asset_kind: string;
+        status: string;
+        target_faq_id: string | null;
+        target_document_id: string | null;
+        initial_version: number;
+        initial_edit_revision: number;
+      }>
+    >`
+      SELECT
+        "id",
+        "user_id",
+        "knowledge_base_id",
+        "asset_kind",
+        "status",
+        "target_faq_id",
+        "target_document_id",
+        "initial_version",
+        "initial_edit_revision"
+      FROM "knowledge_deposit_intents"
+      WHERE "id" = ${params.intentId}
+        AND "user_id" = ${params.userId}
+      FOR UPDATE;
+    `;
+
+    const lockedIntent = lockedIntents[0];
+    if (!lockedIntent) {
+      return { status: 'not_found' };
+    }
+    if (params.knowledgeBaseId && lockedIntent.knowledge_base_id !== params.knowledgeBaseId) {
+      return { status: 'not_found' };
+    }
+
+    // 2. 处理非已保存态：已撤销幂等返回，处理中或未保存拒绝直接撤销
+    if (lockedIntent.status === 'revoked') {
+      const fullIntent = await tx.knowledgeDepositIntent.findUniqueOrThrow({
+        where: { id: lockedIntent.id },
+      });
+      return {
+        status: 'already_revoked',
+        intent: fullIntent,
+        reclaimTaskIds: [],
+        reclaimTaskCount: 0,
+      };
+    }
+
+    if (lockedIntent.status === 'processing') {
+      const fullIntent = await tx.knowledgeDepositIntent.findUniqueOrThrow({
+        where: { id: lockedIntent.id },
+      });
+      return { status: 'in_progress', intent: fullIntent };
+    }
+
+    if (lockedIntent.status !== 'saved') {
+      const fullIntent = await tx.knowledgeDepositIntent.findUniqueOrThrow({
+        where: { id: lockedIntent.id },
+      });
+      return { status: 'not_saved', intent: fullIntent };
+    }
+
+    // 3. FAQ 原子撤销分支
+    if (lockedIntent.asset_kind === 'faq') {
+      if (!lockedIntent.target_faq_id) {
+        const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+        return {
+          status: 'already_deleted',
+          intent: revokedIntent,
+          reclaimTaskIds: [],
+          reclaimTaskCount: 0,
+        };
+      }
+
+      const lockedFaqs = await tx.$queryRaw<
+        Array<{ id: string; edit_revision: number }>
+      >`
+        SELECT "id", "edit_revision"
+        FROM "knowledge_faqs"
+        WHERE "id" = ${lockedIntent.target_faq_id}
+          AND "user_id" = ${params.userId}
+        FOR UPDATE;
+      `;
+
+      const faq = lockedFaqs[0];
+      if (!faq) {
+        const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+        return {
+          status: 'already_deleted',
+          intent: revokedIntent,
+          reclaimTaskIds: [],
+          reclaimTaskCount: 0,
+        };
+      }
+
+      // 严格以 edit_revision 判断是否经过人工修改（hitCount 与自动复核不递增此字段）
+      if (faq.edit_revision !== lockedIntent.initial_edit_revision) {
+        return {
+          status: 'modified',
+          assetKind: 'faq',
+          knowledgeBaseId: lockedIntent.knowledge_base_id,
+          targetFaqId: faq.id,
+          targetDocumentId: null,
+          initialVersion: lockedIntent.initial_version,
+          currentVersion: null,
+          initialEditRevision: lockedIntent.initial_edit_revision,
+          currentEditRevision: faq.edit_revision,
+          reason: '该标准问答已人工修改，请前往知识库查看并处理',
+        };
+      }
+
+      await tx.knowledgeSourceDependency.deleteMany({
+        where: {
+          userId: params.userId,
+          consumerType: 'knowledge_faq',
+          consumerId: faq.id,
+        },
+      });
+
+      const deleteRes = await tx.knowledgeFaq.deleteMany({
+        where: {
+          id: faq.id,
+          userId: params.userId,
+          editRevision: lockedIntent.initial_edit_revision,
+        },
+      });
+
+      if (deleteRes.count === 0) {
+        const latestFaq = await tx.knowledgeFaq.findUnique({
+          where: { id: faq.id },
+          select: { editRevision: true },
+        });
+        if (latestFaq) {
+          return {
+            status: 'modified',
+            assetKind: 'faq',
+            knowledgeBaseId: lockedIntent.knowledge_base_id,
+            targetFaqId: faq.id,
+            targetDocumentId: null,
+            initialVersion: lockedIntent.initial_version,
+            currentVersion: null,
+            initialEditRevision: lockedIntent.initial_edit_revision,
+            currentEditRevision: latestFaq.editRevision,
+            reason: '该标准问答已人工修改，请前往知识库查看并处理',
+          };
+        }
+        const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+        return {
+          status: 'already_deleted',
+          intent: revokedIntent,
+          reclaimTaskIds: [],
+          reclaimTaskCount: 0,
+        };
+      }
+
+      const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+      return {
+        status: 'revoked',
+        intent: revokedIntent,
+        reclaimTaskIds: [],
+        reclaimTaskCount: 0,
+      };
+    }
+
+    // 4. 文档产物原子撤销分支
+    if (!lockedIntent.target_document_id) {
+      const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+      return {
+        status: 'already_deleted',
+        intent: revokedIntent,
+        reclaimTaskIds: [],
+        reclaimTaskCount: 0,
+      };
+    }
+
+    const lockedDocs = await tx.$queryRaw<
+      Array<{
+        id: string;
+        version: number;
+        serving_version: number | null;
+        edit_revision: number;
+        deleted_at: Date | null;
+      }>
+    >`
+      SELECT "id", "version", "serving_version", "edit_revision", "deleted_at"
+      FROM "documents"
+      WHERE "id" = ${lockedIntent.target_document_id}
+        AND "user_id" = ${params.userId}
+      FOR UPDATE;
+    `;
+
+    const doc = lockedDocs[0];
+    if (!doc || doc.deleted_at !== null) {
+      const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+      return {
+        status: 'already_deleted',
+        intent: revokedIntent,
+        reclaimTaskIds: [],
+        reclaimTaskCount: 0,
+      };
+    }
+
+    const newerVersion = await tx.documentVersion.findFirst({
+      where: {
+        documentId: doc.id,
+        version: { gt: lockedIntent.initial_version },
+      },
+      select: { version: true },
+      orderBy: { version: 'desc' },
+    });
+
+    const editModified = doc.edit_revision !== lockedIntent.initial_edit_revision;
+    const versionChanged =
+      doc.version !== lockedIntent.initial_version ||
+      (doc.serving_version !== null && doc.serving_version !== lockedIntent.initial_version) ||
+      Boolean(newerVersion);
+
+    if (editModified || versionChanged) {
+      const currentVersion = Math.max(
+        doc.version,
+        doc.serving_version ?? 0,
+        newerVersion?.version ?? 0
+      );
+      return {
+        status: 'modified',
+        assetKind: 'artifact',
+        knowledgeBaseId: lockedIntent.knowledge_base_id,
+        targetFaqId: null,
+        targetDocumentId: doc.id,
+        initialVersion: lockedIntent.initial_version,
+        currentVersion,
+        initialEditRevision: lockedIntent.initial_edit_revision,
+        currentEditRevision: doc.edit_revision,
+        reason: versionChanged
+          ? '该文档已产生新版本或换版，请前往知识库查看并处理'
+          : '该文档已人工修改，请前往知识库查看并处理',
+      };
+    }
+
+    const deleted = await deleteDocumentWithInvalidationInTransaction(tx, {
+      userId: params.userId,
+      knowledgeBaseId: lockedIntent.knowledge_base_id,
+      documentId: doc.id,
+      now,
+    });
+
+    const revokedIntent = await markIntentRevoked(tx, lockedIntent.id);
+    if (!deleted) {
+      return {
+        status: 'already_deleted',
+        intent: revokedIntent,
+        reclaimTaskIds: [],
+        reclaimTaskCount: 0,
+      };
+    }
+
+    return {
+      status: 'revoked',
+      intent: revokedIntent,
+      reclaimTaskIds: deleted.reclaimTaskIds,
+      reclaimTaskCount: deleted.reclaimTaskCount,
+    };
+  });
 }

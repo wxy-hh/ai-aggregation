@@ -238,7 +238,7 @@ export async function updateFaqWithQuestions(
 ): Promise<FaqWithQuestionsResult | null> {
   const { userId, faqId, question, answer, similarQuestions, enabled, embedFn, tokenizeFn = defaultTokenize } = params;
 
-  // 1. 鉴权与获取原实体
+  // 1. 事务外读取原实体并鉴权（避免持锁期间执行外部向量化调用）
   const existing = await prisma.knowledgeFaq.findUnique({
     where: { id: faqId },
     include: { questions: true },
@@ -248,9 +248,7 @@ export async function updateFaqWithQuestions(
     return null;
   }
 
-  const finalQuestion = question !== undefined ? question.trim() : existing.question;
-  const finalAnswer = answer !== undefined ? answer.trim() : existing.answer;
-  const finalEnabled = enabled !== undefined ? enabled : existing.enabled;
+  const candidateQuestion = question !== undefined ? question.trim() : existing.question;
 
   // 检查是否需要重新向量化
   const needReindex = question !== undefined || similarQuestions !== undefined;
@@ -261,7 +259,7 @@ export async function updateFaqWithQuestions(
       new Set(
         similarQuestions
           .map((q) => q.trim())
-          .filter((q) => q.length > 0 && q !== finalQuestion)
+          .filter((q) => q.length > 0 && q !== candidateQuestion)
       )
     ).slice(0, RAG_FAQ_CONFIG.maxSimilarQuestionsPerFaq);
   } else {
@@ -270,7 +268,61 @@ export async function updateFaqWithQuestions(
       .map((q) => q.questionText);
   }
 
+  // 2. 若需重建索引且注入了向量化函数，必须在事务外完成外部计算
+  let embeddedQuestions: Array<{
+    text: string;
+    isPrimary: boolean;
+    vector: number[];
+    segmented: string;
+  }> = [];
+
+  if (needReindex && embedFn) {
+    const allQuestionsToEmbed: Array<{ text: string; isPrimary: boolean }> = [
+      { text: candidateQuestion, isPrimary: true },
+      ...cleanSimilar.map((text) => ({ text, isPrimary: false })),
+    ];
+
+    embeddedQuestions = await Promise.all(
+      allQuestionsToEmbed.map(async (item) => {
+        const vector = await embedFn(item.text);
+        const segmented = tokenizeFn(item.text);
+        return {
+          ...item,
+          vector,
+          segmented,
+        };
+      })
+    );
+  }
+
+  // 3. 事务内锁定 FAQ 主行，与撤销/删除/启停严格串行化，防止复活或丢失修改
   return await prisma.$transaction(async (tx) => {
+    const lockedRows = await tx.$queryRaw<
+      Array<{
+        id: string;
+        knowledge_base_id: string;
+        user_id: string;
+        question: string;
+        answer: string;
+        enabled: boolean;
+      }>
+    >`
+      SELECT "id", "knowledge_base_id", "user_id", "question", "answer", "enabled"
+      FROM "knowledge_faqs"
+      WHERE "id" = ${faqId}
+        AND "user_id" = ${userId}
+      FOR UPDATE;
+    `;
+
+    const locked = lockedRows[0];
+    if (!locked) {
+      return null;
+    }
+
+    const finalQuestion = question !== undefined ? question.trim() : locked.question;
+    const finalAnswer = answer !== undefined ? answer.trim() : locked.answer;
+    const finalEnabled = enabled !== undefined ? enabled : locked.enabled;
+
     // 更新主表（人工编辑递增 editRevision，用于区分人工修订与自动核验/命中计数）
     const updated = await tx.knowledgeFaq.update({
       where: { id: faqId },
@@ -283,29 +335,25 @@ export async function updateFaqWithQuestions(
     });
 
     if (needReindex && embedFn) {
-      // 清空旧问法
-      await tx.knowledgeFaqQuestion.deleteMany({
-        where: { faqId },
-      });
+      // 若调用方未传主问且并发编辑先修改了主问，仅重建相似问，避免覆盖已提交的主问向量
+      const primaryChangedConcurrently =
+        question === undefined && locked.question !== existing.question;
 
-      const allQuestionsToEmbed: Array<{ text: string; isPrimary: boolean }> = [
-        { text: finalQuestion, isPrimary: true },
-        ...cleanSimilar.map((text) => ({ text, isPrimary: false })),
-      ];
+      if (primaryChangedConcurrently) {
+        await tx.knowledgeFaqQuestion.deleteMany({
+          where: { faqId, isPrimary: false },
+        });
+      } else {
+        await tx.knowledgeFaqQuestion.deleteMany({
+          where: { faqId },
+        });
+      }
 
-      const embeddedQuestions = await Promise.all(
-        allQuestionsToEmbed.map(async (item) => {
-          const vector = await embedFn(item.text);
-          const segmented = tokenizeFn(item.text);
-          return {
-            ...item,
-            vector,
-            segmented,
-          };
-        })
-      );
+      const rowsToInsert = primaryChangedConcurrently
+        ? embeddedQuestions.filter((q) => !q.isPrimary && q.text !== locked.question)
+        : embeddedQuestions;
 
-      for (const q of embeddedQuestions) {
+      for (const q of rowsToInsert) {
         const vectorStr = formatVector(q.vector);
         await tx.$executeRawUnsafe(
           `
@@ -320,7 +368,7 @@ export async function updateFaqWithQuestions(
           );
           `,
           faqId,
-          existing.knowledgeBaseId,
+          locked.knowledge_base_id,
           userId,
           q.text,
           q.segmented,
@@ -328,6 +376,8 @@ export async function updateFaqWithQuestions(
           vectorStr
         );
       }
+
+      cleanSimilar = rowsToInsert.filter((q) => !q.isPrimary).map((q) => q.text);
     }
 
     return {
@@ -353,31 +403,37 @@ export async function updateFaqWithQuestions(
 }
 
 /**
- * 切换 FAQ 启用停用状态
+ * 切换 FAQ 启用停用状态（事务内加 FOR UPDATE 行锁，防并发撤销时抛错或复活）
  */
 export async function toggleFaqStatus(
   userId: string,
   faqId: string,
   enabled?: boolean
 ): Promise<boolean> {
-  const existing = await prisma.knowledgeFaq.findUnique({
-    where: { id: faqId },
-    select: { userId: true, enabled: true },
-  });
+  return await prisma.$transaction(async (tx) => {
+    const lockedRows = await tx.$queryRaw<Array<{ id: string; enabled: boolean }>>`
+      SELECT "id", "enabled"
+      FROM "knowledge_faqs"
+      WHERE "id" = ${faqId}
+        AND "user_id" = ${userId}
+      FOR UPDATE;
+    `;
 
-  if (!existing || existing.userId !== userId) {
-    return false;
-  }
+    const locked = lockedRows[0];
+    if (!locked) {
+      return false;
+    }
 
-  const nextStatus = enabled !== undefined ? enabled : !existing.enabled;
-  await prisma.knowledgeFaq.update({
-    where: { id: faqId },
-    data: {
-      enabled: nextStatus,
-      editRevision: { increment: 1 },
-    },
+    const nextStatus = enabled !== undefined ? enabled : !locked.enabled;
+    await tx.knowledgeFaq.update({
+      where: { id: faqId },
+      data: {
+        enabled: nextStatus,
+        editRevision: { increment: 1 },
+      },
+    });
+    return true;
   });
-  return true;
 }
 
 /**

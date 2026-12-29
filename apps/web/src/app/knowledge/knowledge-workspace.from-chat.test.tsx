@@ -24,7 +24,19 @@ vi.mock('./_components/document-preview-drawer', () => ({
   DocumentPreviewDrawer: () => null,
 }));
 vi.mock('./_components/faq-management-panel', () => ({
-  FaqManagementPanel: () => null,
+  FaqManagementPanel: ({
+    knowledgeBaseId,
+    highlightFaqId,
+  }: {
+    knowledgeBaseId: string;
+    highlightFaqId?: string | null;
+  }) => (
+    <div
+      data-testid="mock-faq-panel"
+      data-kb-id={knowledgeBaseId}
+      data-highlight-faq-id={highlightFaqId ?? ''}
+    />
+  ),
 }));
 vi.mock('./_components/url-import-dialog', () => ({
   UrlImportDialog: () => null,
@@ -84,5 +96,20 @@ describe('KnowledgeWorkspace 从聊天跳转返回入口', () => {
     render(<KnowledgeWorkspace />);
 
     expect(screen.queryByRole('link', { name: /返回原对话/ })).not.toBeInTheDocument();
+  });
+
+  it('工单 26: URL 包含 tab=faqs&faqId=faq-42 时切换至 FAQ Tab 并透传 highlightFaqId，同时清理深链参数', () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/knowledge?kbId=kb-1&tab=faqs&faqId=faq-42&fromChat=1&conversationId=conv-9'
+    );
+    render(<KnowledgeWorkspace />);
+
+    const faqPanel = screen.getByTestId('mock-faq-panel');
+    expect(faqPanel).toBeInTheDocument();
+    expect(faqPanel).toHaveAttribute('data-kb-id', 'kb-1');
+    expect(faqPanel).toHaveAttribute('data-highlight-faq-id', 'faq-42');
+    expect(window.location.search).toBe('?fromChat=1&conversationId=conv-9');
   });
 });

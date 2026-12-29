@@ -227,12 +227,16 @@ export async function PATCH(req: NextRequest, context: RouteContext) {
     return createSuccessResponse({
       documentId: syncResult.documentId,
       updatedChunkCount: syncResult.updatedChunkCount,
+      editRevision: syncResult.editRevision,
       tags: sanitizedTags,
       metadata: nextMetadata,
     }, '文档标签与元数据已更新');
   } catch (error) {
     if (error instanceof AuthError) {
       return handleAuthError(error);
+    }
+    if (error instanceof Error && error.message.includes('文档不存在或无权操作')) {
+      return ApiError.notFound('文档不存在');
     }
     console.error('[knowledge-bases/documents/[docId]] 更新元数据失败:', error);
     return ApiError.internalError('更新文档元数据失败，请稍后重试');

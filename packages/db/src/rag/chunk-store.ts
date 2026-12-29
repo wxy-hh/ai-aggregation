@@ -1334,7 +1334,7 @@ export async function updateDocumentMetadataInPlace(params: {
   tags: string[];
   metadata?: Record<string, unknown>;
   client?: Prisma.TransactionClient | typeof prisma;
-}): Promise<{ documentId: string; updatedChunkCount: number }> {
+}): Promise<{ documentId: string; updatedChunkCount: number; editRevision: number }> {
   const { documentId, userId, tags, metadata = {}, client } = params;
 
   const runWithClient = async (tx: Prisma.TransactionClient | typeof prisma) => {
@@ -1391,18 +1391,23 @@ export async function updateDocumentMetadataInPlace(params: {
       userId
     );
 
-    // 4. 更新文档主表
-    await tx.document.update({
+    // 4. 更新文档主表并递增人工修订号（用于撤销编辑保护判定）
+    const updatedDoc = await tx.document.update({
       where: { id: documentId },
       data: {
         tags,
         metadata: metadata as Prisma.InputJsonValue,
+        editRevision: { increment: 1 },
+      },
+      select: {
+        editRevision: true,
       },
     });
 
     return {
       documentId,
       updatedChunkCount: Number(updatedChunkCount),
+      editRevision: updatedDoc.editRevision,
     };
   };
 
