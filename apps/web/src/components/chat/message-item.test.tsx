@@ -7,6 +7,7 @@ import { MessageItem } from './message-item';
 import type { Message } from '@/stores/chat-store';
 import { useChatStore } from '@/stores/chat-store';
 import { useSettingsStore } from '@/stores/settings-store';
+import { verifyAnswerClaimGrounding } from '@/lib/chat/claim-grounding';
 import type { CitationAnchor } from '@repo/shared';
 
 vi.mock('next/navigation', () => ({
@@ -1313,5 +1314,38 @@ describe('MessageItem 工单 17：首层检索状态条、独立检索用量与 
     expect(list.querySelectorAll('[data-testid="deposit-result-panel"]')).toHaveLength(2);
 
     fetchSpy.mockRestore();
+  });
+});
+
+describe('MessageItem 透传 claimGrounding 至 CitationReferenceCard', () => {
+  it('渲染已核验或存在硬错误告警的逐项核验状态', () => {
+    const answerText = '特价票可全额退款 [^1]。';
+    const claimGrounding = verifyAnswerClaimGrounding({
+      answerText,
+      visibleEvidenceMap: {
+        1: {
+          citationIndex: 1,
+          documentId: 'doc-100',
+          documentName: '珀金协议规范',
+          documentVersion: 1,
+          content: '特价票不可退款。',
+        },
+      },
+      citations: { 1: MOCK_CITATION },
+    });
+
+    const msg: Message = {
+      id: 'msg-claim-grounding-1',
+      role: 'assistant',
+      content: answerText,
+      isStreaming: false,
+      citations: { 1: MOCK_CITATION },
+      claimGrounding,
+    };
+
+    render(<MessageItem message={msg} />);
+
+    expect(screen.queryByTestId('claim-grounding-verified-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('claim-grounding-warning')).toBeInTheDocument();
   });
 });

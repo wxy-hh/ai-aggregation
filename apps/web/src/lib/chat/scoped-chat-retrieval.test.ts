@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ScopedConditionItem } from '@repo/shared';
 import type { RetrievedChunk } from '@repo/shared';
 import {
+  buildTurnClaimGroundingSummary,
   canDeterministicallyVerifyFaqAgainstChunks,
   prependChatStreamEvents,
   resolveTurnConditions,
@@ -628,5 +629,68 @@ describe('prependChatStreamEvents', () => {
       'retrieval_result',
       'text-delta',
     ]);
+  });
+});
+
+describe('buildTurnClaimGroundingSummary', () => {
+  it('基于本轮可见证据映射零模型成本构建逐项核验摘要', () => {
+    const summary = buildTurnClaimGroundingSummary({
+      answerText: '差旅住宿标准为每晚 500 元 [^1]。',
+      visibleEvidenceMap: {
+        1: {
+          citationIndex: 1,
+          documentId: 'doc-1',
+          documentName: '差旅制度.md',
+          documentVersion: 2,
+          content: '差旅住宿标准为每晚 500 元。',
+        },
+      },
+      citations: {
+        1: {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentName: '差旅制度.md',
+          documentVersion: 2,
+          pageNumber: 2,
+          headingPath: '1. 住宿标准',
+          chunkIndex: 0,
+        },
+      },
+    });
+
+    expect(summary.status).toBe('verified');
+    expect(summary.supportedCitationRate).toBe(1);
+    expect(summary.verifiedCitationIndices).toEqual([1]);
+    expect(summary.unsupportedClaimCount).toBe(0);
+  });
+
+  it('明确条件不符或出现额外断言时保留缺口提示且不误判已核验', () => {
+    const summary = buildTurnClaimGroundingSummary({
+      answerText: '2026年差旅住宿标准为每晚 500 元 [^1]。',
+      visibleEvidenceMap: {
+        1: {
+          citationIndex: 1,
+          documentId: 'doc-1',
+          documentVersion: 2,
+          content: '2025年差旅住宿标准为每晚 500 元。',
+        },
+      },
+      citations: {
+        1: {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentName: '差旅制度.md',
+          documentVersion: 2,
+          pageNumber: 1,
+          headingPath: '1. 住宿标准',
+          chunkIndex: 0,
+        },
+      },
+      explicitConditions: [{ key: 'year', value: 2026, source: 'ui_explicit' }],
+    });
+
+    expect(summary.status).toBe('unverified');
+    expect(summary.hasHardError).toBe(true);
+    expect(summary.failureReasons).toContain('condition_or_scope_mismatch');
   });
 });

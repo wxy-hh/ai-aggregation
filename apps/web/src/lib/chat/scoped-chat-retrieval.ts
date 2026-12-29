@@ -48,6 +48,11 @@ import {
 } from '@/lib/chat/evidence-adjudication';
 import { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { formatRetrievedChunksWithCitations } from '@/lib/rag/citation';
+import {
+  verifyAnswerClaimGrounding,
+  type ClaimGroundingSummary,
+  type VisibleEvidenceEntry,
+} from '@/lib/chat/claim-grounding';
 
 function createDiagnosticsId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `diag-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -1104,6 +1109,31 @@ export async function runOrdinaryChatScopedRetrieval(
       retrievalUsage,
     },
   };
+}
+
+/** 构建本轮逐项结论核验摘要的轻量入参（零额外模型调用） */
+export interface BuildTurnClaimGroundingSummaryInput {
+  answerText: string;
+  visibleEvidenceMap: Record<number, VisibleEvidenceEntry> | Map<number, VisibleEvidenceEntry>;
+  citations?: Record<number, CitationAnchor>;
+  explicitConditions?: ScopedConditionItem[] | Array<{ key: string; value: unknown } | string>;
+  requiredSubQuestions?: string[];
+}
+
+/**
+ * 基于当轮可见证据映射零模型成本构建逐项核验摘要（工单 22）
+ * 供普通单聊编排与单元测试直接复用，不发起任何额外模型调用。
+ */
+export function buildTurnClaimGroundingSummary(
+  input: BuildTurnClaimGroundingSummaryInput
+): ClaimGroundingSummary {
+  return verifyAnswerClaimGrounding({
+    answerText: input.answerText,
+    visibleEvidenceMap: input.visibleEvidenceMap,
+    citations: input.citations,
+    explicitConditions: input.explicitConditions,
+    requiredSubQuestions: input.requiredSubQuestions,
+  });
 }
 
 /**
