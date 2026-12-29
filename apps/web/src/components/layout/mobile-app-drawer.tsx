@@ -7,7 +7,7 @@ import { ChevronRight, CircleUserRound, Clock3, Compass, Palette, ShieldCheck } 
 import { cn } from '@/lib/utils';
 import { useRouter } from 'next/navigation';
 import { useAuthStore } from '@/stores/auth-store';
-import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
+import { useDestinyChromeNight } from '@/hooks/use-page-effective-theme';
 
 interface MobileAppDrawerProps {
   open: boolean;
@@ -25,7 +25,7 @@ export function MobileAppDrawer({ open, onOpenChange }: MobileAppDrawerProps) {
   const router = useRouter();
   const user = useAuthStore((state) => state.user);
   const isAdmin = user?.role === 'admin';
-  const isPageNight = usePageEffectiveTheme() === 'night';
+  const isPageNight = useDestinyChromeNight();
   const links = QUICK_LINKS.filter((item) => item.href !== '/admin/users' || isAdmin);
 
   return (

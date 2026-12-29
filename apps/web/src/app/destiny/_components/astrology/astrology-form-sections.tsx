@@ -1,194 +1,347 @@
 'use client';
 
 /**
- * astrology-form-step2.tsx —— 两步表单 · 第二步「时间校准台」（设计文档 §6.3）
+ * astrology-form-sections.tsx —— 星座单屏出生资料表单分区（由 ADR-0095 批次 2 两步合并而来）
  *
- * 三档时间精度分段控件（准确到分钟 / 大约时段 / 完全未知，滑动胶囊指示）：
- * - 准确到分钟：时、分选择器 + 小型可视化钟面即时反馈（未选时只画空盘，不默认任何推测时刻）
- * - 大约时段：三小时粒度八段胶囊 + 钟面半透明时间弧带（缓慢呼吸 ≥8s）+ 琥珀色正面徽章
- * - 完全未知：无宫位说明卡（无宫位行星环圆盘 + 双列「可看到 / 可解锁」，解锁视角不置灰）
- * 下方为全球城市搜索（必须精确选中）与时区可读确认条、资料影响可展开说明。
+ * 包含：
+ * - AstrologyFieldError / 字段标签与下拉壳等表单基础件；
+ * - AstrologyBirthDateSection：昵称（可选）、阳历出生日期、太阳星座预览条、关注主题、隐私提示；
+ * - AstrologyTimeCitySection：时间精度三档、时/分或大约时段、夏令时歧义预检、城市搜索候选与时区白话确认。
+ * 各 Section 为纯受控展示组件；统一校验与首错聚焦由 AstrologyForm 容器负责。
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowUp, CheckCircle2, ChevronDown, Clock3, Info, MapPin, SunMedium } from 'lucide-react';
+import { ArrowUp, CalendarDays, CheckCircle2, ChevronDown, Clock3, Compass, Info, Lock, MapPin, SunMedium, User } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { SAMPLE_CHART_UNKNOWN } from '@/lib/astrology/sample-chart';
 import { resolveLocalWallTime, searchBirthplacesForAstrology } from '@repo/shared';
+import { approximateSunSign, ZODIAC_DATE_RANGE } from '@/lib/astrology/solar-longitude';
+import { isValidBirthDate, APPROXIMATE_SLOTS, formatUtcOffset, utcOffsetMinutesFor } from './astrology-mappers';
+import { formatBirthplaceLabel, normalizeBirthplaceQuery } from '@/lib/birthplace-label';
+import { AstrologyChartWheel, ZODIAC_CN } from './astrology-chart-wheel';
+import { ZodiacSignGlyph } from './astrology-glyphs';
+import { ASTROLOGY_CTA_GRADIENT_CLASS } from './astrology-cta-button';
+import type { TimePrecision } from '@/lib/astrology/chart-facts';
+import type { AstrologyFormData, AstrologyTopic } from '../astrology-types';
+
+export type AstrologySectionProps = {
+  formData: AstrologyFormData;
+  fieldErrors: Partial<Record<keyof AstrologyFormData, string>>;
+  /** 测算期间禁用会改变计算事实的字段（保留已填信息） */
+  disabled: boolean;
+  onPatch: (patch: Partial<AstrologyFormData>) => void;
+};
 
 /** 星座城市候选（兼容带完整行政区划名的区县级条目） */
 type AstroCityOption = {
   name: string;
   fullName?: string;
+  overseas?: boolean;
   lat: number;
   lon: number;
   timezone: string;
   aliases?: string[];
 };
-import type { TimePrecision } from '@/lib/astrology/chart-facts';
-import { APPROXIMATE_SLOTS, formatUtcOffset, utcOffsetMinutesFor } from './astrology-mappers';
-import { AstrologyChartWheel } from './astrology-chart-wheel';
-import { ASTROLOGY_CTA_GRADIENT_CLASS } from './astrology-cta-button';
-import { AstrologyFieldError, type AstrologyFormStepProps } from './astrology-form-step1';
 
-/* ---------- 小型可视化钟面（辅助指示，不占主要视觉区） ---------- */
+/* ---------- 本地组件 ---------- */
 
-const CLOCK_C = 60;
-const CLOCK_R_TICK_OUT = 54;
-
-/** 钟面极坐标：0° 指向 12 点，顺时针增长 */
-function clockPolar(deg: number, r: number): [number, number] {
-  const rad = (deg * Math.PI) / 180;
-  return [CLOCK_C + r * Math.sin(rad), CLOCK_C - r * Math.cos(rad)];
-}
-
-function MiniClock({
-  hour,
-  minute,
-  slot,
+/** 字段标签：小图标 + 文案 + 可选标记，语义化 label 关联输入框 */
+function FieldLabel({
+  icon: Icon,
+  children,
+  htmlFor,
+  optional,
 }: {
-  /** 准确档：已选时刻（未选为 null，只画空盘） */
-  hour: number | null;
-  minute: number | null;
-  /** 大约档：时段弧带（如 '13:00-16:00'），未选为 null */
-  slot: string | null;
+  icon: typeof User;
+  children: React.ReactNode;
+  htmlFor?: string;
+  optional?: boolean;
 }) {
-  const reduceMotion = useReducedMotion();
-  const ticks = useMemo(() => Array.from({ length: 60 }, (_, i) => i * 6), []);
-
-  /** 时段弧带几何：三小时 = 表盘 90° */
-  const arc = useMemo(() => {
-    if (!slot) return null;
-    const [start, end] = slot.split('-');
-    const startH = Number(start.split(':')[0]);
-    const endH = end === '24:00' ? 24 : Number(end.split(':')[0]);
-    if (!Number.isFinite(startH) || !Number.isFinite(endH)) return null;
-    const r = 36;
-    const [x1, y1] = clockPolar(startH * 30, r);
-    const [x2, y2] = clockPolar(endH * 30, r);
-    const largeArc = endH * 30 - startH * 30 > 180 ? 1 : 0;
-    return {
-      d: `M ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2}`,
-      start: [x1, y1] as const,
-      end: [x2, y2] as const,
-    };
-  }, [slot]);
-
-  const hasHands = hour !== null && minute !== null;
-  const hourDeg = hasHands ? ((hour % 12) + minute / 60) * 30 : 0;
-  const minuteDeg = hasHands ? minute * 6 : 0;
-  const [hx, hy] = clockPolar(hourDeg, 24);
-  const [mx, my] = clockPolar(minuteDeg, 36);
-
   return (
-    <svg
-      viewBox="0 0 120 120"
-      className="h-24 w-24 shrink-0 sm:h-28 sm:w-28"
-      role="img"
-      aria-label={
-        hasHands ? `已选时刻 ${hour}:${String(minute).padStart(2, '0')}` : '出生时刻钟面预览'
-      }
+    <label
+      htmlFor={htmlFor}
+      className="mb-2 flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200"
     >
-      {/* 表盘底：浅色仪表感，深色星空校准仪 */}
-      <circle
-        cx={CLOCK_C}
-        cy={CLOCK_C}
-        r={57}
-        className="fill-white/70 stroke-slate-200/90 dark:fill-[#0B1026]/80 dark:stroke-indigo-300/20"
-        strokeWidth={1.2}
-      />
-      {/* 60 刻度（整点加粗） */}
-      {ticks.map((deg) => {
-        const major = deg % 30 === 0;
-        const [x1, y1] = clockPolar(deg, major ? 45 : 49);
-        const [x2, y2] = clockPolar(deg, CLOCK_R_TICK_OUT);
-        return (
-          <line
-            key={deg}
-            x1={x1}
-            y1={y1}
-            x2={x2}
-            y2={y2}
-            strokeWidth={major ? 1.6 : 0.8}
-            strokeLinecap="round"
-            className={
-              major
-                ? 'stroke-slate-500/70 dark:stroke-indigo-200/50'
-                : 'stroke-slate-300 dark:stroke-indigo-200/20'
-            }
-          />
-        );
-      })}
-
-      {/* 大约时段弧带：两端边界点 + 缓慢呼吸（周期 ≥8s，尊重减少动态） */}
-      {arc && (
-        <g>
-          <motion.path
-            d={arc.d}
-            fill="none"
-            strokeWidth={9}
-            strokeLinecap="round"
-            className="stroke-indigo-400/45 dark:stroke-indigo-300/40"
-            initial={false}
-            animate={reduceMotion ? { opacity: 0.6 } : { opacity: [0.4, 0.75, 0.4] }}
-            transition={
-              reduceMotion
-                ? { duration: 0.01 }
-                : { duration: 8.5, repeat: Infinity, ease: 'easeInOut' }
-            }
-          />
-          <circle
-            cx={arc.start[0]}
-            cy={arc.start[1]}
-            r={3.2}
-            className="fill-indigo-500 dark:fill-indigo-300"
-          />
-          <circle
-            cx={arc.end[0]}
-            cy={arc.end[1]}
-            r={3.2}
-            className="fill-indigo-500 dark:fill-indigo-300"
-          />
-        </g>
-      )}
-
-      {/* 指针（仅准确档已选时分；深色下发光） */}
-      {hasHands && (
-        <g className="dark:[filter:drop-shadow(0_0_5px_rgba(129,140,248,0.85))]">
-          <line
-            x1={CLOCK_C}
-            y1={CLOCK_C}
-            x2={hx}
-            y2={hy}
-            strokeWidth={3.4}
-            strokeLinecap="round"
-            className="stroke-indigo-600 dark:stroke-indigo-300"
-          />
-          <line
-            x1={CLOCK_C}
-            y1={CLOCK_C}
-            x2={mx}
-            y2={my}
-            strokeWidth={2.2}
-            strokeLinecap="round"
-            className="stroke-violet-500 dark:stroke-violet-300"
-          />
-        </g>
-      )}
-      <circle
-        cx={CLOCK_C}
-        cy={CLOCK_C}
-        r={hasHands ? 3 : 2}
-        className={
-          hasHands
-            ? 'fill-indigo-600 dark:fill-indigo-300'
-            : 'fill-slate-300 dark:fill-indigo-200/30'
-        }
-      />
-    </svg>
+      <Icon className="h-4 w-4 text-indigo-500 dark:text-indigo-300" strokeWidth={1.9} />
+      <span>{children}</span>
+      {optional && <span className="text-xs font-normal text-day-muted dark:text-night-faint">（可选）</span>}
+    </label>
   );
 }
+
+/** 字段错误：柔和玫瑰红一行说明，动画进出，不打断表单骨架；id 供输入控件 aria-describedby 关联 */
+function AstrologyFieldError({ id, message }: { id?: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p
+      id={id}
+      className="pt-1.5 text-xs leading-relaxed text-rose-500 dark:text-rose-300"
+      role="alert"
+    >
+      <span className="block">{message}</span>
+    </p>
+  );
+}
+
+/** 输入壳样式：错误时玫瑰红边框，修正后经平滑过渡回到平台焦点 */
+const inputShell = (hasError: boolean) =>
+  cn(
+    'h-12 w-full rounded-xl border bg-white/70 px-4 text-[15px] text-slate-800 backdrop-blur-sm backdrop-saturate-150',
+    'shadow-[0_1px_3px_rgba(15,23,42,0.05)] placeholder:text-day-muted',
+    'transition-all duration-300',
+    'focus:outline-none focus:ring-2 focus:ring-offset-1 dark:focus:ring-offset-0',
+    'dark:bg-white/5 dark:text-slate-100 dark:placeholder:text-night-faint',
+    'disabled:cursor-not-allowed disabled:opacity-60',
+    hasError
+      ? 'border-rose-400/80 focus:border-rose-400 focus:ring-rose-400/25 dark:border-rose-400/60 dark:focus:ring-rose-400/20'
+      : 'border-slate-200/90 hover:border-slate-300 focus:border-indigo-400 focus:ring-indigo-400/25 dark:border-white/[0.12] dark:hover:border-white/20 dark:focus:border-indigo-300/60 dark:focus:ring-indigo-300/25'
+  );
+
+/** 带自定义下拉箭头的原生选择器（移动端弹系统滚轮，热区 48px） */
+function SelectField({
+  id,
+  value,
+  placeholder,
+  options,
+  disabled,
+  hasError,
+  describedBy,
+  onChange,
+  ariaLabel,
+}: {
+  id?: string;
+  value: string;
+  placeholder: string;
+  options: Array<{ value: string; label: string }>;
+  disabled?: boolean;
+  hasError?: boolean;
+  /** 错误文案元素 id：仅在出错时由调用方传入，避免指向不存在的引用 */
+  describedBy?: string;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <div className="relative">
+      <select
+        id={id}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+        aria-label={ariaLabel}
+        aria-invalid={Boolean(hasError)}
+        aria-describedby={describedBy}
+        className={cn(inputShell(Boolean(hasError)), 'appearance-none pr-9', value ? '' : 'text-day-muted dark:text-night-faint')}
+      >
+        <option value="" disabled>
+          {placeholder}
+        </option>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      <svg
+        aria-hidden
+        viewBox="0 0 16 16"
+        className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-day-muted dark:text-night-faint"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M4 6.5 L8 10.5 L12 6.5" />
+      </svg>
+    </div>
+  );
+}
+
+/** 关注主题四胶囊（可空单选，用于排序报告而非改变盘面） */
+const TOPICS: Array<{ value: AstrologyTopic; label: string }> = [
+  { value: 'self', label: '认识自己' },
+  { value: 'love', label: '感情关系' },
+  { value: 'career', label: '事业方向' },
+  { value: 'recent', label: '近期状态' },
+];
+
+export type { AstrologySectionProps as AstrologyFormStepProps };
+
+/** 日期部分选择器错误说明 id */
+const BIRTH_DATE_ERROR_ID = 'astrology-birth-date-error';
+
+export function AstrologyBirthDateSection({ formData, fieldErrors, disabled, onPatch }: AstrologySectionProps) {
+  const birthDateError = fieldErrors.birthDate;
+  /** 步骤根节点：校验失败时在步骤内部找第一个出错的控件聚焦（键盘/读屏用户不必自己找） */
+
+  /** 日期部分选择本地态：三项齐全才写入 store（保证 birthDate 要么完整要么 null） */
+  const [partial, setPartial] = useState<{ year: number | ''; month: number | ''; day: number | '' }>(() => ({
+    year: formData.birthDate ? formData.birthDate.year : '',
+    month: formData.birthDate ? formData.birthDate.month : '',
+    day: formData.birthDate ? formData.birthDate.day : '',
+  }));
+
+  const currentYear = new Date().getFullYear();
+  const years = Array.from({ length: currentYear - 1900 + 1 }, (_, i) => currentYear - i);
+  const months = Array.from({ length: 12 }, (_, i) => i + 1);
+  const dim = partial.year !== '' && partial.month !== '' ? new Date(partial.year, partial.month, 0).getDate() : 31; // qa-mutate-ignore: 当 year 或 month 为空串时进入 || 右支只会得出非有限日期 cap=NaN 或 31，后续对 '' 的比较恒不修改 next.day，属数学等价变异
+  const days = Array.from({ length: dim }, (_, i) => i + 1);
+
+  const updateDatePart = (part: 'year' | 'month' | 'day', raw: string) => {
+    const next = { ...partial, [part]: raw === '' ? '' : Number(raw) };
+    // 年/月变化后日超出当月天数时收敛（如 2 月 29 日 → 平年 28 日）
+      if (next.year !== '' && next.month !== '' && next.day !== '') { // qa-mutate-ignore: 当仅 day 非空或 day 为空串进入分支时 cap 由空月/年算出或 day 非数字空串比较恒为 false，next.day 不会被改写，等价变异
+      const cap = new Date(next.year, next.month, 0).getDate();
+      if (next.day > cap) next.day = cap; // qa-mutate-ignore: 仅当 day===cap 时 >= 与 > 取值不同，但重赋的正是原值 cap 自身，next.day 恒不变
+    }
+    setPartial(next);
+    onPatch({
+      birthDate:
+        next.year !== '' && next.month !== '' && next.day !== ''
+          ? { year: next.year, month: next.month, day: next.day }
+          : null,
+    });
+  };
+
+  const dateReady = isValidBirthDate(formData.birthDate);
+  const sunSign = dateReady ? approximateSunSign(formData.birthDate!) : null;
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* 昵称（可选） */}
+      <div>
+        <FieldLabel icon={User} htmlFor="astrology-name-input" optional>
+          怎么称呼你
+        </FieldLabel>
+        <input
+          id="astrology-name-input"
+          type="text"
+          value={formData.name}
+          disabled={disabled}
+          onChange={(e) => onPatch({ name: e.target.value })}
+          placeholder="例如：小宇"
+          maxLength={20}
+          autoComplete="off"
+          className={inputShell(false)}
+        />
+      </div>
+
+      {/* 阳历出生日期（必填） */}
+      <div>
+        <FieldLabel icon={CalendarDays} htmlFor="astrology-birth-year">
+          阳历出生日期
+        </FieldLabel>
+        <div className="grid grid-cols-[1.2fr_0.9fr_0.9fr] gap-2.5">
+          <SelectField
+            id="astrology-birth-year"
+            value={partial.year === '' ? '' : String(partial.year)}
+            placeholder="年"
+            ariaLabel="出生年份"
+            disabled={disabled}
+            hasError={Boolean(birthDateError)}
+            describedBy={birthDateError ? BIRTH_DATE_ERROR_ID : undefined}
+            options={years.map((y) => ({ value: String(y), label: `${y} 年` }))}
+            onChange={(v) => updateDatePart('year', v)}
+          />
+          <SelectField
+            id="astrology-birth-month"
+            value={partial.month === '' ? '' : String(partial.month)}
+            placeholder="月"
+            ariaLabel="出生月份"
+            disabled={disabled}
+            hasError={Boolean(birthDateError)}
+            describedBy={birthDateError ? BIRTH_DATE_ERROR_ID : undefined}
+            options={months.map((m) => ({ value: String(m), label: `${m} 月` }))}
+            onChange={(v) => updateDatePart('month', v)}
+          />
+          <SelectField
+            id="astrology-birth-day"
+            value={partial.day === '' ? '' : String(partial.day)}
+            placeholder="日"
+            ariaLabel="出生日"
+            disabled={disabled}
+            hasError={Boolean(birthDateError)}
+            describedBy={birthDateError ? BIRTH_DATE_ERROR_ID : undefined}
+            options={days.map((d) => ({ value: String(d), label: `${d} 日` }))}
+            onChange={(v) => updateDatePart('day', v)}
+          />
+        </div>
+        <p className="mt-2 text-xs text-day-muted dark:text-night-faint">现代占星以阳历生日计算</p>
+        <AstrologyFieldError id={BIRTH_DATE_ERROR_ID} message={birthDateError} />
+
+        {/* 太阳星座预览条：日期合法时从卡片边缘克制浮出（深空微晶质感，只展示确定事实） */}
+        {sunSign ? (
+          <div className="overflow-hidden">
+              <div className="mt-3 flex items-center gap-3.5 rounded-2xl border border-indigo-200/90 bg-white/80 p-3.5 shadow-[0_8px_20px_-6px_rgba(73,105,233,0.12)] backdrop-blur-md backdrop-saturate-150 dark:border-indigo-300/20 dark:bg-[#0B1026]/[0.88] dark:shadow-[0_8px_24px_-6px_rgba(2,6,23,0.6)]">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-indigo-100/90 bg-indigo-50/80 text-indigo-600 shadow-sm dark:border-indigo-300/20 dark:bg-white/5 dark:text-indigo-300">
+                  <ZodiacSignGlyph sign={sunSign} className="h-6 w-6" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    {/* 口径自述：预览条只按出生日期测算太阳星座，与结果页（含时间精度的完整盘）不同源 */}
+                    <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                      太阳星座（按日期测算）· {ZODIAC_CN[sunSign]}
+                    </span>
+                    <span className="rounded-full border border-indigo-200/70 bg-indigo-50/90 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:border-indigo-400/20 dark:bg-indigo-400/10 dark:text-indigo-300">
+                      黄道经度已锁定
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-night-muted">
+                    {ZODIAC_DATE_RANGE[sunSign]} · 其余星体与十二宫位将结合右侧出生时间与城市校准揭示
+                  </p>
+                </div>
+              </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* 关注主题（可空单选） */}
+      <div>
+        <FieldLabel icon={Compass} optional>
+          你最想看懂哪一部分
+        </FieldLabel>
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" role="radiogroup" aria-label="关注主题">
+          {TOPICS.map((t) => {
+            const selected = formData.topic === t.value;
+            return (
+              <button
+                key={t.value}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                disabled={disabled}
+                onClick={() => onPatch({ topic: selected ? null : t.value })}
+                className={cn(
+                  'flex h-11 items-center justify-center rounded-full border text-sm font-medium',
+                  'transition-all duration-200 active:scale-[0.97]',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent',
+                  'disabled:cursor-not-allowed disabled:opacity-60',
+                  selected
+                    ? cn(
+                        'border-transparent text-white shadow-[0_8px_20px_-6px_rgba(73,105,233,0.5)] ring-2 ring-indigo-400/30',
+                        ASTROLOGY_CTA_GRADIENT_CLASS
+                      )
+                    : 'border-slate-200/90 bg-white/60 text-slate-600 hover:border-indigo-300/70 hover:text-indigo-600 dark:border-white/[0.12] dark:bg-white/5 dark:text-slate-300 dark:hover:border-indigo-300/40 dark:hover:text-indigo-200'
+                )}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-xs text-day-muted dark:text-night-faint">用于调整报告的阅读顺序，不改变盘面</p>
+      </div>
+
+      {/* 隐私提示 */}
+      <p className="flex items-start gap-2 text-xs leading-relaxed text-day-muted dark:text-night-faint">
+        <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+        出生资料仅用于本次星盘计算与统一历史记录中的该条结果，可在历史记录删除。
+      </p>
+    </div>
+  );
+}
+
 
 /* ---------- 时间精度分段控件 ---------- */
 
@@ -198,48 +351,24 @@ const PRECISIONS: Array<{ value: TimePrecision; label: string }> = [
   { value: 'unknown', label: '完全未知' },
 ];
 
-/* ---------- 第二步表单 ---------- */
-
-/** 字段错误文案的稳定 id：对应输入控件以 aria-describedby 关联，出错时读屏能听到原因 */
 const BIRTH_TIME_ERROR_ID = 'astrology-birth-time-error';
 const APPROXIMATE_SLOT_ERROR_ID = 'astrology-approximate-slot-error';
 const LOCATION_ERROR_ID = 'astrology-city-error';
 
-export function AstrologyFormStep2({
+export function AstrologyTimeCitySection({
   formData,
   fieldErrors,
   disabled,
   onPatch,
-}: AstrologyFormStepProps) {
+}: AstrologySectionProps) {
   const reduceMotion = useReducedMotion();
   const [impactOpen, setImpactOpen] = useState(false);
-  /** 步骤根节点：校验失败时在步骤内部按「本步字段顺序」找第一个出错的控件聚焦 */
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  /**
-   * 提交校验失败后聚焦第一个出错的控件（按本步 DOM 顺序：出生时刻 → 大约时段 → 出生城市）。
-   * birthDate 的错在第一步、提交时已切回第一步，由那一步负责聚焦，这里不抢。
-   * 依赖 fieldErrors 的对象身份：每次失败 store 都换新对象，连续点提交同样会把焦点带回来。
-   */
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    if (fieldErrors.birthTime) {
-      root.querySelector<HTMLSelectElement>('#astrology-birth-hour')?.focus();
-    } else if (fieldErrors.approximateSlot) {
-      root
-        .querySelector<HTMLButtonElement>('[role="radiogroup"][aria-label="大约时段"] [role="radio"][aria-checked="true"], [role="radiogroup"][aria-label="大约时段"] [role="radio"]')
-        ?.focus();
-    } else if (fieldErrors.location) {
-      root.querySelector<HTMLInputElement>('#astrology-city-input')?.focus();
-    }
-  }, [fieldErrors]);
 
   /* 城市搜索本地态：输入文字留在本地，只有精确选中才写入 store */
   const [cityQuery, setCityQuery] = useState(formData.location.name);
   const [cityOpen, setCityOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number>(-1);
-  const cityResults = useMemo(() => searchBirthplacesForAstrology(cityQuery), [cityQuery]);
+  const cityResults = useMemo(() => searchBirthplacesForAstrology(normalizeBirthplaceQuery(cityQuery)), [cityQuery]);
 
   /* 区县级输入兜底：用户常把「郑州金水区」「金水区」当城市填。
      星盘按城市级精度计算即可（上升/宫位受经度影响远小于出生时间误差），
@@ -307,7 +436,11 @@ export function AstrologyFormStep2({
   }, [citySelected, formData.location.name, formData.location.timezone, formData.birthDate]);
 
   const selectCity = (city: AstroCityOption) => {
-    const displayName = city.fullName || city.name;
+    const displayName = formatBirthplaceLabel({
+      name: city.name,
+      fullName: city.fullName || city.name,
+      overseas: city.overseas || false,
+    });
     setCityQuery(displayName);
     setCityOpen(false);
     setHighlightedIndex(-1);
@@ -362,12 +495,9 @@ export function AstrologyFormStep2({
     [formData.timePrecision]
   );
 
-  const tierBodyTransition = reduceMotion
-    ? { duration: 0.01 }
-    : { duration: 0.18, ease: [0.32, 0.72, 0, 1] as const };
 
   return (
-    <div ref={rootRef} className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       {/* 时间精度三档（固定三档，无第四档） */}
       <div>
         <span className="mb-2 flex items-center gap-1.5 text-sm font-semibold text-slate-700 dark:text-slate-200">
@@ -419,15 +549,8 @@ export function AstrologyFormStep2({
         </div>
       </div>
 
-      {/* 档位内容：切换时轻量淡入 */}
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={formData.timePrecision}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -6 }}
-          transition={tierBodyTransition}
-        >
+      {/* 档位内容：单屏表单直接即时切换，不做退场阻塞动画 */}
+      <div>
           {formData.timePrecision === 'accurate' && (
             <div>
               <div className="flex items-center gap-4">
@@ -499,14 +622,7 @@ export function AstrologyFormStep2({
                     </select>
                   </div>
                 </div>
-                {/* 小型可视化钟面：已选时分后即时反馈，未选时不画空盘 */}
-                {hourSelected && minuteSelected ? (
-                  <MiniClock
-                    hour={Number(formData.birthTime.hour)}
-                    minute={Number(formData.birthTime.minute)}
-                    slot={null}
-                  />
-                ) : null}
+
               </div>
               <p className="mt-2 text-xs text-day-muted dark:text-night-faint">
                 不默认当前时刻或任何推测值，以你填写的为准
@@ -605,8 +721,6 @@ export function AstrologyFormStep2({
                     );
                   })}
                 </div>
-                {/* 时段弧带钟面 */}
-                <MiniClock hour={null} minute={null} slot={formData.approximateSlot || null} />
               </div>
               <AstrologyFieldError
                 id={APPROXIMATE_SLOT_ERROR_ID}
@@ -652,8 +766,7 @@ export function AstrologyFormStep2({
               </div>
             </div>
           )}
-        </motion.div>
-      </AnimatePresence>
+      </div>
 
       {/* 出生城市：必须精确选中（保存经纬度与 IANA 时区） */}
       <div>

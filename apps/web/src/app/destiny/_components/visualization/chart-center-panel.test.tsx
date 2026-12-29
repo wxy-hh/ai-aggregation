@@ -600,3 +600,28 @@ describe('八字报告可读性收口（US-7）：金句括号剥离、大运干
     expect(el.className).not.toContain('text-amber-800/90');
   });
 });
+
+describe('大运卡追问入口降权与当前色块描边（REVIEW-US7）', () => {
+  it('「追问当前大运」为低权重文字链（无蓝紫渐变背景）且当前步色块带 ring-2 ring-[#5D7CFA]、色块下常驻岁数', async () => {
+    const { DecadeFortuneCard } = await import('./decade-fortune-card');
+    const base = createBaziBasis() as Record<string, unknown>;
+    const decades = [
+      { index: 0, name: '甲子', sixtyCycle: '甲子', startAge: 3, endAge: 12, startYear: 1994, endYear: 2003, active: false },
+      { index: 1, name: '乙丑', sixtyCycle: '乙丑', startAge: 13, endAge: 22, startYear: 2004, endYear: 2013, active: true },
+      { index: 2, name: '丙寅', sixtyCycle: '丙寅', startAge: 23, endAge: 32, startYear: 2014, endYear: 2023, active: false },
+    ] as never;
+    const decadeFortuneInsights = Array.from({ length: 3 }, () => ({ stemTenGod: '正印', branchMainTenGod: '比肩', summary: 's', opportunities: [], risks: [] })) as never;
+    const basis = { ...createBaziBasis(), decadeFortunes: decades, decadeFortuneInsights } as never;
+    const { container } = render(<DecadeFortuneCard baziBasis={basis} onAskDecadeFortune={vi.fn()} />);
+    const topAsk = screen.getByRole('button', { name: '追问当前大运' });
+    expect(topAsk.className).not.toContain('from-[#4969E9]');
+    expect(topAsk.className).toContain('min-h-11');
+    const bars = Array.from(container.querySelectorAll('button[aria-label*="岁"]')) as HTMLElement[];
+    const activeBar = bars.find((b) => (b.getAttribute('aria-label') || '').includes('乙丑'))!;
+    expect(activeBar.className.split(/\s+/)).toContain('outline-2');
+    expect(activeBar.className).toContain('ring-[#5D7CFA]');
+    const nonActive = bars.find((b) => (b.getAttribute('aria-label') || '').includes('甲子'))!;
+    expect(nonActive.className.split(/\s+/)).not.toContain('outline-2');
+    expect(screen.getByText('13岁')).toBeTruthy();
+  });
+});

@@ -137,96 +137,48 @@ export function AstrologyInsightsSection({
       className="order-4 min-w-0 space-y-4 xl:order-2 xl:col-span-4 xl:flex xl:flex-col"
       aria-label="洞察轨"
     >
-      {/* 紧凑工具组：星盘校准状态与分享海报合并进同一工具区，让 AI 星语问答上移 */}
-      <div data-testid="astrology-rail-tools" className="space-y-3">
-      <section className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white dark:border-white/10 dark:bg-[#0D1226] dark:shadow-[inset_0_1px_0_rgba(196,181,253,0.10)]">
-        {/* 控制台顶缘星光（深色模式的一线辉光） */}
-        <div
-          aria-hidden
-          className="pointer-events-none absolute inset-x-6 top-0 hidden h-px bg-gradient-to-r from-transparent via-indigo-300/40 to-transparent dark:block"
-        />
-        {/* 移动端折叠摘要行（标题 + 盘面档位 + 折叠箭头，热区 44px）；sm 起隐藏，标题回到卡内标题行 */}
-        <button
-          type="button"
-          onClick={() => setStatusOpen((v) => !v)}
-          aria-expanded={statusOpen}
-          className="flex min-h-11 w-full items-center justify-between gap-3 px-5 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent sm:hidden"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Orbit
-              className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-300"
-              strokeWidth={1.9}
-            />
-            <span className="truncate text-sm font-bold text-slate-900 dark:text-white">
-              星盘校准状态
+      {/* 紧凑工具条：校准状态摘要 + 重新测算 + 分享海报合并为一行 ~52px 卡片，让 AI 星语问答紧贴其下（A-U3） */}
+      <div
+        data-testid="astrology-rail-tools"
+        className="flex flex-col rounded-2xl border border-slate-200/80 bg-white/95 px-3 py-1.5 dark:border-white/10 dark:bg-[#0D1226]/90"
+      >
+        <div className="flex min-h-[44px] items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setStatusOpen((v) => !v)}
+            aria-expanded={statusOpen}
+            className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA]"
+          >
+            <Orbit className="h-4 w-4 shrink-0 text-indigo-500 dark:text-indigo-300" strokeWidth={1.9} />
+            <span className="truncate text-xs font-medium text-slate-700 dark:text-slate-200">
+              {withHouses ? '含十二宫完整盘' : '稳定行星盘（无四轴宫位）'}
             </span>
-          </span>
-          <span className="flex shrink-0 items-center gap-2">
-            <span className="text-[11px] font-medium text-day-muted dark:text-night-faint">
-              {withHouses ? '完整十二宫' : '稳定行星盘'}
-            </span>
-            <ChevronDown
-              className={cn(
-                'h-4 w-4 text-day-muted transition-transform duration-200 dark:text-night-faint',
-                statusOpen && 'rotate-180'
-              )}
-              strokeWidth={2.2}
-            />
-          </span>
-        </button>
-        {/* 卡体：桌面端常显；移动端随摘要行展开（同一份内容，不做两套排版） */}
-        <div className={cn('px-5 pb-5 sm:block sm:pt-5', !statusOpen && 'hidden')}>
-          <div className="hidden items-center justify-between sm:flex">
-            <div className="flex items-center gap-2">
-              <Orbit
-                className="h-4 w-4 text-indigo-500 dark:text-indigo-300 dark:drop-shadow-[0_0_6px_rgba(165,180,252,0.55)]"
-                strokeWidth={1.9}
-              />
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                星盘校准状态
-              </h3>
-            </div>
-            <span className="text-[11px] font-medium text-day-muted dark:text-night-faint">
-              {withHouses ? '完整十二宫' : '稳定行星盘'}
-            </span>
+            <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 text-day-muted transition-transform dark:text-night-muted', statusOpen && 'rotate-180')} aria-hidden />
+          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={onRecalculate}
+              aria-label="修改资料重新测算"
+              className="inline-flex min-h-11 items-center gap-1 rounded-full px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline-none dark:text-slate-300 dark:hover:bg-white/10"
+            >
+              <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+              <span className="hidden sm:inline">重算</span>
+            </button>
+            {shareAvailable && (
+              <AstrologyShareEntry facts={chartFacts} headline={fullHeadline} name={formData.name} compact />
+            )}
           </div>
-          <p className="mt-2.5 text-xs leading-relaxed text-slate-500 dark:text-night-muted">
+        </div>
+        {statusOpen ? (
+          <p data-testid="astrology-calibration-detail" className="pb-2 pt-1 text-xs leading-relaxed text-day-muted dark:text-night-muted">
             {withHouses
               ? '当前为含宫位完整盘：行星、十二宫、四轴与主要相位已全部精确校准。'
               : degradeReason === 'unstable-in-range'
                 ? '约时按无宫位行星盘呈现：四轴与宫位在所选时段内不稳定，仅呈现高稳定事实。'
                 : '当前为无宫位行星盘：呈现整日内稳定的行星星座与主要相位。补充出生时间可解锁完整四轴与十二宫。'}
           </p>
-          <div className="mt-3.5 border-t border-slate-100 pt-3 dark:border-white/[0.08]">
-            <button
-              type="button"
-              onClick={onRecalculate}
-              className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200/90 bg-slate-50/70 text-xs font-semibold text-slate-700 transition-all duration-150 hover:border-indigo-300/70 hover:bg-slate-100/90 hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/30 dark:hover:bg-white/[0.08] dark:hover:text-white"
-            >
-              <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
-              {withHouses ? '修改资料重新演算' : '补充资料或重校'}
-            </button>
-          </div>
-        </div>
-      </section>
-
-      {/* 2. 分享星语海报（脱敏海报卡预览弹层；主轴缺失时入口与折叠壳一并隐藏） */}
-      {headlineReading === null ? (
-        <RailCardSkeleton />
-      ) : (
-        <MobileCollapse
-          title="分享星语海报"
-          hint="脱敏海报"
-          icon={Share2}
-          hidden={!shareAvailable}
-        >
-          <AstrologyShareEntry
-            facts={chartFacts}
-            headline={fullHeadline}
-            name={formData.name}
-          />
-        </MobileCollapse>
-      )}
+        ) : null}
       </div>
 
       {/* 3. AI 星语问答（桌面内联面板 / 移动端底部抽屉，引用可定位；唯一消耗额度的 AI 功能） */}

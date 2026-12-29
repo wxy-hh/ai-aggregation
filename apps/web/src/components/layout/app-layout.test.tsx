@@ -163,3 +163,45 @@ describe('全局侧栏入夜标签与激活色规范（US-11）', () => {
     window.history.replaceState({}, '', '/destiny');
   });
 });
+
+
+describe('移动端顶/底栏入夜条件正反双态（F-3 && 算子真杀）', () => {
+  it('非 /destiny 路径（如 /history）即使主题入夜，移动端顶栏与底栏也不套用入夜深蓝样式', async () => {
+    const { useZiweiThemeStore } = await import('@/stores/ziwei-theme-store');
+    const { useSettingsStore } = await import('@/stores/settings-store');
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    // 让 window.location 在 /destiny 使 hook 判定 chromeNight=true，而组件 prop pathname 传 /history（杀 pathname.startsWith && 变异）
+    window.history.replaceState({}, '', '/destiny?tab=ziwei');
+    pathnameMock.mockReturnValue('/history');
+    useDestinyWorkspaceStore.setState({ activeModule: 'ziwei', ziwei: { ...useDestinyWorkspaceStore.getState().ziwei, step: 'result' } });
+    useZiweiThemeStore.setState({ pref: 'night' });
+    useSettingsStore.setState({ resolvedTheme: 'light' });
+
+    render(<MobileBottomNav pathname="/history" onMoreClick={() => {}} />);
+    const bottom = screen.getByRole('navigation', { name: '移动端底部导航' });
+    expect(bottom.className).not.toContain('bg-[#0C1128]/90');
+
+    const { container: hc } = render(<MobileHeader pathname="/history" />);
+    const header = hc.querySelector('header')!;
+    expect(header.className).not.toContain('bg-[#0C1128]/85');
+    // 清理恢复
+    useZiweiThemeStore.setState({ pref: null });
+    pathnameMock.mockReturnValue('/destiny');
+  });
+
+  it('/destiny 结果页紫微入夜时，移动端底栏套用入夜深底样式', async () => {
+    const { useZiweiThemeStore } = await import('@/stores/ziwei-theme-store');
+    const { useSettingsStore } = await import('@/stores/settings-store');
+    const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+    window.history.replaceState({}, '', '/destiny?tab=ziwei');
+    pathnameMock.mockReturnValue('/destiny');
+    useDestinyWorkspaceStore.setState({ activeModule: 'ziwei', ziwei: { ...useDestinyWorkspaceStore.getState().ziwei, step: 'result' } });
+    useZiweiThemeStore.setState({ pref: 'night' });
+    useSettingsStore.setState({ resolvedTheme: 'light' });
+
+    render(<MobileBottomNav pathname="/destiny" onMoreClick={() => {}} />);
+    const bottom = screen.getByRole('navigation', { name: '移动端底部导航' });
+    expect(bottom.className).toContain('bg-[#0C1128]/90');
+    useZiweiThemeStore.setState({ pref: null });
+  });
+});

@@ -444,3 +444,17 @@ describe('紫微追问抽屉底部化、副标与追问芯片降级（US-4 / US-
     expect(btn.className).toContain('min-h-[44px]');
   });
 });
+
+
+it('紫微抽屉上下文 badge 按性别三分支精确生成：male 显示乾造、female 显示坤造，展开后互不串台（消 === 变异）', () => {
+  render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={{ ...createDefaultBaziFormData(), gender: 'male' }} />);
+  fireEvent.click(screen.getByRole('button', { name: /详情/ }));
+  expect(screen.getByTestId('copilot-context-badges').textContent).toContain('乾造（男命）');
+  expect(screen.getByTestId('copilot-context-badges').textContent).not.toContain('坤造');
+
+  cleanup();
+  render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={{ ...createDefaultBaziFormData(), gender: 'female' }} />);
+  fireEvent.click(screen.getByRole('button', { name: /详情/ }));
+  expect(screen.getByTestId('copilot-context-badges').textContent).toContain('坤造（女命）');
+  expect(screen.getByTestId('copilot-context-badges').textContent).not.toContain('乾造');
+});

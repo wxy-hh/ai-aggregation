@@ -121,12 +121,15 @@ export function AstrologyShareEntry({
   facts,
   headline,
   name,
+  compact = false,
 }: {
   facts: AstrologyChartFacts;
   /** 主轴金句（mock 解读层 headline；缺失则整个入口不渲染） */
   headline: string;
   /** 用户昵称（表单 name，可为 null） */
   name: string | null;
+  /** 紧凑模式：只渲染一枚 44px 高的「海报」胶囊触发按钮（供右侧合并工具条复用），点开仍是完整分享弹窗 */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [cardData, setCardData] = useState<AstrologyShareCardData | null>(null);
@@ -246,6 +249,16 @@ export function AstrologyShareEntry({
   return (
     <>
       {/* 洞察轨入口卡片（与相邻卡片同一容器语言） */}
+      {compact ? (
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          className="inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] dark:text-indigo-300 dark:hover:bg-white/5"
+        >
+          <Share2 className="h-3.5 w-3.5" strokeWidth={2} />
+          海报
+        </button>
+      ) : (
       <section className="relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 dark:border-white/10 dark:bg-[#0D1226] dark:shadow-[inset_0_1px_0_rgba(196,181,253,0.10)]">
         <div aria-hidden className="pointer-events-none absolute inset-x-6 top-0 hidden h-px bg-gradient-to-r from-transparent via-indigo-300/40 to-transparent dark:block" />
         <div className="flex items-center gap-2">
@@ -264,6 +277,7 @@ export function AstrologyShareEntry({
           生成分享卡
         </button>
       </section>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent

@@ -16,7 +16,7 @@ import { Switch } from '@/components/ui/switch';
 import { DstSwitch } from '@/components/destiny/dst-switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
-import { formatBirthplaceLabel, normalizeBirthplaceQuery } from '@/lib/birthplace-label';
+import { formatBirthplaceLabel, normalizeBirthplaceQuery, splitBirthplaceLabel } from '@/lib/birthplace-label';
 import { Calendar, Check, ChevronsUpDown, Clock, MapPin, User, Users } from 'lucide-react';
 import { searchBirthplaces, getPopularBirthplaces, getLunarLeapMonth, lunarToSolarDate } from '@repo/shared';
 import type { BaziFormData } from './bazi-types';
@@ -121,7 +121,7 @@ export function BaziInputForm({
   onSubmit,
   onReset,
   requireExactLocation = false,
-  showStepBadge = false,
+  showStepBadge = true,
 }: BaziInputFormProps) {
   const instanceId = useId();
   const nameLength = value.name.trim().length;
@@ -248,8 +248,8 @@ export function BaziInputForm({
           </p>
         </div>
         {showStepBadge && (
-          <span className="inline-flex shrink-0 items-center rounded-full border border-blue-500/20 bg-blue-500/10 px-3 py-1 text-xs font-semibold text-blue-600 dark:border-blue-500/25 dark:bg-blue-500/15 dark:text-blue-400">
-            1/2
+          <span data-testid="bazi-local-badge" className="inline-flex shrink-0 items-center rounded-full border border-indigo-200/80 bg-indigo-50/80 px-3 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-950/40 dark:text-indigo-300">
+            本地免费排盘
           </span>
         )}
       </div>
@@ -472,6 +472,20 @@ export function BaziInputForm({
                 >
                   闰{['正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '冬', '腊'][leapMonth - 1]}月
                 </Label>
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="闰月勾选说明"
+                      className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/30 dark:text-slate-300 dark:hover:bg-white/10"
+                    >
+                      <span className="flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 text-[11px] leading-none" aria-hidden>?</span>
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent side="top" align="start" className="w-64 text-xs leading-relaxed">
+                    仅农历含闰月的年份需要勾选（如该年有闰四月才勾选闰四月）；普通月份请保持关闭，避免把月份拨到下一月。
+                  </PopoverContent>
+                </Popover>
               </div>
             )}
           </div>
@@ -631,7 +645,17 @@ export function BaziInputForm({
                               }}
                             >
                               {isSelected && <Check className="h-4 w-4 shrink-0 text-blue-500" />}
-                              <span className={cn(!isSelected && 'ml-6')}>{formatBirthplaceLabel(city)}</span>
+                              {(() => {
+                                const parts = splitBirthplaceLabel(city);
+                                return (
+                                  <span className={cn('flex min-w-0 flex-1 items-baseline gap-3', !isSelected && 'ml-6')}>
+                                    <span data-city-primary="true" className="truncate font-medium text-slate-800 dark:text-slate-100">{parts.primary}</span>
+                                    {parts.secondary ? (
+                                      <span data-city-secondary="true" className="ml-auto shrink-0 truncate text-xs text-day-muted dark:text-night-muted">{parts.secondary}</span>
+                                    ) : null}
+                                  </span>
+                                );
+                              })()}
                             </button>
                           );
                         })

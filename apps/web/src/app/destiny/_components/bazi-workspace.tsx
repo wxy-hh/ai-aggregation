@@ -696,7 +696,7 @@ export function BaziWorkspace({
             {/* 表单步 */}
             <div
               className={cn(
-                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar max-lg:transform-none',
+                'absolute inset-0 min-h-0 overflow-y-auto pr-1 form-scrollbar max-lg:transform-none',
                 stepTransitionClass,
                 step === 'form' && !inCompatFlow
                   ? 'pointer-events-auto z-10 opacity-100 translate-y-0'

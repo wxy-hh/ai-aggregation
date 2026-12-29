@@ -109,6 +109,8 @@ export function AstrologyResultView() {
     });
 
   /** 模块事实片定位：选中星体并平滑滚回星盘轮区（上升等 angle/house 类引用仅滚动不选星体） */
+  const withHouses = chartFacts.dataCompleteness === 'with-houses';
+
   const handleLocateBody = (body: PlanetBody | null) => {
     if (body) setSelectedBody(body);
     document.getElementById('astrology-wheel-section')?.scrollIntoView({
@@ -135,27 +137,51 @@ export function AstrologyResultView() {
       data-testid="astrology-result"
     >
       <div className="grid gap-12 xl:grid-cols-12">
-        {/* ═══ 主栏 8 栏（与洞察轨同行构成首屏）：护照头 → 主轴 → 大三要素 ═══ */}
-        <AstrologySummarySection
-          formData={formData}
-          chartFacts={chartFacts}
-          interpretation={interpretation}
-          modules={modules}
-          reduceMotion={reduceMotion}
-          onLocateBody={handleLocateBody}
-          onLocateModule={handleLocateModule}
-        />
-
-        {/* ── 4. 交互星盘轮（全宽章节带；无宫位档在桌面提前到主栏左侧次行展示） ── */}
-        <AstrologyWheelSection
-          promoteToMainColumn={chartFacts.dataCompleteness !== 'with-houses'}
-          chartFacts={chartFacts}
-          modules={modules}
-          selectedBody={selectedBody}
-          onSelectBody={setSelectedBody}
-          onLocateModule={handleLocateModule}
-          reduceMotion={reduceMotion}
-        />
+        {/* ═══ 主栏 8 栏（与洞察轨同行构成首屏）：护照头 → 主轴 → （无宫位档：星盘前置）→ 核心要素 ═══ */}
+        {withHouses ? (
+          <>
+            <AstrologySummarySection
+              formData={formData}
+              chartFacts={chartFacts}
+              interpretation={interpretation}
+              modules={modules}
+              reduceMotion={reduceMotion}
+              onLocateBody={handleLocateBody}
+              onLocateModule={handleLocateModule}
+            />
+            <AstrologyWheelSection
+              chartFacts={chartFacts}
+              modules={modules}
+              selectedBody={selectedBody}
+              onSelectBody={setSelectedBody}
+              onLocateModule={handleLocateModule}
+              reduceMotion={reduceMotion}
+            />
+          </>
+        ) : (
+          <AstrologySummarySection
+            formData={formData}
+            chartFacts={chartFacts}
+            interpretation={interpretation}
+            modules={modules}
+            reduceMotion={reduceMotion}
+            onLocateBody={handleLocateBody}
+            onLocateModule={handleLocateModule}
+            afterHeadline={
+              <div data-testid="astrology-wheel-promoted-slot">
+                <AstrologyWheelSection
+                  promoteToMainColumn
+                  chartFacts={chartFacts}
+                  modules={modules}
+                  selectedBody={selectedBody}
+                  onSelectBody={setSelectedBody}
+                  onLocateModule={handleLocateModule}
+                  reduceMotion={reduceMotion}
+                />
+              </div>
+            }
+          />
+        )}
 
         {/* ── 5. 五大生活模块与本周行动三角 ── */}
         <AstrologyLifeModulesSection

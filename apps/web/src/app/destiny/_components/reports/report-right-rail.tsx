@@ -331,20 +331,20 @@ export function ReportRightRail({
                             'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA]/30'
                           )}
                         >
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-start gap-2">
                             {isFirst && (
-                              <span className="shrink-0 whitespace-nowrap rounded-full bg-[#F3F6FF] px-2 py-0.5 text-[10px] font-bold text-[#3C58D8] dark:bg-[#1E2A55] dark:text-[#9BADFF]">
+                              <span className="mt-0.5 shrink-0 whitespace-nowrap rounded-full bg-[#F3F6FF] px-2 py-0.5 text-[10px] font-bold text-[#3C58D8] dark:bg-[#1E2A55] dark:text-[#9BADFF]">
                                 今年
                               </span>
                             )}
-                            <span
-                              className={cn(
-                                'min-w-0 text-xs leading-snug sm:text-sm font-extrabold',
-                                isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-600'
-                              )}
-                            >
-                              {t.year} · {t.title}
-                            </span>
+                            <div data-testid="timeline-year-title" className="min-w-0 flex-1">
+                              <p className={cn('text-xs font-semibold tabular-nums leading-snug', isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-day-muted dark:text-night-muted')}>
+                                {t.year} 年
+                              </p>
+                              <p className={cn('mt-0.5 break-words text-xs font-bold leading-snug sm:text-sm', isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-700 dark:text-slate-200')}>
+                                {t.title}
+                              </p>
+                            </div>
                             {/* 展开指示：摘要不再截断，改由箭头承担「可展开看机会/风险/建议」的提示 */}
                             <ChevronDown
                               aria-hidden

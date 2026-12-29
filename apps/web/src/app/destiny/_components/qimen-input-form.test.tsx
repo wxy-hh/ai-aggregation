@@ -113,8 +113,9 @@ describe('奇门表单徽章与城市回显（BUG-08 / BUG-10）', () => {
     fireEvent.click(cityTrigger);
     const input = screen.getByPlaceholderText(/输入城市或地区名称/);
     fireEvent.change(input, { target: { value: '上城区' } });
-    const item = await screen.findByText('杭州 · 上城区');
-    fireEvent.click(item.closest('button')!);
+    const items = (await screen.findAllByText('上城区')).map((el) => el.closest('button')).filter((b): b is HTMLButtonElement => Boolean(b && b.querySelector('[data-city-primary]')));
+    expect(items.length).toBeGreaterThan(0);
+    fireEvent.click(items[0]);
     expect(onChange).toHaveBeenCalledWith('location', expect.objectContaining({
       name: '杭州 · 上城区',
       timezone: 'Asia/Shanghai',
@@ -312,4 +313,33 @@ it('QimenWorkspace 表单滚动层在 <lg 带 transform-none 且外壳无 backdr
   expect(shell.className).toContain('max-lg:[backdrop-filter:none]');
   unmount();
   useDestinyWorkspaceStore.getState().resetWorkspace('qimen');
+});
+
+
+it('QimenWorkspace 隐藏层 inert 正反双态：表单步表单层不带 inert、结果层带 inert；结果步反之（消 !== 变异）', async () => {
+  const { QimenWorkspace } = await import('./qimen-workspace');
+  const { useDestinyWorkspaceStore } = await import('@/stores/destiny-workspace-store');
+  const { act } = await import('@testing-library/react');
+  act(() => { useDestinyWorkspaceStore.setState((s) => ({ qimen: { ...s.qimen, step: 'form' } })); });
+  const { container, unmount } = render(<QimenWorkspace isActive={true} />);
+  const formLayer = container.querySelector('[data-testid="qimen-form-scroll"]') as HTMLElement;
+  expect(formLayer.getAttribute('aria-hidden')).toBe('false');
+  expect(formLayer.hasAttribute('inert')).toBe(false);
+
+  // 结果层：同父下另一个带 aria-hidden="true" 的兄弟滚动层
+  const parent = formLayer.parentElement!;
+  const resultLayer = Array.from(parent.children).find(
+    (el) => el !== formLayer && el.getAttribute('aria-hidden') === 'true'
+  ) as HTMLElement;
+  expect(resultLayer).toBeTruthy();
+  expect(resultLayer.hasAttribute('inert')).toBe(true);
+
+  act(() => { useDestinyWorkspaceStore.setState((s) => ({ qimen: { ...s.qimen, step: 'result' } })); });
+  expect(formLayer.getAttribute('aria-hidden')).toBe('true');
+  expect(formLayer.hasAttribute('inert')).toBe(true);
+  expect(resultLayer.getAttribute('aria-hidden')).toBe('false');
+  expect(resultLayer.hasAttribute('inert')).toBe(false);
+
+  act(() => { useDestinyWorkspaceStore.getState().resetWorkspace('qimen'); });
+  unmount();
 });

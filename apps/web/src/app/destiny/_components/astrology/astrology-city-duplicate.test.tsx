@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, fireEvent, cleanup, act } from '@testing-library/react';
-import { AstrologyFormStep2 } from './astrology-form-step2';
+import { AstrologyTimeCitySection } from './astrology-form-sections';
 import { createDefaultAstrologyFormData } from '../astrology-types';
 import { searchBirthplaces, searchBirthplacesForAstrology } from '@repo/shared';
 
@@ -15,7 +15,7 @@ describe('F7：星座区县级城市候选消歧与唯一 key', () => {
       location: { name: '', lat: null, lon: null, timezone: null },
     };
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    render(<AstrologyFormStep2 formData={form} fieldErrors={{}} disabled={false} onPatch={onPatch} />);
+    render(<AstrologyTimeCitySection formData={form} fieldErrors={{}} disabled={false} onPatch={onPatch} />);
 
     const input = document.querySelector('#astrology-city-input') as HTMLInputElement;
     fireEvent.focus(input);
@@ -55,4 +55,20 @@ describe('F6：拼音与港澳台别名可搜', () => {
       expect(searchBirthplacesForAstrology(q).length, q).toBeGreaterThan(0);
     }
   });
+});
+
+it('星座选中城市后 location.name 使用「北京 · 东城区」分隔展示（海外城市不硬拆），且不破坏 city 搜索', () => {
+  const onPatch = vi.fn();
+  const form = { ...createDefaultAstrologyFormData(), location: { name: '', lat: null, lon: null, timezone: null } };
+  render(<AstrologyTimeCitySection formData={form} fieldErrors={{}} disabled={false} onPatch={onPatch} />);
+  const input = document.querySelector('#astrology-city-input') as HTMLInputElement;
+  fireEvent.focus(input);
+  fireEvent.change(input, { target: { value: '东城区' } });
+  const btn = Array.from(document.querySelectorAll('button[role="option"]')).find((b) => (b.textContent || '').includes('东城'));
+  expect(btn).toBeTruthy();
+  fireEvent.mouseDown(btn!);
+  const patchArg = onPatch.mock.calls.find((args) => args[0] && args[0].location && args[0].location.lat !== null);
+  if (!patchArg) throw new Error('未捕获到选择城市的 location patch');
+  expect(patchArg[0].location.name).toContain(' · ');
+  expect(patchArg[0].location.name).not.toContain('北京市北京城区东城区');
 });

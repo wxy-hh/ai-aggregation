@@ -129,7 +129,7 @@ export function AstrologyWheelSection({
         </div>
 
         {/* 右列：等价文本清单与星体深度解构台（桌面端原位切换，彻底消除底部撑开与页面跳动） */}
-        <div className="mt-6 min-w-0 rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_16px_44px_-24px_rgba(30,41,82,0.25)] dark:border-white/[0.12] dark:bg-[#0D1226]/[0.88] dark:shadow-[0_20px_50px_-24px_rgba(0,0,0,0.85)] sm:p-5 xl:mt-0 xl:flex xl:min-h-[500px] xl:flex-col">
+        <div className={cn('mt-6 min-w-0 rounded-2xl border border-slate-200/80 bg-white/95 p-4 shadow-[0_16px_44px_-24px_rgba(30,41,82,0.25)] dark:border-white/[0.12] dark:bg-[#0D1226]/[0.88] dark:shadow-[0_20px_50px_-24px_rgba(0,0,0,0.85)] sm:p-5 xl:flex xl:flex-col', promoteToMainColumn ? 'form-scrollbar mt-0 max-h-[23rem] overflow-y-auto xl:min-h-0' : 'xl:mt-0 xl:min-h-[500px]')}>
           <AnimatePresence mode="wait" initial={false}>
             {selectedBody != null && findSignPlacement(chartFacts, selectedBody) != null ? (
               <motion.div

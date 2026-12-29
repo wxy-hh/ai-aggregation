@@ -8,7 +8,7 @@ import { MobileHeader } from './mobile-header';
 import { MobileBottomNav } from './mobile-bottom-nav';
 import { MobileAppDrawer } from './mobile-app-drawer';
 import { useAuth } from '@/hooks/use-auth';
-import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
+import { useDestinyChromeNight } from '@/hooks/use-page-effective-theme';
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -28,7 +28,7 @@ function readSidebarCollapsed(): boolean {
 export function AppLayout({ children }: AppLayoutProps) {
   const { status } = useAuth();
   const pathname = usePathname();
-  const pageTheme = usePageEffectiveTheme();
+  const chromeNight = useDestinyChromeNight();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
@@ -68,7 +68,7 @@ export function AppLayout({ children }: AppLayoutProps) {
 
   return (
     <div
-      className={pageTheme === 'night' ? 'flex min-h-screen flex-col bg-[#0C1128] transition-colors duration-500 lg:flex-row' : 'flex min-h-screen flex-col bg-[#F5F7FA] dark:bg-[#0A0B10] transition-colors duration-500 lg:flex-row'}
+      className={chromeNight ? 'flex min-h-screen flex-col bg-[#0C1128] transition-colors duration-500 lg:flex-row' : 'flex min-h-screen flex-col bg-[#F5F7FA] dark:bg-[#0A0B10] transition-colors duration-500 lg:flex-row'}
       style={{
         ['--app-global-nav-w' as string]: navWidth,
         // 移动端固定顶栏/底栏的让位尺寸：main 内边距与需确定视口高度的命理页面共用同一来源

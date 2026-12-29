@@ -234,7 +234,15 @@ export function DestinyShell({
           </div>
         </section>
 
-        <aside className="hidden min-h-0 w-[380px] shrink-0 lg:flex">
+        <aside
+          data-testid="destiny-right-rail"
+          aria-hidden={copilotOpen ? true : undefined}
+          inert={copilotOpen}
+          className={cn(
+            'hidden min-h-0 w-[380px] shrink-0 transition-opacity duration-200 lg:flex',
+            copilotOpen && 'invisible pointer-events-none opacity-0'
+          )}
+        >
           <GlassCard className="h-full w-full p-4">
             {displayReport ? (
               <ReportRightRail

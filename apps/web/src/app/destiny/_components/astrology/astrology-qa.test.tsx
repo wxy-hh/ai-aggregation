@@ -470,7 +470,7 @@ describe('星座内联问答定高内滚与停止生成（US-12）', () => {
     renderEntry();
     const input = await openConversation(user);
     const section = screen.getByTestId('astrology-qa-section');
-    expect(section.className).toContain('xl:h-[540px]');
+    expect(section.className).toContain('xl:h-[520px]');
     const log = screen.getByRole('log', { name: '问答消息' });
     expect(log.className).toContain('flex-1');
     expect(log.className).toContain('min-h-0');
@@ -496,5 +496,25 @@ describe('星座内联问答定高内滚与停止生成（US-12）', () => {
     expect(screen.getByRole('button', { name: '发送问题' })).toBeTruthy();
     expect(log.textContent).toContain('先深呼吸，把节奏放慢。');
     expect(log.textContent).not.toContain('星语问答思考中');
+  });
+});
+
+describe('星语问答 UI 报告收尾（A-U1 删重复扣费句、A-U2 多行宽松胶囊、C-3 共享输入坞）', () => {
+  it('空态说明不再出现第二次扣费提醒（正文只保留一次额度说明），引导胶囊允许多行且左右留足内边距', async () => {
+    const user = userEvent.setup();
+    renderEntry();
+    await openConversation(user);
+    const section = screen.getByTestId('astrology-qa-section');
+    // 空态不再追加「每次提问会消耗一次问答额度」，只保留入口/输入坞处一处计费说明
+    expect(section.textContent).not.toContain('每次提问会消耗一次问答额度');
+    expect(section.textContent).toContain('按账号额度计费');
+
+    const chips = screen.getAllByTestId('qa-guide-chip');
+    expect(chips.length).toBe(3);
+    for (const chip of chips) {
+      expect(chip.className).toContain('px-3');
+      expect(chip.className).toContain('leading-snug');
+      expect(chip.className).not.toContain('line-clamp-1');
+    }
   });
 });

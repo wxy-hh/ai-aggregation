@@ -64,9 +64,8 @@ export function CoreToneCard({
           <h2
             className={cn(
               'mt-2 break-words font-heading font-bold leading-[1.2] tracking-tight',
-              'text-[1.25rem] sm:text-[1.5rem] lg:text-[1.75rem]',
-              'bg-gradient-to-r from-blue-700 via-indigo-600 to-indigo-500 bg-clip-text text-transparent',
-              'dark:from-blue-300 dark:via-indigo-300 dark:to-indigo-400'
+              'text-xl sm:text-2xl',
+              'text-slate-900 dark:text-slate-100'
             )}
           >
             {display.primaryTitle}

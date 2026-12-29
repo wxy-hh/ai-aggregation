@@ -251,8 +251,8 @@ describe('BaziInputForm 提交提示与无障碍关联', () => {
   });
 });
 
-describe('BaziInputForm 步骤徽章开关（第③档 T3-4）', () => {
-  it('单页表单默认不渲染「1/2」徽章，显式 showStepBadge={true} 时才渲染', () => {
+describe('BaziInputForm 右上角「本地免费排盘」徽章（取代原 1/2 假步骤开关）', () => {
+  it('单页表单无论 showStepBadge 为何值均不再渲染「1/2」假徽章，显式 showStepBadge={true} 渲染「本地免费排盘」', () => {
     setupForm();
     expect(screen.queryByText('1/2')).not.toBeInTheDocument();
     cleanup();
@@ -269,10 +269,11 @@ describe('BaziInputForm 步骤徽章开关（第③档 T3-4）', () => {
         showStepBadge={true}
       />
     );
-    expect(screen.getByText('1/2')).toBeInTheDocument();
+    expect(screen.queryByText('1/2')).toBeNull();
+    expect(screen.getByTestId('bazi-local-badge')).toHaveTextContent('本地免费排盘');
   });
 
-  it('showStepBadge={false} 时不渲染「1/2」，出生时间说明包含「仅供参考」', () => {
+  it('showStepBadge={false} 时不渲染右上角徽章、绝不渲染「1/2」，出生时间说明包含「仅供参考」', () => {
     const base = createDefaultBaziFormData();
     render(
       <BaziInputForm
@@ -367,7 +368,7 @@ describe('农历闰月开关还原与城市回显（BUG-01 / BUG-10）', () => {
     fireEvent.click(cityTrigger);
     const input = screen.getByPlaceholderText(/输入城市或地区名称/);
     fireEvent.change(input, { target: { value: '东城区' } });
-    const candidate = await screen.findByText('北京 · 东城区', { selector: 'button span, button' });
+    const candidate = (await screen.findAllByText('东城区')).map((el) => el.closest('button')).find((b) => b && b.querySelector('[data-city-primary]'))!;
     fireEvent.click(candidate.closest('button')!);
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -414,5 +415,42 @@ describe('八字表单外壳去裁切/去套娃与移动端吸底提交（US-3�
     const root = container.firstElementChild as HTMLElement;
     expect(root.className).not.toContain('overflow-hidden');
     unmount();
+  });
+});
+
+describe('表单角标与闰月防误碰说明（C-1 / B-U5 / Z-U5）', () => {
+  it('默认显示「本地免费排盘」徽章，不再出现「1/2」假步骤徽章', () => {
+    render(<BaziInputForm value={createDefaultBaziFormData()} submitting={false} error={null} fieldErrors={{}} onChange={vi.fn()} onSubmit={vi.fn()} onReset={vi.fn()} />);
+    expect(screen.getByTestId('bazi-local-badge')).toHaveTextContent('本地免费排盘');
+    expect(screen.queryByText('1/2')).toBeNull();
+  });
+
+  it('闰月开关旁提供可点击的「?」说明按钮（热区 ≥44px），点击显示「仅农历含闰月的年份需要勾选」', () => {
+    // 2023 年农历二月后确有闰二月，开关会出现
+    setupForm({ calendarType: 'lunar', birthDate: { year: 2023, month: 2, day: 15, hour: 10, minute: 0 } as BaziFormData['birthDate'] });
+    const hintBtn = screen.queryByRole('button', { name: '闰月勾选说明' });
+    expect(hintBtn).not.toBeNull();
+    expect(hintBtn!.className).toContain('min-h-11');
+    fireEvent.click(hintBtn!);
+    expect(document.body.textContent).toContain('仅农历含闰月的年份需要勾选');
+  });
+});
+
+describe('城市候选下拉左右双列排版（B-U4）', () => {
+  it('候选列表主段末级区名居左加粗，上级城市居右浅灰小字（主段「东城区」、次段「北京」）', () => {
+    setupForm({ location: { name: '北京 · 东城区', lat: 39.928, lon: 116.416, timezone: 'Asia/Shanghai' } });
+    fireEvent.click(screen.getByLabelText('城市或地区'));
+    // 打开城市 Popover 并输入东城区关键词
+    const input = screen.getByPlaceholderText(/输入城市或地区名称/) || document.querySelector('input[placeholder*="城市"]');
+    fireEvent.click(input);
+    fireEvent.change(input, { target: { value: '北京市东城区' } });
+    const matches = screen.getAllByText('东城区').map((el) => el.closest('button')).filter(Boolean) as HTMLElement[];
+    const match = matches.find((m) => m.querySelector('[data-city-primary]')) || matches[0];
+    expect(match).toBeTruthy();
+    const primary = match!.querySelector('[data-city-primary]') as HTMLElement;
+    const secondary = match!.querySelector('[data-city-secondary]') as HTMLElement;
+    expect(primary?.textContent).toBe('东城区');
+    expect(secondary?.textContent).toBe('北京');
+    expect(secondary.className).toContain('text-xs');
   });
 });

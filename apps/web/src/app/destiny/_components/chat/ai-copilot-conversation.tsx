@@ -6,6 +6,7 @@ import { authFetch } from '@/lib/api/client';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { consumeChatResponse } from '@/lib/utils/chat-stream';
 import type { DestinyReport } from '../types';
+import { Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { ThinkingParticles } from './thinking-particles';
@@ -42,30 +43,55 @@ export type ExternalDraft = {
 const WELCOME_MESSAGE =
   '我是你的命理顾问。四柱、身强弱、用神与神煞已由算法确定，你可以直接追问某方面运势、某步大运或具体年份怎么安排。';
 
+function buildSummaryLine(genderLabel: string, pillarsText: string): string {
+  const g = genderLabel.trim() ? genderLabel.trim() : '八字';
+  const p = pillarsText.trim() ? pillarsText.trim() : '待补充';
+  return `盘面摘要：${g}；四柱：${p}`;
+}
+
 export function buildCopilotContext(report: DestinyReport) {
-  const pillars = report.pillars.map((p) => `${p.label}:${p.stem}${p.branch}`).join('，');
-  const elements = report.elements.map((e) => `${e.label}${e.value}`).join('，');
+  const pillars = report.pillars
+    .map((p) => `${p.label || ''}:${(p.stem || '').trim()}${(p.branch || '').trim()}`.replace(/:$/, ''))
+    .filter((s) => Boolean(s.replace(/^.*?[:：]/, '').trim()))
+    .join('，');
+  const elements = report.elements
+    .map((e) => `${e.label || ''}${String(e.value || '')}`.trim())
+    .filter((s) => s.length > 0)
+    .join('，');
   const lifeDimensions = report.lifeDimensions?.length
-    ? report.lifeDimensions.map((item) => `${item.label}${item.level === 'strong' ? '较强' : item.level === 'caution' ? '需留意' : '平稳'}`).join('，')
+    ? report.lifeDimensions
+        .map((item) => {
+          const name = (item.label || '').trim();
+          if (!name) return '';
+          const levelText = item.level === 'strong' ? '较强' : item.level === 'caution' ? '需留意' : '平稳';
+          return `${name}${levelText}`;
+        })
+        .filter(Boolean)
+        .join('，')
     : '';
   const tenGodDomains = report.tenGodDomains?.length
-    ? report.tenGodDomains.map((item) => `${item.label}${item.value}`).join('，')
+    ? report.tenGodDomains
+        .map((item) => {
+          const name = (item.label || '').trim();
+          return name ? `${name}${String(item.value || '')}` : '';
+        })
+        .filter(Boolean)
+        .join('，')
     : '';
-  // 去掉句末句号再统一拼接，避免片段自带句号叠成「。。」，并用中文自然段名替代机器键名
+  // 去掉句末句号再统一拼接，避免片段自带句号叠成「。。」；空白片段不拼前缀避免产生空「亮点总结：」
   const trimEndDot = (s: string) => s.trim().replace(/。+$/u, '');
-  const highlightSegments = report.lifeDimensionHighlights
-    ? [
-        `亮点总结：${trimEndDot(report.lifeDimensionHighlights.strength)}`,
-        `留意提醒：${trimEndDot(report.lifeDimensionHighlights.caution)}`,
-      ]
-    : [];
+  const strengthRaw = report.lifeDimensionHighlights ? report.lifeDimensionHighlights.strength : '';
+  const cautionRaw = report.lifeDimensionHighlights ? report.lifeDimensionHighlights.caution : '';
+  const strengthText = strengthRaw ? trimEndDot(strengthRaw) : '';
+  const cautionText = cautionRaw ? trimEndDot(cautionRaw) : '';
 
   return [
-    `盘面摘要：${report.profile.genderLabel}；四柱：${pillars}`,
+    buildSummaryLine(report.profile.genderLabel, pillars),
     lifeDimensions ? `人生五维：${lifeDimensions}` : '',
     tenGodDomains ? `十神五域：${tenGodDomains}` : '',
     elements ? `五行能量：${elements}` : '',
-    ...highlightSegments,
+    strengthText ? `亮点总结：${strengthText}` : '',
+    cautionText ? `留意提醒：${cautionText}` : '',
   ]
     .filter(Boolean)
     .join('；');
@@ -127,6 +153,8 @@ export function AICoPilotConversation({
     });
   };
   const sendingRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const streamedAnswerRef = useRef('');
   const messagesRef = useRef<Msg[]>(messages);
   const listRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -280,9 +308,12 @@ export function AICoPilotConversation({
             ...(focus.module ? { focusModule: focus.module } : {}),
           };
 
+      const controller = new AbortController();
+      abortRef.current = controller;
       const response = await authFetch('/api/destiny/copilot', {
         method: 'POST',
         body: JSON.stringify(requestBody),
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -291,9 +322,11 @@ export function AICoPilotConversation({
       }
 
       let streamedAnswer = '';
+      streamedAnswerRef.current = '';
       await consumeChatResponse(response, {
         onChunk: (chunk) => {
           streamedAnswer += chunk;
+          streamedAnswerRef.current = streamedAnswer;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === thinkingMsg.id
@@ -330,6 +363,17 @@ export function AICoPilotConversation({
         externalDraftRef.current = null;
       }
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        // 用户主动停止：保留已生成文字并结束本轮，不覆盖成失败文案
+        const partial = streamedAnswerRef.current.trim();
+        setMessages((prev) => prev.map((m) =>
+          m.id === thinkingMsg.id
+            ? { ...m, content: partial, displayedContent: partial, status: 'complete' }
+            : m
+        ));
+        if (!partial) setMessages((prev) => prev.filter((m) => m.id !== thinkingMsg.id));
+        return;
+      }
       const message = err instanceof Error ? err.message : '追问失败，请稍后重试';
       setError(message);
       setMessages((prev) =>
@@ -345,6 +389,7 @@ export function AICoPilotConversation({
         )
       );
     } finally {
+      if (abortRef.current) abortRef.current = null;
       setSending(false);
       sendingRef.current = false;
       scrollToBottom();
@@ -353,6 +398,7 @@ export function AICoPilotConversation({
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
       if (typingTimerRef.current) {
         clearTimeout(typingTimerRef.current);
       }
@@ -421,6 +467,7 @@ export function AICoPilotConversation({
       </div>
 
       <div className="shrink-0 border-t border-slate-200/60 bg-white p-3 sm:p-4 dark:border-white/10 dark:bg-slate-950">
+        <p className="mb-2 text-[11px] text-day-muted dark:text-night-faint">对话仅保留在当前页面 · 每次提问按账号额度计费</p>
         {error ? (
           <div className="mb-2 text-[11px] sm:text-xs leading-relaxed text-red-500 break-words">{error}</div>
         ) : null}
@@ -471,19 +518,31 @@ export function AICoPilotConversation({
               }
             }}
           />
-          <Button
-            type="button"
-            onClick={() => void sendQuestion()}
-            disabled={!canSend || sending}
-            className={cn(
-              'mb-1 h-11 sm:h-9 shrink-0 rounded-full px-4',
-              'bg-gradient-to-r from-[#4969E9] to-[#7B8FFF] text-sm font-bold text-white',
-              'shadow-[0_6px_16px_rgba(93,124,250,0.28)]',
-              'hover:brightness-[1.03] active:scale-[0.98] disabled:opacity-50'
-            )}
-          >
-            {sending ? '发送中' : '发送'}
-          </Button>
+          {sending ? (
+            <button
+              type="button"
+              aria-label="停止生成"
+              onClick={() => abortRef.current?.abort()}
+              className="mb-1 inline-flex min-h-11 h-11 shrink-0 items-center gap-1.5 rounded-full border border-slate-300 bg-slate-100 px-4 text-sm font-semibold text-slate-800 hover:bg-slate-200 dark:border-white/20 dark:bg-white/10 dark:text-white"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" aria-hidden />
+              <span>停止生成</span>
+            </button>
+          ) : (
+            <Button
+              type="button"
+              onClick={() => void sendQuestion()}
+              disabled={!canSend}
+              className={cn(
+                'mb-1 h-11 min-h-11 shrink-0 rounded-full px-4',
+                'bg-gradient-to-r from-[#4969E9] to-[#7B8FFF] text-sm font-bold text-white',
+                'shadow-[0_6px_16px_rgba(93,124,250,0.28)]',
+                'hover:brightness-[1.03] active:scale-[0.98] disabled:opacity-50'
+              )}
+            >
+              发送
+            </Button>
+          )}
         </div>
       </div>
     </div>

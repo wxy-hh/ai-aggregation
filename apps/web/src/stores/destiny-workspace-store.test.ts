@@ -127,3 +127,24 @@ describe('destiny-workspace-store 星座寰宇具名 action（单次 JSON 原子
     expect(illegalPatch.entryView).toBe('loading');
   });
 });
+
+
+describe('默认工作区缓存初始布尔值（防默认态翻转回归）', () => {
+  it('reset 后 bazi / ziwei / qimen 默认缓存的 hasResult、blockingLoading、compatActive 均为 false，hasResult 类型为布尔', () => {
+    const store = useDestinyWorkspaceStore.getState();
+    store.resetWorkspace('bazi');
+    store.resetWorkspace('ziwei');
+    store.resetWorkspace('qimen');
+    const s = useDestinyWorkspaceStore.getState();
+    expect(s.bazi.hasResult).toBe(false);
+    expect(s.bazi.blockingLoading).toBe(false);
+    expect(s.bazi.streaming).toBe(false);
+    expect(s.bazi.compatActive).toBe(false);
+    expect(s.ziwei.hasResult).toBe(false);
+    expect(s.ziwei.blockingLoading).toBe(false);
+    expect(s.ziwei.compatActive).toBe(false);
+    expect(s.qimen.hasResult).toBe(false);
+    expect(s.qimen.blockingLoading).toBe(false);
+    expect(s.qimen.compatActive).toBe(false);
+  });
+});

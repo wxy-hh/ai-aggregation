@@ -217,3 +217,54 @@ it('stance.label 为空字符串时主标题回退原 chartTitle（?? 与 || 差
   render(<QimenAnalysisResult baseResult={baseResult} sections={sections} error="上游异常详情" errorKind="unknown" onBackToForm={() => {}} onRetry={() => {}} />);
   expect(screen.getByText('上游异常详情')).toBeTruthy();
 });
+
+describe('奇门首屏节气标题、白话定调首卡与预填胶囊（Q-U3 / C-2）', () => {
+  it('偏顺+冬至盘名显示「冬至 · 顺势推进之局」，首卡展示 chartSummary 正文，点胶囊传 initialDraft 而非自动发送 question', () => {
+    const onAsk = vi.fn();
+    const baseWithTerm = {
+      ...baseResult,
+      chartTitle: '冬至 上元 阳遁1局',
+      stance: { ...baseResult.stance, label: '偏顺' as typeof baseResult.stance.label },
+    };
+    render(
+      <QimenAnalysisResult
+        baseResult={baseWithTerm}
+        sections={{ ...sections, chartSummary: '本地算出的白话盘局核心结论正文。' }}
+        onAsk={onAsk}
+        onBackToForm={vi.fn()} error={null} onRetry={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('冬至 · 顺势推进之局');
+    expect(screen.getByTestId('qimen-copilot-summary').textContent).toBe('本地算出的白话盘局核心结论正文。');
+    const chips = screen.getAllByTestId('qimen-quick-chip');
+    expect(chips.length).toBe(3);
+    fireEvent.click(chips[0]);
+    expect(onAsk).toHaveBeenCalledTimes(1);
+    expect(onAsk.mock.calls[0][0]).toHaveProperty('initialDraft');
+    expect(onAsk.mock.calls[0][0].question).toBeUndefined();
+  });
+
+  it('无节气词（或空 label 回退原盘名）时不额外拼节气前缀；校准明细提取只取「北京标准时」段时刻不误抓换日 23:00', () => {
+    const baseNoTerm = { ...baseResult, chartTitle: '自定义无节气盘名', stance: { ...baseResult.stance, label: '未知' as unknown as typeof baseResult.stance.label } };
+    const metaWithBad = {
+      ...baseResult.chartMeta,
+      trueSolarTime: '21:18',
+      timeCorrectionSummary: '北京标准时不可用（缺分钟）；子初 23:00 换日',
+    };
+    const withBad = { ...baseNoTerm, chartMeta: metaWithBad };
+    const view = render(<QimenAnalysisResult baseResult={withBad} sections={sections} onAsk={vi.fn()} onBackToForm={vi.fn()} error={null} onRetry={vi.fn()} />);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('自定义无节气盘名');
+    expect(screen.getByTestId('solar-time-short-hint').textContent).not.toContain('23:00');
+    view.unmount();
+
+    render(
+      <QimenAnalysisResult
+        baseResult={{ ...baseNoTerm, chartMeta: { ...metaWithBad, timeCorrectionSummary: '北京标准时 2026年12月28日 21:18；修正后 21:16；子初 23:00 换日' } }}
+        sections={sections}
+        onAsk={vi.fn()}
+        onBackToForm={vi.fn()} error={null} onRetry={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('solar-time-short-hint').textContent).toContain('北京时间 21:18 · 已按出生地校准');
+  });
+});

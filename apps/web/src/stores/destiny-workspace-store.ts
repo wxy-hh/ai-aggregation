@@ -161,7 +161,6 @@ export type AstrologyWorkspaceCache = BaseWorkspaceCache<
   /** 入口视图：首页、两步表单或加载仪式 */
   entryView: 'home' | 'form' | 'loading';
   /** 两步表单当前步骤 */
-  formStep: 1 | 2;
   /** 单次 JSON 返回的星盘事实；null = 在途或未完成 */
   chartFacts: AstrologyChartFacts | null;
   /** 规则分析层结果（与 chartFacts 同源同次产出） */
@@ -298,7 +297,6 @@ function createDefaultAstrologyWorkspaceCache(): AstrologyWorkspaceCache {
     hasResult: false,
     lastView: 'form',
     entryView: 'home',
-    formStep: 1,
     chartFacts: null,
     analysis: null,
     interpretation: createIdleAstrologyInterpretation(),

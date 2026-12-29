@@ -953,3 +953,28 @@
     box-shadow: 0 0 0 2px var(--zw-gold-a40);
   }
 }
+
+/* 折叠头统一：open/hover 背景、行高与 chevron 位置与邻近折叠项完全一致（Z-U3） */
+.zw-detail > summary {
+  min-height: 2.75rem;
+  border-radius: 0.5rem;
+}
+.zw-detail[open] > summary {
+  background: var(--zw-surface-2);
+}
+
+/* 入夜态四化印章提亮（Z-U4）：深底下禄绿 / 忌红文字与边框提亮，对比度 ≥4.5:1 */
+.ziwei-night-root .zw-seal-lu,
+.zw-dialog.zw-night .zw-seal-lu,
+.ziwei-night .zw-seal-lu {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(110, 231, 183, 0.42);
+}
+.ziwei-night-root .zw-seal-ji,
+.zw-dialog.zw-night .zw-seal-ji,
+.ziwei-night .zw-seal-ji {
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.12);
+  border-color: rgba(253, 164, 175, 0.42);
+}

@@ -3,8 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { MessageCircleQuestion, Send, Square, X } from 'lucide-react';
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
+import { MessageCircleQuestion } from 'lucide-react';
+import { DestinyCopilotDrawer, CopilotComposer } from './destiny-copilot-drawer';
 import { authFetch } from '@/lib/api/client';
 import type { BaziFormData } from '@/app/destiny/_components/bazi-types';
 import { mapFormToBaziRequest } from '@/app/destiny/_components/bazi-mappers';
@@ -227,32 +227,24 @@ export function ZiweiFollowUpDrawer({
   // 卸载时中止在途请求，避免继续消费上游流
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        showClose={false}
-        contentAnimation="none"
-        data-testid="ziwei-follow-up-drawer"
-        className="zw-dialog flex w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 p-0 lg:w-[560px] max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:!top-auto max-lg:h-[85dvh] max-lg:max-h-[85dvh] max-lg:rounded-t-[28px] max-lg:rounded-b-none max-lg:border-t max-lg:pb-[env(safe-area-inset-bottom)] lg:fixed lg:inset-y-0 lg:left-auto lg:right-0 lg:h-full lg:rounded-none lg:border-l lg:border-t-0"
-      >
-        <div className="flex items-start justify-between gap-3 border-b border-[color:var(--zw-border-subtle)] px-4 py-4">
-          <div>
-            <DialogTitle className="text-sm font-bold text-[color:var(--zw-text-1)]">紫微命理顾问追问</DialogTitle>
-            <DialogDescription className="mt-1 text-xs text-[color:var(--zw-text-3)]">
-              已结合你的紫微命盘作答 · 对话仅保留在当前页面，最多记最近 10 轮
-            </DialogDescription>
-          </div>
-          <button
-            type="button"
-            aria-label="关闭紫微追问抽屉"
-            onClick={() => onOpenChange(false)}
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[color:var(--zw-text-3)] hover:bg-[color:var(--zw-surface-3)]"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+  const contextBadges: string[] = [];
+  if (formData.gender === 'male') contextBadges.push('乾造（男命）');
+  if (formData.gender === 'female') contextBadges.push('坤造（女命）');
+  if (formData.birthDate) contextBadges.push(`出生 ${formData.birthDate}`);
 
-        <div className="flex flex-wrap gap-2 border-b border-[color:var(--zw-border-subtle)] px-4 py-3">
+  return (
+    <DestinyCopilotDrawer
+      open={open}
+      onOpenChange={onOpenChange}
+      tone="ziwei"
+      testId="ziwei-follow-up-drawer"
+      closeLabel="关闭紫微追问抽屉"
+      title="紫微命理顾问追问"
+      subtitle="已结合你的紫微命盘作答 · 对话仅保留在当前页面，最多记最近 10 轮"
+      contextSummary={`已带入：${formData.name ? `${formData.name} · ` : ''}出生时间已校准`}
+      contextBadges={contextBadges}
+      toolbar={
+        <div className="flex flex-wrap gap-2">
           {presets.map((p) => (
             <button
               key={p.key}
@@ -266,12 +258,25 @@ export function ZiweiFollowUpDrawer({
             </button>
           ))}
         </div>
-
+      }
+      footer={
+        <CopilotComposer
+          value={input}
+          onChange={setInput}
+          onSubmit={() => void sendQuestion(input)}
+          streaming={sending}
+          onStop={() => abortRef.current?.abort()}
+          inputLabel="输入紫微追问问题"
+          placeholder="输入你的问题（1000 字以内）"
+          inputClassName="border-[color:var(--zw-border-subtle)] bg-[color:var(--zw-surface-3)] text-[color:var(--zw-text-1)] placeholder:text-[color:var(--zw-text-4)] focus:border-[color:var(--zw-violet-a50)]"
+        />
+      }
+    >
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4" aria-live="polite">
           {messages.length === 0 && (
             <div className="rounded-2xl bg-[color:var(--zw-surface-3)] p-4 text-xs leading-relaxed text-[color:var(--zw-text-3)]">
               你可以直接点上方问题快速开始，也可以在下方输入你想问的问题。在结果页的宫位卡或流年卡上点「追问」，会自动带上对应宫位的星曜信息。
-            </div>
+        </div>
           )}
           {messages.map((m) => {
             const badge = m.role === 'user' ? focusLabel(m.focus) : null;
@@ -325,38 +330,8 @@ export function ZiweiFollowUpDrawer({
             );
           })}
           {error && <p role="alert" className="zw-text-danger text-xs">{error}</p>}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void sendQuestion(input);
-          }}
-          className="flex items-end gap-2 border-t border-[color:var(--zw-border-subtle)] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
-        >
-          <textarea
-            aria-label="输入紫微追问问题"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder="输入你的问题（1000 字以内）"
-            maxLength={1000}
-            rows={2}
-            className="min-h-[44px] flex-1 resize-none rounded-xl border border-[color:var(--zw-border-subtle)] bg-[color:var(--zw-surface-3)] px-3 py-2.5 text-base text-[color:var(--zw-text-1)] outline-none lg:text-sm placeholder:text-[color:var(--zw-text-4)] focus:border-[color:var(--zw-violet-a50)]"
-          />
-          {sending ? (
-            <button type="button" aria-label="停止生成" onClick={() => abortRef.current?.abort()} className="zw-gold-btn">
-              <Square className="mr-1 h-4 w-4 fill-current" />
-              <span>停止生成</span>
-            </button>
-          ) : (
-            <button type="submit" disabled={!input.trim()} className="zw-gold-btn disabled:opacity-50">
-              <Send className="mr-1 h-4 w-4" />
-              <span>发送</span>
-            </button>
-          )}
-        </form>
-      </DialogContent>
-    </Dialog>
+    </div>
+    </DestinyCopilotDrawer>
   );
 }
 

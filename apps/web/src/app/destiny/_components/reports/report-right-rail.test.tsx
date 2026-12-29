@@ -50,3 +50,17 @@ describe('流年时间轴「今年」胶囊排版（US-7）', () => {
     expect(badge.className).toContain('whitespace-nowrap');
   });
 });
+
+describe('右栏流年标题两行结构（B-U2）', () => {
+  it('流年第一行年份 tabular-nums、第二行完整主题标题，「今年」胶囊 shrink-0 不折竖排', () => {
+    render(<ReportRightRail report={{ ...report, timeline: [{ year: 2026, title: '岁运同行：输出表达见功夫', summary: 's', detail: { opportunities: [], risks: [], actions: [] } }] }} onAskModule={vi.fn()} onAskYear={vi.fn()} onOpenCopilot={vi.fn()} />);
+    const block = screen.getAllByTestId('timeline-year-title')[0];
+    expect(block).toBeTruthy();
+    const paras = block.querySelectorAll('p');
+    expect(paras.length).toBe(2);
+    expect(paras[0].textContent).toBe('2026 年');
+    expect(paras[0].className).toContain('tabular-nums');
+    expect(paras[1].textContent).toBe('岁运同行：输出表达见功夫');
+    expect(screen.getByText('今年').className).toContain('shrink-0');
+  });
+});

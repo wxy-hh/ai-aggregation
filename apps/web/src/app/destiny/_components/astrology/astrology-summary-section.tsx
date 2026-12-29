@@ -124,6 +124,8 @@ export type AstrologySummarySectionProps = {
   reduceMotion: boolean | null;
   onLocateBody: (body: PlanetBody | null) => void;
   onLocateModule: (id: ModuleId) => void;
+  /** 插入在「护照 + 主轴金句」之后、「大三要素/核心要素」之前的额外内容（无宫位档用来放紧凑星盘） */
+  afterHeadline?: React.ReactNode;
 };
 
 export function AstrologySummarySection({
@@ -134,6 +136,7 @@ export function AstrologySummarySection({
   reduceMotion,
   onLocateBody,
   onLocateModule,
+  afterHeadline,
 }: AstrologySummarySectionProps) {
   const headlineReading = interpretation?.headline ?? null;
   const fullHeadline = headlineReading?.text ?? '';
@@ -242,6 +245,8 @@ export function AstrologySummarySection({
           <HeadlineSkeleton />
         </section>
       )}
+
+      {afterHeadline}
 
       {/* ── 3. 大三要素（时间未知切「核心要素」，只展示区间内稳定要素） ── */}
       <section className={withHouses ? "mt-12" : "mt-6"} aria-label={withHouses ? '大三要素' : '核心要素'}>

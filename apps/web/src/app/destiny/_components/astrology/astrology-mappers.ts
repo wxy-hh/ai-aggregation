@@ -115,10 +115,12 @@ export function validateAstrologyStep2(formData: AstrologyFormData): Partial<Rec
       const hour = Number(formData.birthTime.hour);
       const minute = Number(formData.birthTime.minute);
       if (Number.isInteger(hour) && Number.isInteger(minute) && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+        // 口径对齐 ADR-0095 第 4 条：夏令时回拨重复时刻默认按第一次出现换算，仅拨快不存在的时刻拦截提交
+        const effectiveDisambiguation: 'first' | 'second' = formData.localTimeDisambiguation === 'second' ? 'second' : 'first';
         const res = resolveLocalWallTime(
           { ...formData.birthDate!, hour, minute },
           formData.location.timezone,
-          { disambiguation: formData.localTimeDisambiguation || 'first' }
+          { disambiguation: effectiveDisambiguation }
         );
         if (res.nonexistent) {
           errors.birthTime = '该时刻因夏令时拨快而不存在，请核对或改选其他时间';

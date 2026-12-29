@@ -113,9 +113,8 @@ export function DecadeFortuneCard({
               {hasAiInsights ? <AiExclusiveBadge /> : null}
             </div>
             {onAskDecadeFortune && activeDecade ? (
-              <Button
+              <button
                 type="button"
-                size="sm"
                 aria-label="追问当前大运"
                 onClick={() =>
                   onAskDecadeFortune({
@@ -124,16 +123,11 @@ export function DecadeFortuneCard({
                     endAge: activeDecade.endAge,
                   })
                 }
-                className={cn(
-                  'shrink-0 min-h-8 h-8 gap-1 rounded-full px-2.5 text-[10px] font-bold sm:min-h-9 sm:h-9 sm:px-3 sm:text-[11px]',
-                  'bg-gradient-to-r from-[#4969E9] to-[#7B8FFF] text-white',
-                  'shadow-[0_4px_12px_rgba(93,124,250,0.24)] hover:brightness-[1.03]',
-                  'focus-visible:ring-2 focus-visible:ring-[#5D7CFA]/30'
-                )}
+                className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs font-semibold text-indigo-600 hover:underline focus-visible:outline-none dark:text-indigo-300"
               >
-                <Sparkles className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" aria-hidden />
+                <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="hidden sm:inline">追问当前大运</span>
-              </Button>
+              </button>
             ) : null}
           </div>
           {insightsPending && !hasAiInsights ? (
@@ -190,7 +184,7 @@ export function DecadeFortuneCard({
                       'relative flex-1 rounded-t-md transition-all duration-200',
                       'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA]/30 dark:focus-visible:ring-[#5D7CFA]/50',
                       isActive
-                        ? 'bg-[#5D7CFA] dark:bg-[#5D7CFA] shadow-[0_2px_8px_rgba(93,124,250,0.35)]'
+                        ? 'bg-[#5D7CFA] dark:bg-[#5D7CFA] outline outline-2 outline-offset-0 outline-[#5D7CFA] shadow-[0_2px_8px_rgba(93,124,250,0.35)]'
                         : isPast
                           ? 'bg-slate-300/60 dark:bg-slate-600/40 hover:bg-[#5D7CFA]/30 dark:hover:bg-[#5D7CFA]/20'
                           : 'bg-slate-200 dark:bg-slate-700/50 hover:bg-[#5D7CFA]/30 dark:hover:bg-[#5D7CFA]/20'
@@ -262,15 +256,9 @@ export function DecadeFortuneCard({
                   </div>
 
                   {onAskDecadeFortune ? (
-                    <Button
+                    <button
                       type="button"
-                      size="sm"
-                      className={cn(
-                        'mt-2 h-8 min-h-8 w-full gap-1 rounded-lg px-2.5 text-[11px] font-semibold',
-                        'bg-[#5D7CFA]/10 text-[#4969E9] shadow-none',
-                        'ring-1 ring-inset ring-[#5D7CFA]/25',
-                        'hover:bg-[#5D7CFA]/[0.16] hover:brightness-100 dark:bg-[#5D7CFA]/[0.18] dark:text-[#9BADFF] dark:ring-[#5D7CFA]/30 dark:hover:bg-[#5D7CFA]/[0.26]'
-                      )}
+                      className="mt-1 inline-flex min-h-11 w-full items-center gap-1 text-left text-xs font-semibold text-indigo-600 hover:underline focus-visible:outline-none dark:text-indigo-300"
                       onClick={() => {
                         setOpenDecadeIndex(null);
                         onAskDecadeFortune({
@@ -280,9 +268,9 @@ export function DecadeFortuneCard({
                         });
                       }}
                     >
-                      <Sparkles className="h-3 w-3 shrink-0 opacity-80" aria-hidden />
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden />
                       追问这一步大运
-                    </Button>
+                    </button>
                   ) : null}
                 </PopoverContent>
               </Popover>
@@ -294,6 +282,9 @@ export function DecadeFortuneCard({
                 )}
               >
                 {decade.name}
+              </span>
+              <span data-testid="decade-start-age" className="text-center text-[10px] sm:text-[11px] tabular-nums leading-tight text-slate-500 dark:text-slate-400">
+                {decade.startAge}岁
               </span>
               </div>
             );

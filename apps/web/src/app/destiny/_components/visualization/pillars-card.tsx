@@ -208,12 +208,12 @@ export function PillarsCard({
               <div className="text-[10px] sm:text-xs font-bold text-slate-400 dark:text-slate-500">{pillar.label}</div>
               <div className="mt-1.5 sm:mt-2 flex items-center justify-between gap-2">
                 <div
-                  className={cn('text-[1.4rem] font-black tracking-tight sm:text-3xl', style.text)}
+                  className={cn('font-song text-[1.4rem] font-black tracking-tight sm:text-3xl', style.text)}
                 >
                   {pillar.stem}
                 </div>
                 <div
-                  className={cn('text-[1.4rem] font-black tracking-tight sm:text-3xl', style.text)}
+                  className={cn('font-song text-[1.4rem] font-black tracking-tight sm:text-3xl', style.text)}
                 >
                   {pillar.branch}
                 </div>

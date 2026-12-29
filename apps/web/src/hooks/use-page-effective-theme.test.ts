@@ -88,3 +88,78 @@ describe('usePageEffectiveTheme 外层框架跟随页面有效主题（D5）', (
     }
   });
 });
+
+describe('useDestinyChromeNight 紫微与星座共用外层框架入夜判定（F-3 收口）', () => {
+  beforeEach(() => {
+    window.history.replaceState({}, '', '/destiny?tab=astrology');
+    useDestinyWorkspaceStore.setState({ activeModule: 'astrology' });
+    useDestinyWorkspaceStore.setState((s) => ({ astrology: { ...s.astrology, step: 'result', entryView: 'form', error: null } }));
+    useSettingsStore.setState({ resolvedTheme: 'light' });
+    useZiweiThemeStore.setState({ pref: null });
+  });
+
+  afterEach(async () => {
+    const { useAstrologyNightThemeStore } = await import('@/stores/astrology-night-theme-store');
+    useAstrologyNightThemeStore.setState({ pref: null });
+    useDestinyWorkspaceStore.setState({ activeModule: null });
+    useSettingsStore.setState({ resolvedTheme: 'light' });
+  });
+
+  it('星座结果步全局亮且未手动夜幕时 chrome 不入夜，手动夜幕时 chrome 入夜', async () => {
+    const { useDestinyChromeNight } = await import('./use-page-effective-theme');
+    const { useAstrologyNightThemeStore } = await import('@/stores/astrology-night-theme-store');
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(false);
+
+    useAstrologyNightThemeStore.setState({ pref: 'night' });
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(true);
+
+    useAstrologyNightThemeStore.setState({ pref: 'day' });
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(false);
+  });
+
+  it('星座遵循全局暗下恒夜幕契约：全局 dark 即使用户 pref=day chrome 也入夜', async () => {
+    const { useDestinyChromeNight } = await import('./use-page-effective-theme');
+    const { useAstrologyNightThemeStore } = await import('@/stores/astrology-night-theme-store');
+    useSettingsStore.setState({ resolvedTheme: 'dark' });
+    useAstrologyNightThemeStore.setState({ pref: 'day' });
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(true);
+  });
+
+  it('星座处于表单步（非结果、非带错误的 loading）时 chrome 不入夜；紫微切至白昼时 chrome 也不入夜', async () => {
+    const { useDestinyChromeNight } = await import('./use-page-effective-theme');
+    const { useAstrologyNightThemeStore } = await import('@/stores/astrology-night-theme-store');
+    useSettingsStore.setState({ resolvedTheme: 'dark' });
+    useAstrologyNightThemeStore.setState({ pref: 'night' });
+    useDestinyWorkspaceStore.setState((s) => ({ astrology: { ...s.astrology, step: 'form', entryView: 'form' } }));
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(false);
+
+    useDestinyWorkspaceStore.setState((s) => ({ astrology: { ...s.astrology, step: 'form', entryView: 'loading', error: '网络异常' } }));
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(true);
+
+    window.history.replaceState({}, '', '/destiny?tab=ziwei');
+    useDestinyWorkspaceStore.setState((s) => ({
+      activeModule: 'ziwei',
+      ziwei: { ...s.ziwei, step: 'result' },
+    }));
+    useZiweiThemeStore.setState({ pref: 'day' });
+    expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(false);
+  });
+});
+
+it('星座 result 步（entryView 非 loading、error 为 null）且全局暗色时 chrome 入夜（验证 step===result 的 || 左支独立成立）', async () => {
+  const { useDestinyChromeNight } = await import('./use-page-effective-theme');
+  window.history.replaceState({}, '', '/destiny?tab=astrology');
+  useDestinyWorkspaceStore.setState({ activeModule: 'astrology' });
+  useDestinyWorkspaceStore.setState((s) => ({ astrology: { ...s.astrology, step: 'result', entryView: 'form', error: null } }));
+  useSettingsStore.setState({ resolvedTheme: 'dark' });
+  expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(true);
+});
+
+it('星座 step=form、entryView=form 但 error 非空（表单内残留上次失败提示）时不入夜（验证 loading && Boolean(error) 必须双真）', async () => {
+  const { useDestinyChromeNight } = await import('./use-page-effective-theme');
+  window.history.replaceState({}, '', '/destiny?tab=astrology');
+  useDestinyWorkspaceStore.setState({ activeModule: 'astrology' });
+  useDestinyWorkspaceStore.setState((s) => ({ astrology: { ...s.astrology, step: 'form', entryView: 'form', error: '上次排盘超时' } }));
+  useSettingsStore.setState({ resolvedTheme: 'dark' });
+  expect(renderHook(() => useDestinyChromeNight()).result.current).toBe(false);
+});

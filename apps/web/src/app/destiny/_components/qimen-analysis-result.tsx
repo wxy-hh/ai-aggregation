@@ -99,7 +99,7 @@ const META_INFO_TONE_MAP: Record<
       'border-cyan-200/70 bg-gradient-to-br from-cyan-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(6,182,212,0.28)] dark:border-cyan-500/25 dark:from-cyan-950/55 dark:to-slate-900/65',
     title: 'text-cyan-950 dark:text-cyan-50',
     hint: 'text-cyan-800/75 dark:text-cyan-200/75',
-    iconColor: '#0891b2',
+    iconColor: 'currentColor',
   },
   layout: {
     card: 'border-emerald-200/60 dark:border-emerald-700/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-emerald-50/[0.48] dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-emerald-950/[0.28] hover:border-emerald-300/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(16,185,129,0.22),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -108,7 +108,7 @@ const META_INFO_TONE_MAP: Record<
       'border-emerald-200/70 bg-gradient-to-br from-emerald-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(16,185,129,0.24)] dark:border-emerald-500/25 dark:from-emerald-950/55 dark:to-slate-900/65',
     title: 'text-emerald-950 dark:text-emerald-50',
     hint: 'text-emerald-800/75 dark:text-emerald-200/75',
-    iconColor: '#059669',
+    iconColor: 'currentColor',
   },
   stems: {
     card: 'border-slate-300/70 dark:border-slate-600/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-slate-100/45 dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-slate-800/40 hover:border-slate-400/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(71,85,105,0.16),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -116,8 +116,8 @@ const META_INFO_TONE_MAP: Record<
     iconShell:
       'border-slate-200/80 bg-gradient-to-br from-slate-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(100,116,139,0.18)] dark:border-slate-500/25 dark:from-slate-800/55 dark:to-slate-900/65',
     title: 'text-slate-900 dark:text-slate-50',
-    hint: 'text-slate-600 dark:text-slate-400',
-    iconColor: '#64748b',
+    hint: 'text-day-muted dark:text-night-muted',
+    iconColor: 'currentColor',
   },
   leaders: {
     card: 'border-amber-200/60 dark:border-amber-700/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-amber-50/50 dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-amber-950/30 hover:border-amber-300/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(245,158,11,0.24),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -126,7 +126,7 @@ const META_INFO_TONE_MAP: Record<
       'border-amber-200/70 bg-gradient-to-br from-amber-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(245,158,11,0.28)] dark:border-amber-500/25 dark:from-amber-950/55 dark:to-slate-900/65',
     title: 'text-amber-950 dark:text-amber-50',
     hint: 'text-amber-800/75 dark:text-amber-200/75',
-    iconColor: '#d97706',
+    iconColor: 'currentColor',
   },
   void: {
     card: 'border-rose-200/55 dark:border-rose-700/[0.28] bg-gradient-to-br from-white/[0.92] via-white/70 to-rose-50/[0.42] dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-rose-950/[0.26] hover:border-rose-300/65 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(244,63,94,0.2),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -135,7 +135,7 @@ const META_INFO_TONE_MAP: Record<
       'border-rose-200/70 bg-gradient-to-br from-rose-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(244,63,94,0.22)] dark:border-rose-500/[0.22] dark:from-rose-950/50 dark:to-slate-900/65',
     title: 'text-rose-900 dark:text-rose-100',
     hint: 'text-rose-700/80 dark:text-rose-300/80',
-    iconColor: '#e11d48',
+    iconColor: 'currentColor',
   },
   horse: {
     card: 'border-violet-200/60 dark:border-violet-700/30 bg-gradient-to-br from-white/[0.92] via-white/70 to-violet-50/[0.48] dark:from-slate-900/[0.92] dark:via-slate-900/75 dark:to-violet-950/[0.28] hover:border-violet-300/70 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_14px_24px_-10px_rgba(139,92,246,0.22),0_4px_10px_-2px_rgba(15,23,42,0.04)]',
@@ -144,15 +144,25 @@ const META_INFO_TONE_MAP: Record<
       'border-violet-200/70 bg-gradient-to-br from-violet-50/95 to-white/85 shadow-[inset_0_1px_0_rgba(255,255,255,0.65),0_6px_16px_-6px_rgba(139,92,246,0.26)] dark:border-violet-500/25 dark:from-violet-950/55 dark:to-slate-900/65',
     title: 'text-violet-950 dark:text-violet-50',
     hint: 'text-violet-800/75 dark:text-violet-200/75',
-    iconColor: '#7c3aed',
+    iconColor: 'currentColor',
   },
 };
 
 /** 从 timeCorrectionSummary 提取「北京标准时 HH:mm」一行短注（完整明细由折叠区展示） */
 function formatSolarShortHint(summary: string): string {
-  const bj = summary.match(/北京标准时.*?([0-2]\d:[0-5]\d)/);
-  if (bj) return `北京时间 ${bj[1]} · 已按出生地校准`;
+  const segments = summary.split(/[；;。]/);
+  const seg = segments.find((s) => s.includes('北京标准时')) || '';
+  const timeMatch = seg.match(/(?:^|[^\d])([01]\d|2[0-3]):([0-5]\d)(?!\d)/);
+  if (timeMatch) return `北京时间 ${timeMatch[1]}:${timeMatch[2]} · 已按出生地校准`;
   return '已按出生地经度与夏令时口径校准';
+}
+
+/** 从「冬至 下元 阳遁4局」类盘名取节气词，拼「冬至 · 顺势推进之局」；无节气词时回退白话定调 */
+function buildQimenSeasonHeadline(chartTitle: string | undefined, stanceTitle: string): string {
+  const first = (chartTitle || '').trim().split(/\s+/)[0] || '';
+  const terms = ['立春','雨水','惊蛰','春分','清明','谷雨','立夏','小满','芒种','夏至','小暑','大暑','立秋','处暑','白露','秋分','寒露','霜降','立冬','小雪','大雪','冬至','小寒','大寒'];
+  if (!stanceTitle || stanceTitle === chartTitle || !terms.includes(first)) return stanceTitle;
+  return `${first} · ${stanceTitle}`;
 }
 
 function MetaInfoCard({
@@ -215,7 +225,7 @@ function MetaInfoCard({
             tone.iconShell
           )}
         >
-          <Icon className="h-[19px] w-[19px]" style={{ color: tone.iconColor }} strokeWidth={2.25} />
+          <Icon className="h-[19px] w-[19px] text-indigo-600 dark:text-indigo-300" strokeWidth={2.25} />
         </div>
         <div className="min-w-0 flex-1">
           <div className={cn('text-sm font-semibold leading-snug line-clamp-2', tone.title)}>{title}</div>
@@ -447,7 +457,7 @@ const WUXING_PALACE_PALETTE: Record<string, PalaceCellTone> = {
     godChip:
       'border-slate-200/70 bg-slate-50/[0.88] text-slate-700 dark:border-slate-500/[0.28] dark:bg-slate-800/50 dark:text-slate-300',
     dirChip:
-      'border-slate-200/50 bg-white/[0.78] text-slate-600/90 dark:border-slate-600/[0.28] dark:bg-slate-900/55 dark:text-slate-400/90',
+      'border-slate-200/50 bg-white/[0.78] text-slate-600/90 dark:border-slate-600/[0.28] dark:bg-slate-900/55 dark:text-night-muted',
     activeRing: 'ring-1 ring-slate-500/50 shadow-[0_0_0_1px_rgba(100,116,139,0.2)]',
   },
   水: {
@@ -935,7 +945,7 @@ function QimenPalaceDetailPanel({
           <button
             type="button"
             onClick={() => onAsk({ focusPalace: cell.luoshu, focusPalaceName: isCenter ? '坤二宫（中五寄宫）' : cell.palace })}
-            className="inline-flex min-h-11 items-center gap-1 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-3.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/30 dark:bg-indigo-950/40 dark:text-indigo-300"
+            className="inline-flex min-h-11 items-center gap-1 rounded-md px-1 text-xs font-semibold text-indigo-600 hover:underline focus-visible:outline-none dark:text-indigo-300"
           >
             追问此宫
           </button>
@@ -1679,7 +1689,8 @@ export function QimenAnalysisResult({
     偏阻: '守稳待时之局',
   };
   const stanceLabel = baseResult?.stance?.label || '';
-  const headlineTitle = (stanceLabel ? stanceTitleMap[stanceLabel] : undefined) || baseResult?.chartTitle || '奇门遁甲排盘生成中';
+  const baseStanceTitle = (stanceLabel ? stanceTitleMap[stanceLabel] : undefined) || baseResult?.chartTitle || '奇门遁甲排盘生成中';
+  const headlineTitle = buildQimenSeasonHeadline(baseResult?.chartTitle, baseStanceTitle);
 
   if (error && !baseResult && errorKind !== 'validation') {
     return (
@@ -1788,9 +1799,12 @@ export function QimenAnalysisResult({
             <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div>
                 <p className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {baseResult?.stance ? `本局态势：${baseResult.stance.label} · ${headlineTitle}` : '结合本局做具体决策权衡'}
+                  {baseResult?.stance ? `本局态势：${baseResult.stance.label} · 白话定调` : '结合本局做具体决策权衡'}
                 </p>
-                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">补充你的背景、时间节点与备选方案，向 AI 一事一断追问。</p>
+                {summary ? (
+                  <p data-testid="qimen-copilot-summary" className="mt-1.5 max-w-3xl text-sm leading-relaxed text-slate-700 dark:text-slate-200">{summary}</p>
+                ) : null}
+                <p className="mt-1.5 text-xs text-day-muted dark:text-night-muted">点下方小问题带入你的背景，或直接补充备选方案后发送（发送才按次计费）。</p>
               </div>
               <Button
                 type="button"
@@ -1811,7 +1825,7 @@ export function QimenAnalysisResult({
                   key={chip.label}
                   type="button"
                   data-testid="qimen-quick-chip"
-                  onClick={() => onAsk({ question: chip.question })}
+                  onClick={() => onAsk({ initialDraft: chip.question })}
                   className="min-h-[44px] rounded-full border border-indigo-200/80 bg-white/85 px-3.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-500/30 dark:bg-slate-900/60 dark:text-indigo-300"
                 >
                   {chip.label}

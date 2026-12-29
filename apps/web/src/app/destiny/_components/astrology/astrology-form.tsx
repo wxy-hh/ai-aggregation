@@ -1,32 +1,28 @@
 'use client';
 
 /**
- * astrology-form.tsx —— 两步出生资料表单容器（设计文档 §6.3，04 工单）
+ * astrology-form.tsx —— 星座单屏出生资料表单（ADR-0095 批次 2：两步合并为单屏）
  *
- * 职责：工作区 store 读写、两步状态机（横滑 250ms、返回保留已填内容）、
- * 右侧（移动端为上方）成品星盘预览——填完阳历日期后太阳节点滑向真实星座位置、
- * 「你将获得」价值摘要、sticky 底部操作位（预留安全区，不是第二条底部导航）。
- * 提交链路（02 工单起接真实报告流）：内联校验 → astrologySession.submit（唯一真值接缝，请求体为表单同形数据）
- * → 真值在途期间进入仪式等待室（chartFacts 置 null）→ chart-facts 帧到达即写入 chartFacts 并落统一历史。
- * 预览盘为同步链路（引用 sample-chart.ts 的真实计算域冻结示例盘），与提交真值两回事。
+ * 职责：
+ * - 一屏展示出生日期（含昵称、太阳星座预览、关注主题）与出生时间/城市全部字段，无 formStep 跳步；
+ * - 唯一主按钮「绘制我的星盘」统一触发日期 + 时间精度 + 城市校验，失败按首错顺序滚动并聚焦；
+ * - 右侧（移动端为上方紧凑条）示例星盘预览随已填日期滑动太阳位置（其余星体为示例状态）；
+ * - 移动端主按钮吸底避开全局底部导航并适配安全区，桌面为正常流内 CTA（避免被玻璃壳 backdrop-filter 劫持）。
  */
 
 import { useEffect, useMemo, useRef } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ArrowRight, ChevronLeft, Grid3x3, Sparkles, SunMoon, Waypoints } from 'lucide-react';
+import { ChevronLeft, Grid3x3, Sparkles, SunMoon, Waypoints } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import { cn } from '@/lib/utils';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { SAMPLE_CHART_ACCURATE } from '@/lib/astrology/sample-chart';
 import { astrologySession } from '@/lib/astrology/chart-request';
 import { approximateSunLongitude, approximateSunSign } from '@/lib/astrology/solar-longitude';
 import { DestinyPageScaffold } from '../layout/destiny-page-scaffold';
 import { AstrologyChartWheel, ZODIAC_CN } from './astrology-chart-wheel';
-import { ASTROLOGY_CTA_GRADIENT_CLASS, AstrologyCtaButton } from './astrology-cta-button';
+import { AstrologyCtaButton } from './astrology-cta-button';
 import { AstrologyWheel } from './astrology-wheel';
 import { AstrologyStarfield } from './astrology-starfield';
-import { AstrologyFormStep1 } from './astrology-form-step1';
-import { AstrologyFormStep2 } from './astrology-form-step2';
+import { AstrologyBirthDateSection, AstrologyTimeCitySection } from './astrology-form-sections';
 import {
   isValidBirthDate,
   validateAstrologyStep1,
@@ -34,37 +30,65 @@ import {
 } from './astrology-mappers';
 import type { AstrologyFormData } from '../astrology-types';
 
-/* ---------- 「你将获得」价值摘要（§6.3：大三要素 / 十二宫位 / 相位关系） ---------- */
-
 const DELIVERABLES = [
   { icon: SunMoon, title: '大三要素解读', text: '太阳、月亮与上升的性格底色' },
   { icon: Grid3x3, title: '十二宫位', text: '人生各领域的位置分布' },
   { icon: Waypoints, title: '相位关系', text: '星体之间的互动模式' },
 ] as const;
 
-/* ---------- 表单容器 ---------- */
+/** 校验失败时按首错优先级滚动并聚焦对应控件（date → birthTime → approximateSlot → location） */
+function focusFirstAstrologyError(
+  errors: Partial<Record<keyof AstrologyFormData, string>>,
+  root: HTMLElement
+): void {
+  const selectors: Array<{ key: keyof AstrologyFormData; selector: string }> = [
+    { key: 'birthDate', selector: '#astrology-birth-year' },
+    { key: 'birthTime', selector: '#astrology-birth-hour' },
+    { key: 'approximateSlot', selector: '[role="radiogroup"][aria-label="大约时段"] [role="radio"][aria-checked="true"], [role="radiogroup"][aria-label="大约时段"] [role="radio"]' },
+    { key: 'location', selector: '#astrology-city-input' },
+  ];
+  for (const item of selectors) {
+    if (errors[item.key]) {
+      const target = root.querySelector<HTMLElement>(item.selector);
+      if (target) {
+        target.scrollIntoView({ block: 'center', behavior: 'auto' });
+        target.focus();
+      }
+      return;
+    }
+  }
+}
 
 export function AstrologyForm() {
-  const reduceMotion = useReducedMotion();
-  const { formData, formStep, fieldErrors, blockingLoading, setWorkspaceState } =
+  const { formData, fieldErrors, blockingLoading, setWorkspaceState } =
     useDestinyWorkspaceStore(
       useShallow((s) => ({
         formData: s.astrology.formData,
-        formStep: s.astrology.formStep,
         fieldErrors: s.astrology.fieldErrors,
         blockingLoading: s.astrology.blockingLoading,
         setWorkspaceState: s.setWorkspaceState,
       }))
     );
+  const rootRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<symbol | null>(null);
+
+  useEffect(() => {
+    if (pendingFocusRef.current === null) return;
+    pendingFocusRef.current = null;
+    const container = rootRef.current;
+    if (container) focusFirstAstrologyError(fieldErrors, container);
+  }, [fieldErrors]);
 
   /** 预览盘：真实计算域冻结示例盘（sample-chart.ts）；日期合法后太阳节点经 planetOverrides 滑向真实星座 */
   const sampleFacts = SAMPLE_CHART_ACCURATE;
   const dateReady = isValidBirthDate(formData.birthDate);
   const sunOverride = useMemo(
-    () => (dateReady ? { sun: approximateSunLongitude(formData.birthDate!) } : undefined),
+    () => (dateReady ? { sun: approximateSunLongitude(formData.birthDate as { year: number; month: number; day: number }) } : undefined),
     [dateReady, formData.birthDate]
   );
-  const sunSignName = dateReady ? ZODIAC_CN[approximateSunSign(formData.birthDate!)] : null;
+  const sunSignName = formData.birthDate
+    ? (dateReady ? ZODIAC_CN[approximateSunSign(formData.birthDate)] : null)
+    : null;
 
   /** 修改字段时同步清除该字段的内联错误（修正后红色平滑过渡回平台蓝） */
   const patch = (p: Partial<AstrologyFormData>) => {
@@ -83,41 +107,20 @@ export function AstrologyForm() {
     });
   };
 
-  /** 步骤方向：决定横滑进出方向（前进右进左出，后退反之） */
-  const prevStepRef = useRef(formStep);
-  const direction = formStep >= prevStepRef.current ? 1 : -1;
-  useEffect(() => {
-    prevStepRef.current = formStep;
-  }, [formStep]);
-
-  const stepTransition = reduceMotion
-    ? { duration: 0.01 }
-    : { duration: 0.25, ease: [0.32, 0.72, 0, 1] as const };
-
-  /** 第一步「继续」：校验日期，通过才进入时间校准台 */
-  const goNext = () => {
-    const errors = validateAstrologyStep1(formData);
-    if (Object.keys(errors).length > 0) {
-      setWorkspaceState('astrology', { fieldErrors: errors });
-      return;
-    }
-    setWorkspaceState('astrology', { formStep: 2, fieldErrors: {} });
-  };
-
-  /** 第二步「绘制我的星盘」：双步合并校验 → 真实报告流接缝（请求体即表单数据，服务端按同一口径换算档案）
-   *  重算必重播：提交时 step 显式落回 form，工作区分发才不会停在结果页跳过仪式 */
+  /** 单屏唯一提交：合并日期与时间/城市校验，通过后进入真实排盘与仪式链路 */
   const submit = () => {
-    const step1Errors = validateAstrologyStep1(formData);
-    const errors = { ...step1Errors, ...validateAstrologyStep2(formData) };
+    const errors: Partial<Record<string, string>> = {
+      ...validateAstrologyStep1(formData),
+      ...validateAstrologyStep2(formData),
+    };
     if (Object.keys(errors).length > 0) {
+      pendingFocusRef.current = Symbol('focus-first-error');
       setWorkspaceState('astrology', {
-        fieldErrors: errors,
-        formStep: Object.keys(step1Errors).length > 0 ? 1 : 2,
+        fieldErrors: errors as Partial<Record<keyof AstrologyFormData, string>>,
+        step: 'form',
       });
       return;
     }
-
-    // 提交即开启会话：由深模块自闭环工作区 loading 状态、真值落地、历史记录与失败恢复
     void astrologySession.submit(formData).catch(() => {});
   };
 
@@ -125,38 +128,63 @@ export function AstrologyForm() {
     astrologySession.abort('返回首页');
     setWorkspaceState('astrology', { entryView: 'home' });
   };
-  const backToStep1 = () => setWorkspaceState('astrology', { formStep: 1, fieldErrors: {} });
 
   return (
     <DestinyPageScaffold withNavOffset tone="cosmos">
       <AstrologyStarfield />
 
-      <div className="relative z-10 h-full min-h-0 overflow-y-auto custom-scrollbar">
-        {/* 移动端命运页根容器随内容撑高、文档级滚动：底部预留固定操作位的高度，避免表单末尾被遮住 */}
-        <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-4 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-6 xl:pb-0">
-          {/* 顶部：返回链 + 模块标注 */}
+      <div ref={rootRef} className="relative z-10 h-full min-h-0 overflow-y-auto form-scrollbar">
+        <div className="mx-auto flex min-h-full w-full max-w-6xl flex-col px-5 pt-4 pb-[calc(7.5rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-6 lg:pb-10">
+          {/* 顶部：返回链 + 本地免费标注 */}
           <header className="flex items-center justify-between">
             <button
               type="button"
-              onClick={formStep === 1 ? backToHome : backToStep1}
+              onClick={backToHome}
               className="-ml-2 flex min-h-11 items-center gap-1 rounded-lg px-2 text-sm font-medium text-slate-500 transition-colors hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent dark:text-night-muted dark:hover:text-indigo-200"
             >
               <ChevronLeft className="h-4 w-4" strokeWidth={2} />
-              {formStep === 1 ? '星座寰宇' : '上一步'}
+              星座寰宇
             </button>
+            <span className="rounded-full border border-indigo-200/80 bg-white/80 px-3 py-1 text-xs font-semibold text-indigo-600 dark:border-white/10 dark:bg-white/[0.06] dark:text-indigo-200">
+              本地免费排盘
+            </span>
           </header>
 
-          <div className="mt-4 grid flex-1 gap-8 sm:mt-6 xl:grid-cols-[1.02fr_0.98fr] xl:gap-12">
+          <div className="mt-4 grid flex-1 items-start gap-8 sm:mt-6 xl:grid-cols-[1.15fr_0.85fr] xl:gap-10">
+            {/* 单屏表单卡：左列出生日期，右列出生时间与城市 */}
+            <section className="min-w-0 rounded-[28px] border border-white/60 bg-white/85 p-5 shadow-[0_24px_64px_-24px_rgba(30,41,82,0.25)] dark:border-white/10 dark:bg-[#0D1226]/[0.92] sm:p-7">
+              <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-[1.7rem]">
+                填写出生资料
+              </h1>
+              <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-night-muted">
+                输入公历生日、出生时间与城市，本地排出你的本命星盘
+              </p>
+
+              <div className="mt-6 grid items-start gap-7 lg:grid-cols-2">
+                <div>
+                  <h2 className="mb-4 text-xs font-semibold uppercase tracking-wide text-day-muted dark:text-night-muted">
+                    你的出生日期
+                  </h2>
+                  <AstrologyBirthDateSection formData={formData} fieldErrors={fieldErrors} disabled={blockingLoading} onPatch={patch} />
+                </div>
+                <div>
+                  <h2 className="mb-4 text-xs font-semibold uppercase tracking-wide text-day-muted dark:text-night-muted">
+                    出生时间与城市
+                  </h2>
+                  <AstrologyTimeCitySection formData={formData} fieldErrors={fieldErrors} disabled={blockingLoading} onPatch={patch} />
+                </div>
+              </div>
+            </section>
+
             {/* 视觉区：移动端在上（紧凑横条），桌面右列 sticky 持续展示 */}
             <aside className="order-first xl:order-last xl:self-start xl:sticky xl:top-6">
-              {/* 移动端紧凑横条：小轮 + 价值摘要（小轮加盘面底衬，深色下不消融） */}
-              <div className="flex items-center gap-4 rounded-2xl border border-white/60 bg-white/60 px-4 py-3 backdrop-blur-md backdrop-saturate-150 dark:border-white/10 dark:bg-white/[0.04] xl:hidden">
+              <div className="flex items-center gap-4 rounded-2xl border border-white/60 bg-white/60 px-4 py-3 dark:border-white/10 dark:bg-white/[0.04] xl:hidden">
                 <div className="w-20 shrink-0 rounded-full bg-white/85 p-1 ring-1 ring-indigo-200/60 dark:bg-white/[0.07] dark:ring-indigo-300/20">
                   <AstrologyChartWheel facts={sampleFacts} planetOverrides={sunOverride} />
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                    {sunSignName ? `太阳已滑入${sunSignName}` : '示例星盘'}
+                    {sunSignName ? `太阳在${sunSignName} · 预览示例盘` : '示例星盘预览'}
                   </p>
                   <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500 dark:text-night-muted">
                     {sunSignName ? '其余星体为示例状态' : '填完日期后太阳将滑向你的星座'}
@@ -167,20 +195,15 @@ export function AstrologyForm() {
                 </div>
               </div>
 
-              {/* 桌面端：悬浮大轮 + 诚实说明 + 价值摘要卡 */}
               <div className="hidden xl:block">
-                <div className="relative mx-auto w-full max-w-[25rem]">
+                <div className="relative mx-auto w-full max-w-[22rem]">
                   <div aria-hidden className="absolute inset-[6%] rounded-full bg-indigo-400/10 blur-2xl dark:bg-indigo-500/15" />
-                  {/* 预览即所得：与结果页同一座深模块「星渊」3D 星盘（纯展示，不可点选）；
-                      WebGL 探测、按需分包、归一化兜底阴影与 store 激活态已完全内收深模块 */}
                   <AstrologyWheel
                     facts={sampleFacts}
                     planetOverrides={sunOverride}
                     className="relative"
                   />
                 </div>
-                {/* relative z-10：3D 舞台的磨砂表圈是 -inset-[5.5%]（外溢约 22px），会洗掉盘下的说明文字，
-                    且轮盘容器是定位元素、在绘制顺序上高于后方的静态文本，不抬升就会被弧线压住 */}
                 <p className="relative z-10 mt-3 text-center text-xs leading-relaxed text-slate-500 dark:text-night-muted">
                   {sunSignName ? (
                     <>
@@ -192,11 +215,11 @@ export function AstrologyForm() {
                   )}
                 </p>
 
-                <div className="mt-5 rounded-2xl border border-slate-200/80 bg-white/70 p-5 shadow-sm backdrop-blur-md backdrop-saturate-150 dark:border-white/10 dark:bg-[#0B1026]/75">
+                <div className="mt-5 rounded-2xl border border-slate-200/80 bg-white/70 p-5 shadow-sm dark:border-white/10 dark:bg-[#0B1026]/75">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-bold tracking-wider text-slate-700 dark:text-slate-200">天象档案待解构清单</p>
+                    <p className="text-xs font-bold tracking-wider text-slate-700 dark:text-slate-200">你将获得的星盘报告</p>
                     <span className="rounded-full border border-indigo-200/80 bg-indigo-50/80 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:border-indigo-400/20 dark:bg-indigo-400/10 dark:text-indigo-300">
-                      三维命理真值
+                      本地即时生成
                     </span>
                   </div>
                   <ul className="mt-3.5 space-y-3">
@@ -215,142 +238,31 @@ export function AstrologyForm() {
                 </div>
               </div>
             </aside>
-
-            {/* 表单卡：高对比实体卡，像被星图照亮的档案页 */}
-            <section className="h-fit rounded-[28px] border border-white/60 bg-white/80 p-6 shadow-[0_24px_64px_-24px_rgba(30,41,82,0.25)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/10 dark:bg-[#0D1226]/[0.88] dark:shadow-[0_24px_64px_-24px_rgba(2,6,23,0.8)] sm:p-8">
-              {/* 天体星轨双轴校准轨 */}
-              <div className="mb-7">
-                <div className="flex items-center justify-between gap-2 pb-3">
-                  <div className="flex items-center gap-2">
-                                        <span
-                      data-testid="astrology-step-indicator-1"
-                      className={cn(
-                        'h-2 w-5 rounded-full transition-all duration-300',
-                        formStep === 1 ? ASTROLOGY_CTA_GRADIENT_CLASS : 'bg-emerald-500/45'
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        'text-xs font-semibold tracking-wide transition-colors duration-200',
-                        formStep === 1
-                          ? 'text-slate-900 dark:text-white'
-                          : 'text-day-muted dark:text-night-muted'
-                      )}
-                    >
-                      出生日期
-                    </span>
-                  </div>
-
-                  {/* 刻度连接轴线 */}
-                  <div className="relative mx-1 h-0.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-white/10" aria-hidden>
-                    <div
-                      className={cn(
-                        'h-full transition-all duration-500',
-                        ASTROLOGY_CTA_GRADIENT_CLASS,
-                        formStep === 1 ? 'w-1/2' : 'w-full'
-                      )}
-                    />
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                                        <span
-                      data-testid="astrology-step-indicator-2"
-                      className={cn(
-                        'h-2 w-5 rounded-full transition-all duration-300',
-                        formStep === 2 ? ASTROLOGY_CTA_GRADIENT_CLASS : 'bg-slate-200 dark:bg-white/15'
-                      )}
-                    />
-                    <span
-                      className={cn(
-                        'text-xs font-semibold tracking-wide transition-colors duration-200',
-                        formStep === 2
-                          ? 'text-slate-900 dark:text-white'
-                          : 'text-day-muted dark:text-night-muted'
-                      )}
-                    >
-                      时间与城市
-                    </span>
-                  </div>
-                </div>
-
-                <h1 className="mt-2 font-heading text-2xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-3xl">
-                  {formStep === 1 ? '你的出生日期' : '出生时间与城市'}
-                </h1>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-night-muted">
-                  {formStep === 1 ? '选择公历出生的年、月、日，本地确定太阳落座' : '填写出生时刻与出生城市，校准上升星座与宫位'}
-                </p>
-              </div>
-
-              {/* 步骤横滑切换（返回保留已填内容：数据在 store，组件只负责呈现） */}
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.div
-                  key={formStep}
-                  initial={{ opacity: 0, x: 40 * direction }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -40 * direction }}
-                  transition={stepTransition}
-                >
-                  {formStep === 1 ? (
-                    <AstrologyFormStep1 formData={formData} fieldErrors={fieldErrors} disabled={blockingLoading} onPatch={patch} />
-                  ) : (
-                    <AstrologyFormStep2 formData={formData} fieldErrors={fieldErrors} disabled={blockingLoading} onPatch={patch} />
-                  )}
-                </motion.div>
-              </AnimatePresence>
-            </section>
           </div>
 
-          {/* 主操作位：移动端 fixed 抬升避开全局底部导航（移动端命运页为文档级滚动，sticky 无效）；
-              桌面端在内部滚动容器内 sticky 贴底。预留安全区，不是第二条底部导航 */}
-          <div className="fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 px-5 pb-2 pt-2 sm:px-8 xl:sticky xl:inset-x-auto xl:bottom-0 xl:mt-8 xl:px-0 xl:pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
-            <div data-testid="astrology-submit-bar" className="flex max-w-md items-center gap-3 rounded-2xl border border-slate-200/80 bg-white/90 p-3 shadow-[0_-8px_32px_-8px_rgba(15,23,42,0.12)] backdrop-blur-xl backdrop-saturate-150 dark:border-white/10 dark:bg-[#0B1024]/[0.88] dark:shadow-[0_-12px_40px_-16px_rgba(2,6,23,0.8)] max-xl:max-w-none">
-              {formStep === 2 && (
-                <button
-                  type="button"
-                  onClick={backToStep1}
-                  disabled={blockingLoading}
-                  className="flex min-h-12 shrink-0 items-center justify-center rounded-full px-5 text-sm font-medium text-slate-500 transition-colors hover:text-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:opacity-50 dark:text-night-muted dark:hover:text-indigo-200"
-                >
-                  返回上一步
-                </button>
-              )}
-              {/* 完全未知档：主按钮旁标注，提交仍可用（§6.3 表单即时反馈） */}
-              {formStep === 2 && formData.timePrecision === 'unknown' && (
-                <span className="hidden shrink-0 text-xs text-day-muted dark:text-night-faint sm:block">
+          {/* 主操作位：移动端 fixed 抬升避开全局底部导航；lg 起恢复流内右对齐，避免玻璃壳劫持 fixed */}
+          <div className="fixed inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-20 px-5 pb-2 pt-2 sm:px-8 lg:static lg:mt-6 lg:px-0 lg:pb-2">
+            <div data-testid="astrology-submit-bar" className="flex max-w-md items-center gap-3 rounded-2xl border border-slate-200/80 bg-white/95 p-3 shadow-[0_-8px_32px_-8px_rgba(15,23,42,0.12)] lg:ml-auto lg:max-w-lg dark:border-white/10 dark:bg-[#0B1024]/95">
+              {formData.timePrecision === 'unknown' && (
+                <span className="shrink-0 text-xs text-day-muted dark:text-night-faint">
                   将生成无宫位本命盘
                 </span>
               )}
               <AstrologyCtaButton
                 size="lg"
-                onClick={formStep === 1 ? goNext : submit}
+                onClick={submit}
                 disabled={blockingLoading}
-                className="group flex-1 hover:shadow-[0_16px_40px_-8px_rgba(109,93,246,0.6)] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-0"
+                className="group h-12 min-h-12 flex-1 hover:shadow-[0_16px_40px_-8px_rgba(109,93,246,0.6)] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-0"
               >
-                {/* 星光扫过（纯装饰；减少动态时隐藏） */}
                 <span
                   aria-hidden
                   className="pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/30 to-transparent motion-reduce:hidden"
                   style={{ animation: 'acw-cta-shine 3.8s ease-in-out 0.6s infinite' }}
                 />
-                {formStep === 1 ? (
-                  <>
-                    继续
-                    <ArrowRight className="h-[18px] w-[18px] transition-transform duration-200 group-hover:translate-x-0.5" strokeWidth={2.2} />
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-[18px] w-[18px]" strokeWidth={2} />
-                    绘制我的星盘
-                  </>
-                )}
+                <Sparkles className="h-[18px] w-[18px]" strokeWidth={2} />
+                绘制我的星盘
               </AstrologyCtaButton>
             </div>
-            {/* 移动端未知档标注（空间不足时放到条下） */}
-            {formStep === 2 && formData.timePrecision === 'unknown' && (
-              <p className="mt-2 text-center text-xs text-day-muted dark:text-night-faint sm:hidden">
-                将生成无宫位本命盘
-              </p>
-            )}
           </div>
         </div>
       </div>

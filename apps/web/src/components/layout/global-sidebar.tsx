@@ -18,8 +18,7 @@ import { cn } from '@/lib/utils';
 import { ThemeToggle } from '../theme/theme-toggle';
 import { useAuthStore } from '@/stores/auth-store';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
-import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
+import { useDestinyChromeNight } from '@/hooks/use-page-effective-theme';
 import { SidebarAppLogo } from '@/components/layout/sidebar-app-logo';
 import type { DestinyModuleKey } from '@/app/destiny/_components/layout/left-nav';
 
@@ -135,14 +134,7 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
   const storeActiveModule = useDestinyWorkspaceStore((s) => s.activeModule);
   const setActiveModule = useDestinyWorkspaceStore((s) => s.setActiveModule);
 
-  const pageTheme = usePageEffectiveTheme();
-
-  const astrologyNightScene = useDestinyWorkspaceStore(
-    (s) =>
-      s.astrology.step === 'result' ||
-      (s.astrology.entryView === 'loading' && Boolean(s.astrology.error))
-  );
-  const astrologyNightResolved = useAstrologyNightResolved();
+  const night = useDestinyChromeNight();
 
   const displayName = user?.name?.trim() || '个人中心';
   const avatarSrc = user?.avatar?.trim() || null;
@@ -155,12 +147,6 @@ export function GlobalSidebar({ collapsed = false, onToggleCollapse }: GlobalSid
   const currentDestinyModule: DestinyModuleKey =
     storeActiveModule ?? tabFromUrl ?? 'bazi';
 
-  const night =
-    (pageTheme === 'night') ||
-    (isDestinyRoute &&
-      currentDestinyModule === 'astrology' &&
-      astrologyNightScene &&
-      astrologyNightResolved === 'night');
 
   return (
     <aside

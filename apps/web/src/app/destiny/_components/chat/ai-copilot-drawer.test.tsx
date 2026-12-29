@@ -43,8 +43,9 @@ describe('八字追问抽屉摘要折叠与底部抽屉形态（US-4 / US-5）',
     expect(drawer.className).toContain('max-lg:!top-auto');
     expect(drawer.className).toContain('lg:right-0');
     expect(drawer.className).toContain('bg-white/95');
+    expect(drawer.className).toContain('lg:right-0');
 
-    const overlayBtn = document.querySelector('button[aria-label="关闭追问面板"]') as HTMLElement;
+    const overlayBtn = document.querySelector('.bg-slate-950\\/50.backdrop-blur-md') as HTMLElement;
     expect(overlayBtn.className).toContain('bg-slate-950/50');
     expect(overlayBtn.className).toContain('backdrop-blur-md');
 
@@ -64,4 +65,48 @@ describe('八字追问抽屉摘要折叠与底部抽屉形态（US-4 / US-5）',
     expect(screen.queryByRole('button', { name: /详情/ })).toBeNull();
     expect(document.body.textContent).toContain('已结合当前报告');
   });
+});
+
+
+describe('八字抽屉上下文 badge 胶囊列表（共享壳集成）', () => {
+  it('有报告时展开详情显示性别与四柱 badge 胶囊，无 report.pillars 字段/空柱不误拼空 badge；聚焦大运时含聚焦 badge', () => {
+    const rep = {
+      profile: { genderLabel: '乾造' },
+      pillars: [{ label: '年柱', stem: '辛', branch: '巳' }, { label: '空柱', stem: '', branch: '' }],
+      elements: [],
+    } as unknown as DestinyReport;
+    render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={rep} focusDecade={{ decadeName: '己丑', label: '己丑大运' } as never} />);
+    fireEvent.click(screen.getByRole('button', { name: /详情/ }));
+    const list = screen.getByTestId('copilot-context-badges');
+    expect(list.textContent).toContain('乾造');
+    expect(list.textContent).toContain('年柱 辛巳');
+    expect(list.textContent).not.toContain('空柱');
+    expect(list.textContent).toContain('己丑大运');
+    expect(screen.getByTestId('copilot-brief-summary').textContent).toContain('已带入：');
+  });
+
+  it('合盘上下文时展示关系类型与关心标签 badge；无关系类型字段时不拼「关系类型：undefined」', async () => {
+    cleanup();
+    render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={null} compatConfig={{ relationType: '', focusTags: ['婚姻', ' '], selfBirth: { name: '甲', gender: 'male', calendarType: 'solar', birthDate: { year: 1990, month: 1, day: 1 }, birthTime: { hour: '8', minute: '0' }, location: { name: '北京', lat: 39.9, lon: 116.4 } }, partnerBirth: { name: '乙', gender: 'female', calendarType: 'solar', birthDate: { year: 1992, month: 2, day: 2 }, birthTime: { hour: '9', minute: '0' }, location: { name: '上海', lat: 31.2, lon: 121.5 } }, selfDisplayName: '甲', partnerDisplayName: '乙' } as never} />);
+    fireEvent.click(screen.getByRole('button', { name: /详情/ }));
+    const list = screen.getByTestId('copilot-context-badges');
+    expect(list.textContent).toContain('婚姻');
+    expect(list.textContent).not.toContain('关系类型：');
+    expect(list.textContent).not.toContain('undefined');
+  });
+});
+
+it('只有天干无地支（stem=辛 branch=""）时仍生成干支 badge（验证 stems/branches 判断非 && 关系）', () => {
+  const rep = { profile: { genderLabel: '' }, pillars: [{ label: '年柱', stem: '辛', branch: '' }], elements: [] } as unknown as DestinyReport;
+  render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={rep} />);
+  fireEvent.click(screen.getByRole('button', { name: /详情/ }));
+  expect(screen.getByTestId('copilot-context-badges').textContent).toContain('年柱 辛');
+});
+
+it('contextBadges 为空（无性别与干支）但 summary 非空时，顶栏 contextSummary 仍展示 briefSummary（杀 || 改 && 变异）', () => {
+  const rep = { profile: { genderLabel: '' }, pillars: [], elements: [] } as unknown as DestinyReport;
+  render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={rep} />);
+  const brief = screen.getByTestId('copilot-brief-summary');
+  expect(brief.textContent?.length).toBeGreaterThan(0);
+  expect(brief.textContent).toContain('已结合当前报告');
 });

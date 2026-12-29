@@ -136,3 +136,82 @@ describe('AICoPilotConversation 边界与回退断言', () => {
     expect(body.question.length).toBe(1000);
   });
 });
+
+
+describe('buildCopilotContext 跳过空白片段与字段过滤（防 || / > 变异）', () => {
+  it('pillars/elements/lifeDimensions/tenGodDomains 含空白标签或空白干支柱时剔除该片段；亮点与提醒全空白时不产生空「亮点总结：」前缀', () => {
+    const r = {
+      profile: { genderLabel: '乾造（男命）' },
+      pillars: [
+        { label: '年柱', stem: '辛', branch: '巳' },
+        { label: '   ', stem: ' ', branch: '' },
+        { label: '', stem: '', branch: '' },
+      ],
+      elements: [{ label: '木', value: 30 }, { label: '', value: '' }, { label: '   ', value: '' }],
+      lifeDimensions: [{ label: '事业', level: 'strong' }, { label: '  ', level: 'caution' }, { label: '', level: 'steady' }],
+      tenGodDomains: [{ label: '财星', value: 2 }, { label: '', value: 5 }, { label: '   ', value: 1 }],
+      lifeDimensionHighlights: { strength: '   ', caution: '。。 ' },
+    } as unknown as Parameters<typeof buildCopilotContext>[0];
+    const ctx = buildCopilotContext(r);
+    expect(ctx).toContain('四柱：年柱:辛巳');
+    expect(ctx).not.toContain('，，');
+    expect(ctx).toContain('五行能量：木30');
+    expect(ctx).toContain('人生五维：事业较强');
+    expect(ctx).toContain('十神五域：财星2');
+    // strength 为纯空白 -> 不出「亮点总结：」；caution 去尾句号后为空串但原始非空 -> 输出去空后的 trim 值
+    expect(ctx).not.toContain('亮点总结：');
+  });
+});
+
+it('buildSummaryLine 性别标签非空时保留原称谓，空白时回退「八字」；四柱非空时不回退「待补充」（消 || 与 && 分支）', () => {
+  const r = {
+    profile: { genderLabel: '乾造（男命）' },
+    pillars: [{ label: '年柱', stem: '辛', branch: '巳' }],
+    elements: [],
+  } as unknown as Parameters<typeof buildCopilotContext>[0];
+  const ctx1 = buildCopilotContext(r);
+  expect(ctx1).toContain('盘面摘要：乾造（男命）；四柱：年柱:辛巳');
+  expect(ctx1).not.toContain('待补充');
+
+  const r2 = { ...r, profile: { genderLabel: '   ' }, pillars: [] } as unknown as Parameters<typeof buildCopilotContext>[0];
+  const ctx2 = buildCopilotContext(r2);
+  expect(ctx2).toContain('盘面摘要：八字；四柱：待补充');
+});
+
+describe('AICoPilotConversation 停止与错误分支（消 AbortError && 变异）', () => {
+  beforeEach(() => clearCopilotMemory());
+  afterEach(cleanup);
+
+  it('非 AbortError 的普通 Error（name="TypeError"）失败仍走错误展示分支，不被误判为用户停止', async () => {
+    const { authFetch } = await import('@/lib/api/client');
+    const mockErr = Object.assign(new Error('配额不足请稍后再试'), { name: 'TypeError' });
+    vi.mocked(authFetch).mockRejectedValueOnce(mockErr);
+    render(<AICoPilotConversation report={report} sessionKey="abort-err-test-1" />);
+    const input = screen.getByPlaceholderText(/输入你的追问/);
+    fireEvent.change(input, { target: { value: '帮我看事业' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('配额不足请稍后再试');
+    });
+    expect(document.body.textContent).toContain('本次追问暂时失败');
+  });
+
+  it('抛 name="AbortError" 但非 Error 实例（普通对象）时不满足 instanceof Error，仍走失败分支（杀 || 变异）', async () => {
+    const { authFetch } = await import('@/lib/api/client');
+    const abortLike = { name: 'AbortError', message: 'aborted' };
+    vi.mocked(authFetch).mockRejectedValueOnce(abortLike as never);
+    render(<AICoPilotConversation report={report} sessionKey="abort-obj-test-2" />);
+    const input = screen.getByPlaceholderText(/输入你的追问/);
+    fireEvent.change(input, { target: { value: '帮我看财运' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await new Promise((r) => setTimeout(r, 60));
+    await waitFor(() => expect(document.body.textContent).toContain('本次追问暂时失败'));
+  });
+});
+
+it('REVIEW-US3：八字输入坞上方展示计费说明小字「对话仅保留在当前页面 · 每次提问按账号额度计费」', () => {
+  render(<AICoPilotConversation report={report} sessionKey="hint-assert" />);
+  const hint = screen.getByText('对话仅保留在当前页面 · 每次提问按账号额度计费');
+  expect(hint).toBeTruthy();
+  expect(hint.className).toContain('text-[11px]');
+});

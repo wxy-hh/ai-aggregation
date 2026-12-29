@@ -179,7 +179,7 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
           <div className="relative mt-4 min-h-0 flex-1 sm:mt-6">
             <div
               className={cn(
-                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar max-lg:transform-none',
+                'absolute inset-0 min-h-0 overflow-y-auto pr-1 form-scrollbar max-lg:transform-none',
                 stepTransitionClass,
                 step === 'form'
                   ? 'pointer-events-auto z-10 opacity-100 translate-y-0'
@@ -188,6 +188,7 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
               style={stepTransitionStyle}
               data-testid="qimen-form-scroll"
               aria-hidden={step !== 'form'}
+              inert={step !== 'form'}
             >
               <QimenInputForm
                 value={formData}
@@ -212,6 +213,7 @@ export function QimenWorkspace({ isActive, onLoadingChange }: QimenWorkspaceProp
               )}
               style={stepTransitionStyle}
               aria-hidden={step !== 'result'}
+              inert={step !== 'result'}
               data-testid="qimen-result"
             >
               <QimenAnalysisResult

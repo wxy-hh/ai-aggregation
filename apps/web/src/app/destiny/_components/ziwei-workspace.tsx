@@ -279,13 +279,13 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
                   <h1 className="font-heading text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl">
                     紫微斗数星盘
                   </h1>
-                  <span className="inline-flex items-center rounded-full bg-violet-500/10 px-3 py-1 text-xs font-semibold text-violet-600 dark:bg-violet-500/15 dark:text-violet-400">
-                    本地免费排盘
+                  <span className="inline-flex items-center rounded-full border border-[rgba(160,125,46,0.5)] bg-[#fbf7ec] px-3 py-1 text-xs font-semibold text-[#785f1b] dark:border-[#e7c873]/55 dark:bg-[#2b2410] dark:text-[#e7c873]">
+                    星宫排盘
                   </span>
                 </div>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                填写生辰信息，本地即时排布十二宫位并生成断语解读
+                输入出生时间，本地排出你的十二星宫与生年四化
               </p>
             </header>
           )}
@@ -293,7 +293,7 @@ export function ZiweiWorkspace({ isActive, onLoadingChange }: ZiweiWorkspaceProp
           <div className={cn('relative min-h-0 flex-1', step === 'form' && 'mt-4 sm:mt-6')}>
             <div
               className={cn(
-                'absolute inset-0 min-h-0 overflow-y-auto pr-1 custom-scrollbar max-lg:transform-none',
+                'absolute inset-0 min-h-0 overflow-y-auto pr-1 form-scrollbar max-lg:transform-none',
                 stepTransitionClass,
                 step === 'form'
                   ? 'pointer-events-auto z-10 opacity-100 translate-y-0'
@@ -490,13 +490,61 @@ function ZiweiResultView({
 
         {chartData && (
           <>
-            {/* 总论顶部：本命吉格卡片（仅吉格；未命中时温和提示，不硬凑） */}
+            <div data-testid="ziwei-chart-header-slot">
+            {/* 命牒头部 */}
+            <ZiweiChartHeader
+              chart={chartData}
+              name={formData.name}
+              gender={formData.gender}
+              onSelectPalace={handlePalaceSelect}
+            />
+            </div>
+
+            {/* 主体:星盘 + 右侧面板。DOM 顺序为 星盘 → 右栏 → 模块 → 宫断语：
+                窄屏下右栏紧跟星盘（点宫格后 1 屏内见解读），xl 起按显式行列恢复左右分栏（1024–1279 带左侧导航时宫卡只剩 98px，底部行放不下） */}
+            <div data-testid="ziwei-main-grid" className="grid grid-cols-12 gap-4 sm:gap-6">
+              {/* 星盘网格 */}
+              <div className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-1">
+                <ZiweiPalaceGrid
+                  chart={chartData}
+                  activePalaceLabel={activePalaceLabel}
+                  onPalaceSelect={handlePalaceSelect}
+                />
+              </div>
+
+              {/* 右侧面板(桌面端吸附跟随滚动) */}
+              <div
+                ref={panelRef}
+                className="col-span-12 xl:col-span-4 xl:col-start-9 xl:row-start-1 xl:row-span-4 xl:self-start xl:sticky xl:top-4"
+              >
+                <RightPanel
+                  tab={panelTab}
+                  activePalaceLabel={activePalaceLabel}
+                  activeAnalysis={activeAnalysis}
+                  chartData={chartData}
+                  relations={relations}
+                  streaming={false}
+                  onTabChange={onTabChange}
+                  onPalaceLabelChange={onPalaceLabelChange}
+                />
+              </div>
+
+              {/* 五大模块卡片 */}
+              <div data-testid="ziwei-overview-modules" className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-2">
+                <ModuleCards
+                  modules={allModules}
+                  palaceAnalyses={palaceAnalyses}
+                  activePalaceLabel={activePalaceLabel}
+                  streaming={false}
+                />
+              </div>
+            {/* 本命吉格区：放在首屏命牒 + 星盘之后（推翻 2026-12-27 吉格置顶裁决，遵循首屏器物优先） */}
             <section
               data-testid="ziwei-patterns"
               aria-label="命格格局"
-              className="space-y-3"
+              className="col-span-12 space-y-3 xl:col-start-1 xl:row-start-3 xl:col-span-12"
             >
-              {report.patterns.length > 0 ? (
+              {report.patterns.length !== 0 ? (
                 <>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {report.patterns.map((pat, i) => (
@@ -520,60 +568,14 @@ function ZiweiResultView({
               )}
             </section>
 
-            {/* 命牒头部 */}
-            <ZiweiChartHeader
-              chart={chartData}
-              name={formData.name}
-              gender={formData.gender}
-              onSelectPalace={handlePalaceSelect}
-            />
-
-            {/* 主体:星盘 + 右侧面板。DOM 顺序为 星盘 → 右栏 → 模块 → 宫断语：
-                窄屏下右栏紧跟星盘（点宫格后 1 屏内见解读），xl 起按显式行列恢复左右分栏（1024–1279 带左侧导航时宫卡只剩 98px，底部行放不下） */}
-            <div className="grid grid-cols-12 gap-4 sm:gap-6">
-              {/* 星盘网格 */}
-              <div className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-1">
-                <ZiweiPalaceGrid
-                  chart={chartData}
-                  activePalaceLabel={activePalaceLabel}
-                  onPalaceSelect={handlePalaceSelect}
-                />
-              </div>
-
-              {/* 右侧面板(桌面端吸附跟随滚动) */}
-              <div
-                ref={panelRef}
-                className="col-span-12 xl:col-span-4 xl:col-start-9 xl:row-start-1 xl:row-span-3 xl:self-start xl:sticky xl:top-4"
-              >
-                <RightPanel
-                  tab={panelTab}
-                  activePalaceLabel={activePalaceLabel}
-                  activeAnalysis={activeAnalysis}
-                  chartData={chartData}
-                  relations={relations}
-                  streaming={false}
-                  onTabChange={onTabChange}
-                  onPalaceLabelChange={onPalaceLabelChange}
-                />
-              </div>
-
-              {/* 五大模块卡片 */}
-              <div data-testid="ziwei-overview-modules" className="col-span-12 xl:col-span-8 xl:col-start-1 xl:row-start-2">
-                <ModuleCards
-                  modules={allModules}
-                  palaceAnalyses={palaceAnalyses}
-                  activePalaceLabel={activePalaceLabel}
-                  streaming={false}
-                />
-              </div>
               {/* 十二宫逐宫断语（十二宫齐全，无需逐宫点击即可阅读） */}
-              <div data-testid="ziwei-palace-analysis" className="col-span-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-8 xl:col-start-1 xl:row-start-3">
+              <div data-testid="ziwei-palace-analysis" className="col-span-12 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:col-span-8 xl:col-start-1 xl:row-start-4">
                 {palaceAnalyses.map((pa) => (
                   <article
                     key={pa.label}
                     id={`ziwei-palace-card-${pa.label}`}
                     data-palace={pa.label}
-                    className="zw-card flex flex-col p-4"
+                    className="zw-card flex min-h-[14rem] flex-col p-4"
                   >
                     <div>
                       <h3 className="zw-text-1 font-song text-sm font-bold">{pa.label === '命宫' ? '命宫' : `${pa.label}宫`}</h3>
@@ -990,6 +992,13 @@ function RightPanel({
   onPalaceLabelChange,
 }: RightPanelProps) {
   const tabRefs = useRef<Partial<Record<PanelTab, HTMLButtonElement | null>>>({});
+  const tabpanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = tabpanelRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    el.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activePalaceLabel, tab]);
   return (
     <section
       className={cn(
@@ -1049,6 +1058,7 @@ function RightPanel({
       </div>
 
       <div
+        ref={tabpanelRef}
         id="ziwei-right-panel"
         role="tabpanel"
         aria-labelledby={`ziwei-tab-${tab}`}
@@ -1099,7 +1109,6 @@ function OverviewTab({
   onPalaceLabelChange: (label: string) => void;
 }) {
   const summary = activeAnalysis?.summary;
-  const suggestions = activeAnalysis?.suggestions ?? [];
   // 空态文案分两种:流式进行中=稍候;流式已结束仍无=本次未生成(服务端降级)
   const summaryFallback = streaming
     ? 'AI 正在分析当前宫位的星曜组合与格局,请稍候…'
@@ -1317,19 +1326,6 @@ function OverviewTab({
         </details>
       )}
 
-      {suggestions.length > 0 && (
-        <details open className={detailPanelClass}>
-          <summary className={cn(summaryClass, 'zw-text-pos')}>行动建议</summary>
-          <ul className="mt-2 space-y-1.5">
-            {suggestions.map((item, i) => (
-              <li key={i} className="zw-text-2b flex items-start gap-2 text-sm">
-                <span className="mt-0.5 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-emerald-400" />
-                <span>{item}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
     </div>
   );
 }

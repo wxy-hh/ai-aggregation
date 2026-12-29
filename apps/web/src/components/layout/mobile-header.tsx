@@ -2,9 +2,7 @@
 
 import React from 'react';
 import { Sparkles } from 'lucide-react';
-import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { useAstrologyNightResolved } from '@/stores/astrology-night-theme-store';
-import { usePageEffectiveTheme } from '@/hooks/use-page-effective-theme';
+import { useDestinyChromeNight } from '@/hooks/use-page-effective-theme';
 import { cn } from '@/lib/utils';
 
 interface MobileHeaderProps {
@@ -24,18 +22,8 @@ function getPageTitle(pathname: string) {
 }
 
 export function MobileHeader({ pathname }: MobileHeaderProps) {
-  // 紫微结果态：外层框架统一经 usePageEffectiveTheme 判定；非紫微激活时返回 null，自动恢复全局主题
-  const ziweiNight = usePageEffectiveTheme() === 'night';
-  // 星座寰宇「夜幕观星」同理，但须尊重解析后的昼/夜——白昼态结果页是亮玻璃，chrome 不能入夜
-  const astrologyNightScene = useDestinyWorkspaceStore(
-    (s) =>
-      s.activeModule === 'astrology' &&
-      (s.astrology.step === 'result' ||
-        (s.astrology.entryView === 'loading' && Boolean(s.astrology.error)))
-  );
-  const astrologyNightResolved = useAstrologyNightResolved();
-  const astrologyNight = astrologyNightScene && astrologyNightResolved === 'night';
-  const night = pathname.startsWith('/destiny') && (ziweiNight || astrologyNight);
+  const chromeNight = useDestinyChromeNight();
+  const night = pathname.startsWith('/destiny') && chromeNight;
 
   return (
     <header

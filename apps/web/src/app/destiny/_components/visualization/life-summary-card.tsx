@@ -13,7 +13,7 @@ import {
 } from './life-dimension-meta';
 
 const LEVEL_BADGE_CLASS: Record<LifeDimensionLevel, string> = {
-  caution: 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200',
+  caution: 'border border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-700/40 dark:bg-amber-950/50 dark:text-amber-200',
   steady: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-200',
   strong: 'bg-[#EEF2FF] text-[#3C58D8] dark:bg-indigo-950/60 dark:text-indigo-200',
 };
@@ -29,17 +29,17 @@ function LifeDimensionRow({ dimension }: { dimension: DestinyLifeDimension }) {
         'dark:border-white/[0.07] dark:bg-slate-900/35 sm:px-3.5 sm:py-3.5'
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
           <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{label}</h3>
-          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{meta.hint}</p>
+          <span
+            data-testid={`life-dim-level-${dimension.key}`}
+            className={cn('rounded-full px-2.5 py-1 text-xs font-bold leading-none', LEVEL_BADGE_CLASS[dimension.level])}
+          >
+            {LIFE_DIMENSION_LEVEL_TEXT[dimension.level]}
+          </span>
         </div>
-        <span
-          data-testid={`life-dim-level-${dimension.key}`}
-          className={cn('rounded-full px-2.5 py-1 text-xs font-bold leading-none', LEVEL_BADGE_CLASS[dimension.level])}
-        >
-          {LIFE_DIMENSION_LEVEL_TEXT[dimension.level]}
-        </span>
+        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{meta.hint}</p>
       </div>
       <p className="mt-2.5 text-xs leading-5 text-slate-600 dark:text-slate-300">
         {getLifeDimensionDisplaySummary(dimension)}

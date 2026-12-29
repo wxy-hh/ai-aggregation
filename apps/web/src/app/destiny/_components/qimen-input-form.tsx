@@ -18,7 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
-import { formatBirthplaceLabel, normalizeBirthplaceQuery } from '@/lib/birthplace-label';
+import { formatBirthplaceLabel, normalizeBirthplaceQuery, splitBirthplaceLabel } from '@/lib/birthplace-label';
 import type {
   QimenFormData,
   QimenJuMethod,
@@ -80,8 +80,7 @@ const shellClass = cn(
 
 /** 内嵌 panel：去玻璃套娃，使用轻边框浅分区不叠 blur */
 const panelClass = cn(
-  'relative rounded-2xl border border-slate-200/45 px-4 py-4 sm:px-5',
-  'bg-white/45 dark:border-white/10 dark:bg-slate-900/40'
+  'relative border-0 bg-transparent px-1 py-4 sm:px-2'
 );
 
 /** 高级排盘口径：单行折叠条，不与左卡强行等高 */
@@ -194,9 +193,12 @@ export function QimenInputForm({
             已自动填入当前时间，请补充地点与问题描述后开始演化
           </p>
         </div>
+        <span data-testid="qimen-local-badge" className="inline-flex shrink-0 items-center rounded-full border border-amber-200/90 bg-amber-50/90 px-3 py-1 text-xs font-semibold text-amber-800 dark:border-amber-400/30 dark:bg-amber-950/40 dark:text-amber-200">
+          本地免费排盘
+        </span>
       </div>
 
-      <div className="relative mt-4 grid grid-cols-1 items-start gap-3 sm:mt-6 sm:gap-5 xl:grid-cols-2">
+      <div className="relative mt-4 grid grid-cols-1 items-start gap-x-6 gap-y-1 divide-y divide-slate-200/80 sm:mt-6 dark:divide-white/10 xl:grid-cols-2">
         <section className={panelClass}>
           <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">基础时空信息</h3>
           <div className="mt-4 space-y-4">
@@ -349,7 +351,17 @@ export function QimenInputForm({
                               }}
                             >
                               {isSelected && <Check className="h-4 w-4 shrink-0 text-violet-600 dark:text-violet-400" />}
-                              <span className={cn(!isSelected && 'ml-6')}>{formatBirthplaceLabel(city)}</span>
+                              {(() => {
+                                const parts = splitBirthplaceLabel(city);
+                                return (
+                                  <span className={cn('flex min-w-0 flex-1 items-baseline gap-3', !isSelected && 'ml-6')}>
+                                    <span data-city-primary="true" className="truncate font-medium text-slate-800 dark:text-slate-100">{parts.primary}</span>
+                                    {parts.secondary ? (
+                                      <span data-city-secondary="true" className="ml-auto shrink-0 truncate text-xs text-day-muted dark:text-night-muted">{parts.secondary}</span>
+                                    ) : null}
+                                  </span>
+                                );
+                              })()}
                             </button>
                           );
                         })

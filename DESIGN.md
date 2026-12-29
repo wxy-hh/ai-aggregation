@@ -411,3 +411,14 @@ UI 交付前逐项自检（对应章节）：
 - [ ] 按钮/输入框状态五件套齐全（8.1/8.2）
 - [ ] 焦点环可见；数字 tabular-nums；选区/光标若已全局实施则无需重复（9）
 - [ ] 新增 keyframes 已注册入册（6.3）；新功能面已登记（10）
+
+
+---
+
+### 附：2026-12-29 四模块 UI 报告全量收口登记（DESIGN 规则同步）
+
+1. **外层框架入夜唯一来源（对应 §10.2）**：`GlobalSidebar`、`AppLayout`、`MobileHeader`、`MobileBottomNav`、`MobileAppDrawer`、`DestinyDesktopNav`、`DestinyPageClient` 等 chrome 组件统一只调用 `useDestinyChromeNight()`（内部基于扩展后的 `usePageEffectiveTheme()`，同时覆盖紫微与星座结果态），禁止在各 chrome 组件内散写 `astrologyNightScene` 拼接；星座「全局暗恒夜幕」规则不变，仅由 `resolveAstrologyNightTheme` 统一解析。
+2. **追问抽屉共享壳（对应 §8.4）**：八字、紫微、奇门追问抽屉统一使用 `apps/web/src/components/destiny/destiny-copilot-drawer.tsx`（G-3 玻璃抽屉、遮罩 `bg-slate-950/50 backdrop-blur-md`、`<1024px` 底部抽屉 `max-lg:!top-auto`、顶部可折叠 `CopilotContextBar` badge 胶囊、底部 `CopilotComposer` ≥44px 高对比「停止生成」胶囊）；紫微通过 `tone="ziwei"` 保留 `zw-dialog` 紫金作用域。星座桌面内联卡复用同一 `CopilotComposer` 输入坞，固定高 `xl:h-[520px]` 内部滚动。
+3. **紫微首屏顺序更新（推翻 2026-12-27「吉格置顶」旧裁决）**：结果页首屏顺序为「命主命牒头部（四柱、生年四化、五行局印章）→ 左侧十二宫星盘 + 右侧宫位解析面板 → 五大模块卡 → 吉格卡（紧凑折叠 + 查看依据）→ 十二宫逐宫断语 → 流年」。吉格不再压第一屏，器物星盘先立主角。
+4. **星座表单单屏化（落实 ADR-0095 批次 2）**：出生日期、时间精度/时刻、城市在同一屏一次填完（桌面双列、移动端单列 + 吸底主按钮），取消 `formStep` 跳步与步骤条，不显示时/分装饰小钟面。
+5. **表单右上角徽章**：八字/奇门右上角显示「本地免费排盘」小徽章（奇门用金局 amber 细边、文字色 `#92400E` 系保证对比度，仅作徽章细边与浅底，主 CTA 仍 §8.1 蓝紫）；紫微表单右上角使用鎏金细边「星宫排盘」徽章，副标「输入出生时间，本地排出你的十二星宫与生年四化」。

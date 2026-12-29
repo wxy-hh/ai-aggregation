@@ -16,7 +16,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useReducedMotion } from 'framer-motion';
-import { MessageCircleQuestion, SendHorizontal, Square, X } from 'lucide-react';
+import { MessageCircleQuestion, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
@@ -32,7 +32,8 @@ import {
   requestAstrologyAnswer,
 } from '@/lib/astrology/qa-request';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { ASTROLOGY_CTA_GRADIENT_CLASS, AstrologyCtaButton } from './astrology-cta-button';
+import { ASTROLOGY_CTA_GRADIENT_CLASS } from './astrology-cta-button';
+import { CopilotComposer } from '@/components/destiny/destiny-copilot-drawer';
 import { useAstrologyQaQuestionCapacity } from './astrology-qa-capacity';
 
 /** 提问能力口径：次数只由账号可用额度决定 */
@@ -224,7 +225,7 @@ export function AstrologyQaEntry({
       className={cn(
         'relative overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs transition-all duration-300 dark:border-white/10 dark:bg-[#0D1226] dark:shadow-[inset_0_1px_0_rgba(196,181,253,0.10)]',
         open && isDesktop ? 'p-0' : 'p-5',
-        open && isDesktop && 'xl:h-[540px] xl:max-h-[calc(100dvh-140px)] xl:flex xl:flex-col xl:flex-none'
+        open && isDesktop && 'xl:h-[520px] xl:max-h-[calc(100dvh-140px)] xl:flex xl:flex-col xl:flex-none'
       )}
     >
       <div
@@ -393,7 +394,7 @@ function QaConversation({
       >
         {messages.length === 0 && (
           <p className="text-xs leading-relaxed text-day-muted dark:text-night-faint">
-            你的出生资料与盘面事实已在服务端备好，点下方任一问题或直接输入即可开始。每次提问会消耗一次问答额度。
+            你的出生资料与盘面事实已在服务端备好，点下方任一问题或直接输入即可开始。
           </p>
         )}
         {messages.map((m) => (
@@ -496,7 +497,7 @@ function QaConversation({
                 type="button"
                 data-testid="qa-guide-chip"
                 onClick={() => onSend(q, true)}
-                className="inline-flex min-h-11 min-w-11 max-w-full items-center rounded-xl border border-indigo-100/80 bg-indigo-50/40 px-3 py-2 text-left text-xs leading-relaxed text-indigo-700 transition-colors hover:bg-indigo-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent dark:border-indigo-300/20 dark:bg-white/[0.04] dark:text-indigo-200 dark:hover:bg-indigo-400/10"
+                className="inline-flex min-h-11 min-w-11 max-w-full items-start whitespace-normal rounded-2xl border border-indigo-100/80 bg-indigo-50/40 px-3 py-2 text-left text-xs leading-snug text-indigo-700 transition-colors hover:bg-indigo-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent dark:border-indigo-300/20 dark:bg-white/[0.04] dark:text-indigo-200 dark:hover:bg-indigo-400/10"
               >
                 {q}
               </button>
@@ -505,45 +506,23 @@ function QaConversation({
         </div>
       )}
 
-      <form
-        className="flex shrink-0 items-center gap-2 border-t border-slate-100 px-3 py-2.5 dark:border-white/[0.08]"
-        onSubmit={(e) => {
-          e.preventDefault();
-          sendDraft();
-        }}
-      >
-        <input
-          type="text"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="问一个关于你星盘的问题…"
-          aria-label="星语问答输入框"
-          maxLength={200}
-          disabled={pending}
-          className="h-11 min-w-0 flex-1 rounded-full border border-slate-200/90 bg-white/70 px-4 text-base text-slate-800 placeholder:text-day-muted focus:outline-none focus:ring-2 focus:ring-indigo-400/40 disabled:cursor-not-allowed disabled:opacity-60 sm:text-sm dark:border-white/[0.12] dark:bg-white/[0.05] dark:text-slate-100 dark:placeholder:text-night-faint"
-        />
-        {pending ? (
-          <button
-            type="button"
-            onClick={onStop}
-            aria-label="停止星语问答"
-            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/40 dark:border-white/25 dark:bg-white/10 dark:text-white"
-          >
-            <Square className="h-3.5 w-3.5" />
-            停止
-          </button>
-        ) : (
-          <AstrologyCtaButton
-            type="submit"
-            size="icon"
-            disabled={!draft.trim()}
-            aria-label="发送问题"
-            className="h-11 min-h-11 w-11 min-w-11 shrink-0"
-          >
-            <SendHorizontal className="h-4 w-4" strokeWidth={2.2} />
-          </AstrologyCtaButton>
-        )}
-      </form>
+      <CopilotComposer
+        value={draft}
+        onChange={setDraft}
+        onSubmit={sendDraft}
+        streaming={pending}
+        onStop={onStop}
+        inputLabel="星语问答输入框"
+        placeholder="问一个关于你星盘的问题…"
+        inputElement="input"
+        maxLength={200}
+        disabled={pending}
+        submitAriaLabel="发送问题"
+        stopAriaLabel="停止星语问答"
+        stopLabel="停止"
+        hint="每次提问按账号额度计费 · 仅保留本页对话"
+        formTestId="astrology-qa-composer"
+      />
     </div>
   );
 }

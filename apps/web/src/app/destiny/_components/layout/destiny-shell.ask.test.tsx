@@ -114,3 +114,31 @@ it('BaziWorkspace 在结果步时表单层 inert=true、结果层 inert=false（
   unmount();
   useDestinyWorkspaceStore.getState().resetWorkspace('bazi');
 });
+
+describe('八字抽屉打开时桌面常驻右栏让位（C-3）', () => {
+  it('抽屉未打开时桌面常驻右栏可见；触发打开后右栏加 invisible + inert + aria-hidden 但不从布局移除（保留占位防跳动）；关闭后恢复可见', () => {
+    render(<DestinyShell report={report} activeModule="bazi" onModuleChange={vi.fn()} />);
+    const rail = screen.getByTestId('destiny-right-rail');
+    expect(rail.className).not.toContain('invisible');
+    expect(rail.getAttribute('aria-hidden')).toBeNull();
+
+    // 点击右栏内任意追问入口（右栏顶部 AI 追问按钮）
+    const askBtns = screen.getAllByRole('button').filter((b) => (b.textContent || '').includes('AI 追问'));
+    expect(askBtns.length).toBeGreaterThan(0);
+    fireEvent.click(askBtns[0]);
+    expect(rail.className).toContain('invisible');
+    expect(rail.getAttribute('inert')).not.toBeNull();
+    expect(rail.getAttribute('aria-hidden')).toBe('true');
+
+    const lastProps = mockDrawerProps[mockDrawerProps.length - 1];
+    act_onOpenChange(lastProps, false);
+    expect(rail.className).not.toContain('invisible');
+    expect(rail.getAttribute('aria-hidden')).toBeNull();
+  });
+});
+
+import { act } from '@testing-library/react';
+function act_onOpenChange(props: Record<string, unknown> | undefined, open: boolean) {
+  const fn = props?.onOpenChange as ((v: boolean) => void) | undefined;
+  act(() => { fn?.(open); });
+}
