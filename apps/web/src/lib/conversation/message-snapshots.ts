@@ -15,6 +15,7 @@ import {
   stripToolCallCitationSnapshots,
   type ChatStreamRetrievalResultEvent,
   type ToolCallRecord,
+  type TurnRetrievalRetryRecord,
 } from '@repo/shared';
 import type { ArchivedMessage, Message, MessageProvenanceStatus } from '@/types/chat-message';
 
@@ -42,6 +43,24 @@ function sanitizeRetrievalResult(
     });
   }
   return next;
+}
+
+/** 清理单列分库补查记录数组中的引用原文副本（不可变） */
+function sanitizeRetrievalRetries(
+  retries: TurnRetrievalRetryRecord[] | undefined
+): TurnRetrievalRetryRecord[] | undefined {
+  if (!Array.isArray(retries) || retries.length === 0) return undefined;
+  const cleaned: TurnRetrievalRetryRecord[] = [];
+  for (const item of retries) {
+    if (!item || typeof item !== 'object') continue;
+    const safeResult = sanitizeRetrievalResult(item.result);
+    if (!safeResult) continue;
+    cleaned.push({
+      ...item,
+      result: safeResult,
+    });
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
 }
 
 /** 检查工具调用记录中是否存在 knowledge_search 查库痕迹 */
@@ -80,6 +99,7 @@ export function toLocalSnapshot(messages: Message[]): Message[] {
     const sourceProof =
       message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
     const retrievalResult = sanitizeRetrievalResult(message.retrievalResult);
+    const retrievalRetries = sanitizeRetrievalRetries(message.retrievalRetries);
     const provenanceStatus = resolveProvenanceStatus({
       role: message.role,
       existingStatus: message.provenanceStatus,
@@ -97,6 +117,8 @@ export function toLocalSnapshot(messages: Message[]): Message[] {
       ...(message.sourceProof !== undefined && !sourceProof ? { sourceProof: undefined } : {}),
       ...(retrievalResult ? { retrievalResult } : {}),
       ...(message.retrievalResult !== undefined && !retrievalResult ? { retrievalResult: undefined } : {}),
+      ...(retrievalRetries ? { retrievalRetries } : {}),
+      ...(message.retrievalRetries !== undefined && !retrievalRetries ? { retrievalRetries: undefined } : {}),
       ...(provenanceStatus ? { provenanceStatus } : {}),
     };
   });
@@ -114,6 +136,7 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
   const sourceProof =
     message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
   const retrievalResult = sanitizeRetrievalResult(message.retrievalResult);
+  const retrievalRetries = sanitizeRetrievalRetries(message.retrievalRetries);
   const provenanceStatus = resolveProvenanceStatus({
     role: message.role,
     existingStatus: message.provenanceStatus,
@@ -134,6 +157,7 @@ export function toArchivedMessage(message: Message): ArchivedMessage {
     ...(toolAttachments?.length ? { attachments: toolAttachments } : {}),
     ...(sourceProof ? { sourceProof } : {}),
     ...(retrievalResult ? { retrievalResult } : {}),
+    ...(retrievalRetries ? { retrievalRetries } : {}),
     ...(provenanceStatus ? { provenanceStatus } : {}),
   };
 }
@@ -151,6 +175,7 @@ export function fromArchivedMessage(message: ArchivedMessage, id: string): Messa
   const sourceProof =
     message.sourceProof !== undefined ? parseHistorySourceProof(message.sourceProof) ?? undefined : undefined;
   const retrievalResult = sanitizeRetrievalResult(message.retrievalResult);
+  const retrievalRetries = sanitizeRetrievalRetries(message.retrievalRetries);
   const provenanceStatus = resolveProvenanceStatus({
     role: message.role,
     existingStatus: message.provenanceStatus,
@@ -172,6 +197,7 @@ export function fromArchivedMessage(message: ArchivedMessage, id: string): Messa
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
     ...(sourceProof ? { sourceProof } : {}),
     ...(retrievalResult ? { retrievalResult } : {}),
+    ...(retrievalRetries ? { retrievalRetries } : {}),
     ...(provenanceStatus ? { provenanceStatus } : {}),
   };
 }

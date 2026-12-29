@@ -449,4 +449,135 @@ describe('chat-handler 工单 17：普通单聊三适配器按范围查证与费
       '人事政策库'
     );
   });
+
+  it('工单 18: genericAdviceMode=true 时跳过全部检索且标记通用建议，不修改会话范围也不预留免除生成费', async () => {
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '报销通常怎么走流程？' }],
+        provider: 'xunfei',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        genericAdviceMode: true,
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    expect(scopedRetrievalMock).not.toHaveBeenCalled();
+    expect(faqPolicyDeps.embedQuery).not.toHaveBeenCalled();
+    expect(faqPolicyDeps.findCandidates).not.toHaveBeenCalled();
+    const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
+    expect(retrievalFrame?.scopeMode).toBe('skipped');
+    expect(retrievalFrame?.overallStatus).toBe('not_queried');
+    expect(retrievalFrame?.genericAdviceOnly).toBe(true);
+    expect(retrievalFrame?.statusLabel).toBe('通用建议（未引用私有知识库）');
+    expect(retrievalFrame?.citations).toBeUndefined();
+    expect(quotaSessionReserveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('工单 18: 显式范围全库失败时直接下发 all_failed_notice 且免生成费', async () => {
+    scopedRetrievalMock.mockResolvedValueOnce(
+      makeScopedOutput({
+        overallStatus: 'all_failed',
+        chunks: [],
+        eligibleFaqs: [],
+        perKnowledgeBase: [
+          {
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '报销制度库',
+            status: 'all_failed',
+            errorReason: '连接超时',
+            chunkErrorReason: '连接超时',
+            degradationReasons: [],
+            relaxedInferredFilter: false,
+            denseCandidateCount: 0,
+            lexicalCandidateCount: 0,
+            returnedChunkCount: 0,
+            eligibleFaqs: [],
+            skippedFaqs: [],
+            durationMs: 25,
+          },
+        ],
+      })
+    );
+
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '报销周期多久？' }],
+        provider: 'xunfei',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(adapterStreamByProvider.xunfei).not.toHaveBeenCalled();
+    const textDelta = frames.find((f) => f.type === 'text-delta');
+    expect(String(textDelta?.text)).toContain('本次知识库查询全部失败');
+    expect(String(textDelta?.text)).toContain('并非查无资料');
+  });
+
+  it('工单 18: 显式范围合格 FAQ 但正文通道失败时下发 faq_verification_incomplete 且免生成费', async () => {
+    scopedRetrievalMock.mockResolvedValueOnce(
+      makeScopedOutput({
+        overallStatus: 'partial_failed',
+        chunks: [],
+        eligibleFaqs: [
+          {
+            faqId: 'faq-inc-1',
+            knowledgeBaseId: 'kb-1',
+            question: '报销周期多久？',
+            answer: '5 个工作日内到账。',
+            matchedQuestionText: '报销周期多久？',
+            similarity: 0.96,
+            isIndependent: false,
+            sourceDocumentId: 'doc-1',
+            sourceDocumentVersion: 1,
+          },
+        ],
+        perKnowledgeBase: [
+          {
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '报销制度库',
+            status: 'partial_failed',
+            errorReason: '正文超时',
+            chunkErrorReason: '正文超时',
+            degradationReasons: [],
+            relaxedInferredFilter: false,
+            denseCandidateCount: 0,
+            lexicalCandidateCount: 0,
+            returnedChunkCount: 0,
+            eligibleFaqs: [
+              {
+                faqId: 'faq-inc-1',
+                knowledgeBaseId: 'kb-1',
+                question: '报销周期多久？',
+                answer: '5 个工作日内到账。',
+                matchedQuestionText: '报销周期多久？',
+                similarity: 0.96,
+                isIndependent: false,
+                sourceDocumentId: 'doc-1',
+                sourceDocumentVersion: 1,
+              },
+            ],
+            skippedFaqs: [],
+            durationMs: 25,
+          },
+        ],
+      })
+    );
+
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '报销周期多久？' }],
+        provider: 'deepseek',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(incrementHitMock).toHaveBeenCalledWith('faq-inc-1');
+    const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
+    expect(retrievalFrame?.faqVerificationStatus).toBe('verification_incomplete');
+    expect(String(frames.find((f) => f.type === 'text-delta')?.text)).toContain('核验未完成');
+  });
 });

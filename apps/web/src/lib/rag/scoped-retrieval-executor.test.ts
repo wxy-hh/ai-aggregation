@@ -321,4 +321,117 @@ describe('executeScopedKnowledgeRetrieval 分库执行与故障隔离', () => {
     );
     expect(failRes.overallStatus).toBe('all_failed');
   });
+
+  it('工单 18/19：单库执行事实独立填充 chunkErrorReason / faqErrorReason / isReranked / rankingPath', async () => {
+    const res = await executeScopedKnowledgeRetrieval(
+      { userId: 'user-1', knowledgeBaseIds: ['kb-reranked', 'kb-chunk-fail', 'kb-faq-fail'], query: '差旅' },
+      {
+        findKnowledgeBase: async (id) => ({ id, userId: 'user-1', status: 'active' }),
+        hybridRetrievalFn: async (opts) => {
+          if (opts.knowledgeBaseId === 'kb-chunk-fail') {
+            throw new Error('正文超时');
+          }
+          if (opts.knowledgeBaseId === 'kb-faq-fail') {
+            return {
+              query: opts.query,
+              preparedLexicalQuery: '差旅',
+              topK: 10,
+              chunks: [],
+              denseMatches: [
+                {
+                  id: 'c1',
+                  documentId: 'd1',
+                  documentName: 'd1.md',
+                  documentVersion: 1,
+                  chunkIndex: 0,
+                  content: 'x',
+                  headingPath: null,
+                  pageNumber: 1,
+                  similarity: 0.8,
+                  rank: 1,
+                },
+              ],
+              lexicalMatches: [],
+              isReranked: false,
+              degradationReasons: ['精排降级'],
+              durationMs: 10,
+              stats: {
+                embeddingDurationMs: 1,
+                denseDurationMs: 2,
+                lexicalDurationMs: 1,
+                fusionDurationMs: 1,
+                totalDurationMs: 10,
+              },
+            };
+          }
+          return {
+            query: opts.query,
+            preparedLexicalQuery: '差旅',
+            topK: 10,
+            chunks: [],
+            denseMatches: [
+              {
+                id: 'c2',
+                documentId: 'd2',
+                documentName: 'd2.md',
+                documentVersion: 1,
+                chunkIndex: 0,
+                content: 'y',
+                headingPath: null,
+                pageNumber: 1,
+                similarity: 0.9,
+                rank: 1,
+              },
+            ],
+            lexicalMatches: [
+              {
+                id: 'c2',
+                documentId: 'd2',
+                documentName: 'd2.md',
+                documentVersion: 1,
+                chunkIndex: 0,
+                content: 'y',
+                headingPath: null,
+                pageNumber: 1,
+                rank: 1,
+                rankScore: 0.8,
+              },
+            ],
+            isReranked: true,
+            durationMs: 20,
+            stats: {
+              embeddingDurationMs: 1,
+              denseDurationMs: 2,
+              lexicalDurationMs: 2,
+              fusionDurationMs: 1,
+              totalDurationMs: 20,
+            },
+          };
+        },
+        embedQueryFn: async () => [1, 0],
+        searchFaqsFn: async ({ knowledgeBaseIds }) => {
+          if (knowledgeBaseIds[0] === 'kb-faq-fail') {
+            throw new Error('FAQ 通道故障');
+          }
+          return [];
+        },
+      }
+    );
+
+    const rerankedFact = res.perKnowledgeBase.find((f) => f.knowledgeBaseId === 'kb-reranked');
+    expect(rerankedFact?.isReranked).toBe(true);
+    expect(rerankedFact?.rankingPath).toBe('RRF + Cross-Encoder 精排');
+    expect(rerankedFact?.chunkErrorReason).toBeUndefined();
+    expect(rerankedFact?.faqErrorReason).toBeUndefined();
+
+    const chunkFailFact = res.perKnowledgeBase.find((f) => f.knowledgeBaseId === 'kb-chunk-fail');
+    expect(chunkFailFact?.chunkErrorReason).toBe('正文超时');
+    expect(chunkFailFact?.faqErrorReason).toBeUndefined();
+
+    const faqFailFact = res.perKnowledgeBase.find((f) => f.knowledgeBaseId === 'kb-faq-fail');
+    expect(faqFailFact?.faqErrorReason).toContain('FAQ 通道故障');
+    expect(faqFailFact?.chunkErrorReason).toBeUndefined();
+    expect(faqFailFact?.isReranked).toBe(false);
+    expect(faqFailFact?.rankingPath).toContain('纯稠密向量降级');
+  });
 });

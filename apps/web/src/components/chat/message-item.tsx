@@ -29,6 +29,7 @@ import { ArtifactCard } from './artifacts/artifact-card';
 import { DistillFaqDialog } from './distill-faq-dialog';
 import { CitationBadge, wrapCitationsInReactNode, injectCitationBadges } from './citation-badge';
 import { CitationReferenceCard } from './citation-reference-card';
+import { TurnDiagnosticsPanel } from './turn-diagnostics-panel';
 import { summarizeCitedDocuments } from '@repo/shared';
 import type { Attachment, Message } from '@/stores/chat-store';
 import { useChatStore } from '@/stores/chat-store';
@@ -75,6 +76,15 @@ interface MessageItemProps {
   onOpenCitation?: (anchor: CitationAnchor) => void;
   /** 显式将本条助手成果推送到本人飞书私聊 */
   onPushToFeishu?: (message: Message) => void;
+  /** 发起本轮失败知识库分库补查（工单 19） */
+  onRetryRetrieval?: (
+    messageId: string,
+    options?: { retryMode?: 'failed_kbs' | 'chunks_only' }
+  ) => void | Promise<unknown>;
+  /** 确认新用量弹窗后基于补查记录发起补充回答（工单 19） */
+  onSupplementFromRetry?: (messageId: string, retryId: string) => void | Promise<unknown>;
+  /** 用户主动请求不引用私库的通用建议（工单 18） */
+  onRequestGenericAdvice?: (messageId: string) => void | Promise<unknown>;
 }
 
 // 附件列表组件
@@ -561,6 +571,9 @@ export const MessageItem = memo(function MessageItem({
   onRegenerate,
   onOpenCitation,
   onPushToFeishu,
+  onRetryRetrieval,
+  onSupplementFromRetry,
+  onRequestGenericAdvice,
 }: MessageItemProps) {
   const isUser = message.role === 'user';
   const isStreaming = message.isStreaming ?? false;
@@ -647,11 +660,18 @@ export const MessageItem = memo(function MessageItem({
   const citedDocumentsStats = useMemo(() => {
     return summarizeCitedDocuments(message.citations, message.content);
   }, [message.citations, message.content]);
+  const retrievalResult = !isUser ? message.retrievalResult : undefined;
+  const isGenericAdviceOnly = Boolean(retrievalResult?.genericAdviceOnly);
+  const suppressPrivateDocCitations =
+    isGenericAdviceOnly ||
+    retrievalResult?.faqVerificationStatus === 'verification_incomplete' ||
+    retrievalResult?.faqVerificationStatus === 'no_doc_corroboration';
+  const effectiveAnchorMap = suppressPrivateDocCitations ? undefined : anchorMap;
   const hasRetrievalSource =
     !isUser &&
+    !isGenericAdviceOnly &&
     (retrievalToolCalls.length > 0 ||
       (Boolean(message.retrievalResult) && citedDocumentsStats.documentCount > 0));
-  const retrievalResult = !isUser ? message.retrievalResult : undefined;
   const effectiveRetrievalUsage =
     !isUser ? (message.retrievalUsage ?? message.retrievalResult?.retrievalUsage) : undefined;
 
@@ -887,7 +907,7 @@ export const MessageItem = memo(function MessageItem({
                   message.content ? (
                     <StreamingContent
                       content={message.content}
-                      anchorMap={anchorMap}
+                      anchorMap={effectiveAnchorMap}
                       onOpenCitation={onOpenCitation}
                     />
                   ) : null
@@ -895,7 +915,7 @@ export const MessageItem = memo(function MessageItem({
                   <>
                     <MarkdownContent
                       content={message.content}
-                      anchorMap={anchorMap}
+                      anchorMap={effectiveAnchorMap}
                       onOpenCitation={onOpenCitation}
                     />
                     {message.truncationWarning && (
@@ -1097,6 +1117,57 @@ export const MessageItem = memo(function MessageItem({
                             {retrievalResult.cannotComplyNotice}
                           </div>
                         )}
+                        {retrievalResult.faqVerificationStatus === 'verification_incomplete' && (
+                          <div className="font-medium text-destructive">
+                            核验未完成
+                            {retrievalResult.faqVerificationReason
+                              ? `：${retrievalResult.faqVerificationReason}`
+                              : ''}
+                          </div>
+                        )}
+                        {retrievalResult.faqVerificationStatus === 'no_doc_corroboration' && (
+                          <div className="font-medium text-foreground">
+                            本轮未找到文档正文佐证
+                          </div>
+                        )}
+                        {retrievalResult.faqFailureReason && (
+                          <div className="text-destructive">
+                            标准问答通道故障：{retrievalResult.faqFailureReason}
+                          </div>
+                        )}
+                        {retrievalResult.genericAdviceOnly && (
+                          <div className="font-medium text-foreground">
+                            通用建议（未引用私有知识库）
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {/* 未决依据冲突首层提示（工单 18） */}
+                    {retrievalResult?.conflictSummary?.status === 'unresolved' && (
+                      <div
+                        data-testid="retrieval-conflict-notice"
+                        className="mt-2 flex flex-col gap-1.5 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive break-words"
+                      >
+                        <div className="font-semibold">
+                          检测到未决依据冲突：{retrievalResult.conflictSummary.reason}
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          {retrievalResult.conflictSummary.candidates.map((candidate, idx) => (
+                            <div key={`conflict-cand-${idx}`} className="text-foreground">
+                              [{candidate.sourceType === 'faq' ? '标准问答' : '文档正文'}] {candidate.label}：
+                              {candidate.summary}
+                            </div>
+                          ))}
+                        </div>
+                        {retrievalResult.conflictSummary.followUpQuestions.length > 0 && (
+                          <div className="text-foreground">
+                            建议确认：
+                            {retrievalResult.conflictSummary.followUpQuestions.join('；')}
+                          </div>
+                        )}
+                        <div className="text-muted-foreground">
+                          已暂停本问题自动直出，未修改或停用任何标准问答条目
+                        </div>
                       </div>
                     )}
                     {/* 知识库检索来源元信息行（QA-004 / 工单 10） */}
@@ -1134,11 +1205,27 @@ export const MessageItem = memo(function MessageItem({
                       </div>
                     )}
                     {/* 知识库引用来源折叠卡片 (ADR-0025 / 工单 10) */}
-                    {!isUser && message.citations && Object.keys(message.citations).length > 0 && (
-                      <CitationReferenceCard
-                        citations={message.citations}
-                        answerText={message.content}
-                        onSelectCitation={onOpenCitation}
+                    {!isUser &&
+                      !suppressPrivateDocCitations &&
+                      message.citations &&
+                      Object.keys(message.citations).length > 0 && (
+                        <CitationReferenceCard
+                          citations={message.citations}
+                          answerText={message.content}
+                          onSelectCitation={onOpenCitation}
+                        />
+                      )}
+                    {/* 不可变当轮诊断与单列分库补查面板（工单 18 / 工单 19） */}
+                    {retrievalResult && (
+                      <TurnDiagnosticsPanel
+                        messageId={message.id}
+                        retrievalResult={retrievalResult}
+                        retrievalRetries={message.retrievalRetries}
+                        hasEvidenceGap={Boolean(message.evidenceGap?.partial)}
+                        onRetryRetrieval={onRetryRetrieval}
+                        onSupplementFromRetry={onSupplementFromRetry}
+                        onRequestGenericAdvice={onRequestGenericAdvice}
+                        onOpenCitation={onOpenCitation}
                       />
                     )}
                   </>

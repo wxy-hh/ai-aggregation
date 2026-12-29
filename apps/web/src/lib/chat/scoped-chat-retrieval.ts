@@ -22,10 +22,12 @@ import {
   type CitationAnchor,
   type ConversationKnowledgeScope,
   type FaqEligibilityCandidate,
+  type FaqVerificationStatus,
   type KnowledgeDocumentTarget,
   type MetadataFilterLoose,
   type PerKnowledgeBaseExecutionFact,
   type RetrievalActualKnowledgeBase,
+  type RetrievalConflictSummary,
   type RetrievalExecutionStatus,
   type RetrievalFaqSummary,
   type RetrievalPerKnowledgeBaseFact,
@@ -40,8 +42,16 @@ import {
   executeScopedKnowledgeRetrieval,
   type ScopedKnowledgeRetrievalOutput,
 } from '@/lib/rag/scoped-retrieval-executor';
+import {
+  adjudicateFaqCandidates,
+  adjudicateFaqWithChunks,
+} from '@/lib/chat/evidence-adjudication';
 import { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { formatRetrievedChunksWithCitations } from '@/lib/rag/citation';
+
+function createDiagnosticsId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `diag-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
 
 /** 状态标签统一中文映射（聊天与调试台语义同源） */
 export function formatRetrievalStatusLabel(status: RetrievalExecutionStatus): string {
@@ -378,6 +388,10 @@ function toStreamFact(
     ...(fact.knowledgeBaseName ? { knowledgeBaseName: fact.knowledgeBaseName } : {}),
     status: fact.status,
     ...(fact.errorReason ? { errorReason: fact.errorReason } : {}),
+    ...(fact.chunkErrorReason ? { chunkErrorReason: fact.chunkErrorReason } : {}),
+    ...(fact.faqErrorReason ? { faqErrorReason: fact.faqErrorReason } : {}),
+    ...(fact.isReranked !== undefined ? { isReranked: fact.isReranked } : {}),
+    ...(fact.rankingPath ? { rankingPath: fact.rankingPath } : {}),
     degradationReasons: [...fact.degradationReasons],
     ...(fact.explicitFilterApplied ? { explicitFilterApplied: fact.explicitFilterApplied } : {}),
     ...(fact.inferredFilterApplied ? { inferredFilterApplied: fact.inferredFilterApplied } : {}),
@@ -398,6 +412,15 @@ function mergeKbFacts(facts: PerKnowledgeBaseExecutionFact[]): PerKnowledgeBaseE
   const first = facts[0]!;
   const errorReasons = Array.from(
     new Set(facts.map((f) => f.errorReason).filter((r): r is string => Boolean(r && r.trim())))
+  );
+  const chunkErrorReasons = Array.from(
+    new Set(facts.map((f) => f.chunkErrorReason).filter((r): r is string => Boolean(r && r.trim())))
+  );
+  const faqErrorReasons = Array.from(
+    new Set(facts.map((f) => f.faqErrorReason).filter((r): r is string => Boolean(r && r.trim())))
+  );
+  const rankingPaths = Array.from(
+    new Set(facts.map((f) => f.rankingPath).filter((r): r is string => Boolean(r && r.trim())))
   );
   const degradationReasons = Array.from(
     new Set(facts.flatMap((f) => f.degradationReasons).filter(Boolean))
@@ -421,12 +444,17 @@ function mergeKbFacts(facts: PerKnowledgeBaseExecutionFact[]): PerKnowledgeBaseE
     }
   }
   const mergedStatus = aggregateStatus(facts.map((f) => toStreamFact(f)));
+  const isRerankedKnown = facts.some((f) => f.isReranked !== undefined);
 
   return {
     knowledgeBaseId: first.knowledgeBaseId,
     knowledgeBaseName: facts.find((f) => f.knowledgeBaseName)?.knowledgeBaseName,
     status: mergedStatus,
     ...(errorReasons.length > 0 ? { errorReason: errorReasons.join('；') } : {}),
+    ...(chunkErrorReasons.length > 0 ? { chunkErrorReason: chunkErrorReasons.join('；') } : {}),
+    ...(faqErrorReasons.length > 0 ? { faqErrorReason: faqErrorReasons.join('；') } : {}),
+    ...(isRerankedKnown ? { isReranked: facts.some((f) => f.isReranked === true) } : {}),
+    ...(rankingPaths.length > 0 ? { rankingPath: rankingPaths.join(' / ') } : {}),
     degradationReasons,
     explicitFilterApplied: first.explicitFilterApplied,
     inferredFilterApplied: facts.some((f) => f.relaxedInferredFilter)
@@ -496,6 +524,18 @@ export type OrdinaryChatScopedRetrievalResult =
       retrievalEvent: ChatStreamRetrievalResultEvent;
     }
   | {
+      kind: 'faq_verification_incomplete';
+      directText: string;
+      adoptedFaq: FaqEligibilityCandidate;
+      reason: string;
+      retrievalEvent: ChatStreamRetrievalResultEvent;
+    }
+  | {
+      kind: 'all_failed_notice';
+      directText: string;
+      retrievalEvent: ChatStreamRetrievalResultEvent;
+    }
+  | {
       kind: 'generate_with_evidence';
       groundedMessages: WireMessage[];
       citations?: Record<number, CitationAnchor>;
@@ -515,6 +555,8 @@ export async function runOrdinaryChatScopedRetrieval(
   deps: OrdinaryChatScopedRetrievalDeps = {}
 ): Promise<OrdinaryChatScopedRetrievalResult> {
   const startedAt = performance.now();
+  const turnDiagnosticsId = createDiagnosticsId();
+  const recordedAt = new Date().toISOString();
   const executeScoped = deps.executeScopedRetrievalFn ?? executeScopedKnowledgeRetrieval;
   const incrementHit = deps.incrementFaqHitCountFn ?? incrementFaqHitCount;
 
@@ -548,6 +590,8 @@ export async function runOrdinaryChatScopedRetrieval(
       noticeText: notice,
       retrievalEvent: {
         type: 'retrieval_result',
+        turnDiagnosticsId,
+        recordedAt,
         scopeMode: 'explicit',
         requestedKnowledgeBaseIds: scopeTargets.requestedKnowledgeBaseIds,
         actualKnowledgeBases: [],
@@ -656,6 +700,14 @@ export async function runOrdinaryChatScopedRetrieval(
     .map(mergeKbFacts);
 
   const hasCompetingFaqs = detectCompetingFaqs(eligibleFaqs);
+  const faqAdjudication =
+    eligibleFaqs.length > 0 ? adjudicateFaqCandidates(input.query, eligibleFaqs) : null;
+  const resolvedFaqWinner =
+    faqAdjudication?.status === 'resolved' || faqAdjudication?.status === 'single_or_consistent'
+      ? faqAdjudication.winner
+      : undefined;
+  const hasUnresolvedFaqConflict = faqAdjudication?.status === 'unresolved_conflict';
+
   const degradationReasons = Array.from(
     new Set(mergedKbFacts.flatMap((f) => f.degradationReasons).filter(Boolean))
   );
@@ -667,6 +719,27 @@ export async function runOrdinaryChatScopedRetrieval(
         .filter((n): n is string => Boolean(n && n.trim())),
     ])
   );
+
+  // 汇总 FAQ 通道独立故障原因（单列呈现，不阻断正文回答）
+  const faqFailureReasons = Array.from(
+    new Set(
+      mergedKbFacts
+        .map((f) => f.faqErrorReason)
+        .filter((r): r is string => Boolean(r && r.trim()))
+    )
+  );
+  const faqFailureReason = faqFailureReasons.length > 0 ? faqFailureReasons.join('；') : undefined;
+
+  // 汇总正文通道故障原因（用于判定核验未完成）
+  const chunkFailureReasons = Array.from(
+    new Set(
+      mergedKbFacts
+        .filter((f) => f.chunkErrorReason || f.status === 'all_failed' || f.status === 'partial_failed' || f.status === 'scope_invalid')
+        .map((f) => f.chunkErrorReason ?? f.errorReason)
+        .filter((r): r is string => Boolean(r && r.trim()))
+    )
+  );
+  const chunkFailureSummary = chunkFailureReasons.length > 0 ? chunkFailureReasons.join('；') : undefined;
 
   const actualKnowledgeBases: RetrievalActualKnowledgeBase[] = mergedKbFacts.map((fact) => ({
     id: fact.knowledgeBaseId,
@@ -681,64 +754,202 @@ export async function runOrdinaryChatScopedRetrieval(
     (f) => f.status === 'all_failed' || f.status === 'partial_failed' || f.status === 'scope_invalid'
   );
 
-  // 判定是否满足免生成直出条件：
-  // 1) 无失败/范围失效库；2) 无冲突竞争候选；3) 最高分 FAQ 达直出阈值；4) 通过保守正文一致性核验
-  const topFaq = eligibleFaqs[0];
+  // 分支 3：全部查询失败且无合格 FAQ → 明确提示失败（绝不说查无资料，免生成费）
+  if (overallStatus === 'all_failed' && eligibleFaqs.length === 0) {
+    const failedLines = mergedKbFacts.map(
+      (f) =>
+        `- ${f.knowledgeBaseName ? `《${f.knowledgeBaseName}》` : f.knowledgeBaseId}：${f.errorReason ?? formatRetrievalStatusLabel(f.status)}`
+    );
+    const directText = [
+      '本次知识库查询全部失败，无法核实所选资料（并非查无资料），请重试失败的知识库。',
+      ...(failedLines.length > 0 ? ['', ...failedLines] : []),
+    ].join('\n');
+    const retrievalUsage: ChatStreamRetrievalUsage = {
+      embeddingCalls: tasks.length,
+      rerankCalls,
+      queriedKnowledgeBaseCount: mergedKbFacts.length,
+      durationMs,
+      generationBilled: false,
+    };
+    return {
+      kind: 'all_failed_notice',
+      directText,
+      retrievalEvent: {
+        type: 'retrieval_result',
+        turnDiagnosticsId,
+        recordedAt,
+        scopeMode: 'explicit',
+        requestedKnowledgeBaseIds: scopeTargets.requestedKnowledgeBaseIds,
+        actualKnowledgeBases,
+        ...(scopeTargets.documentTargets.length > 0
+          ? { documentTargets: scopeTargets.documentTargets }
+          : {}),
+        overallStatus,
+        statusLabel: formatRetrievalStatusLabel(overallStatus),
+        perKnowledgeBase: mergedKbFacts.map((f) => toStreamFact(f)),
+        ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        hasCompetingFaqs: false,
+        ...(faqFailureReason ? { faqFailureReason } : {}),
+        ...(degradationReasons.length > 0 ? { degradationReasons } : {}),
+        ...(relaxationNotices.length > 0 ? { relaxationNotices } : {}),
+        retrievalUsage,
+      },
+    };
+  }
+
+  // 对唯一胜出或无竞争 FAQ 与正文切片进行核对裁决
+  const topFaq = resolvedFaqWinner ?? eligibleFaqs[0];
+  const chunkAdjudication =
+    topFaq && !hasUnresolvedFaqConflict
+      ? adjudicateFaqWithChunks(input.query, topFaq, allChunks)
+      : null;
+
+  let conflictSummary: RetrievalConflictSummary | undefined =
+    faqAdjudication?.status === 'unresolved_conflict' || faqAdjudication?.status === 'resolved'
+      ? faqAdjudication.conflictSummary
+      : chunkAdjudication && 'conflictSummary' in chunkAdjudication
+        ? chunkAdjudication.conflictSummary
+        : undefined;
+
+  // 分支 1：无失败库、无未决冲突、FAQ 达直出阈值且通过正文一致性核验（含正文正常零命中）
   if (
     !hasAnyFailure &&
-    !hasCompetingFaqs &&
+    !hasUnresolvedFaqConflict &&
+    topFaq &&
+    topFaq.similarity >= RAG_FAQ_CONFIG.shortCircuitThreshold &&
+    (chunkAdjudication?.status === 'consistent_no_chunks' ||
+      chunkAdjudication?.status === 'consistent_corroborated')
+  ) {
+    try {
+      await incrementHit(topFaq.faqId);
+    } catch {
+      // 辅助计数失败不阻断回答
+    }
+    const adoptedSet = new Set([topFaq.faqId]);
+    const hasDocCorroboration = chunkAdjudication.status === 'consistent_corroborated';
+    const faqVerificationStatus: FaqVerificationStatus = hasDocCorroboration
+      ? 'verified'
+      : 'no_doc_corroboration';
+    const directText = hasDocCorroboration
+      ? `💡 **官方标准口径答复**\n\n${topFaq.answer}`
+      : `💡 **官方标准口径答复**\n\n${topFaq.answer}\n\n（来源：标准问答；本轮未找到文档正文佐证）`;
+    const retrievalUsage: ChatStreamRetrievalUsage = {
+      embeddingCalls: tasks.length,
+      rerankCalls,
+      queriedKnowledgeBaseCount: mergedKbFacts.length,
+      durationMs,
+      generationBilled: false,
+    };
+    return {
+      kind: 'short_circuit',
+      directText,
+      adoptedFaq: topFaq,
+      hasDocCorroboration,
+      retrievalEvent: {
+        type: 'retrieval_result',
+        turnDiagnosticsId,
+        recordedAt,
+        scopeMode: 'explicit',
+        requestedKnowledgeBaseIds: scopeTargets.requestedKnowledgeBaseIds,
+        actualKnowledgeBases,
+        ...(scopeTargets.documentTargets.length > 0
+          ? { documentTargets: scopeTargets.documentTargets }
+          : {}),
+        overallStatus,
+        statusLabel: formatRetrievalStatusLabel(overallStatus),
+        perKnowledgeBase: mergedKbFacts.map((f) => toStreamFact(f, adoptedSet)),
+        adoptedFaqs: [toFaqSummary(topFaq, adoptedSet)],
+        ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        hasCompetingFaqs: false,
+        faqVerificationStatus,
+        ...(!hasDocCorroboration ? { faqVerificationReason: '本轮未找到文档正文佐证' } : {}),
+        ...(faqFailureReason ? { faqFailureReason } : {}),
+        ...(conflictSummary ? { conflictSummary } : {}),
+        ...(degradationReasons.length > 0 ? { degradationReasons } : {}),
+        ...(relaxationNotices.length > 0 ? { relaxationNotices } : {}),
+        retrievalUsage,
+      },
+    };
+  }
+
+  // 分支 2：合格 FAQ + 正文通道失败且无其他库冲突切片/未决冲突 → faq_verification_incomplete
+  // 若其他库已查到冲突正文或存在未决冲突，严禁走此分支掩盖矛盾
+  const hasConflictWithOtherChunks =
+    chunkAdjudication?.status === 'unresolved_conflict' ||
+    chunkAdjudication?.status === 'resolved_by_document';
+  const hasChunkFailure = mergedKbFacts.some(
+    (f) => Boolean(f.chunkErrorReason) || f.status === 'all_failed' || f.status === 'partial_failed'
+  );
+  if (
+    hasChunkFailure &&
+    !hasUnresolvedFaqConflict &&
+    !hasConflictWithOtherChunks &&
+    allChunks.length === 0 &&
     topFaq &&
     topFaq.similarity >= RAG_FAQ_CONFIG.shortCircuitThreshold
   ) {
-    const verifyVerdict = canDeterministicallyVerifyFaqAgainstChunks(topFaq, allChunks);
-    if (verifyVerdict.ok) {
-      // 仅在实际采用免生成直出时递增 hitCount
-      try {
-        await incrementHit(topFaq.faqId);
-      } catch {
-        // 辅助计数失败不阻断回答
-      }
-      const adoptedSet = new Set([topFaq.faqId]);
-      const hasDocCorroboration = verifyVerdict.mode === 'corroborated';
-      const directText = hasDocCorroboration
-        ? `💡 **官方标准口径答复**\n\n${topFaq.answer}`
-        : `💡 **官方标准口径答复**\n\n${topFaq.answer}\n\n（来源：标准问答；本轮未找到文档正文佐证）`;
-      const retrievalUsage: ChatStreamRetrievalUsage = {
-        embeddingCalls: tasks.length,
-        rerankCalls,
-        queriedKnowledgeBaseCount: mergedKbFacts.length,
-        durationMs,
-        generationBilled: false,
-      };
-      return {
-        kind: 'short_circuit',
-        directText,
-        adoptedFaq: topFaq,
-        hasDocCorroboration,
-        retrievalEvent: {
-          type: 'retrieval_result',
-          scopeMode: 'explicit',
-          requestedKnowledgeBaseIds: scopeTargets.requestedKnowledgeBaseIds,
-          actualKnowledgeBases,
-          ...(scopeTargets.documentTargets.length > 0
-            ? { documentTargets: scopeTargets.documentTargets }
-            : {}),
-          overallStatus,
-          statusLabel: formatRetrievalStatusLabel(overallStatus),
-          perKnowledgeBase: mergedKbFacts.map((f) => toStreamFact(f, adoptedSet)),
-          adoptedFaqs: [toFaqSummary(topFaq, adoptedSet)],
-          ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
-          hasCompetingFaqs: false,
-          ...(degradationReasons.length > 0 ? { degradationReasons } : {}),
-          ...(relaxationNotices.length > 0 ? { relaxationNotices } : {}),
-          retrievalUsage,
-        },
-      };
+    try {
+      await incrementHit(topFaq.faqId);
+    } catch {
+      // 辅助计数失败不阻断回答
     }
+    const adoptedSet = new Set([topFaq.faqId]);
+    const reason = chunkFailureSummary ?? '文档正文检索通道失败，无法完成一致性核验';
+    const directText = `💡 **官方标准口径答复（核验未完成）**\n\n${topFaq.answer}\n\n（来源：标准问答；核验未完成：${reason}）`;
+    const retrievalUsage: ChatStreamRetrievalUsage = {
+      embeddingCalls: tasks.length,
+      rerankCalls,
+      queriedKnowledgeBaseCount: mergedKbFacts.length,
+      durationMs,
+      generationBilled: false,
+    };
+    return {
+      kind: 'faq_verification_incomplete',
+      directText,
+      adoptedFaq: topFaq,
+      reason,
+      retrievalEvent: {
+        type: 'retrieval_result',
+        turnDiagnosticsId,
+        recordedAt,
+        scopeMode: 'explicit',
+        requestedKnowledgeBaseIds: scopeTargets.requestedKnowledgeBaseIds,
+        actualKnowledgeBases,
+        ...(scopeTargets.documentTargets.length > 0
+          ? { documentTargets: scopeTargets.documentTargets }
+          : {}),
+        overallStatus,
+        statusLabel: formatRetrievalStatusLabel(overallStatus),
+        perKnowledgeBase: mergedKbFacts.map((f) => toStreamFact(f, adoptedSet)),
+        adoptedFaqs: [toFaqSummary(topFaq, adoptedSet)],
+        ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+        hasCompetingFaqs: false,
+        faqVerificationStatus: 'verification_incomplete',
+        faqVerificationReason: reason,
+        ...(faqFailureReason ? { faqFailureReason } : {}),
+        ...(conflictSummary ? { conflictSummary } : {}),
+        ...(degradationReasons.length > 0 ? { degradationReasons } : {}),
+        ...(relaxationNotices.length > 0 ? { relaxationNotices } : {}),
+        retrievalUsage,
+      },
+    };
   }
 
-  // 进入当前模型生成路径：构建 FAQ/状态说明预留预算，再通过 MessageEvidenceRegistry 装入完整证据块
-  const headerSections: string[] = [];
+  // 进入分支 4（当前模型生成路径）：不提前递增 hitCount
+  const faqVerificationStatus: FaqVerificationStatus | undefined =
+    hasChunkFailure && topFaq ? 'verification_incomplete' : undefined;
+  const faqVerificationReason =
+    faqVerificationStatus === 'verification_incomplete'
+      ? (chunkFailureSummary ?? '部分知识库正文通道失败，尚未完成核验')
+      : undefined;
+
+  const headerSections: string[] = [
+    [
+      '【严格基于证据作答约束】',
+      '请逐项就近标注文档来源角标 [^n]；明确指出缺失字段、未查到内容与失败的知识库。',
+      '未经用户主动请求通用建议，严禁自行补充私有知识库以外的通用知识或推测。',
+    ].join('\n'),
+  ];
 
   if (hasAnyFailure) {
     const failedLines = mergedKbFacts
@@ -759,29 +970,39 @@ export async function runOrdinaryChatScopedRetrieval(
     );
   }
 
+  if (faqFailureReason) {
+    headerSections.push(`【标准问答通道故障（不影响正文作答）】：${faqFailureReason}`);
+  }
+
   if (relaxationNotices.length > 0) {
     headerSections.push(
       ['【筛选条件调整说明】', ...relaxationNotices.map((n) => `- ${n}`)].join('\n')
     );
   }
 
-  const injectedFaqs = hasCompetingFaqs
+  const injectedFaqs = hasUnresolvedFaqConflict
     ? eligibleFaqs.slice(0, 5)
     : topFaq && topFaq.similarity >= RAG_FAQ_CONFIG.groundTruthThreshold
       ? [topFaq]
       : [];
 
-  if (hasCompetingFaqs && injectedFaqs.length > 1) {
-    const conflictLines = injectedFaqs.map(
-      (f, idx) =>
-        `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
+  if (conflictSummary?.status === 'unresolved') {
+    const candidateLines = conflictSummary.candidates.map(
+      (c, idx) => `${idx + 1}. [${c.sourceType === 'faq' ? '标准问答' : '文档正文'}] ${c.label}：${c.summary}`
     );
+    const followUpLines = conflictSummary.followUpQuestions.map((q) => `- ${q}`);
     headerSections.push(
       [
-        '【存在冲突的标准问答候选】',
-        '以下多条标准问答答案存在差异，严禁盲从单一来源，请并列说明差异并结合下方正文依据向用户解释：',
-        ...conflictLines,
+        '【检测到未决依据冲突】',
+        `原因：${conflictSummary.reason}`,
+        '请并列呈现双方依据并向用户追问决定性条件；同时正常保留其余无冲突结论。严禁武断采信单一来源：',
+        ...candidateLines,
+        ...(followUpLines.length > 0 ? ['建议追问：', ...followUpLines] : []),
       ].join('\n')
+    );
+  } else if (chunkAdjudication?.status === 'resolved_by_document') {
+    headerSections.push(
+      `【文档新规取代说明】：${chunkAdjudication.conflictSummary.reason}`
     );
   } else if (injectedFaqs.length === 1) {
     const faq = injectedFaqs[0]!;
@@ -825,7 +1046,7 @@ export async function runOrdinaryChatScopedRetrieval(
     .filter(Boolean)
     .join('\n\n');
 
-  const adoptedIds = new Set(injectedFaqs.map((f) => f.faqId));
+  const adoptedIds = new Set<string>();
   const retrievalUsage: ChatStreamRetrievalUsage = {
     embeddingCalls: tasks.length,
     rerankCalls,
@@ -851,12 +1072,14 @@ export async function runOrdinaryChatScopedRetrieval(
     groundedMessages: buildGroundedMessages(input.messages, groundingBlock),
     ...(citations ? { citations } : {}),
     adoptedFaqs: injectedFaqs,
-    hasCompetingFaqs,
+    hasCompetingFaqs: hasUnresolvedFaqConflict || hasCompetingFaqs,
     usedPrivateKnowledge: mergedKbFacts.length > 0,
     hasFailureGap: hasAnyFailure,
     ...(missingSummary ? { missingSummary: `以下库未完成核实：${missingSummary}` } : {}),
     retrievalEvent: {
       type: 'retrieval_result',
+      turnDiagnosticsId,
+      recordedAt,
       scopeMode: 'explicit',
       requestedKnowledgeBaseIds: scopeTargets.requestedKnowledgeBaseIds,
       actualKnowledgeBases,
@@ -871,7 +1094,11 @@ export async function runOrdinaryChatScopedRetrieval(
         ? { adoptedFaqs: injectedFaqs.map((f) => toFaqSummary(f, adoptedIds)) }
         : {}),
       ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
-      hasCompetingFaqs,
+      hasCompetingFaqs: hasUnresolvedFaqConflict || hasCompetingFaqs,
+      ...(faqVerificationStatus ? { faqVerificationStatus } : {}),
+      ...(faqVerificationReason ? { faqVerificationReason } : {}),
+      ...(faqFailureReason ? { faqFailureReason } : {}),
+      ...(conflictSummary ? { conflictSummary } : {}),
       ...(degradationReasons.length > 0 ? { degradationReasons } : {}),
       ...(relaxationNotices.length > 0 ? { relaxationNotices } : {}),
       retrievalUsage,

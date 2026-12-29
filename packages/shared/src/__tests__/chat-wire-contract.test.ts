@@ -798,4 +798,16 @@ describe('工单 15：会话知识范围、当轮目标、条件来源与确认�
       expect(res.ok, `预期拒绝但通过: ${JSON.stringify(patch)}`).toBe(false);
     }
   });
+
+  it('genericAdviceMode 仅在严格 === true 时保留，脏值静默归一化', () => {
+    const okTrue = parseChatRequestBody(minimalBody({ genericAdviceMode: true }));
+    expect(okTrue.ok).toBe(true);
+    if (okTrue.ok) expect(okTrue.body.genericAdviceMode).toBe(true);
+
+    for (const val of ['true', 1, {}, false, null]) {
+      const res = parseChatRequestBody(minimalBody({ genericAdviceMode: val }));
+      expect(res.ok).toBe(true);
+      if (res.ok) expect(res.body.genericAdviceMode).toBeUndefined();
+    }
+  });
 });

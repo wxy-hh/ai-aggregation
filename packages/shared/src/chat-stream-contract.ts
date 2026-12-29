@@ -322,12 +322,47 @@ export interface RetrievalFaqSummary {
   adopted?: boolean;
 }
 
+/** 标准问答核验状态（工单 18） */
+export type FaqVerificationStatus =
+  | 'verified'
+  | 'no_doc_corroboration'
+  | 'verification_incomplete';
+
+/** 冲突裁决候选依据（严禁携带切片正文副本） */
+export interface RetrievalConflictCandidate {
+  sourceType: 'faq' | 'document';
+  label: string;
+  summary: string;
+  knowledgeBaseId?: string;
+  faqId?: string;
+  documentId?: string;
+  documentVersion?: number;
+}
+
+/** 检索冲突裁决摘要（工单 18） */
+export interface RetrievalConflictSummary {
+  status: 'resolved' | 'unresolved';
+  kind: 'faq_vs_faq' | 'faq_vs_doc';
+  reason: string;
+  winnerLabel?: string;
+  candidates: RetrievalConflictCandidate[];
+  followUpQuestions: string[];
+}
+
 /** 分库执行事实的流传输投影（不含任何切片正文或 snippet 字段） */
 export interface RetrievalPerKnowledgeBaseFact {
   knowledgeBaseId: string;
   knowledgeBaseName?: string;
   status: RetrievalExecutionStatus;
   errorReason?: string;
+  /** 正文通道独立故障原因 */
+  chunkErrorReason?: string;
+  /** 标准问答通道独立故障原因 */
+  faqErrorReason?: string;
+  /** 是否已完成跨编码器精排 */
+  isReranked?: boolean;
+  /** 中文排序或降级路径说明 */
+  rankingPath?: string;
   degradationReasons: string[];
   explicitFilterApplied?: MetadataFilterLoose;
   inferredFilterApplied?: MetadataFilterLoose;
@@ -341,9 +376,13 @@ export interface RetrievalPerKnowledgeBaseFact {
   durationMs: number;
 }
 
-/** 检索结果与分库执行事实事件（工单 17 / ADR-0105） */
+/** 检索结果与分库执行事实事件（工单 17/18/19 / ADR-0105） */
 export type ChatStreamRetrievalResultEvent = {
   type: 'retrieval_result';
+  /** 当轮诊断记录唯一标识（不可变） */
+  turnDiagnosticsId?: string;
+  /** 当轮诊断记录生成时间（ISO 字符串） */
+  recordedAt?: string;
   scopeMode: 'auto' | 'explicit' | 'skipped';
   requestedKnowledgeBaseIds: string[];
   actualKnowledgeBases: RetrievalActualKnowledgeBase[];
@@ -355,11 +394,39 @@ export type ChatStreamRetrievalResultEvent = {
   adoptedFaqs?: RetrievalFaqSummary[];
   skippedFaqs?: SkippedFaqCandidate[];
   hasCompetingFaqs?: boolean;
+  /** 标准问答与正文核验状态 */
+  faqVerificationStatus?: FaqVerificationStatus;
+  /** 标准问答核验未完成或无佐证原因 */
+  faqVerificationReason?: string;
+  /** 标准问答通道独立故障原因（不影响正文作答） */
+  faqFailureReason?: string;
+  /** 冲突裁决摘要 */
+  conflictSummary?: RetrievalConflictSummary;
+  /** 是否为用户主动请求的通用建议模式（未引用私有知识库） */
+  genericAdviceOnly?: boolean;
   degradationReasons?: string[];
   relaxationNotices?: string[];
   cannotComplyNotice?: string;
   retrievalUsage?: ChatStreamRetrievalUsage;
 };
+
+/** 单列分库补查结果记录（工单 19：绝不覆盖原回答或原始 retrievalResult） */
+export interface TurnRetrievalRetryRecord {
+  retryId: string;
+  createdAt: string;
+  retriedKnowledgeBaseIds: string[];
+  retryMode: 'failed_kbs' | 'chunks_only';
+  priorEvidenceStatus: 'valid' | 'invalidated';
+  invalidatedSources?: Array<{
+    knowledgeBaseId?: string;
+    documentId?: string;
+    documentVersion?: number;
+    reason: string;
+  }>;
+  result: ChatStreamRetrievalResultEvent;
+  /** 补查本身绝不自动重写原回答 */
+  autoRegenerated: false;
+}
 
 /** 唯一终止事件（ADR-0074）：一次聊天流的结构化完成声明 */
 export type ChatStreamTerminalEvent = {
@@ -511,6 +578,64 @@ function parseSkippedFaq(raw: unknown): SkippedFaqCandidate | null {
   };
 }
 
+const FAQ_VERIFICATION_STATUSES: ReadonlySet<FaqVerificationStatus> = new Set([
+  'verified',
+  'no_doc_corroboration',
+  'verification_incomplete',
+]);
+
+function parseConflictCandidate(raw: unknown): RetrievalConflictCandidate | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const c = raw as Record<string, unknown>;
+  if (c.sourceType !== 'faq' && c.sourceType !== 'document') return null;
+  if (typeof c.label !== 'string' || !c.label.trim()) return null;
+  if (typeof c.summary !== 'string' || !c.summary.trim()) return null;
+  return {
+    sourceType: c.sourceType,
+    label: c.label.trim(),
+    summary: c.summary.trim(),
+    ...(typeof c.knowledgeBaseId === 'string' && c.knowledgeBaseId.trim()
+      ? { knowledgeBaseId: c.knowledgeBaseId.trim() }
+      : {}),
+    ...(typeof c.faqId === 'string' && c.faqId.trim() ? { faqId: c.faqId.trim() } : {}),
+    ...(typeof c.documentId === 'string' && c.documentId.trim()
+      ? { documentId: c.documentId.trim() }
+      : {}),
+    ...(typeof c.documentVersion === 'number' &&
+    Number.isInteger(c.documentVersion) &&
+    c.documentVersion > 0
+      ? { documentVersion: c.documentVersion }
+      : {}),
+  };
+}
+
+function parseConflictSummary(raw: unknown): RetrievalConflictSummary | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const s = raw as Record<string, unknown>;
+  if (s.status !== 'resolved' && s.status !== 'unresolved') return undefined;
+  if (s.kind !== 'faq_vs_faq' && s.kind !== 'faq_vs_doc') return undefined;
+  if (typeof s.reason !== 'string' || !s.reason.trim()) return undefined;
+  if (!Array.isArray(s.candidates)) return undefined;
+  const candidates: RetrievalConflictCandidate[] = [];
+  for (const item of s.candidates) {
+    const parsed = parseConflictCandidate(item);
+    if (parsed) candidates.push(parsed);
+  }
+  const followUpQuestions = Array.isArray(s.followUpQuestions)
+    ? s.followUpQuestions.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+    : [];
+  return {
+    status: s.status,
+    kind: s.kind,
+    reason: s.reason.trim(),
+    ...(typeof s.winnerLabel === 'string' && s.winnerLabel.trim()
+      ? { winnerLabel: s.winnerLabel.trim() }
+      : {}),
+    candidates,
+    followUpQuestions,
+  };
+}
+
 function parsePerKnowledgeBaseFact(raw: unknown): RetrievalPerKnowledgeBaseFact | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const fact = raw as Record<string, unknown>;
@@ -549,6 +674,16 @@ function parsePerKnowledgeBaseFact(raw: unknown): RetrievalPerKnowledgeBaseFact 
     status: fact.status as RetrievalExecutionStatus,
     ...(typeof fact.errorReason === 'string' && fact.errorReason.trim()
       ? { errorReason: fact.errorReason.trim() }
+      : {}),
+    ...(typeof fact.chunkErrorReason === 'string' && fact.chunkErrorReason.trim()
+      ? { chunkErrorReason: fact.chunkErrorReason.trim() }
+      : {}),
+    ...(typeof fact.faqErrorReason === 'string' && fact.faqErrorReason.trim()
+      ? { faqErrorReason: fact.faqErrorReason.trim() }
+      : {}),
+    ...(typeof fact.isReranked === 'boolean' ? { isReranked: fact.isReranked } : {}),
+    ...(typeof fact.rankingPath === 'string' && fact.rankingPath.trim()
+      ? { rankingPath: fact.rankingPath.trim() }
       : {}),
     degradationReasons: fact.degradationReasons.filter(
       (r): r is string => typeof r === 'string' && r.trim().length > 0
@@ -986,9 +1121,22 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         : undefined;
       const retrievalUsage =
         ev.retrievalUsage !== undefined ? parseRetrievalUsage(ev.retrievalUsage) : undefined;
+      const faqVerificationStatus =
+        typeof ev.faqVerificationStatus === 'string' &&
+        FAQ_VERIFICATION_STATUSES.has(ev.faqVerificationStatus as FaqVerificationStatus)
+          ? (ev.faqVerificationStatus as FaqVerificationStatus)
+          : undefined;
+      const conflictSummary =
+        ev.conflictSummary !== undefined ? parseConflictSummary(ev.conflictSummary) : undefined;
 
       return {
         type: 'retrieval_result',
+        ...(typeof ev.turnDiagnosticsId === 'string' && ev.turnDiagnosticsId.trim()
+          ? { turnDiagnosticsId: ev.turnDiagnosticsId.trim() }
+          : {}),
+        ...(typeof ev.recordedAt === 'string' && ev.recordedAt.trim()
+          ? { recordedAt: ev.recordedAt.trim() }
+          : {}),
         scopeMode: ev.scopeMode as ChatStreamRetrievalResultEvent['scopeMode'],
         requestedKnowledgeBaseIds,
         actualKnowledgeBases,
@@ -1000,6 +1148,17 @@ export function parseChatStreamEvent(payload: unknown): ChatStreamEvent | null {
         ...(adoptedFaqs.length > 0 ? { adoptedFaqs } : {}),
         ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
         ...(typeof ev.hasCompetingFaqs === 'boolean' ? { hasCompetingFaqs: ev.hasCompetingFaqs } : {}),
+        ...(faqVerificationStatus ? { faqVerificationStatus } : {}),
+        ...(typeof ev.faqVerificationReason === 'string' && ev.faqVerificationReason.trim()
+          ? { faqVerificationReason: ev.faqVerificationReason.trim() }
+          : {}),
+        ...(typeof ev.faqFailureReason === 'string' && ev.faqFailureReason.trim()
+          ? { faqFailureReason: ev.faqFailureReason.trim() }
+          : {}),
+        ...(conflictSummary ? { conflictSummary } : {}),
+        ...(typeof ev.genericAdviceOnly === 'boolean'
+          ? { genericAdviceOnly: ev.genericAdviceOnly }
+          : {}),
         ...(degradationReasons && degradationReasons.length > 0 ? { degradationReasons } : {}),
         ...(relaxationNotices && relaxationNotices.length > 0 ? { relaxationNotices } : {}),
         ...(typeof ev.cannotComplyNotice === 'string' && ev.cannotComplyNotice.trim()

@@ -1039,4 +1039,115 @@ describe('MessageItem 工单 17：首层检索状态条、独立检索用量与 
     expect(usageMeta).toHaveTextContent('检索用量：查 2 个库');
     expect(usageMeta).toHaveTextContent('免生成直出 · 未计模型生成费');
   });
+
+  it('核验未完成、无正文佐证、FAQ 通道故障、未决冲突与通用建议模式首层展示（工单 18/19）', () => {
+    const { rerender } = render(
+      <MessageItem
+        message={{
+          id: 'msg-verif-inc',
+          role: 'assistant',
+          content: '标准答复',
+          isStreaming: false,
+          retrievalResult: {
+            type: 'retrieval_result',
+            scopeMode: 'explicit',
+            requestedKnowledgeBaseIds: ['kb-1'],
+            actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' }],
+            overallStatus: 'partial_failed',
+            statusLabel: '部分知识库检索失败',
+            perKnowledgeBase: [],
+            faqVerificationStatus: 'verification_incomplete',
+            faqVerificationReason: '正文向量库超时',
+            faqFailureReason: 'FAQ 向量超时',
+          },
+        }}
+      />
+    );
+    expect(screen.getByText(/核验未完成/)).toBeInTheDocument();
+    expect(screen.getByText(/正文向量库超时/)).toBeInTheDocument();
+    expect(screen.getByText(/标准问答通道故障：FAQ 向量超时/)).toBeInTheDocument();
+    expect(screen.queryByText(/已核验/)).not.toBeInTheDocument();
+
+    rerender(
+      <MessageItem
+        message={{
+          id: 'msg-no-doc',
+          role: 'assistant',
+          content: '标准答复',
+          isStreaming: false,
+          retrievalResult: {
+            type: 'retrieval_result',
+            scopeMode: 'explicit',
+            requestedKnowledgeBaseIds: ['kb-1'],
+            actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' }],
+            overallStatus: 'ok',
+            statusLabel: '已完成检索',
+            perKnowledgeBase: [],
+            faqVerificationStatus: 'no_doc_corroboration',
+          },
+        }}
+      />
+    );
+    expect(screen.getByText('本轮未找到文档正文佐证')).toBeInTheDocument();
+    expect(screen.queryByText(/已核验/)).not.toBeInTheDocument();
+
+    rerender(
+      <MessageItem
+        message={{
+          id: 'msg-conflict',
+          role: 'assistant',
+          content: '已并列说明',
+          isStreaming: false,
+          retrievalResult: {
+            type: 'retrieval_result',
+            scopeMode: 'explicit',
+            requestedKnowledgeBaseIds: ['kb-1'],
+            actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' }],
+            overallStatus: 'ok',
+            statusLabel: '已完成检索',
+            perKnowledgeBase: [],
+            conflictSummary: {
+              status: 'unresolved',
+              kind: 'faq_vs_doc',
+              reason: '标准问答与最新文档金额不一致',
+              candidates: [
+                { sourceType: 'faq', label: '标准问答A', summary: '差旅 500 元' },
+                { sourceType: 'document', label: '制度文档B', summary: '差旅 600 元' },
+              ],
+              followUpQuestions: ['请问是哪一年执行的标准？'],
+            },
+          },
+        }}
+      />
+    );
+    const conflict = screen.getByTestId('retrieval-conflict-notice');
+    expect(conflict).toHaveTextContent('标准问答A');
+    expect(conflict).toHaveTextContent('制度文档B');
+    expect(conflict).toHaveTextContent('请问是哪一年执行的标准？');
+    expect(conflict).toHaveTextContent('已暂停本问题自动直出，未修改或停用任何标准问答条目');
+
+    rerender(
+      <MessageItem
+        message={{
+          id: 'msg-generic',
+          role: 'assistant',
+          content: '通用建议内容',
+          isStreaming: false,
+          citations: { 1: MOCK_CITATION },
+          retrievalResult: {
+            type: 'retrieval_result',
+            scopeMode: 'skipped',
+            requestedKnowledgeBaseIds: [],
+            actualKnowledgeBases: [],
+            overallStatus: 'not_queried',
+            statusLabel: '本轮未检索',
+            perKnowledgeBase: [],
+            genericAdviceOnly: true,
+          },
+        }}
+      />
+    );
+    expect(screen.getByText('通用建议（未引用私有知识库）')).toBeInTheDocument();
+    expect(screen.queryByTestId('citation-reference-card')).not.toBeInTheDocument();
+  });
 });

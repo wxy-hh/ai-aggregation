@@ -565,4 +565,104 @@ describe('工单 17：retrieval_result 与 stream_end.retrievalUsage 事件契�
       })
     ).toEqual({ type: 'stream_end', outcome: 'success' });
   });
+
+  it('工单 18/19：retrieval_result 支持诊断标识、独立通道故障、排序路径、核验状态、冲突摘要与通用建议标记', () => {
+    const event = {
+      type: 'retrieval_result' as const,
+      turnDiagnosticsId: 'diag-1',
+      recordedAt: '2026-12-28T10:00:00.000Z',
+      scopeMode: 'explicit' as const,
+      requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+      actualKnowledgeBases: [{ id: 'kb-1', name: '制度库', source: 'explicit' as const }],
+      overallStatus: 'partial_failed' as const,
+      statusLabel: '部分知识库检索失败',
+      faqVerificationStatus: 'verification_incomplete' as const,
+      faqVerificationReason: '正文通道超时',
+      faqFailureReason: '标准问答向量化失败',
+      genericAdviceOnly: false,
+      conflictSummary: {
+        status: 'unresolved' as const,
+        kind: 'faq_vs_doc' as const,
+        reason: '适用对象未明确，无法裁决',
+        candidates: [
+          {
+            sourceType: 'faq' as const,
+            label: '标准问答',
+            summary: '补贴 500 元',
+            knowledgeBaseId: 'kb-1',
+            faqId: 'faq-1',
+          },
+          {
+            sourceType: 'document' as const,
+            label: '差旅制度 v2',
+            summary: '补贴 300 元',
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-1',
+            documentVersion: 2,
+          },
+        ],
+        followUpQuestions: ['请问出差城市是一线城市还是二线城市？'],
+      },
+      perKnowledgeBase: [
+        {
+          knowledgeBaseId: 'kb-1',
+          knowledgeBaseName: '制度库',
+          status: 'partial_failed' as const,
+          chunkErrorReason: '正文查询超时',
+          faqErrorReason: '标准问答服务不可用',
+          isReranked: true,
+          rankingPath: 'RRF + Cross-Encoder 精排',
+          degradationReasons: ['精排降级'],
+          relaxedInferredFilter: false,
+          denseCandidateCount: 5,
+          lexicalCandidateCount: 3,
+          returnedChunkCount: 2,
+          eligibleFaqs: [],
+          skippedFaqs: [],
+          durationMs: 120,
+          snippet: '绝不应透传的正文',
+        },
+      ],
+      citations: {
+        1: {
+          documentId: 'doc-1',
+          documentName: '差旅制度',
+          documentVersion: 2,
+          chunkIndex: 0,
+          snippet: '绝不应保留的切片原文',
+        },
+      },
+    };
+
+    const parsed = parseChatStreamEvent(event);
+    expect(parsed).not.toBeNull();
+    if (!parsed || parsed.type !== 'retrieval_result') return;
+
+    expect(parsed.turnDiagnosticsId).toBe('diag-1');
+    expect(parsed.recordedAt).toBe('2026-12-28T10:00:00.000Z');
+    expect(parsed.faqVerificationStatus).toBe('verification_incomplete');
+    expect(parsed.faqVerificationReason).toBe('正文通道超时');
+    expect(parsed.faqFailureReason).toBe('标准问答向量化失败');
+    expect(parsed.genericAdviceOnly).toBe(false);
+    expect(parsed.conflictSummary?.status).toBe('unresolved');
+    expect(parsed.conflictSummary?.candidates).toHaveLength(2);
+    expect(parsed.perKnowledgeBase[0].chunkErrorReason).toBe('正文查询超时');
+    expect(parsed.perKnowledgeBase[0].faqErrorReason).toBe('标准问答服务不可用');
+    expect(parsed.perKnowledgeBase[0].isReranked).toBe(true);
+    expect(parsed.perKnowledgeBase[0].rankingPath).toBe('RRF + Cross-Encoder 精排');
+    expect(JSON.stringify(parsed)).not.toContain('绝不应透传的正文');
+    expect(JSON.stringify(parsed)).not.toContain('绝不应保留的切片原文');
+
+    // 非法核验状态与冲突摘要应安全丢弃而不炸掉合法检索事件
+    const stripped = parseChatStreamEvent({
+      ...event,
+      faqVerificationStatus: 'bogus_status',
+      conflictSummary: { status: 'invalid' },
+    });
+    expect(stripped).not.toBeNull();
+    if (stripped && stripped.type === 'retrieval_result') {
+      expect(stripped.faqVerificationStatus).toBeUndefined();
+      expect(stripped.conflictSummary).toBeUndefined();
+    }
+  });
 });

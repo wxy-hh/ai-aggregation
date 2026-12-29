@@ -12,6 +12,7 @@ import {
   projectToolCall,
   projectToolResult,
   projectRetrievalResult,
+  projectAppendRetrievalRetry,
   syncPlanStepOnToolSuccess,
   projectAgentNote,
   projectArtifactStart,
@@ -512,6 +513,79 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
       expect(res.messages[0]?.citations?.[1]).not.toHaveProperty('snippet');
       expect(res.messages[0]?.retrievalResult?.overallStatus).toBe('partial_failed');
       expect(res.messages[0]?.retrievalUsage?.queriedKnowledgeBaseCount).toBe(1);
+    });
+
+    it('projectAppendRetrievalRetry 单列追加补查记录且严格保持原 content、usage、deliveryState 与 retrievalResult 一字不改（工单 19）', () => {
+      const originalResult = {
+        type: 'retrieval_result' as const,
+        turnDiagnosticsId: 'diag-orig-1',
+        recordedAt: '2026-12-29T01:00:00.000Z',
+        scopeMode: 'explicit' as const,
+        requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+        actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' as const }],
+        overallStatus: 'partial_failed' as const,
+        statusLabel: '部分知识库检索失败',
+        perKnowledgeBase: [],
+      };
+      const originalUsage = {
+        inputTokens: 10,
+        outputTokens: 20,
+        totalTokens: 30,
+        estimated: false,
+      };
+      const base: Message[] = [
+        {
+          id: 'asst-orig',
+          role: 'assistant',
+          content: '原回答正文一字不变',
+          isStreaming: false,
+          deliveryState: 'complete',
+          usage: originalUsage,
+          retrievalResult: originalResult,
+        },
+      ];
+      const retryRecord = {
+        retryId: 'retry-1',
+        createdAt: '2026-12-29T01:05:00.000Z',
+        retriedKnowledgeBaseIds: ['kb-2'],
+        retryMode: 'failed_kbs' as const,
+        priorEvidenceStatus: 'valid' as const,
+        autoRegenerated: false as const,
+        result: {
+          type: 'retrieval_result' as const,
+          turnDiagnosticsId: 'retry-1',
+          recordedAt: '2026-12-29T01:05:00.000Z',
+          scopeMode: 'explicit' as const,
+          requestedKnowledgeBaseIds: ['kb-2'],
+          actualKnowledgeBases: [{ id: 'kb-2', name: '人事库', source: 'explicit' as const }],
+          overallStatus: 'ok' as const,
+          statusLabel: '已完成检索',
+          perKnowledgeBase: [],
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-2',
+              documentId: 'doc-2',
+              documentName: '人事制度.md',
+              documentVersion: 2,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+              snippet: '必须剥离的补查快照',
+            },
+          },
+        },
+      };
+
+      const res = projectAppendRetrievalRetry(base, 'asst-orig', retryRecord);
+      expect(res.changed).toBe(true);
+      const updated = res.messages[0]!;
+      expect(updated.content).toBe('原回答正文一字不变');
+      expect(updated.usage).toBe(originalUsage);
+      expect(updated.deliveryState).toBe('complete');
+      expect(updated.retrievalResult).toBe(originalResult);
+      expect(updated.retrievalRetries).toHaveLength(1);
+      expect(updated.retrievalRetries?.[0]?.retryId).toBe('retry-1');
+      expect(updated.retrievalRetries?.[0]?.result.citations?.[1]).not.toHaveProperty('snippet');
     });
   });
 });

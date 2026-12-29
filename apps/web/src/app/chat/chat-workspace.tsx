@@ -494,6 +494,9 @@ export default function ChatWorkspace() {
     activeConversationId,
     reload,
     reset,
+    retryMessageRetrieval,
+    supplementAnswerFromRetry,
+    requestGenericAdvice,
     artifacts,
     activeArtifactId,
     isWorkspaceOpen,
@@ -511,6 +514,9 @@ export default function ChatWorkspace() {
       activeConversationId: state.activeConversationId,
       reload: state.reload,
       reset: state.reset,
+      retryMessageRetrieval: state.retryMessageRetrieval,
+      supplementAnswerFromRetry: state.supplementAnswerFromRetry,
+      requestGenericAdvice: state.requestGenericAdvice,
       artifacts: state.artifacts,
       activeArtifactId: state.activeArtifactId,
       isWorkspaceOpen: state.isWorkspaceOpen,
@@ -1796,6 +1802,9 @@ export default function ChatWorkspace() {
                                 }
                                 onOpenCitation={handleOpenCitation}
                                 onPushToFeishu={(targetMsg) => void handlePushToFeishu(targetMsg)}
+                                onRetryRetrieval={retryMessageRetrieval}
+                                onSupplementFromRetry={supplementAnswerFromRetry}
+                                onRequestGenericAdvice={requestGenericAdvice}
                               />
                             );
                           })}

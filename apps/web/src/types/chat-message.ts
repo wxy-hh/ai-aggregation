@@ -15,6 +15,7 @@ import type {
   CitationAnchor,
   HistorySourceProof,
   ToolCallRecord,
+  TurnRetrievalRetryRecord,
 } from '@repo/shared';
 import type { MessageApproval } from '@/lib/agent/approval-display';
 
@@ -103,6 +104,8 @@ export interface Message {
   retrievalResult?: ChatStreamRetrievalResultEvent;
   // 检索用量统计（工单 17）：与模型生成用量 usage 明确分离
   retrievalUsage?: ChatStreamRetrievalUsage;
+  // 单列分库补查记录（工单 19）：绝不覆盖原回答或原始 retrievalResult
+  retrievalRetries?: TurnRetrievalRetryRecord[];
 }
 
 /**
@@ -126,4 +129,6 @@ export interface ArchivedMessage {
   provenanceStatus?: MessageProvenanceStatus;
   /** 检索结果投影（工单 17；经 sanitizeCitationRecord 剥离原文副本） */
   retrievalResult?: ChatStreamRetrievalResultEvent;
+  /** 单列分库补查记录（工单 19；经 sanitizeCitationRecord 剥离原文副本） */
+  retrievalRetries?: TurnRetrievalRetryRecord[];
 }

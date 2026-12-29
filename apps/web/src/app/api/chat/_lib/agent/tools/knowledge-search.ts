@@ -31,12 +31,17 @@ import {
   sanitizeCitationRecord,
   type ChatStreamRetrievalResultEvent,
   type CitationAnchor,
+  type FaqEligibilityCandidate,
   type MetadataFilterLoose,
+  type RetrievalConflictSummary,
   type RetrievalExecutionStatus,
   type RetrievalPerKnowledgeBaseFact,
   type RetrievedChunk,
 } from '@repo/shared';
 import { formatRetrievalStatusLabel } from '@/lib/chat/scoped-chat-retrieval';
+import {
+  adjudicateFaqWithChunks,
+} from '@/lib/chat/evidence-adjudication';
 import { applyCrossEncoderRerank } from '@/lib/rag/rerank-policy';
 
 export const knowledgeSearchParametersSchema = z.object({
@@ -388,6 +393,8 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                   anyFilterRelaxed = true;
                 }
                 const chunks = res.chunks ?? [];
+                const denseCount = res.denseMatches?.length ?? 0;
+                const lexicalCount = res.lexicalMatches?.length ?? 0;
                 const fact: RetrievalPerKnowledgeBaseFact = {
                   knowledgeBaseId: kb.id,
                   knowledgeBaseName: kb.name,
@@ -398,8 +405,8 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                     : {}),
                   relaxedInferredFilter: isRelaxed,
                   ...(isRelaxed ? { relaxationNotice: '前置过滤零命中，已自动放宽查询范围' } : {}),
-                  denseCandidateCount: res.denseMatches?.length ?? 0,
-                  lexicalCandidateCount: res.lexicalMatches?.length ?? 0,
+                  denseCandidateCount: denseCount,
+                  lexicalCandidateCount: lexicalCount,
                   returnedChunkCount: chunks.length,
                   eligibleFaqs: [],
                   skippedFaqs: [],
@@ -414,6 +421,7 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                   knowledgeBaseName: kb.name,
                   status: 'all_failed',
                   errorReason: errMsg,
+                  chunkErrorReason: errMsg,
                   degradationReasons: [],
                   relaxedInferredFilter: false,
                   denseCandidateCount: 0,
@@ -449,6 +457,12 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
             ? bestFaq.competingFaqs
             : [];
         const hasCompetingFaqs = competingFaqs.length > 1;
+        const faqFailureReason =
+          bestFaq?.kind === 'no-match' && bestFaq.reason === 'lookup-failed'
+            ? '标准问答通道检索失败（不影响正文作答）'
+            : undefined;
+        let conflictSummary: RetrievalConflictSummary | undefined =
+          bestFaq && 'conflictSummary' in bestFaq ? bestFaq.conflictSummary : undefined;
         const failedKbFacts = kbOutcomes.filter((item) => item.failed).map((item) => item.fact);
 
         // 跨库切片汇总并按 chunkId 去重
@@ -491,7 +505,38 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           context.evidenceRegistry ?? deps.evidenceRegistry ?? new MessageEvidenceRegistry();
         const callId = context.callId ?? context.errorId ?? 'knowledge_search';
 
+        // 对单条权威 FAQ 与正文切片进行核对裁决（避免与新规或矛盾正文冲突时盲目写「以官方口径为准」）
+        const faqChunkAdjudication =
+          groundTruthFaq && !hasCompetingFaqs
+            ? adjudicateFaqWithChunks(
+                trimmedQuery,
+                {
+                  faqId: groundTruthFaq.faqId,
+                  knowledgeBaseId: groundTruthFaq.knowledgeBaseId,
+                  question: groundTruthFaq.question,
+                  answer: groundTruthFaq.answer,
+                  matchedQuestionText: groundTruthFaq.matchedQuestionText,
+                  similarity: groundTruthFaq.similarity,
+                  isIndependent: false,
+                } satisfies FaqEligibilityCandidate,
+                fusedChunks
+              )
+            : null;
+        if (!conflictSummary && faqChunkAdjudication && 'conflictSummary' in faqChunkAdjudication) {
+          conflictSummary = faqChunkAdjudication.conflictSummary;
+        }
+        const hasUnresolvedConflict =
+          hasCompetingFaqs ||
+          conflictSummary?.status === 'unresolved' ||
+          faqChunkAdjudication?.status === 'unresolved_conflict';
+
         // 预先构建失败声明/放宽/FAQ 头部文案，从证据预算中先扣除预留空间
+        const evidenceConstraintHeader = [
+          '【严格基于证据作答约束】',
+          '请逐项就近标注文档来源角标 [^n]；部分有据时明确指出缺失字段与失败库，未经用户主动要求严禁擅自补充私有知识库以外的通用建议。',
+          '',
+        ].join('\n');
+
         const failureHeader =
           failedKbFacts.length > 0
             ? [
@@ -513,34 +558,53 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
             ].join('\n')
           : '';
 
-        // 冲突 FAQ 并列给出，禁止盲从单一来源；单条 FAQ 不分配文档引用编号
-        const faqHeader = hasCompetingFaqs
+        // 冲突 FAQ 或与正文冲突时并列给出，严禁写「以官方口径为准」；单条 FAQ 不分配文档引用编号
+        const faqHeader = hasUnresolvedConflict
           ? [
-              '【存在冲突的标准问答候选】',
-              '以下多条高置信标准问答答案存在差异，严禁盲从单一来源，请并列说明差异并结合下方正文依据回答：',
-              ...competingFaqs.map(
-                (f, idx) =>
-                  `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
-              ),
+              '【存在冲突的标准问答候选 · 检测到未决依据冲突】',
+              conflictSummary?.reason ?? '标准问答与正文或其他标准问答存在差异，请并列说明双方依据并追问决定性条件，严禁盲从单一来源。',
+              ...(conflictSummary?.candidates?.length
+                ? conflictSummary.candidates.map(
+                    (c, idx) =>
+                      `${idx + 1}. [${c.sourceType === 'faq' ? '标准问答' : '文档正文'}] ${c.label}：${c.summary}`
+                  )
+                : competingFaqs.map(
+                    (f, idx) =>
+                      `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
+                  )),
+              ...(conflictSummary?.followUpQuestions?.length
+                ? ['建议追问：', ...conflictSummary.followUpQuestions.map((q) => `- ${q}`)]
+                : []),
               '',
               '---',
               '',
             ].join('\n')
-          : groundTruthFaq
+          : faqChunkAdjudication?.status === 'resolved_by_document'
             ? [
-                '【官方权威标准口径 (Ground Truth)】：',
-                `标准问题：${groundTruthFaq.question}`,
-                `权威答案：${groundTruthFaq.answer}`,
-                '（注意：请优先基于上述官方标准口径回答用户，若检索到的普通文档切片与此冲突，以官方口径为准。）',
+                '【文档新规取代说明】',
+                faqChunkAdjudication.conflictSummary.reason,
                 '',
                 '---',
                 '',
               ].join('\n')
-            : '';
+            : groundTruthFaq
+              ? [
+                  '【官方权威标准口径 (Ground Truth)】：',
+                  `标准问题：${groundTruthFaq.question}`,
+                  `权威答案：${groundTruthFaq.answer}`,
+                  '（注意：请结合下方文档正文核对后作答；若发现差异请显式指出并说明适用条件，不得占用正文引用编号 [^n]。）',
+                  '',
+                  '---',
+                  '',
+                ].join('\n')
+              : '';
 
         const guidelineReserveChars = 240;
         const reservedChars =
-          guidelineReserveChars + failureHeader.length + relaxedHeader.length + faqHeader.length;
+          guidelineReserveChars +
+          failureHeader.length +
+          relaxedHeader.length +
+          faqHeader.length;
         const packed = evidenceRegistry.registerAndPack({
           chunks: fusedChunks,
           callId,
@@ -581,8 +645,34 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           contentForModel = failureHeader + contentForModel;
         }
 
-        // 将 FAQ 命中结果投影至各分库事实并触发检索结果事件回调（无原文副本）
-        const perKnowledgeBase = kbOutcomes.map((item) => item.fact);
+        contentForModel = evidenceConstraintHeader + contentForModel;
+
+        // 将排序路径与 FAQ 故障状态投影至各分库事实并触发检索结果事件回调（无原文副本）
+        const perKnowledgeBase = kbOutcomes.map((item) => {
+          const base = item.fact;
+          if (item.failed) return base;
+          const rankingPath = isSequentialChapterMode
+            ? '章节顺序通读'
+            : base.denseCandidateCount > 0 && base.lexicalCandidateCount > 0
+              ? rerankCalled
+                ? 'RRF + Cross-Encoder 精排'
+                : 'RRF 融合排序'
+              : base.denseCandidateCount > 0
+                ? rerankCalled
+                  ? '纯稠密向量降级 + 精排'
+                  : '纯稠密向量降级'
+                : base.lexicalCandidateCount > 0
+                  ? rerankCalled
+                    ? '纯词法全文降级 + 精排'
+                    : '纯词法全文降级'
+                  : '无候选命中';
+          return {
+            ...base,
+            isReranked: rerankCalled,
+            rankingPath,
+            ...(faqFailureReason ? { faqErrorReason: faqFailureReason } : {}),
+          };
+        });
         const overallStatus = aggregateAgentKbStatus(perKnowledgeBase);
         const totalDurationMs = Math.max(0, Math.round(performance.now() - overallStartTime));
         const actualKnowledgeBases = targetKnowledgeBaseIds.map((kb) => ({
@@ -605,13 +695,16 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                   knowledgeBaseId: groundTruthFaq.knowledgeBaseId,
                   question: groundTruthFaq.question,
                   similarity: groundTruthFaq.similarity,
-                  adopted: true,
+                  adopted: !hasUnresolvedConflict,
                 },
               ]
             : [];
 
         const retrievalEvent: ChatStreamRetrievalResultEvent = {
           type: 'retrieval_result',
+          turnDiagnosticsId:
+            globalThis.crypto?.randomUUID?.() ?? `diag-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          recordedAt: new Date().toISOString(),
           scopeMode: isExplicitAuthScope ? 'explicit' : 'auto',
           requestedKnowledgeBaseIds: targetKnowledgeBaseIds.map((kb) => kb.id),
           actualKnowledgeBases,
@@ -622,7 +715,9 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           ...(sanitizedCitations ? { citations: sanitizedCitations } : {}),
           ...(adoptedFaqs.length > 0 ? { adoptedFaqs } : {}),
           ...(bestFaq?.skippedFaqs?.length ? { skippedFaqs: bestFaq.skippedFaqs } : {}),
-          ...(hasCompetingFaqs ? { hasCompetingFaqs: true } : {}),
+          ...(hasUnresolvedConflict ? { hasCompetingFaqs: true } : {}),
+          ...(faqFailureReason ? { faqFailureReason } : {}),
+          ...(conflictSummary ? { conflictSummary } : {}),
           retrievalUsage: {
             embeddingCalls: targetKnowledgeBaseIds.length + (bestFaq ? 1 : 0),
             rerankCalls: rerankCalled ? 1 : 0,
