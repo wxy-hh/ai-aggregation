@@ -490,4 +490,53 @@ describe('FaqManagementPanel 组件单元与交互测试 (ADR-0027)', () => {
       expect(toast.success).toHaveBeenCalledWith('已确认独立使用');
     });
   });
+
+  it('工单 26: 传入 highlightFaqId 时高亮目标 FAQ 卡片并展示「来自对话」徽标', async () => {
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          faqs: [
+            {
+              id: 'faq_other',
+              knowledgeBaseId: 'kb_test_1',
+              userId: 'user_1',
+              question: '普通问答',
+              answer: '普通答案',
+              enabled: true,
+              hitCount: 0,
+              similarQuestions: [],
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+            {
+              id: 'faq_target_42',
+              knowledgeBaseId: 'kb_test_1',
+              userId: 'user_1',
+              question: '来自原对话的问答',
+              answer: '目标答案',
+              enabled: true,
+              hitCount: 0,
+              similarQuestions: [],
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            },
+          ],
+        },
+      }),
+    } as unknown as Response);
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" highlightFaqId="faq_target_42" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('来自原对话的问答')).toBeInTheDocument();
+    });
+
+    const targetCard = screen.getByTestId('faq-card-faq_target_42');
+    const otherCard = screen.getByTestId('faq-card-faq_other');
+    expect(targetCard).toHaveAttribute('data-highlighted', 'true');
+    expect(otherCard).toHaveAttribute('data-highlighted', 'false');
+    expect(screen.getByText('来自对话')).toBeInTheDocument();
+  });
 });

@@ -300,9 +300,13 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
       expect(mocks.updateMetaInPlace).not.toHaveBeenCalled();
     });
 
-    it('TC03-3 断言3: 仅传合法自定义键与标签时 200 且切片同步', async () => {
+    it('TC03-3 断言3: 仅传合法自定义键与标签时 200 且切片同步并返回 editRevision', async () => {
       mocks.docFindFirst.mockResolvedValueOnce(existingDoc);
-      mocks.updateMetaInPlace.mockResolvedValueOnce({ documentId: 'doc_1', updatedChunkCount: 2 });
+      mocks.updateMetaInPlace.mockResolvedValueOnce({
+        documentId: 'doc_1',
+        updatedChunkCount: 2,
+        editRevision: 3,
+      });
 
       const req = new NextRequest(patchUrl, {
         method: 'PATCH',
@@ -314,6 +318,7 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
       const body = await res.json();
       expect(body.success).toBe(true);
       expect(body.data.tags).toEqual(['新标签']);
+      expect(body.data.editRevision).toBe(3);
       // 主表既有 metadata 浅层合并保留
       expect(body.data.metadata.department).toBe('rd');
       expect(body.data.metadata.year).toBe(2026);
@@ -323,6 +328,22 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
         tags: ['新标签'],
         metadata: { department: 'rd', year: 2026 },
       });
+    });
+
+    it('工单 26: PATCH 遇到并发撤销/删除抛「文档不存在或无权操作」时返回 404 而非 500', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce(existingDoc);
+      mocks.updateMetaInPlace.mockRejectedValueOnce(new Error('文档不存在或无权操作'));
+
+      const req = new NextRequest(patchUrl, {
+        method: 'PATCH',
+        body: JSON.stringify({ tags: ['并发标签'] }),
+      });
+      const res = await PATCH(req, routeContext);
+
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('文档不存在');
     });
 
     it('TC07-1/2 更新标签不触发分词与向量化', async () => {

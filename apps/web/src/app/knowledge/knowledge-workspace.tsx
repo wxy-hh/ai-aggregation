@@ -136,22 +136,27 @@ export function KnowledgeWorkspace() {
   const [viewMode, setViewMode] = React.useState<DocViewMode>('list');
   const [feishuModalOpen, setFeishuModalOpen] = React.useState(false);
 
-  // 解析跨端深链入口 ?kbId=&docId=&fromChat=1&conversationId=...，首屏消费后清理 doc 深链参数防止刷新重复弹窗
+  // 解析跨端深链入口 ?kbId=&docId=&tab=faqs&faqId=&fromChat=1&conversationId=...，首屏消费后清理深链参数防止刷新重复弹窗
   const deepLinkTargetRef = React.useRef<{
     kbId: string | null;
     docId: string | null;
+    tab: string | null;
+    faqId: string | null;
     consumed: boolean;
-  }>({ kbId: null, docId: null, consumed: false }); // qa-mutate-ignore: initialKbId 非空时在下方 useMemo 同步重置 consumed，空时因 !kbId && !docId 提前返回
+  }>({ kbId: null, docId: null, tab: null, faqId: null, consumed: false }); // qa-mutate-ignore: initialKbId 非空时在下方 useMemo 同步重置 consumed，空时因条件提前返回
 
   const [returnToChatHref, setReturnToChatHref] = React.useState<string | null>(null);
+  const [highlightedFaqId, setHighlightedFaqId] = React.useState<string | null>(null);
 
   const initialKbId = React.useMemo(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
     const kbId = params.get('kbId');
     const docId = params.get('docId');
-    if (kbId || docId) {
-      deepLinkTargetRef.current = { kbId, docId, consumed: false };
+    const tab = params.get('tab');
+    const faqId = params.get('faqId');
+    if (kbId || docId || tab || faqId) {
+      deepLinkTargetRef.current = { kbId, docId, tab, faqId, consumed: false };
     }
     return kbId;
   }, []);
@@ -219,17 +224,19 @@ export function KnowledgeWorkspace() {
     setSelectedDocIds(new Set());
   }, [selectedKbId]);
 
-  // 跨端深链自动定位 docId 并展开预览抽屉，同时清理 URL 参数防刷新重复弹出
+  // 跨端深链自动定位 docId 或切换至 FAQ Tab 并透传 highlightFaqId，同时清理 URL 参数防刷新重复弹出
   React.useEffect(() => {
     const target = deepLinkTargetRef.current;
     if (target.consumed || loading || docsLoading) return;
-    if (!target.kbId && !target.docId) return;
+    if (!target.kbId && !target.docId && !target.tab && !target.faqId) return;
 
     const cleanDeepLinkUrl = () => {
       if (typeof window === 'undefined') return;
       const nextUrl = new URL(window.location.href);
       nextUrl.searchParams.delete('kbId');
       nextUrl.searchParams.delete('docId');
+      nextUrl.searchParams.delete('tab');
+      nextUrl.searchParams.delete('faqId');
       window.history.replaceState(null, '', `${nextUrl.pathname}${nextUrl.search}`);
     };
 
@@ -238,6 +245,16 @@ export function KnowledgeWorkspace() {
         target.consumed = true;
         cleanDeepLinkUrl();
       }
+      return;
+    }
+
+    if (target.tab === 'faqs' || target.faqId) {
+      target.consumed = true;
+      setActiveTab('faqs');
+      if (target.faqId) {
+        setHighlightedFaqId(target.faqId);
+      }
+      cleanDeepLinkUrl();
       return;
     }
 
@@ -1591,7 +1608,10 @@ export function KnowledgeWorkspace() {
 
                 {/* 问答对 (FAQ) Tab */}
                 <TabsContent value="faqs" className="mt-0 space-y-4">
-                  <FaqManagementPanel knowledgeBaseId={selectedKb.id} />
+                  <FaqManagementPanel
+                    knowledgeBaseId={selectedKb.id}
+                    highlightFaqId={highlightedFaqId}
+                  />
                 </TabsContent>
               </div>
             </Tabs>
