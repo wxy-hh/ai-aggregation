@@ -99,6 +99,7 @@
 - 不新增 XML 页面
 - 使用单 Activity、Navigation Compose 和状态驱动 UI
 - 使用 Material 3 作为基础组件能力，自建专业命理 Design System
+- 工具链版本基线（2026-12-31 依赖试探实测可行，负责人未单独确认）：Kotlin 2.0.21 + Compose 编译器插件 2.0.21 + Compose BOM 2024.10.01 + Navigation Compose 2.8.4 + SQLDelight 2.0.2。暂不升 Kotlin：最新 Compose 构件的 Kotlin metadata 版本高于 2.0.21 编译器能读的版本，升 Kotlin 可能连带升 Gradle / AGP
 
 ### 3.2 领域核心
 
