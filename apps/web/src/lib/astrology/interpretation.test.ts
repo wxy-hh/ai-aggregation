@@ -31,9 +31,11 @@ import {
   transitRefKey,
   type AstrologyTransitsSection,
   type ModuleReading,
-} from './interpretation';
-import type { AstrologyChartFacts, PlanetBody, ZodiacSign } from './chart-facts';
-import { computeChartFacts } from './chart-engine';
+} from '@repo/destiny-engine/astrology';
+import type { AstrologyChartFacts, PlanetBody, ZodiacSign } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFacts,
+} from '@repo/destiny-engine/astrology/engine';
 import { SAMPLE_PROFILE_ACCURATE, SAMPLE_PROFILE_UNKNOWN } from './sample-chart';
 
 const ACCURATE = computeChartFacts(SAMPLE_PROFILE_ACCURATE);
@@ -275,7 +277,7 @@ describe('事实卡白话库', () => {
   });
 
   it('全库文案禁用词 0 命中（含「永远」「一定」等绝对化词）', async () => {
-    const { ASTROLOGY_FORBIDDEN_TERMS } = await import('./local-report');
+    const { ASTROLOGY_FORBIDDEN_TERMS } = await import('@repo/destiny-engine/astrology');
     const all = SIGNS.flatMap((sign) => [
       SUN_READINGS[sign].plain,
       SUN_READINGS[sign].action,

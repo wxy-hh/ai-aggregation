@@ -12,9 +12,9 @@ import { authFetch } from '@/lib/api/client';
 import { saveAstrologyHistoryRecord } from '@/lib/astrology/history';
 import { useDestinyWorkspaceStore, type AstrologyErrorKind } from '@/stores/destiny-workspace-store';
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
-import type { AstrologyChartFacts } from './chart-facts';
-import type { AstrologyChartAnalysis } from './chart-analysis';
-import type { AstrologyInterpretationReport } from './interpretation';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import type { AstrologyInterpretationReport } from '@repo/destiny-engine/astrology';
 
 /** 首屏报告端点 */
 export const ASTROLOGY_REPORT_ENDPOINT = '/api/destiny/astrology/report';

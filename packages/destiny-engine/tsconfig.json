@@ -1,0 +1,10 @@
+{
+  "extends": "@repo/config-typescript/base.json",
+  "compilerOptions": {
+    // 星座计算域用显式 .ts 扩展名导入本地模块（chart-engine.ts / zodiac-geometry.ts），
+    // base 已带 noEmit，满足 allowImportingTsExtensions 的前提
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist"]
+}

@@ -20,8 +20,8 @@ import type {
   DestinyReportRequest,
   QimenLocalReportInput,
 } from '@repo/shared';
-import type { AstroBirthProfile } from '@/lib/astrology/chart-facts';
-import type { CompatibilityPersonInput } from '@/app/api/destiny/_lib/compatibility-chart';
+import type { AstroBirthProfile } from '@repo/destiny-engine/astrology';
+import type { CompatibilityPersonInput } from '@repo/destiny-engine/compatibility';
 
 /** 固定参照时刻（周三 12:00Z）：所有依赖当前时间的字段（流年、大运激活、本周行运）都以它为准 */
 export const REFERENCE_INSTANT = '2026-09-16T12:00:00.000Z';

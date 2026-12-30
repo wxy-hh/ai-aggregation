@@ -16,16 +16,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { buildLocalQimenReport } from '@repo/shared';
-import { composeBaziReport } from '@/app/api/destiny/_lib/bazi/compose-report';
-import { computeZiweiAstrolabeAndChart } from '@/app/api/destiny/_lib/ziwei-chart';
-import { composeZiweiReport } from '@/app/api/destiny/_lib/ziwei/compose-report';
-import { buildCompatibilityChartFacts } from '@/app/api/destiny/_lib/compatibility-chart';
-import { composeCompatibilityReport } from '@/app/api/destiny/_lib/compatibility/compose-report';
-import { computeChartFactsAt, ENGINE_VERSION, resolveProfileInstant } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
-import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
-import { utcOffsetMinutesAt } from '@/lib/astrology/timezone';
-import { ORB_TABLE_VERSION } from '@/lib/astrology/chart-facts';
+import { composeBaziReport } from '@repo/destiny-engine/bazi';
+import { computeZiweiAstrolabeAndChart } from '@repo/destiny-engine/ziwei';
+import { composeZiweiReport } from '@repo/destiny-engine/ziwei';
+import { buildCompatibilityChartFacts } from '@repo/destiny-engine/compatibility';
+import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
+import {
+  computeChartFactsAt,
+  ENGINE_VERSION,
+  resolveProfileInstant,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
+import { utcOffsetMinutesAt } from '@repo/destiny-engine/astrology';
+import { ORB_TABLE_VERSION } from '@repo/destiny-engine/astrology';
 import {
   ASTROLOGY_CASES,
   BAZI_CASES,
@@ -86,8 +90,10 @@ function expectGolden(name: string, actual: unknown): void {
 
 /* ============================== 引擎版本 ============================== */
 
-const WEB_DIR = path.resolve(HERE, '../../..');
 const SHARED_DIR = path.resolve(HERE, '../../../../..', 'packages/shared');
+// 紫微（iztro）与星座星历（@astrologer/ephemera）的依赖随引擎下沉到 @repo/destiny-engine，
+// 版本断言盯住真正声明依赖的包，引擎包升级时才会红（ADR-0096 决策 9）
+const ENGINE_DIR = path.resolve(HERE, '../../../../..', 'packages/destiny-engine');
 
 /**
  * 读取已安装依赖的版本号。先按 Node 解析（尊重 exports 映射），
@@ -131,8 +137,8 @@ describe('引擎版本与参照时间', () => {
       tyme4ts: installedVersion('tyme4ts', SHARED_DIR),
       lunarJavascript: installedVersion('lunar-javascript', SHARED_DIR),
       zhijiBazi: installedVersion('zhiji-bazi', SHARED_DIR),
-      iztro: installedVersion('iztro', WEB_DIR),
-      ephemera: installedVersion('@astrologer/ephemera', WEB_DIR),
+      iztro: installedVersion('iztro', ENGINE_DIR),
+      ephemera: installedVersion('@astrologer/ephemera', ENGINE_DIR),
     }).toEqual({
       tyme4ts: '1.4.6',
       lunarJavascript: '1.7.7',

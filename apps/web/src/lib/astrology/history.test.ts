@@ -17,9 +17,11 @@ import {
   type AstrologyReportPayload,
 } from './history';
 import * as historyModule from './history';
-import { computeChartFactsAt } from './chart-engine';
-import { analyzeChartFacts } from './chart-analysis';
-import { buildLocalAstrologyReport } from './local-report';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
 import { mapFormToAstroProfile } from '@/app/destiny/_components/astrology/astrology-mappers';
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import { useAuthStore } from '@/stores/auth-store';

@@ -343,7 +343,7 @@ Android 首屏依赖统一的 `DestinyEngine` 接口，不直接依赖某一种�
 
 1. 为现有 TypeScript 引擎固定黄金样例
 2. 打包试验：用 esbuild 直接从现有路径打包五个模块，在没有 Node 和浏览器 API 的纯 JS 环境里运行并对比黄金样例，不改生产代码。星座引擎需要把 `createEphemeraSync` 换成包内的 `fromWasmSync`，自行传入 WASM 字节
-3. 真机验证通过后，才把 `apps/web` 内的排盘与断语代码搬到 `packages/`，抽出可测试的引擎入口。搬迁改动的是 Web 命理推演生产代码，按项目 QA 流程执行。合盘依赖的 `constants.ts`、`score.ts` 一并移出页面目录，星座的客户端引用隔离守卫随代码一起迁移
+3. 真机验证通过后，才把 `apps/web` 内的排盘与断语代码搬到 `packages/`，抽出可测试的引擎入口。搬迁改动的是 Web 命理推演生产代码，按项目 QA 流程执行。合盘依赖的 `score.ts` 与 `constants.ts` 里的 `DIMENSIONS_BY_RELATION` 移出页面目录（`constants.ts` 其余 UI 常量与功能开关留在页面目录），星座的客户端引用隔离守卫留在 `apps/web` 并扩展为能解析引擎包（2026-12-30 细化，见 ADR-0096）
 
 执行方式按以下顺序验证：
 

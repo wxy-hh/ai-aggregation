@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeRelationFeelScore } from '../score';
+import { computeRelationFeelScore } from '@repo/destiny-engine/compatibility';
 import {
   buildCompatibilityShareCardData,
   buildCompatibilityShareUrl,

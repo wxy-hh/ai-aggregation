@@ -20,8 +20,8 @@ import { useHistoryStore } from '@/stores/history-store';
 import { useAuthStore } from '@/stores/auth-store';
 import { createDefaultAstrologyFormData, type AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import { SAMPLE_CHART_ACCURATE } from './sample-chart';
-import { analyzeChartFacts } from './chart-analysis';
-import { buildLocalAstrologyReport } from './local-report';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
 import {
   ASTROLOGY_REPORT_ENDPOINT,
   ChartFactsRequestError,

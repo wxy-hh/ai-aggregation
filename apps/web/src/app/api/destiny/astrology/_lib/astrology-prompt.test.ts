@@ -6,14 +6,17 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { describePattern } from '@/lib/astrology/dictionaries/headlines';
-import { PLANET_CN } from '@/lib/astrology/zh-names';
-import type { ChartPattern } from '@/lib/astrology/chart-analysis';
-import type { AstroBirthProfile } from '@/lib/astrology/chart-facts';
-import { computeChartFactsAt, startOfNaturalWeekLocal } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
-import { buildLocalAstrologyReport, ASTROLOGY_FORBIDDEN_TERMS } from '@/lib/astrology/local-report';
-import { selectActiveTransits } from '@/lib/astrology/transit-selection';
+import { describePattern } from '@repo/destiny-engine/astrology';
+import { PLANET_CN } from '@repo/destiny-engine/astrology';
+import type { ChartPattern } from '@repo/destiny-engine/astrology';
+import type { AstroBirthProfile } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFactsAt,
+  startOfNaturalWeekLocal,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport, ASTROLOGY_FORBIDDEN_TERMS } from '@repo/destiny-engine/astrology';
+import { selectActiveTransits } from '@repo/destiny-engine/astrology';
 import { SAMPLE_PROFILE_ACCURATE, SAMPLE_PROFILE_APPROXIMATE, SAMPLE_PROFILE_UNKNOWN } from '@/lib/astrology/sample-chart';
 import { buildAstrologyPromptPayload, MAX_PROMPT_ASPECTS } from './astrology-prompt';
 import { buildAstrologyQaSystemPrompt, buildAstrologyQaUserPrompt } from './astrology-qa-prompt';
@@ -133,9 +136,9 @@ describe('buildAstrologyQaSystemPrompt / buildAstrologyQaUserPrompt（追问提�
 
   it('factReferenceKeys 覆盖 point / ruler(ascendant 与 7 宫) / pattern / 命主星标签的精确中文释义', async () => {
     const { facts, analysis } = bundle(SAMPLE_PROFILE_ACCURATE);
-    const { buildFactReferenceKeys } = await import('@/lib/astrology/interpretation');
-    const { PATTERN_KIND_LABEL } = await import('@/lib/astrology/dictionaries/headlines');
-    const { PLANET_CN, ZODIAC_CN } = await import('@/lib/astrology/zh-names');
+    const { buildFactReferenceKeys } = await import('@repo/destiny-engine/astrology');
+    const { PATTERN_KIND_LABEL } = await import('@repo/destiny-engine/astrology');
+    const { PLANET_CN, ZODIAC_CN } = await import('@repo/destiny-engine/astrology');
     const fakePattern = {
       id: 'pattern:stellium:fake-unique-id',
       kind: 'stellium' as const,

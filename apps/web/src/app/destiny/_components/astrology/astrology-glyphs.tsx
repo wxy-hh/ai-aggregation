@@ -3,7 +3,7 @@
 // 避免 Unicode 占星字符在部分系统字体缺字形的问题；供星盘轮、事实卡、分享卡复用。
 
 import type { ComponentType, SVGProps } from 'react';
-import type { PlanetBody, ZodiacSign } from '@/lib/astrology/chart-facts';
+import type { PlanetBody, ZodiacSign } from '@repo/destiny-engine/astrology';
 
 /** 符号即 SVG：支持嵌套进星盘轮（x/y/width/height）与独立使用（className 着色） */
 export type AstrologyGlyphProps = SVGProps<SVGSVGElement>;

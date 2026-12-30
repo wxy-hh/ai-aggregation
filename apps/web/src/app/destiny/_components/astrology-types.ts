@@ -1,10 +1,10 @@
 // 星座寰宇表单数据类型（字段口径对齐设计文档 §6.3 与 §9.3 AstroBirthProfile）
 // 注意：占星表单无性别字段、以阳历为唯一历法（§6.3「现代占星以阳历生日计算」）
 
-import type { TimePrecision } from '@/lib/astrology/chart-facts';
+import type { AstrologyTopic, TimePrecision } from '@repo/destiny-engine/astrology';
 
 /** 关注主题（可选单选，用于排序报告而非改变盘面） */
-export type AstrologyTopic = 'self' | 'love' | 'career' | 'recent';
+export type { AstrologyTopic } from '@repo/destiny-engine/astrology';
 
 export type { TimePrecision };
 

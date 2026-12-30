@@ -11,7 +11,7 @@
  *   模块的真实标题（可点击定位）；偏好链上的模块都不在报告里时不承诺不存在的模块。
  */
 
-import { ASTROLOGY_MODULE_TITLE, type ModuleId } from '@/lib/astrology/interpretation';
+import { ASTROLOGY_MODULE_TITLE, type ModuleId } from '@repo/destiny-engine/astrology';
 import type { AstrologyQaAnswer } from '@/lib/astrology/qa-events';
 
 export type SensitiveTopic = 'medical' | 'financial' | 'legal';

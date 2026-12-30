@@ -6,7 +6,7 @@
  * 报告真值仍以 computeChartFacts 接缝输出为准，两处互不影响。
  */
 
-import type { ZodiacSign } from './chart-facts';
+import type { ZodiacSign } from '@repo/destiny-engine/astrology';
 
 const ZODIAC_ORDER: ZodiacSign[] = [
   'aries',

@@ -11,8 +11,8 @@
  * - 禁用词表与本地断语库一致（ASTROLOGY_FORBIDDEN_TERMS），措辞不绝对化。
  */
 
-import type { ModuleId } from '@/lib/astrology/interpretation';
-import { ASTROLOGY_FORBIDDEN_TERMS } from '@/lib/astrology/local-report';
+import type { ModuleId } from '@repo/destiny-engine/astrology';
+import { ASTROLOGY_FORBIDDEN_TERMS } from '@repo/destiny-engine/astrology';
 import type { AstrologyPromptPayload } from './astrology-prompt';
 
 /** 问答正文的字数区间（引导模型给出可读长度；路由不按字数拦截） */

@@ -14,7 +14,7 @@ import {
   isValidBirthDate,
   mapFormToAstroProfile,
 } from '@/app/destiny/_components/astrology/astrology-mappers';
-import type { AstroBirthProfile } from '@/lib/astrology/chart-facts';
+import type { AstroBirthProfile } from '@repo/destiny-engine/astrology';
 
 /** 出生时刻串（表单口径：一位或两位数字；空串表示该档不填时刻） */
 const TimePartSchema = z.string().trim().regex(/^\d{0,2}$/, '出生时刻应为数字');

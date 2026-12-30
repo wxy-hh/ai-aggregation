@@ -6,9 +6,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { AstroBirthProfile } from './chart-facts';
-import { computeChartFacts } from './chart-engine';
-import { analyzeChartFacts } from './chart-analysis';
+import type { AstroBirthProfile } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFacts,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
 import { buildAstrologyGuideQuestions } from './qa-suggestions';
 import { SAMPLE_PROFILE_ACCURATE } from './sample-chart';
 

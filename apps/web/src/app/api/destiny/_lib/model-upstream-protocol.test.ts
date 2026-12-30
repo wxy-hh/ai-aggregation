@@ -429,7 +429,7 @@ describe('八字追问消息面精确断言（经真实 POST + 上游 fetchMock 
       captured = JSON.parse(String(init?.body || '{}')).input || [];
       return sseFrames('ok');
     }));
-    const { composeBaziReport } = await import('../_lib/bazi/compose-report');
+    const { composeBaziReport } = await import('@repo/destiny-engine/bazi');
     const input: import('@repo/shared').DestinyReportRequest = { name: '张三', gender: 'male', calendarType: 'solar' as const, birthDate: { year: 1993, month: 10, day: 1 }, birthTime: { hour: '09', minute: '31' }, location: { name: '上海', lat: 31.23, lon: 121.47 } };
     const report = composeBaziReport({ input });
     const decadeName = report.baziBasis!.decadeFortunes[0].name;

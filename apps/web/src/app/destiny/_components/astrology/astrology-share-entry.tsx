@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
 import { destinyPrimaryBtnClass } from '../layout/destiny-result-header';
 import { canShareFiles, useShareImage } from '../share/use-share-image';
 import { ASTROLOGY_CTA_GRADIENT_CLASS } from './astrology-cta-button';

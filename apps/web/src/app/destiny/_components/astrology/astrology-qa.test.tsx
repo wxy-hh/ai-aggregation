@@ -27,11 +27,13 @@ import type { ProfileUsageSummary } from '@repo/shared';
 import { AstrologyQaEntry } from './astrology-qa';
 import { requestAstrologyAnswer, QA_RETRY_MESSAGE } from '@/lib/astrology/qa-request';
 import { ASTROLOGY_QA_QUESTION_UNITS, type AstrologyQaAnswer } from '@/lib/astrology/qa-events';
-import { computeChartFactsAt } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
 import { buildAstrologyGuideQuestions } from '@/lib/astrology/qa-suggestions';
 import { SAMPLE_PROFILE_ACCURATE } from '@/lib/astrology/sample-chart';
-import type { ModuleReading } from '@/lib/astrology/interpretation';
+import type { ModuleReading } from '@repo/destiny-engine/astrology';
 import { fetchProfileUsageSummary } from '@/lib/api/profile';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 

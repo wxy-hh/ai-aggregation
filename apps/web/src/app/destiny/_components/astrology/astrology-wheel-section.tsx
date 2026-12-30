@@ -14,13 +14,13 @@ import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
 import {
   ASPECT_PLAIN,
   planetPlainSentence,
   type ModuleId,
   type ModuleReading,
-} from '@/lib/astrology/interpretation';
+} from '@repo/destiny-engine/astrology';
 import {
   ASPECT_CN,
   PLANET_CN,

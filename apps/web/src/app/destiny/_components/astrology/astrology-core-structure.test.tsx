@@ -10,14 +10,16 @@ import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
-import { computeChartFactsAt } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
 import { SAMPLE_PROFILE_ACCURATE, SAMPLE_PROFILE_UNKNOWN } from '@/lib/astrology/sample-chart';
-import { dignityPlainNote } from '@/lib/astrology/dictionaries/module-rules';
-import { buildSelfRulerCopy, buildSeventhRulerCopy, buildTenthRulerCopy } from '@/lib/astrology/dictionaries/house-rulers';
-import { extraPointCopy } from '@/lib/astrology/dictionaries/extra-points';
-import { ZODIAC_CN } from '@/lib/astrology/zh-names';
+import { dignityPlainNote } from '@repo/destiny-engine/astrology';
+import { buildSelfRulerCopy, buildSeventhRulerCopy, buildTenthRulerCopy } from '@repo/destiny-engine/astrology';
+import { extraPointCopy } from '@repo/destiny-engine/astrology';
+import { ZODIAC_CN } from '@repo/destiny-engine/astrology';
 import { AstrologyDeepDive } from './astrology-deep-dive';
 import { AstrologyWorkspace } from '../astrology-workspace';
 

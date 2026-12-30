@@ -44,8 +44,8 @@ vi.mock('@repo/shared', async (importOriginal) => {
   };
 });
 
-vi.mock('@/lib/astrology/chart-engine', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/astrology/chart-engine')>();
+vi.mock('@repo/destiny-engine/astrology/engine', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@repo/destiny-engine/astrology/engine')>();
   mocks.computeSpy.mockImplementation(actual.computeChartFactsAt);
   return { ...actual, computeChartFactsAt: mocks.computeSpy };
 });

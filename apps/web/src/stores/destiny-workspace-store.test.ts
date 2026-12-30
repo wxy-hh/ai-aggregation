@@ -12,8 +12,8 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultAstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import { SAMPLE_CHART_ACCURATE } from '@/lib/astrology/sample-chart';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
-import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
 import {
   createDefaultDestinyWorkspaceState,
   createIdleAstrologyInterpretation,

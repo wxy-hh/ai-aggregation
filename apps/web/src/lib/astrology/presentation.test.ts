@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
-import type { AstrologyChartFacts } from './chart-facts';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
 import {
   birthSummary,
   houseSystemLabel,

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { computeZiweiAstrolabeAndChart } from '../ziwei-chart';
+import { computeZiweiAstrolabeAndChart } from '@repo/destiny-engine/ziwei';
 import {
   ZIWEI_COPILOT_TIMEOUT_MS,
   ZiweiCopilotBodySchema,

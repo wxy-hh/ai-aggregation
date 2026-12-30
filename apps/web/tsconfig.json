@@ -5,9 +5,8 @@
     "paths": {
       "@/*": ["./src/*"]
     },
-    // 服务端计算域（chart-engine.ts / zodiac-geometry.ts / timezone.ts）会被
-    // scripts/freeze-sample-chart.mjs 以 Node 原生 TS 运行时直接引入，故这几个模块内
-    // 对本地模块使用显式 .ts 扩展名导入
+    // 引擎包（packages/destiny-engine）随 import 图进入本程序，
+    // 其中 chart-engine.ts / zodiac-geometry.ts 用显式 .ts 扩展名导入本地模块，故这里也要开启
     "allowImportingTsExtensions": true
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],

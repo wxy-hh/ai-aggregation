@@ -1,5 +1,5 @@
 import { RELATION_LABEL, SCORE_BAND_COPY } from '../constants';
-import { computeRelationFeelScore } from '../score';
+import { computeRelationFeelScore } from '@repo/destiny-engine/compatibility';
 import type { CompatibilityReport, RelationType } from '../types';
 import {
   sanitizeShareFileName,

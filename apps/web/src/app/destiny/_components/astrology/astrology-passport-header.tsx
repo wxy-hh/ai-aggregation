@@ -14,7 +14,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronDown, Compass } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
-import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
 import { ZODIAC_CN } from './astrology-chart-wheel';
 import { ZodiacSignGlyph } from './astrology-glyphs';
 import { AstrologyNightToggle } from './astrology-night-toggle';

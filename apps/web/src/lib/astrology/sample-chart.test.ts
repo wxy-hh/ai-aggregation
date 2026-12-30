@@ -7,8 +7,10 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { AstroBirthProfile, AstrologyChartFacts } from './chart-facts';
-import { computeChartFactsAt } from './chart-engine';
+import type { AstroBirthProfile, AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
 import {
   SAMPLE_CHART_ACCURATE,
   SAMPLE_CHART_APPROXIMATE,

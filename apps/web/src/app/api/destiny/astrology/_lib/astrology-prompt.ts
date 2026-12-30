@@ -15,13 +15,13 @@ import type {
   PlanetBody,
   TimePrecision,
   ZodiacSign,
-} from '@/lib/astrology/chart-facts';
-import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
-import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
-import { aspectRefKey, buildFactReferenceKeys } from '@/lib/astrology/interpretation';
-import type { SelectedTransit } from '@/lib/astrology/transit-selection';
-import { DIGNITY_LABEL, dignityPlainNote } from '@/lib/astrology/dictionaries/module-rules';
-import { PATTERN_KIND_LABEL } from '@/lib/astrology/dictionaries/headlines';
+} from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
+import { aspectRefKey, buildFactReferenceKeys } from '@repo/destiny-engine/astrology';
+import type { SelectedTransit } from '@repo/destiny-engine/astrology';
+import { DIGNITY_LABEL, dignityPlainNote } from '@repo/destiny-engine/astrology';
+import { PATTERN_KIND_LABEL } from '@repo/destiny-engine/astrology';
 
 const ELEMENT_CN: Record<'fire' | 'earth' | 'air' | 'water', string> = {
   fire: '火象',

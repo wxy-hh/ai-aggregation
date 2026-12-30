@@ -26,9 +26,9 @@ import {
   UserRound,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
-import type { ModuleId, ModuleReading } from '@/lib/astrology/interpretation';
-import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import type { ModuleId, ModuleReading } from '@repo/destiny-engine/astrology';
+import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
 
 /** 模块图标（lucide，视觉锚点不替代文字） */
 const MODULE_ICON: Record<

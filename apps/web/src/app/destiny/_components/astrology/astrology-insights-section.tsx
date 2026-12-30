@@ -18,9 +18,9 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
-import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
-import type { ModuleId, ModuleReading } from '@/lib/astrology/interpretation';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import type { ModuleId, ModuleReading } from '@repo/destiny-engine/astrology';
 import { AstrologyQaEntry } from './astrology-qa';
 import { AstrologyShareEntry, isAstrologyShareAvailable } from './astrology-share-entry';
 import { RailCardSkeleton } from './astrology-skeletons';

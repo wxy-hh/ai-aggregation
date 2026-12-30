@@ -14,8 +14,8 @@ import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
-import { computeZiweiAstrolabeAndChart } from '../ziwei-chart';
-import { detectAndAdapt } from './patterns';
+import { computeZiweiAstrolabeAndChart } from '@repo/destiny-engine/ziwei';
+import { detectAndAdapt } from '@repo/destiny-engine/ziwei';
 import { ZiweiBirthRequestSchema } from './request-schema';
 
 export const ZIWEI_COPILOT_TIMEOUT_MS = 100000;

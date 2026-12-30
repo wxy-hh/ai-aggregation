@@ -15,7 +15,7 @@ import {
 import {
   computeRelationFeelScore,
   orderByFocusTags,
-} from '../score';
+} from '@repo/destiny-engine/compatibility';
 import type {
   CompatibilityChartFacts,
   CompatibilityReport,
@@ -28,7 +28,7 @@ import { RomanceView } from './romance-view';
 import { MarriageView } from './marriage-view';
 import { FriendshipView } from './friendship-view';
 import { PartnershipView } from './partnership-view';
-import { buildScoreBasis } from '../score';
+import { buildScoreBasis } from '@repo/destiny-engine/compatibility';
 
 type Props = {
   report: CompatibilityReport;

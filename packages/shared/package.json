@@ -21,6 +21,38 @@
     "./bazi-analysis-types": {
       "types": "./src/bazi-analysis-types.ts",
       "default": "./src/bazi-analysis-types.ts"
+    },
+    "./bazi-chart": {
+      "types": "./src/bazi-chart.ts",
+      "default": "./src/bazi-chart.ts"
+    },
+    "./lunar-calendar": {
+      "types": "./src/lunar-calendar.ts",
+      "default": "./src/lunar-calendar.ts"
+    },
+    "./decade-fortune": {
+      "types": "./src/decade-fortune.ts",
+      "default": "./src/decade-fortune.ts"
+    },
+    "./birth-time": {
+      "types": "./src/birthplace/birth-time.ts",
+      "default": "./src/birthplace/birth-time.ts"
+    },
+    "./ziwei-glossary": {
+      "types": "./src/ziwei-glossary.ts",
+      "default": "./src/ziwei-glossary.ts"
+    },
+    "./destiny-report": {
+      "types": "./src/destiny-report.ts",
+      "default": "./src/destiny-report.ts"
+    },
+    "./compatibility-contract": {
+      "types": "./src/compatibility-contract.ts",
+      "default": "./src/compatibility-contract.ts"
+    },
+    "./qimen": {
+      "types": "./src/qimen/index.ts",
+      "default": "./src/qimen/index.ts"
     }
   },
   "scripts": {

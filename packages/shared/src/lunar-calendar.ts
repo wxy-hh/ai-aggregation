@@ -1,3 +1,4 @@
+/// <reference path="./types/lunar-javascript.d.ts" />
 import { Lunar, Solar } from 'lunar-javascript';
 
 const BRANCHES = ['子', '丑', '寅', '卯', '辰', '巳', '午', '未', '申', '酉', '戌', '亥'] as const;

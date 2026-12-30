@@ -19,8 +19,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { useHistoryStore } from '@/stores/history-store';
 import { restoreAstrologyFromHistory } from '@/lib/astrology/history';
 import { SAMPLE_CHART_ACCURATE } from '@/lib/astrology/sample-chart';
-import { PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
-import type { PlanetBody } from '@/lib/astrology/chart-facts';
+import { PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
+import type { PlanetBody } from '@repo/destiny-engine/astrology';
 import { formatDegreeMinute } from './astrology-mappers';
 import { AstrologyWheel } from './astrology-wheel';
 import { AstrologyCtaButton } from './astrology-cta-button';

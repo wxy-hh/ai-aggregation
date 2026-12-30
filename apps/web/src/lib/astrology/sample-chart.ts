@@ -17,7 +17,7 @@
  * 注意：示例盘为冻结的「本命盘」档案，transits 为空数组；行运随请求时刻变化，由计算域实时产出。
  */
 
-import type { AstrologyChartFacts, AstroBirthProfile, PlanetBody, TimePrecision } from './chart-facts';
+import type { AstrologyChartFacts, AstroBirthProfile, PlanetBody, TimePrecision } from '@repo/destiny-engine/astrology';
 
 /** 示例盘档案：准确到分钟（1995-10-08 14:30 上海） */
 export const SAMPLE_PROFILE_ACCURATE: AstroBirthProfile = {

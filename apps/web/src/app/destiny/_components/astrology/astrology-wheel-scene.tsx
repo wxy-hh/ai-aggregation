@@ -22,8 +22,8 @@ import { installThreeConsoleFilter } from './three-console-filter';
 import { Html, Line } from '@react-three/drei';
 import { Bloom, EffectComposer, Vignette } from '@react-three/postprocessing';
 import { motion, useReducedMotion } from 'framer-motion';
-import type { AstrologyChartFacts, PlanetBody, ZodiacSign } from '@/lib/astrology/chart-facts';
-import { PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
+import type { AstrologyChartFacts, PlanetBody, ZodiacSign } from '@repo/destiny-engine/astrology';
+import { PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
 import {
   ASPECT_DIM_COLOR,
   ELEMENT_COLOR,

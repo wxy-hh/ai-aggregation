@@ -14,11 +14,11 @@
  * 不存在的事实。
  */
 
-import type { AspectType, AstrologyChartFacts, PlanetBody } from './chart-facts';
-import type { ModuleId } from './interpretation';
-import { CLASSICAL_RULER } from './chart-analysis';
-import type { ChartPattern } from './chart-analysis';
-import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from './zh-names';
+import type { AspectType, AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import type { ModuleId } from '@repo/destiny-engine/astrology';
+import { CLASSICAL_RULER } from '@repo/destiny-engine/astrology';
+import type { ChartPattern } from '@repo/destiny-engine/astrology';
+import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
 
 /**
  * 单次提问的额度预算（tokens，用于把账号可用额度折算成「还能问几次」）。

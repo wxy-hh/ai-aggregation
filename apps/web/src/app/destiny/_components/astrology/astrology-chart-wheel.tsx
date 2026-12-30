@@ -20,7 +20,7 @@ import type {
   AstrologyChartFacts,
   PlanetBody,
   ZodiacSign,
-} from '@/lib/astrology/chart-facts';
+} from '@repo/destiny-engine/astrology';
 /* 符号映射定义集中于 ./astrology-glyphs（符号的家）；此处 re-export 保持既有导入点兼容 */
 import { PLANET_GLYPH, ZODIAC_GLYPH } from './astrology-glyphs';
 export { PLANET_GLYPH, ZODIAC_GLYPH } from './astrology-glyphs';
@@ -28,8 +28,8 @@ export { PLANET_GLYPH, ZODIAC_GLYPH } from './astrology-glyphs';
 /* ---------- 中文名与符号映射（展示层负责转中文，事实层只存代码标识） ---------- */
 
 /* 中文名词汇表集中于 @/lib/astrology/zh-names（lib 层共享）；此处 re-export 保持既有导入点不变 */
-import { ASPECT_CN, PLANET_CN, ZODIAC_CN, ZODIAC_ORDER } from '@/lib/astrology/zh-names';
-export { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
+import { ASPECT_CN, PLANET_CN, ZODIAC_CN, ZODIAC_ORDER } from '@repo/destiny-engine/astrology';
+export { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
 
 /** 行星天体高奢配色（能量星核 + 极光镜面高光 + 高温日冕光晕）：
  *  彻底告别扁平糖豆与生硬小圆，每颗星体都具备天体发射光、星核聚变与外围日冕辐射。

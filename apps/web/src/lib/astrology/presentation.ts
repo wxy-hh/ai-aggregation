@@ -9,8 +9,8 @@
  */
 
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
-import type { AstrologyChartFacts } from './chart-facts';
-import { ZODIAC_CN } from './zh-names';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import { ZODIAC_CN } from '@repo/destiny-engine/astrology';
 import { APPROXIMATE_SLOTS, formatDegreeMinute } from '@/app/destiny/_components/astrology/astrology-mappers';
 
 /**

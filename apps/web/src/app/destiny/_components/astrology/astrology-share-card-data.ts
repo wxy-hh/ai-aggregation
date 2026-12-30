@@ -11,8 +11,8 @@
  * 重算后旧 PNG 自然失效（不含新修订信息），无需额外失效逻辑。
  */
 
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
-import { PLANET_CN, ZODIAC_CN, ZODIAC_ORDER } from '@/lib/astrology/zh-names';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import { PLANET_CN, ZODIAC_CN, ZODIAC_ORDER } from '@repo/destiny-engine/astrology';
 import { sanitizeShareFileName, truncateNickname } from '../share/share-card-data';
 
 /** 分享海报卡数据（纯可序列化数据；符号组件由渲染层按 body 查表映射） */

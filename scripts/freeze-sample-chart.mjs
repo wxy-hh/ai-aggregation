@@ -8,7 +8,7 @@
  *   node scripts/freeze-sample-chart.mjs --at=2026-09-20T00:00:00.000Z
  *
  * 做什么：
- * 1. 用真实计算域（apps/web/src/lib/astrology/chart-engine.ts）对三份固定虚拟档案
+ * 1. 用真实计算域（packages/destiny-engine/src/astrology/chart-engine.ts）对三份固定虚拟档案
  *    （准确 1995-10-08 14:30 上海 / 约时 [13:00,16:00) 上海 / 未知 1995-10-10 上海民用日）
  *    重新计算事实层，并写入 apps/web/src/lib/astrology/sample-chart.ts 的「冻结数据块」。
  * 2. 人工核对锚点：示例盘的十星体黄经、四轴与 Placidus 宫头与 Swiss Ephemeris
@@ -27,7 +27,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 const SAMPLE_CHART_PATH = path.join(ROOT, 'apps/web/src/lib/astrology/sample-chart.ts');
-const ENGINE_PATH = path.join(ROOT, 'apps/web/src/lib/astrology/chart-engine.ts');
+// 星历内核已随星座引擎下沉到 @repo/destiny-engine（ADR-0096）；示例盘仍留在 apps/web
+const ENGINE_PATH = path.join(ROOT, 'packages/destiny-engine/src/astrology/chart-engine.ts');
 
 const MARKER_START =
   '/* ======== 冻结数据块（由 scripts/freeze-sample-chart.mjs --write 生成，勿手改） ======== */';

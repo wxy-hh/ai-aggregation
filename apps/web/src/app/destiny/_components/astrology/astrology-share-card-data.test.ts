@@ -13,7 +13,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { computeChartFacts } from '@/lib/astrology/chart-engine';
+import {
+  computeChartFacts,
+} from '@repo/destiny-engine/astrology/engine';
 import {
   SAMPLE_PROFILE_ACCURATE,
   SAMPLE_PROFILE_APPROXIMATE,

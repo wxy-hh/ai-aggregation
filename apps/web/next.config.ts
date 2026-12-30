@@ -23,7 +23,7 @@ const nextConfig: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || '.next',
   // Docker 部署时使用 standalone 输出，大幅减小产物体积
   output: 'standalone',
-  transpilePackages: ['@repo/shared', '@repo/logger', '@repo/redis'],
+  transpilePackages: ['@repo/shared', '@repo/destiny-engine', '@repo/logger', '@repo/redis'],
   // 避免 Next 打包 Prisma 与原生模块，确保 Query Engine 原生二进制在 Vercel 运行时可用
   serverExternalPackages: ['@prisma/client', 'prisma', '@astrologer/ephemera'],
   // monorepo + pnpm 下把 Prisma 引擎二进制纳入 Vercel 文件追踪

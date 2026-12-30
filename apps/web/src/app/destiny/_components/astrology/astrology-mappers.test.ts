@@ -7,9 +7,9 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { resolveLocalWallTime as resolveSharedLocalWallTime } from '@repo/shared';
-import { resolveLocalWallTime as resolveLocalPure } from '@/lib/astrology/timezone';
-import * as tzModule from '@/lib/astrology/timezone';
-import { parseLocalWallClock } from '@/lib/astrology/timezone';
+import { resolveLocalWallTime as resolveLocalPure } from '@repo/destiny-engine/astrology';
+import * as tzModule from '@repo/destiny-engine/astrology';
+import { parseLocalWallClock } from '@repo/destiny-engine/astrology';
 import type { AstrologyFormData } from '../astrology-types';
 import {
   formatDegreeMinute,
@@ -125,7 +125,7 @@ describe('mapFormToAstroProfile：星盘民用时间精度', () => {
     expect(second.utcOffsetMinutes).toBe(480);
     expect(first.localTimeDisambiguation).toBe('first');
     expect(second.localTimeDisambiguation).toBe('second');
-    const { resolveProfileInstant } = await import('@/lib/astrology/chart-engine');
+    const { resolveProfileInstant } = await import('@repo/destiny-engine/astrology/engine');
     const firstUtcMs = resolveProfileInstant(first).utcMs;
     const secondUtcMs = resolveProfileInstant(second).utcMs;
     expect(secondUtcMs - firstUtcMs).toBe(60 * 60 * 1000);

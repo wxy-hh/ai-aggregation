@@ -14,10 +14,10 @@ import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
-import { composeBaziReport, lunarYearBaseYear } from './compose-report';
+import { composeBaziReport, lunarYearBaseYear } from '@repo/destiny-engine/bazi';
 import { BaziBirthRequestSchema } from './request-schema';
-import { buildShenShaNotes } from './chart-corpus';
-import { buildCorpusContext } from './context';
+import { buildShenShaNotes } from '@repo/destiny-engine/bazi';
+import { buildCorpusContext } from '@repo/destiny-engine/bazi';
 
 const BAZI_COPILOT_TIMEOUT_MS = 100000;
 

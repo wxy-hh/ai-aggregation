@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { AstrologyChartFacts } from './chart-facts';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
 import {
   ASPECT_TONE,
   ORB_PALETTE,

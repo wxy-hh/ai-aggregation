@@ -29,15 +29,18 @@ import { NextResponse } from 'next/server';
 import { withAuth } from '@/lib/api/with-auth';
 import { AuthError } from '@/lib/auth/errors';
 import { encodeSseEvent, SSE_HEADERS } from '@/lib/utils/sse';
-import { computeChartFactsAt, startOfNaturalWeekLocal } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
-import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
-import { ASTROLOGY_MODULE_TITLE, type ModuleId } from '@/lib/astrology/interpretation';
-import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
-import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
-import type { ModuleReading } from '@/lib/astrology/interpretation';
+import {
+  computeChartFactsAt,
+  startOfNaturalWeekLocal,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
+import { ASTROLOGY_MODULE_TITLE, type ModuleId } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import type { ModuleReading } from '@repo/destiny-engine/astrology';
 import { buildQaCitations } from '@/lib/astrology/qa-events';
-import { selectActiveTransits } from '@/lib/astrology/transit-selection';
+import { selectActiveTransits } from '@repo/destiny-engine/astrology';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';

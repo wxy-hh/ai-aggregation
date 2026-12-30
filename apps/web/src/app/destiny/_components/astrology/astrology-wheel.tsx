@@ -15,7 +15,7 @@ import dynamic from 'next/dynamic';
 import { motion, useMotionValue, useReducedMotion, useSpring, useTransform } from 'framer-motion';
 import { cn } from '@/lib/utils';
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
 import { AstrologyChartWheel } from './astrology-chart-wheel';
 
 /* ---------- 裁定 4：归一化兜底阴影（权威值） ---------- */

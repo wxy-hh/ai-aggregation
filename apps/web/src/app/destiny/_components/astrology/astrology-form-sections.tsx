@@ -22,7 +22,7 @@ import { formatBirthplaceLabel, normalizeBirthplaceQuery } from '@/lib/birthplac
 import { AstrologyChartWheel, ZODIAC_CN } from './astrology-chart-wheel';
 import { ZodiacSignGlyph } from './astrology-glyphs';
 import { ASTROLOGY_CTA_GRADIENT_CLASS } from './astrology-cta-button';
-import type { TimePrecision } from '@/lib/astrology/chart-facts';
+import type { TimePrecision } from '@repo/destiny-engine/astrology';
 import type { AstrologyFormData, AstrologyTopic } from '../astrology-types';
 
 export type AstrologySectionProps = {

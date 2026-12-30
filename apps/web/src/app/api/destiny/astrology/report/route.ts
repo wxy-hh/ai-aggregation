@@ -10,9 +10,11 @@
 
 import { NextResponse } from 'next/server';
 import { withAuth } from '@/lib/api/with-auth';
-import { computeChartFactsAt } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
-import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
 import {
   AstrologyReportRequestError,
   AstrologyReportRequestSchema,

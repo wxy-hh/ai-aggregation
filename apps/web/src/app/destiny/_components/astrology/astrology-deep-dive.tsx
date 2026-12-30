@@ -22,28 +22,28 @@ import { useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowUp, ChevronDown, Footprints, LocateFixed, Sparkles, Star, Sunrise } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { AspectType, AstrologyChartFacts, PlanetBody, ZodiacSign } from '@/lib/astrology/chart-facts';
+import type { AspectType, AstrologyChartFacts, PlanetBody, ZodiacSign } from '@repo/destiny-engine/astrology';
 import type {
   AstrologyChartAnalysis,
   ChartPattern,
   HouseRulerItem,
-} from '@/lib/astrology/chart-analysis';
+} from '@repo/destiny-engine/astrology';
 import {
   KEY_ASPECT_TOP_LIMIT,
   planetPlainSentence,
   PLANET_THEME,
   type KeyAspectReading,
   type KeyAspectReference,
-} from '@/lib/astrology/interpretation';
-import { describePattern, PATTERN_KIND_LABEL } from '@/lib/astrology/dictionaries/headlines';
+} from '@repo/destiny-engine/astrology';
+import { describePattern, PATTERN_KIND_LABEL } from '@repo/destiny-engine/astrology';
 import {
   buildSelfRulerCopy,
   buildSeventhRulerCopy,
   buildTenthRulerCopy,
-} from '@/lib/astrology/dictionaries/house-rulers';
-import { DIGNITY_LABEL, dignityPlainNote, ELEMENT_BRIEF, MODE_BRIEF } from '@/lib/astrology/dictionaries/module-rules';
-import { extraPointCopy } from '@/lib/astrology/dictionaries/extra-points';
-import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@/lib/astrology/zh-names';
+} from '@repo/destiny-engine/astrology';
+import { DIGNITY_LABEL, dignityPlainNote, ELEMENT_BRIEF, MODE_BRIEF } from '@repo/destiny-engine/astrology';
+import { extraPointCopy } from '@repo/destiny-engine/astrology';
+import { ASPECT_CN, PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
 import { PlanetGlyph, ZodiacSignGlyph } from './astrology-glyphs';
 import { ASTROLOGY_CTA_GRADIENT_CLASS } from './astrology-cta-button';
 import { formatDegreeMinute } from './astrology-mappers';

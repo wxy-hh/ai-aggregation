@@ -18,8 +18,8 @@ import type {
   ZiweiChartData,
   ZiweiReport,
 } from '@repo/shared';
-import type { AngleFact, AstrologyChartFacts, PointPlacement } from '@/lib/astrology/chart-facts';
-import type { AstrologyInterpretationReport } from '@/lib/astrology/interpretation';
+import type { AngleFact, AstrologyChartFacts, PointPlacement } from '@repo/destiny-engine/astrology';
+import type { AstrologyInterpretationReport } from '@repo/destiny-engine/astrology';
 
 /** 浮点舍入到固定位数；结果为 0 时统一成正零，避免 -0 与 0 在快照比对中被判为不同 */
 export function roundTo(value: number, digits: number): number {

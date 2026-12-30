@@ -29,13 +29,13 @@ import {
   type ElementReading,
   type ModuleId,
   type ModuleReading,
-} from '@/lib/astrology/interpretation';
+} from '@repo/destiny-engine/astrology';
 import type {
   AstrologyChartFacts,
   PlanetBody,
   PlanetPlacement,
   ZodiacSign,
-} from '@/lib/astrology/chart-facts';
+} from '@repo/destiny-engine/astrology';
 
 /** 有效落位（sign 非空）查找：WheelSection 的切卡判定与卡片内派生共用同一口径 */
 export function findSignPlacement(

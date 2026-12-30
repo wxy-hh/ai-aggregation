@@ -20,9 +20,11 @@ vi.mock('./astrology-wheel', () => ({
 }));
 
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
-import { computeChartFactsAt } from '@/lib/astrology/chart-engine';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
-import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
 import { SAMPLE_PROFILE_ACCURATE, SAMPLE_PROFILE_UNKNOWN } from '@/lib/astrology/sample-chart';
 import { createDefaultAstrologyFormData } from '../astrology-types';
 import { AstrologyResultView } from './astrology-result-view';

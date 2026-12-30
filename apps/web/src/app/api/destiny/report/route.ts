@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { type DestinyReportRequest } from '@repo/shared';
 import { withAuth } from '@/lib/api/with-auth';
-import { composeBaziReport } from '../_lib/bazi/compose-report';
+import { composeBaziReport } from '@repo/destiny-engine/bazi';
 import { BaziBirthRequestSchema } from '../_lib/bazi/request-schema';
 
 export const runtime = 'nodejs';

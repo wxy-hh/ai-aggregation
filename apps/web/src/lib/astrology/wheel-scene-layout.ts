@@ -11,8 +11,8 @@
  * 世界坐标系：X 向右，Y 向上，Z 朝向观察者（盘面铺在 XY 平面，相机在 +Z）。
  */
 
-import type { AspectType, AstrologyChartFacts, PlanetBody, ZodiacSign } from './chart-facts';
-import { ZODIAC_ORDER } from './zh-names';
+import type { AspectType, AstrologyChartFacts, PlanetBody, ZodiacSign } from '@repo/destiny-engine/astrology';
+import { ZODIAC_ORDER } from '@repo/destiny-engine/astrology';
 
 /* ---------- 世界尺度 ---------- */
 

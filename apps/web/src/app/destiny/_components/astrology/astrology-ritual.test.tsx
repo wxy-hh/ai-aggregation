@@ -37,8 +37,8 @@ import { AstrologyRitualResult, ASTROLOGY_RITUAL_TIMING } from './astrology-ritu
 import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { astrologySession } from '@/lib/astrology/chart-request';
 import { SAMPLE_CHART_ACCURATE } from '@/lib/astrology/sample-chart';
-import { buildLocalAstrologyReport } from '@/lib/astrology/local-report';
-import { analyzeChartFacts } from '@/lib/astrology/chart-analysis';
+import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
 import { createDefaultAstrologyFormData } from '../astrology-types';
 
 const READY_REPORT = buildLocalAstrologyReport(SAMPLE_CHART_ACCURATE, analyzeChartFacts(SAMPLE_CHART_ACCURATE), {

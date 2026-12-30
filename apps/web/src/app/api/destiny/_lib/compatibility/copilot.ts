@@ -16,8 +16,8 @@ import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
-import { composeCompatibilityReport } from './compose-report';
-import type { CompatibilityPersonInput } from '../compatibility-chart';
+import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
+import type { CompatibilityPersonInput } from '@repo/destiny-engine/compatibility';
 
 const COMPAT_COPILOT_TIMEOUT_MS = 100000;
 

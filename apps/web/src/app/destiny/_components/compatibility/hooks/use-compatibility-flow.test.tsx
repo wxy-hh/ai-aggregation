@@ -6,7 +6,7 @@ import { useCompatibilityFlow, unwrapCompatibilityReport } from './use-compatibi
 import { useHistoryStore } from '@/stores/history-store';
 import { createDefaultBaziFormData } from '../../bazi-mappers';
 import { createDefaultPartnerForm } from '../constants';
-import { composeCompatibilityReport } from '@/app/api/destiny/_lib/compatibility/compose-report';
+import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
 
 vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
 

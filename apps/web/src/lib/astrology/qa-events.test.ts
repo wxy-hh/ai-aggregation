@@ -6,9 +6,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { computeChartFacts } from './chart-engine';
-import { analyzeChartFacts } from './chart-analysis';
-import { buildFactReferenceKeys } from './interpretation';
+import {
+  computeChartFacts,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
+import { buildFactReferenceKeys } from '@repo/destiny-engine/astrology';
 import { SAMPLE_PROFILE_ACCURATE } from './sample-chart';
 import { buildQaCitation, buildQaCitations, type QaCitationContext } from './qa-events';
 

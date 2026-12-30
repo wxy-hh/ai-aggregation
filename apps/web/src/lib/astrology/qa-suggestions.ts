@@ -8,10 +8,10 @@
  * - 无宫位档绝不提上升、天顶、宫位数或宫主星，空宫只问宫主飞宫不杜撰宫内行星。
  */
 
-import type { AstrologyChartFacts, PlanetBody } from './chart-facts';
-import type { AstrologyChartAnalysis, ChartPattern } from './chart-analysis';
-import type { ZodiacElement } from './interpretation';
-import { PLANET_CN, ZODIAC_CN } from './zh-names';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis, ChartPattern } from '@repo/destiny-engine/astrology';
+import type { ZodiacElement } from '@repo/destiny-engine/astrology';
+import { PLANET_CN, ZODIAC_CN } from '@repo/destiny-engine/astrology';
 
 type GuideTopic = 'self' | 'love' | 'career' | 'recent' | null;
 

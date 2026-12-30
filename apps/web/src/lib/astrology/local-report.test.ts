@@ -9,36 +9,38 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve as resolvePath } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { AspectType, AstroBirthProfile, AstrologyChartFacts, PlanetBody } from './chart-facts';
-import { computeChartFactsAt } from './chart-engine';
-import { analyzeChartFacts, type AstrologyChartAnalysis } from './chart-analysis';
+import type { AspectType, AstroBirthProfile, AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFactsAt,
+} from '@repo/destiny-engine/astrology/engine';
+import { analyzeChartFacts, type AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
 import {
   ASTROLOGY_FORBIDDEN_TERMS,
   buildLocalAstrologyReport,
   netCharCount,
-} from './local-report';
+} from '@repo/destiny-engine/astrology';
 import {
   aspectRefKey,
   ASTROLOGY_MODULE_ORDER,
   buildFactReferenceKeys,
   filterAllowedFactReferences,
   type ModuleId,
-} from './interpretation';
-import { transitRefKey } from './interpretation';
+} from '@repo/destiny-engine/astrology';
+import { transitRefKey } from '@repo/destiny-engine/astrology';
 import { SAMPLE_PROFILE_ACCURATE } from './sample-chart';
-import { ZODIAC_CN } from './zh-names';
-import { buildKeyAspectReadings } from './interpretation';
-import { selectDisplayTransits } from './transit-selection';
-import { aspectTriple } from './dictionaries/aspect-readings';
+import { ZODIAC_CN } from '@repo/destiny-engine/astrology';
+import { buildKeyAspectReadings } from '@repo/destiny-engine/astrology';
+import { selectDisplayTransits } from '@repo/destiny-engine/astrology';
+import { aspectTriple } from '@repo/destiny-engine/astrology';
 import {
   buildSeventhRulerCopy,
   buildTenthRulerCopy,
   buildSelfRulerCopy,
-} from './dictionaries/house-rulers';
+} from '@repo/destiny-engine/astrology';
 import {
   SUN_MOON_HEADLINES,
   DOMINANT_MISMATCH_HEADLINES,
-} from './dictionaries/headlines';
+} from '@repo/destiny-engine/astrology';
 
 const FIXED_AT = new Date('2026-09-20T00:00:00.000Z');
 
@@ -430,12 +432,12 @@ describe('扩展引用白名单（point:* / ruler:*）正反双态', () => {
 
 describe("切片 4 断语审校修正（古典尊贵标准译名与精确口径）", () => {
   it("DIGNITY_LABEL 采用古典标准术语：detriment（入庙对宫）= 失势，fall（擢升对宫）= 落陷", async () => {
-    const { DIGNITY_LABEL } = await import("./dictionaries/module-rules");
+    const { DIGNITY_LABEL } = await import("@repo/destiny-engine/astrology");
     expect(DIGNITY_LABEL).toEqual({ domicile: "入庙", exaltation: "擢升", detriment: "失势", fall: "落陷" });
   });
 
   it("dignityPlainNote 每颗星精确写明本盘实际落座，且该落座在引擎判定表中确属对应尊贵档", async () => {
-    const { ZODIAC_CN } = await import("./zh-names");
+    const { ZODIAC_CN } = await import("@repo/destiny-engine/astrology");
     const signs = ["aries","taurus","gemini","cancer","leo","virgo","libra","scorpio","sagittarius","capricorn","aquarius","pisces"] as const;
     const classical = ["sun","moon","mercury","venus","mars","jupiter","saturn"] as const;
     const facts = synthesize(EMPTY_7_10_PROFILE).facts;
@@ -447,7 +449,7 @@ describe("切片 4 断语审校修正（古典尊贵标准译名与精确口径�
         };
         const item = analyzeChartFacts(patched).dignities.find((d) => d.body === body);
         if (!item) continue;
-        const { dignityPlainNote } = await import('./dictionaries/module-rules');
+        const { dignityPlainNote } = await import('@repo/destiny-engine/astrology');
         const note = dignityPlainNote(item.dignity, body, sign);
         expect(note, body + " " + item.dignity + " " + sign).toContain(ZODIAC_CN[sign].replace("座", ""));
       }
@@ -455,8 +457,8 @@ describe("切片 4 断语审校修正（古典尊贵标准译名与精确口径�
   });
 
   it("空宫提示按传入宫号生成且不重复啰嗦，和谐相位 caution 不写天文「顺行」，精确成相不写「偏差 0.00 度时摩擦」", async () => {
-    const { emptyHouseNotice } = await import("./dictionaries/house-rulers");
-    const { buildTransitGuidance } = await import("./dictionaries/transit-guidance");
+    const { emptyHouseNotice } = await import("@repo/destiny-engine/astrology");
+    const { buildTransitGuidance } = await import("@repo/destiny-engine/astrology");
     expect(emptyHouseNotice(7, "love")).toContain("7 宫为空宫");
     expect(emptyHouseNotice(7, "love")).not.toContain("顺着宫主星落点看更准");
     expect(emptyHouseNotice(10, "career")).toContain("10 宫为空宫");
@@ -487,7 +489,7 @@ describe("切片 4 断语审校修正（古典尊贵标准译名与精确口径�
 
 describe("审校 10 项问题证伪（aspect / house-rulers / planet-houses / local-report）", () => {
   it("SPECIFIC 键均为字典序规范键且真实命中", async () => {
-    const mod = await import("./dictionaries/aspect-readings");
+    const mod = await import("@repo/destiny-engine/astrology");
     const specific = (mod as unknown as { SPECIFIC: Record<string, unknown> }).SPECIFIC;
     expect(specific).toBeDefined();
     for (const key of Object.keys(specific)) {
@@ -569,7 +571,11 @@ describe("审校 10 项问题证伪（aspect / house-rulers / planet-houses / lo
   });
 
   it("strengths 不把张力格局称为「结构加成」，strengths 尊贵正文调用 dignityPlainNote 白话并注", () => {
-    const src = readFileSync(resolvePath(__dirname, 'local-report.ts'), 'utf8');
+    // 断语合成器随星座引擎下沉到 @repo/destiny-engine（ADR-0096），源码断言改读引擎包内的文件
+    const src = readFileSync(
+      resolvePath(__dirname, '../../../../../packages/destiny-engine/src/astrology/local-report.ts'),
+      'utf8'
+    );
     expect(src).not.toContain('的结构加成');
     expect(src).not.toContain('叠加${');
     expect(src).not.toContain('noticeShort =');
@@ -591,7 +597,7 @@ describe("审校 10 项问题证伪（aspect / house-rulers / planet-houses / lo
   });
 
   it("planetHouseText('saturn', 10) 不出现双冒号或重复主语", async () => {
-    const { planetHouseText } = await import('./dictionaries/planet-houses');
+    const { planetHouseText } = await import('@repo/destiny-engine/astrology');
     const text = planetHouseText('saturn', 10) ?? '';
     expect(text.match(/：/g)?.length ?? 0).toBeLessThanOrEqual(1);
   });
@@ -599,7 +605,7 @@ describe("审校 10 项问题证伪（aspect / house-rulers / planet-houses / lo
 
 describe('宫位与行运文案边界精确断言（变异真杀）', () => {
   it('planetHouseText 边界 1/12 有文案，0/13/-1/null 为 null', async () => {
-    const { planetHouseText } = await import('./dictionaries/planet-houses');
+    const { planetHouseText } = await import('@repo/destiny-engine/astrology');
     expect(planetHouseText('jupiter', 1)).toMatch(/^木星落第 1 宫：/);
     expect(planetHouseText('jupiter', 12)).toMatch(/^木星落第 12 宫：/);
     expect(planetHouseText('jupiter', 13)).toBeNull();
@@ -609,7 +615,7 @@ describe('宫位与行运文案边界精确断言（变异真杀）', () => {
   });
 
   it('buildTransitGuidance 精确日期标签、硬相位识别与 approaching/separating 区分', async () => {
-    const { buildTransitGuidance } = await import('./dictionaries/transit-guidance');
+    const { buildTransitGuidance } = await import('@repo/destiny-engine/astrology');
     const base = {
       startsAt: '2026-09-18T00:00:00.000Z',
       endsAt: '2026-09-25T00:00:00.000Z',

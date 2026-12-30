@@ -196,7 +196,11 @@ async function main() {
     if (typeof token !== 'string' || !token) throw new Error('登录响应缺少 accessToken');
 
     const golden = JSON.parse(
-      fs.readFileSync(path.join(webDir, 'src/lib/astrology/__fixtures__/swiss-golden.json'), 'utf8')
+      // 星历离线金样随星座引擎下沉到 @repo/destiny-engine（ADR-0096）
+      fs.readFileSync(
+        path.join(root, 'packages/destiny-engine/src/astrology/__fixtures__/swiss-golden.json'),
+        'utf8'
+      )
     );
     // 取 1995 上海金样（当地钟表 1995-10-08 14:30，Asia/Shanghai 非夏令时即 UTC+8，对应 UTC 06:30）
     const sample = golden.samples.find((s) => s.id === 'span-1995-gold');

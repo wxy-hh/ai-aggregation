@@ -7,11 +7,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { computeChartFacts } from './chart-engine';
-import type { AstrologyChartFacts, PlanetBody, TransitFact } from './chart-facts';
+import {
+  computeChartFacts,
+} from '@repo/destiny-engine/astrology/engine';
+import type { AstrologyChartFacts, PlanetBody, TransitFact } from '@repo/destiny-engine/astrology';
 import { SAMPLE_PROFILE_ACCURATE } from './sample-chart';
-import * as transitSelection from './transit-selection';
-import { MAX_PROMPT_TRANSITS, selectActiveTransits, selectDisplayTransits } from './transit-selection';
+import * as transitSelection from '@repo/destiny-engine/astrology';
+import { MAX_PROMPT_TRANSITS, selectActiveTransits, selectDisplayTransits } from '@repo/destiny-engine/astrology';
 
 const WEEK_START = Date.parse('2026-08-31T00:00:00Z');
 const WINDOW = { weekStartMs: WEEK_START, weekEndMs: WEEK_START + 7 * 86400000 };

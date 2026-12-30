@@ -18,10 +18,10 @@ import { useDestinyWorkspaceStore } from '@/stores/destiny-workspace-store';
 import { createDestinyHistoryItem } from '@/lib/utils/history-helpers';
 import type { DestinyHistoryItem } from '@/types/history';
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
-import type { AstrologyChartFacts } from './chart-facts';
-import type { AstrologyChartAnalysis } from './chart-analysis';
-import type { AstrologyInterpretationReport } from './interpretation';
-import { ZODIAC_CN } from './zh-names';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import type { AstrologyInterpretationReport } from '@repo/destiny-engine/astrology';
+import { ZODIAC_CN } from '@repo/destiny-engine/astrology';
 
 /** 历史记录 model 字段：本地星历 + 断语库确定性生成（不调用模型） */
 const ASTROLOGY_HISTORY_MODEL = 'astro-local-v2';

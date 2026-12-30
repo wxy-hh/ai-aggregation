@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { CompatibilityReportView } from './compatibility-report';
-import { composeCompatibilityReport } from '@/app/api/destiny/_lib/compatibility/compose-report';
+import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
 import type { CompatibilityReport } from '../types';
 
 vi.mock('../share/compatibility-share-entry', () => ({

@@ -13,8 +13,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { ORB_TABLE, ORB_TABLE_VERSION } from './chart-facts';
-import type { PlanetBody, PlanetPlacement, ZodiacSign } from './chart-facts';
+import { ORB_TABLE, ORB_TABLE_VERSION } from '@repo/destiny-engine/astrology';
+import type { PlanetBody, PlanetPlacement, ZodiacSign } from '@repo/destiny-engine/astrology';
 import {
   ASPECT_IDEAL,
   deriveAspectFactsFromRanges,
@@ -23,8 +23,8 @@ import {
   placementStability,
   separation,
   signOfLongitude,
-} from './zodiac-geometry';
-import type { AspectRange } from './zodiac-geometry';
+} from '@repo/destiny-engine/astrology';
+import type { AspectRange } from '@repo/destiny-engine/astrology';
 import {
   SAMPLE_CHART_ACCURATE,
   SAMPLE_CHART_ANCHOR,

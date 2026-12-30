@@ -18,8 +18,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { findSignPlacement, PlanetFactCard } from './astrology-planet-fact-card';
 import type { PlanetFactCardProps } from './astrology-planet-fact-card';
-import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
-import type { ModuleReading } from '@/lib/astrology/interpretation';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import type { ModuleReading } from '@repo/destiny-engine/astrology';
 
 const BASE_FACTS = {
   planets: [

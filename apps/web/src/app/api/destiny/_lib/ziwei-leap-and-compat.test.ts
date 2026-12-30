@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { computeZiweiChart } from './ziwei-chart';
-import { buildCompatibilityChartFacts } from './compatibility-chart';
+import { computeZiweiChart } from '@repo/destiny-engine/ziwei';
+import { buildCompatibilityChartFacts } from '@repo/destiny-engine/compatibility';
 import { mapFormToQimenRequest, createDefaultQimenFormData } from '@/app/destiny/_components/qimen-mappers';
 
 describe('闰月月中分界：十五之后按下一月排盘', () => {

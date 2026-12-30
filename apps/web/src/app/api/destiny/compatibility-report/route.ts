@@ -9,8 +9,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isChinaTimeZone } from '@repo/shared';
 import { withAuth } from '@/lib/api/with-auth';
-import { composeCompatibilityReport } from '../_lib/compatibility/compose-report';
-import type { CompatibilityPersonInput } from '../_lib/compatibility-chart';
+import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
+import type { CompatibilityPersonInput } from '@repo/destiny-engine/compatibility';
 
 export const runtime = 'nodejs';
 

@@ -10,8 +10,8 @@
  * - 时间精度仅三档；时间选择器不默认当前时刻、12:00 或任何推测值
  */
 
-import { resolveLocalWallTime, utcOffsetMinutesAt, type WallClock } from '@/lib/astrology/timezone';
-import type { AstroBirthProfile } from '@/lib/astrology/chart-facts';
+import { resolveLocalWallTime, utcOffsetMinutesAt, type WallClock } from '@repo/destiny-engine/astrology';
+import type { AstroBirthProfile } from '@repo/destiny-engine/astrology';
 import type { AstrologyFormData } from '../astrology-types';
 
 /** 约时时段选项：三小时粒度八段（含起点，不含终点；§6.3「可计算的时间区间」） */

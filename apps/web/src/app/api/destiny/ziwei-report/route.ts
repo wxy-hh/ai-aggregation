@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { withAuth } from '@/lib/api/with-auth';
-import { computeZiweiAstrolabeAndChart } from '../_lib/ziwei-chart';
-import { composeZiweiReport } from '../_lib/ziwei/compose-report';
+import { computeZiweiAstrolabeAndChart } from '@repo/destiny-engine/ziwei';
+import { composeZiweiReport } from '@repo/destiny-engine/ziwei';
 
 import { ZiweiBirthRequestSchema } from '../_lib/ziwei/request-schema';
 

@@ -8,8 +8,8 @@
  * 2. 模块到达：真实卡栅格直接替换（手风琴受控于壳，支持反向展开）
  */
 
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
-import type { ModuleId, ModuleReading } from '@/lib/astrology/interpretation';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import type { ModuleId, ModuleReading } from '@repo/destiny-engine/astrology';
 import { AstrologyLifeModules } from './astrology-life-modules';
 import { LifeModulesSkeleton } from './astrology-skeletons';
 

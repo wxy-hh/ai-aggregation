@@ -18,9 +18,9 @@ import type {
   ZiweiChartData,
   ZiweiReport,
 } from '@/app/destiny/_components/types';
-import type { AstrologyChartFacts } from '@/lib/astrology/chart-facts';
-import type { AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
-import type { AstrologyInterpretationReport } from '@/lib/astrology/interpretation';
+import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
+import type { AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import type { AstrologyInterpretationReport } from '@repo/destiny-engine/astrology';
 import type { DestinyModuleKey } from '@/app/destiny/_components/layout/left-nav';
 
 export type DestinyWorkspaceStep = 'form' | 'result';

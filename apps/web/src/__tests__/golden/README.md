@@ -14,8 +14,8 @@ apps/web/src/__tests__/golden/
 └── snapshots/*.json          # 29 份黄金快照
 ```
 
-放在 `apps/web` 是因为八字、奇门引擎在 `@repo/shared`，紫微、合盘、星座引擎在 `apps/web`，
-只有 `apps/web` 能同时引用两边。工单 07 把引擎搬进 `packages/` 后只需改 import，样例位置不变。
+放在 `apps/web` 是因为八字起盘与奇门引擎在 `@repo/shared`，紫微、合盘、星座引擎在
+`@repo/destiny-engine`（工单 07 已下沉，ADR-0096），只有 `apps/web` 能同时引用两边。样例位置不变。
 
 ## 参照时间
 

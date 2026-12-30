@@ -3,10 +3,10 @@ import { computeStemTenGod, type RelationType } from '@repo/shared';
 import {
   RELATION_OPTIONS,
 } from '@/app/destiny/_components/compatibility/constants';
-import { computeRelationFeelScore } from '@/app/destiny/_components/compatibility/score';
-import type { CompatibilityPersonInput } from '@/app/api/destiny/_lib/compatibility-chart';
-import { composeCompatibilityReport } from './compose-report';
-import { COMPAT_CORPUS } from './corpus';
+import { computeRelationFeelScore } from '@repo/destiny-engine/compatibility';
+import type { CompatibilityPersonInput } from '@repo/destiny-engine/compatibility';
+import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
+import { COMPAT_CORPUS } from '@repo/destiny-engine/compatibility';
 
 const RELATIONS: RelationType[] = ['romance', 'marriage', 'friendship', 'partnership'];
 

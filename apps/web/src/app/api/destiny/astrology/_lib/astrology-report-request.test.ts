@@ -3,8 +3,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { resolveLocalWallTime } from '@/lib/astrology/timezone';
-import { computeChartFactsAt, resolveProfileInstant } from '@/lib/astrology/chart-engine';
+import { resolveLocalWallTime } from '@repo/destiny-engine/astrology';
+import {
+  computeChartFactsAt,
+  resolveProfileInstant,
+} from '@repo/destiny-engine/astrology/engine';
 import {
   AstrologyBirthRequestSchema,
   AstrologyReportRequestError,

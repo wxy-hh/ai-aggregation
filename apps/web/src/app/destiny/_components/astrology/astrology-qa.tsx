@@ -19,9 +19,9 @@ import { useReducedMotion } from 'framer-motion';
 import { MessageCircleQuestion, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
-import type { AstrologyChartFacts, PlanetBody } from '@/lib/astrology/chart-facts';
-import { analyzeChartFacts, type AstrologyChartAnalysis } from '@/lib/astrology/chart-analysis';
-import type { ModuleId, ModuleReading } from '@/lib/astrology/interpretation';
+import type { AstrologyChartFacts, PlanetBody } from '@repo/destiny-engine/astrology';
+import { analyzeChartFacts, type AstrologyChartAnalysis } from '@repo/destiny-engine/astrology';
+import type { ModuleId, ModuleReading } from '@repo/destiny-engine/astrology';
 import { buildAstrologyGuideQuestions } from '@/lib/astrology/qa-suggestions';
 import type { QaCitation } from '@/lib/astrology/qa-events';
 import {

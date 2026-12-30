@@ -3,8 +3,8 @@
 import React, { forwardRef } from 'react';
 import { Sunrise } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { PlanetBody } from '@/lib/astrology/chart-facts';
-import { ZODIAC_ORDER } from '@/lib/astrology/zh-names';
+import type { PlanetBody } from '@repo/destiny-engine/astrology';
+import { ZODIAC_ORDER } from '@repo/destiny-engine/astrology';
 import { PlanetGlyph, ZodiacSignGlyph } from './astrology-glyphs';
 import type { AstrologyShareCardData } from './astrology-share-card-data';
 import { NOISE_TEXTURE_DATA_URI } from '../share/noise-texture';
