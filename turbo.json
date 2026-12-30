@@ -1,6 +1,8 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "ui": "tui",
+  // 安卓工程是 Gradle 工程，不参与 Turbo 任务图（方案 §11.1）。
+  // Turbo 的包列表来自 pnpm-workspace.yaml，那里已排除 apps/android。
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

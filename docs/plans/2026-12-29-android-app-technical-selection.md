@@ -368,6 +368,38 @@ Android 首屏依赖统一的 `DestinyEngine` 接口，不直接依赖某一种�
 
 以上执行方式都只是可行性候选。验证通过前，不把任何一种视为已确定的生产方案，也不预先承诺 20–50ms 排盘耗时。
 
+#### 7.2.1 验证结论（2026-12-30，工单 02 / 06a / 06b）
+
+**首期五个模块统一走「JS Bundle + AndroidX JavaScriptSandbox」。**
+不需要隐藏 WebView，不需要内置 JS 引擎，不需要为任何模块重写 Kotlin。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 引擎是否依赖 Node 或浏览器 API | **零依赖**。打包产物 `node:` 引用 0 处，`process`/`require`/`Buffer`/`window`/`document` 全为 0 |
+| 纯 JS 沙箱能否算出与 Web 一致的结果 | **能**。`node:vm` 空上下文里五模块 29/29 与黄金快照逐字段一致 |
+| 真实安卓沙箱能否算出与 Web 一致的结果 | **能**。真机（OPPO PHZ110 / Android 17 / WebView 159）29/29 一致 |
+| 飞行模式能否端到端出盘 | **能**。真机完全断网（`Active default network: none`）下 29/29 一致 |
+| 沙箱特性支持情况 | 真机八项 `JS_FEATURE_*` **全部支持**，含 `EVALUATE_WITHOUT_TRANSACTION_LIMIT`（紫微 2829K bundle 不撞 Binder 上限） |
+| 20–50ms 排盘目标 | **未达成**。真机单次排盘：奇门 39ms、八字 67ms、紫微 163ms、星座 197ms、合盘 156ms |
+
+**已确认的运行前提**：
+
+- `Intl`（完整 ICU + IANA tzdb）是五个模块的硬依赖。夏令时与真太阳时口径全靠它，缺了直接算错
+- 安卓沙箱**不提供 `TextEncoder` / `TextDecoder`**，星座的 `ephemeris.mjs` 需要它们
+  → 已写纯 JS 垫片（`apps/android/app/src/main/java/chunfen/mingli/engine/JsPolyfills.kt`）。
+  这不是安卓独有，任何精简 JS 运行时（含 QuickJS）都要补
+- 星座的 WASM 走 `fromWasmSync` + 宿主注入字节（254KB），随包带一个 `.wasm` 即可，
+  不需要额外的 `.bin` 数据文件
+
+**仍待补的设备覆盖**：目前只测了一台 WebView 159 的国产 ROM 旗舰机。
+`minSdk 28`（Android 9）设备、中端真机、长期未更新 WebView 的机器都还没测 ——
+WebView 旧的机器才是 `JS_FEATURE_*` 缺失的高发区。工单 06b 继续跟进。
+
+**执行环境选型**：`javascriptengine` 稳定版（1.0.0–1.1.1）只提供
+`createConnectedInstanceAsync`；`createSharedSandboxAsync` / `createDedicatedSandboxAsync`
+是 1.2.0-alpha01 新增的。首期用稳定版，因此没有 API 29+/28 的通道差异
+（`createConnectedInstanceAsync` 在 API 26+ 都可用），代价是同一应用只能有一个沙箱实例。
+
 ### 7.3 KMP 与原生迁移策略
 
 - JS Bundle 能稳定运行的学科，首期优先复用同源实现

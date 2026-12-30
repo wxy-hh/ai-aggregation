@@ -1,0 +1,341 @@
+{
+  "chartTitle": "立春 上元 阳遁8局",
+  "juMethod": "maoshan",
+  "chartMeta": {
+    "dun": "阳遁",
+    "ju": "8局",
+    "horsePosition": "马星在申（坤二宫）",
+    "valueSymbol": "天冲",
+    "valueDoor": "伤门",
+    "xunshou": "甲辰",
+    "riGan": "壬",
+    "shiGan": "庚",
+    "trueSolarTime": "2000-02-04 19:26",
+    "timeCorrectionSummary": "北京标准时 2000-02-04 20:45；修正后时间 2000年2月4日 19:26；子初 23:00 换日"
+  },
+  "timeKongWang": "寅卯",
+  "dayKongWang": "午未",
+  "board": [
+    {
+      "palace": "坎一宫",
+      "luoshu": 1,
+      "direction": "正北",
+      "god": "值符",
+      "star": "天冲",
+      "door": "惊门",
+      "heavenStem": "壬",
+      "earthStem": "庚",
+      "isValueSymbol": true,
+      "isValueDoor": false,
+      "isVoid": false,
+      "isHorse": false,
+      "wuxing": "水",
+      "pattern": "太白擒蛇",
+      "jiGanStem": null,
+      "earthGod": "九地",
+      "hiddenStem": "辛",
+      "isDayVoid": false,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": {
+        "name": "太白擒蛇",
+        "type": "吉",
+        "text": "规则与公道力量介入，混乱局面能得到理清与评判。虽然过程费劲，但按规矩来最终站得住脚。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": []
+    },
+    {
+      "palace": "坤二宫",
+      "luoshu": 2,
+      "direction": "西南",
+      "god": "玄武",
+      "star": "天心",
+      "door": "杜门",
+      "heavenStem": "丙",
+      "earthStem": "辛",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": false,
+      "isHorse": true,
+      "wuxing": "土",
+      "pattern": "日月相会",
+      "jiGanStem": null,
+      "earthGod": "六合",
+      "hiddenStem": "壬",
+      "isDayVoid": true,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": true,
+      "tenStemPattern": {
+        "name": "日月相会",
+        "type": "吉",
+        "text": "双方目标有契合点，适合洽谈、组队与整合条件。气氛热络之中留意隐藏分歧，关键约定说清并留凭据。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": [
+        "奇仪相合",
+        "门迫"
+      ]
+    },
+    {
+      "palace": "震三宫",
+      "luoshu": 3,
+      "direction": "正东",
+      "god": "太阴",
+      "star": "天英",
+      "door": "休门",
+      "heavenStem": "己",
+      "earthStem": "壬",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": true,
+      "isHorse": false,
+      "wuxing": "木",
+      "pattern": "地网高张",
+      "jiGanStem": null,
+      "earthGod": "值符",
+      "hiddenStem": "癸",
+      "isDayVoid": false,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": {
+        "name": "地网高张",
+        "type": "凶",
+        "text": "阻力像网一样层层缠绕，沟通与推进都不顺畅。及时抽身复杂纠纷，聚焦自己能掌控的环节。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": []
+    },
+    {
+      "palace": "巽四宫",
+      "luoshu": 4,
+      "direction": "东南",
+      "god": "六合",
+      "star": "天芮",
+      "door": "生门",
+      "heavenStem": "辛",
+      "earthStem": "癸",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": false,
+      "isHorse": false,
+      "wuxing": "木",
+      "pattern": "天牢华盖",
+      "jiGanStem": "丁",
+      "earthGod": "螣蛇",
+      "hiddenStem": "丁",
+      "isDayVoid": false,
+      "isGrave": true,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": {
+        "name": "天牢华盖",
+        "type": "凶",
+        "text": "隐性问题容易暴露，原来的遮掩空间变小。主动说明或提前整改反而能减损，硬撑只会更被动。"
+      },
+      "jiTenStemPattern": {
+        "name": "朱雀投江",
+        "type": "需留意",
+        "text": "消息传递受阻或容易产生口舌误会，表达出去的意思可能得不到及时回应。换更直接的沟通方式并确认对方收到。"
+      },
+      "patterns": []
+    },
+    {
+      "palace": "中五宫",
+      "luoshu": 5,
+      "direction": "中宫",
+      "god": "-",
+      "star": "天禽",
+      "door": "寄坤二宫",
+      "heavenStem": "丁",
+      "earthStem": "丁",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": false,
+      "isHorse": false,
+      "wuxing": "土",
+      "pattern": "",
+      "jiGanStem": null,
+      "earthGod": "-",
+      "hiddenStem": "丙",
+      "isDayVoid": false,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": null,
+      "jiTenStemPattern": null,
+      "patterns": []
+    },
+    {
+      "palace": "乾六宫",
+      "luoshu": 6,
+      "direction": "西北",
+      "god": "九天",
+      "star": "天任",
+      "door": "死门",
+      "heavenStem": "戊",
+      "earthStem": "丙",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": false,
+      "isHorse": false,
+      "wuxing": "金",
+      "pattern": "青龙转光",
+      "jiGanStem": null,
+      "earthGod": "玄武",
+      "hiddenStem": "乙",
+      "isDayVoid": false,
+      "isGrave": true,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": {
+        "name": "青龙转光",
+        "type": "吉",
+        "text": "原有基础获得新动力加持，拓展空间较好。趁着势头做扎实铺垫，同时注意控制投入的度。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": []
+    },
+    {
+      "palace": "兑七宫",
+      "luoshu": 7,
+      "direction": "正西",
+      "god": "九地",
+      "star": "天蓬",
+      "door": "景门",
+      "heavenStem": "庚",
+      "earthStem": "乙",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": false,
+      "isHorse": false,
+      "wuxing": "金",
+      "pattern": "太白逢星",
+      "jiGanStem": null,
+      "earthGod": "白虎",
+      "hiddenStem": "戊",
+      "isDayVoid": false,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": true,
+      "tenStemPattern": {
+        "name": "太白逢星",
+        "type": "凶",
+        "text": "外部压力或强硬规则压制原有打算，硬推容易受挫。以守为攻、寻找规则内的可行路径更稳。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": [
+        "门迫"
+      ]
+    },
+    {
+      "palace": "艮八宫",
+      "luoshu": 8,
+      "direction": "东北",
+      "god": "螣蛇",
+      "star": "天辅",
+      "door": "开门",
+      "heavenStem": "癸",
+      "earthStem": "戊",
+      "isValueSymbol": false,
+      "isValueDoor": false,
+      "isVoid": true,
+      "isHorse": false,
+      "wuxing": "土",
+      "pattern": "天乙会合",
+      "jiGanStem": null,
+      "earthGod": "九天",
+      "hiddenStem": "己",
+      "isDayVoid": false,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": {
+        "name": "天乙会合",
+        "type": "平",
+        "text": "条件相合但需要踏实兑现，事情有门但过程磨人。把双方该做的、何时做完说清楚，再往下推进。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": []
+    },
+    {
+      "palace": "离九宫",
+      "luoshu": 9,
+      "direction": "正南",
+      "god": "白虎",
+      "star": "天柱",
+      "door": "伤门",
+      "heavenStem": "乙",
+      "earthStem": "己",
+      "isValueSymbol": false,
+      "isValueDoor": true,
+      "isVoid": false,
+      "isHorse": false,
+      "wuxing": "火",
+      "pattern": "日奇入墓",
+      "jiGanStem": null,
+      "earthGod": "太阴",
+      "hiddenStem": "庚",
+      "isDayVoid": true,
+      "isGrave": false,
+      "isPunishment": false,
+      "isDoorPressure": false,
+      "tenStemPattern": {
+        "name": "日奇入墓",
+        "type": "凶",
+        "text": "好想法被琐事与模糊信息盖住，容易判断失真。避开情绪低谷做决定，把事实逐条核实清楚。"
+      },
+      "jiTenStemPattern": null,
+      "patterns": [
+        "三奇得使"
+      ]
+    }
+  ],
+  "stance": {
+    "level": "neutral",
+    "label": "中性",
+    "reasons": [
+      "主用神宫兑七宫临景门，门气平和，既无强助也无强攻之弊",
+      "日干宫（坎一宫）与时干宫（兑七宫）五行相生，彼此有生扶之力",
+      "主用神宫（兑七宫）见十干克应「太白逢星」，格局标签为凶"
+    ]
+  },
+  "strategyOverview": {
+    "overallAssessment": "本局采用茅山法起阳遁8局，问重要决策以时干宫为用神，落正西兑七宫。整体利弊交织、宜稳中求进：主用神宫兑七宫临景门，门气平和，既无强助也无强攻之弊。日干在坎一宫（属水）为主，时干在兑七宫（属金）为客，呈「客生主」，需重点权衡主动出手与暂缓观望的条件边界。「太白逢星」提示：外部压力或强硬规则压制原有打算，硬推容易受挫。以守为攻、寻找规则内的可行路径更稳。",
+    "riskAlerts": [
+      "主用神宫景门遇门迫（门克宫），主观意愿与环境条件相顶撞，顺势调整切入方式比强推更省力。",
+      "全局时空在寅卯、日空在午未，这两个方位对应的事项容易有虚头或变数，重要消息要核实来源与落实情况。",
+      "值使门为伤门落离九宫，事情推进的节奏受执行环节约束，每一步都要有人具体落实而非泛泛说说。",
+      "三档定调只反映当前盘局的结构倾向，具体结果仍取决于现实中的沟通、条件落实与第三方配合，做重要决定前建议结合实际信息独立判断。",
+      "九星中天芮落巽四宫（东南），该宫及对冲方向易藏阻力与隐患，相关条件与信息多核实一层。"
+    ],
+    "actionSuggestions": [
+      "主客关系顺畅，可以按既定计划推进，但把关键前提条件逐一核实清楚。",
+      "用神方位参考：正西（兑七宫）可作为约见、办公或重点沟通的方向参考；重要商谈优先选择双方状态平稳的上午时段。",
+      "节奏建议：把大目标拆成两三个可独立验证的小步骤，先跑通第一环再放大投入。",
+      "复盘抓手：围绕主动出手与暂缓观望的条件边界，把最担心的一个环节写下来并指定核查人，用具体信息代替直觉担忧。"
+    ]
+  },
+  "timingWindows": [
+    {
+      "period": "用神本位应期：酉时（17:00–19:00）或酉日",
+      "guidance": "用神落兑七宫（正西），本宫地支酉当值时力量显现。适合推进核心议题、展示成果或与对方正式会面。"
+    },
+    {
+      "period": "对冲引动窗口：卯时（05:00–07:00）或卯日",
+      "guidance": "对冲宫（震三宫）冲动用神宫，外部消息或环境变化容易在此窗口出现。留意正东方向来的信息，及时响应。"
+    },
+    {
+      "period": "值使门应期：午时（11:00–13:00）或午日",
+      "guidance": "值使伤门落离九宫（宫数 9），若事情拖延可参照 9 天/周或午日时作为下一节点。"
+    },
+    {
+      "period": "马星动象：申时（15:00–17:00）或申日",
+      "guidance": "驿马在申，主奔波、变动与消息加速。涉及出行、跨部门协调或异地对接的事项适合在此窗口启动。"
+    }
+  ],
+  "chartSummary": "本局采用茅山法排盘，起阳遁8局（立春上元），值符天冲、值使伤门，旬首甲辰。问事分类为「重要决策」，主用神落兑七宫（景门、天蓬、天八神九地），日干在坎一宫（属水）为主，时干在兑七宫（属金）为客，呈「客生主」。综合盘局定调为「中性」，核心依据：主用神宫兑七宫临景门，门气平和，既无强助也无强攻之弊；日干宫（坎一宫）与时干宫（兑七宫）五行相生，彼此有生扶之力。主要格局与克应参考：太白逢星、门迫。"
+}

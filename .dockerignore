@@ -1,0 +1,7 @@
+# Docker 构建上下文排除（方案 §11.1）。
+#
+# 只排除安卓工程：apps/web 与 apps/worker 的 Dockerfile 都有 `COPY . .`，
+# 不排除的话 apps/android 的 Gradle 产物会进构建上下文、拖慢生产构建。
+#
+# 刻意只写这一条 —— 多写规则会改变现有生产构建的行为。
+apps/android/

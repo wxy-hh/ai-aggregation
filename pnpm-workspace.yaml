@@ -1,3 +1,6 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+  # 安卓工程是 Gradle 工程，不是 pnpm 包。显式排除，
+  # 防止将来有人往 apps/android 放 package.json 时被误当成 node 包处理。
+  - '!apps/android'

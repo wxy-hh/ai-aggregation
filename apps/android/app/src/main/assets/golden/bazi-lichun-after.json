@@ -1,0 +1,767 @@
+{
+  "basis": {
+    "profile": {
+      "genderLabel": "乾造（男命）",
+      "locationText": "北京市北京城区东城区（39.93, 116.42）",
+      "birthText": "2000年2月4日 20:45",
+      "lunarText": "农历己卯年十二月廿九庚戌时",
+      "solarText": "2000年2月4日 20:17:00",
+      "chartSummary": "乾造：庚辰 戊寅 壬辰 庚戌"
+    },
+    "solarTime": {
+      "standard": "2000年2月4日 20:45:00",
+      "corrected": "2000年2月4日 20:17:00"
+    },
+    "correction": {
+      "applied": true,
+      "dstMinutes": 0,
+      "dstInZone": false,
+      "longitude": 116.41649,
+      "standardMeridian": 120,
+      "longitudeOffset": -860,
+      "equationOfTime": -846,
+      "offsetSeconds": -1706,
+      "offsetMinutes": -28.4,
+      "summary": "已进行真太阳时修正：经度修正向前回拨 14.3 分钟，均时差修正向前回拨 14.1 分钟，总计向前回拨 28.4 分钟。修正后时间 2000年2月4日 20:17"
+    },
+    "dayMaster": {
+      "stem": "壬",
+      "element": "water",
+      "yinYang": "yang"
+    },
+    "pillars": [
+      {
+        "label": "年柱",
+        "name": "庚辰",
+        "stem": "庚",
+        "branch": "辰",
+        "displayElement": "metal",
+        "stemElement": "metal",
+        "branchElement": "earth",
+        "stemTenGod": "偏印",
+        "sound": "白蜡金",
+        "hiddenStems": [
+          {
+            "stem": "戊",
+            "type": "main",
+            "element": "earth",
+            "tenGod": "七杀"
+          },
+          {
+            "stem": "乙",
+            "type": "middle",
+            "element": "wood",
+            "tenGod": "伤官"
+          },
+          {
+            "stem": "癸",
+            "type": "residual",
+            "element": "water",
+            "tenGod": "劫财"
+          }
+        ]
+      },
+      {
+        "label": "月柱",
+        "name": "戊寅",
+        "stem": "戊",
+        "branch": "寅",
+        "displayElement": "earth",
+        "stemElement": "earth",
+        "branchElement": "wood",
+        "stemTenGod": "七杀",
+        "sound": "城头土",
+        "hiddenStems": [
+          {
+            "stem": "甲",
+            "type": "main",
+            "element": "wood",
+            "tenGod": "食神"
+          },
+          {
+            "stem": "丙",
+            "type": "middle",
+            "element": "fire",
+            "tenGod": "偏财"
+          },
+          {
+            "stem": "戊",
+            "type": "residual",
+            "element": "earth",
+            "tenGod": "七杀"
+          }
+        ]
+      },
+      {
+        "label": "日柱",
+        "name": "壬辰",
+        "stem": "壬",
+        "branch": "辰",
+        "displayElement": "water",
+        "stemElement": "water",
+        "branchElement": "earth",
+        "stemTenGod": "比肩",
+        "sound": "长流水",
+        "hiddenStems": [
+          {
+            "stem": "戊",
+            "type": "main",
+            "element": "earth",
+            "tenGod": "七杀"
+          },
+          {
+            "stem": "乙",
+            "type": "middle",
+            "element": "wood",
+            "tenGod": "伤官"
+          },
+          {
+            "stem": "癸",
+            "type": "residual",
+            "element": "water",
+            "tenGod": "劫财"
+          }
+        ]
+      },
+      {
+        "label": "时柱",
+        "name": "庚戌",
+        "stem": "庚",
+        "branch": "戌",
+        "displayElement": "metal",
+        "stemElement": "metal",
+        "branchElement": "earth",
+        "stemTenGod": "偏印",
+        "sound": "钗钏金",
+        "hiddenStems": [
+          {
+            "stem": "戊",
+            "type": "main",
+            "element": "earth",
+            "tenGod": "七杀"
+          },
+          {
+            "stem": "辛",
+            "type": "middle",
+            "element": "metal",
+            "tenGod": "正印"
+          },
+          {
+            "stem": "丁",
+            "type": "residual",
+            "element": "fire",
+            "tenGod": "正财"
+          }
+        ]
+      }
+    ],
+    "solarTerms": {
+      "active": {
+        "name": "立春",
+        "type": "jie",
+        "text": "2000年2月4日 20:40:24"
+      },
+      "previous": {
+        "name": "大寒",
+        "type": "qi",
+        "text": "2000年1月21日 02:23:03"
+      },
+      "next": {
+        "name": "雨水",
+        "type": "qi",
+        "text": "2000年2月19日 16:33:18"
+      }
+    },
+    "elementStats": [
+      {
+        "key": "metal",
+        "label": "金",
+        "value": 21,
+        "weight": 22,
+        "sources": {
+          "stems": 20,
+          "branches": 0,
+          "hiddenStems": 2,
+          "seasonalBonus": 0
+        }
+      },
+      {
+        "key": "wood",
+        "label": "木",
+        "value": 19,
+        "weight": 20,
+        "sources": {
+          "stems": 0,
+          "branches": 8,
+          "hiddenStems": 8,
+          "seasonalBonus": 4
+        }
+      },
+      {
+        "key": "water",
+        "label": "水",
+        "value": 12,
+        "weight": 12,
+        "sources": {
+          "stems": 10,
+          "branches": 0,
+          "hiddenStems": 2,
+          "seasonalBonus": 0
+        }
+      },
+      {
+        "key": "fire",
+        "label": "火",
+        "value": 3,
+        "weight": 3,
+        "sources": {
+          "stems": 0,
+          "branches": 0,
+          "hiddenStems": 3,
+          "seasonalBonus": 0
+        }
+      },
+      {
+        "key": "earth",
+        "label": "土",
+        "value": 45,
+        "weight": 47,
+        "sources": {
+          "stems": 10,
+          "branches": 24,
+          "hiddenStems": 13,
+          "seasonalBonus": 0
+        }
+      }
+    ],
+    "tenGodStats": [
+      {
+        "key": "qisha",
+        "label": "七杀",
+        "domain": "order",
+        "value": 36,
+        "weight": 25,
+        "visibleStems": 12,
+        "hiddenStems": 13
+      },
+      {
+        "key": "pianyin",
+        "label": "偏印",
+        "domain": "resource",
+        "value": 29,
+        "weight": 20,
+        "visibleStems": 20,
+        "hiddenStems": 0
+      },
+      {
+        "key": "bijian",
+        "label": "比肩",
+        "domain": "self",
+        "value": 14,
+        "weight": 10,
+        "visibleStems": 10,
+        "hiddenStems": 0
+      },
+      {
+        "key": "shangguan",
+        "label": "伤官",
+        "domain": "expression",
+        "value": 6,
+        "weight": 4,
+        "visibleStems": 0,
+        "hiddenStems": 4
+      },
+      {
+        "key": "shishen",
+        "label": "食神",
+        "domain": "expression",
+        "value": 6,
+        "weight": 4,
+        "visibleStems": 0,
+        "hiddenStems": 4
+      },
+      {
+        "key": "jiecai",
+        "label": "劫财",
+        "domain": "self",
+        "value": 3,
+        "weight": 2,
+        "visibleStems": 0,
+        "hiddenStems": 2
+      },
+      {
+        "key": "piancai",
+        "label": "偏财",
+        "domain": "wealth",
+        "value": 3,
+        "weight": 2,
+        "visibleStems": 0,
+        "hiddenStems": 2
+      },
+      {
+        "key": "zhengyin",
+        "label": "正印",
+        "domain": "resource",
+        "value": 3,
+        "weight": 2,
+        "visibleStems": 0,
+        "hiddenStems": 2
+      },
+      {
+        "key": "zhengcai",
+        "label": "正财",
+        "domain": "wealth",
+        "value": 1,
+        "weight": 1,
+        "visibleStems": 0,
+        "hiddenStems": 1
+      },
+      {
+        "key": "zhengguan",
+        "label": "正官",
+        "domain": "order",
+        "value": 0,
+        "weight": 0,
+        "visibleStems": 0,
+        "hiddenStems": 0
+      }
+    ],
+    "childLimit": {
+      "forward": true,
+      "startAge": 1,
+      "endAge": 10,
+      "startTime": "2000年2月4日 20:45:00",
+      "endTime": "2010年1月3日 16:05:00",
+      "duration": {
+        "years": 9,
+        "months": 10,
+        "days": 29,
+        "hours": 19,
+        "minutes": 20
+      }
+    },
+    "decadeFortunes": [
+      {
+        "index": 0,
+        "name": "己卯",
+        "startAge": 11,
+        "endAge": 20,
+        "startYear": 2009,
+        "endYear": 2018,
+        "sixtyCycle": "己卯",
+        "active": false
+      },
+      {
+        "index": 1,
+        "name": "庚辰",
+        "startAge": 21,
+        "endAge": 30,
+        "startYear": 2019,
+        "endYear": 2028,
+        "sixtyCycle": "庚辰",
+        "active": true
+      },
+      {
+        "index": 2,
+        "name": "辛巳",
+        "startAge": 31,
+        "endAge": 40,
+        "startYear": 2029,
+        "endYear": 2038,
+        "sixtyCycle": "辛巳",
+        "active": false
+      },
+      {
+        "index": 3,
+        "name": "壬午",
+        "startAge": 41,
+        "endAge": 50,
+        "startYear": 2039,
+        "endYear": 2048,
+        "sixtyCycle": "壬午",
+        "active": false
+      },
+      {
+        "index": 4,
+        "name": "癸未",
+        "startAge": 51,
+        "endAge": 60,
+        "startYear": 2049,
+        "endYear": 2058,
+        "sixtyCycle": "癸未",
+        "active": false
+      },
+      {
+        "index": 5,
+        "name": "甲申",
+        "startAge": 61,
+        "endAge": 70,
+        "startYear": 2059,
+        "endYear": 2068,
+        "sixtyCycle": "甲申",
+        "active": false
+      }
+    ],
+    "annualCycles": [
+      {
+        "year": 2026,
+        "yearCycle": "丙午",
+        "age": 27,
+        "decadeFortune": "庚辰",
+        "annualFortune": "戊寅"
+      },
+      {
+        "year": 2027,
+        "yearCycle": "丁未",
+        "age": 28,
+        "decadeFortune": "庚辰",
+        "annualFortune": "己卯"
+      },
+      {
+        "year": 2028,
+        "yearCycle": "戊申",
+        "age": 29,
+        "decadeFortune": "庚辰",
+        "annualFortune": "庚辰"
+      }
+    ],
+    "analysis": {
+      "strength": {
+        "level": "weak",
+        "deLing": false,
+        "deDi": false,
+        "deShi": true
+      },
+      "structure": {
+        "name": "七杀格",
+        "formation": "格局清纯"
+      },
+      "useful": {
+        "element": "metal",
+        "method": "病药·官杀重"
+      },
+      "relations": [
+        {
+          "type": "自刑",
+          "scope": "原局",
+          "text": "辰辰自刑",
+          "branches": [
+            "辰",
+            "辰"
+          ],
+          "stems": [],
+          "positions": [
+            "年",
+            "日"
+          ]
+        },
+        {
+          "type": "六冲",
+          "scope": "原局",
+          "text": "辰戌相冲",
+          "branches": [
+            "辰",
+            "戌"
+          ],
+          "stems": [],
+          "positions": [
+            "年",
+            "时"
+          ]
+        }
+      ],
+      "shenSha": [
+        {
+          "name": "文昌",
+          "branches": [
+            "寅"
+          ],
+          "positions": [
+            "月"
+          ]
+        },
+        {
+          "name": "驿马",
+          "branches": [
+            "寅"
+          ],
+          "positions": [
+            "月"
+          ]
+        },
+        {
+          "name": "华盖",
+          "branches": [
+            "辰"
+          ],
+          "positions": [
+            "年",
+            "日"
+          ]
+        },
+        {
+          "name": "魁罡",
+          "branches": [],
+          "positions": [
+            "日"
+          ]
+        }
+      ],
+      "voidBranches": [
+        "午",
+        "未"
+      ],
+      "dayMasterStages": [
+        "墓",
+        "病",
+        "墓",
+        "冠带"
+      ]
+    }
+  },
+  "report": {
+    "coreTone": {
+      "tag": "核心命理定调",
+      "chartSummary": "乾造：庚辰 戊寅 壬辰 庚戌",
+      "headline": "外表温和能扛事，压力先往心里放",
+      "description": "（七杀格，印星相扶）你对自己要求高，遇到严格标准反而能沉住气，习惯先吸收再应对。面对催得紧的项目，你常有不错表现，但容易把弦绷太久，最好把休息也排进日程里。"
+    },
+    "pillars": [
+      {
+        "stem": "庚",
+        "branch": "辰",
+        "label": "年柱",
+        "element": "metal",
+        "tooltip": "年柱看早年环境与成长底色，也反映你和长辈的连接。天干庚偏印透出，这意味着你思路独特，直觉敏锐不随大流，小时候就很明显。辰里还藏戊七杀、乙伤官、癸劫财，安全感除了长辈给的，也有你自己攒下的学习底子。"
+      },
+      {
+        "stem": "戊",
+        "branch": "寅",
+        "label": "月柱",
+        "element": "earth",
+        "tooltip": "看一个人怎么上班协作，重点在月柱的做事节奏。戊寅月干为七杀，这意味着你处理任务时警觉果敢，遇到硬要求不退缩。生在寅月，月令主气是食神，与月干相配合，明面习惯外还有一层考量。"
+      },
+      {
+        "stem": "壬",
+        "branch": "辰",
+        "label": "日柱",
+        "element": "water",
+        "tooltip": "日柱天干是你自己，地支连着最私密的性格。日支辰主气为七杀，这意味着你私下相处时警觉果敢，遇到硬要求不退缩。同支还藏乙伤官、癸劫财，表面那股劲儿背后，也留着体谅人的余地。"
+      },
+      {
+        "stem": "庚",
+        "branch": "戌",
+        "label": "时柱",
+        "element": "metal",
+        "tooltip": "长远打算落在时柱上，像后半程的生活方式。时柱透偏印，这意味着你往后思路独特，直觉敏锐不随大流。时支戌藏戊七杀、辛正印、丁正财，往后想做的事有根可依，平时攒的兴趣和经验都能派上用场。"
+      }
+    ],
+    "elements": [
+      {
+        "key": "metal",
+        "label": "金",
+        "value": 21
+      },
+      {
+        "key": "wood",
+        "label": "木",
+        "value": 19
+      },
+      {
+        "key": "water",
+        "label": "水",
+        "value": 12
+      },
+      {
+        "key": "fire",
+        "label": "火",
+        "value": 3
+      },
+      {
+        "key": "earth",
+        "label": "土",
+        "value": 45
+      }
+    ],
+    "tenGods": [
+      {
+        "key": "qisha",
+        "label": "七杀",
+        "value": 36
+      },
+      {
+        "key": "pianyin",
+        "label": "偏印",
+        "value": 29
+      },
+      {
+        "key": "bijian",
+        "label": "比肩",
+        "value": 14
+      },
+      {
+        "key": "shangguan",
+        "label": "伤官",
+        "value": 6
+      },
+      {
+        "key": "shishen",
+        "label": "食神",
+        "value": 6
+      },
+      {
+        "key": "jiecai",
+        "label": "劫财",
+        "value": 3
+      },
+      {
+        "key": "piancai",
+        "label": "偏财",
+        "value": 3
+      },
+      {
+        "key": "zhengyin",
+        "label": "正印",
+        "value": 3
+      },
+      {
+        "key": "zhengcai",
+        "label": "正财",
+        "value": 1
+      },
+      {
+        "key": "zhengguan",
+        "label": "正官",
+        "value": 0
+      }
+    ],
+    "balanceInsight": {
+      "title": "全局偏土与月令底色",
+      "value": "土",
+      "tooltip": "全局以土气最显眼，生于寅月，月令主气为食神，日主之气往月令生泄。落到做事风格上，你做事讲究从容有条理，习惯把体验做舒服再交出去，任务越多越要留出自己的节奏。"
+    },
+    "patternHighlights": [
+      {
+        "label": "杀印相扶",
+        "tooltip": "天干七杀与印星同透，压力和责任能借学习或前辈点拨转成助力。"
+      },
+      {
+        "label": "七杀格特征",
+        "tooltip": "月令或透干以七杀为主导，这一格代表你做事时最稳定的惯性倾向。"
+      }
+    ],
+    "modules": {
+      "career": {
+        "title": "靠作品把话说响",
+        "summary": "比起照本宣科，你更擅长在细节里改出新做法，讲清楚方案就能带动人。接住重活前先谈清人手和期限，别靠硬熬撑住场面。"
+      },
+      "love": {
+        "title": "重承诺也重规矩",
+        "summary": "你在感情里容易对自己和对方都有要求，嘴上不说，心里却记着很多承诺。再忙也留一段不看手机的相处，感情需要常保温。"
+      },
+      "wealth": {
+        "title": "积少成多更安心",
+        "summary": "你更适合把现金流看得细一点，大额开销前多算几步，比凭感觉刷卡稳妥得多。外部诱惑多时先守预算，不熟的项目别急着投钱。"
+      },
+      "health": {
+        "title": "弦别一直绷太紧",
+        "summary": "你的底子不在短时爆发，而在持续输出，作息规律时精力和恢复力都在线。累了别硬撑，把休息排进日程，有不适及时就医。"
+      },
+      "personality": {
+        "title": "对自己要求不低",
+        "summary": "你对自己要求一向不低，事情交到手就想做到位，容易把责任默默往肩上揽。硬碰硬不是你的长项，借团队和规则搭把手更划算。"
+      }
+    },
+    "timeline": [
+      {
+        "year": 2026,
+        "title": "运末盘整：活络资源算清账",
+        "summary": "「庚辰」大运走到后半段收口期，重心偏向巩固口碑和清理低效旧摊子。今年外快、项目或跨界合作的消息增多，眼光可以放远，出手节奏却要留后手。"
+      },
+      {
+        "year": 2027,
+        "title": "运末盘整：落袋为安理账目",
+        "summary": "「庚辰」大运走到后半段收口期，重心偏向巩固口碑和清理低效旧摊子。流年重心在务实收入与账目落实，适合签稳当合约、清理欠款和做家庭长期预算。"
+      },
+      {
+        "year": 2028,
+        "title": "旧运收尾：硬任务前练定力",
+        "summary": "你还在「庚辰」大运的最后一段，像交卷前检查，适合盘点收尾留空位。今年像是被环境推着往前跑，硬仗能逼出潜力，但也别独自扛下所有催促。"
+      }
+    ],
+    "shenShaNotes": [
+      {
+        "name": "文昌",
+        "originalLabel": "文昌",
+        "title": "吃文字与逻辑饭",
+        "body": "对文字和条理比较敏感，写方案做总结容易上手，学新东西也快。依据是落在月支，按日干文昌位查地支的传统口径推得。",
+        "action": "好想法随手记成笔记"
+      },
+      {
+        "name": "驿马",
+        "originalLabel": "驿马",
+        "title": "闲不住爱走动",
+        "body": "适应新环境快，出差或接触外面新鲜事物时，反而更容易打开思路。依据是落在月支，按年支日支三合对冲位推入驿马。",
+        "action": "变动前把行程和预算排细"
+      },
+      {
+        "name": "华盖",
+        "originalLabel": "华盖",
+        "title": "独享安静小宇宙",
+        "body": "对艺术或冷门学问有感觉，享受一个人琢磨，不怕和别人不一样。依据是落在年支、日支，按年支日支三合库位推入华盖星。",
+        "action": "给爱好留一块固定的角落"
+      },
+      {
+        "name": "魁罡",
+        "originalLabel": "魁罡",
+        "title": "性子直有股硬气",
+        "body": "为人干脆果断有胆魄，关键时刻敢拍板，只是说话直容易给人压力。依据是日柱，按传统魁罡四日对日柱推入。",
+        "action": "硬话可以裹一层软糖说"
+      }
+    ],
+    "decadeFortuneInsights": [
+      {
+        "index": 0,
+        "name": "己卯",
+        "stemTenGod": "正官",
+        "branchMainTenGod": "伤官",
+        "summary": "职务、合同与责任会被摆到台前，你更容易被正式托付。底层情绪带点反叛，亲密相处别把犀利留给家人，财务按预算走，别透支身体。"
+      },
+      {
+        "index": 1,
+        "name": "庚辰",
+        "stemTenGod": "偏印",
+        "branchMainTenGod": "七杀",
+        "summary": "你对冷门知识和底层逻辑更上头，热闹场合反而想躲。底层危机感偏强，忙起来容易忽略休息与陪伴，给生活和家人留出固定时间。"
+      },
+      {
+        "index": 2,
+        "name": "辛巳",
+        "stemTenGod": "正印",
+        "branchMainTenGod": "偏财",
+        "summary": "这十年的节奏往里收，学习、资质与贵人支持成底色。底层心思活络求变，额外花销与应酬预算要设上限，财务按预算走，别透支身体。"
+      },
+      {
+        "index": 3,
+        "name": "壬午",
+        "stemTenGod": "比肩",
+        "branchMainTenGod": "正财",
+        "summary": "这十年的主场在你自己手里，主见与边界感都会变强。落脚点在柴米与进账，财务安排宜稳不宜铺太开，给生活和家人留出固定时间。"
+      },
+      {
+        "index": 4,
+        "name": "癸未",
+        "stemTenGod": "劫财",
+        "branchMainTenGod": "正官",
+        "summary": "合伙拆伙或资源重分的场面变多，人情账容易搅一起。内里认规则重承诺，感情与家庭也习惯扛起责任，目标收窄一点，落点会更实。"
+      },
+      {
+        "index": 5,
+        "name": "甲申",
+        "stemTenGod": "食神",
+        "branchMainTenGod": "偏印",
+        "summary": "生活里的小乐趣变成生产力，靠输出慢慢打开局面。内里有自己的小世界，喜欢独处也要记得报平安，财务按预算走，别透支身体。"
+      }
+    ]
+  }
+}

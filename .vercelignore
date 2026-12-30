@@ -53,3 +53,7 @@ pnpm-debug.log*
 
 # 临时文件
 *.tsbuildinfo
+
+# 安卓工程（方案 §11.1）
+# Vercel 只发 apps/web 的构建产物，安卓工程不进部署上下文。
+apps/android/

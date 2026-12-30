@@ -74,6 +74,20 @@ dump.rdb*
 .env*
 .eval-traces.json
 
+# 安卓工程（签名密钥与构建产物绝不入库；git-sync.sh 会 git add .）
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+apps/android/keystore.properties
+apps/android/*.jks
+apps/android/*.keystore
+*.jks
+*.keystore
+*.apk
+*.aab
+
 # 本地服务器信息（含密码）
 infra/docker/server-info.md
 

@@ -1,0 +1,890 @@
+{
+  "facts": {
+    "zodiacSystem": "tropical",
+    "houseSystem": "placidus",
+    "dataCompleteness": "with-houses",
+    "calculatedAt": "2026-09-16T12:00:00.000Z",
+    "engineVersion": "astro-engine-2.0.0+ephemera1.3.0",
+    "orbTableVersion": "2026-07-26-v1",
+    "calculationRevision": "astro-cc95e00a",
+    "planets": [
+      {
+        "body": "sun",
+        "sign": "libra",
+        "degree": 14.5086,
+        "house": 8,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "moon",
+        "sign": "aries",
+        "degree": 9.799,
+        "house": 2,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "mercury",
+        "sign": "libra",
+        "degree": 7.8883,
+        "house": 8,
+        "retrograde": true,
+        "stability": "stable"
+      },
+      {
+        "body": "venus",
+        "sign": "libra",
+        "degree": 27.4438,
+        "house": 8,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "mars",
+        "sign": "scorpio",
+        "degree": 21.0821,
+        "house": 9,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "jupiter",
+        "sign": "sagittarius",
+        "degree": 11.6257,
+        "house": 10,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "saturn",
+        "sign": "pisces",
+        "degree": 19.6048,
+        "house": 1,
+        "retrograde": true,
+        "stability": "stable"
+      },
+      {
+        "body": "uranus",
+        "sign": "capricorn",
+        "degree": 26.5272,
+        "house": 12,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "neptune",
+        "sign": "capricorn",
+        "degree": 22.7769,
+        "house": 12,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "pluto",
+        "sign": "scorpio",
+        "degree": 28.8052,
+        "house": 10,
+        "retrograde": false,
+        "stability": "stable"
+      }
+    ],
+    "extraPoints": {
+      "chiron": {
+        "point": "chiron",
+        "label": "凯龙",
+        "sign": "libra",
+        "degreeInSign": 4.1576,
+        "longitude": 184.1576,
+        "house": 8,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      "northNode": {
+        "point": "northNode",
+        "label": "北交点",
+        "sign": "libra",
+        "degreeInSign": 26.4703,
+        "longitude": 206.4703,
+        "house": 8,
+        "retrograde": true,
+        "stability": "stable"
+      },
+      "southNode": {
+        "point": "southNode",
+        "label": "南交点",
+        "sign": "aries",
+        "degreeInSign": 26.4703,
+        "longitude": 26.4703,
+        "house": 2,
+        "retrograde": true,
+        "stability": "stable"
+      }
+    },
+    "angles": {
+      "ascendant": {
+        "point": "ascendant",
+        "sign": "aquarius",
+        "degree": 11.8192,
+        "longitude": 311.8192,
+        "stability": "stable"
+      },
+      "midheaven": {
+        "point": "midheaven",
+        "sign": "scorpio",
+        "degree": 27.4658,
+        "longitude": 237.4658,
+        "stability": "stable"
+      }
+    },
+    "houses": [
+      {
+        "number": 1,
+        "sign": "aquarius",
+        "cuspDegree": 11.8192,
+        "stability": "stable"
+      },
+      {
+        "number": 2,
+        "sign": "pisces",
+        "cuspDegree": 23.6422,
+        "stability": "stable"
+      },
+      {
+        "number": 3,
+        "sign": "aries",
+        "cuspDegree": 29.6008,
+        "stability": "stable"
+      },
+      {
+        "number": 4,
+        "sign": "taurus",
+        "cuspDegree": 27.4658,
+        "stability": "stable"
+      },
+      {
+        "number": 5,
+        "sign": "gemini",
+        "cuspDegree": 20.9553,
+        "stability": "stable"
+      },
+      {
+        "number": 6,
+        "sign": "cancer",
+        "cuspDegree": 14.13,
+        "stability": "stable"
+      },
+      {
+        "number": 7,
+        "sign": "leo",
+        "cuspDegree": 11.8192,
+        "stability": "stable"
+      },
+      {
+        "number": 8,
+        "sign": "virgo",
+        "cuspDegree": 23.6422,
+        "stability": "stable"
+      },
+      {
+        "number": 9,
+        "sign": "libra",
+        "cuspDegree": 29.6008,
+        "stability": "stable"
+      },
+      {
+        "number": 10,
+        "sign": "scorpio",
+        "cuspDegree": 27.4658,
+        "stability": "stable"
+      },
+      {
+        "number": 11,
+        "sign": "sagittarius",
+        "cuspDegree": 20.9553,
+        "stability": "stable"
+      },
+      {
+        "number": 12,
+        "sign": "capricorn",
+        "cuspDegree": 14.13,
+        "stability": "stable"
+      }
+    ],
+    "aspects": [
+      {
+        "source": "sun",
+        "target": "moon",
+        "type": "opposition",
+        "orb": 4.7096,
+        "strength": 0.411,
+        "stability": "stable"
+      },
+      {
+        "source": "sun",
+        "target": "mercury",
+        "type": "conjunction",
+        "orb": 6.6203,
+        "strength": 0.172,
+        "stability": "stable"
+      },
+      {
+        "source": "sun",
+        "target": "jupiter",
+        "type": "sextile",
+        "orb": 2.8829,
+        "strength": 0.279,
+        "stability": "stable"
+      },
+      {
+        "source": "moon",
+        "target": "mercury",
+        "type": "opposition",
+        "orb": 1.9107,
+        "strength": 0.761,
+        "stability": "stable"
+      },
+      {
+        "source": "moon",
+        "target": "jupiter",
+        "type": "trine",
+        "orb": 1.8267,
+        "strength": 0.696,
+        "stability": "stable"
+      },
+      {
+        "source": "mercury",
+        "target": "jupiter",
+        "type": "sextile",
+        "orb": 3.7374,
+        "strength": 0.066,
+        "stability": "stable"
+      },
+      {
+        "source": "venus",
+        "target": "uranus",
+        "type": "square",
+        "orb": 0.9166,
+        "strength": 0.847,
+        "stability": "stable"
+      },
+      {
+        "source": "venus",
+        "target": "neptune",
+        "type": "square",
+        "orb": 4.6669,
+        "strength": 0.222,
+        "stability": "stable"
+      },
+      {
+        "source": "mars",
+        "target": "saturn",
+        "type": "trine",
+        "orb": 1.4773,
+        "strength": 0.754,
+        "stability": "stable"
+      },
+      {
+        "source": "mars",
+        "target": "neptune",
+        "type": "sextile",
+        "orb": 1.6948,
+        "strength": 0.576,
+        "stability": "stable"
+      },
+      {
+        "source": "mars",
+        "target": "pluto",
+        "type": "conjunction",
+        "orb": 7.7231,
+        "strength": 0.035,
+        "stability": "stable"
+      },
+      {
+        "source": "saturn",
+        "target": "neptune",
+        "type": "sextile",
+        "orb": 3.1721,
+        "strength": 0.207,
+        "stability": "stable"
+      },
+      {
+        "source": "uranus",
+        "target": "neptune",
+        "type": "conjunction",
+        "orb": 3.7503,
+        "strength": 0.531,
+        "stability": "stable"
+      },
+      {
+        "source": "uranus",
+        "target": "pluto",
+        "type": "sextile",
+        "orb": 2.278,
+        "strength": 0.431,
+        "stability": "stable"
+      }
+    ],
+    "transits": [
+      {
+        "startsAt": "2026-09-13T16:00:00.000Z",
+        "endsAt": "2026-09-20T16:00:00.000Z",
+        "transitingBody": "mars",
+        "natalTarget": "neptune",
+        "aspect": "opposition",
+        "theme": "行动与冲劲·拉扯平衡",
+        "minOrb": 0,
+        "peakAt": "2026-09-16T01:38:42.771Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-13T16:00:00.000Z",
+        "endsAt": "2026-09-15T11:17:00.000Z",
+        "transitingBody": "mercury",
+        "natalTarget": "mercury",
+        "aspect": "conjunction",
+        "theme": "沟通与思考·融合叠加",
+        "minOrb": 0,
+        "peakAt": "2026-09-15T11:16:35.517Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-13T16:00:00.000Z",
+        "endsAt": "2026-09-13T17:14:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "neptune",
+        "aspect": "square",
+        "theme": "情绪与日常节奏·摩擦磨合",
+        "minOrb": 0,
+        "peakAt": "2026-09-13T17:14:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-13T16:00:00.000Z",
+        "endsAt": "2026-09-13T20:48:00.000Z",
+        "transitingBody": "sun",
+        "natalTarget": "mars",
+        "aspect": "sextile",
+        "theme": "自我表达与活力·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-13T20:48:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-13T16:00:00.000Z",
+        "endsAt": "2026-09-15T14:33:00.000Z",
+        "transitingBody": "sun",
+        "natalTarget": "neptune",
+        "aspect": "trine",
+        "theme": "自我表达与活力·顺流推进",
+        "minOrb": 0,
+        "peakAt": "2026-09-15T14:33:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-14T00:12:00.000Z",
+        "endsAt": "2026-09-14T00:13:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "uranus",
+        "aspect": "square",
+        "theme": "情绪与日常节奏·摩擦磨合",
+        "minOrb": 0,
+        "peakAt": "2026-09-14T00:13:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-14T01:55:00.000Z",
+        "endsAt": "2026-09-14T01:56:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "venus",
+        "aspect": "conjunction",
+        "theme": "情绪与日常节奏·融合叠加",
+        "minOrb": 0,
+        "peakAt": "2026-09-14T01:56:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-15T20:15:00.000Z",
+        "endsAt": "2026-09-15T20:16:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "saturn",
+        "aspect": "trine",
+        "theme": "情绪与日常节奏·顺流推进",
+        "minOrb": 0,
+        "peakAt": "2026-09-15T20:16:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-15T23:08:00.000Z",
+        "endsAt": "2026-09-15T23:09:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "mars",
+        "aspect": "conjunction",
+        "theme": "情绪与日常节奏·融合叠加",
+        "minOrb": 0,
+        "peakAt": "2026-09-15T23:09:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-16T02:27:00.000Z",
+        "endsAt": "2026-09-16T02:28:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "neptune",
+        "aspect": "sextile",
+        "theme": "情绪与日常节奏·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-16T02:28:00.000Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-16T09:49:00.000Z",
+        "endsAt": "2026-09-16T09:50:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "uranus",
+        "aspect": "sextile",
+        "theme": "情绪与日常节奏·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-16T09:49:56.505Z",
+        "exact": true,
+        "phase": "separating"
+      },
+      {
+        "startsAt": "2026-09-16T14:19:00.000Z",
+        "endsAt": "2026-09-16T14:20:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "pluto",
+        "aspect": "conjunction",
+        "theme": "情绪与日常节奏·融合叠加",
+        "minOrb": 0,
+        "peakAt": "2026-09-16T14:19:31.047Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-16T16:03:00.000Z",
+        "endsAt": "2026-09-16T16:04:00.000Z",
+        "transitingBody": "mercury",
+        "natalTarget": "moon",
+        "aspect": "opposition",
+        "theme": "沟通与思考·拉扯平衡",
+        "minOrb": 0,
+        "peakAt": "2026-09-16T16:03:38.508Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-17T08:21:00.000Z",
+        "endsAt": "2026-09-17T08:22:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "mercury",
+        "aspect": "sextile",
+        "theme": "情绪与日常节奏·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-17T08:22:00.000Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-17T12:11:00.000Z",
+        "endsAt": "2026-09-17T12:12:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "moon",
+        "aspect": "trine",
+        "theme": "情绪与日常节奏·顺流推进",
+        "minOrb": 0,
+        "peakAt": "2026-09-17T12:11:40.707Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-17T15:50:00.000Z",
+        "endsAt": "2026-09-17T15:51:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "jupiter",
+        "aspect": "conjunction",
+        "theme": "情绪与日常节奏·融合叠加",
+        "minOrb": 0,
+        "peakAt": "2026-09-17T15:51:00.000Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-17T19:56:00.000Z",
+        "endsAt": "2026-09-17T19:57:00.000Z",
+        "transitingBody": "mercury",
+        "natalTarget": "jupiter",
+        "aspect": "sextile",
+        "theme": "沟通与思考·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-17T19:56:32.672Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-17T21:38:00.000Z",
+        "endsAt": "2026-09-17T21:39:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "sun",
+        "aspect": "sextile",
+        "theme": "情绪与日常节奏·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-17T21:38:31.102Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-18T07:53:00.000Z",
+        "endsAt": "2026-09-18T07:54:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "saturn",
+        "aspect": "square",
+        "theme": "情绪与日常节奏·摩擦磨合",
+        "minOrb": 0,
+        "peakAt": "2026-09-18T07:54:00.000Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-18T23:44:00.000Z",
+        "endsAt": "2026-09-18T23:45:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "venus",
+        "aspect": "sextile",
+        "theme": "情绪与日常节奏·顺势协作",
+        "minOrb": 0,
+        "peakAt": "2026-09-18T23:44:30.410Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-19T10:48:00.000Z",
+        "endsAt": "2026-09-20T16:00:00.000Z",
+        "transitingBody": "sun",
+        "natalTarget": "uranus",
+        "aspect": "trine",
+        "theme": "自我表达与活力·顺流推进",
+        "minOrb": 0,
+        "peakAt": "2026-09-19T10:48:24.956Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-19T16:42:00.000Z",
+        "endsAt": "2026-09-20T16:00:00.000Z",
+        "transitingBody": "mercury",
+        "natalTarget": "sun",
+        "aspect": "conjunction",
+        "theme": "沟通与思考·融合叠加",
+        "minOrb": 0,
+        "peakAt": "2026-09-19T16:42:00.000Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-19T20:51:00.000Z",
+        "endsAt": "2026-09-19T20:52:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "mercury",
+        "aspect": "square",
+        "theme": "情绪与日常节奏·摩擦磨合",
+        "minOrb": 0,
+        "peakAt": "2026-09-19T20:52:00.000Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-20T00:43:00.000Z",
+        "endsAt": "2026-09-20T00:44:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "moon",
+        "aspect": "square",
+        "theme": "情绪与日常节奏·摩擦磨合",
+        "minOrb": 0,
+        "peakAt": "2026-09-20T00:43:55.952Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-20T10:13:00.000Z",
+        "endsAt": "2026-09-20T10:14:00.000Z",
+        "transitingBody": "moon",
+        "natalTarget": "sun",
+        "aspect": "square",
+        "theme": "情绪与日常节奏·摩擦磨合",
+        "minOrb": 0,
+        "peakAt": "2026-09-20T10:14:00.000Z",
+        "exact": true,
+        "phase": "applying"
+      },
+      {
+        "startsAt": "2026-09-13T16:00:00.000Z",
+        "endsAt": "2026-09-20T16:00:00.000Z",
+        "transitingBody": "saturn",
+        "natalTarget": "jupiter",
+        "aspect": "trine",
+        "theme": "责任与结构·顺流推进",
+        "minOrb": 0.75,
+        "peakAt": "2026-09-20T15:59:59.559Z",
+        "exact": false,
+        "phase": "applying"
+      }
+    ],
+    "factStability": {
+      "angles": {
+        "displayable": true,
+        "reason": null,
+        "detail": null
+      },
+      "houses": {
+        "displayable": true,
+        "reason": null,
+        "detail": null
+      },
+      "aspects": {
+        "displayable": true,
+        "reason": null,
+        "detail": null
+      },
+      "note": null,
+      "placements": {
+        "sun": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "moon": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "mercury": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "venus": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "mars": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "jupiter": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "saturn": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "uranus": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "neptune": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        },
+        "pluto": {
+          "displayable": true,
+          "reason": null,
+          "detail": null
+        }
+      }
+    }
+  },
+  "report": {
+    "headline": {
+      "text": "外在的选择和内心的需求常拉扯，而这正是你成长的燃料。",
+      "factReferences": [
+        "planet:sun:sign",
+        "planet:moon:sign"
+      ]
+    },
+    "bigThree": {
+      "sun": {
+        "plain": "你习惯先照顾气氛，再照顾自己。",
+        "action": "练习在附和别人之前，先说一句「我的想法是」。"
+      },
+      "moon": {
+        "plain": "情绪来得快也去得快，你需要立刻被回应。",
+        "action": "练习发火前先说：我现在有点急。"
+      },
+      "ascendant": {
+        "plain": "你看起来有点特别、有点距离，不容易被归类。",
+        "action": "练习在想融入时，先给一个微笑而不是观点。"
+      }
+    },
+    "modules": [
+      {
+        "id": "who",
+        "title": "我是谁",
+        "summary": "你习惯先照顾气氛，再照顾自己。命主星土星落入第 1 宫，你的自我驱动力集中投向自我呈现与外在节奏。你很清楚自己要什么，先照顾好自己的方向再顾及周围会更顺。",
+        "tags": [
+          "自我主轴",
+          "风象的思考连接"
+        ],
+        "action": "练习在附和别人之前，先说一句「我的想法是」。",
+        "factReferences": [
+          "planet:sun:sign",
+          "ruler:ascendant",
+          "planet:moon:sign",
+          "angle:ascendant:sign"
+        ],
+        "scenario": "遇到需要表态的场合，你往往先露出「优雅而权衡」的那一面，熟悉之后才让人看见里面更细的心思。",
+        "weekly": null
+      },
+      {
+        "id": "love",
+        "title": "关系如何运作",
+        "summary": "金星落天秤座27°，你在亲密关系里看重「优雅而权衡」的互动质感。7 宫为空宫（宫内无行星常驻）并不代表关系议题缺席。7 宫主太阳飞入第 8 宫，亲密关系里的功课与期待更多落在亲密信任与深层次的情感交融。你一旦信任就会交得很深，练习给彼此留一点各自的边界。",
+        "tags": [
+          "亲密关系",
+          "狮子座七宫"
+        ],
+        "action": "练习在关系里直接表达一次具体偏好，而不是让对方猜。",
+        "factReferences": [
+          "planet:venus:sign",
+          "ruler:7",
+          "house:8",
+          "planet:moon:sign",
+          "aspect:uranus:square:venus"
+        ],
+        "scenario": null,
+        "weekly": null
+      },
+      {
+        "id": "career",
+        "title": "事业如何发挥",
+        "summary": "火星落天蝎座21°，你推动事情的节奏偏「深刻而强烈」。10 宫主火星飞入第 9 宫，事业发力的突破口落在跨界视野、专业深造与理念传播。教育、出版、出海或跨文化事务容易打开你的职业格局。",
+        "tags": [
+          "事业节奏",
+          "天蝎事业位"
+        ],
+        "action": "把一个拖延的工作任务切成 25 分钟一段，先做两段再评估。",
+        "factReferences": [
+          "planet:mars:sign",
+          "ruler:10",
+          "house:9",
+          "angle:midheaven:sign",
+          "aspect:mars:trine:saturn"
+        ],
+        "scenario": null,
+        "weekly": null
+      },
+      {
+        "id": "strengths",
+        "title": "我的优势与盲点",
+        "summary": "天秤座（入庙）：爱与审美落在舒服的土壤，经营关系与感受美好都很在行，这颗金星给你的关系审美添了底气。群星汇聚让能量更集中，适合聚焦一个方向长期深耕。",
+        "tags": [
+          "金星入庙",
+          "群星汇聚"
+        ],
+        "action": "盲点在于部分星体用力方式绕弯，容易在不擅长的环节硬撑，本周刻意练一次「只做到八分就交稿」。",
+        "factReferences": [
+          "planet:venus:sign",
+          "pattern:stellium:libra:mercury-sun-venus",
+          "planet:sun:sign",
+          "point:chiron:sign"
+        ],
+        "scenario": null,
+        "weekly": null
+      },
+      {
+        "id": "week",
+        "title": "本周宇宙提示",
+        "summary": "9 月 14 日 – 9 月 20 日：行运火星与本命海王星成相，最小偏差 0.00 度，本周正值精确成相，感受力最强。",
+        "tags": [
+          "本周",
+          "最紧偏差 0.00 度"
+        ],
+        "action": "本周给边界意识与灵感转化列一件最想推进的事，只做到 80 分先交出去，留下调整余地。",
+        "factReferences": [
+          "transit:mars:opposition:neptune",
+          "transit:mercury:conjunction:mercury",
+          "transit:mercury:conjunction:sun",
+          "transit:mercury:opposition:moon",
+          "transit:moon:conjunction:jupiter"
+        ],
+        "scenario": null,
+        "weekly": {
+          "weekRange": "9 月 14 日 – 9 月 20 日",
+          "transitNote": "行运火星与本命海王星成对冲，最小偏差 0.00 度，已过本周最紧点",
+          "opportunity": "9 月 16 日前后适合做减法校准，把边界意识与灵感转化里长期含糊的标准重新谈清楚。",
+          "caution": "本周正值精确成相，直觉想象与理想投射的紧绷感最容易被推到台前，别在情绪最满的那几个小时拍板。",
+          "action": "本周给边界意识与灵感转化列一件最想推进的事，只做到 80 分先交出去，留下调整余地。",
+          "factReferences": [
+            "transit:mars:opposition:neptune",
+            "transit:mercury:conjunction:mercury",
+            "transit:mercury:conjunction:sun",
+            "transit:mercury:opposition:moon",
+            "transit:moon:conjunction:jupiter"
+          ]
+        }
+      }
+    ],
+    "transits": {
+      "weekRange": "9 月 14 日 – 9 月 20 日",
+      "transitNote": "行运火星与本命海王星成对冲，最小偏差 0.00 度，已过本周最紧点",
+      "opportunity": "9 月 16 日前后适合做减法校准，把边界意识与灵感转化里长期含糊的标准重新谈清楚。",
+      "caution": "本周正值精确成相，直觉想象与理想投射的紧绷感最容易被推到台前，别在情绪最满的那几个小时拍板。",
+      "action": "本周给边界意识与灵感转化列一件最想推进的事，只做到 80 分先交出去，留下调整余地。",
+      "transitReferences": [
+        "transit:mars:opposition:neptune",
+        "transit:mercury:conjunction:mercury",
+        "transit:mercury:conjunction:sun",
+        "transit:mercury:opposition:moon",
+        "transit:moon:conjunction:jupiter"
+      ],
+      "keyAspects": [
+        {
+          "refKey": "aspect:uranus:square:venus",
+          "energy": "天王星的改变冲动与金星的审美偏好因刑相互相拉扯，两边都想占上风。",
+          "life": "这组刑相让天王星和金星时常闹别扭，越在意的事越容易因为着急而用力过猛。",
+          "practice": "把刑相里天王星和金星拉扯最凶的那件事切成两半，今天只先做不用说服别人的那一半。"
+        },
+        {
+          "refKey": "aspect:mercury:opposition:moon",
+          "energy": "水星的思维表达与月亮的情绪底色因对冲互相拉扯，两边都想占上风。",
+          "life": "这组对冲让水星和月亮时常闹别扭，越在意的事越容易因为着急而用力过猛。",
+          "practice": "面对对冲的拉扯写一张双栏便签，左边写水星想要什么，右边写月亮在担心什么，找一处让步。"
+        },
+        {
+          "refKey": "aspect:mars:trine:saturn",
+          "energy": "火星的行动冲劲与土星的规则责任呈拱相，两股力量配合起来省力又顺手。",
+          "life": "遇到新事情时，带着拱相节奏的火星会先去拉土星一起想办法，配合起来比单干省力。",
+          "practice": "顺着拱相的节奏留意本周火星和土星配合得好的瞬间，把做法记下来变成固定方法。"
+        },
+        {
+          "refKey": "aspect:jupiter:trine:moon",
+          "energy": "情绪恢复力与乐观底色相连，天塌下来你先信会有出路。",
+          "life": "你天生会哄自己开心，也容易因为心大而忘记细枝末节。",
+          "practice": "用这份好心情主动安慰一位最近状态低迷的朋友。"
+        },
+        {
+          "refKey": "aspect:mars:sextile:neptune",
+          "energy": "行动冲劲与直觉想象借六合顺畅衔接，构成你性格里的一组内在助力。",
+          "life": "火星的节奏里融入了海王星的六合频率，你很少只用一种单一方式去应对世界。",
+          "practice": "借六合的顺畅劲邀请一位信任的人搭档做件小事，练习让火星和海王星都不必独自硬撑。"
+        }
+      ]
+    }
+  }
+}
