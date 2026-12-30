@@ -66,7 +66,7 @@ disable-model-invocation: true
 - 两者皆不存在时，请用户指定创建哪一个，**绝不代选**；
 - 绝不在已有 `CLAUDE.md` 时另建 `AGENTS.md`（反之亦然），且禁止直接写入符号链接源文件之外的假路径。
 
-写入前向用户展示 `## Agent skills` 区块草稿及待生成的 `docs/agents/{issue-tracker,domain,triage-labels}.md` 摘要；严禁读取或打印 `.env*` 等秘密值，严禁修改宿主 `package.json`。
+写入前向用户展示 `## Agent skills` 区块草稿及待生成的 `docs/agents/{issue-tracker,domain,triage-labels,prompt-shortcuts}.md` 摘要。说明方案讨论默认可低频推荐思维快捷键，保留项目已有的关闭设置。严禁读取或打印 `.env*` 等秘密值，严禁修改宿主 `package.json`。
 
 ## 3. 分层幂等规则
 
@@ -83,7 +83,7 @@ disable-model-invocation: true
    - 缺失 `docs/agents/issue-tracker.md` 时：按 Section A 选择复制并填充 `templates/issue-tracker-local.md`、`templates/issue-tracker-github.md` 或 `templates/issue-tracker-gitlab.md`（选择「其他」则根据用户描述写入）；
    - 缺失 `docs/agents/domain.md` 时：按 Section C 布局从 `templates/domain.md` 生成；
    - 仅当 Section B 运行且缺失 `docs/agents/triage-labels.md` 时：从 `templates/triage-labels.md` 写入（并填入自定义标签覆盖）；
-   - 缺失 `docs/agents/prompt-shortcuts.md` 时：从 `templates/prompt-shortcuts.md` 补齐。
+   - 仅在缺失 `docs/agents/prompt-shortcuts.md` 时从 `templates/prompt-shortcuts.md` 补齐。已有文件原样保留，不自动追加或覆盖。
 2. **一键安装 6 个通用工具脚本（逐字节同步）**：
    - 从 `templates/scripts/` 复制到目标仓库 `tooling/scripts/`：
      - `templates/scripts/qa/{cli,core-git,falsify,review-once}.mjs` → `tooling/scripts/qa/`
@@ -108,5 +108,6 @@ disable-model-invocation: true
 - `node tooling/scripts/qa/cli.mjs --help` 正常输出 `init / check / review / ship`；
 - `node -e "import('./tooling/scripts/qa-rules.mjs').then((m) => console.log(Object.keys(m)))"` 能正常加载 `mutationConfig` 与 `checkCommands`；
 - 探测宿主是否已安装 `typescript`（有则自动启用完整 Diff-Scoped TS AST，无则自动降级为基础凭据检查）；
+- 核对目标指令中的快捷键入口与 `docs/agents/prompt-shortcuts.md` 的「主动推荐」一节。已有文档缺少该节时，仅在安装报告说明跳过推荐，可按需手动合并模板中的该节与所需口令，不改原文件；
 - 检查 `.claude/skills/` 是否存在从源仓库带入但与目标项目业务无关的私有技能（或缺失的工程协作技能），在汇报中列出清单供用户处理；
 - 确认目标项目可立即按 `node tooling/scripts/qa/cli.mjs init .scratch/<feature> -- <作用域>` → `check` → `review` → `ship` 开展开发。
