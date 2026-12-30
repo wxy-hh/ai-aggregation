@@ -679,6 +679,12 @@
   text-align: center;
   box-shadow: var(--zw-center-shadow);
 }
+/* 四列盘面让星轨透过中央底色，文字与星盘仪仍在连线上方。 */
+@media (min-width: 768px) {
+  .zw-center-shell {
+    background: color-mix(in srgb, var(--zw-center-bg) 60%, transparent);
+  }
+}
 
 /* Tab 下划线 / 未读点 / 流式脉冲点 / 紫微徽章 */
 .zw-tab-underline {

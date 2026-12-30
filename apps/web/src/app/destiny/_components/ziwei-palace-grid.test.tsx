@@ -39,6 +39,52 @@ function makeChart(lunarBirthYear?: number): ZiweiChartData {
   };
 }
 
+describe('ZiweiPalaceGrid 十二宫落格', () => {
+  afterEach(cleanup);
+
+  it.each(['辰卯寅丑子亥戌酉申未午巳', '子亥戌酉申未午巳辰卯寅丑', '巳辰卯寅丑子亥戌酉申未午'])(
+    '从命宫逆排 %s，按地支占据固定外圈格位',
+    (branches) => {
+      const chart = makeChart();
+      chart.soulPalaceBranch = branches[0];
+      chart.palaces.forEach((palace, i) => {
+        palace.earthlyBranch = branches[i];
+        palace.isBodyPalace = palace.earthlyBranch === chart.bodyPalaceBranch;
+      });
+      const { container } = render(
+        <ZiweiPalaceGrid chart={chart} activePalaceLabel="命宫" onPalaceSelect={() => {}} />
+      );
+
+      const layout = ['巳午未申', '辰··酉', '卯··戌', '寅丑子亥'];
+      for (const { name, earthlyBranch } of chart.palaces) {
+        const row = layout.findIndex((line) => line.includes(earthlyBranch));
+        const col = layout[row].indexOf(earthlyBranch);
+        const card = container.querySelector(`button[aria-label="查看${name}解读"]`)!.closest('article')!;
+        expect([...card.classList], name).toEqual(
+          expect.arrayContaining([`row-start-${row + 1}`, `col-start-${col + 1}`])
+        );
+      }
+    }
+  );
+
+  it('夫妻宫与福德、迁移闭合成三角，另连对宫，缺宫时移除对应连线', () => {
+    const chart = makeChart();
+    const renderGrid = (data: ZiweiChartData) => (
+      <ZiweiPalaceGrid chart={data} activePalaceLabel="夫妻" onPalaceSelect={() => {}} />
+    );
+    const { container, rerender } = render(renderGrid(chart));
+    const tracks = () => container.querySelectorAll('line[stroke-dasharray]');
+    expect(tracks()).toHaveLength(4);
+    // 两个三合宫之间的连线两端均为鎏金，其余三条从紫色本宫出发。
+    expect([...tracks()].filter((line) => line.getAttribute('stroke') === 'var(--zw-gold)')).toHaveLength(1);
+
+    rerender(renderGrid({ ...chart, palaces: chart.palaces.filter((p) => p.name !== '迁移') }));
+    expect(tracks()).toHaveLength(2);
+    rerender(renderGrid({ ...chart, palaces: chart.palaces.filter((p) => p.name !== '夫妻') }));
+    expect(tracks()).toHaveLength(0);
+  });
+});
+
 describe('ZiweiPalaceGrid 大限与流年标记', () => {
   afterEach(() => {
     cleanup();

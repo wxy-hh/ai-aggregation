@@ -1,6 +1,6 @@
 'use client';
 
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Crown } from 'lucide-react';
 import type { ZiweiChartData, ZiweiChartPalace } from '@/app/destiny/_components/types';
 import { getCurrentZiweiAgeAndYearBranch } from '@repo/shared';
@@ -22,28 +22,28 @@ const GRID_SHELL_CLASS = 'zw-grid-shell p-4 sm:p-5';
 /** 宫位卡基底(布局/交互/昼夜色全在语义类内,保滚动性能不开 blur) */
 const CARD_BASE_CLASS = 'group zw-palace-card p-3.5 sm:p-4';
 
-// ─── 十二宫排布顺序 ───
+// 列表与入场顺序，独立于桌面盘面的地支坐标
 const PALACE_ORDER = [
   '父母', '福德', '田宅', '官禄',
   '命宫', '兄弟', '仆役', '夫妻',
   '迁移', '子女', '财帛', '疾厄',
 ];
 
-// 桌面端 CSS Grid 定位(4×4,中间留 2×2 给中央星盘仪)
-const GRID_AREAS = [
-  'col-start-1 row-start-1',
-  'col-start-2 row-start-1',
-  'col-start-3 row-start-1',
-  'col-start-4 row-start-1',
-  'col-start-1 row-start-2',
-  'col-start-1 row-start-3',
-  'col-start-4 row-start-2',
-  'col-start-4 row-start-3',
-  'col-start-1 row-start-4',
-  'col-start-2 row-start-4',
-  'col-start-3 row-start-4',
-  'col-start-4 row-start-4',
-];
+// 地支从左上角的巳顺时针固定排布，宫名随命宫落支逆排，中央留给星盘仪。
+const GRID_BY_BRANCH: Record<string, string> = {
+  巳: 'col-start-1 row-start-1',
+  午: 'col-start-2 row-start-1',
+  未: 'col-start-3 row-start-1',
+  申: 'col-start-4 row-start-1',
+  辰: 'col-start-1 row-start-2',
+  酉: 'col-start-4 row-start-2',
+  卯: 'col-start-1 row-start-3',
+  戌: 'col-start-4 row-start-3',
+  寅: 'col-start-1 row-start-4',
+  丑: 'col-start-2 row-start-4',
+  子: 'col-start-3 row-start-4',
+  亥: 'col-start-4 row-start-4',
+};
 
 // ─── 宫位功能分组(夜色导向点用色) ───
 const PALACE_GROUP_MAP: Record<string, 'self' | 'family' | 'career' | 'spirit'> = {
@@ -387,7 +387,10 @@ function ConstellationLayer({
   cardRefs: React.RefObject<Map<string, HTMLButtonElement>>;
   activePalaceLabel: string;
 }) {
-  const [segments, setSegments] = useState<Array<{ key: string; x1: number; y1: number; x2: number; y2: number }>>([]);
+  const id = useId();
+  const [segments, setSegments] = useState<Array<{
+    start: string; end: string; x1: number; y1: number; x2: number; y2: number;
+  }>>([]);
 
   useLayoutEffect(() => {
     const container = containerRef.current;
@@ -395,7 +398,7 @@ function ConstellationLayer({
 
     const compute = () => {
       const tripartite = getTripartite(activePalaceLabel);
-      if (!tripartite) {
+      if (!tripartite || !cardRefs.current?.has(activePalaceLabel)) {
         setSegments([]);
         return;
       }
@@ -406,21 +409,23 @@ function ConstellationLayer({
         y: r.top - containerRect.top + r.height / 2,
       });
 
-      const fromRect = rectOf(activePalaceLabel);
-      if (!fromRect) {
-        setSegments([]);
-        return;
-      }
-      const from = centerOf(fromRect);
-
-      const names = [tripartite.opposite, ...tripartite.tri];
-      const next = names.flatMap((name) => {
-        const toRect = rectOf(name);
-        if (!toRect) return [];
+      // 本宫与两个三合宫围成三角，对宫仅与本宫相连。
+      const [first, second] = tripartite.tri;
+      const edges = [
+        [activePalaceLabel, tripartite.opposite],
+        [activePalaceLabel, first],
+        [activePalaceLabel, second],
+        [first, second],
+      ];
+      const next = edges.flatMap(([start, end]) => {
+        const fromRect = rectOf(start);
+        const toRect = rectOf(end);
+        if (!fromRect || !toRect) return [];
+        const from = centerOf(fromRect);
         const to = centerOf(toRect);
         const p1 = clipToRectEdge(from, to, fromRect, containerRect);
         const p2 = clipToRectEdge(to, from, toRect, containerRect);
-        return [{ key: name, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }];
+        return [{ start, end, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }];
       });
       setSegments(next);
     };
@@ -441,12 +446,12 @@ function ConstellationLayer({
   return (
     <svg className="pointer-events-none absolute inset-0 z-0 h-full w-full" aria-hidden>
       <defs>
-        <linearGradient id="ziwei-star-track" x1="0%" y1="0%" x2="100%" y2="100%">
+        <linearGradient id={`${id}-ziwei-star-track`} x1="0%" y1="0%" x2="100%" y2="100%">
           <stop offset="0%" style={{ stopColor: 'var(--zw-violet)' }} stopOpacity="1" />
           <stop offset="100%" style={{ stopColor: 'var(--zw-gold)' }} stopOpacity="1" />
         </linearGradient>
         {/* 星芒/彗星辉光滤镜 */}
-        <filter id="ziwei-comet-glow" x="-300%" y="-300%" width="700%" height="700%">
+        <filter id={`${id}-ziwei-comet-glow`} x="-300%" y="-300%" width="700%" height="700%">
           <feGaussianBlur stdDeviation="1.6" result="blur" />
           <feMerge>
             <feMergeNode in="blur" />
@@ -454,27 +459,28 @@ function ConstellationLayer({
           </feMerge>
         </filter>
       </defs>
-      {segments.map((s, i) => {
-        const path = `M ${s.x1} ${s.y1} L ${s.x2} ${s.y2}`;
+      {segments.map((s) => {
+        const fromActive = s.start === activePalaceLabel;
+        const stroke = fromActive ? `url(#${id}-ziwei-star-track)` : 'var(--zw-gold)';
         return (
-          <g key={s.key}>
+          <g key={`${s.start}-${s.end}`}>
             {/* 底层宽辉光 */}
             <line
               x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2}
-              stroke="url(#ziwei-star-track)" strokeWidth="6" strokeOpacity="0.13" strokeLinecap="round"
+              stroke={stroke} strokeWidth="6" strokeOpacity="0.13" strokeLinecap="round"
             />
             {/* 主线(静态虚线) */}
             <line
               x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2}
-              stroke="url(#ziwei-star-track)" strokeWidth="1.6" strokeOpacity="0.9" strokeLinecap="round"
+              stroke={stroke} strokeWidth="1.6" strokeOpacity="0.9" strokeLinecap="round"
               strokeDasharray="3 7"
             />
-            {/* 起点星芒(本宫,紫微紫) */}
-            <circle cx={s.x1} cy={s.y1} r="3.2" style={{ fill: 'var(--zw-violet)' }} opacity="0.25" />
-            <circle cx={s.x1} cy={s.y1} r="1.5" style={{ fill: 'var(--zw-violet-soft)' }} opacity="0.95" filter="url(#ziwei-comet-glow)" />
+            {/* 起点星芒：本宫用紫微紫，三合宫之间用鎏金 */}
+            <circle cx={s.x1} cy={s.y1} r="3.2" style={{ fill: fromActive ? 'var(--zw-violet)' : 'var(--zw-gold)' }} opacity="0.25" />
+            <circle cx={s.x1} cy={s.y1} r="1.5" style={{ fill: fromActive ? 'var(--zw-violet-soft)' : 'var(--zw-gold-soft)' }} opacity="0.95" filter={`url(#${id}-ziwei-comet-glow)`} />
             {/* 终点星芒(联动宫,鎏金) */}
             <circle cx={s.x2} cy={s.y2} r="3.2" style={{ fill: 'var(--zw-gold)' }} opacity="0.3" />
-            <circle cx={s.x2} cy={s.y2} r="1.6" style={{ fill: 'var(--zw-gold-soft)' }} opacity="0.95" filter="url(#ziwei-comet-glow)" />
+            <circle cx={s.x2} cy={s.y2} r="1.6" style={{ fill: 'var(--zw-gold-soft)' }} opacity="0.95" filter={`url(#${id}-ziwei-comet-glow)`} />
           </g>
         );
       })}
@@ -545,7 +551,7 @@ function PalaceCard({
   return (
     <article
       className={[
-        !isMobile && GRID_AREAS[index],
+        !isMobile && GRID_BY_BRANCH[palace.earthlyBranch],
         'min-h-[140px] sm:min-h-0 flex flex-col justify-between',
         CARD_BASE_CLASS,
         mingClass,
@@ -969,15 +975,6 @@ export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect }: Pr
         ref={gridRef}
         className="relative grid grid-cols-2 auto-rows-[minmax(150px,auto)] gap-3 md:grid-cols-4 md:grid-rows-4 md:auto-rows-auto"
       >
-        {/* 三方四正星轨连线(仅桌面端 4×4 阵型下渲染) */}
-        {!isMobile && (
-          <ConstellationLayer
-            containerRef={gridRef}
-            cardRefs={cardRefs}
-            activePalaceLabel={activePalaceLabel}
-          />
-        )}
-
         {orderedPalaces.map((palace, index) => {
           const isActive = palace.name === activePalaceLabel;
           const isRelated = isRelatedTo(palace.name, activePalaceLabel);
@@ -999,6 +996,16 @@ export function ZiweiPalaceGrid({ chart, activePalaceLabel, onPalaceSelect }: Pr
             />
           );
         })}
+
+        {/* 宫卡挂载后再测量，切换命盘时即使选中宫名和容器大小不变也要重测。 */}
+        {!isMobile && (
+          <ConstellationLayer
+            key={orderedPalaces.map((p) => p.earthlyBranch).join('')}
+            containerRef={gridRef}
+            cardRefs={cardRefs}
+            activePalaceLabel={activePalaceLabel}
+          />
+        )}
 
         {/* 中央星盘仪面板 */}
         <CenterPanel chart={chart} activePalace={activePalace} allPalaces={orderedPalaces} />
