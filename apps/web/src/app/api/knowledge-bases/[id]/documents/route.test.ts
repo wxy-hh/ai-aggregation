@@ -886,5 +886,48 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
         versionSummary: '当前检索 v1 · 最新提交 v2（处理失败）',
       });
     });
+
+    it('versionRecord 版本号与最新文档版本不一致时不采信旧版本状态', async () => {
+      mocks.docFindMany.mockResolvedValueOnce([
+        {
+          id: 'doc_ver_old',
+          knowledgeBaseId: 'kb_1',
+          userId: 'user_1',
+          name: '政策.md',
+          status: 'ready',
+          version: 2,
+          servingVersion: 2,
+          servingChunkCount: 3,
+          chunkCount: 3,
+          sourceType: 'file',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]);
+      mocks.dispatchFindLatestMap.mockResolvedValueOnce(new Map());
+      mocks.versionFindLatestMap.mockResolvedValueOnce(
+        new Map([
+          [
+            'doc_ver_old',
+            {
+              id: 'ver_old_1',
+              documentId: 'doc_ver_old',
+              version: 1,
+              status: 'failed',
+              errorMessage: '旧版失败不应污染 v2',
+            },
+          ],
+        ])
+      );
+
+      const res = await GET(
+        new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents'),
+        routeContext
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.data.documents[0].latestVersionStatus).toBeNull();
+      expect(body.data.documents[0].latestVersionError).toBeNull();
+    });
   });
 });

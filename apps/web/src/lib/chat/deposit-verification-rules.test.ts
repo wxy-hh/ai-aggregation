@@ -140,6 +140,23 @@ describe('buildDepositVerificationQuery 核验问题构造', () => {
       expect(customOk.source).toBe('custom');
       expect(customOk.query).toBe('买完商品多久内支持退款？');
     }
+
+    // 长度 >= 2 的预期值出现在自定义问题中必须被拦截；长度 1 且无单位则不误拦
+    const leakedLen2 = buildDepositVerificationQuery({
+      assetKind: 'artifact',
+      content: '审批级别：12',
+      customQuery: '审批级别是不是 12 级？',
+      expectedFact: { value: '12' },
+    });
+    expect(leakedLen2.status).toBe('invalid_custom_query');
+
+    const safeLen1 = buildDepositVerificationQuery({
+      assetKind: 'artifact',
+      content: '评分等级：7',
+      customQuery: '第 7 项指标怎么算？',
+      expectedFact: { value: '7' },
+    });
+    expect(safeLen1.status).toBe('ready');
   });
 
   it('产物从 Markdown 表格抽取不含预期答案的行标识+列名问题与核对点', () => {
@@ -201,6 +218,31 @@ describe('buildDepositVerificationQuery 核验问题构造', () => {
       content: '# 年度总结\n\n本报告梳理了今年的主要方向。',
     });
     expect(headingOnly.status).toBe('no_reliable_question');
+
+    // 表格单元格仅为占位符（如「待定」）时不应提取为有效 expectedFact.value
+    const placeholderTable = buildDepositVerificationQuery({
+      assetKind: 'artifact',
+      title: '费用表',
+      content: '| 项目 | 标准 |\n| --- | --- |\n| 餐饮补贴 | 待定（以通知为准） |',
+    });
+    if (placeholderTable.status === 'ready') {
+      expect(placeholderTable.expectedFact.value).toBeUndefined();
+      expect(placeholderTable.expectedFact.condition).toContain('以通知为准');
+    } else {
+      expect(placeholderTable.status).toBe('no_reliable_question');
+    }
+
+    // expectedFact 仅含 unit 时仍被保留而非视为空
+    const unitOnly = buildDepositVerificationQuery({
+      assetKind: 'artifact',
+      content: '响应时限：15 分钟',
+      customQuery: '响应时限是多少？',
+      expectedFact: { unit: '分钟' },
+    });
+    expect(unitOnly.status).toBe('ready');
+    if (unitOnly.status === 'ready') {
+      expect(unitOnly.expectedFact).toEqual({ unit: '分钟' });
+    }
   });
 });
 

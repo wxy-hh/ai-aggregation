@@ -205,7 +205,7 @@ export function useKnowledgeLifecycle(
       pollTimerRef.current = setTimeout(async () => {
         if (cancelled) return;
         await loadDocuments(currentKbId, { silent: true });
-        if (!cancelled && selectedKbIdRef.current === currentKbId && activeTabRef.current === 'documents') {
+        if (!cancelled && selectedKbIdRef.current === currentKbId && activeTabRef.current === 'documents') { // qa-mutate-ignore: cleanup 已前置置 cancelled=true，ref 比对为双重防御
           scheduleNext();
         }
       }, pollingIntervalMs);

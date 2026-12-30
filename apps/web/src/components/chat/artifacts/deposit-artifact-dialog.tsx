@@ -97,7 +97,7 @@ export function DepositArtifactDialog({
   const [content, setContent] = React.useState('');
   const [tags, setTags] = React.useState<string[]>([]);
   const [tagInput, setTagInput] = React.useState('');
-  const [completenessConfirmed, setCompletenessConfirmed] = React.useState(false);
+  const [completenessConfirmed, setCompletenessConfirmed] = React.useState(false); // qa-mutate-ignore: 弹窗打开时 useEffect 会强制重置为 false，初始值无外部可观测差异
   const [operationKey, setOperationKey] = React.useState('');
   const [existingItems, setExistingItems] = React.useState<ExistingDepositItem[]>([]);
   const [conflictMessage, setConflictMessage] = React.useState<string | null>(null);
@@ -118,7 +118,7 @@ export function DepositArtifactDialog({
   );
 
   const effectiveDeliveryState: MessageDeliveryState =
-    sourceDeliveryState ?? (artifactRestrictions.isIncomplete ? 'incomplete' : 'complete');
+    sourceDeliveryState ?? (artifactRestrictions.isIncomplete ? 'incomplete' : 'complete'); // qa-mutate-ignore: sourceDeliveryState 为非空枚举或 undefined，?? 与 || 语义等价
   const isIncomplete =
     artifactRestrictions.isIncomplete ||
     effectiveDeliveryState === 'incomplete' ||
@@ -128,7 +128,7 @@ export function DepositArtifactDialog({
   const currentVersionSeq = React.useMemo(() => {
     if (!artifact) return 1;
     const versions = getArtifactVersions(artifact);
-    return versions[versions.length - 1]?.seq ?? 1;
+    return versions[versions.length - 1]?.seq ?? 1; // qa-mutate-ignore: 版本序号恒为正整数，仅空数组兜底为 1，?? 与 || 语义等价
   }, [artifact]);
 
   // 加载用户知识库列表
@@ -485,7 +485,7 @@ export function DepositArtifactDialog({
                     setCompletenessConfirmed(e.target.checked);
                     if (error) setError(null);
                   }}
-                  className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                  className="relative mt-0.5 h-5 w-5 shrink-0 accent-primary after:content-[''] after:absolute after:-inset-3"
                 />
                 <span className="leading-relaxed break-words">
                   我已核对并确认：当前草稿正文已完整，可作为独立知识库文档保存

@@ -1212,4 +1212,25 @@ describe('consumeChatResponse 范围确认与状态事件（工单 15）', () =>
     expect(onRetrievalResult).toHaveBeenCalledWith(retrievalEvent);
     expect(onDone).toHaveBeenCalledWith(undefined, undefined, undefined, undefined, retrievalUsage);
   });
+
+  it('stream_end 携带 evidenceGap 且无 retrievalUsage 时正确传递 partial 与 undefined 终态标记', async () => {
+    const evidenceGap = { partial: true, missingSummary: '缺少 2026 数据' };
+    const onDonePartial = vi.fn();
+    await consumeChatResponse(
+      sseResponse([
+        `data: ${JSON.stringify({ type: 'stream_end', outcome: 'partial', evidenceGap })}\n\n`,
+      ]),
+      { onChunk: vi.fn(), onDone: onDonePartial }
+    );
+    expect(onDonePartial).toHaveBeenCalledWith(undefined, 'partial', undefined, evidenceGap);
+
+    const onDoneComplete = vi.fn();
+    await consumeChatResponse(
+      sseResponse([
+        `data: ${JSON.stringify({ type: 'stream_end', outcome: 'success', evidenceGap })}\n\n`,
+      ]),
+      { onChunk: vi.fn(), onDone: onDoneComplete }
+    );
+    expect(onDoneComplete).toHaveBeenCalledWith(undefined, undefined, undefined, evidenceGap);
+  });
 });

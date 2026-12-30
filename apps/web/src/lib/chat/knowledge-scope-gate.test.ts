@@ -363,4 +363,625 @@ describe('knowledge-scope-gate 范围预检与零浪费额度确认门控', () =
       expect(result.event.kind).toBe('clarify_ambiguous_condition');
     }
   });
+
+  it('密钥回退链生效且生产环境空白密钥失败关闭；documentVersion=0 与缺省在签名摘要中不混淆', async () => {
+    const prevScope = process.env.SCOPE_CONFIRMATION_SECRET;
+    const prevApproval = process.env.APPROVAL_TOKEN_SECRET;
+    const prevHistory = process.env.HISTORY_PROOF_SECRET;
+    const prevNextAuth = process.env.NEXTAUTH_SECRET;
+    const prevAuth = process.env.AUTH_SECRET;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const deps = createDeps();
+
+    try {
+      delete process.env.SCOPE_CONFIRMATION_SECRET;
+      delete process.env.APPROVAL_TOKEN_SECRET;
+      delete process.env.HISTORY_PROOF_SECRET;
+      delete process.env.NEXTAUTH_SECRET;
+      delete process.env.AUTH_SECRET;
+
+      // 仅配置主密钥签发 token 后，无任何环境变量时必须验签失败（不得回退同一 DEV_FALLBACK_SECRET）
+      process.env.SCOPE_CONFIRMATION_SECRET = 'scope-secret-1';
+      const rPrimary = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        },
+        deps
+      );
+      expect(rPrimary.status).toBe('confirm_required');
+      if (rPrimary.status !== 'confirm_required') return;
+
+      delete process.env.SCOPE_CONFIRMATION_SECRET;
+      const rFallbackVerify = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          scopeConfirmation: {
+            confirmationId: rPrimary.event.confirmationId,
+            kind: 'cross_scope_once',
+            action: 'confirm',
+            decisionToken: rPrimary.event.decisionToken,
+            selectedOptionId: 'once',
+          },
+        },
+        deps
+      );
+      expect(rFallbackVerify.status).toBe('confirm_required');
+
+      // 使用含失效库与 documentVersion=0 的范围签发 token，验证将 0 改为缺省时必须拒用旧 token（杀 ?? -> ||）
+      process.env.SCOPE_CONFIRMATION_SECRET = 'scope-secret-1';
+      const r1 = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '报销标准是多少？',
+          knowledgeScope: {
+            mode: 'explicit',
+            knowledgeBaseIds: ['kb-1', 'kb-missing'],
+            documentTargets: [
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 0 },
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1' },
+            ],
+          },
+        },
+        deps
+      );
+      expect(r1.status).toBe('confirm_required');
+      if (r1.status !== 'confirm_required') return;
+
+      // 变更 documentVersion=0 为 undefined（保留 kb-missing 确保走 token 校验分支）：
+      // ?? 下 0 !== null 必须拒用旧 token 返回 confirm_required
+      resetScopeConfirmationStore();
+      const confirmOptionId = r1.event.options.find((o) => o.action === 'confirm')?.id ?? 'use_remaining';
+      const rDiffVer = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '报销标准是多少？',
+          knowledgeScope: {
+            mode: 'explicit',
+            knowledgeBaseIds: ['kb-1', 'kb-missing'],
+            documentTargets: [
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1' },
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1' },
+            ],
+          },
+          scopeConfirmation: {
+            confirmationId: r1.event.confirmationId,
+            kind: r1.event.kind,
+            action: 'confirm',
+            decisionToken: r1.event.decisionToken,
+            selectedOptionId: confirmOptionId,
+          },
+        },
+        deps
+      );
+      expect(rDiffVer.status).toBe('confirm_required');
+
+      // 保持相同 documentTargets（仅调整顺序）应通过验签进入 proceed
+      resetScopeConfirmationStore();
+      const rSameVer = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '报销标准是多少？',
+          knowledgeScope: {
+            mode: 'explicit',
+            knowledgeBaseIds: ['kb-1', 'kb-missing'],
+            documentTargets: [
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1' },
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 0 },
+            ],
+          },
+          scopeConfirmation: {
+            confirmationId: r1.event.confirmationId,
+            kind: r1.event.kind,
+            action: 'confirm',
+            decisionToken: r1.event.decisionToken,
+            selectedOptionId: confirmOptionId,
+          },
+        },
+        deps
+      );
+      expect(rSameVer.status).toBe('proceed');
+
+      // 空白 decisionToken 必须拒绝验签并重新要求确认
+      resetScopeConfirmationStore();
+      const rBlankToken = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '报销标准是多少？',
+          knowledgeScope: {
+            mode: 'explicit',
+            knowledgeBaseIds: ['kb-1', 'kb-missing'],
+            documentTargets: [
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 0 },
+              { knowledgeBaseId: 'kb-1', documentId: 'doc-1' },
+            ],
+          },
+          scopeConfirmation: {
+            confirmationId: r1.event.confirmationId,
+            kind: r1.event.kind,
+            action: 'confirm',
+            decisionToken: '   ',
+            selectedOptionId: confirmOptionId,
+          },
+        },
+        deps
+      );
+      expect(rBlankToken.status).toBe('confirm_required');
+
+      // explicitConditions 发生变化必须拒用旧 token 并重新要求确认
+      const rWithCond = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '报销标准是多少？',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1', 'kb-missing'] },
+          explicitConditions: [{ key: 'year', value: 2026, source: 'ui_explicit' }],
+        },
+        deps
+      );
+      expect(rWithCond.status).toBe('confirm_required');
+      if (rWithCond.status !== 'confirm_required') return;
+      const rCondChanged = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '报销标准是多少？',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1', 'kb-missing'] },
+          explicitConditions: [{ key: 'year', value: 2025, source: 'ui_explicit' }],
+          scopeConfirmation: {
+            confirmationId: rWithCond.event.confirmationId,
+            kind: rWithCond.event.kind,
+            action: 'confirm',
+            decisionToken: rWithCond.event.decisionToken,
+            selectedOptionId: rWithCond.event.options.find((o) => o.action === 'confirm')?.id ?? 'use_remaining',
+          },
+        },
+        deps
+      );
+      expect(rCondChanged.status).toBe('confirm_required');
+
+      // 换用次级密钥签发的 token 在新密钥下验签应失败并重新要求确认
+      delete process.env.SCOPE_CONFIRMATION_SECRET;
+      process.env.APPROVAL_TOKEN_SECRET = 'scope-secret-2';
+      const r2 = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-1',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          scopeConfirmation: {
+            confirmationId: r1.event.confirmationId,
+            kind: 'cross_scope_once',
+            action: 'confirm',
+            decisionToken: r1.event.decisionToken,
+            selectedOptionId: 'once',
+          },
+        },
+        deps
+      );
+      expect(r2.status).toBe('confirm_required');
+
+      // 分别验证 NEXTAUTH_SECRET 与 AUTH_SECRET 回退链（确保任意 || -> && 必挂）
+      for (const envKey of ['APPROVAL_TOKEN_SECRET', 'HISTORY_PROOF_SECRET', 'NEXTAUTH_SECRET', 'AUTH_SECRET'] as const) {
+        delete process.env.SCOPE_CONFIRMATION_SECRET;
+        delete process.env.APPROVAL_TOKEN_SECRET;
+        delete process.env.HISTORY_PROOF_SECRET;
+        delete process.env.NEXTAUTH_SECRET;
+        delete process.env.AUTH_SECRET;
+        process.env[envKey] = `secret-for-${envKey}`;
+        resetScopeConfirmationStore();
+        const issued = await evaluateKnowledgeScopePreFlight(
+          {
+            userId: 'u-1',
+            conversationId: 'conv-1',
+            chatScene: 'single',
+            query: '参考《最新政策库》',
+            knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          },
+          deps
+        );
+        expect(issued.status).toBe('confirm_required');
+        if (issued.status !== 'confirm_required') return;
+
+        // 清空环境变量后用 DEV_FALLBACK_SECRET 验签必须失败（若 || 变 && 则 issued 也走了 DEV_FALLBACK_SECRET 导致误通过）
+        delete process.env[envKey];
+        resetScopeConfirmationStore();
+        const mismatch = await evaluateKnowledgeScopePreFlight(
+          {
+            userId: 'u-1',
+            conversationId: 'conv-1',
+            chatScene: 'single',
+            query: '参考《最新政策库》',
+            knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+            scopeConfirmation: {
+              confirmationId: issued.event.confirmationId,
+              kind: 'cross_scope_once',
+              action: 'confirm',
+              decisionToken: issued.event.decisionToken,
+              selectedOptionId: 'once',
+            },
+          },
+          deps
+        );
+        expect(mismatch.status).toBe('confirm_required');
+      }
+
+      // 生产环境空白密钥应抛出配置错误或失败关闭（不通过验签）
+      process.env.SCOPE_CONFIRMATION_SECRET = '   ';
+      delete process.env.APPROVAL_TOKEN_SECRET;
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      await expect(
+        evaluateKnowledgeScopePreFlight(
+          {
+            userId: 'u-1',
+            conversationId: 'conv-1',
+            chatScene: 'single',
+            query: '参考《最新政策库》',
+            knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          },
+          deps
+        )
+      ).rejects.toThrow();
+    } finally {
+      if (prevScope === undefined) delete process.env.SCOPE_CONFIRMATION_SECRET;
+      else process.env.SCOPE_CONFIRMATION_SECRET = prevScope;
+      if (prevApproval === undefined) delete process.env.APPROVAL_TOKEN_SECRET;
+      else process.env.APPROVAL_TOKEN_SECRET = prevApproval;
+      if (prevHistory === undefined) delete process.env.HISTORY_PROOF_SECRET;
+      else process.env.HISTORY_PROOF_SECRET = prevHistory;
+      if (prevNextAuth === undefined) delete process.env.NEXTAUTH_SECRET;
+      else process.env.NEXTAUTH_SECRET = prevNextAuth;
+      if (prevAuth === undefined) delete process.env.AUTH_SECRET;
+      else process.env.AUTH_SECRET = prevAuth;
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('拒绝长度不匹配的短非法 decisionToken，且在 TTL 整点边界仍复用已缓存确认决定', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-29T12:00:00.000Z').getTime();
+      vi.setSystemTime(baseTime);
+
+      const deps = createDeps();
+      const issued = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-ttl',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        },
+        deps
+      );
+      expect(issued.status).toBe('confirm_required');
+      if (issued.status !== 'confirm_required') return;
+
+      // 携带合法 confirmationId 与长度不匹配的短非法 decisionToken 必须拒绝
+      const shortTokenRejected = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-ttl',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          scopeConfirmation: {
+            confirmationId: issued.event.confirmationId,
+            kind: 'cross_scope_once',
+            action: 'confirm',
+            decisionToken: 'short-token',
+            selectedOptionId: 'once',
+          },
+        },
+        deps
+      );
+      expect(shortTokenRejected.status).toBe('confirm_required');
+
+      // 在 t0 记录取消决定
+      const cancelled = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-ttl',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          scopeConfirmation: {
+            confirmationId: issued.event.confirmationId,
+            kind: 'cross_scope_once',
+            action: 'cancel',
+            decisionToken: issued.event.decisionToken,
+            selectedOptionId: 'cancel',
+          },
+        },
+        deps
+      );
+      expect(cancelled.status).toBe('cancelled');
+
+      // 恰好到达 createdAt + 30 分钟（TTL 整点边界）时决定仍未过期，必须继续复用 cancelled
+      vi.setSystemTime(baseTime + 30 * 60 * 1000);
+      const atBoundary = await evaluateKnowledgeScopePreFlight(
+        {
+          userId: 'u-1',
+          conversationId: 'conv-ttl',
+          chatScene: 'single',
+          query: '参考《最新政策库》',
+          knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+          scopeConfirmation: {
+            confirmationId: issued.event.confirmationId,
+            kind: 'cross_scope_once',
+            action: 'confirm',
+            decisionToken: issued.event.decisionToken,
+            selectedOptionId: 'once',
+          },
+        },
+        deps
+      );
+      expect(atBoundary.status).toBe('cancelled');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe('F2: 同名知识库歧义澄清确认闭环', () => {
+    function createDuplicateNameDeps(overrides: Partial<KnowledgeScopeGateDeps> = {}) {
+      const kbs = [
+        { id: 'kb-1', userId: 'u-1', name: '报销制度库', status: 'active' },
+        { id: 'kb-dup-a', userId: 'u-1', name: '报销库', status: 'active' },
+        { id: 'kb-dup-b', userId: 'u-1', name: '报销库', status: 'active' },
+        { id: 'kb-forged', userId: 'u-1', name: '无关库', status: 'active' },
+      ];
+      return createDeps({
+        listUserKnowledgeBases: vi.fn(async (userId: string) =>
+          kbs.filter((kb) => kb.userId === userId).map(({ id, name, status }) => ({ id, name, status }))
+        ),
+        findKnowledgeBaseById: vi.fn(async (id: string) => kbs.find((kb) => kb.id === id) ?? null),
+        ...overrides,
+      });
+    }
+
+    const baseInput = {
+      userId: 'u-1',
+      conversationId: 'conv-dup',
+      chatScene: 'single' as const,
+      query: '参考《报销库》最新标准',
+      knowledgeScope: { mode: 'explicit' as const, knowledgeBaseIds: ['kb-1'] },
+    };
+
+    it('首次触发 clarify_ambiguous_name 时候选选项 action 为 confirm 且不更新会话范围', async () => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+      expect(first.event.kind).toBe('clarify_ambiguous_name');
+
+      const pickOptions = first.event.options.filter((opt) => opt.id.startsWith('pick:'));
+      expect(pickOptions.length).toBe(2);
+      for (const opt of pickOptions) {
+        expect(opt.action).toBe('confirm');
+        expect(opt.updatesSessionScope).toBe(false);
+      }
+      expect(first.event.options.some((opt) => opt.id === 'cancel' && opt.action === 'cancel')).toBe(
+        true
+      );
+    });
+
+    it('客户端发送 selectedOptionId=pick:kb-dup-b 时放行当轮查询且不改写会话范围', async () => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const confirmed = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'confirm',
+            decisionToken: first.event.decisionToken,
+            selectedOptionId: 'pick:kb-dup-b',
+          },
+        },
+        deps
+      );
+
+      expect(confirmed.status).toBe('proceed');
+      if (confirmed.status !== 'proceed') return;
+      expect(confirmed.skipPrivateKnowledge).toBe(false);
+      expect(confirmed.turnTarget).toEqual({ knowledgeBaseIds: ['kb-dup-b'] });
+      expect(confirmed.effectiveScope).toEqual({ mode: 'explicit', knowledgeBaseIds: ['kb-1'] });
+      expect(confirmed.transientErrors).toEqual([]);
+    });
+
+    it('selectedKnowledgeBaseIds 为空数组时回退至 selectedOptionId 放行', async () => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const confirmed = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'confirm',
+            decisionToken: first.event.decisionToken,
+            selectedKnowledgeBaseIds: [],
+            selectedOptionId: 'pick:kb-dup-b',
+          },
+        },
+        deps
+      );
+
+      expect(confirmed.status).toBe('proceed');
+      if (confirmed.status !== 'proceed') return;
+      expect(confirmed.turnTarget).toEqual({ knowledgeBaseIds: ['kb-dup-b'] });
+    });
+
+    it('直接传 selectedKnowledgeBaseIds 时优先使用该字段放行（忽略不同 selectedOptionId）', async () => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const confirmed = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'confirm',
+            decisionToken: first.event.decisionToken,
+            selectedKnowledgeBaseIds: ['kb-dup-a'],
+            selectedOptionId: 'pick:kb-dup-b',
+          },
+        },
+        deps
+      );
+
+      expect(confirmed.status).toBe('proceed');
+      if (confirmed.status !== 'proceed') return;
+      expect(confirmed.turnTarget).toEqual({ knowledgeBaseIds: ['kb-dup-a'] });
+    });
+
+    it.each([
+      { label: '伪造 pick ID', payload: { selectedOptionId: 'pick:kb-forged' } },
+      { label: '非 pick 前缀', payload: { selectedOptionId: 'other:kb-dup-a' } },
+      { label: '伪造 selectedKnowledgeBaseIds', payload: { selectedKnowledgeBaseIds: ['kb-forged'] } },
+    ])('拒绝 $label 并重新要求确认', async ({ payload }) => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const rejected = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'confirm',
+            decisionToken: first.event.decisionToken,
+            ...payload,
+          },
+        },
+        deps
+      );
+
+      expect(rejected.status).toBe('confirm_required');
+    });
+
+    it.each([
+      { label: '已归档', record: { id: 'kb-dup-b', userId: 'u-1', name: '报销库', status: 'archived' } },
+      { label: '已删除/不存在', record: null },
+    ])('确认时复核发现候选库$label返回 reselect_required', async ({ record }) => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const recheckDeps = createDuplicateNameDeps({
+        findKnowledgeBaseById: vi.fn(async (id: string) => {
+          if (id === 'kb-dup-b') return record;
+          if (id === 'kb-1') return { id: 'kb-1', userId: 'u-1', name: '报销制度库', status: 'active' };
+          return { id, userId: 'u-1', name: '报销库', status: 'active' };
+        }),
+      });
+
+      const result = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'confirm',
+            decisionToken: first.event.decisionToken,
+            selectedOptionId: 'pick:kb-dup-b',
+          },
+        },
+        recheckDeps
+      );
+
+      expect(result.status).toBe('reselect_required');
+      if (result.status !== 'reselect_required') return;
+      expect(result.message).toContain('已失效或无访问权限');
+      expect(result.statusEvent.label).toBe('待查资料不可用');
+    });
+
+    it('确认复核遭遇瞬态超时时仍放行并保留 transientErrors', async () => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const transientDeps = createDuplicateNameDeps({
+        findKnowledgeBaseById: vi.fn(async (id: string) => {
+          if (id === 'kb-dup-b') throw new Error('timeout');
+          return { id: 'kb-1', userId: 'u-1', name: '报销制度库', status: 'active' };
+        }),
+      });
+
+      const result = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'confirm',
+            decisionToken: first.event.decisionToken,
+            selectedOptionId: 'pick:kb-dup-b',
+          },
+        },
+        transientDeps
+      );
+
+      expect(result.status).toBe('proceed');
+      if (result.status !== 'proceed') return;
+      expect(result.turnTarget).toEqual({ knowledgeBaseIds: ['kb-dup-b'] });
+      expect(result.transientErrors).toContain('kb-dup-b');
+    });
+
+    it('取消动作返回 cancelled', async () => {
+      const deps = createDuplicateNameDeps();
+      const first = await evaluateKnowledgeScopePreFlight(baseInput, deps);
+      expect(first.status).toBe('confirm_required');
+      if (first.status !== 'confirm_required') return;
+
+      const cancelled = await evaluateKnowledgeScopePreFlight(
+        {
+          ...baseInput,
+          scopeConfirmation: {
+            confirmationId: first.event.confirmationId,
+            kind: 'clarify_ambiguous_name',
+            action: 'cancel',
+            decisionToken: first.event.decisionToken,
+            selectedOptionId: 'cancel',
+          },
+        },
+        deps
+      );
+
+      expect(cancelled.status).toBe('cancelled');
+    });
+  });
 });

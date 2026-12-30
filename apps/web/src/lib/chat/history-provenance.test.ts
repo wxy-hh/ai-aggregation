@@ -322,4 +322,127 @@ describe('history-provenance 历史来源凭据签发与核验', () => {
     expect(result.hasHistoricalStatements).toBe(false);
     expect(result.messages).toHaveLength(3);
   });
+
+  it('环境变量密钥回退链与空白密钥在生产环境下失败关闭；非整数 documentVersion 被忽略', () => {
+    const prevHistory = process.env.HISTORY_PROOF_SECRET;
+    const prevApproval = process.env.APPROVAL_TOKEN_SECRET;
+    const prevNextAuth = process.env.NEXTAUTH_SECRET;
+    const prevAuth = process.env.AUTH_SECRET;
+    const prevNodeEnv = process.env.NODE_ENV;
+
+    try {
+      delete process.env.HISTORY_PROOF_SECRET;
+      delete process.env.APPROVAL_TOKEN_SECRET;
+      delete process.env.NEXTAUTH_SECRET;
+      delete process.env.AUTH_SECRET;
+
+      // 无任何环境变量密钥时走默认兜底密钥
+      const proofFallback = signHistorySourceProof({
+        userId,
+        conversationId,
+        messageId: 'msg-env',
+        content: '内容',
+        mode: 'kb_grounded',
+        sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1 }],
+      });
+
+      // 仅配置 HISTORY_PROOF_SECRET 时必须生效（不得因 || -> && 回退为默认密钥）
+      process.env.HISTORY_PROOF_SECRET = 'secret-a';
+      const proofA = signHistorySourceProof({
+        userId,
+        conversationId,
+        messageId: 'msg-env',
+        content: '内容',
+        mode: 'kb_grounded',
+        sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1.5 }],
+      });
+      // 非整数 documentVersion 不得进入 sources
+      expect(proofA.sources[0]?.documentVersion).toBeUndefined();
+
+      const proofAValidVer = signHistorySourceProof({
+        userId,
+        conversationId,
+        messageId: 'msg-env',
+        content: '内容',
+        mode: 'kb_grounded',
+        sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1 }],
+      });
+      expect(proofAValidVer.token).not.toBe(proofFallback.token);
+
+      delete process.env.HISTORY_PROOF_SECRET;
+      process.env.APPROVAL_TOKEN_SECRET = 'secret-b';
+      const proofB = signHistorySourceProof({
+        userId,
+        conversationId,
+        messageId: 'msg-env',
+        content: '内容',
+        mode: 'kb_grounded',
+        sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1 }],
+      });
+      expect(proofB.sources[0]?.documentVersion).toBe(1);
+      expect(proofAValidVer.token).not.toBe(proofB.token);
+      expect(proofB.token).not.toBe(proofFallback.token);
+
+      // 覆盖 NEXTAUTH_SECRET 与 AUTH_SECRET 回退链（确保任意 || 变 && 必挂）
+      delete process.env.APPROVAL_TOKEN_SECRET;
+      process.env.NEXTAUTH_SECRET = 'secret-nextauth';
+      const proofNextAuth = signHistorySourceProof({
+        userId,
+        conversationId,
+        messageId: 'msg-env',
+        content: '内容',
+        mode: 'kb_grounded',
+        sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1 }],
+      });
+      expect(proofNextAuth.token).not.toBe(proofFallback.token);
+
+      delete process.env.NEXTAUTH_SECRET;
+      process.env.AUTH_SECRET = 'secret-auth';
+      const proofAuth = signHistorySourceProof({
+        userId,
+        conversationId,
+        messageId: 'msg-env',
+        content: '内容',
+        mode: 'kb_grounded',
+        sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1 }],
+      });
+      expect(proofAuth.token).not.toBe(proofFallback.token);
+      expect(proofAuth.token).not.toBe(proofNextAuth.token);
+      delete process.env.AUTH_SECRET;
+
+      // 生产环境下仅配置空白密钥必须失败关闭（sign 抛出或拒绝使用空串密钥）
+      process.env.HISTORY_PROOF_SECRET = '   ';
+      delete process.env.APPROVAL_TOKEN_SECRET;
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      expect(() =>
+        signHistorySourceProof({
+          userId,
+          conversationId,
+          messageId: 'msg-env',
+          content: '内容',
+          mode: 'kb_grounded',
+          sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 1 }],
+        })
+      ).toThrow();
+      expect(
+        verifyHistorySourceProof({
+          userId,
+          conversationId,
+          messageId: 'msg-env',
+          content: '内容',
+          proof: proofB,
+        })
+      ).toBe(false);
+    } finally {
+      if (prevHistory === undefined) delete process.env.HISTORY_PROOF_SECRET;
+      else process.env.HISTORY_PROOF_SECRET = prevHistory;
+      if (prevApproval === undefined) delete process.env.APPROVAL_TOKEN_SECRET;
+      else process.env.APPROVAL_TOKEN_SECRET = prevApproval;
+      if (prevNextAuth === undefined) delete process.env.NEXTAUTH_SECRET;
+      else process.env.NEXTAUTH_SECRET = prevNextAuth;
+      if (prevAuth === undefined) delete process.env.AUTH_SECRET;
+      else process.env.AUTH_SECRET = prevAuth;
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+    }
+  });
 });

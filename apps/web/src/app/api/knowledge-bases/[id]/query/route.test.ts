@@ -280,4 +280,74 @@ describe('POST /api/knowledge-bases/[id]/query 检索调试接口测试', () => 
       })
     );
   });
+
+  it('9. 默认 includeFaqs=true 触发 FAQ 查询且调试模式不递增 hitCount；仅正文失败而 FAQ 正常时返回 200 partial_failed', async () => {
+    mocks.searchFaqsDense.mockResolvedValueOnce([
+      {
+        faqId: 'faq_hit_1',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        question: '报销流程？',
+        answer: '线上提交',
+        matchedQuestionText: '报销流程？',
+        similarity: 0.96,
+        enabled: true,
+        reviewStatus: 'approved',
+        reviewReason: null,
+        isIndependent: true,
+        sourceDocumentId: null,
+        sourceDocumentVersion: null,
+        sourceKnowledgeBaseId: null,
+        sourceMetadataSnapshot: null,
+        editRevision: 1,
+        knowledgeBaseUpdatedAt: new Date(),
+      },
+    ]);
+    mocks.hybridRetrieval.mockRejectedValueOnce(new Error('正文索引超时'));
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/query', {
+        method: 'POST',
+        body: JSON.stringify({ query: '报销流程', topK: 10 }),
+      }),
+      { params: Promise.resolve({ id: 'kb_1' }) }
+    );
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(mocks.searchFaqsDense).toHaveBeenCalledTimes(1);
+    expect(mocks.incrementFaqHitCount).not.toHaveBeenCalled();
+    expect(json.data.executionFact.status).toBe('partial_failed');
+
+    // 正文与 FAQ 均正常返回高分命中时，调试查询仍严禁递增 hitCount
+    mocks.searchFaqsDense.mockResolvedValueOnce([
+      {
+        faqId: 'faq_hit_ok',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        question: '连败熔断？',
+        answer: '3 次触发',
+        matchedQuestionText: '连败熔断？',
+        similarity: 0.98,
+        enabled: true,
+        reviewStatus: 'approved',
+        reviewReason: null,
+        isIndependent: true,
+        sourceDocumentId: null,
+        sourceDocumentVersion: null,
+        sourceKnowledgeBaseId: null,
+        sourceMetadataSnapshot: null,
+        editRevision: 1,
+        knowledgeBaseUpdatedAt: new Date(),
+      },
+    ]);
+    const okRes = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/query', {
+        method: 'POST',
+        body: JSON.stringify({ query: '连败熔断', topK: 10 }),
+      }),
+      { params: Promise.resolve({ id: 'kb_1' }) }
+    );
+    expect(okRes.status).toBe(200);
+    expect(mocks.incrementFaqHitCount).not.toHaveBeenCalled();
+  });
 });

@@ -637,5 +637,140 @@ describe('RetrievalDebugger 检索调试台组件测试', () => {
       expect(screen.getByTestId('relaxed-filter-banner')).toHaveTextContent('已自动放宽系统推断条件');
     });
   });
+
+  it('文档版本输入 0 或非正整数时不透传 documentVersion；无降级原因时不渲染已降级徽标', async () => {
+    const user = userEvent.setup();
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          query: '版本边界测试',
+          preparedLexicalQuery: '版本 边界',
+          topK: 20,
+          chunks: [],
+          denseMatches: [],
+          lexicalMatches: [],
+          durationMs: 10,
+          stats: {
+            embeddingDurationMs: 2,
+            denseDurationMs: 3,
+            lexicalDurationMs: 3,
+            fusionDurationMs: 2,
+            totalDurationMs: 10,
+          },
+          executionFact: {
+            knowledgeBaseId: 'kb_test_123',
+            knowledgeBaseName: '测试库',
+            status: 'ok',
+            chunkStatus: 'ok',
+            faqStatus: 'ok',
+            isReranked: false,
+            rankingPath: 'RRF 融合',
+            degradationReasons: [],
+            hasCompetingFaqs: false,
+            eligibleFaqs: [],
+            skippedFaqs: [],
+          },
+        },
+      }),
+    });
+
+    render(<RetrievalDebugger knowledgeBaseId="kb_test_123" />);
+    await user.type(screen.getByTestId('retrieval-document-version-input'), '0');
+    await user.type(screen.getByPlaceholderText(/输入查询测试混合检索/), '版本边界测试');
+    await user.click(screen.getByRole('button', { name: /测试检索/ }));
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledTimes(1);
+    });
+    const sentBody = JSON.parse(mockFetchWithAuth.mock.calls[0][1].body);
+    expect(sentBody).not.toHaveProperty('documentVersion');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-execution-status-badge')).toBeInTheDocument();
+      expect(screen.queryByTestId('kb-degraded-badge')).not.toBeInTheDocument();
+    });
+  });
+
+  it('响应不含 executionFact 时不渲染分库执行事实卡片且不崩溃', async () => {
+    const user = userEvent.setup();
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          query: '无执行事实',
+          preparedLexicalQuery: '无 执行 事实',
+          topK: 20,
+          chunks: [],
+          denseMatches: [],
+          lexicalMatches: [],
+          durationMs: 8,
+          stats: {
+            embeddingDurationMs: 2,
+            denseDurationMs: 2,
+            lexicalDurationMs: 2,
+            fusionDurationMs: 2,
+            totalDurationMs: 8,
+          },
+        },
+      }),
+    });
+
+    render(<RetrievalDebugger knowledgeBaseId="kb_test_123" />);
+    await user.type(screen.getByPlaceholderText(/输入查询测试混合检索/), '无执行事实');
+    await user.click(screen.getByRole('button', { name: /测试检索/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText('8ms')).toBeInTheDocument();
+      expect(screen.queryByTestId('kb-execution-status-badge')).not.toBeInTheDocument();
+    });
+
+    // executionFact 存在但 knowledgeBaseName 为空串时，不应渲染空名称 span
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          query: '空库名测试',
+          preparedLexicalQuery: '空库名',
+          topK: 20,
+          chunks: [],
+          denseMatches: [],
+          lexicalMatches: [],
+          durationMs: 6,
+          stats: {
+            embeddingDurationMs: 1,
+            denseDurationMs: 2,
+            lexicalDurationMs: 2,
+            fusionDurationMs: 1,
+            totalDurationMs: 6,
+          },
+          executionFact: {
+            knowledgeBaseId: 'kb_test_123',
+            knowledgeBaseName: '',
+            status: 'ok',
+            isReranked: false,
+            rankingPath: 'RRF 融合',
+            degradationReasons: [],
+            hasCompetingFaqs: false,
+            eligibleFaqs: [],
+            skippedFaqs: [],
+          },
+        },
+      }),
+    });
+    await user.clear(screen.getByPlaceholderText(/输入查询测试混合检索/));
+    await user.type(screen.getByPlaceholderText(/输入查询测试混合检索/), '空库名测试');
+    await user.click(screen.getByRole('button', { name: /测试检索/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId('kb-execution-status-badge')).toBeInTheDocument();
+      expect(screen.getByText('6ms')).toBeInTheDocument();
+      // knowledgeBaseName 为空串时，徽标前紧邻节点必须是「分库执行事实」，不得渲染空 span
+      const badge = screen.getByTestId('kb-execution-status-badge');
+      expect(badge.previousElementSibling?.textContent).toBe('分库执行事实');
+    });
+  });
 });
 

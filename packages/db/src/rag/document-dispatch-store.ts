@@ -15,10 +15,10 @@ import { prisma } from '../client';
 
 type PrismaLike = Prisma.TransactionClient | typeof prisma;
 
-export const DEFAULT_DISPATCH_LEASE_MS = 120_000;
-export const DEFAULT_DISPATCH_MAX_ATTEMPTS = 3;
-export const DEFAULT_DISPATCH_BASE_RETRY_MS = 2_000;
-export const DEFAULT_DISPATCH_MAX_RETRY_MS = 60_000;
+const DEFAULT_DISPATCH_LEASE_MS = 120_000;
+const DEFAULT_DISPATCH_MAX_ATTEMPTS = 3;
+const DEFAULT_DISPATCH_BASE_RETRY_MS = 2_000;
+const DEFAULT_DISPATCH_MAX_RETRY_MS = 60_000;
 
 export interface CreateDispatchIntentInput {
   userId: string;
@@ -139,7 +139,7 @@ export async function findDispatchIntentByRequestKey(
 /**
  * 查询指定文档版本的投递意图。
  */
-export async function findDispatchIntentByDocumentVersion(
+async function findDispatchIntentByDocumentVersion(
   params: {
     documentId: string;
     documentVersion: number;

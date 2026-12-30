@@ -249,6 +249,9 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05 / 工单 13)',
       routeContext
     );
     expect(rConflict.status).toBe(409);
+    const conflictJson = await rConflict.json();
+    expect(conflictJson.success).toBe(false);
+    expect(conflictJson.code).toBe('DEPOSIT_CONTENT_CONFLICT');
 
     mocks.depositService.mockRejectedValueOnce(new ArtifactCapacityExceededError('知识库文档数量已达上限'));
     const r429 = await POST(
@@ -398,7 +401,9 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05 / 工单 13)',
       routeContext
     );
     expect(rConflict.status).toBe(409);
-    expect((await rConflict.json()).code).toBe('DEPOSIT_CONTENT_CONFLICT');
+    const conflictJson = await rConflict.json();
+    expect(conflictJson.success).toBe(false);
+    expect(conflictJson.code).toBe('DEPOSIT_CONTENT_CONFLICT');
 
     mocks.depositService.mockRejectedValueOnce(new ArtifactDepositCompletenessRequiredError('需确认完整'));
     const rInc = await POST(
@@ -445,7 +450,41 @@ describe('POST /api/knowledge-bases/[id]/documents/artifact (TC05 / 工单 13)',
     );
     expect(rRev.status).toBe(200);
     const revJson = await rRev.json();
+    expect(revJson.data.deliveryStage).toBe('revoked');
+    expect(revJson.data.searchable).toBe(false);
+    expect(revJson.data.deduplicated).toBe(true);
+    expect(revJson.data.inProgress).toBe(false);
+    expect(revJson.data.revoked).toBe(true);
     expect(revJson.data.depositIntent.status).toBe('revoked');
     expect(revJson.data.depositIntent.revoked).toBe(true);
+
+    // 仅 deliveryStage === 'revoked'（revoked 未显式置 true）同样走 200 已撤销响应
+    mocks.depositService.mockResolvedValueOnce({
+      document: null,
+      chunkCount: 0,
+      deliveryStage: 'revoked',
+      searchable: false,
+      deduplicated: true,
+      inProgress: false,
+      revoked: false,
+      servingVersion: null,
+      depositIntent: {
+        id: 'kdi_rev2',
+        operationKey: 'op_art_rev2',
+        status: 'revoked',
+        revoked: true,
+        verificationStatus: 'pending_verification',
+        verificationLabel: '该入库记录已撤销',
+      },
+    });
+    const rRevStageOnly = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/artifact', {
+        method: 'POST',
+        body: JSON.stringify({ artifactId: 'art_1', operationKey: 'op_art_rev2', title: '研报', content: '# 内容', type: 'markdown' }),
+      }),
+      routeContext
+    );
+    expect(rRevStageOnly.status).toBe(200);
+    expect((await rRevStageOnly.json()).data.revoked).toBe(true);
   });
 });

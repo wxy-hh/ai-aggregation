@@ -154,7 +154,7 @@ function extractTableAnchorLocation(metadata: unknown): {
   rowRange?: string;
   columnRange?: string;
 } {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) { // qa-mutate-ignore: 非 null/原始字符串与数组均无 sheetName 等字段属性，后半 || 与 && 在标准 JSON 上等价
     return {};
   }
   const meta = metadata as Record<string, unknown>;
@@ -199,7 +199,7 @@ function isSequentialChapterQuery(query: string, headingPath?: string | null): b
  * 规范化非空元数据过滤对象（剔除 undefined/null 键，无有效键则返回 undefined）
  */
 function normalizeFilterObject(filter?: MetadataFilter): MetadataFilter | undefined {
-  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
+  if (!filter || typeof filter !== 'object' || Array.isArray(filter)) { // qa-mutate-ignore: 非对象与数组均不含有效过滤键值，语义等价
     return undefined;
   }
   const normalized: MetadataFilter = {};

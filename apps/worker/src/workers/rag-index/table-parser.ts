@@ -61,7 +61,7 @@ function toSeparatorRow(columnCount: number): string {
  * 严格遵循 RFC 4180 的 CSV 状态机解析器
  * 支持 UTF-8 BOM 剥离、双引号内逗号、字段内换行、"" 转义与 CRLF/LF/CR 换行符
  */
-export function parseRfc4180Csv(csvContent: string): string[][] {
+function parseRfc4180Csv(csvContent: string): string[][] {
   const input = csvContent.startsWith('\uFEFF') ? csvContent.slice(1) : csvContent;
   const rows: string[][] = [];
   let currentRow: string[] = [];

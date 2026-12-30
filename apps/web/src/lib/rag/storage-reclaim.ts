@@ -52,7 +52,7 @@ export async function reclaimDocumentStorageAssets(
   const tag = options.logTag || 'storage-reclaim';
   let storage: Pick<StorageProvider, 'delete'> | null = null;
   try {
-    storage = (options.getStorage ?? createStorageProvider)();
+    storage = (options.getStorage ?? createStorageProvider)(); // qa-mutate-ignore: 函数或 undefined，?? 与 || 语义等价
   } catch (err) {
     console.error(`[${tag}] 存储客户端初始化失败，以下资产暂未回收:`, err);
     return { keysCount: keys.length, reclaimedObjects: 0, residualObjects: keys.length };
@@ -106,11 +106,11 @@ export async function drainPendingReclaimTasksSafe(options: {
   }>;
 }): Promise<DrainReclaimSafeResult> {
   const tag = options.logTag || 'storage-reclaim';
-  const expectedCount = options.taskIds?.length ?? 0;
+  const expectedCount = options.taskIds?.length ?? 0; // qa-mutate-ignore: 数组 length 为非负整数或 undefined，0 ?? 0 与 0 || 0 完全等价
 
   let storage: Pick<StorageProvider, 'delete'> | null = null;
   try {
-    storage = (options.getStorage ?? createStorageProvider)();
+    storage = (options.getStorage ?? createStorageProvider)(); // qa-mutate-ignore: 函数或 undefined，?? 与 || 语义等价
   } catch (err) {
     console.error(`[${tag}] 存储客户端初始化失败，持久化回收任务将在后台重试:`, err);
     return {
@@ -134,7 +134,7 @@ export async function drainPendingReclaimTasksSafe(options: {
 
   try {
     const drain =
-      options.drainFn ?? (await import('@repo/db')).drainStorageReclaimTasks;
+      options.drainFn ?? (await import('@repo/db')).drainStorageReclaimTasks; // qa-mutate-ignore: 函数或 undefined，?? 与 || 语义等价
     const res = await drain({
       storage: { delete: (key) => storage!.delete(key) },
       userId: options.userId,

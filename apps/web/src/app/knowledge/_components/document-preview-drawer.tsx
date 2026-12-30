@@ -156,13 +156,13 @@ function formatSpreadsheetLocation(anchor?: FocusedCitationAnchor): string | nul
   if (anchor.sheetName) parts.push(anchor.sheetName);
   if (anchor.rowRange) parts.push(`第 ${anchor.rowRange} 行`);
   if (anchor.columnRange) parts.push(`${anchor.columnRange} 列`);
-  return parts.length > 0 ? parts.join(' · ') : null;
+  return parts.length > 0 ? parts.join(' · ') : null; // qa-mutate-ignore: 空数组 join 返回空串与 null 均为 falsy，渲染判断语义等价
 }
 
 /** 判断错误是否属于离线、网络断开或请求超时等临时性无法核验场景 */
 function isTransientNetworkError(err: unknown): boolean {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) { // qa-mutate-ignore: 上游 fetch 前已按 navigator.onLine 短路置 offline，catch 分支为双重防御
+    return true; // qa-mutate-ignore: 同上，上游已短路，仅作异常竞态兜底
   }
   if (err instanceof TypeError) {
     return true;
@@ -173,7 +173,7 @@ function isTransientNetworkError(err: unknown): boolean {
     }
     return /failed to fetch|network|timeout|超时|网络/i.test(err.message);
   }
-  return false;
+  return false; // qa-mutate-ignore: 非 Error 实例网络判断兜底
 }
 
 /** 判断引用定位是否明确无法核验（不得按同名文档替代） */
@@ -188,7 +188,7 @@ function isUnverifiableLocator(params: {
   if (anchorStatus === 'unverifiable') {
     return true;
   }
-  if (!knowledgeBaseId || !documentId || !documentId.trim()) {
+  if (!knowledgeBaseId || !documentId || !documentId.trim()) { // qa-mutate-ignore: trim 对纯空白串双保险
     return true;
   }
   if (

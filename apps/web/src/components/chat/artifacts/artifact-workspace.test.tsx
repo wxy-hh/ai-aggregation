@@ -37,9 +37,44 @@ vi.mock('./deposit-artifact-dialog', () => ({
         >
           模拟保存完成
         </button>
+        <button
+          type="button"
+          data-testid="mock-save-same-intent-btn"
+          onClick={() => {
+            onDepositSaved?.({
+              intentId: 'int_same',
+              knowledgeBaseId: 'kb_1',
+              knowledgeBaseName: '技术知识库',
+              assetKind: 'artifact',
+              title: `${artifact?.title}（已更新）`,
+              targetDocumentId: 'doc_saved_same',
+              initialVerificationStatus: 'pending_verification',
+              status: 'saved',
+            });
+            onOpenChange?.(false);
+          }}
+        >
+          模拟同意图更新
+        </button>
       </div>
     );
   },
+}));
+
+vi.mock('../deposit-result-panel', () => ({
+  DepositResultPanel: ({ record, onRecordChange }: any) => (
+    <div data-testid="deposit-result-panel" data-intent-id={record.intentId}>
+      <span>{record.title}</span>
+      <span>{record.status ?? 'saved'}</span>
+      <button
+        type="button"
+        data-testid={`mock-revoke-${record.intentId}`}
+        onClick={() => onRecordChange?.({ ...record, status: 'revoked' })}
+      >
+        模拟撤销
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock('./artifact-send-tool-dialog', () => ({
@@ -628,14 +663,29 @@ describe('ArtifactWorkspace 入库版本感知 (TC10 / ADR-0037)', () => {
 
   it('工单 25: 多次独立保存产物后工作区挂载对应 DepositResultPanel 列表', () => {
     openWorkspaceWith(makeVersionedArtifact({ type: 'markdown', status: 'complete' }));
+    expect(screen.queryByTestId('artifact-deposit-results')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('deposit-to-kb-btn'));
     fireEvent.click(screen.getByTestId('mock-save-deposit-btn'));
 
     fireEvent.click(screen.getByTestId('deposit-to-kb-btn'));
-    fireEvent.click(screen.getByTestId('mock-save-deposit-btn'));
+    fireEvent.click(screen.getByTestId('mock-save-same-intent-btn'));
+
+    // 同一 intentId 重复保存应原位更新而不新增面板
+    fireEvent.click(screen.getByTestId('deposit-to-kb-btn'));
+    fireEvent.click(screen.getByTestId('mock-save-same-intent-btn'));
 
     const list = screen.getByTestId('artifact-deposit-results');
-    expect(list.querySelectorAll('[data-testid="deposit-result-panel"]')).toHaveLength(2);
+    const panels = list.querySelectorAll('[data-testid="deposit-result-panel"]');
+    expect(panels).toHaveLength(2);
+
+    // 撤销其中一条仅更新匹配的 intentId，另一条保持 saved（重新查询 DOM 验证原位未错换）
+    fireEvent.click(screen.getByTestId('mock-revoke-int_same'));
+    const updatedPanels = list.querySelectorAll('[data-testid="deposit-result-panel"]');
+    expect(updatedPanels).toHaveLength(2);
+    expect(updatedPanels[0]?.getAttribute('data-intent-id')).not.toBe('int_same');
+    expect(updatedPanels[0]).toHaveTextContent('saved');
+    expect(updatedPanels[1]?.getAttribute('data-intent-id')).toBe('int_same');
+    expect(updatedPanels[1]).toHaveTextContent('revoked');
   });
 });

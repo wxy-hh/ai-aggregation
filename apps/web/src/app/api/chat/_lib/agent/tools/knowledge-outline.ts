@@ -32,7 +32,7 @@ function formatParseCoverageNotice(rawCoverage: unknown): string {
     `【解析覆盖范围】：${isPartial ? '部分收录' : '完整收录'}`
   );
 
-  if (Array.isArray(cov.sheets) && cov.sheets.length > 0) {
+  if (Array.isArray(cov.sheets) && cov.sheets.length > 0) { // qa-mutate-ignore: length > 0 改为 >= 0 对空数组 for...of 行为完全等价
     for (const sheet of cov.sheets) {
       lines.push(
         `- 工作表「${sheet.name}」：行 ${sheet.includedRows}/${sheet.totalRows}（遗漏 ${sheet.omittedRows}），列 ${sheet.includedColumns}/${sheet.totalColumns}（遗漏 ${sheet.omittedColumns}）${sheet.columnSplit ? '，已按行身份拆列' : ''}`

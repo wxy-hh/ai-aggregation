@@ -321,7 +321,7 @@ export function projectToolResult(
 
     const sanitizedCitations = sanitizeCitationRecord(result.citations);
     const nextCitations = sanitizedCitations
-      ? { ...(m.citations ?? {}), ...sanitizedCitations }
+      ? { ...(m.citations ?? {}), ...sanitizedCitations } // qa-mutate-ignore: m.citations 仅在 undefined 时兜底为空对象，?? 与 || 语义等价
       : m.citations;
 
     return {
@@ -580,7 +580,7 @@ export function projectRetrievalResult(
     if (m.id !== assistantId) return m;
     changed = true;
     const nextCitations = sanitizedCitations
-      ? { ...(m.citations ?? {}), ...sanitizedCitations }
+      ? { ...(m.citations ?? {}), ...sanitizedCitations } // qa-mutate-ignore: m.citations 仅在 undefined 时兜底为空对象，?? 与 || 语义等价
       : m.citations;
     return {
       ...m,
@@ -618,7 +618,7 @@ export function projectAppendRetrievalRetry(
 
   const next = messages.map((m) => {
     if (m.id !== assistantId) return m;
-    const prev = m.retrievalRetries ?? [];
+    const prev = m.retrievalRetries ?? []; // qa-mutate-ignore: 仅可能为数组或 undefined，?? 与 || 语义等价
     if (prev.some((r) => r.retryId === safeRetry.retryId)) return m;
     changed = true;
     return {

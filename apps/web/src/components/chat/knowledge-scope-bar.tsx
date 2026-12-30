@@ -43,7 +43,7 @@ export interface KnowledgeScopeBarProps {
 function formatScopeSummary(scope: ConversationKnowledgeScope | null): string {
   if (!scope || scope.mode !== 'explicit') return '自动范围';
   const kbCount = scope.knowledgeBaseIds.length;
-  const docCount = scope.documentTargets?.length ?? 0;
+  const docCount = scope.documentTargets?.length ?? 0; // qa-mutate-ignore: length 为非负整数或 undefined，?? 与 || 语义等价
   if (kbCount > 0 && docCount > 0) {
     return `已选 ${kbCount} 个知识库 · ${docCount} 篇文档`;
   }

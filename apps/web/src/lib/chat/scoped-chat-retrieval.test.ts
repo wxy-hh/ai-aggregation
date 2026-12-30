@@ -109,6 +109,47 @@ describe('resolveTurnConditions', () => {
         query: '只查去年下半年的报销标准',
       }).cannotComply
     ).toBe(true);
+
+    // 空数组、含空白项的数组、null 与 undefined 均返回 cannotComply 并给出对应中文提示
+    expect(
+      resolveTurnConditions({
+        query: '报销标准',
+        explicitConditions: [{ key: 'department', value: [], source: 'ui_explicit' }],
+      }).cannotComplyNotice
+    ).toContain('列表不能为空');
+
+    expect(
+      resolveTurnConditions({
+        query: '报销标准',
+        explicitConditions: [{ key: 'department', value: ['研发部', '   '], source: 'ui_explicit' }],
+      }).cannotComplyNotice
+    ).toContain('空字符串');
+
+    expect(
+      resolveTurnConditions({
+        query: '报销标准',
+        explicitConditions: [
+          {
+            key: 'department',
+            value: null as unknown as ScopedConditionItem['value'],
+            source: 'ui_explicit',
+          },
+        ],
+      }).cannotComplyNotice
+    ).toContain('值不能为空');
+
+    expect(
+      resolveTurnConditions({
+        query: '报销标准',
+        explicitConditions: [
+          {
+            key: 'department',
+            value: undefined as unknown as ScopedConditionItem['value'],
+            source: 'ui_explicit',
+          },
+        ],
+      }).cannotComplyNotice
+    ).toContain('值不能为空');
   });
 
   it('relaxedExplicitConditions=true 时仅放宽明确条件并生成中文说明', () => {

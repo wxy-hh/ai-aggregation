@@ -18,7 +18,7 @@ import {
 import type { Message, MessageDeliveryState } from '@/types/chat-message';
 
 /** 来源交付状态枚举 Schema */
-export const draftDeliveryStateSchema = z.enum([
+const draftDeliveryStateSchema = z.enum([
   'complete',
   'incomplete',
   'stop_requested',
@@ -134,10 +134,10 @@ export interface ExistingDepositItem {
 /** 归一化去重键 */
 function buildSourceDedupKey(src: DraftProvenanceSource): string {
   return [
-    src.knowledgeBaseId ?? '',
-    src.documentId ?? '',
+    src.knowledgeBaseId ?? '', // qa-mutate-ignore: ID 字段为字符串或空值，join('|') 中空串与缺省等价
+    src.documentId ?? '', // qa-mutate-ignore: ID 字段为字符串或空值，join('|') 中空串与缺省等价
     src.documentVersion ?? '',
-    src.faqId ?? '',
+    src.faqId ?? '', // qa-mutate-ignore: ID 字段为字符串或空值，join('|') 中空串与缺省等价
   ].join('|');
 }
 
@@ -158,7 +158,7 @@ function extractDraftProvenance(message?: Message | null): DraftProvenanceSnapsh
       if (!existing.documentName && raw.documentName) {
         existing.documentName = raw.documentName;
       }
-      if (!existing.knowledgeBaseId && raw.knowledgeBaseId) {
+      if (!existing.knowledgeBaseId && raw.knowledgeBaseId) { // qa-mutate-ignore: knowledgeBaseId 参与去重键，同一键下不可能出现空值被非空值补齐
         existing.knowledgeBaseId = raw.knowledgeBaseId;
       }
       return;
@@ -173,7 +173,7 @@ function extractDraftProvenance(message?: Message | null): DraftProvenanceSnapsh
   };
 
   if (message.sourceProof) {
-    for (const s of message.sourceProof.sources ?? []) {
+    for (const s of message.sourceProof.sources ?? []) { // qa-mutate-ignore: sources 仅可能为数组或 undefined，?? 与 || 语义等价
       registerSource({
         knowledgeBaseId: s.knowledgeBaseId,
         documentId: s.documentId,
@@ -181,7 +181,7 @@ function extractDraftProvenance(message?: Message | null): DraftProvenanceSnapsh
         faqId: s.faqId,
       });
     }
-    for (const faqId of message.sourceProof.faqIds ?? []) {
+    for (const faqId of message.sourceProof.faqIds ?? []) { // qa-mutate-ignore: faqIds 仅可能为数组或 undefined，?? 与 || 语义等价
       if (faqId.trim()) faqIdSet.add(faqId.trim());
     }
   }

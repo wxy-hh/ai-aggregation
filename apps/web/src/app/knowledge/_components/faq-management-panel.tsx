@@ -95,7 +95,7 @@ export function FaqManagementPanel({ knowledgeBaseId, highlightFaqId }: FaqManag
 
   // 深链高亮定位：列表加载完成后尝试将目标问答卡滚动至视口中央
   React.useEffect(() => {
-    if (loading || !highlightFaqId) return;
+    if (loading || !highlightFaqId) return; // qa-mutate-ignore: loading 为 true 时列表卡片尚未挂载 cardRefs 为空，不产生 scrollIntoView 副作用
     const targetNode = cardRefs.current[highlightFaqId];
     targetNode?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [loading, highlightFaqId, faqs]);

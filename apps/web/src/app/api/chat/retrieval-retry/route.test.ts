@@ -73,6 +73,33 @@ describe('POST /api/chat/retrieval-retry', () => {
       })
     );
     expect(res.status).toBe(401);
+    expect((await res.json()).ok).toBe(false);
+
+    // AuthError 空 message 时回退中文默认提示
+    const emptyMsgHandler = createRetrievalRetryHandler({
+      getCurrentUserFn: async () => {
+        throw new AuthError('', 'FORBIDDEN');
+      },
+      executeRetryFn: vi.fn(),
+    });
+    const emptyMsgRes = await emptyMsgHandler(
+      makeRequest({ query: '测试', failedKnowledgeBaseIds: ['kb-failed'], retryMode: 'failed_kbs' })
+    );
+    expect(emptyMsgRes.status).toBe(403);
+    expect(await emptyMsgRes.json()).toEqual({ ok: false, error: '请先登录后重试' });
+
+    // 非 AuthError 鉴权异常返回 401 且 ok: false
+    const unknownAuthHandler = createRetrievalRetryHandler({
+      getCurrentUserFn: async () => {
+        throw new Error('session broken');
+      },
+      executeRetryFn: vi.fn(),
+    });
+    const unknownAuthRes = await unknownAuthHandler(
+      makeRequest({ query: '测试', failedKnowledgeBaseIds: ['kb-failed'], retryMode: 'failed_kbs' })
+    );
+    expect(unknownAuthRes.status).toBe(401);
+    expect(await unknownAuthRes.json()).toEqual({ ok: false, error: '鉴权失败，请重新登录' });
   });
 
   it('参数校验失败（空 failedKnowledgeBaseIds / 空 query / 非法 retryMode）返回 400', async () => {
@@ -87,6 +114,18 @@ describe('POST /api/chat/retrieval-retry', () => {
       makeRequest({ query: '测试', failedKnowledgeBaseIds: [], retryMode: 'failed_kbs' })
     );
     expect(emptyKb.status).toBe(400);
+    expect((await emptyKb.json()).ok).toBe(false);
+
+    // 非法 JSON 请求体返回 400 且 ok: false
+    const badJsonRes = await handler(
+      new Request('http://localhost/api/chat/retrieval-retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{invalid-json',
+      })
+    );
+    expect(badJsonRes.status).toBe(400);
+    expect(await badJsonRes.json()).toEqual({ ok: false, error: '请求体不是合法的 JSON' });
 
     const emptyQuery = await handler(
       makeRequest({ query: '   ', failedKnowledgeBaseIds: ['kb-1'], retryMode: 'failed_kbs' })
@@ -116,6 +155,7 @@ describe('POST /api/chat/retrieval-retry', () => {
       })
     );
     expect(res.status).toBe(429);
+    expect((await res.json()).ok).toBe(false);
   });
 
   it('限流设施异常时 fail-open 放行并返回 200', async () => {

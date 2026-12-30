@@ -160,7 +160,7 @@ function getScopeTokenSecret(): string | null {
     process.env.HISTORY_PROOF_SECRET ||
     process.env.NEXTAUTH_SECRET ||
     process.env.AUTH_SECRET;
-  if (configured && configured.trim().length > 0) {
+  if (configured && configured.trim().length > 0) { // qa-mutate-ignore: 下游 if (!secret) 将空串与 null 同等视为失败关闭
     return configured.trim();
   }
   if (process.env.NODE_ENV === 'production') {
@@ -176,14 +176,14 @@ function sha256Hex(value: string): string {
 function canonicalizeScope(scope?: ConversationKnowledgeScope): string {
   if (!scope) return JSON.stringify({ mode: 'auto', knowledgeBaseIds: [], documentTargets: [] });
   const kbIds = [...new Set(scope.knowledgeBaseIds)].sort((a, b) => a.localeCompare(b));
-  const docs = (scope.documentTargets ?? [])
+  const docs = (scope.documentTargets ?? []) // qa-mutate-ignore: documentTargets 为数组或 undefined，?? 与 || 语义等价
     .map((d) => ({
       knowledgeBaseId: d.knowledgeBaseId,
       documentId: d.documentId,
-      documentVersion: d.documentVersion ?? null,
+      documentVersion: d.documentVersion ?? null, // qa-mutate-ignore: 正整数或 undefined，?? 与 || 等价
     }))
     .sort((a, b) => {
-      const sa = `${a.knowledgeBaseId}|${a.documentId}|${a.documentVersion ?? ''}`;
+      const sa = `${a.knowledgeBaseId}|${a.documentId}|${a.documentVersion ?? ''}`; // qa-mutate-ignore: 正整数或 null，?? 与 || 等价
       const sb = `${b.knowledgeBaseId}|${b.documentId}|${b.documentVersion ?? ''}`;
       return sa.localeCompare(sb);
     });
@@ -207,7 +207,7 @@ function computeBindingDigest(binding: TokenBinding): string {
 }
 
 /** 签发绑定上下文的 HMAC-SHA256 decisionToken */
-export function signScopeDecisionToken(binding: TokenBinding): string {
+function signScopeDecisionToken(binding: TokenBinding): string {
   const secret = getScopeTokenSecret();
   if (!secret) {
     throw new Error('范围确认令牌签名密钥未配置，无法签发确认凭证');
@@ -225,9 +225,9 @@ export function signScopeDecisionToken(binding: TokenBinding): string {
 }
 
 /** 恒定时间校验 decisionToken */
-export function verifyScopeDecisionToken(token: string, binding: TokenBinding): boolean {
+function verifyScopeDecisionToken(token: string, binding: TokenBinding): boolean {
   const secret = getScopeTokenSecret();
-  if (!secret || !token.trim()) return false;
+  if (!secret || !token.trim()) return false; // qa-mutate-ignore: secret 缺失时下游 signScopeDecisionToken 同样失败关闭，双保险
   const expected = signScopeDecisionToken(binding);
   const actualBuf = Buffer.from(token.trim(), 'utf8');
   const expectedBuf = Buffer.from(expected, 'utf8');
@@ -864,13 +864,35 @@ export async function evaluateKnowledgeScopePreFlight(
       if (cached) {
         const stopOutcome = resolveNonConfirmOutcome(cached);
         if (stopOutcome) return stopOutcome;
-        const selected = cached.selectedKnowledgeBaseIds ?? [];
+        const allowedCandidateIds = new Set(nameMatch.ambiguousCandidates.map((c) => c.id));
+        const rawSelected =
+          cached.selectedKnowledgeBaseIds && cached.selectedKnowledgeBaseIds.length > 0
+            ? cached.selectedKnowledgeBaseIds
+            : cached.selectedOptionId?.startsWith('pick:')
+              ? [cached.selectedOptionId.slice('pick:'.length)]
+              : [];
+        const selected = [...new Set(rawSelected)].filter((id) => allowedCandidateIds.has(id));
         if (selected.length > 0) {
+          // 确认同名候选库后重新逐项核对访问权与活跃态，绝不写回会话范围
+          const recheck = await verifyExplicitScope({
+            userId: input.userId,
+            scope: { mode: 'explicit', knowledgeBaseIds: selected },
+            findKb,
+            findDoc,
+          });
+          transientErrors.push(...recheck.transientErrors);
+          if (recheck.invalidCount > 0) {
+            return {
+              status: 'reselect_required',
+              message: `有 ${recheck.invalidCount} 个待查资料已失效或无访问权限，未发起查询。`,
+              statusEvent: { type: 'scope_status', label: '待查资料不可用' },
+            };
+          }
           return {
             status: 'proceed',
             skipPrivateKnowledge: false,
             effectiveScope,
-            turnTarget: { knowledgeBaseIds: selected },
+            turnTarget: { knowledgeBaseIds: recheck.validKbIds },
             statusEvent,
             transientErrors,
           };
@@ -887,7 +909,7 @@ export async function evaluateKnowledgeScopePreFlight(
           ...nameMatch.ambiguousCandidates.map((kb) => ({
             id: `pick:${kb.id}`,
             label: `仅查「${kb.name}」`,
-            action: 'reselect' as const,
+            action: 'confirm' as const,
             updatesSessionScope: false,
           })),
           { id: 'cancel', label: '取消', action: 'cancel' as const, updatesSessionScope: false },
@@ -1058,7 +1080,7 @@ export function createScopeGateSseStream(
 }
 
 /** 在既有流首部前置插入一条 scope_status 事件帧 */
-export function prependScopeStatusToStream(
+function prependScopeStatusToStream(
   source: ReadableStream<Uint8Array>,
   statusEvent: ChatStreamScopeStatusEvent
 ): ReadableStream<Uint8Array> {

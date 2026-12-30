@@ -347,4 +347,154 @@ describe('depositFaqToKnowledgeBase 真实 PostgreSQL 集成测试（工单 23�
     ).rejects.toBeInstanceOf(FaqDepositTargetUnavailableError);
     expect(embedFn).not.toHaveBeenCalled();
   });
+
+  it('覆盖 verified / verification_failed 状态标签与来源元数据快照规范化边界', async () => {
+    const embedFn = vi.fn(async () => makeVector(0.6));
+    const snapInput = {
+      question: '快照保留测试问题？',
+      answer: '测试答案内容。',
+      enabled: true,
+      operationKey: 'op_faq_snap_1',
+      provenance: {
+        sourceKnowledgeBaseId: sourceKbId,
+        sourceDocumentId: sourceDocId,
+        sourceMetadataSnapshot: {
+          tags: ['自定义标签'],
+          metadata: { owner: 'qa' },
+        },
+      },
+    };
+    const saved = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: snapInput,
+      embedFn,
+      tokenizeFn: (t) => t,
+    });
+    expect(saved.outcome).toBe('saved');
+    if (saved.outcome !== 'saved') return;
+
+    const storedFaq = await prisma.knowledgeFaq.findUnique({ where: { id: saved.faq.id } });
+    expect((storedFaq?.sourceMetadataSnapshot as { tags?: string[] })?.tags).toEqual(['自定义标签']);
+
+    // 验证无效快照（metadata 为数组）时回落到来源文档快照
+    const fallbackSaved = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: {
+        question: '无效快照回落测试？',
+        answer: '回落答案。',
+        enabled: true,
+        operationKey: 'op_faq_snap_2',
+        provenance: {
+          sourceKnowledgeBaseId: sourceKbId,
+          sourceDocumentId: sourceDocId,
+          sourceMetadataSnapshot: {
+            tags: ['应被忽略'],
+            metadata: ['invalid-array'] as unknown as Record<string, unknown>,
+          },
+        },
+      },
+      embedFn,
+      tokenizeFn: (t) => t,
+    });
+    expect(fallbackSaved.outcome).toBe('saved');
+    if (fallbackSaved.outcome !== 'saved') return;
+    const fallbackFaq = await prisma.knowledgeFaq.findUnique({ where: { id: fallbackSaved.faq.id } });
+    expect((fallbackFaq?.sourceMetadataSnapshot as { tags?: string[] })?.tags).toEqual(['差旅']);
+
+    // sourceMetadataSnapshot 为空对象或 undefined 时同样回落来源文档快照
+    const emptySnapSaved = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: {
+        question: '空快照回落测试？',
+        answer: '回落答案二。',
+        enabled: true,
+        operationKey: 'op_faq_snap_empty',
+        provenance: {
+          sourceKnowledgeBaseId: sourceKbId,
+          sourceDocumentId: sourceDocId,
+          sourceMetadataSnapshot: {},
+        },
+      },
+      embedFn,
+      tokenizeFn: (t) => t,
+    });
+    expect(emptySnapSaved.outcome).toBe('saved');
+    if (emptySnapSaved.outcome !== 'saved') return;
+    const emptySnapFaq = await prisma.knowledgeFaq.findUnique({ where: { id: emptySnapSaved.faq.id } });
+    expect((emptySnapFaq?.sourceMetadataSnapshot as { tags?: string[] })?.tags).toEqual(['差旅']);
+
+    // sourceMetadataSnapshot 为非对象字符串或 null 时安全回落且不抛异常
+    const strSnapSaved = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: {
+        question: '字符串快照回落测试？',
+        answer: '回落答案三。',
+        enabled: true,
+        operationKey: 'op_faq_snap_str',
+        provenance: {
+          sourceKnowledgeBaseId: sourceKbId,
+          sourceDocumentId: sourceDocId,
+          sourceMetadataSnapshot: 'invalid-str' as unknown as Record<string, unknown>,
+        },
+      },
+      embedFn,
+      tokenizeFn: (t) => t,
+    });
+    expect(strSnapSaved.outcome).toBe('saved');
+    if (strSnapSaved.outcome !== 'saved') return;
+    const strSnapFaq = await prisma.knowledgeFaq.findUnique({ where: { id: strSnapSaved.faq.id } });
+    expect((strSnapFaq?.sourceMetadataSnapshot as { tags?: string[] })?.tags).toEqual(['差旅']);
+
+    // sourceMetadataSnapshot 为 null 时同样安全回落而不抛出属性读取异常
+    const nullSnapSaved = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: {
+        question: '空值快照回落测试？',
+        answer: '回落答案四。',
+        enabled: true,
+        operationKey: 'op_faq_snap_null',
+        provenance: {
+          sourceKnowledgeBaseId: sourceKbId,
+          sourceDocumentId: sourceDocId,
+          sourceMetadataSnapshot: null as unknown as Record<string, unknown>,
+        },
+      },
+      embedFn,
+      tokenizeFn: (t) => t,
+    });
+    expect(nullSnapSaved.outcome).toBe('saved');
+    if (nullSnapSaved.outcome !== 'saved') return;
+    const nullSnapFaq = await prisma.knowledgeFaq.findUnique({ where: { id: nullSnapSaved.faq.id } });
+    expect((nullSnapFaq?.sourceMetadataSnapshot as { tags?: string[] })?.tags).toEqual(['差旅']);
+
+    // 验证 verified / verification_failed 文案分支
+    await prisma.knowledgeDepositIntent.update({
+      where: { id: saved.depositIntent.id },
+      data: { verificationStatus: 'verified' },
+    });
+    const replayVerified = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: snapInput,
+      embedFn,
+    });
+    expect(replayVerified.depositIntent.verificationLabel).toBe('已可检索');
+
+    await prisma.knowledgeDepositIntent.update({
+      where: { id: saved.depositIntent.id },
+      data: { verificationStatus: 'verification_failed' },
+    });
+    const replayFailed = await depositFaqToKnowledgeBase({
+      userId,
+      knowledgeBaseId: targetKbId,
+      input: snapInput,
+      embedFn,
+    });
+    expect(replayFailed.depositIntent.verificationLabel).toBe('核验失败');
+  });
 });

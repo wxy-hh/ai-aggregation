@@ -179,7 +179,7 @@ describe('processRagIndexJob 切换/回退门控', () => {
   });
 
   it('runRagMaintenanceTick 在 paused/rollback 下跳过补投但始终执行对象安全回收', async () => {
-    const { runRagMaintenanceTick } = await import('../../../index');
+    const { runRagMaintenanceTick } = await import('../dispatch-recovery');
     const recoverFn = vi.fn(async () => ({ scanned: 1, requeued: 1, skipped: 0, failed: 0 }));
     const drainFn = vi.fn(async () => ({
       scanned: 1,

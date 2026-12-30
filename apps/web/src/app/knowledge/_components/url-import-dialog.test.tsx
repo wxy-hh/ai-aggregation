@@ -452,4 +452,208 @@ describe('UrlImportDialog 组件 (TC05 单元验证)', () => {
       expect(screen.getAllByText('已排队')).toHaveLength(2);
     });
   });
+
+  it('无 crypto.randomUUID 时仍生成有效重试请求 ID，且 received 项同时支持重试与关闭时刷新', async () => {
+    const origCrypto = globalThis.crypto;
+    const handleSuccess = vi.fn();
+    const handleOpenChange = vi.fn();
+
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: {},
+    });
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          batchRequestId: 'batch_fallback_1',
+          documents: [{ id: 'doc_r1' }],
+          summary: { total: 1, queued: 0, received: 1, reused: 0, rejected: 0, failed: 0 },
+          items: [
+            {
+              index: 0,
+              url: 'https://example.com/pending',
+              status: 'received',
+              deliveryStage: 'received',
+              searchable: false,
+              documentId: 'doc_r1',
+              error: '等待补投',
+            },
+          ],
+        },
+      }),
+    });
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={handleOpenChange}
+        knowledgeBaseId="kb_1"
+        onSuccess={handleSuccess}
+      />
+    );
+
+    const textarea = screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i);
+    fireEvent.change(textarea, {
+      target: {
+        value: 'https://example.com/pending\nhttp://127.0.0.1/blocked',
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /开始抓取入库/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('等待补投').length).toBeGreaterThanOrEqual(1);
+      expect(screen.getByRole('button', { name: /仅重试失败项/i })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('url-import-close-btn'));
+    expect(handleSuccess).toHaveBeenCalledTimes(1);
+    expect(handleOpenChange).toHaveBeenCalledWith(false);
+
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: origCrypto,
+    });
+  });
+
+  it('仅含 reused 项且含内网拒绝项时，关闭触发 onSuccess；全部 reused 不显示仅重试失败项', async () => {
+    const handleSuccess = vi.fn();
+    const handleOpenChange = vi.fn();
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          batchRequestId: 'batch_reused_1',
+          documents: [{ id: 'doc_u1' }],
+          summary: { total: 1, queued: 0, received: 0, reused: 1, rejected: 0, failed: 0 },
+          items: [
+            {
+              index: 0,
+              url: 'https://example.com/reused',
+              status: 'reused',
+              deliveryStage: 'ready',
+              searchable: true,
+              documentId: 'doc_u1',
+            },
+          ],
+        },
+      }),
+    });
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={handleOpenChange}
+        knowledgeBaseId="kb_1"
+        onSuccess={handleSuccess}
+      />
+    );
+    fireEvent.change(screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i), {
+      target: { value: 'https://example.com/reused' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /开始抓取入库/i }));
+
+    await waitFor(() => {
+      expect(handleSuccess).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('button', { name: /仅重试失败项/i })).not.toBeInTheDocument();
+    });
+  });
+
+  it('仅含 queued 且混合 rejected 项关闭弹窗时调用 onSuccess；ready+searchable=false 与 queued+searchable=true 均显示已可检索', async () => {
+    const handleSuccess = vi.fn();
+    const handleOpenChange = vi.fn();
+
+    mockFetchWithAuth.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          batchRequestId: 'batch_badge_1',
+          documents: [{ id: 'doc_q1' }],
+          summary: { total: 2, queued: 1, received: 0, reused: 0, rejected: 1, failed: 0 },
+          items: [
+            {
+              index: 0,
+              url: 'https://example.com/only-queued',
+              status: 'queued',
+              deliveryStage: 'ready',
+              searchable: false,
+              documentId: 'doc_q1',
+            },
+            {
+              index: 1,
+              url: 'http://127.0.0.1/bad',
+              status: 'rejected',
+              error: '内网地址',
+            },
+          ],
+        },
+      }),
+    });
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={handleOpenChange}
+        knowledgeBaseId="kb_1"
+        onSuccess={handleSuccess}
+      />
+    );
+    fireEvent.change(screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i), {
+      target: { value: 'https://example.com/only-queued' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /开始抓取入库/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('已可检索')).toHaveLength(1);
+    });
+    fireEvent.click(screen.getByTestId('url-import-close-btn'));
+    expect(handleSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('提交请求挂起期间禁用提交按钮防止重复提交', async () => {
+    let resolveRequest!: (value: unknown) => void;
+    mockFetchWithAuth.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRequest = resolve;
+        })
+    );
+
+    render(
+      <UrlImportDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        knowledgeBaseId="kb_1"
+        onSuccess={vi.fn()}
+      />
+    );
+    fireEvent.change(screen.getByPlaceholderText(/mp\.weixin\.qq\.com/i), {
+      target: { value: 'https://example.com/pending' },
+    });
+
+    const submitBtn = screen.getByRole('button', { name: /开始抓取入库/i });
+    expect(submitBtn).not.toBeDisabled();
+    fireEvent.click(submitBtn);
+
+    await waitFor(() => {
+      expect(submitBtn).toBeDisabled();
+    });
+
+    resolveRequest({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: { documents: [{ id: 'doc_pending' }] },
+      }),
+    });
+
+    await waitFor(() => {
+      expect(mockFetchWithAuth).toHaveBeenCalledTimes(1);
+    });
+  });
 });

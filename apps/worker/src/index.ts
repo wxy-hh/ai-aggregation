@@ -1,21 +1,14 @@
 import { logger } from '@repo/logger';
 import {
-  drainStorageReclaimTasks,
   markExpiredProcessingQuotaReservationsPending,
   reconcilePendingQuotas,
   releaseExpiredQuotaReservations,
   releaseStaleBillingPendingReservations,
 } from '@repo/db';
-import {
-  describeCutoverPauseReason,
-  isDispatchRecoveryAllowed,
-  resolveRagCutoverMode,
-} from '@repo/shared';
 import { getRedisConnectionSummary } from '@repo/shared/server';
 import { WorkerHeartbeatStore, getRedisClient, shutdownRedisClient } from '@repo/redis';
-import { createStorageProvider } from '@repo/storage';
 import { ragIndexWorker } from './workers/rag-index.js';
-import { recoverPendingDocumentDispatches } from './workers/rag-index/dispatch-recovery';
+import { runRagMaintenanceTick } from './workers/rag-index/dispatch-recovery';
 import { memoryIndexWorker } from './workers/memory-index.js';
 import { maintenanceWorker, registerMaintenanceSchedules } from './workers/maintenance';
 import {
@@ -39,79 +32,6 @@ let feishuGateway: FeishuGatewayManager | null = null;
 let isShuttingDown = false;
 
 const DEFAULT_RAG_MAINTENANCE_INTERVAL_MS = 30_000;
-
-export interface RagMaintenanceTickDependencies {
-  env?: Record<string, string | undefined>;
-  recoverFn?: typeof recoverPendingDocumentDispatches;
-  drainReclaimFn?: typeof drainStorageReclaimTasks;
-  createStorageFn?: typeof createStorageProvider;
-}
-
-export interface RagMaintenanceTickResult {
-  recoverySkipped: boolean;
-  recoveryResult?: Awaited<ReturnType<typeof recoverPendingDocumentDispatches>>;
-  reclaimResult?: Awaited<ReturnType<typeof drainStorageReclaimTasks>>;
-}
-
-/**
- * 周期性执行 RAG 维护：
- * 1. 仅在切换放量允许补发时执行待处理文档投递补投，暂停/回退期间保留既有待处理意图；
- * 2. 无论切换模式为何，始终执行对象存储安全回收（容错日志不拖垮 Worker）。
- */
-export async function runRagMaintenanceTick(
-  deps: RagMaintenanceTickDependencies = {}
-): Promise<RagMaintenanceTickResult> {
-  const recoverFn = deps.recoverFn ?? recoverPendingDocumentDispatches;
-  const drainFn = deps.drainReclaimFn ?? drainStorageReclaimTasks;
-  const storageFactory = deps.createStorageFn ?? createStorageProvider;
-
-  let recoverySkipped = false;
-  let recoveryResult: Awaited<ReturnType<typeof recoverPendingDocumentDispatches>> | undefined;
-  let reclaimResult: Awaited<ReturnType<typeof drainStorageReclaimTasks>> | undefined;
-
-  if (isDispatchRecoveryAllowed(deps.env)) {
-    try {
-      recoveryResult = await recoverFn({ env: deps.env });
-      if (recoveryResult.requeued > 0 || recoveryResult.failed > 0) {
-        logger.info('RAG 投递补投扫描完成', { ...recoveryResult });
-      }
-    } catch (error) {
-      logger.error(
-        'RAG 投递补投扫描失败',
-        error instanceof Error ? error : new Error(String(error))
-      );
-    }
-  } else {
-    recoverySkipped = true;
-    const mode = resolveRagCutoverMode(deps.env);
-    logger.info('RAG 切换处于暂停或回退模式，跳过本轮投递补投（保留待处理意图）', {
-      mode,
-      reason: describeCutoverPauseReason(mode),
-    });
-  }
-
-  try {
-    reclaimResult = await drainFn({ storage: storageFactory() });
-    if (
-      reclaimResult.reclaimed > 0 ||
-      reclaimResult.skippedReferenced > 0 ||
-      reclaimResult.failed > 0
-    ) {
-      logger.info('RAG 对象存储安全回收完成', { ...reclaimResult });
-    }
-  } catch (error) {
-    logger.error(
-      'RAG 对象存储安全回收失败',
-      error instanceof Error ? error : new Error(String(error))
-    );
-  }
-
-  return {
-    recoverySkipped,
-    recoveryResult,
-    reclaimResult,
-  };
-}
 
 function getRagMaintenanceIntervalMs(): number {
   const configured = Number(

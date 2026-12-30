@@ -91,4 +91,65 @@ describe('storage-reclaim 对象存储安全回收', () => {
     });
     consoleError.mockRestore();
   });
+
+  it('drainPendingReclaimTasksSafe 在缺失 logTag、存储对象无效及部分回收失败时行为准确', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const drainFn = vi.fn(async () => ({
+      scanned: 1,
+      reclaimed: 0,
+      skippedReferenced: 0,
+      failed: 0,
+      exhausted: 0,
+    }));
+
+    // failed === 0 时不应打印失败错误日志
+    await drainPendingReclaimTasksSafe({
+      taskIds: ['t1'],
+      getStorage: () => ({ delete: vi.fn(async () => {}) }),
+      drainFn,
+    });
+    expect(consoleError).not.toHaveBeenCalled();
+
+    // 不传 logTag 且初始化失败时应使用默认标签 storage-reclaim
+    await drainPendingReclaimTasksSafe({
+      taskIds: ['t1'],
+      getStorage: () => {
+        throw new Error('初始化失败');
+      },
+      drainFn,
+    });
+    expect(String(consoleError.mock.calls[0]?.[0])).toContain('[storage-reclaim]');
+
+    // storage 为空或缺少 delete 方法时直接降级返回
+    const nullRes = await drainPendingReclaimTasksSafe({
+      taskIds: ['t1', 't2'],
+      getStorage: () => null as unknown as { delete: (key: string) => Promise<void> },
+      drainFn,
+    });
+    expect(nullRes.residualObjects).toBe(2);
+    const noDeleteRes = await drainPendingReclaimTasksSafe({
+      taskIds: ['t1'],
+      getStorage: () => ({}) as unknown as { delete: (key: string) => Promise<void> },
+      drainFn,
+    });
+    expect(noDeleteRes.residualObjects).toBe(1);
+
+    // failed > 0 时必须记录错误日志
+    consoleError.mockClear();
+    await drainPendingReclaimTasksSafe({
+      taskIds: ['t1'],
+      logTag: 'partial-fail',
+      getStorage: () => ({ delete: vi.fn(async () => {}) }),
+      drainFn: async () => ({
+        scanned: 1,
+        reclaimed: 0,
+        skippedReferenced: 0,
+        failed: 1,
+        exhausted: 0,
+      }),
+    });
+    expect(consoleError).toHaveBeenCalledTimes(1);
+    expect(String(consoleError.mock.calls[0]?.[0])).toContain('[partial-fail]');
+    consoleError.mockRestore();
+  });
 });

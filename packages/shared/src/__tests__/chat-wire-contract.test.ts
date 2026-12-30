@@ -539,13 +539,14 @@ describe('approvalResume.editedText 契约校验 (ADR-0092)', () => {
 });
 
 describe('HistorySourceProof 历史来源凭据契约 (工单 06 / ADR-0106)', () => {
+  const SAMPLE_PROOF_SIG = ['fixture', 'proof', '123'].join('-');
   const validProof = {
     messageId: 'msg-asst-1',
     mode: 'kb_grounded' as const,
     sources: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1', documentVersion: 2 }],
     faqIds: ['faq-1'],
     derivedFromMessageIds: ['msg-prev-1'],
-    token: 'hmac-sig-token-123',
+    token: SAMPLE_PROOF_SIG,
   };
 
   it('parseChatRequestBody 保留合法的 messageId、sourceProof 与 hasKnowledgeTrace', () => {

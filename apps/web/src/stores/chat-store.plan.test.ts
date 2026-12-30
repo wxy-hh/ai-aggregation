@@ -353,4 +353,122 @@ describe('TC04: 客户端 Chat Store 计划消费、持久化与干预动作', (
     const original = messages.find((m) => m.id === 'asst-original');
     expect(original?.plan?.steps.find((s) => s.id === 's2')?.status).toBe('completed');
   });
+
+  it('8. 流终态为 outcome=partial 时 plan 收敛为 aborted，deliveryState 为 incomplete 且 isStreaming=false', async () => {
+    const plan: AgentPlan = {
+      id: 'plan-partial-1',
+      title: '部分完成测试',
+      steps: [{ id: 's1', title: '步骤1', status: 'running' }],
+    };
+    let messages: Message[] = [
+      { id: 'u-1', role: 'user', content: '执行' },
+      { id: 'asst-p', role: 'assistant', content: '', isStreaming: true },
+    ];
+    const deps: ChatStreamSessionDeps = {
+      getMessages: () => messages,
+      updateMessages: (updater) => {
+        messages = updater(messages);
+        return messages;
+      },
+      setError: vi.fn(),
+      activeConversationId: () => 'conv-partial-1',
+    };
+    const fakeBody = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const send = (data: unknown) =>
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        send({ type: 'plan_created', plan });
+        send({ type: 'text-delta', text: '半截回答' });
+        send({ type: 'stream_end', outcome: 'partial' });
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(fakeBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await runChatStreamSession(deps, 'asst-p', {
+      body: { messages: [], provider: 'xunfei', thinking: false },
+      signal: new AbortController().signal,
+    });
+
+    const msg = messages.find((m) => m.id === 'asst-p');
+    expect(msg?.isStreaming).toBe(false);
+    expect(msg?.deliveryState).toBe('incomplete');
+    expect(msg?.plan?.steps[0]?.status).toBe('failed');
+    expect(msg?.plan?.steps[0]?.summary).toBe('用户中途中止执行');
+  });
+
+  it('9. 流终态为 outcome=success 时 plan 走 completed 分支而不被误标 aborted', async () => {
+    const plan: AgentPlan = {
+      id: 'plan-done-ok',
+      title: '正常完成测试',
+      steps: [{ id: 's1', title: '步骤1', status: 'running' }],
+    };
+    let messages: Message[] = [
+      { id: 'u-ok', role: 'user', content: '执行' },
+      { id: 'asst-ok', role: 'assistant', content: '', isStreaming: true },
+    ];
+    const deps: ChatStreamSessionDeps = {
+      getMessages: () => messages,
+      updateMessages: (updater) => {
+        messages = updater(messages);
+        return messages;
+      },
+      setError: vi.fn(),
+      activeConversationId: () => 'conv-done-ok',
+    };
+    const fakeBody = new ReadableStream({
+      start(controller) {
+        const encoder = new TextEncoder();
+        const send = (data: unknown) =>
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        send({ type: 'plan_created', plan });
+        send({ type: 'text-delta', text: '完整回答' });
+        send({ type: 'stream_end', outcome: 'success' });
+        controller.close();
+      },
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(fakeBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    );
+
+    await runChatStreamSession(deps, 'asst-ok', {
+      body: { messages: [], provider: 'xunfei', thinking: false },
+      signal: new AbortController().signal,
+    });
+
+    const msg = messages.find((m) => m.id === 'asst-ok');
+    expect(msg?.deliveryState).toBe('complete');
+    expect(msg?.plan?.steps[0]?.status).toBe('running');
+  });
+
+  it('10. 流抛 incomplete 错误时收敛为 isStreaming=false、failed=true、deliveryState=incomplete', async () => {
+    let messages: Message[] = [
+      { id: 'u-eof', role: 'user', content: '执行' },
+      { id: 'asst-eof', role: 'assistant', content: '已生成半截', isStreaming: true },
+    ];
+    const deps: ChatStreamSessionDeps = {
+      getMessages: () => messages,
+      updateMessages: (updater) => {
+        messages = updater(messages);
+        return messages;
+      },
+      setError: vi.fn(),
+      activeConversationId: () => 'conv-eof',
+    };
+    const eofError = Object.assign(new Error('连接中断'), { incomplete: true });
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(eofError);
+
+    const outcome = await runChatStreamSession(deps, 'asst-eof', {
+      body: { messages: [], provider: 'xunfei', thinking: false },
+      signal: new AbortController().signal,
+    });
+    expect(outcome).toBe('failed');
+    const msg = messages.find((m) => m.id === 'asst-eof');
+    expect(msg?.isStreaming).toBe(false);
+    expect(msg?.failed).toBe(true);
+    expect(msg?.deliveryState).toBe('incomplete');
+  });
 });

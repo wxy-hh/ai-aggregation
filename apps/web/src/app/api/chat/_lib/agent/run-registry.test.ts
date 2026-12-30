@@ -204,9 +204,9 @@ describe('mapTerminalOutcomeToLiveRunStatus (ADR-0074 / TC04-7)', () => {
   });
 });
 
-describe('sanitizeReplayFrame 重放引用安全过滤（工单 12 / ADR-0106）', () => {
+describe('sanitizeReplayFrames 重放引用安全过滤（工单 12 / ADR-0106）', () => {
   it('即时剥离引用原文副本并过滤已删除/失权来源的旧引用载荷', async () => {
-    const { sanitizeReplayFrame } = await import('./run-stream');
+    const { sanitizeReplayFrames } = await import('./run-stream');
     const raw = new TextEncoder().encode(
       `data: ${JSON.stringify({
         type: 'tool_result',
@@ -240,13 +240,13 @@ describe('sanitizeReplayFrame 重放引用安全过滤（工单 12 / ADR-0106）
       })}\n\n`
     );
 
-    const sanitized = sanitizeReplayFrame(raw, {
+    const sanitized = sanitizeReplayFrames([raw], {
       isSourceActive: (anchor) => anchor.documentId !== 'doc-deleted',
     });
 
     expect(sanitized.ok).toBe(true);
     if (!sanitized.ok) return;
-    const decoded = new TextDecoder().decode(sanitized.frame);
+    const decoded = new TextDecoder().decode(sanitized.frames[0]);
     expect(decoded).not.toContain('必须剥离的原文片段');
     expect(decoded).not.toContain('必须剥离的正文');
     expect(decoded).not.toContain('doc-deleted');
@@ -254,9 +254,9 @@ describe('sanitizeReplayFrame 重放引用安全过滤（工单 12 / ADR-0106）
   });
 
   it('损坏或无法安全剥离的旧运行帧返回不可恢复', async () => {
-    const { sanitizeReplayFrame } = await import('./run-stream');
+    const { sanitizeReplayFrames } = await import('./run-stream');
     const brokenJson = new TextEncoder().encode('data: {broken json\n\n');
-    expect(sanitizeReplayFrame(brokenJson).ok).toBe(false);
+    expect(sanitizeReplayFrames([brokenJson]).ok).toBe(false);
 
     const corruptCitations = new TextEncoder().encode(
       `data: ${JSON.stringify({
@@ -268,7 +268,7 @@ describe('sanitizeReplayFrame 重放引用安全过滤（工单 12 / ADR-0106）
         citations: '无法剥离的字符串载荷',
       })}\n\n`
     );
-    expect(sanitizeReplayFrame(corruptCitations).ok).toBe(false);
+    expect(sanitizeReplayFrames([corruptCitations]).ok).toBe(false);
   });
 
   it('peekFrames 校验归属并同步返回历史帧快照供重挂安全预检', () => {
@@ -280,5 +280,299 @@ describe('sanitizeReplayFrame 重放引用安全过滤（工单 12 / ADR-0106）
     expect(registry.peekFrames?.('non-exist', 'u1')).toBeNull();
     const snapshot = registry.peekFrames?.(run.runId, 'u1');
     expect(snapshot).toHaveLength(1);
+  });
+
+  it('retrieval_result 重放清理非法 citations 形态、跳过负索引、保留 0 索引并在缺省守卫时保留全部有效项', async () => {
+    const { sanitizeReplayFrames } = await import('./run-stream');
+    // 1. 非对象 citations 拒绝重放
+    const badFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'retrieval_result',
+        citations: 'bad-shape',
+      })}\n\n`
+    );
+    expect(sanitizeReplayFrames([badFrame]).ok).toBe(false);
+
+    // 2. 不带 citations 的 retrieval_result 原样通过
+    const noCiteFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'retrieval_result',
+        overallStatus: 'ok',
+        perKnowledgeBase: [],
+      })}\n\n`
+    );
+    expect(sanitizeReplayFrames([noCiteFrame]).ok).toBe(true);
+
+    // 3. 混合 -1 与 0 索引且不传 isSourceActive 时，跳过 -1 保留 0
+    const mixedFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'retrieval_result',
+        overallStatus: 'ok',
+        perKnowledgeBase: [],
+        citations: {
+          '-1': {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-neg',
+            documentName: '负索引',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+          },
+          '0': {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-zero',
+            documentName: '零索引',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+          },
+        },
+      })}\n\n`
+    );
+    const res = sanitizeReplayFrames([mixedFrame]);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const text = new TextDecoder().decode(res.frames[0]);
+    expect(text).not.toContain('doc-neg');
+    expect(text).toContain('doc-zero');
+
+    // 4. 非 retrieval_result 的普通事件保持 perKnowledgeBase.snippet 原样不被专属分支剥离；retrieval_result 会剥离
+    const normalFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'tool_result',
+        callId: 'c-norm',
+        name: 'web_search',
+        status: 'success',
+        summary: '完成',
+        perKnowledgeBase: [{ knowledgeBaseId: 'kb-keep', snippet: 'must-stay-for-non-retrieval' }],
+      })}\n\n`
+    );
+    const normRes = sanitizeReplayFrames([normalFrame]);
+    expect(normRes.ok).toBe(true);
+    if (!normRes.ok) return;
+    expect(new TextDecoder().decode(normRes.frames[0])).toContain('must-stay-for-non-retrieval');
+
+    const retSnippetFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'retrieval_result',
+        overallStatus: 'ok',
+        perKnowledgeBase: [{ knowledgeBaseId: 'kb-strip', snippet: 'must-strip-in-retrieval' }],
+      })}\n\n`
+    );
+    const retStripRes = sanitizeReplayFrames([retSnippetFrame]);
+    expect(retStripRes.ok).toBe(true);
+    if (!retStripRes.ok) return;
+    expect(new TextDecoder().decode(retStripRes.frames[0])).not.toContain('must-strip-in-retrieval');
+
+    // 5. retrieval_result 全部引用被过滤后（keptCount === 0），应移除 citations 字段而非保留空对象
+    const allFilteredFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'retrieval_result',
+        overallStatus: 'ok',
+        perKnowledgeBase: [],
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-gone',
+            documentName: '已删文档',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+          },
+        },
+      })}\n\n`
+    );
+    const filteredRes = sanitizeReplayFrames([allFilteredFrame], { isSourceActive: () => false });
+    expect(filteredRes.ok).toBe(true);
+    if (!filteredRes.ok) return;
+    const filteredObj = JSON.parse(
+      new TextDecoder().decode(filteredRes.frames[0]).replace(/^data:\s*/, '').trim()
+    ) as Record<string, unknown>;
+    expect('citations' in filteredObj).toBe(false);
+
+    // 6. tool_result 不带 retrieval_result 专属分支时，非对象 citations 仍应由通用分支而非专属分支校验
+    const normalBadCite = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'tool_result',
+        callId: 'c-bad-non-ret',
+        name: 'web_search',
+        status: 'success',
+        summary: '完成',
+        citations: { 1: { documentId: 'doc-keep', documentName: '保留', documentVersion: 1, chunkIndex: 0, pageNumber: 1, headingPath: null } },
+        perKnowledgeBase: [],
+      })}\n\n`
+    );
+    const normalRetRes = sanitizeReplayFrames([normalBadCite], { isSourceActive: () => false });
+    expect(normalRetRes.ok).toBe(true);
+    if (!normalRetRes.ok) return;
+    expect(new TextDecoder().decode(normalRetRes.frames[0])).not.toContain('doc-keep');
+  });
+
+  it('retrieval_result 同载荷嵌套 chunks、resultSummary 与 citationAnchor 时全部穿透清理不早退', async () => {
+    const { sanitizeReplayFrames } = await import('./run-stream');
+    const nestedFrame = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'retrieval_result',
+        overallStatus: 'ok',
+        perKnowledgeBase: [{ knowledgeBaseId: 'kb-1', snippet: '库级快照必须剥离' }],
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-alive',
+            documentName: '有效文档',
+            documentVersion: 2,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '第一章',
+            snippet: '顶层引用快照必须剥离',
+          },
+          2: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-deleted',
+            documentName: '已删文档',
+            documentVersion: 1,
+            chunkIndex: 1,
+            pageNumber: 2,
+            headingPath: '第二章',
+          },
+        },
+        chunks: [
+          {
+            chunkId: 'chk-1',
+            content: '切片正文快照必须剥离',
+            citationAnchor: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-alive',
+              documentName: '有效文档',
+              documentVersion: 2,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: '第一章',
+              snippet: '切片锚点快照必须剥离',
+            },
+          },
+        ],
+        resultSummary: {
+          snippet: '摘要快照必须剥离',
+          citationAnchor: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-alive',
+            documentName: '有效文档',
+            documentVersion: 2,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '第一章',
+            content: '摘要锚点正文必须剥离',
+          },
+        },
+        citationAnchor: {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-deleted',
+          documentName: '已删文档',
+          documentVersion: 1,
+          chunkIndex: 1,
+          pageNumber: 2,
+          headingPath: '第二章',
+          snippet: '顶层已删锚点快照',
+        },
+      })}\n\n`
+    );
+
+    const res = sanitizeReplayFrames([nestedFrame], {
+      isSourceActive: (anchor) => anchor.documentId !== 'doc-deleted',
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const decoded = new TextDecoder().decode(res.frames[0]);
+    expect(decoded).not.toContain('库级快照必须剥离');
+    expect(decoded).not.toContain('顶层引用快照必须剥离');
+    expect(decoded).not.toContain('切片锚点快照必须剥离');
+    expect(decoded).not.toContain('摘要锚点正文必须剥离');
+    expect(decoded).not.toContain('顶层已删锚点快照');
+    expect(decoded).not.toContain('doc-deleted');
+
+    const parsed = JSON.parse(decoded.replace(/^data:\s*/, '').trim()) as Record<string, unknown>;
+    expect(parsed.citationAnchor).toBeUndefined();
+    expect((parsed.citations as Record<string, Record<string, unknown>>)?.['1']?.documentId).toBe(
+      'doc-alive'
+    );
+    expect((parsed.citations as Record<string, Record<string, unknown>>)?.['2']).toBeUndefined();
+  });
+
+  it('tool_result 含合法顶层 citations 时仍继续校验嵌套 citationAnchor 与剥离快照', async () => {
+    const { sanitizeReplayFrames } = await import('./run-stream');
+    const unsafeNestedAnchor = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'tool_result',
+        callId: 'c-nested-bad',
+        name: 'knowledge_search',
+        status: 'success',
+        summary: '完成',
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-alive',
+            documentName: '有效文档',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+          },
+        },
+        citationAnchor: 'bad-anchor-shape',
+      })}\n\n`
+    );
+    const badRes = sanitizeReplayFrames([unsafeNestedAnchor]);
+    expect(badRes.ok).toBe(false);
+    if (!badRes.ok) {
+      expect(badRes.reason).toBe('UNSAFE_CITATION_ANCHOR_SHAPE');
+    }
+
+    const nestedChunks = new TextEncoder().encode(
+      `data: ${JSON.stringify({
+        type: 'tool_result',
+        callId: 'c-nested-ok',
+        name: 'knowledge_search',
+        status: 'success',
+        summary: '完成',
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-alive',
+            documentName: '有效文档',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+            snippet: '顶层快照必须剥离',
+          },
+        },
+        chunks: [
+          {
+            chunkId: 'chk-2',
+            citationAnchor: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-alive',
+              documentName: '有效文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+              snippet: '嵌套快照必须剥离',
+            },
+          },
+        ],
+      })}\n\n`
+    );
+    const okRes = sanitizeReplayFrames([nestedChunks]);
+    expect(okRes.ok).toBe(true);
+    if (!okRes.ok) return;
+    const text = new TextDecoder().decode(okRes.frames[0]);
+    expect(text).not.toContain('顶层快照必须剥离');
+    expect(text).not.toContain('嵌套快照必须剥离');
+    expect(text).toContain('doc-alive');
   });
 });

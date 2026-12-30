@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { registerKnowledgeSourceDependencies } from '@repo/db';
 import { createChatHandler } from './chat-handler';
+import { ChatCompletionLifecycle } from './completion/lifecycle';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 import { encodeSseEvent } from './sse';
 import { createKnowledgeFaqMatchPolicy, type KnowledgeFaqPolicyDeps } from './faq-match-policy';
@@ -229,6 +231,12 @@ describe('chat-handler 工单 17：普通单聊三适配器按范围查证与费
       expect(passedCtx?.provider).toBe(provider);
       expect(passedCtx?.messages[0]?.role).toBe('system');
       expect(passedCtx?.messages[0]?.content).toContain('一线城市住宿上限为每晚 600 元');
+      // 配额预留消息必须同步包含显式范围证据提示块，覆盖真实注入上下文预算
+      const reservedMessages = quotaSessionReserveMock.mock.calls[0]?.[0]?.messages as
+        | Array<{ role: string; content: string }>
+        | undefined;
+      expect(reservedMessages?.[0]?.role).toBe('system');
+      expect(reservedMessages?.[0]?.content).toContain('一线城市住宿上限为每晚 600 元');
 
       const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
       expect(retrievalFrame).toBeDefined();
@@ -579,5 +587,133 @@ describe('chat-handler 工单 17：普通单聊三适配器按范围查证与费
     const retrievalFrame = frames.find((f) => f.type === 'retrieval_result');
     expect(retrievalFrame?.faqVerificationStatus).toBe('verification_incomplete');
     expect(String(frames.find((f) => f.type === 'text-delta')?.text)).toContain('核验未完成');
+  });
+
+  it('F3: 自动范围竞争 FAQ 冲突签发 kb_grounded、登记全部冲突来源依赖并隔离长期记忆', async () => {
+    const completeSpy = vi.spyOn(ChatCompletionLifecycle.prototype, 'complete');
+    try {
+      faqPolicyDeps.findActiveKnowledgeBases = vi.fn(async () => [
+        {
+          id: 'kb-1',
+          name: '报销制度库',
+          updatedAt: new Date('2026-01-03T00:00:00.000Z'),
+          status: 'active',
+        },
+        {
+          id: 'kb-2',
+          name: '人事政策库',
+          updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+          status: 'active',
+        },
+      ]);
+      faqPolicyDeps.findCandidates = vi.fn(async () => [
+        {
+          faqId: 'faq-c1',
+          knowledgeBaseId: 'kb-1',
+          userId: 'test-user-id',
+          question: '远程补贴多少？',
+          answer: '每月 300 元。',
+          matchedQuestionText: '远程补贴多少？',
+          similarity: 0.96,
+          enabled: true,
+          knowledgeBaseUpdatedAt: new Date('2026-01-03T00:00:00.000Z'),
+        },
+        {
+          faqId: 'faq-c2',
+          knowledgeBaseId: 'kb-2',
+          userId: 'test-user-id',
+          question: '远程补贴标准？',
+          answer: '每月 500 元。',
+          matchedQuestionText: '远程补贴标准？',
+          similarity: 0.94,
+          enabled: true,
+          knowledgeBaseUpdatedAt: new Date('2026-01-02T00:00:00.000Z'),
+        },
+      ]);
+
+      const response = await handler(
+        postJson({
+          messages: [{ role: 'user', content: '远程补贴多少？' }],
+          provider: 'xunfei',
+          conversationId: 'conv-competing-faq',
+        })
+      );
+      const frames = parseSseFrames(await response.text());
+
+      expect(response.status).toBe(200);
+      expect(adapterStreamByProvider.xunfei).toHaveBeenCalledTimes(1);
+      const passedSystemContent = String(
+        adapterStreamByProvider.xunfei.mock.calls[0]?.[0]?.messages[0]?.content ?? ''
+      );
+      expect(passedSystemContent).toContain('【自动范围检测到冲突的标准问答候选】');
+      expect(passedSystemContent).toContain('每月 300 元。');
+      expect(passedSystemContent).toContain('每月 500 元。');
+      // 配额预留消息必须同步包含自动范围冲突 FAQ 提示块
+      const reservedMessages = quotaSessionReserveMock.mock.calls[0]?.[0]?.messages as
+        | Array<{ role: string; content: string }>
+        | undefined;
+      expect(reservedMessages?.[0]?.role).toBe('system');
+      expect(reservedMessages?.[0]?.content).toContain('【自动范围检测到冲突的标准问答候选】');
+      expect(reservedMessages?.[0]?.content).toContain('每月 300 元。');
+      expect(reservedMessages?.[0]?.content).toContain('每月 500 元。');
+
+      const endFrame = frames.find((f) => f.type === 'stream_end');
+      const sourceProof = endFrame?.sourceProof as Record<string, unknown> | undefined;
+      expect(sourceProof?.mode).toBe('kb_grounded');
+      expect(sourceProof?.faqIds).toEqual(['faq-c1', 'faq-c2']);
+
+      expect(vi.mocked(registerKnowledgeSourceDependencies)).toHaveBeenCalledTimes(1);
+      const registeredDeps = vi.mocked(registerKnowledgeSourceDependencies).mock.calls[0]?.[0];
+      expect(registeredDeps).toEqual([
+        expect.objectContaining({
+          userId: 'test-user-id',
+          consumerType: 'chat_message',
+          sourceKnowledgeBaseId: 'kb-1',
+          sourceFaqId: 'faq-c1',
+        }),
+        expect.objectContaining({
+          userId: 'test-user-id',
+          consumerType: 'chat_message',
+          sourceKnowledgeBaseId: 'kb-2',
+          sourceFaqId: 'faq-c2',
+        }),
+      ]);
+
+      expect(completeSpy).toHaveBeenCalledTimes(1);
+      const enrichedFact = completeSpy.mock.calls[0]?.[1];
+      expect(enrichedFact?.memoryEligibility?.usedPrivateKnowledge).toBe(true);
+      expect(enrichedFact?.memoryEligibility?.usedFaq).toBe(true);
+    } finally {
+      completeSpy.mockRestore();
+    }
+  });
+
+  it('F3 对照: 无私有知识库命中的普通单聊签发 no_kb 且不标记私库/FAQ 记忆隔离', async () => {
+    const completeSpy = vi.spyOn(ChatCompletionLifecycle.prototype, 'complete');
+    try {
+      faqPolicyDeps.findCandidates = vi.fn(async () => []);
+
+      const response = await handler(
+        postJson({
+          messages: [{ role: 'user', content: '你好，请做个自我介绍' }],
+          provider: 'xunfei',
+          conversationId: 'conv-no-kb',
+        })
+      );
+      const frames = parseSseFrames(await response.text());
+
+      expect(response.status).toBe(200);
+      const endFrame = frames.find((f) => f.type === 'stream_end');
+      const sourceProof = endFrame?.sourceProof as Record<string, unknown> | undefined;
+      expect(sourceProof?.mode).toBe('no_kb');
+      expect(vi.mocked(registerKnowledgeSourceDependencies)).not.toHaveBeenCalled();
+
+      expect(completeSpy).toHaveBeenCalledTimes(1);
+      const enrichedFact = completeSpy.mock.calls[0]?.[1];
+      expect(enrichedFact?.memoryEligibility?.usedPrivateKnowledge).toBeUndefined();
+      expect(enrichedFact?.memoryEligibility?.usedFaq).toBeUndefined();
+    } finally {
+      completeSpy.mockRestore();
+    }
   });
 });

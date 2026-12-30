@@ -586,6 +586,29 @@ describe('apps/web/src/stores/chat-projectors.test.ts', () => {
       expect(updated.retrievalRetries).toHaveLength(1);
       expect(updated.retrievalRetries?.[0]?.retryId).toBe('retry-1');
       expect(updated.retrievalRetries?.[0]?.result.citations?.[1]).not.toHaveProperty('snippet');
+      expect(updated.retrievalRetries?.[0]?.autoRegenerated).toBe(false);
+
+      // 即使入参错误传入 autoRegenerated=true，投影仍强制置为 false
+      const forcedFalse = projectAppendRetrievalRetry(base, 'asst-orig', {
+        ...retryRecord,
+        retryId: 'retry-2',
+        autoRegenerated: true as unknown as false,
+      });
+      expect(forcedFalse.changed).toBe(true);
+      expect(forcedFalse.messages[0]?.retrievalRetries?.[0]?.autoRegenerated).toBe(false);
+
+      // 重复追加相同 retryId 应幂等跳过且 changed 为 false
+      const dupRetry = projectAppendRetrievalRetry(res.messages, 'asst-orig', retryRecord);
+      expect(dupRetry.changed).toBe(false);
+      expect(dupRetry.messages[0]?.retrievalRetries).toHaveLength(1);
+
+      // 未命中目标 assistantId 时 changed 为 false
+      expect(
+        projectRetrievalResult(base, 'missing-id', originalResult).changed
+      ).toBe(false);
+      expect(
+        projectAppendRetrievalRetry(base, 'missing-id', retryRecord).changed
+      ).toBe(false);
     });
   });
 });

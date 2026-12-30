@@ -284,4 +284,39 @@ describe('verifyAnswerClaimGrounding', () => {
     expect(summary.status).toBe('unverified');
     expect(summary.unsupportedClaims[0]?.reasons).toContain('unsupported_extra_claim');
   });
+
+  it('忽略零号非法角标 [^0]，不将其计入有效引用列表', () => {
+    const summary = verifyAnswerClaimGrounding({
+      answerText: '差旅住宿标准为每晚 500 元 [^0]。',
+      visibleEvidenceMap: {
+        0: makeEvidence({
+          citationIndex: 0,
+          content: '差旅住宿标准为每晚 500 元。',
+        }),
+      },
+      citations: {},
+    });
+
+    expect(summary.uniqueCitedCount).toBe(0);
+    expect(summary.supportedCitationRate).toBeNull();
+    expect(summary.status).toBe('unverified');
+  });
+
+  it('区分 2025年（归入年份范围）与 2025元（作为金额严格比对数值）', () => {
+    const summary = verifyAnswerClaimGrounding({
+      answerText: '2025年住宿补贴为 2025元 [^1]。',
+      visibleEvidenceMap: {
+        1: makeEvidence({
+          citationIndex: 1,
+          content: '2025年住宿补贴为 1000元。',
+        }),
+      },
+      citations: { 1: makeAnchor() },
+    });
+
+    expect(summary.status).toBe('unverified');
+    expect(summary.hasHardError).toBe(true);
+    expect(summary.unsupportedClaims[0]?.reasons).toContain('numeric_or_unit_mismatch');
+    expect(summary.unsupportedClaims[0]?.reasons).not.toContain('condition_or_scope_mismatch');
+  });
 });

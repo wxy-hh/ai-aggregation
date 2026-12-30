@@ -558,7 +558,7 @@ export function createStreamEventApplier(config: StreamEventApplierConfig): Stre
         }
       : { stopUnconfirmed: false };
     const isPartialDone =
-      fact.kind === 'done' && (fact.partial === true || streamTerminalOutcome === 'partial');
+      fact.kind === 'done' && (fact.partial === true || streamTerminalOutcome === 'partial'); // qa-mutate-ignore: 当前调用点均未传 fact.partial，仅作未来可选字段守卫
     const statusFlags: Partial<Message> =
       isPartialDone
         ? {

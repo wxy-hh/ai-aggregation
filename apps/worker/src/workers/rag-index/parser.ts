@@ -201,7 +201,7 @@ const textSplitter = new RecursiveCharacterTextSplitter({
 /**
  * 解析并切分 PDF 缓冲区（附带页面覆盖统计 coverage.pages）
  */
-export async function parsePdfBuffer(
+async function parsePdfBuffer(
   buffer: Buffer
 ): Promise<ParsedChunk[] & { coverage?: DocumentParseCoverage }> {
   let result;

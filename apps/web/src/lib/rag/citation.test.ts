@@ -214,5 +214,66 @@ describe('RAG 引用溯源与锚点核验 (citation.ts)', () => {
         '《销售台账》(v2) · 工作表「Q4明细」 · 行 10-18 · 列 A-F'
       );
     });
+
+    it('非正整数页码与纯空白结构化定位字段均回退为切片序号', () => {
+      const zeroPageAndBlank: CitationAnchor = {
+        documentId: 'doc-blank',
+        documentName: '空定位文档',
+        documentVersion: 1,
+        pageNumber: 0,
+        headingPath: '   ',
+        sheetName: '  ',
+        rowRange: '',
+        columnRange: '   ',
+        chunkIndex: 2,
+      };
+      expect(formatCitationAnchorText(zeroPageAndBlank)).toBe('《空定位文档》(v1) · 切片 #3');
+
+      const pageOnly: CitationAnchor = {
+        documentId: 'doc-page',
+        documentName: '单页码文档',
+        documentVersion: 1,
+        pageNumber: 1,
+        headingPath: null,
+        chunkIndex: 0,
+      };
+      expect(formatCitationAnchorText(pageOnly)).toBe('《单页码文档》(v1) · 第 1 页');
+      expect(formatCitationAnchorText(pageOnly)).not.toContain('切片 #');
+
+      const sheetOnly: CitationAnchor = {
+        documentId: 'doc-sheet',
+        documentName: '单工作表文档',
+        documentVersion: 1,
+        pageNumber: null,
+        headingPath: null,
+        sheetName: 'Sheet1',
+        chunkIndex: 5,
+      };
+      expect(formatCitationAnchorText(sheetOnly)).toBe('《单工作表文档》(v1) · 工作表「Sheet1」');
+
+      const rowOnly: CitationAnchor = {
+        documentId: 'doc-row',
+        documentName: '单行范围文档',
+        documentVersion: 1,
+        pageNumber: null,
+        headingPath: null,
+        rowRange: '2-5',
+        chunkIndex: 1,
+      };
+      expect(formatCitationAnchorText(rowOnly)).toBe('《单行范围文档》(v1) · 行 2-5');
+      expect(formatCitationAnchorText(rowOnly)).not.toContain('切片 #');
+
+      const colOnly: CitationAnchor = {
+        documentId: 'doc-col',
+        documentName: '单列范围文档',
+        documentVersion: 1,
+        pageNumber: null,
+        headingPath: null,
+        columnRange: 'A-C',
+        chunkIndex: 1,
+      };
+      expect(formatCitationAnchorText(colOnly)).toBe('《单列范围文档》(v1) · 列 A-C');
+      expect(formatCitationAnchorText(colOnly)).not.toContain('切片 #');
+    });
   });
 });

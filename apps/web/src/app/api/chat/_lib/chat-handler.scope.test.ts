@@ -192,4 +192,61 @@ describe('chat-handler 工单 15 前置范围确认与零浪费额度门控', ()
     expect(response.status).toBe(400);
     expect(quotaSessionReserveMock).not.toHaveBeenCalled();
   });
+
+  it('genericAdviceMode=true 时跳过全部私库与 FAQ 检索并发送通用建议 scope_status', async () => {
+    const response = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '给我通用建议' }],
+        provider: 'xunfei',
+        conversationId: 'conv-generic-1',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        genericAdviceMode: true,
+      })
+    );
+
+    const frames = parseSseFrames(await response.text());
+    expect(response.status).toBe(200);
+    expect(policyHarness.deps.findCandidates).not.toHaveBeenCalled();
+    expect(scopeGateDeps.findKnowledgeBaseById).not.toHaveBeenCalled();
+    expect(frames[0]).toEqual({
+      type: 'scope_status',
+      skipped: true,
+      label: '通用建议（未引用私有知识库）',
+    });
+    expect(mockAdapterStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('scopeConfirmation 为 cancel 时返回 cancelled 路径并跳过额度预留', async () => {
+    // 先触发一次待确认以拿到 confirmationId
+    const firstRes = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '参考《最新政策库》里的补贴标准' }],
+        provider: 'xunfei',
+        conversationId: 'conv-cancel-1',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      })
+    );
+    const firstFrames = parseSseFrames(await firstRes.text());
+    const confirmFrame = firstFrames.find((f) => f.type === 'scope_confirmation_required');
+    expect(confirmFrame?.confirmationId).toBeTruthy();
+
+    const cancelRes = await handler(
+      postJson({
+        messages: [{ role: 'user', content: '参考《最新政策库》里的补贴标准' }],
+        provider: 'xunfei',
+        conversationId: 'conv-cancel-1',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        scopeConfirmation: {
+          confirmationId: confirmFrame?.confirmationId,
+          kind: confirmFrame?.kind,
+          action: 'cancel',
+          decisionToken: confirmFrame?.decisionToken,
+        },
+      })
+    );
+    const cancelFrames = parseSseFrames(await cancelRes.text());
+    expect(cancelRes.status).toBe(200);
+    expect(quotaSessionReserveMock).not.toHaveBeenCalled();
+    expect(cancelFrames[cancelFrames.length - 1]?.type).toBe('stream_end');
+  });
 });

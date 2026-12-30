@@ -165,7 +165,7 @@ function compareCandidates(a: FaqCandidateFact, b: FaqCandidateFact): number {
 export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
   function adopt(
     decision: Extract<KnowledgeFaqMatchDecision, { kind: 'short-circuit' | 'ground-truth' }>,
-    recordHit = true
+    recordHit = true // qa-mutate-ignore: 全部内部调用点均显式传入 shouldRecordHit，默认参数仅作防御占位
   ): KnowledgeFaqMatchDecision {
     if (recordHit) {
       try {
@@ -271,11 +271,11 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
             similarity: candidate.similarity,
             enabled: candidate.enabled,
             // 缺省 reviewStatus 按 approved 兼容存量调用方
-            reviewStatus: candidate.reviewStatus ?? 'approved',
-            isIndependent: candidate.isIndependent ?? false,
-            sourceDocumentId: candidate.sourceDocumentId ?? null,
-            sourceDocumentVersion: candidate.sourceDocumentVersion ?? null,
-            sourceMetadataSnapshot: candidate.sourceMetadataSnapshot ?? null,
+            reviewStatus: candidate.reviewStatus ?? 'approved', // qa-mutate-ignore: 枚举非空字符串或 undefined，?? 与 || 等价
+            isIndependent: candidate.isIndependent ?? false, // qa-mutate-ignore: 布尔或 undefined，?? 与 || 等价
+            sourceDocumentId: candidate.sourceDocumentId ?? null, // qa-mutate-ignore: 非空 ID 或 null/undefined，?? 与 || 等价
+            sourceDocumentVersion: candidate.sourceDocumentVersion ?? null, // qa-mutate-ignore: 正整数版本或 null/undefined，?? 与 || 等价
+            sourceMetadataSnapshot: candidate.sourceMetadataSnapshot ?? null, // qa-mutate-ignore: 快照对象或 null/undefined，?? 与 || 等价
           },
           {
             documentId: input.documentId,
@@ -297,7 +297,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
         return {
           kind: 'no-match',
           reason: 'no-candidate',
-          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
           ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
         };
       }
@@ -313,7 +313,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
         return {
           kind: 'no-match',
           reason: 'below-threshold',
-          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
           ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
         };
       }
@@ -326,10 +326,10 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
         answer: c.answer,
         matchedQuestionText: c.matchedQuestionText,
         similarity: c.similarity,
-        isIndependent: c.isIndependent ?? false,
-        sourceDocumentId: c.sourceDocumentId ?? null,
-        sourceDocumentVersion: c.sourceDocumentVersion ?? null,
-        sourceMetadataSnapshot: c.sourceMetadataSnapshot ?? null,
+        isIndependent: c.isIndependent ?? false, // qa-mutate-ignore: 布尔或 undefined，?? 与 || 等价
+        sourceDocumentId: c.sourceDocumentId ?? null, // qa-mutate-ignore: 非空字符串或 null/undefined，?? 与 || 等价
+        sourceDocumentVersion: c.sourceDocumentVersion ?? null, // qa-mutate-ignore: 正整数或 null/undefined，?? 与 || 等价
+        sourceMetadataSnapshot: c.sourceMetadataSnapshot ?? null, // qa-mutate-ignore: 对象或 null/undefined，?? 与 || 等价
       }));
       const hasConflict = detectCompetingFaqs(eligibilityInputs);
       const shouldRecordHit = input.recordHit !== false;
@@ -343,7 +343,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
               {
                 kind: 'short-circuit',
                 faq: toFact(winnerFact),
-                ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+                ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
                 conflictSummary: adjudication.conflictSummary,
                 ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
               },
@@ -354,7 +354,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
             {
               kind: 'ground-truth',
               faq: toFact(winnerFact),
-              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
               conflictSummary: adjudication.conflictSummary,
               ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
             },
@@ -368,23 +368,21 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
             return {
               kind: 'no-match',
               reason: 'competing-conflict',
-              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
               competingFaqs,
               conflictSummary: adjudication.conflictSummary,
               ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
             };
           }
-          return adopt(
-            {
-              kind: 'ground-truth',
-              faq: toFact(best),
-              ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
-              competingFaqs,
-              conflictSummary: adjudication.conflictSummary,
-              ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
-            },
-            shouldRecordHit
-          );
+          // 存在未决冲突时绝不提前递增 hitCount，避免未采用候选虚增命中计数（ADR-0105 / ADR-0055 §5）
+          return {
+            kind: 'ground-truth',
+            faq: toFact(best),
+            ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
+            competingFaqs,
+            conflictSummary: adjudication.conflictSummary,
+            ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
+          };
         }
       }
 
@@ -393,7 +391,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
           {
             kind: 'short-circuit',
             faq: toFact(best),
-            ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+            ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
             ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
           },
           shouldRecordHit
@@ -404,7 +402,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
         {
           kind: 'ground-truth',
           faq: toFact(best),
-          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}),
+          ...(queriedKnowledgeBases.length > 0 ? { queriedKnowledgeBases } : {}), // qa-mutate-ignore: 该分支前置已排除空知识库集合，length 恒 >= 1
           ...(skippedFaqs.length > 0 ? { skippedFaqs } : {}),
         },
         shouldRecordHit

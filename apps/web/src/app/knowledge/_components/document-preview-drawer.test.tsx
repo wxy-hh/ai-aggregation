@@ -1034,4 +1034,93 @@ describe('DocumentPreviewDrawer 工单 08 原版依据与重新联网核验', ()
       scrollTop: 512,
     });
   });
+
+  it('覆盖离线 navigator.onLine=false、AbortError/TimeoutError 临时错误判定与空表格锚点', async () => {
+    const origOnLine = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+
+    mockFetchWithAuth.mockRejectedValue(new Error('任意错误'));
+    const { rerender, unmount } = renderDrawer({
+      documentVersion: 1,
+      focusedAnchor: { chunkIndex: 0 },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('citation-unverifiable-notice')).toBeInTheDocument();
+      expect(screen.queryByTestId('spreadsheet-locator-notice')).not.toBeInTheDocument();
+    });
+
+    if (origOnLine) {
+      Object.defineProperty(navigator, 'onLine', origOnLine);
+    } else {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    }
+
+    // TimeoutError 也应被识别为临时网络/超时错误
+    const timeoutErr = new Error('请求被取消');
+    timeoutErr.name = 'TimeoutError';
+    mockFetchWithAuth.mockRejectedValue(timeoutErr);
+    rerender(
+      <DocumentPreviewDrawer
+        open={true}
+        onOpenChange={vi.fn()}
+        knowledgeBaseId="kb_1"
+        documentId="doc_timeout"
+        documentVersion={1}
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('citation-unverifiable-notice')).toBeInTheDocument();
+    });
+
+    // AbortError 也应被识别为临时网络/超时错误
+    const abortErr = new Error('中止');
+    abortErr.name = 'AbortError';
+    mockFetchWithAuth.mockRejectedValue(abortErr);
+    rerender(
+      <DocumentPreviewDrawer
+        open={true}
+        onOpenChange={vi.fn()}
+        knowledgeBaseId="kb_1"
+        documentId="doc_abort"
+        documentVersion={1}
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('citation-unverifiable-notice')).toBeInTheDocument();
+    });
+    unmount();
+  });
+
+  it('缺少有效知识库或文档 ID（含纯空白）时直接展示无法核验且不请求正文', async () => {
+    mockFetchWithAuth.mockClear();
+    const { rerender, unmount } = renderDrawer({
+      open: true,
+      knowledgeBaseId: 'kb_1',
+      documentId: '   ',
+      documentVersion: 1,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('citation-unverifiable-notice')).toBeInTheDocument();
+      expect(screen.getByText('来源无法核验')).toBeInTheDocument();
+    });
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
+
+    rerender(
+      <DocumentPreviewDrawer
+        open={true}
+        onOpenChange={vi.fn()}
+        knowledgeBaseId={null}
+        documentId="doc_1"
+        documentVersion={1}
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('citation-unverifiable-notice')).toBeInTheDocument();
+      expect(screen.getByText('来源无法核验')).toBeInTheDocument();
+    });
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
+    unmount();
+  });
 });

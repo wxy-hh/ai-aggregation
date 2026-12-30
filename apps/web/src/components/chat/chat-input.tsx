@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea'; // 多行文本输入框组
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'; // 弹出层组件（用于附件选择菜单）
 import { SessionToolsPanel } from './session-tools-panel';
 import { KnowledgeScopeBar } from './knowledge-scope-bar';
+import { KnowledgeScopePicker } from './knowledge-scope-picker';
 
 // ============ 导入状态管理 ============
 import { useChatStore, type Attachment } from '@/stores/chat-store';
@@ -1746,6 +1747,13 @@ export function ChatInput({
             {attachButton}
 
             {notifyFeishuButton}
+
+            {/* 选择知识库与文档范围入口（工单 15 / US-4 / ADR-0105） */}
+            <KnowledgeScopePicker
+              knowledgeScope={knowledgeScope}
+              onChange={setKnowledgeScope}
+              disabled={isLoading}
+            />
 
             {/* Agent 模式可用工具入口（ADR-0014 / 工单 02） */}
             {agentModeEnabled && (

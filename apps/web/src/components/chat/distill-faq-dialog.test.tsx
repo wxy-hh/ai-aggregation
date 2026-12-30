@@ -554,4 +554,150 @@ describe('DistillFaqDialog 组件交互 (工单 24 / ADR-0107)', () => {
       expect(screen.getByTestId('deposit-status-badge')).toHaveTextContent('已可检索');
     });
   });
+
+  it('断言 8: 兼容 { knowledgeBases: [] } 列表响应、无 missingTopics 的部分有据请求及空提炼字段回退原文', async () => {
+    let capturedDistillBody: Record<string, unknown> | null = null;
+    const partialNoTopicsMsg: Message = {
+      ...baseMessage,
+      id: 'msg_gap_no_topics',
+      evidenceGap: { partial: true, missingSummary: '' },
+    };
+
+    mockFetchWithAuth.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { knowledgeBases: [{ id: 'kb_nested', name: '嵌套结构知识库' }] },
+          }),
+        };
+      }
+      if (url === '/api/chat/distill-faq') {
+        capturedDistillBody = JSON.parse(String(init?.body ?? '{}'));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              question: '',
+              answer: '',
+              similarQuestions: [],
+              isFallback: false,
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 201, json: async () => ({ success: true, data: { id: 'faq_x' } }) };
+    });
+
+    render(
+      <DistillFaqDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        userQuery="原始提问文本"
+        aiResponse="原始回答文本"
+        sourceMessage={partialNoTopicsMsg}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('draft-review-summary')).toHaveTextContent('嵌套结构知识库');
+    });
+    expect(capturedDistillBody).toMatchObject({
+      evidenceGap: { partial: true },
+    });
+    expect(capturedDistillBody).not.toHaveProperty('missingTopics');
+    expect(screen.queryByTestId('distill-fallback-reference')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('原始提问文本')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('原始回答文本')).toBeInTheDocument();
+  });
+
+  it('断言 9: isFallback=true 且 fallbackReferenceOnly=false 时仍按仅对照处理并清空相似问', async () => {
+    mockFetchWithAuth.mockImplementation(async (url: string) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ id: 'kb_1', name: '财务知识库' }] }),
+        };
+      }
+      if (url === '/api/chat/distill-faq') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              question: '降级问题',
+              answer: '降级答案',
+              similarQuestions: ['不应保留的相似问'],
+              isFallback: true,
+              fallbackReferenceOnly: false,
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ success: false }) };
+    });
+
+    render(
+      <DistillFaqDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        userQuery="原始问"
+        aiResponse="原始答"
+        sourceMessage={baseMessage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('distill-fallback-reference')).toBeInTheDocument();
+    });
+    expect(screen.queryAllByTestId('similar-question-badge')).toHaveLength(0);
+  });
+
+  it('断言 10: isFallback=false 且 similarQuestions 缺省时不崩溃且显示为空列表', async () => {
+    mockFetchWithAuth.mockImplementation(async (url: string) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: [{ id: 'kb_1', name: '财务知识库' }] }),
+        };
+      }
+      if (url === '/api/chat/distill-faq') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              question: '标准问题',
+              answer: '标准答案',
+              isFallback: false,
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ success: false }) };
+    });
+
+    render(
+      <DistillFaqDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        userQuery="原始问"
+        aiResponse="原始答"
+        sourceMessage={baseMessage}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('标准问题')).toBeInTheDocument();
+    });
+    expect(screen.queryAllByTestId('similar-question-badge')).toHaveLength(0);
+  });
 });

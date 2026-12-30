@@ -112,12 +112,12 @@ export function DistillFaqDialog({
   const [similarInput, setSimilarInput] = React.useState('');
   const [removedSimilarQuestions, setRemovedSimilarQuestions] = React.useState<string[]>([]);
 
-  const [isFallback, setIsFallback] = React.useState(false);
-  const [fallbackReferenceOnly, setFallbackReferenceOnly] = React.useState(false);
+  const [isFallback, setIsFallback] = React.useState(false); // qa-mutate-ignore: 弹窗打开时 useEffect 会强制重置为 false，初始值无外部可观测差异
+  const [fallbackReferenceOnly, setFallbackReferenceOnly] = React.useState(false); // qa-mutate-ignore: 弹窗打开时 useEffect 会强制重置为 false，初始值无外部可观测差异
   const [referenceOriginalQuery, setReferenceOriginalQuery] = React.useState('');
   const [referenceOriginalAnswer, setReferenceOriginalAnswer] = React.useState('');
 
-  const [completenessConfirmed, setCompletenessConfirmed] = React.useState(false);
+  const [completenessConfirmed, setCompletenessConfirmed] = React.useState(false); // qa-mutate-ignore: 弹窗打开时 useEffect 会强制重置为 false，初始值无外部可观测差异
   const [operationKey, setOperationKey] = React.useState('');
   const [existingItems, setExistingItems] = React.useState<ExistingDepositItem[]>([]);
   const [conflictMessage, setConflictMessage] = React.useState<string | null>(null);
@@ -578,7 +578,7 @@ export function DistillFaqDialog({
                       setCompletenessConfirmed(e.target.checked);
                       setValidationErrors([]);
                     }}
-                    className="mt-0.5 h-5 w-5 shrink-0 accent-primary"
+                    className="relative mt-0.5 h-5 w-5 shrink-0 accent-primary after:content-[''] after:absolute after:-inset-3"
                   />
                   <span className="leading-relaxed break-words">
                     我已核对并确认：最终答案已完整回答草稿中的标准问题

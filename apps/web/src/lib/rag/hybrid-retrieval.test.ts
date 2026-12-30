@@ -1450,4 +1450,136 @@ describe('TC06 词法路降级与空查询', () => {
     expect(enhanced.supplementedChunks?.map((c) => c.documentId)).toContain('doc-refund');
     expect(enhanced.subTargetCoverage?.items.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('表格定位元数据透传与非对象数组元数据容错', async () => {
+    const tableChunk: DocumentChunkDenseMatch = {
+      id: 'chk-table',
+      documentId: 'doc-table',
+      documentName: 'budget.xlsx',
+      knowledgeBaseId: 'kb1',
+      userId: 'u1',
+      documentVersion: 1,
+      chunkIndex: 0,
+      content: '预算表汇总数据',
+      contentSegmented: '预算 表 汇总 数据',
+      headingPath: null,
+      pageNumber: null,
+      tokenCount: 10,
+      metadata: {
+        sheetName: ' 2026预算 ',
+        rowRange: '2-20',
+        columnRange: 'A-H',
+      },
+      createdAt: new Date(),
+      similarity: 0.9,
+    };
+    const arrayMetaChunk: DocumentChunkDenseMatch = {
+      ...tableChunk,
+      id: 'chk-arr',
+      documentId: 'doc-arr',
+      metadata: ['invalid-array-meta'] as unknown as Record<string, unknown>,
+      similarity: 0.8,
+    };
+
+    const result = await hybridRetrieval(
+      {
+        userId: 'u1',
+        knowledgeBaseId: 'kb1',
+        query: '预算表',
+        enableRerank: false,
+      },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async () => [tableChunk, arrayMetaChunk],
+        searchLexicalFn: async () => [],
+      }
+    );
+
+    const firstAnchor = result.chunks.find((c) => c.chunkId === 'chk-table')?.citationAnchor;
+    expect(firstAnchor?.sheetName).toBe('2026预算');
+    expect(firstAnchor?.rowRange).toBe('2-20');
+    expect(firstAnchor?.columnRange).toBe('A-H');
+
+    const secondAnchor = result.chunks.find((c) => c.chunkId === 'chk-arr')?.citationAnchor;
+    expect(secondAnchor?.sheetName).toBeUndefined();
+    expect(secondAnchor?.rowRange).toBeUndefined();
+    expect(secondAnchor?.columnRange).toBeUndefined();
+
+    // 原始字符串 metadata 也不应崩溃或误读表格定位
+    const strRes = await hybridRetrieval(
+      { userId: 'u1', knowledgeBaseId: 'kb1', query: '预算表', enableRerank: false },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async () => [
+          { ...tableChunk, id: 'chk-str', metadata: 'raw-string-meta' as unknown as Record<string, unknown> },
+        ],
+        searchLexicalFn: async () => [],
+      }
+    );
+    expect(strRes.chunks[0]?.citationAnchor.sheetName).toBeUndefined();
+
+    // null metadata 也不应触发属性读取异常
+    const nullRes = await hybridRetrieval(
+      { userId: 'u1', knowledgeBaseId: 'kb1', query: '预算表', enableRerank: false },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async () => [
+          { ...tableChunk, id: 'chk-null', metadata: null as unknown as Record<string, unknown> },
+        ],
+        searchLexicalFn: async () => [],
+      }
+    );
+    expect(nullRes.chunks[0]?.citationAnchor.sheetName).toBeUndefined();
+  });
+
+  it('过滤对象仅含 undefined/null 键时传下游 filter 为 undefined；混合有效键时剔除空值键', async () => {
+    const denseCapture: Array<unknown> = [];
+    const lexicalCapture: Array<unknown> = [];
+
+    await hybridRetrieval(
+      {
+        userId: 'u1',
+        knowledgeBaseId: 'kb1',
+        query: '测试全空过滤',
+        explicitFilter: { tags: undefined, year: null } as unknown as Parameters<typeof hybridRetrieval>[0]['explicitFilter'],
+        enableRerank: false,
+      },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async (opts) => {
+          denseCapture.push(opts.filter);
+          return [];
+        },
+        searchLexicalFn: async (opts) => {
+          lexicalCapture.push(opts.filter);
+          return [];
+        },
+      }
+    );
+    expect(denseCapture[0]).toBeUndefined();
+    expect(lexicalCapture[0]).toBeUndefined();
+
+    await hybridRetrieval(
+      {
+        userId: 'u1',
+        knowledgeBaseId: 'kb1',
+        query: '测试混合过滤',
+        explicitFilter: { year: 2026, extra: null } as unknown as Parameters<typeof hybridRetrieval>[0]['explicitFilter'],
+        enableRerank: false,
+      },
+      {
+        embedQueryFn: async () => new Array(1024).fill(0),
+        searchDenseFn: async (opts) => {
+          denseCapture.push(opts.filter);
+          return [];
+        },
+        searchLexicalFn: async (opts) => {
+          lexicalCapture.push(opts.filter);
+          return [];
+        },
+      }
+    );
+    expect(denseCapture[1]).toStrictEqual({ year: 2026 });
+    expect(lexicalCapture[1]).toStrictEqual({ year: 2026 });
+  });
 });

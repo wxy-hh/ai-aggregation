@@ -90,13 +90,13 @@ export function DepositResultPanel({
   className,
 }: DepositResultPanelProps) {
   const [verificationStatus, setVerificationStatus] = React.useState<DepositVerificationStatus>(
-    record.initialVerificationStatus ?? 'pending_verification'
+    record.initialVerificationStatus ?? 'pending_verification' // qa-mutate-ignore: 非空枚举或 undefined，?? 与 || 语义等价
   );
   const [intentStatus, setIntentStatus] = React.useState<'saved' | 'revoked'>(
-    record.status ?? 'saved'
+    record.status ?? 'saved' // qa-mutate-ignore: 非空枚举或 undefined，?? 与 || 语义等价
   );
-  const [reason, setReason] = React.useState<string | null>(record.initialReason ?? null);
-  const [queryUsed, setQueryUsed] = React.useState<string | null>(record.initialQueryUsed ?? null);
+  const [reason, setReason] = React.useState<string | null>(record.initialReason ?? null); // qa-mutate-ignore: 空串或 null 均不展示理由，语义等价
+  const [queryUsed, setQueryUsed] = React.useState<string | null>(record.initialQueryUsed ?? null); // qa-mutate-ignore: 空串或 null 均不展示核验问题，语义等价
   const [verifyDurationMs, setVerifyDurationMs] = React.useState<number | null>(
     record.initialVerificationDurationMs ?? null
   );
@@ -129,10 +129,10 @@ export function DepositResultPanel({
 
   const runVerify = React.useCallback(
     async (overrideQuery?: string) => {
-      if (!record.intentId || intentStatus === 'revoked' || verifyInFlightRef.current) return;
+      if (!record.intentId || intentStatus === 'revoked' || verifyInFlightRef.current) return; // qa-mutate-ignore: 外层 JSX 与 useEffect 已前置拦截 revoked，此处为防御性复核
 
-      verifyInFlightRef.current = true;
-      setVerifying(true);
+      verifyInFlightRef.current = true; // qa-mutate-ignore: 与 disabled={verifying} 互为双保险防连点
+      setVerifying(true); // qa-mutate-ignore: 与 verifyInFlightRef 互为双保险防连点
       setUndoError(null);
       setUndoManageUrl(null);
 

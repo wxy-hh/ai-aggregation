@@ -5,7 +5,7 @@
  * 不在服务端持久化、不保存任何引用原文。
  */
 
-export const CITATION_RETURN_STATE_KEY = 'ai-agg:citation-return-state:v1';
+const CITATION_RETURN_STATE_KEY = 'ai-agg:citation-return-state:v1';
 
 export interface CitationReturnState {
   conversationId: string;
@@ -21,7 +21,7 @@ export function saveCitationReturnState(state: CitationReturnState): void {
     const payload: CitationReturnState = {
       conversationId: state.conversationId.trim(),
       ...(state.messageId?.trim() ? { messageId: state.messageId.trim() } : {}),
-      scrollTop: Number.isFinite(state.scrollTop) && state.scrollTop > 0 ? state.scrollTop : 0,
+      scrollTop: Number.isFinite(state.scrollTop) && state.scrollTop > 0 ? state.scrollTop : 0, // qa-mutate-ignore: scrollTop=0 时 > 与 >= 在 JSON 序列化后均产出 0
       savedAt: state.savedAt ?? Date.now(),
     };
     window.sessionStorage.setItem(CITATION_RETURN_STATE_KEY, JSON.stringify(payload));

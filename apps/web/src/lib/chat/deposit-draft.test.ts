@@ -307,4 +307,103 @@ describe('deposit-draft 领域规则 (工单 24)', () => {
       ).toBe(true);
     });
   });
+
+  describe('来源约束去重与空消息边界', () => {
+    it('空消息返回 hasBoundSources=false 且 mode=no_kb', () => {
+      const res = deriveMessageDraftRestrictions(null);
+      expect(res.provenance.mode).toBe('no_kb');
+      expect(res.provenance.hasBoundSources).toBe(false);
+      expect(res.provenance.sources).toEqual([]);
+      expect(res.provenance.faqIds).toEqual([]);
+    });
+
+    it('同一来源补齐缺失的 documentName 且已有字段不被后续同键条目覆盖；documentVersion=0 与缺省不碰撞', () => {
+      const msg: Message = {
+        id: 'm-dedup',
+        role: 'assistant',
+        content: '综合答案',
+        deliveryState: 'complete',
+        sourceProof: {
+          messageId: 'm-dedup',
+          mode: 'kb_grounded',
+          sources: [
+            { documentId: 'doc-x', documentVersion: 0 },
+            { documentId: 'doc-x' },
+            { knowledgeBaseId: 'kb-1', documentId: 'doc-x', documentVersion: 2 },
+          ],
+          faqIds: [],
+          token: 'sig_x',
+        },
+        citations: {
+          1: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-x',
+            documentName: '首份文档名',
+            documentVersion: 2,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '',
+          },
+          2: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-x',
+            documentName: '不应覆盖的新名',
+            documentVersion: 2,
+            chunkIndex: 1,
+            pageNumber: 1,
+            headingPath: '',
+          },
+        },
+      };
+
+      const res = deriveMessageDraftRestrictions(msg);
+      const docXNoKb = res.provenance.sources.filter((s) => s.documentId === 'doc-x' && !s.knowledgeBaseId);
+      // documentVersion=0 与 undefined 各自保留，不得因 || 碰撞为一条
+      expect(docXNoKb).toHaveLength(2);
+      expect(docXNoKb.some((s) => s.documentVersion === 0)).toBe(true);
+      expect(docXNoKb.some((s) => s.documentVersion === undefined)).toBe(true);
+
+      const v2 = res.provenance.sources.find((s) => s.documentVersion === 2 && s.knowledgeBaseId === 'kb-1');
+      expect(v2?.documentName).toBe('首份文档名');
+      expect(v2?.knowledgeBaseId).toBe('kb-1');
+    });
+
+    it('citations 跳过空项与缺失 documentId，且 documentVersion<=0 归一化为 undefined', () => {
+      const msg: Message = {
+        id: 'm-cite-edge',
+        role: 'assistant',
+        content: '回答',
+        deliveryState: 'complete',
+        citations: {
+          1: null as unknown as NonNullable<Message['citations']>[number],
+          2: {
+            knowledgeBaseId: 'kb-1',
+            documentId: '',
+            documentName: '空ID',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '',
+          },
+          3: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-v0',
+            documentName: '零版本',
+            documentVersion: 0,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: '',
+          },
+        },
+      };
+      const res = deriveMessageDraftRestrictions(msg);
+      expect(res.provenance.sources).toEqual([
+        {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-v0',
+          documentName: '零版本',
+        },
+      ]);
+    });
+  });
 });

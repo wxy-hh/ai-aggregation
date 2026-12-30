@@ -543,4 +543,125 @@ describe('TC03 决策矩阵 · 选库、仲裁、计数与降级', () => {
     }
     expect(unresolvedInc).not.toHaveBeenCalled();
   });
+
+  it('过滤跨用户与非允许库候选；缺省 isIndependent 且绑定来源文档时按非独立 FAQ 匹配', async () => {
+    const inc = vi.fn(async () => {});
+    const { policy } = createHarness({
+      findCandidates: vi.fn(async () => [
+        // 跨用户但库与来源文档相同 -> 必须跳过
+        candidate({
+          faqId: 'faq-wrong-user',
+          userId: 'other-user',
+          similarity: 0.99,
+          sourceDocumentId: 'doc-1',
+          sourceDocumentVersion: 1,
+        }),
+        // 用户与来源文档相同但非允许库 -> 必须跳过
+        candidate({
+          faqId: 'faq-wrong-kb',
+          knowledgeBaseId: 'kb-forbidden',
+          similarity: 0.98,
+          sourceDocumentId: 'doc-1',
+          sourceDocumentVersion: 1,
+        }),
+        // 缺省 isIndependent 且带来源文档 -> 必须匹配 documentId
+        candidate({
+          faqId: 'faq-bound-default',
+          similarity: 0.95,
+          isIndependent: undefined,
+          sourceDocumentId: 'doc-1',
+          sourceDocumentVersion: 1,
+        }),
+      ]),
+      incrementHitCount: inc,
+    });
+
+    const decision = await policy.match({
+      ...directFacts(),
+      documentId: 'doc-1',
+      documentVersion: 1,
+    });
+    expect(decision).toMatchObject({
+      kind: 'short-circuit',
+      faq: { faqId: 'faq-bound-default' },
+    });
+    expect(inc).toHaveBeenCalledTimes(1);
+    expect(inc).toHaveBeenCalledWith('faq-bound-default');
+
+    // 无候选且无被跳过 FAQ 时，返回对象不应包含 skippedFaqs 字段
+    const { policy: emptyPolicy } = createHarness({
+      findActiveKnowledgeBases: vi.fn(async () => [KB_A]),
+      findCandidates: vi.fn(async () => []),
+    });
+    const emptyDecision = await emptyPolicy.match(directFacts());
+    expect(emptyDecision.kind).toBe('no-match');
+    expect('skippedFaqs' in emptyDecision).toBe(false);
+    expect('queriedKnowledgeBases' in emptyDecision).toBe(true);
+
+    // 全部候选低于阈值且无被跳过 FAQ 时，below-threshold 返回对象不应包含 skippedFaqs 键
+    const { policy: belowPolicy } = createHarness({
+      findActiveKnowledgeBases: vi.fn(async () => [KB_A]),
+      findCandidates: vi.fn(async () => [candidate({ faqId: 'faq-low', similarity: 0.4 })]),
+    });
+    const belowDecision = await belowPolicy.match(directFacts());
+    expect(belowDecision.kind).toBe('no-match');
+    if (belowDecision.kind === 'no-match') {
+      expect(belowDecision.reason).toBe('below-threshold');
+    }
+    expect('skippedFaqs' in belowDecision).toBe(false);
+  });
+
+  it('F4: 口径注入形态（默认未关闭 recordHit）遇未决冲突时绝不递增 hitCount，且按需附带 skippedFaqs', async () => {
+    const incNoSkipped = vi.fn(async () => {});
+    const { policy: policyNoSkipped } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-7d', question: '退款期限？', answer: '7 天内', similarity: 0.96 }),
+        candidate({ faqId: 'faq-14d', question: '退款期限？', answer: '14 天内', similarity: 0.94 }),
+      ]),
+      incrementHitCount: incNoSkipped,
+    });
+
+    const decisionNoSkipped = await policyNoSkipped.match(injectionFacts());
+    expect(decisionNoSkipped.kind).toBe('ground-truth');
+    if (decisionNoSkipped.kind === 'ground-truth') {
+      expect(decisionNoSkipped.faq.faqId).toBe('faq-7d');
+      expect(decisionNoSkipped.competingFaqs?.map((f) => f.faqId)).toEqual(['faq-7d', 'faq-14d']);
+      expect(decisionNoSkipped.conflictSummary?.status).toBe('unresolved');
+      expect('skippedFaqs' in decisionNoSkipped).toBe(false);
+    }
+    expect(incNoSkipped).not.toHaveBeenCalled();
+
+    const incWithSkipped = vi.fn(async () => {});
+    const { policy: policyWithSkipped } = createHarness({
+      findCandidates: vi.fn(async () => [
+        candidate({ faqId: 'faq-7d', question: '退款期限？', answer: '7 天内', similarity: 0.96 }),
+        candidate({ faqId: 'faq-14d', question: '退款期限？', answer: '14 天内', similarity: 0.94 }),
+        candidate({ faqId: 'faq-disabled', question: '退款期限？', answer: '已停用', similarity: 0.99, enabled: false }),
+      ]),
+      incrementHitCount: incWithSkipped,
+    });
+
+    const decisionWithSkipped = await policyWithSkipped.match(injectionFacts());
+    expect(decisionWithSkipped.kind).toBe('ground-truth');
+    if (decisionWithSkipped.kind === 'ground-truth') {
+      expect(decisionWithSkipped.skippedFaqs).toHaveLength(1);
+    }
+    expect(incWithSkipped).not.toHaveBeenCalled();
+
+    // 非冲突单命中路径下显式传 recordHit: false 时同样不得递增 hitCount（杀 line 335 false->true 变异）
+    const incDisabled = vi.fn(async () => {});
+    const { policy: policySingle } = createHarness({
+      findCandidates: vi.fn(async () => [candidate({ faqId: 'faq-single', similarity: 0.96 })]),
+      incrementHitCount: incDisabled,
+    });
+    const noHitDecision = await policySingle.match({
+      ...directFacts(),
+      recordHit: false,
+    });
+    expect(noHitDecision).toMatchObject({
+      kind: 'short-circuit',
+      faq: { faqId: 'faq-single' },
+    });
+    expect(incDisabled).not.toHaveBeenCalled();
+  });
 });

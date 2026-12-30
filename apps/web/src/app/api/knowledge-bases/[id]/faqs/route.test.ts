@@ -266,4 +266,60 @@ describe('POST /api/knowledge-bases/[id]/faqs 确认入库契约（工单 23）'
     expect(mocks.insertFaq).toHaveBeenCalledTimes(1);
     expect(mocks.depositFaq).not.toHaveBeenCalled();
   });
+
+  it('仅传 saveMode 也触发确认入库路径，且冲突响应 success 严格为 false', async () => {
+    mocks.depositFaq.mockRejectedValueOnce(new FaqDepositConflictError('冲突'));
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/faqs', {
+        method: 'POST',
+        body: JSON.stringify({ question: 'Q', answer: 'A', saveMode: 'save_as_new' }),
+      }),
+      ctx
+    );
+    expect(res.status).toBe(409);
+    const json = await res.json();
+    expect(json.success).toBe(false);
+    expect(mocks.depositFaq).toHaveBeenCalledTimes(1);
+    expect(mocks.insertFaq).not.toHaveBeenCalled();
+
+    // 非对象请求体（null）不应误入确认入库路径，直接返回 400
+    mocks.depositFaq.mockClear();
+    const nullRes = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/faqs', {
+        method: 'POST',
+        body: 'null',
+      }),
+      ctx
+    );
+    expect(nullRes.status).toBe(400);
+    expect(mocks.depositFaq).not.toHaveBeenCalled();
+
+    // 仅传 operationKey（无 saveMode 等其他字段）也必须走确认入库路径
+    mocks.depositFaq.mockResolvedValueOnce({
+      outcome: 'saved',
+      deduplicated: false,
+      faq: { id: 'faq_op_only', question: 'Q', answer: 'A', editRevision: 1 },
+      depositIntent: {
+        id: 'kdi_op_only',
+        operationKey: 'op_only_key',
+        status: 'saved',
+        verificationStatus: 'pending_verification',
+        verificationLabel: '已保存，等待验证',
+        deduplicated: false,
+        initialEditRevision: 1,
+        targetFaqId: 'faq_op_only',
+        knowledgeBaseId: 'kb_1',
+      },
+    });
+    const opOnlyRes = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/faqs', {
+        method: 'POST',
+        body: JSON.stringify({ question: 'Q', answer: 'A', operationKey: 'op_only_key' }),
+      }),
+      ctx
+    );
+    expect(opOnlyRes.status).toBe(201);
+    expect(mocks.depositFaq).toHaveBeenCalledTimes(1);
+    expect(mocks.insertFaq).not.toHaveBeenCalled();
+  });
 });

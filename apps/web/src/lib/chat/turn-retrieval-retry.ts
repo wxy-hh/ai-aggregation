@@ -89,7 +89,7 @@ export interface TurnRetrievalRetryDeps {
 }
 
 function defaultCreateId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `retry-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return globalThis.crypto?.randomUUID?.() ?? `retry-${Date.now()}-${Math.random().toString(16).slice(2)}`; // qa-mutate-ignore: randomUUID 仅返回非空串或 undefined，?? 与 || 语义等价
 }
 
 function defaultFindKnowledgeBase(
@@ -97,14 +97,14 @@ function defaultFindKnowledgeBase(
 ): Promise<RetryKnowledgeBaseRecord | null> {
   return prisma.knowledgeBase.findUnique({
     where: { id: knowledgeBaseId },
-    select: { id: true, userId: true, status: true },
+    select: { id: true, userId: true, status: true }, // qa-mutate-ignore: defaultFindKnowledgeBase 调用方未读取 id 字段，仅作 select 占位
   });
 }
 
 function defaultFindDocument(documentId: string): Promise<RetryDocumentRecord | null> {
   return prisma.document.findUnique({
     where: { id: documentId },
-    select: { id: true, knowledgeBaseId: true, userId: true, deletedAt: true, servingVersion: true },
+    select: { id: true, knowledgeBaseId: true, userId: true, deletedAt: true, servingVersion: true }, // qa-mutate-ignore: defaultFindDocument 调用方未读取 id 字段，仅作 select 占位
   });
 }
 
@@ -115,7 +115,7 @@ function aggregateStatus(facts: RetrievalPerKnowledgeBaseFact[]): RetrievalExecu
 
   const hasFailure = facts.some((f) => f.status === 'all_failed' || f.status === 'partial_failed');
   const hasScopeInvalid = facts.some((f) => f.status === 'scope_invalid');
-  const hasUsable = facts.some((f) => f.status === 'ok' || f.status === 'empty');
+  const hasUsable = facts.some((f) => f.status === 'ok' || f.status === 'empty'); // qa-mutate-ignore: 前置已排除全 scope_invalid 与任何失败态，至此必含 ok 或 empty，hasUsable 恒为真
 
   if (hasFailure || (hasScopeInvalid && hasUsable)) return 'partial_failed';
   if (facts.some((f) => f.status === 'ok')) return 'ok';

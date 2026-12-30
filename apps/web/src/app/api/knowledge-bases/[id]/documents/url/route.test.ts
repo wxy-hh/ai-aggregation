@@ -587,4 +587,62 @@ describe('POST /api/knowledge-bases/[id]/documents/url (TC04: 外链批量录入
     });
     expect(mocks.docCreate).toHaveBeenCalledTimes(1);
   });
+
+  it('已存在文档的投递意图版本与当前文档版本不一致时忽略旧意图状态且 isFatal 缺省为 false', async () => {
+    mocks.docCount.mockResolvedValue(5);
+    const existingDoc = {
+      id: 'doc_ver_mismatch',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: 'example.com/ver',
+      storageKey: 'docs/user_1/url-ver/v2/content.md',
+      status: 'ready',
+      version: 2,
+      sourceType: 'url',
+      sourceUrl: 'https://example.com/ver',
+    };
+    mocks.docFindFirst.mockImplementation(async ({ where }: any) => {
+      if (where.sourceUrl === 'https://example.com/ver') return existingDoc;
+      return null;
+    });
+    mocks.dispatchFindLatestByDocIds.mockResolvedValue(
+      new Map([
+        ['doc_ver_mismatch', { documentId: 'doc_ver_mismatch', documentVersion: 1, deliveryStage: 'processing' }],
+      ])
+    );
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+        method: 'POST',
+        body: JSON.stringify({ urls: ['https://example.com/ver'] }),
+      }),
+      routeContext
+    );
+    expect(res.status).toBe(202);
+    const json = await res.json();
+    // 版本不匹配的旧意图在 enrichDocument 中被忽略，文档视图保持 ready/searchable/isFatal=false
+    expect(json.data.items[0].status).toBe('reused');
+    expect(json.data.documents[0]).toMatchObject({
+      deliveryStage: 'ready',
+      searchable: true,
+      isFatal: false,
+    });
+
+    // intent.documentVersion 缺省（null/undefined）时仍应采纳该意图状态
+    mocks.dispatchFindLatestByDocIds.mockResolvedValue(
+      new Map([
+        ['doc_ver_mismatch', { documentId: 'doc_ver_mismatch', documentVersion: null, deliveryStage: 'processing' }],
+      ])
+    );
+    const nullVerRes = await POST(
+      new NextRequest('http://localhost:3000/api/knowledge-bases/kb_1/documents/url', {
+        method: 'POST',
+        body: JSON.stringify({ urls: ['https://example.com/ver'] }),
+      }),
+      routeContext
+    );
+    expect(nullVerRes.status).toBe(202);
+    const nullVerJson = await nullVerRes.json();
+    expect(nullVerJson.data.documents[0].deliveryStage).toBe('processing');
+  });
 });

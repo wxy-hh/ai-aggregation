@@ -360,5 +360,47 @@ describe('GET & DELETE /api/knowledge-bases/[id]/documents/[docId] (单文档状
       expect(mocks.segmentForIndex).toHaveBeenCalledTimes(0);
       expect(mocks.embedTexts).toHaveBeenCalledTimes(0);
     });
+
+    it('失效删除原语返回空 reclaimTaskIds 时不调用 drainStorageReclaimTasks', async () => {
+      mocks.enableInvalidationTx = true;
+      mocks.deleteDocInvalidation.mockResolvedValueOnce({
+        documentId: 'doc_empty_reclaim',
+        documentName: '空回收文档.md',
+        knowledgeBaseId: 'kb_1',
+        sourceType: 'file',
+        storageKey: 'docs/user_1/doc_empty_reclaim/v1/a.md',
+        metadata: {},
+        reclaimTaskCount: 0,
+        reclaimTaskIds: [],
+        invalidatedDependencyCount: 0,
+      });
+
+      const res = await DELETE(
+        new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_empty_reclaim', {
+          method: 'DELETE',
+        }),
+        { params: Promise.resolve({ id: 'kb_1', docId: 'doc_empty_reclaim' }) }
+      );
+      expect(res.status).toBe(200);
+      expect(mocks.drainReclaimTasks).not.toHaveBeenCalled();
+    });
+
+    it('PATCH 遇到普通 Error 或非 Error 异常均返回 500 而不误判为 404', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce(existingDoc);
+      mocks.updateMetaInPlace.mockRejectedValueOnce(new Error('数据库连接断开'));
+      const errRes = await PATCH(
+        new NextRequest(patchUrl, { method: 'PATCH', body: JSON.stringify({ tags: ['t1'] }) }),
+        routeContext
+      );
+      expect(errRes.status).toBe(500);
+
+      mocks.docFindFirst.mockResolvedValueOnce(existingDoc);
+      mocks.updateMetaInPlace.mockRejectedValueOnce('non-error-string');
+      const strRes = await PATCH(
+        new NextRequest(patchUrl, { method: 'PATCH', body: JSON.stringify({ tags: ['t2'] }) }),
+        routeContext
+      );
+      expect(strRes.status).toBe(500);
+    });
   });
 });

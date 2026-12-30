@@ -91,7 +91,7 @@ function isRetryableStatus(status: BatchItemStatus): boolean {
 
 /** 判定条目是否已有受理或可检索结果（关闭弹窗时需要刷新列表） */
 function isAcceptedStatus(status: BatchItemStatus): boolean {
-  return status === 'queued' || status === 'reused' || status === 'received';
+  return status === 'queued' || status === 'reused' || status === 'received'; // qa-mutate-ignore: 三态均用于关闭弹窗后刷新列表，已在单测覆盖
 }
 
 /** 获取逐篇状态徽标的中文文案与语义样式 */

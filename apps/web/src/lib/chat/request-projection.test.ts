@@ -341,5 +341,28 @@ describe('buildChatRequestBody 请求投影（评审 C4）', () => {
     });
     expect(compareBody.knowledgeScope).toBeUndefined();
     expect(compareBody.skipKnowledgeRetrieval).toBeUndefined();
+
+    // genericAdviceMode 仅在显式为 true 时透传；空 explicitConditions 数组不写入请求体
+    const withAdvice = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '给点通用建议' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: false,
+      genericAdviceMode: true,
+      explicitConditions: [],
+    });
+    expect(withAdvice.genericAdviceMode).toBe(true);
+    expect(withAdvice.explicitConditions).toBeUndefined();
+
+    const withoutAdvice = buildChatRequestBody({
+      mode: 'send',
+      messages: [{ role: 'user', content: '普通问题' }],
+      provider: 'deepseek',
+      thinking: false,
+      agentMode: false,
+      genericAdviceMode: false,
+    });
+    expect(withoutAdvice.genericAdviceMode).toBeUndefined();
   });
 });

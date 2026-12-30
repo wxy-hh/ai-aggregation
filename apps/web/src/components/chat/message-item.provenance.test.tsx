@@ -5,12 +5,92 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { MessageItem } from './message-item';
 import type { Message } from '@/stores/chat-store';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+}));
+
+vi.mock('./distill-faq-dialog', () => ({
+  DistillFaqDialog: ({ onDepositSaved }: { onDepositSaved?: (record: Record<string, unknown>) => void }) => (
+    <div data-testid="mock-distill-dialog">
+      <button
+        type="button"
+        data-testid="mock-distill-save-1"
+        onClick={() =>
+          onDepositSaved?.({
+            intentId: 'int-msg-1',
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '库A',
+            assetKind: 'faq',
+            title: '标题1',
+            targetFaqId: 'faq-1',
+            status: 'saved',
+          })
+        }
+      >
+        保存1
+      </button>
+      <button
+        type="button"
+        data-testid="mock-distill-save-1-update"
+        onClick={() =>
+          onDepositSaved?.({
+            intentId: 'int-msg-1',
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '库A',
+            assetKind: 'faq',
+            title: '标题1-更新',
+            targetFaqId: 'faq-1',
+            status: 'saved',
+          })
+        }
+      >
+        更新1
+      </button>
+      <button
+        type="button"
+        data-testid="mock-distill-save-2"
+        onClick={() =>
+          onDepositSaved?.({
+            intentId: 'int-msg-2',
+            knowledgeBaseId: 'kb-1',
+            knowledgeBaseName: '库A',
+            assetKind: 'faq',
+            title: '标题2',
+            targetFaqId: 'faq-2',
+            status: 'saved',
+          })
+        }
+      >
+        保存2
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock('./deposit-result-panel', () => ({
+  DepositResultPanel: ({
+    record,
+    onRecordChange,
+  }: {
+    record: { intentId: string; title?: string; status?: string };
+    onRecordChange?: (next: Record<string, unknown>) => void;
+  }) => (
+    <div data-testid={`mock-deposit-panel-${record.intentId}`}>
+      <span>{record.title}</span>
+      <span>{record.status ?? 'saved'}</span>
+      <button
+        type="button"
+        data-testid={`mock-deposit-revoke-${record.intentId}`}
+        onClick={() => onRecordChange?.({ ...record, status: 'revoked' })}
+      >
+        撤销
+      </button>
+    </div>
+  ),
 }));
 
 describe('MessageItem 来源核验状态', () => {
@@ -121,5 +201,37 @@ describe('MessageItem 来源核验状态', () => {
     expect(screen.getByText('原任务不可恢复')).toBeInTheDocument();
     expect(screen.getByText('回答未完成')).toBeInTheDocument();
     expect(screen.getByTestId('evidence-gap-notice')).toHaveTextContent('缺少补充协议');
+  });
+
+  it('同 intentId 保存原位更新不重复追加，状态变更仅影响匹配项，确认重新生成后关闭弹窗并触发回调', () => {
+    const onRegenerate = vi.fn();
+    const message: Message = {
+      id: 'msg-deposit-ops',
+      role: 'assistant',
+      content: '完整回答正文',
+      isStreaming: false,
+      deliveryState: 'incomplete',
+      runUnavailable: true,
+    };
+
+    render(<MessageItem message={message} onRegenerate={onRegenerate} />);
+
+    // 入库记录：保存 1、更新 1、保存 2 -> 应仅存在 2 条且 1 为更新标题
+    fireEvent.click(screen.getByTestId('mock-distill-save-1'));
+    fireEvent.click(screen.getByTestId('mock-distill-save-1-update'));
+    fireEvent.click(screen.getByTestId('mock-distill-save-2'));
+    expect(screen.getByTestId('mock-deposit-panel-int-msg-1')).toHaveTextContent('标题1-更新');
+    expect(screen.getByTestId('mock-deposit-panel-int-msg-2')).toHaveTextContent('标题2');
+
+    // 仅撤销 int-msg-1，int-msg-2 保持 saved
+    fireEvent.click(screen.getByTestId('mock-deposit-revoke-int-msg-1'));
+    expect(screen.getByTestId('mock-deposit-panel-int-msg-1')).toHaveTextContent('revoked');
+    expect(screen.getByTestId('mock-deposit-panel-int-msg-2')).toHaveTextContent('saved');
+
+    // 确认重新生成后关闭弹窗并触发 onRegenerate
+    fireEvent.click(screen.getByRole('button', { name: '重新生成' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认重新生成' }));
+    expect(onRegenerate).toHaveBeenCalledWith('msg-deposit-ops');
+    expect(screen.queryByText('重新生成回答')).not.toBeInTheDocument();
   });
 });

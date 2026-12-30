@@ -61,6 +61,40 @@ vi.mock('@/lib/api/channels', async (importOriginal) => {
   };
 });
 
+vi.mock('@/app/knowledge/_components/document-preview-drawer', () => ({
+  DocumentPreviewDrawer: ({
+    documentId,
+    fallbackSnippet,
+    onSourceInvalidated,
+  }: {
+    documentId?: string;
+    fallbackSnippet?: string;
+    onSourceInvalidated?: (payload: {
+      knowledgeBaseId: string;
+      documentId: string;
+      reason: 'deleted';
+    }) => void;
+  }) => (
+    <div>
+      <span data-testid="mock-preview-doc-id">{documentId}</span>
+      <span data-testid="mock-preview-snippet">{fallbackSnippet ?? ''}</span>
+      <button
+        type="button"
+        data-testid="mock-invalidate-doc-a"
+        onClick={() =>
+          onSourceInvalidated?.({
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-a',
+            reason: 'deleted',
+          })
+        }
+      >
+        模拟来源失效
+      </button>
+    </div>
+  ),
+}));
+
 vi.mock('@/app/channels/_components/feishu-connect-modal', () => ({
   FeishuConnectModal: ({
     open,
@@ -354,5 +388,227 @@ describe('ChatWorkspace 错误提示去重', () => {
     await vi.waitFor(() => {
       expect(useChatStore.getState().notifyFeishuOnComplete).toBe(true);
     });
+  });
+
+  it('来源失效时清理匹配引用并保留无关引用，全删则置 undefined 且标 invalidated；restoreScroll 按 URL conversationId 切换会话', async () => {
+    window.history.replaceState({}, '', '/chat?restoreScroll=1&conversationId=conv-target');
+    useConversationsStore.setState({
+      conversations: [
+        {
+          id: 'conv-origin',
+          title: '原会话',
+          messages: [],
+          mode: 'single',
+          provider: 'doubao',
+          model: 'doubao-seed-evolving',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'conv-target',
+          title: '目标会话',
+          messages: [],
+          mode: 'single',
+          provider: 'doubao',
+          model: 'doubao-seed-evolving',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      currentConversationId: 'conv-origin',
+      isLoaded: true,
+    });
+
+    render(<ChatWorkspace />);
+
+    await vi.waitFor(() => {
+      expect(useConversationsStore.getState().currentConversationId).toBe('conv-target');
+    });
+
+    act(() => {
+      useChatStore.setState({
+        messages: [
+          {
+            id: 'm-no-cite',
+            role: 'assistant',
+            content: '无引用消息',
+            isStreaming: false,
+          },
+          {
+            id: 'm-only-a',
+            role: 'assistant',
+            content: '仅引用 doc-a',
+            isStreaming: false,
+            citations: {
+              1: {
+                knowledgeBaseId: 'kb-1',
+                documentId: 'doc-a',
+                documentName: '文档A',
+                documentVersion: 1,
+                chunkIndex: 0,
+                pageNumber: 1,
+                headingPath: null,
+              },
+            },
+          },
+          {
+            id: 'm-mixed',
+            role: 'assistant',
+            content: '同时引用 doc-a 与 doc-b',
+            isStreaming: false,
+            citations: {
+              1: {
+                knowledgeBaseId: 'kb-1',
+                documentId: 'doc-a',
+                documentName: '文档A',
+                documentVersion: 1,
+                chunkIndex: 0,
+                pageNumber: 1,
+                headingPath: null,
+              },
+              2: {
+                knowledgeBaseId: 'kb-1',
+                documentId: 'doc-b',
+                documentName: '文档B',
+                documentVersion: 1,
+                chunkIndex: 0,
+                pageNumber: 1,
+                headingPath: null,
+              },
+            },
+          },
+        ],
+      });
+    });
+
+    fireEvent.click(screen.getByTestId('mock-invalidate-doc-a'));
+
+    const msgs = useChatStore.getState().messages;
+    const onlyA = msgs.find((m) => m.id === 'm-only-a');
+    expect(onlyA?.citations).toBeUndefined();
+    expect(onlyA?.provenanceStatus).toBe('invalidated');
+
+    const mixed = msgs.find((m) => m.id === 'm-mixed');
+    expect(mixed?.citations?.[1]).toBeUndefined();
+    expect(mixed?.citations?.[2]?.documentId).toBe('doc-b');
+    expect(mixed?.provenanceStatus).toBe('invalidated');
+
+    const noCite = msgs.find((m) => m.id === 'm-no-cite');
+    expect(noCite?.provenanceStatus).toBeUndefined();
+
+    // 再次触发失效时已无匹配引用，messages 引用应保持不变（杀 let changed = false）
+    const snapshotBefore = useChatStore.getState().messages;
+    fireEvent.click(screen.getByTestId('mock-invalidate-doc-a'));
+    expect(useChatStore.getState().messages).toBe(snapshotBefore);
+  });
+
+  it('预览 doc-b 时触发 doc-a 失效不得清空 doc-b 的 fallbackSnippet', async () => {
+    useChatStore.setState({
+      messages: [
+        {
+          id: 'm-cite-b',
+          role: 'assistant',
+          content: '详见说明 [^1]',
+          isStreaming: false,
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-b',
+              documentName: '文档B',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+              snippet: '保留的文档B片段',
+            },
+          },
+        },
+      ],
+    });
+    render(<ChatWorkspace />);
+    const badge = await screen.findByTestId('citation-badge-1');
+    fireEvent.click(badge);
+    expect(screen.getByTestId('mock-preview-doc-id')).toHaveTextContent('doc-b');
+    expect(screen.getByTestId('mock-preview-snippet')).toHaveTextContent('保留的文档B片段');
+
+    fireEvent.click(screen.getByTestId('mock-invalidate-doc-a'));
+    expect(screen.getByTestId('mock-preview-snippet')).toHaveTextContent('保留的文档B片段');
+  });
+
+  it('restoreScroll=1 且 URL 不含 conversationId 时从 sessionStorage 恢复目标会话', async () => {
+    window.sessionStorage.setItem(
+      'ai-agg:citation-return-state:v1',
+      JSON.stringify({ conversationId: 'conv-from-storage', scrollTop: 120, savedAt: 1 })
+    );
+    window.history.replaceState({}, '', '/chat?restoreScroll=1');
+    useConversationsStore.setState({
+      conversations: [
+        {
+          id: 'conv-origin',
+          title: '原会话',
+          messages: [],
+          mode: 'single',
+          provider: 'doubao',
+          model: 'doubao-seed-evolving',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'conv-from-storage',
+          title: '存储会话',
+          messages: [],
+          mode: 'single',
+          provider: 'doubao',
+          model: 'doubao-seed-evolving',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      currentConversationId: 'conv-origin',
+      isLoaded: true,
+    });
+
+    render(<ChatWorkspace />);
+    await vi.waitFor(() => {
+      expect(useConversationsStore.getState().currentConversationId).toBe('conv-from-storage');
+    });
+  });
+
+  it('isLoaded=false 时即使 URL 含 restoreScroll=1 也不得提前消费或切换会话', () => {
+    window.sessionStorage.setItem(
+      'ai-agg:citation-return-state:v1',
+      JSON.stringify({ conversationId: 'conv-wait', scrollTop: 80, savedAt: 1 })
+    );
+    window.history.replaceState({}, '', '/chat?restoreScroll=1&conversationId=conv-wait');
+    useConversationsStore.setState({
+      conversations: [
+        {
+          id: 'conv-origin',
+          title: '原会话',
+          messages: [],
+          mode: 'single',
+          provider: 'doubao',
+          model: 'doubao-seed-evolving',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'conv-wait',
+          title: '待恢复会话',
+          messages: [],
+          mode: 'single',
+          provider: 'doubao',
+          model: 'doubao-seed-evolving',
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+      currentConversationId: 'conv-origin',
+      isLoaded: false,
+    });
+
+    render(<ChatWorkspace />);
+    expect(useConversationsStore.getState().currentConversationId).toBe('conv-origin');
+    expect(window.sessionStorage.getItem('ai-agg:citation-return-state:v1')).not.toBeNull();
   });
 });

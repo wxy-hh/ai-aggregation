@@ -228,4 +228,28 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/download (同源源资
     expect(res.status).toBe(404);
     expect(mocks.download).not.toHaveBeenCalled();
   });
+
+  it('?version=0 返回 400 而不读存储，?version=1 合法放行', async () => {
+    const res0 = await GET(
+      new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_1/download?version=0'),
+      routeContext
+    );
+    expect(res0.status).toBe(400);
+    expect(mocks.download).not.toHaveBeenCalled();
+
+    mocks.docVersionFind.mockResolvedValueOnce({
+      id: 'dv_1',
+      documentId: 'doc_1',
+      version: 1,
+      storageKey: 'docs/user_1/doc_1/v1/季度报告.docx',
+      status: 'ready',
+      errorMessage: null,
+    });
+    mocks.download.mockResolvedValueOnce(Buffer.from('v1-ok'));
+    const res1 = await GET(
+      new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_1/download?version=1'),
+      routeContext
+    );
+    expect(res1.status).toBe(200);
+  });
 });

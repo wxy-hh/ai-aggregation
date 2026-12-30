@@ -457,6 +457,72 @@ describe('会话编排模块', () => {
     expect(useChatStore.getState().activeConversationId).toBe(id);
   });
 
+  it('ensureActiveConversation 新建会话时保留发送前已选 knowledgeScope 与本轮不查标记并落盘', () => {
+    const scope = {
+      mode: 'explicit' as const,
+      knowledgeBaseIds: ['kb-1'],
+      documentTargets: [
+        {
+          knowledgeBaseId: 'kb-1',
+          documentId: 'doc-1',
+          documentVersion: 2,
+          documentName: 'wide.csv',
+        },
+      ],
+    };
+    useChatStore.setState({ activeConversationId: null });
+    useChatStore.getState().setKnowledgeScope(scope);
+    useChatStore.getState().setSkipKnowledgeThisTurn(true);
+
+    const newId = conversationOrchestrator.ensureActiveConversation();
+
+    expect(useChatStore.getState().activeConversationId).toBe(newId);
+    expect(useChatStore.getState().knowledgeScope).toEqual(scope);
+    expect(useChatStore.getState().skipKnowledgeThisTurn).toBe(true);
+    expect(
+      useConversationsStore.getState().conversations.find((c) => c.id === newId)?.knowledgeScope
+    ).toEqual(scope);
+  });
+
+  it('ensureActiveConversation 绑定已有无范围空会话时保留未绑定草稿范围与本轮不查标记', () => {
+    const scope = { mode: 'explicit' as const, knowledgeBaseIds: ['kb-empty-bind'] };
+    const id = useConversationsStore.getState().createConversation('xunfei', 'lite');
+    useChatStore.setState({
+      activeConversationId: null,
+      knowledgeScope: scope,
+      skipKnowledgeThisTurn: true,
+    });
+
+    const resolved = conversationOrchestrator.ensureActiveConversation();
+
+    expect(resolved).toBe(id);
+    expect(useChatStore.getState().knowledgeScope).toEqual(scope);
+    expect(useChatStore.getState().skipKnowledgeThisTurn).toBe(true);
+    expect(
+      useConversationsStore.getState().conversations.find((c) => c.id === id)?.knowledgeScope
+    ).toEqual(scope);
+  });
+
+  it('ensureActiveConversation 绑定已有自身范围的会话时保留会话原范围，不被未绑定草稿覆盖', () => {
+    const scopeA = { mode: 'explicit' as const, knowledgeBaseIds: ['kb-existing'] };
+    const scopeB = { mode: 'explicit' as const, knowledgeBaseIds: ['kb-draft'] };
+    const id = useConversationsStore.getState().createConversation('xunfei', 'lite');
+    useConversationsStore.getState().updateConversationKnowledgeScope(id, scopeA);
+    useChatStore.setState({
+      activeConversationId: null,
+      knowledgeScope: scopeB,
+      skipKnowledgeThisTurn: false,
+    });
+
+    const resolved = conversationOrchestrator.ensureActiveConversation();
+
+    expect(resolved).toBe(id);
+    expect(useChatStore.getState().knowledgeScope).toEqual(scopeA);
+    expect(
+      useConversationsStore.getState().conversations.find((c) => c.id === id)?.knowledgeScope
+    ).toEqual(scopeA);
+  });
+
   it('deleteConversation 删除对比会话时：同步重置 comparisonStore 运行时', () => {
     const store = useConversationsStore.getState();
     const compareId = store.createComparisonConversation([], '待删对比');
@@ -623,5 +689,56 @@ describe('会话编排模块', () => {
     conversationOrchestrator.deleteConversation(activeAgentId);
     expect(mocks.mockAbortAgentRun).toHaveBeenCalledTimes(1);
     expect(mocks.mockAbortAgentRun).toHaveBeenCalledWith('run-fg-once');
+  });
+
+  it('恢复未停止的流式消息时保留 runPending，而显式 stopped 或 stop_requested 时绝不自动重连', () => {
+    const store = useConversationsStore.getState();
+    const convId = store.createConversation('deepseek', 'deepseek-flash');
+    store.updateMessages(convId, [
+      { id: 'u-1', role: 'user', content: '问题1' },
+      {
+        id: 'a-running',
+        role: 'assistant',
+        content: '进行中正文',
+        isStreaming: true,
+        runId: 'run-live',
+      },
+      {
+        id: 'a-explicit-stopped',
+        role: 'assistant',
+        content: '已标记停止正文',
+        isStreaming: true,
+        stopped: true,
+        runId: 'run-flag-stopped',
+      },
+      {
+        id: 'a-stopped-state',
+        role: 'assistant',
+        content: '已停止正文',
+        isStreaming: true,
+        deliveryState: 'stopped',
+        runId: 'run-stopped-state',
+      },
+      {
+        id: 'a-stop-requested',
+        role: 'assistant',
+        content: '停止中正文',
+        isStreaming: true,
+        deliveryState: 'stop_requested',
+        runId: 'run-stop-req',
+      },
+    ]);
+    useConversationsStore.setState({ currentConversationId: convId, mode: 'single', isLoaded: true });
+
+    conversationOrchestrator.initialize();
+    const msgs = useChatStore.getState().messages;
+    expect(msgs.find((m) => m.id === 'a-running')?.runPending).toBe(true);
+    expect(msgs.find((m) => m.id === 'a-explicit-stopped')?.runPending).toBeUndefined();
+    expect(msgs.find((m) => m.id === 'a-stopped-state')?.runPending).toBeUndefined();
+    expect(msgs.find((m) => m.id === 'a-stop-requested')?.runPending).toBeUndefined();
+
+    // 同时核对持久化回写到 conversationsStore 的 runPending 字段
+    const persisted = useConversationsStore.getState().conversations.find((c) => c.id === convId)?.messages;
+    expect(persisted?.find((m) => m.id === 'a-running')?.runPending).toBe(true);
   });
 });

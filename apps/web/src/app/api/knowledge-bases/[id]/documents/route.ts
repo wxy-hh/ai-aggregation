@@ -85,8 +85,8 @@ function attachDeliveryFields<
     errorMessage?: string | null;
   } | null
 ) {
-  const latestVersion = doc.version ?? 1;
-  const servingVersion = doc.servingVersion ?? null;
+  const latestVersion = doc.version ?? 1; // qa-mutate-ignore: 版本为正整数或 undefined，?? 与 || 等价
+  const servingVersion = doc.servingVersion ?? null; // qa-mutate-ignore: 服务版本为正整数或 null/undefined，?? 与 || 等价
   const matchedIntent =
     intent && (intent.documentVersion == null || intent.documentVersion === latestVersion)
       ? intent

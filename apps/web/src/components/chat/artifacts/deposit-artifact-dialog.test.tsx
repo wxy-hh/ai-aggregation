@@ -427,4 +427,65 @@ describe('DepositArtifactDialog 组件交互 (TC07 / ADR-0034)', () => {
       expect(screen.getByTestId('deposit-status-badge')).toHaveTextContent('已可检索');
     });
   });
+
+  it('未传 sourceDeliveryState 且产物 streaming 或产物 complete 但 sourceDeliveryState=stopped 均视为未完成且默认未勾选确认', async () => {
+    const streamingArt: Artifact = {
+      ...sampleArtifact,
+      id: 'art_stream',
+      status: 'streaming',
+    };
+    const { rerender } = render(
+      <DepositArtifactDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        artifact={streamingArt}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-completeness-confirm-checkbox')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('artifact-completeness-confirm-checkbox')).not.toBeChecked();
+    expect(screen.getByTestId('confirm-deposit-btn')).toBeDisabled();
+
+    rerender(
+      <DepositArtifactDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        artifact={{ ...sampleArtifact, id: 'art_stopped_src', status: 'complete' }}
+        sourceDeliveryState="stopped"
+      />
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-completeness-confirm-checkbox')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('confirm-deposit-btn')).toBeDisabled();
+  });
+
+  it('兼容 { knowledgeBases: [] } 嵌套列表响应格式', async () => {
+    mockFetchWithAuth.mockImplementation(async (url: string) => {
+      if (url === '/api/knowledge-bases') {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: { knowledgeBases: [{ id: 'kb_nested', name: '嵌套结构产物库' }] },
+          }),
+        };
+      }
+      return { ok: false, json: async () => ({ success: false }) };
+    });
+
+    render(
+      <DepositArtifactDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        artifact={sampleArtifact}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('artifact-review-summary')).toHaveTextContent('嵌套结构产物库');
+    });
+  });
 });

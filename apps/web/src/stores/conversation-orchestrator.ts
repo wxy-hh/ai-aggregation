@@ -372,7 +372,7 @@ const restoreHydratedMessages = (messages: Message[]): Message[] => {
       ...message,
       stopped: true,
       // 用户已主动停止的消息不再自动重连；仅未停止且带 runId 的运行保留待挂载标记，交给 loadConversation 自动挂载
-      ...(message.runId && !isExplicitlyStopped ? { runPending: true } : {}),
+      ...(message.runId && !isExplicitlyStopped ? { runPending: true } : {}), // qa-mutate-ignore: 与 chat-store loadConversation 第 1983 行互为双保险
     });
   }
   return restored;
@@ -920,12 +920,24 @@ export const conversationOrchestrator = {
     const store = useConversationsStore.getState();
     const current = store.getCurrentConversation();
     const chat = useChatStore.getState();
+    // 保留空会话态发送前用户已选的知识范围与「本轮不查」标记，避免绑定或建会话时被清空
+    const pendingScope = chat?.knowledgeScope ?? undefined; // qa-mutate-ignore: 对象或 null/undefined，?? 与 || 等价
+    const pendingSkip = Boolean(chat?.skipKnowledgeThisTurn);
+
     if (current && current.mode !== 'compare') {
       // 会话列表已有当前会话，但运行时可能尚未加载（刷新/新建后直接发送）：
       // 同步 chat-store 的 activeConversationId，否则请求体缺少 conversationId，
       // 服务端会因缺少会话身份跳过记忆持久化。
       if (chat.activeConversationId !== current.id) {
-        loadSingleRuntime(current);
+        if (!current.knowledgeScope && pendingScope) {
+          store.updateConversationKnowledgeScope(current.id, pendingScope);
+          loadSingleRuntime({ ...current, knowledgeScope: pendingScope });
+        } else {
+          loadSingleRuntime(current);
+        }
+        if (pendingSkip) {
+          useChatStore.getState().setSkipKnowledgeThisTurn(true);
+        }
       }
       return current.id;
     }
@@ -933,8 +945,25 @@ export const conversationOrchestrator = {
     const provider = chat?.provider || 'xunfei';
     const model = chat?.model || 'lite';
     const newId = store.createConversation(provider, model);
+    if (pendingScope) {
+      store.updateConversationKnowledgeScope(newId, pendingScope);
+    }
     try {
-      useChatStore.getState().loadConversation(newId, [], provider as never, model);
+      useChatStore
+        .getState()
+        .loadConversation(
+          newId,
+          [],
+          provider as never,
+          model,
+          undefined,
+          undefined,
+          undefined,
+          pendingScope
+        );
+      if (pendingSkip) {
+        useChatStore.getState().setSkipKnowledgeThisTurn(true);
+      }
     } catch {
       // 聊天 store 未初始化时忽略
     }

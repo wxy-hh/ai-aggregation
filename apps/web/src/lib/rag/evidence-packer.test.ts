@@ -78,6 +78,54 @@ describe('完整证据装入与消息级稳定编号（工单 10）', () => {
       expect(merged).toContain('事后补录');
       expect(merged).toContain('保存五年');
     });
+
+    it('边界切分：长度恰好等于上限不拆分，无分隔超长文本按固定步长硬切且各级边界精确', () => {
+      // 长度恰好等于 maxBlockChars 不拆分
+      const exactChunk = createChunk({ content: '1234567890' });
+      expect(splitOversizedEvidenceChunk(exactChunk, 10)).toHaveLength(1);
+      expect(splitOversizedEvidenceChunk(exactChunk, 10)[0].content).toBe('1234567890');
+
+      // 仅单换行边界，且单行恰好等于 maxLen 时不应递归拆分
+      const singleLineContent = 'abcdef\nghi\njklmn';
+      const lineParts = splitOversizedEvidenceChunk(createChunk({ content: singleLineContent }), 6);
+      expect(lineParts.map((p) => p.content)).toEqual(['abcdef', 'ghi', 'jklmn']);
+      expect(lineParts.every((p) => p.content.length <= 6)).toBe(true);
+      // 验证 current.length + unit.length === maxLen 时保持合并（'ab\ncd\nef' 总长 8 > 5 才会进入 mergeUnits）
+      const mergeExact = splitOversizedEvidenceChunk(createChunk({ content: 'ab\ncd\nef' }), 5);
+      expect(mergeExact.map((p) => p.content)).toEqual(['ab\ncd', 'ef']);
+      const mergeBoundary = splitOversizedEvidenceChunk(createChunk({ content: 'ab\ncd\nef' }), 6);
+      expect(mergeBoundary.map((p) => p.content)).toEqual(['ab\ncd', 'ef']);
+
+      // 仅句末标点边界
+      const sentenceContent = '甲甲甲。乙乙乙。丙丙丙。';
+      const sentenceParts = splitOversizedEvidenceChunk(createChunk({ content: sentenceContent }), 4);
+      expect(sentenceParts.map((p) => p.content)).toEqual(['甲甲甲。', '乙乙乙。', '丙丙丙。']);
+
+      // 仅空白边界
+      const wordContent = 'aaaa bbbb cccc';
+      const wordParts = splitOversizedEvidenceChunk(createChunk({ content: wordContent }), 5);
+      expect(wordParts.every((p) => p.content.length <= 5)).toBe(true);
+      expect(wordParts.map((p) => p.content)).toEqual(['aaaa', 'bbbb', 'cccc']);
+
+      // 纯无分隔超长字符串硬切，长度恰好是 maxLen 倍数时不应产生空子段
+      const hardContent = 'ABCDEFGHIJ';
+      const hardParts = splitOversizedEvidenceChunk(createChunk({ content: hardContent }), 5);
+      expect(hardParts.map((p) => p.content)).toEqual(['ABCDE', 'FGHIJ']);
+
+      // maxBlockChars 为 NaN 或 0 时不拆分，保持原样且不写 subSegmentIndex
+      const longChunk = createChunk({ content: '超长文本内容'.repeat(20) });
+      const nanParts = splitOversizedEvidenceChunk(longChunk, Number.NaN);
+      expect(nanParts).toHaveLength(1);
+      expect(nanParts[0].anchor.subSegmentIndex).toBeUndefined();
+      const zeroParts = splitOversizedEvidenceChunk(longChunk, 0);
+      expect(zeroParts).toHaveLength(1);
+      expect(zeroParts[0].anchor.subSegmentIndex).toBeUndefined();
+
+      // 含首尾空白但 trim 后仅剩 1 段时不应标记 subSegmentIndex（覆盖 segments.length <= 1 边界）
+      const singleTrimmed = splitOversizedEvidenceChunk(createChunk({ content: '   hello   ' }), 8);
+      expect(singleTrimmed).toHaveLength(1);
+      expect(singleTrimmed[0].anchor.subSegmentIndex).toBeUndefined();
+    });
   });
 
   describe('MessageEvidenceRegistry', () => {

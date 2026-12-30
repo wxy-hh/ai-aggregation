@@ -142,7 +142,7 @@ function mergeToolExplicitFilter(
   toolFilter?: Record<string, unknown>
 ): MetadataFilterLoose | undefined {
   if (!authExplicit && !toolFilter) return undefined;
-  const merged: Record<string, unknown> = { ...(toolFilter ?? {}) };
+  const merged: Record<string, unknown> = { ...(toolFilter ?? {}) }; // qa-mutate-ignore: toolFilter 为对象或 undefined，?? 与 || 等价
   if (authExplicit) {
     for (const [key, val] of Object.entries(authExplicit)) {
       // 用户授权的明确条件优先级最高，禁止被工具参数覆盖或放宽

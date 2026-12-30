@@ -212,4 +212,31 @@ describe('deposit-undo-service 单元测试（工单 26）', () => {
       undoKnowledgeDeposit({ userId: 'u', knowledgeBaseId: 'kb', intentId: 'i3' })
     ).rejects.toBeInstanceOf(DepositUndoNotSavedError);
   });
+
+  it('撤销成功但无待回收对象任务时不调用 drainPendingReclaimTasksSafe', async () => {
+    const revokedAt = new Date('2026-12-29T08:05:00.000Z');
+    mocks.undoIntent.mockResolvedValueOnce({
+      status: 'revoked',
+      intent: {
+        id: 'intent_no_reclaim',
+        knowledgeBaseId: 'kb_1',
+        assetKind: 'faq',
+        targetFaqId: 'faq_1',
+        targetDocumentId: null,
+        revokedAt,
+      },
+      reclaimTaskIds: [],
+      reclaimTaskCount: 0,
+    });
+
+    const result = await undoKnowledgeDeposit({
+      userId: 'user_1',
+      knowledgeBaseId: 'kb_1',
+      intentId: 'intent_no_reclaim',
+    });
+
+    expect(result.data.outcome).toBe('revoked');
+    expect(result.message).toBe('已撤销本次入库，该问答对已退出检索');
+    expect(mocks.drainReclaim).not.toHaveBeenCalled();
+  });
 });

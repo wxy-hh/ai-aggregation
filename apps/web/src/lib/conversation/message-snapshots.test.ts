@@ -382,4 +382,27 @@ describe('双快照转换', () => {
     expect(restored.retrievalRetries?.[0]?.result.citations?.[1]).not.toHaveProperty('snippet');
     expect(restored.retrievalRetries?.[0]?.result.citations?.[1]?.documentId).toBe('doc-2');
   });
+
+  it('异常 retrievalResult 或全无效 retrievalRetries 被安全清理为 undefined', () => {
+    const dirtyMsg = {
+      id: 'm-dirty',
+      role: 'assistant' as const,
+      content: '正文',
+      retrievalResult: 'not-an-object' as unknown as Message['retrievalResult'],
+      retrievalRetries: [
+        null as unknown as NonNullable<Message['retrievalRetries']>[number],
+        {
+          retryId: 'r-bad',
+          result: null,
+        } as unknown as NonNullable<Message['retrievalRetries']>[number],
+      ],
+    };
+    const [local] = toLocalSnapshot([dirtyMsg]);
+    expect(local.retrievalResult).toBeUndefined();
+    expect(local.retrievalRetries).toBeUndefined();
+
+    const [archived] = toArchivedMessages([dirtyMsg]);
+    expect(archived.retrievalResult).toBeUndefined();
+    expect(archived.retrievalRetries).toBeUndefined();
+  });
 });

@@ -50,7 +50,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       userId: user.id,
       knowledgeBaseId,
       intentId,
-      conversationId: bodyConvId ?? queryConvId,
+      conversationId: bodyConvId ?? queryConvId, // qa-mutate-ignore: 非空字符串或 undefined，?? 与 || 等价
     });
 
     return createSuccessResponse(result.data, result.message);

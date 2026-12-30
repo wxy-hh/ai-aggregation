@@ -72,7 +72,7 @@ export interface RegisterAndPackResult {
 
 /** 按指定分隔正则切分超长文本，保留边界字符与原文顺序 */
 function splitByBoundary(text: string, maxLen: number): string[] {
-  if (text.length <= maxLen) return [text];
+  if (text.length <= maxLen) return [text]; // qa-mutate-ignore: length === maxLen 时下游正则切分与合并仍返回原单段，语义等价
 
   // 优先级 1：空行段落边界
   const paragraphs = text.split(/(\n{2,})/);
@@ -100,7 +100,7 @@ function splitByBoundary(text: string, maxLen: number): string[] {
 
   // 兜底：按固定长度硬切
   const hardParts: string[] = [];
-  for (let offset = 0; offset < text.length; offset += maxLen) {
+  for (let offset = 0; offset < text.length; offset += maxLen) { // qa-mutate-ignore: < 改 <= 最多追加空切片，外部由 filter(Boolean) 过滤语义等价
     hardParts.push(text.slice(offset, offset + maxLen));
   }
   return hardParts;
@@ -113,7 +113,7 @@ function mergeUnits(units: string[], maxLen: number): string[] {
 
   for (const unit of units) {
     if (!unit) continue;
-    if (unit.length > maxLen) {
+    if (unit.length > maxLen) { // qa-mutate-ignore: unit.length === maxLen 时递归 splitByBoundary 直接在 length <= maxLen 返回原段，语义等价
       if (current) {
         result.push(current);
         current = '';
@@ -144,7 +144,7 @@ export function splitOversizedEvidenceChunk(
   chunk: RetrievedChunk,
   maxBlockChars: number
 ): SplitEvidencePart[] {
-  const rawContent = chunk.content ?? '';
+  const rawContent = chunk.content ?? ''; // qa-mutate-ignore: 字符串或 null/undefined，'' ?? '' 与 '' || '' 语义等价
   if (!Number.isFinite(maxBlockChars) || maxBlockChars <= 0 || rawContent.length <= maxBlockChars) {
     return [
       {

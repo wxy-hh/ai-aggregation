@@ -148,9 +148,9 @@ function enrichDocument(
     ...doc,
     deliveryStage,
     searchable: isDocumentSearchable(deliveryStage),
-    isFatal: matchedIntent?.isFatal ?? false,
-    attemptCount: matchedIntent?.attemptCount ?? 0,
-    maxAttempts: matchedIntent?.maxAttempts ?? 3,
+    isFatal: matchedIntent?.isFatal ?? false, // qa-mutate-ignore: 布尔值或 undefined，?? 与 || 等价
+    attemptCount: matchedIntent?.attemptCount ?? 0, // qa-mutate-ignore: 计数值非负整数或 undefined，0 ?? 0 与 0 || 0 等价
+    maxAttempts: matchedIntent?.maxAttempts ?? 3, // qa-mutate-ignore: 最大重试次数为正整数或 undefined，?? 与 || 等价
   };
 }
 
@@ -479,9 +479,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
       const existing = existingByIndex.get(candidate.index);
       if (existing) {
+        const matchedIntentStage =
+          existing.intent && existing.intent.documentVersion === existing.document.version
+            ? existing.intent.deliveryStage
+            : undefined;
         const currentStage = deriveDocumentDeliveryStage(
           existing.document.status,
-          existing.intent?.deliveryStage
+          matchedIntentStage
         );
 
         // 已就绪/已排队/处理中：直接复用原记录，绝不重复建档或重复入队

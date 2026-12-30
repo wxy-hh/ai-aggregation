@@ -192,4 +192,84 @@ describe('semantic-grounding-evaluator', () => {
     expect(report.delta.outputTokensDelta).toBe(40);
     expect(report.delta.costUsdDelta).toBeCloseTo(0.002, 6);
   });
+
+  it('重建摘要边界：同角标既含支持结论又含硬错误不得计入已核验；无角标且无支持时为 unverified；缺子问题降级为 partial', async () => {
+    // 1. 同一角标 [^1] 一句有据、一句数值错误：hardErrorSet 排除 [^1]
+    const mixedVerifier: SemanticVerifierFn = async (req) => ({
+      verdicts: req.claims.map((c) => ({ claimId: c.id, supported: true })),
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.0001,
+    });
+    const mixed = await runGroundingEvaluationWithOptionalSemantic({
+      answerText: '住宿标准为每晚 500 元 [^1]。餐补标准为每天 900 元 [^1]。',
+      visibleEvidenceMap: { 1: makeEvidence(1, '住宿标准为每晚 500 元。餐补标准为每天 100 元。') },
+      citations: { 1: makeAnchor(1) },
+      enableSemanticVerifier: true,
+      semanticVerifierFn: mixedVerifier,
+    });
+    expect(mixed.finalSummary.verifiedCitationIndices).toEqual([]);
+    expect(mixed.finalSummary.supportedCitationRate).toBe(0);
+    expect(mixed.finalSummary.status).toBe('partial');
+
+    // 2. 全部结论有据但存在缺失子问题：状态应为 partial 而非 verified
+    const missingSub = await runGroundingEvaluationWithOptionalSemantic({
+      answerText: '住宿标准为每晚 500 元 [^1]。',
+      visibleEvidenceMap: { 1: makeEvidence(1, '住宿标准为每晚 500 元。') },
+      citations: { 1: makeAnchor(1) },
+      requiredSubQuestions: ['住宿标准', '交通补贴'],
+      enableSemanticVerifier: true,
+      semanticVerifierFn: mixedVerifier,
+    });
+    expect(missingSub.finalSummary.status).toBe('partial');
+
+    // 3. 无任何角标且存在无据额外断言：支持率为 null 且状态为 unverified
+    const noCite = await runGroundingEvaluationWithOptionalSemantic({
+      answerText: '公司提供免费班车。',
+      visibleEvidenceMap: { 1: makeEvidence(1, '住宿标准为每晚 500 元。') },
+      citations: { 1: makeAnchor(1) },
+      enableSemanticVerifier: true,
+      semanticVerifierFn: async (req) => ({
+        verdicts: req.claims.map((c) => ({ claimId: c.id, supported: false })),
+        inputTokens: 5,
+        outputTokens: 2,
+        costUsd: 0,
+      }),
+    });
+    expect(noCite.finalSummary.supportedCitationRate).toBeNull();
+    expect(noCite.finalSummary.status).toBe('unverified');
+
+    // 4. 空白回答且无角标、无缺失子问题：保持 no_citations（并校验 summaryText 区分）
+    const empty = await runGroundingEvaluationWithOptionalSemantic({
+      answerText: '',
+      visibleEvidenceMap: {},
+      citations: {},
+      enableSemanticVerifier: true,
+      semanticVerifierFn: mixedVerifier,
+    });
+    expect(empty.finalSummary.status).toBe('no_citations');
+    expect(empty.finalSummary.verifiedCitationIndices).toEqual([]);
+
+    // 5. 全部结论有据、无缺失子问题、无硬错误且 verifiedCitationIndices 非空 -> 必须为 verified
+    const okVerified = await runGroundingEvaluationWithOptionalSemantic({
+      answerText: '住宿标准为每晚 500 元 [^1]。',
+      visibleEvidenceMap: { 1: makeEvidence(1, '住宿标准为每晚 500 元。') },
+      citations: { 1: makeAnchor(1) },
+      enableSemanticVerifier: true,
+      semanticVerifierFn: mixedVerifier,
+    });
+    expect(okVerified.finalSummary.status).toBe('verified');
+    expect(okVerified.finalSummary.summaryText).toContain('全部 1 条结论已核验');
+
+    // 6. 零支持结论、零未支持结论但存在缺失子问题 -> 必须为 unverified 而非 verified
+    const onlyMissingSub = await runGroundingEvaluationWithOptionalSemantic({
+      answerText: '',
+      visibleEvidenceMap: {},
+      citations: {},
+      requiredSubQuestions: ['缺失条款'],
+      enableSemanticVerifier: true,
+      semanticVerifierFn: mixedVerifier,
+    });
+    expect(onlyMissingSub.finalSummary.status).toBe('unverified');
+  });
 });

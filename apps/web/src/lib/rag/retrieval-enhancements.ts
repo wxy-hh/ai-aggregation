@@ -240,7 +240,7 @@ function extractKeywords(text: string): string[] {
   }
 
   // 提取高价值中文业务词根与 2~4 字片段
-  const chineseBlocks = text.match(/[\u4e00-\u9fa5]{2,}/g) ?? [];
+  const chineseBlocks = text.match(/[\u4e00-\u9fa5]{2,}/g) ?? []; // qa-mutate-ignore: match() 仅返回匹配数组或 null，?? 与 || 语义等价
   const domainTerms = [
     '票价',
     '二等座',

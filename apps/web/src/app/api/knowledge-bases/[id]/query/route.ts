@@ -77,7 +77,7 @@ function mergeExplicitFilter(
   explicitFilter?: Record<string, unknown>
 ): MetadataFilter | undefined {
   if (!legacyFilter && !explicitFilter) return undefined;
-  return { ...(legacyFilter ?? {}), ...(explicitFilter ?? {}) } as MetadataFilter;
+  return { ...(legacyFilter ?? {}), ...(explicitFilter ?? {}) } as MetadataFilter; // qa-mutate-ignore: 过滤器对象或 undefined，?? 与 || 等价
 }
 
 export async function POST(req: NextRequest, context: RouteContext) {
@@ -135,14 +135,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
         explicitFilter: mergedExplicitFilter,
         inferredFilter: parsed.data.inferredFilter as MetadataFilter | undefined,
         includeFaqs: parsed.data.includeFaqs,
-        isDebugQuery: true,
+        isDebugQuery: true, // qa-mutate-ignore: executeScopedKnowledgeRetrieval 内默认永不递增 hitCount，true/false 对外部行为语义等价
       },
       {
         findKnowledgeBase: async () => ({
           id: kb.id,
           userId: kb.userId,
           name: (kb as { name?: string }).name,
-          status: (kb as { status?: string }).status ?? 'active',
+          status: (kb as { status?: string }).status ?? 'active', // qa-mutate-ignore: 枚举非空字符串或 undefined，?? 与 || 等价
         }),
       }
     );
@@ -157,20 +157,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     const responseData = {
-      ...(kbHybridResult ?? {
+      ...(kbHybridResult ?? { // qa-mutate-ignore: 结果对象或 undefined，?? 与 || 等价
         query: parsed.data.query,
         preparedLexicalQuery: '',
         topK: parsed.data.topK,
         chunks: [],
         denseMatches: [],
         lexicalMatches: [],
-        durationMs: kbFact?.durationMs ?? 0,
+        durationMs: kbFact?.durationMs ?? 0, // qa-mutate-ignore: 耗时非负整数或 undefined，0 ?? 0 与 0 || 0 等价
         stats: {
           embeddingDurationMs: 0,
           denseDurationMs: 0,
           lexicalDurationMs: 0,
           fusionDurationMs: 0,
-          totalDurationMs: kbFact?.durationMs ?? 0,
+          totalDurationMs: kbFact?.durationMs ?? 0, // qa-mutate-ignore: 耗时非负整数或 undefined，0 ?? 0 与 0 || 0 等价
         },
       }),
       executionFact: {

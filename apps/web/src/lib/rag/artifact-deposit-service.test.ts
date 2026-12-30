@@ -724,5 +724,144 @@ describe('depositArtifactToKnowledgeBase 真实 PostgreSQL 集成测试 (工单 
     expect(replayedRevoked.depositIntent.status).toBe('revoked');
     expect(replayedRevoked.depositIntent.revoked).toBe(true);
     expect(replayedRevoked.depositIntent.verificationLabel).toBe('该入库记录已撤销');
+
+    // 验证 verified / verification_failed 状态标签映射与空 sourceSessionId 归一化
+    const verifiedArt = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({
+        artifactId: 'art_label_check',
+        artifactVersion: 1,
+        operationKey: 'op_art_label_1',
+        sourceSessionId: undefined,
+        sourceMessageId: undefined,
+      }),
+      embedTextsFn,
+    });
+    expect((verifiedArt.document!.metadata as Record<string, unknown>).sourceSessionId).toBeNull();
+    expect((verifiedArt.document!.metadata as Record<string, unknown>).sourceMessageId).toBeNull();
+
+    await prisma.knowledgeDepositIntent.update({
+      where: { id: verifiedArt.depositIntent.id },
+      data: { verificationStatus: 'verified' },
+    });
+    const replayVerified = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({
+        artifactId: 'art_label_check',
+        artifactVersion: 1,
+        operationKey: 'op_art_label_1',
+      }),
+      embedTextsFn,
+    });
+    expect(replayVerified.depositIntent.verificationLabel).toBe('已可检索');
+
+    await prisma.knowledgeDepositIntent.update({
+      where: { id: verifiedArt.depositIntent.id },
+      data: { verificationStatus: 'verification_failed' },
+    });
+    const replayFailed = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: makeBaseInput({
+        artifactId: 'art_label_check',
+        artifactVersion: 1,
+        operationKey: 'op_art_label_1',
+      }),
+      embedTextsFn,
+    });
+    expect(replayFailed.depositIntent.verificationLabel).toBe('核验失败');
+
+    // 真实数据库预置同 requestId 的派发意图（无知识库入库意图）以触发事务内真实 P2002 唯一键冲突并验证胜者回查
+    const collisionKey = 'op_art_real_p2002';
+    const collisionInput = makeBaseInput({
+      artifactId: 'art_real_p2002',
+      artifactVersion: 1,
+      operationKey: collisionKey,
+    });
+    const seedDoc = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: collisionInput,
+      embedTextsFn,
+    });
+    await prisma.knowledgeDepositIntent.deleteMany({
+      where: { userId, knowledgeBaseId: kbId, operationKey: collisionKey },
+    });
+    const replayWinner = await depositArtifactToKnowledgeBase({
+      userId,
+      knowledgeBaseId: kbId,
+      input: collisionInput,
+      embedTextsFn,
+    });
+    expect(replayWinner.deduplicated).toBe(true);
+    expect(replayWinner.document!.id).toBe(seedDoc.document!.id);
+  });
+
+  it('校验 provenance 来源知识库存在性、所有权与活跃状态', async () => {
+    const embedTextsFn = async (values: string[]) => values.map(() => makeVector(0.3));
+    const otherKb = await prisma.knowledgeBase.create({
+      data: {
+        userId: otherUserId,
+        name: `${testPrefix}_other_user_src_kb`,
+        status: 'active',
+      },
+    });
+
+    try {
+      // 不存在的来源知识库 -> ArtifactTargetNotFoundError
+      await expect(
+        depositArtifactToKnowledgeBase({
+          userId,
+          knowledgeBaseId: kbId,
+          input: makeBaseInput({
+            artifactId: 'art_prov_missing_kb',
+            provenance: { sourceKnowledgeBaseId: `kb_missing_${randomUUID().slice(0, 8)}` },
+          }),
+          embedTextsFn,
+        })
+      ).rejects.toBeInstanceOf(ArtifactTargetNotFoundError);
+
+      // 他人拥有的来源知识库 -> ArtifactTargetNotFoundError
+      await expect(
+        depositArtifactToKnowledgeBase({
+          userId,
+          knowledgeBaseId: kbId,
+          input: makeBaseInput({
+            artifactId: 'art_prov_other_kb',
+            provenance: { sourceKnowledgeBaseId: otherKb.id },
+          }),
+          embedTextsFn,
+        })
+      ).rejects.toBeInstanceOf(ArtifactTargetNotFoundError);
+
+      // 本人已归档的来源知识库 -> ArtifactTargetUnavailableError
+      await expect(
+        depositArtifactToKnowledgeBase({
+          userId,
+          knowledgeBaseId: kbId,
+          input: makeBaseInput({
+            artifactId: 'art_prov_archived_kb',
+            provenance: { sourceKnowledgeBaseId: archivedKbId },
+          }),
+          embedTextsFn,
+        })
+      ).rejects.toBeInstanceOf(ArtifactTargetUnavailableError);
+
+      // 本人活跃来源知识库 -> 正常入库
+      const ok = await depositArtifactToKnowledgeBase({
+        userId,
+        knowledgeBaseId: kbId,
+        input: makeBaseInput({
+          artifactId: 'art_prov_active_kb',
+          provenance: { sourceKnowledgeBaseId: kbId },
+        }),
+        embedTextsFn,
+      });
+      expect(ok.deliveryStage).toBe('ready');
+    } finally {
+      await prisma.knowledgeBase.delete({ where: { id: otherKb.id } }).catch(() => undefined);
+    }
   });
 });

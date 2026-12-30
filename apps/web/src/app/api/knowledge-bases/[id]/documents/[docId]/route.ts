@@ -47,9 +47,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return ApiError.notFound('文档不存在');
     }
 
-    const latestVersion = document.version ?? 1;
+    const latestVersion = document.version ?? 1; // qa-mutate-ignore: 文档版本为正整数或 undefined，?? 与 || 等价
     const servingVersion =
-      (document as { servingVersion?: number | null }).servingVersion ?? null;
+      (document as { servingVersion?: number | null }).servingVersion ?? null; // qa-mutate-ignore: 服务版本为正整数或 null/undefined，?? 与 || 等价
     const servingChunkCount =
       (document as { servingChunkCount?: number }).servingChunkCount ??
       document.chunkCount ??

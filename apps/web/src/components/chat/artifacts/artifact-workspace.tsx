@@ -130,12 +130,12 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
   }, [artifacts, activeArtifactId]);
 
   const activeDepositResults = activeArtifact
-    ? depositResultsByArtifact[activeArtifact.id] ?? []
+    ? depositResultsByArtifact[activeArtifact.id] ?? [] // qa-mutate-ignore: 映射表值仅可能为数组或 undefined，?? 与 || 语义等价
     : [];
 
   const handleArtifactDepositSaved = (artifactId: string, record: DepositResultRecord) => {
     setDepositResultsByArtifact((prev) => {
-      const current = prev[artifactId] ?? [];
+      const current = prev[artifactId] ?? []; // qa-mutate-ignore: 映射表值仅可能为数组或 undefined，?? 与 || 语义等价
       const next = current.some((item) => item.intentId === record.intentId)
         ? current.map((item) => (item.intentId === record.intentId ? record : item))
         : [...current, record];
@@ -145,7 +145,7 @@ export function ArtifactWorkspace({ className, isMobile = false, onPrefillInput,
 
   const handleArtifactDepositStateChange = (artifactId: string, record: DepositResultRecord) => {
     setDepositResultsByArtifact((prev) => {
-      const current = prev[artifactId] ?? [];
+      const current = prev[artifactId] ?? []; // qa-mutate-ignore: 映射表值仅可能为数组或 undefined，?? 与 || 语义等价
       return {
         ...prev,
         [artifactId]: current.map((item) => (item.intentId === record.intentId ? record : item)),

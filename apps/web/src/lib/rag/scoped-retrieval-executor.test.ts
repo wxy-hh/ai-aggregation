@@ -132,6 +132,27 @@ describe('evaluateFaqEligibility 标准问答资格判定', () => {
       explicitFilter: { tags: { $all: ['财务', '人力'] } },
     });
     expect(allFail.eligible).toBe(false);
+
+    // 空标签数组条件与空 $in 条件应放行，非空匹配 $in 应放行
+    const emptyTagArray = evaluateFaqEligibility(baseCandidate, {
+      explicitFilter: { tags: [] },
+    });
+    expect(emptyTagArray.eligible).toBe(true);
+
+    const emptyIn = evaluateFaqEligibility(baseCandidate, {
+      explicitFilter: { tags: { $in: [] } },
+    });
+    expect(emptyIn.eligible).toBe(true);
+
+    const matchedIn = evaluateFaqEligibility(baseCandidate, {
+      explicitFilter: { tags: { $in: ['法务', '财务'] } },
+    });
+    expect(matchedIn.eligible).toBe(true);
+
+    const missedIn = evaluateFaqEligibility(baseCandidate, {
+      explicitFilter: { tags: { $in: ['法务', '人力'] } },
+    });
+    expect(missedIn.eligible).toBe(false);
   });
 });
 

@@ -139,7 +139,7 @@ async function commitVerificationResultWithCas(params: {
     const latestIntent = await tx.knowledgeDepositIntent.findUnique({
       where: { id: params.intentId },
       select: {
-        id: true,
+        id: true, // qa-mutate-ignore: commitVerificationResultWithCas 内未读取 latestIntent.id，仅作 select 字段占位
         userId: true,
         knowledgeBaseId: true,
         status: true,

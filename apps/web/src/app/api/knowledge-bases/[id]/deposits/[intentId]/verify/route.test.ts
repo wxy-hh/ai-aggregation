@@ -114,6 +114,9 @@ describe('POST /api/knowledge-bases/[id]/deposits/[intentId]/verify', () => {
       params: Promise.resolve({ id: 'kb_1', intentId: 'int_1' }),
     });
     expect(badRes.status).toBe(400);
+    const badJson = await badRes.json();
+    expect(badJson.success).toBe(false);
+    expect(badJson.error).toContain('string');
 
     mockGetCurrentUser.mockRejectedValueOnce(new AuthError('未登录', 'UNAUTHORIZED'));
     const unauthRes = await POST(makeRequest({}), {
@@ -136,5 +139,26 @@ describe('POST /api/knowledge-bases/[id]/deposits/[intentId]/verify', () => {
     expect(conflictRes.status).toBe(409);
     const conflictJson = await conflictRes.json();
     expect(conflictJson.code).toBe('DEPOSIT_IN_PROGRESS');
+  });
+
+  it('跨模块同名 Error（非 instanceof）同样映射为 401/404/409', async () => {
+    const authErr = new Error('未认证');
+    authErr.name = 'AuthError';
+    (authErr as { code?: string }).code = 'UNAUTHORIZED';
+    mockGetCurrentUser.mockRejectedValueOnce(authErr);
+    expect((await POST(makeRequest({}), { params: Promise.resolve({ id: 'kb_1', intentId: 'int_1' }) })).status).toBe(401);
+
+    const notFoundErr = new Error('记录不存在');
+    notFoundErr.name = 'DepositVerificationNotFoundError';
+    mockVerifyDeposit.mockRejectedValueOnce(notFoundErr);
+    expect((await POST(makeRequest({}), { params: Promise.resolve({ id: 'kb_1', intentId: 'int_1' }) })).status).toBe(404);
+
+    const conflictErr = new Error('冲突');
+    conflictErr.name = 'DepositVerificationConflictError';
+    (conflictErr as { code?: string }).code = 'DEPOSIT_REVOKED';
+    mockVerifyDeposit.mockRejectedValueOnce(conflictErr);
+    const cRes = await POST(makeRequest({}), { params: Promise.resolve({ id: 'kb_1', intentId: 'int_1' }) });
+    expect(cRes.status).toBe(409);
+    expect((await cRes.json()).code).toBe('DEPOSIT_REVOKED');
   });
 });

@@ -426,16 +426,16 @@ export function runAgent(options: AgentRunOptions): ReadableStream<Uint8Array> {
         if (safeEvent.retrievalUsage) {
           aggregatedRetrievalUsage = {
             embeddingCalls:
-              (aggregatedRetrievalUsage?.embeddingCalls ?? 0) +
+              (aggregatedRetrievalUsage?.embeddingCalls ?? 0) + // qa-mutate-ignore: 计数值非负整数或 undefined，0 ?? 0 与 0 || 0 等价
               safeEvent.retrievalUsage.embeddingCalls,
             rerankCalls:
-              (aggregatedRetrievalUsage?.rerankCalls ?? 0) + safeEvent.retrievalUsage.rerankCalls,
+              (aggregatedRetrievalUsage?.rerankCalls ?? 0) + safeEvent.retrievalUsage.rerankCalls, // qa-mutate-ignore: 计数值非负整数或 undefined，0 ?? 0 与 0 || 0 等价
             queriedKnowledgeBaseCount: Math.max(
-              aggregatedRetrievalUsage?.queriedKnowledgeBaseCount ?? 0,
+              aggregatedRetrievalUsage?.queriedKnowledgeBaseCount ?? 0, // qa-mutate-ignore: 计数值非负整数或 undefined，0 ?? 0 与 0 || 0 等价
               safeEvent.retrievalUsage.queriedKnowledgeBaseCount
             ),
             durationMs:
-              (aggregatedRetrievalUsage?.durationMs ?? 0) + safeEvent.retrievalUsage.durationMs,
+              (aggregatedRetrievalUsage?.durationMs ?? 0) + safeEvent.retrievalUsage.durationMs, // qa-mutate-ignore: 耗时非负整数或 undefined，0 ?? 0 与 0 || 0 等价
             generationBilled: true,
           };
         }

@@ -49,5 +49,47 @@ describe('citation-return-state', () => {
 
     clearCitationReturnState();
     expect(readCitationReturnState()).toBeNull();
+
+    // 存储中 scrollTop 为非数字字符串或负数时读取必须归一化为 0
+    window.sessionStorage.setItem(
+      'ai-agg:citation-return-state:v1',
+      JSON.stringify({ conversationId: 'conv-str', scrollTop: '123' })
+    );
+    expect(readCitationReturnState()?.scrollTop).toBe(0);
+
+    window.sessionStorage.setItem(
+      'ai-agg:citation-return-state:v1',
+      JSON.stringify({ conversationId: 'conv-neg', scrollTop: -5 })
+    );
+    expect(readCitationReturnState()?.scrollTop).toBe(0);
+  });
+
+  it('空白 conversationId 不保存，异常或非正 scrollTop 归一化为 0，且 savedAt=0 原样保留', () => {
+    saveCitationReturnState({
+      conversationId: '   ',
+      scrollTop: 500,
+    });
+    expect(window.sessionStorage.getItem('ai-agg:citation-return-state:v1')).toBeNull();
+
+    saveCitationReturnState({
+      conversationId: 'conv-edge',
+      scrollTop: -10,
+      savedAt: 0,
+    });
+    const raw = JSON.parse(window.sessionStorage.getItem('ai-agg:citation-return-state:v1') || '{}');
+    expect(raw.scrollTop).toBe(0);
+    expect(raw.savedAt).toBe(0);
+    expect(readCitationReturnState()).toEqual({
+      conversationId: 'conv-edge',
+      scrollTop: 0,
+      savedAt: 0,
+    });
+
+    saveCitationReturnState({
+      conversationId: 'conv-zero',
+      scrollTop: Number.NaN,
+      savedAt: 123,
+    });
+    expect(readCitationReturnState()?.scrollTop).toBe(0);
   });
 });

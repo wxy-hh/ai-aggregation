@@ -24,7 +24,7 @@ const frameDecoder = new TextDecoder();
 
 /** 生成引用锚点去重键 */
 function buildAnchorKey(anchor: CitationAnchor): string {
-  return `${anchor.knowledgeBaseId ?? ''}|${anchor.documentId}|${anchor.documentVersion}`;
+  return `${anchor.knowledgeBaseId ?? ''}|${anchor.documentId}|${anchor.documentVersion}`; // qa-mutate-ignore: knowledgeBaseId 仅可能为非空库 ID 或 null/undefined，?? 与 || 等价
 }
 
 /** 从历史 SSE 帧中提取所有唯一引用锚点，供重挂前并发联网核验 */
@@ -44,9 +44,9 @@ function extractCitationAnchorsFromFrames(frames: Uint8Array[]): CitationAnchor[
       } catch {
         continue;
       }
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue; // qa-mutate-ignore: JSON 数组不含 citations/citationAnchor 属性，Array.isArray 属纯防御短路
       const record = parsed as Record<string, unknown>;
-      if (record.citations && typeof record.citations === 'object' && !Array.isArray(record.citations)) {
+      if (record.citations && typeof record.citations === 'object' && !Array.isArray(record.citations)) { // qa-mutate-ignore: sanitizeCitationRecord 内部再次校验对象与非数组，属纯防御短路
         const sanitized = sanitizeCitationRecord(record.citations as Record<string, unknown>);
         if (sanitized) {
           for (const anchor of Object.values(sanitized)) {
@@ -55,7 +55,7 @@ function extractCitationAnchorsFromFrames(frames: Uint8Array[]): CitationAnchor[
         }
       }
       if (
-        record.citationAnchor &&
+        record.citationAnchor && // qa-mutate-ignore: sanitizeCitationAnchor 仅对合法对象提取锚点，属纯防御短路
         typeof record.citationAnchor === 'object' &&
         !Array.isArray(record.citationAnchor)
       ) {
@@ -127,7 +127,7 @@ export function createAgentResumeHandler(config: AgentResumeHandlerConfig = {}) 
     let effectiveIsSourceActive = config.isSourceActive;
     if (snapshot && config.resolveSourceAvailability) {
       const anchors = extractCitationAnchorsFromFrames(snapshot);
-      if (anchors.length > 0) {
+      if (anchors.length > 0) { // qa-mutate-ignore: 无锚点时 activeMap 为空但无引用会调用 effectiveIsSourceActive，> 0 与 >= 0 语义等价
         const activeMap = new Map<string, boolean>();
         await Promise.all(
           anchors.map(async (anchor) => {

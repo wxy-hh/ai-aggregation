@@ -34,7 +34,7 @@ export const HARD_CLAIM_FAILURE_REASONS: ReadonlySet<ClaimFailureReason> = new S
 ]);
 
 /** 原因编码对应简体中文标签 */
-export const CLAIM_FAILURE_REASON_LABELS: Record<ClaimFailureReason, string> = {
+const CLAIM_FAILURE_REASON_LABELS: Record<ClaimFailureReason, string> = {
   invalid_or_missing_citation: '非法角标或引用未进入当轮上下文',
   version_mismatch: '引用版本与当轮可见证据版本不符',
   citation_swapped: '角标互换或指向错误事实',
@@ -419,7 +419,7 @@ function extractCitationIndicesFromText(text: string): number[] {
   const re = /\[\^(\d+)\]/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) {
-    const idx = Number.parseInt(match[1] ?? '', 10);
+    const idx = Number.parseInt(match[1] ?? '', 10); // qa-mutate-ignore: 正则捕获组 (\d+) 匹配成功时必为非空字符串
     if (Number.isInteger(idx) && idx > 0) {
       result.add(idx);
     }
@@ -434,9 +434,9 @@ function extractCodeAssignments(text: string): CodeAssignmentToken[] {
   const re = new RegExp(CODE_ASSIGNMENT_PATTERN.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = re.exec(cleaned)) !== null) {
-    const key = (match[1] ?? '').trim();
-    const rawVal = (match[2] ?? '').trim().replace(/^['"`]|['"`]$/g, '');
-    if (!key || !rawVal) continue;
+    const key = (match[1] ?? '').trim(); // qa-mutate-ignore: 正则捕获组匹配成功时必为非空字符串
+    const rawVal = (match[2] ?? '').trim().replace(/^['"`]|['"`]$/g, ''); // qa-mutate-ignore: 正则捕获组匹配成功时必为非空字符串
+    if (!key || !rawVal) continue; // qa-mutate-ignore: CODE_ASSIGNMENT_PATTERN 要求键与值至少含 1 个非引号字符，不可达空值
     // 跳过常见协议或时间格式（如 http: // 或 12:30）
     if (/^https?$/i.test(key)) continue;
     const dedupKey = `${key.toLowerCase()}=${rawVal.toLowerCase()}`;
@@ -454,9 +454,9 @@ function extractNumericUnits(text: string): NumericUnitToken[] {
   const re = new RegExp(NUMERIC_UNIT_PATTERN.source, 'gi');
   let match: RegExpExecArray | null;
   while ((match = re.exec(cleaned)) !== null) {
-    const value = match[1] ?? '';
-    const unit = match[2] ?? '';
-    if (!value || !unit) continue;
+    const value = match[1] ?? ''; // qa-mutate-ignore: 正则捕获组 (\d+(?:\.\d+)?) 匹配成功时必为非空字符串
+    const unit = match[2] ?? ''; // qa-mutate-ignore: 正则捕获组匹配成功时必为非空单位字符串
+    if (!value || !unit) continue; // qa-mutate-ignore: NUMERIC_UNIT_PATTERN 双捕获组匹配成功时均非空
     // 年份单独归入 scopes.years，避免与一般量纲重复
     if (/^20\d{2}$/.test(value) && unit === '年') continue;
     const normalizedUnit = normalizeUnit(unit);

@@ -11,6 +11,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { prisma } from '@repo/db';
 import type { RetrievedChunk } from '@repo/shared';
 import { executeTurnRetrievalRetry } from './turn-retrieval-retry';
 
@@ -340,5 +341,156 @@ describe('executeTurnRetrievalRetry', () => {
     expect(record.result.cannotComplyNotice).toContain('去年下半年');
     expect(record.autoRegenerated).toBe(false);
     expect(record.result.retrievalUsage?.generationBilled).toBe(false);
+  });
+
+  it('aggregateStatus 覆盖全部状态汇总分支：all_failed、scope_invalid、partial_failed（含 scope_invalid+ok）、empty', async () => {
+    const baseOutput = {
+      perKnowledgeBaseResults: {},
+      chunks: [],
+      eligibleFaqs: [],
+      skippedFaqs: [],
+      hasCompetingFaqs: false,
+    };
+
+    const cases: Array<{
+      name: string;
+      statuses: Array<'ok' | 'empty' | 'partial_failed' | 'all_failed' | 'scope_invalid'>;
+      expected: string;
+    }> = [
+      { name: '全部 scope_invalid', statuses: ['scope_invalid', 'scope_invalid'], expected: 'scope_invalid' },
+      { name: '全部 all_failed', statuses: ['all_failed', 'all_failed'], expected: 'all_failed' },
+      { name: 'scope_invalid 与 ok 混合', statuses: ['scope_invalid', 'ok'], expected: 'partial_failed' },
+      { name: 'scope_invalid 与 empty 混合', statuses: ['scope_invalid', 'empty'], expected: 'partial_failed' },
+      { name: 'partial_failed 与 empty 混合', statuses: ['partial_failed', 'empty'], expected: 'partial_failed' },
+      { name: '全部 empty', statuses: ['empty', 'empty'], expected: 'empty' },
+    ];
+
+    for (const item of cases) {
+      const mockScoped = vi.fn().mockResolvedValue({
+        ...baseOutput,
+        overallStatus: item.expected,
+        perKnowledgeBase: item.statuses.map((status, idx) => ({
+          knowledgeBaseId: `kb-${idx}`,
+          status,
+          degradationReasons: [],
+          relaxedInferredFilter: false,
+          denseCandidateCount: 0,
+          lexicalCandidateCount: 0,
+          returnedChunkCount: 0,
+          eligibleFaqs: [],
+          skippedFaqs: [],
+          durationMs: 1,
+        })),
+      });
+
+      const record = await executeTurnRetrievalRetry(
+        {
+          userId: 'u-1',
+          query: item.name,
+          failedKnowledgeBaseIds: item.statuses.map((_, idx) => `kb-${idx}`),
+          retryMode: 'failed_kbs',
+        },
+        { executeScopedRetrievalFn: mockScoped }
+      );
+      expect(record.result.overallStatus).toBe(item.expected);
+    }
+  });
+
+  it('默认 prisma 查询（defaultFindKnowledgeBase/defaultFindDocument）必须选出 userId 以拦截跨用户原依据', async () => {
+    const runId = `tr_def_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const ownerId = `${runId}_owner`;
+    const otherId = `${runId}_other`;
+    const kbId = `${runId}_kb`;
+    const docId = `${runId}_doc`;
+    try {
+      await prisma.user.createMany({
+        data: [
+          {
+            id: ownerId,
+            username: ownerId,
+            email: `${ownerId}@example.test`,
+            passwordHash: 'hash_test',
+            name: '归属用户',
+          },
+          {
+            id: otherId,
+            username: otherId,
+            email: `${otherId}@example.test`,
+            passwordHash: 'hash_test',
+            name: '他方用户',
+          },
+        ],
+      });
+      await prisma.knowledgeBase.create({
+        data: { id: kbId, userId: ownerId, name: '默认查询测试库', status: 'active' },
+      });
+      await prisma.document.create({
+        data: {
+          id: docId,
+          userId: ownerId,
+          knowledgeBaseId: kbId,
+          name: '默认查询测试文档.md',
+          storageKey: `test/${runId}/doc.md`,
+          status: 'ready',
+          version: 1,
+          servingVersion: 1,
+          servingChunkCount: 1,
+          chunkCount: 1,
+        },
+      });
+
+      const mockScoped = vi.fn().mockResolvedValue({
+        overallStatus: 'empty',
+        perKnowledgeBase: [
+          {
+            knowledgeBaseId: kbId,
+            status: 'empty',
+            degradationReasons: [],
+            relaxedInferredFilter: false,
+            denseCandidateCount: 0,
+            lexicalCandidateCount: 0,
+            returnedChunkCount: 0,
+            eligibleFaqs: [],
+            skippedFaqs: [],
+            durationMs: 1,
+          },
+        ],
+        perKnowledgeBaseResults: {},
+        chunks: [],
+        eligibleFaqs: [],
+        skippedFaqs: [],
+        hasCompetingFaqs: false,
+      });
+
+      // 归属用户复验应通过（valid）
+      const ownerRecord = await executeTurnRetrievalRetry(
+        {
+          userId: ownerId,
+          query: '复验默认查询归属',
+          failedKnowledgeBaseIds: [kbId],
+          retryMode: 'failed_kbs',
+          priorCitations: [{ knowledgeBaseId: kbId, documentId: docId, documentVersion: 1 }],
+        },
+        { executeScopedRetrievalFn: mockScoped }
+      );
+      expect(ownerRecord.priorEvidenceStatus).toBe('valid');
+
+      // 跨用户复验必须被拦截为 invalidated
+      const otherRecord = await executeTurnRetrievalRetry(
+        {
+          userId: otherId,
+          query: '复验跨用户默认查询',
+          failedKnowledgeBaseIds: [kbId],
+          retryMode: 'failed_kbs',
+          priorCitations: [{ knowledgeBaseId: kbId, documentId: docId, documentVersion: 1 }],
+        },
+        { executeScopedRetrievalFn: mockScoped }
+      );
+      expect(otherRecord.priorEvidenceStatus).toBe('invalidated');
+    } finally {
+      await prisma.document.deleteMany({ where: { id: docId } });
+      await prisma.knowledgeBase.deleteMany({ where: { id: kbId } });
+      await prisma.user.deleteMany({ where: { id: { in: [ownerId, otherId] } } });
+    }
   });
 });

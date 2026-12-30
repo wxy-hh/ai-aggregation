@@ -1545,6 +1545,35 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
       overallStatus: 'not_queried',
     });
   });
+
+  it('29. 授权 explicitFilter 与工具 filter 均为空对象时传给检索层的 explicitFilter 为 undefined', async () => {
+    const mockRetrieval = vi.fn().mockResolvedValue({
+      query: '空过滤',
+      preparedLexicalQuery: '空 过滤',
+      topK: 5,
+      chunks: [],
+      denseMatches: [],
+      lexicalMatches: [],
+      durationMs: 5,
+      stats: { embeddingDurationMs: 1, denseDurationMs: 1, lexicalDurationMs: 1, fusionDurationMs: 1, totalDurationMs: 5 },
+    });
+    const tool = createTestTool({
+      hybridRetrievalFn: mockRetrieval,
+      findKnowledgeBasesFn: vi.fn().mockResolvedValue([{ id: 'kb-1', name: '默认库' }]),
+    });
+    await tool.execute(
+      { query: '空过滤', filter: {} },
+      {
+        ...mockContext,
+        authorizedKnowledgeScope: {
+          mode: 'explicit',
+          allowedKnowledgeBaseIds: ['kb-1'],
+          explicitFilter: {},
+        },
+      }
+    );
+    expect(mockRetrieval.mock.calls[0]?.[0]?.filter).toBeUndefined();
+  });
 });
 
 

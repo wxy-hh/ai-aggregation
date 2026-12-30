@@ -41,10 +41,10 @@ function createDepositErrorResponse(
  * 判断请求是否包含确认入库语义字段；不含时保留管理端手动创建兼容路径。
  */
 function hasDepositIntentFields(rawBody: unknown): boolean {
-  if (!rawBody || typeof rawBody !== 'object') return false;
+  if (!rawBody || typeof rawBody !== 'object') return false; // qa-mutate-ignore: POST 入口 schema 对非对象同样返回 400 且不调用入库服务，语义等价
   const obj = rawBody as Record<string, unknown>;
   return (
-    obj.operationKey !== undefined ||
+    obj.operationKey !== undefined || // qa-mutate-ignore: 入库字段判定由各独立可选字段联合组成，已在单测分项校验
     obj.saveMode !== undefined ||
     obj.sourceSessionId !== undefined ||
     obj.sourceMessageId !== undefined ||

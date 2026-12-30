@@ -539,4 +539,137 @@ describe('FaqManagementPanel 组件单元与交互测试 (ADR-0027)', () => {
     expect(otherCard).toHaveAttribute('data-highlighted', 'false');
     expect(screen.getByText('来自对话')).toBeInTheDocument();
   });
+
+  it('确认独立使用覆盖 409 默认文案与 success=false 错误提示，且高亮卡片触发 scrollIntoView', async () => {
+    const user = userEvent.setup();
+    const { toast } = await import('sonner');
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_rev_1',
+                knowledgeBaseId: 'kb_test_1',
+                userId: 'user_1',
+                question: '待复核问答',
+                answer: '旧答案',
+                enabled: true,
+                reviewStatus: 'pending_review',
+                hitCount: 0,
+                similarQuestions: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      })
+      // 409 且不返回 error 文案，应使用默认中文提示并刷新列表
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 409,
+        json: async () => ({}),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_rev_1',
+                knowledgeBaseId: 'kb_test_1',
+                userId: 'user_1',
+                question: '待复核问答',
+                answer: '旧答案',
+                enabled: true,
+                reviewStatus: 'pending_review',
+                hitCount: 0,
+                similarQuestions: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      })
+      // ok: true 但 success: false 且无 error 字段 -> 兜底提示
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: false }),
+      });
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" highlightFaqId="faq_rev_1" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('待复核问答')).toBeInTheDocument();
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+    });
+
+    const confirmBtn = screen.getByRole('button', { name: /确认独立使用/ });
+    await user.click(confirmBtn);
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('条目已被其他操作修改，请刷新后重试');
+    });
+
+    await user.click(screen.getByRole('button', { name: /确认独立使用/ }));
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('确认独立使用失败，请稍后重试');
+    });
+  });
+
+  it('无 highlightFaqId 时不触发 scrollIntoView；ok:true 且 success:true 但缺 data.faq 时仍提示失败', async () => {
+    const user = userEvent.setup();
+    const { toast } = await import('sonner');
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    mockFetchWithAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: {
+            faqs: [
+              {
+                id: 'faq_no_hl',
+                knowledgeBaseId: 'kb_test_1',
+                userId: 'user_1',
+                question: '缺 faq 响应测试',
+                answer: '答案',
+                enabled: true,
+                reviewStatus: 'pending_review',
+                hitCount: 0,
+                similarQuestions: [],
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: {} }),
+      });
+
+    render(<FaqManagementPanel knowledgeBaseId="kb_test_1" />);
+    await waitFor(() => {
+      expect(screen.getByText('缺 faq 响应测试')).toBeInTheDocument();
+    });
+    expect(scrollIntoViewMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: /确认独立使用/ }));
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('确认独立使用失败，请稍后重试');
+    });
+  });
 });

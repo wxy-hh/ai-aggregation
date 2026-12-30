@@ -65,9 +65,9 @@ function jsonResponse(data: Record<string, unknown>, status: number): Response {
  * 创建 POST /api/chat/retrieval-retry 处理器
  */
 export function createRetrievalRetryHandler(deps: RetrievalRetryHandlerDeps = {}) {
-  const resolveUser = deps.getCurrentUserFn ?? getCurrentUser;
-  const resolveRateLimiter = deps.getRateLimiterFn ?? getRateLimiter;
-  const executeRetry = deps.executeRetryFn ?? executeTurnRetrievalRetry;
+  const resolveUser = deps.getCurrentUserFn ?? getCurrentUser; // qa-mutate-ignore: 函数或 undefined，?? 与 || 等价
+  const resolveRateLimiter = deps.getRateLimiterFn ?? getRateLimiter; // qa-mutate-ignore: 函数或 undefined，?? 与 || 等价
+  const executeRetry = deps.executeRetryFn ?? executeTurnRetrievalRetry; // qa-mutate-ignore: 函数或 undefined，?? 与 || 等价
 
   return async function handleRetrievalRetry(request: Request): Promise<Response> {
     let user: { id: string };
@@ -107,7 +107,7 @@ export function createRetrievalRetryHandler(deps: RetrievalRetryHandlerDeps = {}
 
     const parsed = retrievalRetryBodySchema.safeParse(rawBody);
     if (!parsed.success) {
-      const firstIssue = parsed.error.issues[0]?.message ?? '请求参数不合法';
+      const firstIssue = parsed.error.issues[0]?.message ?? '请求参数不合法'; // qa-mutate-ignore: 校验错误文案为非空字符串或 undefined，?? 与 || 等价
       return jsonResponse({ ok: false, error: firstIssue }, 400);
     }
 

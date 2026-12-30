@@ -323,4 +323,40 @@ describe('TC05 记忆检索词法降级', () => {
     expect(result.contentForModel).not.toContain('已删私库泄露内容');
     expect(result.summaryForDisplay).toContain('检索到 1 条历史会话记忆');
   });
+
+  it('空召回不查询来源依赖表，metadata.messageIds 中空白与非字符串会被忽略', async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const tool = createMemorySearchTool({
+      embedQueryFn: async () => dummyVector,
+      searchDenseFn: async () => [],
+      searchLexicalFn: async () => [],
+      prismaClient: { knowledgeSourceDependency: { findMany } } as any,
+    });
+    const emptyRes = await tool.execute({ query: '无命中' }, ctx);
+    expect(emptyRes.ok).toBe(true);
+    expect(findMany).not.toHaveBeenCalled();
+
+    const dirtyMetaChunk = {
+      id: 'chunk-dirty',
+      userId: 'user-a',
+      sessionId: 'sess-1',
+      messageId: 'msg-valid',
+      chunkIndex: 0,
+      content: '有效记忆',
+      contentSegmented: '有效 记忆',
+      tokenCount: 5,
+      metadata: { messageIds: ['   ', 123, 'msg-extra'] },
+      createdAt: new Date('2026-10-23T10:00:00Z'),
+      similarity: 0.9,
+    };
+    const tool2 = createMemorySearchTool({
+      embedQueryFn: async () => dummyVector,
+      searchDenseFn: async () => [dirtyMetaChunk],
+      searchLexicalFn: async () => [],
+      prismaClient: { knowledgeSourceDependency: { findMany } } as any,
+    });
+    await tool2.execute({ query: '有效' }, ctx);
+    const inIds = findMany.mock.calls[0]?.[0]?.where?.consumerId?.in ?? [];
+    expect(inIds).toEqual(['chunk-dirty', 'msg-valid', 'msg-extra']);
+  });
 });

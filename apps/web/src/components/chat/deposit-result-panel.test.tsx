@@ -252,4 +252,76 @@ describe('DepositResultPanel 保存后核验与切库追问（工单 25 / ADR-01
     });
     expect(screen.getByTestId('deposit-result-panel')).toHaveTextContent('原对话与原产物已保留');
   });
+
+  it('初始核验耗时为 0ms 时仍原样渲染，优先使用传入 targetUrl，且重试按钮初始非核验中态', () => {
+    render(
+      <DepositResultPanel
+        autoVerify={false}
+        record={{
+          ...baseRecord,
+          targetUrl: '/knowledge?kbId=custom-override',
+          initialVerificationDurationMs: 0,
+        }}
+      />
+    );
+
+    expect(screen.getByTestId('deposit-verify-duration')).toHaveTextContent('0');
+    expect(screen.getByRole('link', { name: '打开本次保存的条目' })).toHaveAttribute(
+      'href',
+      '/knowledge?kbId=custom-override'
+    );
+    expect(screen.getByTestId('deposit-retry-verify-btn')).not.toBeDisabled();
+  });
+
+  it('intentId 为空时不发起 /verify 请求，已撤销记录点击也不发请求，在途期间防并发重复提交', async () => {
+    const first = render(
+      <DepositResultPanel
+        autoVerify={true}
+        record={{
+          ...baseRecord,
+          intentId: '',
+        }}
+      />
+    );
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
+    first.unmount();
+
+    // 已撤销记录独立挂载时自动与手动均不得发起 /verify
+    const second = render(
+      <DepositResultPanel
+        autoVerify={true}
+        record={{
+          ...baseRecord,
+          intentId: 'int_rev',
+          status: 'revoked',
+        }}
+      />
+    );
+    expect(mockFetchWithAuth).not.toHaveBeenCalled();
+    second.unmount();
+
+    // 在途请求未完成时重复触发仅发起 1 次
+    let resolvePending!: (val: unknown) => void;
+    mockFetchWithAuth.mockImplementationOnce(
+      () => new Promise((resolve) => { resolvePending = resolve; })
+    );
+    render(
+      <DepositResultPanel
+        autoVerify={false}
+        record={{
+          ...baseRecord,
+          intentId: 'int_inflight',
+          status: 'saved',
+        }}
+      />
+    );
+    const retryBtn = screen.getByTestId('deposit-retry-verify-btn');
+    fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    expect(mockFetchWithAuth).toHaveBeenCalledTimes(1);
+    resolvePending({ ok: false, status: 500, json: async () => ({ success: false }) });
+    await waitFor(() => {
+      expect(screen.getByTestId('deposit-retry-verify-btn')).not.toBeDisabled();
+    });
+  });
 });

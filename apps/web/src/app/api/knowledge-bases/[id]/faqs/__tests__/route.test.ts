@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => {
   return {
     currentUser: { id: 'user_1', username: 'testuser' },
     kbFindUnique: vi.fn(),
+    faqFindFirst: vi.fn(),
     insertFaq: vi.fn(),
     updateFaq: vi.fn(),
     deleteFaq: vi.fn(),
@@ -30,6 +31,9 @@ vi.mock('@repo/db', () => ({
   prisma: {
     knowledgeBase: {
       findUnique: mocks.kbFindUnique,
+    },
+    knowledgeFaq: {
+      findFirst: mocks.faqFindFirst,
     },
   },
   insertFaqWithQuestions: mocks.insertFaq,
@@ -63,6 +67,7 @@ describe('FAQ 管理 API 路由契约与权限测试 (TC08 / ADR-0027)', () => {
       name: '研发知识库',
       status: 'active',
     });
+    mocks.faqFindFirst.mockResolvedValue({ id: 'faq_1' });
   });
 
   describe('GET /api/knowledge-bases/[id]/faqs', () => {

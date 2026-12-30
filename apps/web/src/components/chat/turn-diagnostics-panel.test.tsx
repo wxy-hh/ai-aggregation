@@ -278,4 +278,63 @@ describe('TurnDiagnosticsPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '确认补充回答' }));
     expect(onSupplement).toHaveBeenCalledWith('msg-4', 'retry-1');
   });
+
+  it('格式化空/对象筛选条件、非法时间字符串；status=ok 但存在 chunkErrorReason 时仍展示「只补查失败库」', () => {
+    render(
+      <TurnDiagnosticsPanel
+        messageId="msg-5"
+        retrievalResult={makeRetrievalResult({
+          recordedAt: 'not-a-valid-date',
+          perKnowledgeBase: [
+            {
+              knowledgeBaseId: 'kb-ok-chunk-err',
+              knowledgeBaseName: '部分通道异常库',
+              status: 'ok',
+              chunkErrorReason: '正文子通道降级',
+              explicitFilterApplied: { year: { $in: [2025, 2026] }, dept: '财务' },
+              inferredFilterApplied: {},
+              degradationReasons: [],
+              relaxedInferredFilter: false,
+              denseCandidateCount: 0,
+              lexicalCandidateCount: 0,
+              returnedChunkCount: 0,
+              eligibleFaqs: [],
+              skippedFaqs: [],
+              durationMs: 12,
+            },
+          ],
+        })}
+        onRetryRetrieval={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('retry-failed-retrieval-btn')).toHaveTextContent('只补查失败库');
+    expect(screen.getByTestId('retry-failed-retrieval-btn')).not.toBeDisabled();
+    expect(screen.queryByTestId('turn-diagnostics-detail')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('turn-diagnostics-toggle'));
+    const detail = screen.getByTestId('turn-diagnostics-detail');
+    expect(detail).toHaveTextContent('not-a-valid-date');
+    expect(detail).toHaveTextContent('year={"$in":[2025,2026]}');
+    expect(detail).toHaveTextContent('dept=财务');
+    expect(detail).toHaveTextContent('无');
+  });
+
+  it('有效时间采用 24 小时制格式（不含上午/下午），且无缺口与失败时默认不显通用建议按钮', () => {
+    render(
+      <TurnDiagnosticsPanel
+        messageId="msg-6"
+        retrievalResult={makeRetrievalResult({
+          overallStatus: 'ok',
+          recordedAt: '2026-12-29T06:00:00.000Z',
+          perKnowledgeBase: [],
+        })}
+        onRequestGenericAdvice={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTestId('request-generic-advice-btn')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('turn-diagnostics-toggle'));
+    const detail = screen.getByTestId('turn-diagnostics-detail');
+    expect(detail.textContent).not.toMatch(/上午|下午/);
+  });
 });

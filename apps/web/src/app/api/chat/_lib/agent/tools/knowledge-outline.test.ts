@@ -382,4 +382,112 @@ describe('knowledge_outline 只读大纲工具单元测试 (TC06 / ADR-0036)', (
     expect(result.contentForModel).toContain('仅收录前 500 行');
     expect(result.contentForModel).toContain('不得宣称全表极值');
   });
+
+  it('14. parseCoverage 边界：数组忽略、完整收录提示、空 sheets 与空 reasons 均不误输出', async () => {
+    // 非对象数组 parseCoverage 不输出覆盖提示
+    const toolArr = createKnowledgeOutlineTool({
+      findDocumentFn: async () => ({
+        id: 'doc-arr',
+        name: '数组元数据.md',
+        knowledgeBaseId: 'kb-1',
+        metadata: { outline: sampleOutline, parseCoverage: ['invalid'] },
+      }),
+    });
+    const resArr = await toolArr.execute({ documentId: 'doc-arr' }, mockContext);
+    expect(resArr.contentForModel).not.toContain('【解析覆盖范围】');
+
+    // status=complete 且 fullTableExtremumSafe=true 输出「完整收录」，空 sheets 不输出工作表行
+    const toolComplete = createKnowledgeOutlineTool({
+      findDocumentFn: async () => ({
+        id: 'doc-full',
+        name: '完整文档.md',
+        knowledgeBaseId: 'kb-1',
+        metadata: {
+          outline: sampleOutline,
+          parseCoverage: {
+            status: 'complete',
+            fullTableExtremumSafe: true,
+            sheets: [],
+          },
+        },
+      }),
+    });
+    const resComplete = await toolComplete.execute({ documentId: 'doc-full' }, mockContext);
+    expect(resComplete.contentForModel).toContain('完整收录');
+    expect(resComplete.contentForModel).not.toContain('工作表「');
+
+    // status=complete 但 fullTableExtremumSafe=false 仍按「部分收录」披露；空 reasons 不输出原因行
+    const toolUnsafe = createKnowledgeOutlineTool({
+      findDocumentFn: async () => ({
+        id: 'doc-unsafe',
+        name: '非全表极值安全.xlsx',
+        knowledgeBaseId: 'kb-1',
+        metadata: {
+          outline: sampleOutline,
+          parseCoverage: {
+            status: 'complete',
+            fullTableExtremumSafe: false,
+            sheets: [
+              {
+                name: '汇总',
+                totalRows: 10,
+                includedRows: 10,
+                omittedRows: 0,
+                totalColumns: 5,
+                includedColumns: 5,
+                omittedColumns: 0,
+                columnSplit: false,
+                reasons: [],
+              },
+            ],
+          },
+        },
+      }),
+    });
+    const resUnsafe = await toolUnsafe.execute({ documentId: 'doc-unsafe' }, mockContext);
+    expect(resUnsafe.contentForModel).toContain('部分收录');
+    expect(resUnsafe.contentForModel).toContain('工作表「汇总」');
+    expect(resUnsafe.contentForModel).not.toContain('原因：');
+
+    // sheets 缺失（undefined）与非数组时均不应抛出遍历异常
+    const toolNoSheets = createKnowledgeOutlineTool({
+      findDocumentFn: async () => ({
+        id: 'doc-nosheets',
+        name: '无工作表.md',
+        knowledgeBaseId: 'kb-1',
+        metadata: {
+          outline: sampleOutline,
+          parseCoverage: {
+            status: 'complete',
+            fullTableExtremumSafe: true,
+          },
+        },
+      }),
+    });
+    const resNoSheets = await toolNoSheets.execute({ documentId: 'doc-nosheets' }, mockContext);
+    expect(resNoSheets.ok).toBe(true);
+    expect(resNoSheets.contentForModel).toContain('完整收录');
+    expect(resNoSheets.contentForModel).not.toContain('工作表「');
+
+    // pages.emptyPages 为空数组时不输出「空/未提取页」
+    const toolNoEmptyPages = createKnowledgeOutlineTool({
+      findDocumentFn: async () => ({
+        id: 'doc-nopagegap',
+        name: '无空页.pdf',
+        knowledgeBaseId: 'kb-1',
+        metadata: {
+          outline: sampleOutline,
+          parseCoverage: {
+            status: 'complete',
+            fullTableExtremumSafe: true,
+            pages: { totalPages: 4, includedPages: 4, emptyPages: [] },
+          },
+        },
+      }),
+    });
+    const resNoEmptyPages = await toolNoEmptyPages.execute({ documentId: 'doc-nopagegap' }, mockContext);
+    expect(resNoEmptyPages.ok).toBe(true);
+    expect(resNoEmptyPages.contentForModel).toContain('有效 4/4 页');
+    expect(resNoEmptyPages.contentForModel).not.toContain('空/未提取页');
+  });
 });

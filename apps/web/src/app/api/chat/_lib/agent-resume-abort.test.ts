@@ -391,4 +391,212 @@ describe('重放引用安全门禁与 410 如实提示（工单 12 / ADR-0106）
       error: '原任务不可恢复，已保留已接收内容，请重新生成',
     });
   });
+
+  it('提取引用锚点核验时容忍心跳注释、非对象载荷、数组 citations 并提取独立 citationAnchor', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(new TextEncoder().encode(': heartbeat\n\n'));
+    run.append(new TextEncoder().encode('data: null\n\n'));
+    run.append(new TextEncoder().encode('data: [1,2,3]\n\n'));
+    run.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-arr',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '数组引用',
+          citations: [],
+        })}\n\n`
+      )
+    );
+    run.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-single',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '单锚点引用',
+          citationAnchor: {
+            knowledgeBaseId: 'kb-1',
+            documentId: 'doc-single',
+            documentName: '独立锚点文档',
+            documentVersion: 1,
+            chunkIndex: 0,
+            pageNumber: 1,
+            headingPath: null,
+          },
+        })}\n\n`
+      )
+    );
+    run.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+    run.finalize('completed');
+
+    const resolveSourceAvailability = vi.fn(
+      async (_userId: string, anchor: { documentId: string }) => anchor.documentId !== 'doc-single'
+    );
+
+    const resume = createAgentResumeHandler({
+      runRegistry: registry,
+      getUser: vi.fn(async () => ({ id: 'u1' })),
+      resolveSourceAvailability,
+    });
+    const response = await resume(resumeRequest(run.runId));
+    expect(response.status).toBe(410);
+    expect(resolveSourceAvailability).toHaveBeenCalled();
+    const checkedDocIds = resolveSourceAvailability.mock.calls.map((c) => c[1].documentId);
+    expect(checkedDocIds).toContain('doc-single');
+  });
+
+  it('合法 citations 字典经 resolveSourceAvailability 核验并剔除已失效来源，非对象 citations 与 citationAnchor 被安全跳过', async () => {
+    const { registry } = setup();
+    const run = registry.start({ userId: 'u1', conversationId: 'c1' })!;
+    run.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-dict',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '命中 2 条切片',
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-keep',
+              documentName: '保留文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+            },
+            2: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-drop',
+              documentName: '失效文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+            },
+          },
+        })}\n\n`
+      )
+    );
+    // 携带合法对象外不含 citations 的普通事件，验证不会因 undefined 抛错
+    run.append(new TextEncoder().encode('data: {"type":"text-delta","text":"普通文本"}\n\n'));
+    run.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+    run.finalize('completed');
+
+    const resolveSourceAvailability = vi.fn(
+      async (_userId: string, anchor: { documentId: string }) => anchor.documentId === 'doc-keep'
+    );
+    const resume = createAgentResumeHandler({
+      runRegistry: registry,
+      getUser: vi.fn(async () => ({ id: 'u1' })),
+      resolveSourceAvailability,
+    });
+    const response = await resume(resumeRequest(run.runId));
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('doc-keep');
+    expect(body).not.toContain('doc-drop');
+    expect(resolveSourceAvailability.mock.calls.map((c) => c[1].documentId)).toEqual(
+      expect.arrayContaining(['doc-keep', 'doc-drop'])
+    );
+  });
+
+  it('resolveSourceAvailability 抛出异常时按 fail-closed 过滤该引用，无锚点帧不误调用核验', async () => {
+    const { registry } = setup();
+    // 1. 核验函数抛错 -> fail-closed 过滤
+    const runErr = registry.start({ userId: 'u1', conversationId: 'c-err' })!;
+    runErr.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-err',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '核验异常测试',
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-boom',
+              documentName: '异常文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+            },
+          },
+        })}\n\n`
+      )
+    );
+    runErr.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+    runErr.finalize('completed');
+
+    const failVerify = vi.fn(async () => {
+      throw new Error('数据库超时');
+    });
+    const resumeErr = createAgentResumeHandler({
+      runRegistry: registry,
+      getUser: vi.fn(async () => ({ id: 'u1' })),
+      resolveSourceAvailability: failVerify,
+    });
+    const errRes = await resumeErr(resumeRequest(runErr.runId));
+    expect(errRes.status).toBe(200);
+    expect(await errRes.text()).not.toContain('doc-boom');
+
+    // 2. 无锚点帧时仍正常返回 200 且不调用 resolveSourceAvailability
+    const runPlain = registry.start({ userId: 'u1', conversationId: 'c-plain' })!;
+    runPlain.append(frame('纯文本历史'));
+    runPlain.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+    runPlain.finalize('completed');
+
+    const spyVerify = vi.fn(async () => true);
+    const resumePlain = createAgentResumeHandler({
+      runRegistry: registry,
+      getUser: vi.fn(async () => ({ id: 'u1' })),
+      resolveSourceAvailability: spyVerify,
+    });
+    const plainRes = await resumePlain(resumeRequest(runPlain.runId));
+    expect(plainRes.status).toBe(200);
+    expect(spyVerify).not.toHaveBeenCalled();
+
+    // 3. 同时传同步 isSourceActive(拦截) 与异步 resolveSourceAvailability(放行) 时，同步拒绝必须优先拦截
+    const runBoth = registry.start({ userId: 'u1', conversationId: 'c-both' })!;
+    runBoth.append(
+      new TextEncoder().encode(
+        `data: ${JSON.stringify({
+          type: 'tool_result',
+          callId: 'c-both',
+          name: 'knowledge_search',
+          status: 'success',
+          summary: '双守卫测试',
+          citations: {
+            1: {
+              knowledgeBaseId: 'kb-1',
+              documentId: 'doc-sync-deny',
+              documentName: '同步拦截文档',
+              documentVersion: 1,
+              chunkIndex: 0,
+              pageNumber: 1,
+              headingPath: null,
+            },
+          },
+        })}\n\n`
+      )
+    );
+    runBoth.append(new TextEncoder().encode('data: {"type":"stream_end","outcome":"success"}\n\n'));
+    runBoth.finalize('completed');
+    const resumeBoth = createAgentResumeHandler({
+      runRegistry: registry,
+      getUser: vi.fn(async () => ({ id: 'u1' })),
+      isSourceActive: (anchor) => anchor.documentId !== 'doc-sync-deny',
+      resolveSourceAvailability: vi.fn(async () => true),
+    });
+    const bothRes = await resumeBoth(resumeRequest(runBoth.runId));
+    expect(bothRes.status).toBe(200);
+    expect(await bothRes.text()).not.toContain('doc-sync-deny');
+  });
 });

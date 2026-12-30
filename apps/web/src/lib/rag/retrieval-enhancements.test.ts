@@ -58,6 +58,17 @@ describe('工单 21: 多来源检索增强与对照评估 (retrieval-enhancement
     expect(targets2.length).toBeGreaterThanOrEqual(2);
     expect(targets2.some((t) => t.keywords.some((k) => k.includes('A-200') || k.includes('熔断')))).toBe(true);
     expect(targets2.some((t) => t.keywords.some((k) => k.includes('双机') || k.includes('热备')))).toBe(true);
+
+    // 边界：2 字非停用词与去前缀后恰好 2 字站点名应提取，仅 1 字（如“站”）不应提取；恰好 6 字词应保留，7 字词不整块加入
+    const q3 = '请核对北京南站情况；查询东站与 开关 说明；确认 报销审批流程 规则；核查 这是一个七个字词 的内容';
+    const targets3 = extractVerificationSubTargets(q3);
+    const allKeywords = targets3.flatMap((t) => t.keywords);
+    expect(allKeywords).toContain('开关');
+    expect(allKeywords).toContain('报销审批流程');
+    expect(allKeywords).not.toContain('这是一个七个字词');
+    expect(targets3.flatMap((t) => t.strictEntities)).toContain('北京南站');
+    expect(targets3.flatMap((t) => t.strictEntities)).toContain('东站');
+    expect(targets3.flatMap((t) => t.strictEntities)).not.toContain('站');
   });
 
   it('supplementMissingSourcesFromFusionPool 补入被精排挤出的独立来源，并拦截地点不符的高分邻站干扰片', () => {

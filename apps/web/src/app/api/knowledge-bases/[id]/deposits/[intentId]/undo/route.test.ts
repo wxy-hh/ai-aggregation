@@ -188,4 +188,35 @@ describe('POST /api/knowledge-bases/[id]/deposits/[intentId]/undo', () => {
     expect(body.success).toBe(false);
     expect(body.error).toContain('未找到可撤销的入库记录');
   });
+
+  it('query 传 conversationId 且 body 为空白字符串时回退使用 query 参数', async () => {
+    mocks.undoKnowledgeDeposit.mockResolvedValueOnce({
+      message: '已撤销',
+      data: {
+        outcome: 'revoked',
+        alreadyRevoked: false,
+        assetKind: 'faq',
+        intentId: 'intent_1',
+        knowledgeBaseId: 'kb_1',
+        targetFaqId: 'faq_1',
+        targetDocumentId: null,
+        revokedAt: '2026-12-29T08:00:00.000Z',
+      },
+    });
+    const req = new NextRequest(
+      'http://localhost:3030/api/knowledge-bases/kb_1/deposits/intent_1/undo?conversationId=conv_from_query',
+      {
+        method: 'POST',
+        body: JSON.stringify({ conversationId: '   ' }),
+      }
+    );
+    const res = await POST(req, routeContext);
+    expect(res.status).toBe(200);
+    expect(mocks.undoKnowledgeDeposit).toHaveBeenCalledWith({
+      userId: 'user_1',
+      knowledgeBaseId: 'kb_1',
+      intentId: 'intent_1',
+      conversationId: 'conv_from_query',
+    });
+  });
 });

@@ -122,4 +122,41 @@ describe('CitationReferenceCard 逐项核验展示', () => {
     expect(screen.getByTestId('claim-grounding-warning')).toBeInTheDocument();
     expect(screen.getByText(/缺失子问题/)).toBeInTheDocument();
   });
+
+  it('过滤无效角标（0、不可核验、版本号 0）且不传 answerText 时展示全部有效条目；有硬错误时即使 status=verified 也不显已核验', async () => {
+    const user = userEvent.setup();
+    render(
+      <CitationReferenceCard
+        citations={{
+          0: { ...BASE_ANCHOR, documentName: '零号无效文档.md' },
+          1: { ...BASE_ANCHOR, documentId: 'doc-1', documentName: '有效文档.md', documentVersion: 2 },
+          2: { ...BASE_ANCHOR, documentId: 'doc-unv', documentName: '不可核验文档.md', locatorStatus: 'unverifiable' },
+          3: { ...BASE_ANCHOR, documentId: 'doc-v0', documentName: '零版本文档.md', documentVersion: 0 },
+        }}
+        claimGrounding={{
+          status: 'verified',
+          totalClaims: 1,
+          supportedClaimCount: 1,
+          unsupportedClaimCount: 0,
+          supportedClaims: [],
+          unsupportedClaims: [],
+          verifiedCitationIndices: [1],
+          unverifiedCitationIndices: [],
+          uniqueCitedCount: 1,
+          supportedCitationRate: 1,
+          hasHardError: true,
+          failureReasons: ['numeric_or_unit_mismatch'],
+          missingSubQuestions: [],
+          summaryText: '模拟硬错误',
+        }}
+      />
+    );
+
+    expect(screen.queryByTestId('claim-grounding-verified-badge')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('citation-reference-card-toggle'));
+    expect(screen.getAllByText(/有效文档\.md/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/零号无效文档\.md/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/不可核验文档\.md/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/零版本文档\.md/)).not.toBeInTheDocument();
+  });
 });

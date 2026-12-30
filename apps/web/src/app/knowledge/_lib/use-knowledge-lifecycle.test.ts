@@ -967,5 +967,239 @@ describe('useKnowledgeLifecycle (TC02, TC03, TC04)', () => {
       });
       expect(result.current.documents.map((d) => d.id)).toEqual(['doc-kb2']);
     });
+
+    it('轮询中 silent=true 不闪烁 docsLoading，重复设置相同知识库不取消轮询，卸载时停止调度', async () => {
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockResolvedValue([mockDocProcessing]),
+      };
+
+      const { result, unmount } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client, pollingIntervalMs: 1000 })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(client.fetchDocuments).toHaveBeenCalledTimes(1);
+
+      // 重复设置当前已选中 kbId 不应中断轮询
+      await act(async () => {
+        result.current.setSelectedKbId('kb-1');
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(client.fetchDocuments).toHaveBeenCalledTimes(2);
+      expect(result.current.docsLoading).toBe(false);
+
+      // 卸载组件后推进时间，不应再发起新请求
+      unmount();
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+        await Promise.resolve();
+      });
+      expect(client.fetchDocuments).toHaveBeenCalledTimes(2);
+    });
+
+    it('轮询挂起期间 docsLoading 保持 false（silent=true），切换知识库时立即取消旧库后续调度', async () => {
+      let resolvePoll!: (docs: DocumentItem[]) => void;
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1, mockKb2]),
+        fetchDocuments: vi.fn().mockImplementation((kbId: string) => {
+          if (kbId === 'kb-1') {
+            // 首次返回处理中；第二次轮询挂起用于断言 docsLoading 仍为 false
+            if ((client.fetchDocuments as ReturnType<typeof vi.fn>).mock.calls.length === 1) {
+              return Promise.resolve([mockDocProcessing]);
+            }
+            return new Promise<DocumentItem[]>((r) => {
+              resolvePoll = r;
+            });
+          }
+          return Promise.resolve([mockDocReady]);
+        }),
+      };
+
+      const { result } = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client, pollingIntervalMs: 1000 })
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.docsLoading).toBe(false);
+
+      // 触发轮询请求并停留在 pending 态，silent=true 不得置 docsLoading=true
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(result.current.docsLoading).toBe(false);
+
+      // 轮询未完成即切到 kb-2（终态文档），旧轮询随后完成不得再次续订 kb-1 轮询
+      await act(async () => {
+        result.current.setSelectedKbId('kb-2');
+        await Promise.resolve();
+      });
+      await act(async () => {
+        resolvePoll([mockDocProcessing]);
+        await Promise.resolve();
+      });
+      const callsAfterSwitch = (client.fetchDocuments as ReturnType<typeof vi.fn>).mock.calls.length;
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        await Promise.resolve();
+      });
+      expect((client.fetchDocuments as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsAfterSwitch);
+    });
+
+    it('轮询挂起期间切换到非文档 Tab 或卸载组件，旧轮询完成后均不再续订且 clearTimeout 被调用', async () => {
+      const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+      let resolvePending!: (docs: DocumentItem[]) => void;
+      let kb1Calls = 0;
+      const client: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation(() => {
+          kb1Calls += 1;
+          if (kb1Calls === 1) return Promise.resolve([mockDocProcessing]);
+          return new Promise<DocumentItem[]>((r) => {
+            resolvePending = r;
+          });
+        }),
+      };
+
+      const { rerender, unmount } = renderHook(
+        ({ tab }) => useKnowledgeLifecycle({ activeTab: tab, client, pollingIntervalMs: 1000 }),
+        { initialProps: { tab: 'documents' as 'documents' | 'debugger' } }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(kb1Calls).toBe(2);
+
+      // 切换至 debugger Tab 并验证 clearTimeout 被调用
+      clearSpy.mockClear();
+      rerender({ tab: 'debugger' });
+      expect(clearSpy).toHaveBeenCalled();
+
+      // 旧轮询完成后推进时间，不应再次调度
+      await act(async () => {
+        resolvePending([mockDocProcessing]);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        await Promise.resolve();
+      });
+      expect(kb1Calls).toBe(2);
+
+      unmount();
+      clearSpy.mockRestore();
+
+      // 独立场景：保持 activeTab='documents' 与 selectedKbId='kb-1' 直接 unmount，挂起轮询 resolve 后不得续订（杀 cancelled=true）
+      let resolveOnUnmount!: (docs: DocumentItem[]) => void;
+      let unmountCalls = 0;
+      const unmountClient: KnowledgeApiClient = {
+        fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+        fetchDocuments: vi.fn().mockImplementation(() => {
+          unmountCalls += 1;
+          if (unmountCalls === 1) return Promise.resolve([mockDocProcessing]);
+          return new Promise<DocumentItem[]>((r) => {
+            resolveOnUnmount = r;
+          });
+        }),
+      };
+      const mounted = renderHook(() =>
+        useKnowledgeLifecycle({ activeTab: 'documents', client: unmountClient, pollingIntervalMs: 1000 })
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(unmountCalls).toBe(2);
+      mounted.unmount();
+      await act(async () => {
+        resolveOnUnmount([mockDocProcessing]);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5000);
+        await Promise.resolve();
+      });
+      expect(unmountCalls).toBe(2);
+    });
+
+    it('visibilitychange 仅在页面可见且处于文档管理 Tab 时静默刷新', async () => {
+      const origVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+      const setVisibility = (state: DocumentVisibilityState) => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: state,
+        });
+      };
+
+      try {
+        const fetchDocuments = vi.fn().mockResolvedValue([mockDocReady]);
+        const client: KnowledgeApiClient = {
+          fetchKnowledgeBases: vi.fn().mockResolvedValue([mockKb1]),
+          fetchDocuments,
+        };
+
+        const { rerender, unmount } = renderHook(
+          ({ activeTab }) => useKnowledgeLifecycle({ activeTab, client }),
+          { initialProps: { activeTab: 'documents' as 'documents' | 'debugger' } }
+        );
+
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(fetchDocuments).toHaveBeenCalledTimes(1);
+
+        // 页面不可见时即使位于文档管理 Tab 且已选中知识库也不触发刷新
+        setVisibility('hidden');
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          await Promise.resolve();
+        });
+        expect(fetchDocuments).toHaveBeenCalledTimes(1);
+
+        // 切至非文档管理 Tab 后即使页面恢复可见也不触发刷新
+        rerender({ activeTab: 'debugger' });
+        setVisibility('visible');
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          await Promise.resolve();
+        });
+        expect(fetchDocuments).toHaveBeenCalledTimes(1);
+
+        // 切回文档管理 Tab 且页面可见时触发静默刷新
+        rerender({ activeTab: 'documents' });
+        fetchDocuments.mockClear();
+        setVisibility('visible');
+        await act(async () => {
+          document.dispatchEvent(new Event('visibilitychange'));
+          await Promise.resolve();
+        });
+        expect(fetchDocuments).toHaveBeenCalledTimes(1);
+
+        unmount();
+      } finally {
+        if (origVisibility) {
+          Object.defineProperty(document, 'visibilityState', origVisibility);
+        } else {
+          delete (document as unknown as Record<string, unknown>).visibilityState;
+        }
+      }
+    });
   });
 });

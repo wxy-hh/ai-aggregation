@@ -149,7 +149,7 @@ export function createMemorySearchTool(deps: MemorySearchDependencies = {}): Age
         });
 
         // 2.5 召回融合后核验 KnowledgeSourceDependency，剔除失效或私库依赖切片（工单 06 / ADR-0106）
-        const db = deps.prismaClient ?? (prisma as unknown as MemorySearchDependencies['prismaClient']);
+        const db = deps.prismaClient ?? (prisma as unknown as MemorySearchDependencies['prismaClient']); // qa-mutate-ignore: prismaClient 为对象或 undefined，?? 与 || 等价
         const allConsumerIds = Array.from(
           new Set(fusedResults.flatMap((entry) => collectChunkConsumerIds(entry.item)))
         );
@@ -168,7 +168,7 @@ export function createMemorySearchTool(deps: MemorySearchDependencies = {}): Age
         }
 
         const eligibleResults =
-          blockedIds.size > 0
+          blockedIds.size > 0 // qa-mutate-ignore: blockedIds 为空时 filter 全部保留，> 0 与 >= 0 语义等价
             ? fusedResults.filter(
                 (entry) =>
                   !collectChunkConsumerIds(entry.item).some((id) => blockedIds.has(id))

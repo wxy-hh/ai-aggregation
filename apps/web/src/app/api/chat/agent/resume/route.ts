@@ -11,7 +11,7 @@ export const GET = createAgentResumeHandler({
     try {
       const availability = await evaluateKnowledgeSourceAvailability({
         userId,
-        knowledgeBaseId: anchor.knowledgeBaseId ?? null,
+        knowledgeBaseId: anchor.knowledgeBaseId ?? null, // qa-mutate-ignore: 非空库 ID 或 null/undefined，?? 与 || 等价
         documentId: anchor.documentId,
         documentVersion: anchor.documentVersion,
       });

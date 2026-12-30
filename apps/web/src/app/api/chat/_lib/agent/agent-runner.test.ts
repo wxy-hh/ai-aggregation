@@ -569,6 +569,257 @@ describe('agent-runner 链式迁移测试（runner 级）', () => {
     expect(finishArg?.outcome).toBe('success');
   });
 
+  it('onRetrievalResult 聚合跨工具检索用量（generationBilled=true）并在 scope_invalid/partial_failed/all_failed 时标记 evidenceGap', async () => {
+    const retrievalTool: AgentToolSpec = {
+      name: 'retrieval_probe',
+      description: '检索知识库',
+      parameters: z.object({ query: z.string() }),
+      execute: async (_args, ctx) => {
+        ctx.onRetrievalResult?.({
+          type: 'retrieval_result',
+          turnDiagnosticsId: 'diag-1',
+          recordedAt: new Date().toISOString(),
+          scopeMode: 'explicit',
+          requestedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+          actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' }],
+          overallStatus: 'partial_failed',
+          statusLabel: '部分失败',
+          perKnowledgeBase: [
+            {
+              knowledgeBaseId: 'kb-2',
+              knowledgeBaseName: '归档库',
+              status: 'scope_invalid',
+              degradationReasons: [],
+              relaxedInferredFilter: false,
+              denseCandidateCount: 0,
+              lexicalCandidateCount: 0,
+              returnedChunkCount: 0,
+              eligibleFaqs: [],
+              skippedFaqs: [],
+              durationMs: 1,
+            },
+          ],
+          retrievalUsage: {
+            embeddingCalls: 1,
+            rerankCalls: 1,
+            queriedKnowledgeBaseCount: 2,
+            durationMs: 30,
+            generationBilled: false,
+          },
+        });
+        ctx.onRetrievalResult?.({
+          type: 'retrieval_result',
+          turnDiagnosticsId: 'diag-2',
+          recordedAt: new Date().toISOString(),
+          scopeMode: 'explicit',
+          requestedKnowledgeBaseIds: ['kb-1'],
+          actualKnowledgeBases: [{ id: 'kb-1', name: '财务库', source: 'explicit' }],
+          overallStatus: 'ok',
+          statusLabel: '已完成',
+          perKnowledgeBase: [],
+          retrievalUsage: {
+            embeddingCalls: 2,
+            rerankCalls: 0,
+            queriedKnowledgeBaseCount: 1,
+            durationMs: 20,
+            generationBilled: false,
+          },
+        });
+        return {
+          ok: true,
+          contentForModel: '检索完毕',
+          summaryForDisplay: '检索完毕',
+        };
+      },
+    };
+
+    const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_ret_1', toolName: 'retrieval_probe', input: { query: '报销' } }],
+          response: { id: 'resp_ret_1' },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['阶段小结：检索完毕'],
+          response: { id: 'resp_ret_2' },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['根据结果答复如下'],
+        })
+      );
+
+    const registry = createToolRegistry([retrievalTool]);
+    const stream = runAgent({
+      userId: 'user-ret',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '查报销' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'test_ret',
+      runtime: await testRuntime(registry),
+      onFinish: onFinishMock,
+    });
+
+    const events = await readSseEvents(stream);
+    expect(events.some((e) => e.type === 'retrieval_result')).toBe(true);
+    expect(onFinishMock).toHaveBeenCalledTimes(1);
+    const finishArg = (onFinishMock.mock.calls as unknown as Array<[Record<string, unknown>]>)[0]?.[0];
+    expect(finishArg?.retrievalUsage).toEqual({
+      embeddingCalls: 3,
+      rerankCalls: 1,
+      queriedKnowledgeBaseCount: 2,
+      durationMs: 50,
+      generationBilled: true,
+    });
+    expect(finishArg?.evidenceGap).toEqual({
+      partial: true,
+      missingSummary: '以下知识库未完成核实：归档库',
+    });
+  });
+
+  it('onRetrievalResult 在全部库 status=ok 时不标记 evidenceGap，在 partial_failed/all_failed 单库失败时精确标记 missingSummary', async () => {
+    const makeTool = (status: 'ok' | 'partial_failed' | 'all_failed'): AgentToolSpec => ({
+      name: 'retrieval_probe',
+      description: '检索探测',
+      parameters: z.object({ query: z.string() }),
+      execute: async (_args, ctx) => {
+        ctx.onRetrievalResult?.({
+          type: 'retrieval_result',
+          turnDiagnosticsId: `diag-${status}`,
+          recordedAt: new Date().toISOString(),
+          scopeMode: 'explicit',
+          requestedKnowledgeBaseIds: ['kb-x'],
+          actualKnowledgeBases: [{ id: 'kb-x', name: '目标库', source: 'explicit' }],
+          overallStatus: status,
+          statusLabel: status,
+          perKnowledgeBase: [
+            {
+              knowledgeBaseId: 'kb-x',
+              knowledgeBaseName: '目标库',
+              status,
+              degradationReasons: [],
+              relaxedInferredFilter: false,
+              denseCandidateCount: 0,
+              lexicalCandidateCount: 0,
+              returnedChunkCount: 0,
+              eligibleFaqs: [],
+              skippedFaqs: [],
+              durationMs: 1,
+            },
+          ],
+          retrievalUsage: {
+            embeddingCalls: 1,
+            rerankCalls: 0,
+            queriedKnowledgeBaseCount: 1,
+            durationMs: 10,
+            generationBilled: false,
+          },
+        });
+        return { ok: true, contentForModel: '完成', summaryForDisplay: '完成' };
+      },
+    });
+
+    for (const status of ['ok', 'partial_failed', 'all_failed'] as const) {
+      const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+      streamTextMock
+        .mockReturnValueOnce(
+          makeFakeResult({
+            toolCalls: [{ toolCallId: `call_${status}`, toolName: 'retrieval_probe', input: { query: 'q' } }],
+            response: { id: `resp_${status}_1` },
+          })
+        )
+        .mockReturnValueOnce(
+          makeFakeResult({
+            textParts: ['阶段小结'],
+            response: { id: `resp_${status}_2` },
+          })
+        )
+        .mockReturnValueOnce(makeFakeResult({ textParts: ['最终答复'] }));
+
+      const reg = createToolRegistry([makeTool(status)]);
+      const stream = runAgent({
+        userId: 'u-gap',
+        provider: 'doubao',
+        model: 'doubao-seed-evolving',
+        messages: [{ role: 'user', content: '查一下' }],
+        stepOutputLimit: 2048,
+        signal: new AbortController().signal,
+        errorId: `err_${status}`,
+        runtime: await testRuntime(reg),
+        onFinish: onFinishMock,
+      });
+      await readSseEvents(stream);
+      const finishArg = (onFinishMock.mock.calls as unknown as Array<[Record<string, unknown>]>)[0]?.[0];
+      if (status === 'ok') {
+        expect(finishArg?.evidenceGap).toBeUndefined();
+      } else {
+        expect(finishArg?.evidenceGap).toEqual({
+          partial: true,
+          missingSummary: '以下知识库未完成核实：目标库',
+        });
+      }
+    }
+
+    // perKnowledgeBase 为空数组但 overallStatus=partial_failed 时同样必须标记 evidenceGap
+    const emptyKbTool: AgentToolSpec = {
+      name: 'retrieval_probe',
+      description: '空列表部分失败',
+      parameters: z.object({ query: z.string() }),
+      execute: async (_args, ctx) => {
+        ctx.onRetrievalResult?.({
+          type: 'retrieval_result',
+          turnDiagnosticsId: 'diag-empty-kb',
+          recordedAt: new Date().toISOString(),
+          scopeMode: 'explicit',
+          requestedKnowledgeBaseIds: ['kb-x'],
+          actualKnowledgeBases: [],
+          overallStatus: 'partial_failed',
+          statusLabel: '部分失败',
+          perKnowledgeBase: [],
+        });
+        return { ok: true, contentForModel: '完成', summaryForDisplay: '完成' };
+      },
+    };
+    const onFinishEmpty = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));
+    streamTextMock
+      .mockReturnValueOnce(
+        makeFakeResult({
+          toolCalls: [{ toolCallId: 'call_empty_kb', toolName: 'retrieval_probe', input: { query: 'q' } }],
+          response: { id: 'resp_empty_1' },
+        })
+      )
+      .mockReturnValueOnce(
+        makeFakeResult({
+          textParts: ['小结'],
+          response: { id: 'resp_empty_2' },
+        })
+      )
+      .mockReturnValueOnce(makeFakeResult({ textParts: ['答复'] }));
+    const emptyStream = runAgent({
+      userId: 'u-gap-empty',
+      provider: 'doubao',
+      model: 'doubao-seed-evolving',
+      messages: [{ role: 'user', content: '查' }],
+      stepOutputLimit: 2048,
+      signal: new AbortController().signal,
+      errorId: 'err_empty_kb',
+      runtime: await testRuntime(createToolRegistry([emptyKbTool])),
+      onFinish: onFinishEmpty,
+    });
+    await readSseEvents(emptyStream);
+    const emptyFinish = (onFinishEmpty.mock.calls as unknown as Array<[Record<string, unknown>]>)[0]?.[0];
+    expect(emptyFinish?.evidenceGap).toEqual({
+      partial: true,
+      missingSummary: '部分知识库检索失败',
+    });
+  });
+
   it('无响应 id 时回退全量发送：两次调用响应均不带 id 时，第 2 次调用全量回发历史与中间消息且无 previousResponseId', async () => {
     const registry = createToolRegistry([fakeToolSpec]);
     const onFinishMock = vi.fn(async () => ({ type: 'stream_end', outcome: 'success' } as const));

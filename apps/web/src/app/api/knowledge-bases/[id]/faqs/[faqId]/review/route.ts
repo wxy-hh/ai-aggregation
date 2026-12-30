@@ -57,6 +57,15 @@ export async function POST(
       return ApiError.badRequest(errorMsg);
     }
 
+    // 校验 faqId 归属路径参数指定的知识库，防止借其他活跃库 URL 绕过已归档库写冻结（ADR-0105 / ADR-0108）
+    const existingFaq = await prisma.knowledgeFaq.findFirst({
+      where: { id: faqId, userId: user.id, knowledgeBaseId },
+      select: { id: true },
+    });
+    if (!existingFaq) {
+      return ApiError.notFound('问答对不存在或无权操作');
+    }
+
     const result = await confirmFaqIndependentUse({
       userId: user.id,
       faqId,

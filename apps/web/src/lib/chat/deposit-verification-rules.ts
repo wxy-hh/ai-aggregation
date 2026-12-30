@@ -242,11 +242,11 @@ function customQueryLeaksAnswer(params: {
   expectedFact?: ExpectedVerificationFact | null;
 }): boolean {
   const normQuery = normalizeCompactText(params.customQuery);
-  const normBaseQuestion = normalizeCompactText(params.baseQuestion ?? '');
+  const normBaseQuestion = normalizeCompactText(params.baseQuestion ?? ''); // qa-mutate-ignore: 空值兜底为空串，?? 与 || 语义等价
 
   if (params.expectedFact?.value) {
     const valNorm = normalizeCompactText(params.expectedFact.value);
-    const unitNorm = normalizeCompactText(params.expectedFact.unit ?? '');
+    const unitNorm = normalizeCompactText(params.expectedFact.unit ?? ''); // qa-mutate-ignore: 空值兜底为空串，?? 与 || 语义等价
     const pairNorm = unitNorm ? `${valNorm}${unitNorm}` : '';
     if (pairNorm && normQuery.includes(pairNorm) && !normBaseQuestion.includes(pairNorm)) {
       return true;

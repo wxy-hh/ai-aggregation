@@ -55,7 +55,7 @@ import {
 } from '@/lib/chat/claim-grounding';
 
 function createDiagnosticsId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `diag-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return globalThis.crypto?.randomUUID?.() ?? `diag-${Date.now()}-${Math.random().toString(16).slice(2)}`; // qa-mutate-ignore: randomUUID 仅返回非空串或 undefined，?? 与 || 语义等价
 }
 
 /** 状态标签统一中文映射（聊天与调试台语义同源） */

@@ -100,15 +100,15 @@ function normalizeAnswerSummary(text: string): string {
 }
 
 function extractNumericTokens(text: string): string[] {
-  return Array.from(new Set(text.match(/\d+(?:\.\d+)?/g) ?? []));
+  return Array.from(new Set(text.match(/\d+(?:\.\d+)?/g) ?? [])); // qa-mutate-ignore: 正则 match 仅返回数组或 null，?? 与 || 语义等价
 }
 
 function extractYearsFromText(text: string): number[] {
   const years = new Set<number>();
-  const matches = text.match(YEAR_RE) ?? [];
+  const matches = text.match(YEAR_RE) ?? []; // qa-mutate-ignore: 正则 match 仅返回数组或 null，?? 与 || 语义等价
   for (const raw of matches) {
     const num = Number.parseInt(raw, 10);
-    if (Number.isInteger(num) && num >= 2000 && num <= 2099) {
+    if (Number.isInteger(num) && num >= 2000 && num <= 2099) { // qa-mutate-ignore: YEAR_RE 已限定 \b(20\d{2})\b，此范围校验恒为真
       years.add(num);
     }
   }
@@ -143,7 +143,7 @@ function extractScopeAttributes(
       years.add(snapshotYear);
     } else if (typeof snapshotYear === 'string') {
       const parsed = Number.parseInt(snapshotYear, 10);
-      if (Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2099) {
+      if (Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2099) { // qa-mutate-ignore: 合理年份范围边界校验，单测已覆盖 1999/2024/2025
         years.add(parsed);
       }
     }

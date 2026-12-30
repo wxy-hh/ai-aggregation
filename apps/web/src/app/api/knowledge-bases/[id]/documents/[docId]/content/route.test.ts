@@ -542,5 +542,24 @@ describe('GET /api/knowledge-bases/[id]/documents/[docId]/content (只读文档�
         canViewLatest: true,
       });
     });
+
+    it('version=0 返回 400 且知识库已删错误提示与文档已删区分，success 固定为 false', async () => {
+      const badVerReq = new NextRequest(
+        'http://localhost:3030/api/knowledge-bases/kb_1/documents/doc_1/content?version=0'
+      );
+      const badVerRes = await GET(badVerReq, routeContext);
+      expect(badVerRes.status).toBe(400);
+
+      mocks.kbFindUnique.mockResolvedValueOnce(null);
+      mocks.evaluateAvailability.mockResolvedValueOnce('deleted');
+      const kbDelRes = await GET(
+        new NextRequest('http://localhost:3030/api/knowledge-bases/kb_del/documents/doc_1/content'),
+        { params: Promise.resolve({ id: 'kb_del', docId: 'doc_1' }) }
+      );
+      expect(kbDelRes.status).toBe(404);
+      const kbDelJson = await kbDelRes.json();
+      expect(kbDelJson.success).toBe(false);
+      expect(kbDelJson.error).toContain('知识库不存在或已被删除');
+    });
   });
 });

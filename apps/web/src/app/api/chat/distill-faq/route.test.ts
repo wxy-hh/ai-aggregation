@@ -196,4 +196,34 @@ describe('POST /api/chat/distill-faq (TC06: 对话提炼 FAQ API)', () => {
     const promptArg = generateTextMock.mock.calls[0]?.[0] as { system?: string };
     expect(promptArg?.system).toContain('禁止脑补缺失后文');
   });
+
+  it('断言 8: stop_requested 触发完整性确认；部分有据但缺失主题列表为空时不输出空括号', async () => {
+    generateTextMock.mockResolvedValueOnce({
+      text: JSON.stringify({
+        question: '如何提交报销？',
+        answer: '登录财务系统填写单据。',
+        similarQuestions: [],
+      }),
+    } as any);
+
+    const req = new NextRequest('http://localhost:3000/api/chat/distill-faq', {
+      method: 'POST',
+      body: JSON.stringify({
+        userQuery: '如何提交报销？',
+        aiResponse: '登录财务系统填写单据。',
+        sourceDeliveryState: 'stop_requested',
+        evidenceGap: { partial: true },
+        missingTopics: [],
+      }),
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.data.requiresCompletenessConfirmation).toBe(true);
+    expect(json.data.requiresScopeNarrowing).toBe(true);
+    const promptArg = generateTextMock.mock.calls[0]?.[0] as { system?: string };
+    expect(promptArg?.system).toContain('仅提炼有据部分');
+    expect(promptArg?.system).not.toContain('（缺失或未查到的子主题包括：）');
+  });
 });

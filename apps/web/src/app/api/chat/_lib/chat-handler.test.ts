@@ -484,4 +484,97 @@ describe('聊天请求传输契约接入（评审 C4 / ADR-0050）', () => {
     expect(ctx?.messages.some((m) => m.content === '被篡改的私库内容')).toBe(false);
     expect(ctx?.messages.some((m) => m.content === '继续追问')).toBe(true);
   });
+
+  it('genericAdviceMode=true 跳过私库与 FAQ 检索并发出 skipped=true 通用建议状态事件；取消确认返回唯一 stream_end', async () => {
+    const { createChatHandler } = await import('./chat-handler');
+    const { resetScopeConfirmationStore } = await import('@/lib/chat/knowledge-scope-gate');
+    resetScopeConfirmationStore();
+
+    const findCandidates = vi.fn(async () => ({
+      kind: 'no-match' as const,
+      reason: 'no-candidate' as const,
+    }));
+    const scopeGateDeps = {
+      listUserKnowledgeBases: vi.fn(async () => [
+        { id: 'kb-1', name: '报销制度库', status: 'active' as const },
+        { id: 'kb-2', name: '最新政策库', status: 'active' as const },
+      ]),
+      findKnowledgeBaseById: vi.fn(async (id: string) => ({
+        id,
+        userId: 'test-user-id',
+        name: id === 'kb-1' ? '报销制度库' : '最新政策库',
+        status: 'active' as const,
+      })),
+      findDocumentById: vi.fn(async () => null),
+    };
+    const scopedHandler = createChatHandler({
+      getAdapter: () => ({ stream: (ctx) => mockAdapterStream(ctx) }),
+      scopeGateDeps,
+      faqMatchPolicy: { match: findCandidates },
+    });
+
+    const genericRes = await scopedHandler(
+      postJson({
+        messages: [{ role: 'user', content: '给我通用建议' }],
+        provider: 'xunfei',
+        conversationId: 'conv-generic-main',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        genericAdviceMode: true,
+      })
+    );
+    const genericText = await genericRes.text();
+    const genericFrames = genericText
+      .split('\n\n')
+      .map((b) => b.trim())
+      .filter((b) => b.startsWith('data:'))
+      .map((b) => JSON.parse(b.slice(5).trimStart()) as Record<string, unknown>);
+    expect(genericRes.status).toBe(200);
+    expect(findCandidates).not.toHaveBeenCalled();
+    expect(genericFrames[0]).toEqual({
+      type: 'scope_status',
+      skipped: true,
+      label: '通用建议（未引用私有知识库）',
+    });
+
+    // 非字符串 content 与 scopeConfirmation 取消分支
+    const confirmRes = await scopedHandler(
+      postJson({
+        messages: [{ role: 'user', content: '参考《最新政策库》' }],
+        provider: 'xunfei',
+        conversationId: 'conv-cancel-main',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+      })
+    );
+    const confirmFrames = (await confirmRes.text())
+      .split('\n\n')
+      .map((b) => b.trim())
+      .filter((b) => b.startsWith('data:'))
+      .map((b) => JSON.parse(b.slice(5).trimStart()) as Record<string, unknown>);
+    const reqFrame = confirmFrames.find((f) => f.type === 'scope_confirmation_required');
+    expect(reqFrame?.kind).toBe('cross_scope_once');
+
+    const cancelRes = await scopedHandler(
+      postJson({
+        messages: [{ role: 'user', content: '参考《最新政策库》' }],
+        provider: 'xunfei',
+        conversationId: 'conv-cancel-main',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        scopeConfirmation: {
+          confirmationId: reqFrame?.confirmationId,
+          kind: reqFrame?.kind,
+          action: 'cancel',
+          decisionToken: reqFrame?.decisionToken,
+        },
+      })
+    );
+    const cancelFrames = (await cancelRes.text())
+      .split('\n\n')
+      .map((b) => b.trim())
+      .filter((b) => b.startsWith('data:'))
+      .map((b) => JSON.parse(b.slice(5).trimStart()) as Record<string, unknown>);
+    expect(cancelRes.status).toBe(200);
+    expect(cancelFrames[cancelFrames.length - 1]?.type).toBe('stream_end');
+    expect(cancelFrames.filter((f) => f.type === 'stream_end')).toHaveLength(1);
+    expect(mockAdapterStream).toHaveBeenCalledTimes(1);
+  });
 });

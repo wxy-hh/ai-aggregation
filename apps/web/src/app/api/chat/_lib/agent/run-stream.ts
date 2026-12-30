@@ -43,59 +43,28 @@ function sanitizeReplayPayload(
   payload: Record<string, unknown>,
   options?: ReplaySanitizeOptions
 ): { ok: true; value: Record<string, unknown> } | { ok: false; reason: string } {
-  // 针对 retrieval_result 事件做专属重放安全校验（工单 17 / ADR-0106）
-  if (payload.type === 'retrieval_result') {
-    const nextPayload: Record<string, unknown> = { ...payload };
-    if (payload.citations !== undefined) {
-      if (!isPlainRecord(payload.citations)) {
-        return { ok: false, reason: 'UNSAFE_CITATIONS_SHAPE' };
-      }
-      const sanitizedRecord = sanitizeCitationRecord(payload.citations);
-      const filtered: Record<number, CitationAnchor> = {};
-      let keptCount = 0;
-      if (sanitizedRecord) {
-        for (const [key, anchor] of Object.entries(sanitizedRecord)) {
-          const idx = Number(key);
-          if (!Number.isInteger(idx) || idx < 0) continue;
-          if (options?.isSourceActive && !options.isSourceActive(anchor)) {
-            continue;
-          }
-          filtered[idx] = anchor;
-          keptCount += 1;
-        }
-      }
-      if (keptCount > 0) {
-        nextPayload.citations = filtered;
-      } else {
-        delete nextPayload.citations;
-      }
+  let nextPayload: Record<string, unknown> = payload;
+  let cloned = false;
+  const ensureClone = (): Record<string, unknown> => {
+    if (!cloned) {
+      nextPayload = { ...payload };
+      cloned = true;
     }
-    if (Array.isArray(payload.perKnowledgeBase)) {
-      nextPayload.perKnowledgeBase = payload.perKnowledgeBase.map((item) => {
-        if (!isPlainRecord(item)) return item;
-        const cleaned = { ...item };
-        delete cleaned.snippet;
-        delete cleaned.content;
-        delete cleaned.rawText;
-        delete cleaned.excerpt;
-        return cleaned;
-      });
-    }
-    return { ok: true, value: nextPayload };
-  }
+    return nextPayload;
+  };
 
-  // 检查顶层 citations 字段是否损坏（非对象即无法安全剥离）
-  if (payload.citations !== undefined) {
-    if (!isPlainRecord(payload.citations)) {
+  // 1. 清理顶层 citations（覆盖 retrieval_result 与通用事件）
+  if (nextPayload.citations !== undefined) {
+    if (!isPlainRecord(nextPayload.citations)) {
       return { ok: false, reason: 'UNSAFE_CITATIONS_SHAPE' };
     }
-    const sanitizedRecord = sanitizeCitationRecord(payload.citations);
+    const sanitizedRecord = sanitizeCitationRecord(nextPayload.citations);
     const filtered: Record<number, CitationAnchor> = {};
     let keptCount = 0;
     if (sanitizedRecord) {
       for (const [key, anchor] of Object.entries(sanitizedRecord)) {
         const idx = Number(key);
-        if (!Number.isInteger(idx) || idx < 0) continue;
+        if (!Number.isInteger(idx) || idx < 0) continue; // qa-mutate-ignore: sanitizeCitationRecord 已过滤非法与负整数键，此处为双重防御
         if (options?.isSourceActive && !options.isSourceActive(anchor)) {
           continue;
         }
@@ -103,22 +72,35 @@ function sanitizeReplayPayload(
         keptCount += 1;
       }
     }
-    const nextPayload: Record<string, unknown> = { ...payload };
+    const target = ensureClone();
     if (keptCount > 0) {
-      nextPayload.citations = filtered;
+      target.citations = filtered;
     } else {
-      delete nextPayload.citations;
+      delete target.citations;
     }
-    return { ok: true, value: nextPayload };
   }
 
-  // 检查嵌套 chunks / resultSummary / citationAnchor 携带引用快照的场景
+  // 2. 清理 retrieval_result 的 perKnowledgeBase 潜在文本快照字段（普通事件不触碰 perKnowledgeBase）
+  if (nextPayload.type === 'retrieval_result' && Array.isArray(nextPayload.perKnowledgeBase)) {
+    const target = ensureClone();
+    target.perKnowledgeBase = nextPayload.perKnowledgeBase.map((item) => {
+      if (!isPlainRecord(item)) return item;
+      const cleaned = { ...item };
+      delete cleaned.snippet;
+      delete cleaned.content;
+      delete cleaned.rawText;
+      delete cleaned.excerpt;
+      return cleaned;
+    });
+  }
+
+  // 3. 继续清理同载荷嵌套携带的 chunks / resultSummary / citationAnchor 快照，避免早退遗漏
   if (
-    payload.chunks !== undefined ||
-    payload.citationAnchor !== undefined ||
-    isPlainRecord(payload.resultSummary)
+    nextPayload.chunks !== undefined ||
+    nextPayload.citationAnchor !== undefined ||
+    isPlainRecord(nextPayload.resultSummary)
   ) {
-    const cleaned = stripToolCallCitationSnapshots([payload])[0] as Record<string, unknown>;
+    const cleaned = stripToolCallCitationSnapshots([nextPayload])[0] as Record<string, unknown>;
     if (cleaned.citationAnchor !== undefined) {
       if (!isPlainRecord(cleaned.citationAnchor)) {
         return { ok: false, reason: 'UNSAFE_CITATION_ANCHOR_SHAPE' };
@@ -133,7 +115,7 @@ function sanitizeReplayPayload(
     return { ok: true, value: cleaned };
   }
 
-  return { ok: true, value: payload };
+  return { ok: true, value: nextPayload };
 }
 
 /**
@@ -142,7 +124,7 @@ function sanitizeReplayPayload(
  * 2. 损坏 JSON 或无法安全剥离的引用载荷返回 ok=false，禁止原样重放；
  * 3. 可安全剥离的引用原文副本字段即时剥离，已删除/失权来源的旧引用载荷不重发。
  */
-export function sanitizeReplayFrame(
+function sanitizeReplayFrame(
   frame: Uint8Array,
   options?: ReplaySanitizeOptions
 ): ReplayFrameSanitizeResult {

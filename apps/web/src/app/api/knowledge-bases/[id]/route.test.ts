@@ -649,5 +649,25 @@ describe('GET, PATCH & DELETE /api/knowledge-bases/[id] (知识库详情、重�
         })
       );
     });
+
+    it('失效删库原语返回空 reclaimTaskIds 时不调用 drainStorageReclaimTasks', async () => {
+      mocks.enableInvalidationTx = true;
+      mocks.deleteKbInvalidation.mockResolvedValueOnce({
+        knowledgeBaseId: 'kb_1',
+        deletedDocumentCount: 0,
+        deletedFaqCount: 0,
+        reclaimTaskCount: 0,
+        reclaimTaskIds: [],
+        removedInKbDependencyCount: 0,
+        invalidatedDependencyCount: 0,
+      });
+
+      const res = await DELETE(
+        new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1', { method: 'DELETE' }),
+        { params: Promise.resolve({ id: 'kb_1' }) }
+      );
+      expect(res.status).toBe(200);
+      expect(mocks.drainReclaimTasks).not.toHaveBeenCalled();
+    });
   });
 });

@@ -214,6 +214,7 @@ describe('verifyKnowledgeDepositIntent 隔离库集成测试（工单 25 / ADR-0
       { executeScopedRetrievalFn: retrieveMock }
     );
     expect(first.verificationStatus).toBe('verification_failed');
+    expect(first.verificationLabel).toBe('核验失败');
     expect(first.reasonCode).toBe('hit_stale_or_other');
     expect(first.discardedStale).toBe(false);
     expect(first.targetUrl).toBe(
@@ -488,6 +489,32 @@ describe('verifyKnowledgeDepositIntent 隔离库集成测试（工单 25 / ADR-0
     expect(epochBumpDuringVerify.discardedStale).toBe(true);
     const savedIntentE = await prisma.knowledgeDepositIntent.findUnique({ where: { id: intentE.id } });
     expect(savedIntentE?.verificationStatus).toBe('pending_verification');
+
+    // 场景 F：核验途中意图被硬删除，CAS 返回 discardedStale: true 且状态为 revoked
+    const intentF = await prisma.knowledgeDepositIntent.create({
+      data: {
+        userId: TEST_USER_ID,
+        knowledgeBaseId: TEST_KB_ID,
+        assetKind: 'artifact',
+        operationKey: `op_art_del_${Date.now()}`,
+        contentHash: 'h_art_del',
+        status: 'saved',
+        targetDocumentId: doc.id,
+        initialVersion: 2,
+        initialEditRevision: 1,
+      },
+    });
+    const deletedDuringVerify = await verifyKnowledgeDepositIntent(
+      { userId: TEST_USER_ID, knowledgeBaseId: TEST_KB_ID, intentId: intentF.id },
+      {
+        executeScopedRetrievalFn: async () => {
+          await prisma.knowledgeDepositIntent.delete({ where: { id: intentF.id } });
+          return makeEmptyRetrieval({ overallStatus: 'empty' });
+        },
+      }
+    );
+    expect(deletedDuringVerify.discardedStale).toBe(true);
+    expect(deletedDuringVerify.status).toBe('revoked');
   });
 
   it('产物核验通过时写回 verified 并返回文档深链与独立耗时', async () => {
@@ -568,6 +595,7 @@ describe('verifyKnowledgeDepositIntent 隔离库集成测试（工单 25 / ADR-0
     );
 
     expect(res.verificationStatus).toBe('verified');
+    expect(res.verificationLabel).toBe('已可检索');
     expect(res.reasonCode).toBe('verified');
     expect(res.discardedStale).toBe(false);
     expect(res.verificationDurationMs).toBeGreaterThanOrEqual(0);

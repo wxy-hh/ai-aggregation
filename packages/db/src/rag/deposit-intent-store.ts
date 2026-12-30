@@ -28,7 +28,7 @@ type PrismaLike = Prisma.TransactionClient | typeof prisma;
 
 export type DepositAssetKind = 'faq' | 'artifact';
 
-export const DEFAULT_DEPOSIT_LEASE_MS = 120_000;
+const DEFAULT_DEPOSIT_LEASE_MS = 120_000;
 
 export const DEPOSIT_VERIFICATION_LABELS = {
   pending_verification: '已保存，等待验证',

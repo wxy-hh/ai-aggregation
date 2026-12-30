@@ -45,7 +45,10 @@ describe('KnowledgeScopeBar 会话知识范围与确认卡片（工单 15）', (
       />
     );
 
-    expect(screen.getByText('对比模式不使用已选资料，切回后保留当前选择')).toBeTruthy();
+    expect(screen.getByText('对比模式不使用已选资料，切回后保留当前选择').textContent).toBe(
+      '对比模式不使用已选资料，切回后保留当前选择'
+    );
+    expect(screen.queryByRole('button', { name: '本轮不查' })).toBeNull();
   });
 
   it('内联确认卡片展示选项，confirmationInFlight 时禁用防止重复点击', () => {
@@ -106,5 +109,130 @@ describe('KnowledgeScopeBar 会话知识范围与确认卡片（工单 15）', (
       (screen.getByRole('button', { name: '使用剩余 1 个库并更新会话范围' }) as HTMLButtonElement).disabled
     ).toBe(true);
     expect((screen.getByRole('button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('覆盖全部范围摘要组合：库+文档、仅文档、空选范围以及自动范围（knowledgeScope=null）', () => {
+    const { rerender } = render(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={{
+          mode: 'explicit',
+          knowledgeBaseIds: ['kb-1'],
+          documentTargets: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1' }],
+        }}
+        skipKnowledgeThisTurn={false}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByText('已选 1 个知识库 · 1 篇文档').textContent).toBe('已选 1 个知识库 · 1 篇文档');
+
+    rerender(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={{
+          mode: 'explicit',
+          knowledgeBaseIds: [],
+          documentTargets: [{ knowledgeBaseId: 'kb-1', documentId: 'doc-1' }],
+        }}
+        skipKnowledgeThisTurn={false}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByText('已选 1 篇文档').textContent).toBe('已选 1 篇文档');
+
+    rerender(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={{ mode: 'explicit', knowledgeBaseIds: [] }}
+        skipKnowledgeThisTurn={false}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByText('已选资料为空').textContent).toBe('已选资料为空');
+
+    rerender(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={null}
+        skipKnowledgeThisTurn={true}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByText(/自动范围/).textContent).toContain('自动范围');
+  });
+
+  it('仅开启 skipKnowledgeThisTurn、仅显式范围、全空时分别正确决定是否渲染', () => {
+    const { container, rerender } = render(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={null}
+        skipKnowledgeThisTurn={false}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(container.firstChild).toBeNull();
+
+    rerender(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={null}
+        skipKnowledgeThisTurn={true}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('knowledge-scope-bar').textContent).toContain('本轮未检索');
+
+    rerender(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={{ mode: 'explicit', knowledgeBaseIds: ['kb-1'] }}
+        skipKnowledgeThisTurn={false}
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByText('已选 1 个知识库').textContent).toBe('已选 1 个知识库');
+
+    rerender(
+      <KnowledgeScopeBar
+        mode="single"
+        knowledgeScope={null}
+        skipKnowledgeThisTurn={false}
+        lastStatusLabel="本轮已检索"
+        pendingConfirmation={null}
+        confirmationInFlight={false}
+        onToggleSkip={vi.fn()}
+        onResetAuto={vi.fn()}
+        onRespondConfirmation={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('knowledge-scope-bar').textContent).toContain('本轮已检索');
   });
 });

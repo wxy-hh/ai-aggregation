@@ -112,4 +112,51 @@ describe('KnowledgeWorkspace 从聊天跳转返回入口', () => {
     expect(faqPanel).toHaveAttribute('data-highlight-faq-id', 'faq-42');
     expect(window.location.search).toBe('?fromChat=1&conversationId=conv-9');
   });
+
+  it('仅含 faqId 参数（无 tab=faqs）时同样自动切至 FAQ Tab 并清理参数，且不重复消费', async () => {
+    window.history.replaceState(null, '', '/knowledge?faqId=faq-only-9');
+    const view = render(<KnowledgeWorkspace />);
+
+    const faqPanel = screen.getByTestId('mock-faq-panel');
+    expect(faqPanel).toBeInTheDocument();
+    expect(faqPanel).toHaveAttribute('data-highlight-faq-id', 'faq-only-9');
+    expect(window.location.search).toBe('');
+
+    // 深链消费一次后，切换到文档管理 Tab 并触发一次依赖变更（重渲染），不应再被强制拉回 FAQ Tab
+    const { default: userEvent } = await import('@testing-library/user-event');
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: /文档管理/ }));
+    expect(screen.queryByTestId('mock-faq-panel')).not.toBeInTheDocument();
+
+    vi.spyOn(lifecycleModule, 'useKnowledgeLifecycle').mockReturnValue({
+      knowledgeBases: [{ id: 'kb-1', name: '默认库', description: '', documentCount: 1, status: 'active' } as any],
+      selectedKbId: 'kb-1',
+      selectedKb: { id: 'kb-1', name: '默认库', description: '', documentCount: 1, status: 'active' } as any,
+      documents: [],
+      loading: false,
+      docsLoading: false,
+      kbActionBusy: false,
+      error: null,
+      docsError: null,
+      lastDocsUpdatedAt: null,
+      setSelectedKbId: vi.fn(),
+      refreshAll: vi.fn(),
+      refreshDocuments: vi.fn(),
+      createKnowledgeBase: vi.fn(),
+      renameKnowledgeBase: vi.fn(),
+      deleteKnowledgeBase: vi.fn(),
+      archiveKnowledgeBase: vi.fn(),
+      restoreKnowledgeBase: vi.fn(),
+      uploadFiles: vi.fn(),
+      reuploadDocument: vi.fn(),
+      deleteDocument: vi.fn(),
+      batchDeleteDocuments: vi.fn(),
+      updateDocumentMetadata: vi.fn(),
+      retryDocument: vi.fn(),
+      pollNow: vi.fn(),
+    } as any);
+    view.rerender(<KnowledgeWorkspace />);
+    expect(screen.queryByTestId('mock-faq-panel')).not.toBeInTheDocument();
+    expect(window.location.search).toBe('');
+  });
 });

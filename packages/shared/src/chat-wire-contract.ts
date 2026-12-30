@@ -32,7 +32,7 @@ export interface HistorySourceLocator {
 }
 
 /** 历史消息来源凭据模式 */
-export const HISTORY_SOURCE_PROOF_MODES = ['no_kb', 'kb_grounded', 'derived'] as const;
+const HISTORY_SOURCE_PROOF_MODES = ['no_kb', 'kb_grounded', 'derived'] as const;
 export type HistorySourceProofMode = (typeof HISTORY_SOURCE_PROOF_MODES)[number];
 
 /** 服务端签发的可核验历史来源凭据（工单 06 / ADR-0106） */
@@ -95,7 +95,7 @@ export interface TurnKnowledgeTarget {
 }
 
 /** 筛选条件来源：界面显式 / 文字显式 / 系统推断 */
-export const CONDITION_SOURCES = ['ui_explicit', 'text_explicit', 'system_inferred'] as const;
+const CONDITION_SOURCES = ['ui_explicit', 'text_explicit', 'system_inferred'] as const;
 export type ConditionSource = (typeof CONDITION_SOURCES)[number];
 
 /** 带来源标记的筛选条件项 */

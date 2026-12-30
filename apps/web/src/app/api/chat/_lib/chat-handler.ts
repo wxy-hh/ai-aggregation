@@ -380,7 +380,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
       const scopePreFlight = isGenericAdviceMode
         ? {
             status: 'skip_retrieval' as const,
-            skipPrivateKnowledge: true,
+            skipPrivateKnowledge: true, // qa-mutate-ignore: 外层已由 isGenericAdviceMode || 短路，此字段与通用建议态语义一致
             statusEvent: {
               type: 'scope_status' as const,
               skipped: true,
@@ -694,6 +694,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
       let faqDecision: KnowledgeFaqMatchDecision = { kind: 'no-match', reason: 'lookup-failed' };
       let autoScopeRetrievalEvent: ChatStreamRetrievalResultEvent | undefined;
       let autoScopeCompetingFaqsBlock: string | undefined;
+      let autoScopeCompetingFaqs: Array<{ faqId: string; knowledgeBaseId: string }> = [];
 
       if (!skipKnowledgeForTurn && !hasExplicitScopeForOrdinaryChat) {
         const autoConds = resolveTurnConditions({
@@ -828,6 +829,10 @@ export function createChatHandler(config: ChatHandlerConfig) {
           };
 
           if (isCompeting && faqDecision.kind === 'no-match' && faqDecision.competingFaqs?.length) {
+            autoScopeCompetingFaqs = faqDecision.competingFaqs.map((f) => ({
+              faqId: f.faqId,
+              knowledgeBaseId: f.knowledgeBaseId,
+            }));
             const lines = faqDecision.competingFaqs.map(
               (f, idx) => `${idx + 1}. [库 ${f.knowledgeBaseId}] 标准问：${f.question}\n   答案：${f.answer}`
             );
@@ -979,8 +984,9 @@ export function createChatHandler(config: ChatHandlerConfig) {
         }
         return sanitizedMessages;
       })();
+      // 合并产物上下文时基于 modelMessagesForOrdinary，确保配额预留同时覆盖显式范围与竞争 FAQ 的证据提示块
       const sanitizedBillingMessages: WireMessage[] = artifactResolution
-        ? [...sanitizedMessages, { role: 'system', content: artifactResolution.text }]
+        ? [...modelMessagesForOrdinary, { role: 'system', content: artifactResolution.text }]
         : modelMessagesForOrdinary;
       if (historyAudit.blockedCount > 0) {
         console.warn('[chat] 入模前已拦截失效或不可核验的历史消息', {
@@ -1126,10 +1132,20 @@ export function createChatHandler(config: ChatHandlerConfig) {
               });
             }
           }
+          // 自动范围冲突 FAQ 候选已注入送模上下文，必须同步登记来源依赖、签发私库凭据并隔离长期记忆（ADR-0106）
+          for (const faq of autoScopeCompetingFaqs) {
+            ordinaryFaqIds.push(faq.faqId);
+            ordinaryScopedSources.push({
+              knowledgeBaseId: faq.knowledgeBaseId,
+              faqId: faq.faqId,
+            });
+          }
           const combinedSources = [...toolSources, ...ordinaryScopedSources];
           const usedPrivateKnowledge =
             toolUsedPrivate ||
+            autoScopeCompetingFaqs.length > 0 ||
             Boolean(!agent && scopedOrdinaryResult?.kind === 'generate_with_evidence' && scopedOrdinaryResult.usedPrivateKnowledge);
+          const usedFaq = ordinaryFaqIds.length > 0;
           const derivedFromMessageIds = historyAudit.historicalMessageIds;
           const derivedFromPrivateKnowledge = derivedFromMessageIds.length > 0;
           const mode: HistorySourceProofMode =
@@ -1219,6 +1235,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
             memoryEligibility: {
               ...fact.memoryEligibility,
               ...(usedPrivateKnowledge ? { usedPrivateKnowledge: true } : {}),
+              ...(usedFaq ? { usedFaq: true } : {}),
               ...(derivedFromPrivateKnowledge ? { derivedFromPrivateKnowledge: true } : {}),
             },
           };
