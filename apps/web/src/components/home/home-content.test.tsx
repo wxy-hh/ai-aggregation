@@ -3,8 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import { render, screen } from '@testing-library/react';
 import { HomeContent } from './home-content';
+import { RecentFilesSidebarList } from './recent-creations-section';
 import { useHistoryStore } from '@/stores/history-store';
 import { useConversationsStore } from '@/stores/conversations-store';
+import type { HistoryItem } from '@/types/history';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -66,5 +68,48 @@ describe('HomeContent 移动端布局、单一视觉系统与最近创作网格'
     const badges = card.querySelectorAll('[data-testid="recent-creation-type-badge"]');
     expect(badges).toHaveLength(1);
     expect(card).toHaveTextContent('继续');
+  });
+
+  it('历史记录含已下线的 destiny 类型时：HomeContent 过滤遗留条目且不抛错', () => {
+    const legacyItem = {
+      id: 'destiny-legacy-1',
+      type: 'destiny',
+      title: '遗留命理报告',
+      date: '刚刚',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as unknown as HistoryItem;
+    useHistoryStore.setState({
+      items: [legacyItem],
+      isInitialized: true,
+      isLoading: false,
+    });
+
+    expect(() => render(<HomeContent />)).not.toThrow();
+
+    const cards = screen.getAllByTestId('recent-creation-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveTextContent('移动端适配复盘');
+    expect(screen.queryByText('遗留命理报告')).not.toBeInTheDocument();
+  });
+
+  it('历史记录含已下线的 destiny 类型时：RecentFilesSidebarList 过滤遗留条目且不抛错', () => {
+    const legacyItem = {
+      id: 'destiny-legacy-2',
+      type: 'destiny',
+      title: '遗留命理档案',
+      date: '刚刚',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    } as unknown as HistoryItem;
+    useHistoryStore.setState({
+      items: [legacyItem],
+      isInitialized: true,
+      isLoading: false,
+    });
+
+    expect(() => render(<RecentFilesSidebarList />)).not.toThrow();
+    expect(screen.getByText('移动端适配复盘')).toBeInTheDocument();
+    expect(screen.queryByText('遗留命理档案')).not.toBeInTheDocument();
   });
 });

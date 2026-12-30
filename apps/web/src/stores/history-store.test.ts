@@ -59,4 +59,45 @@ describe('useHistoryStore.addItem（身份兜底）', () => {
     expect(items[0].title).toBe('改过标题');
     expect(items[0].createdAt).toBe('2026-01-01T00:00:00.000Z');
   });
+
+  it('不支持的历史类型（如已下线的 destiny）：写入时直接忽略，不进入 items', () => {
+    useHistoryStore.getState().addItem(
+      baseItem({ id: 'destiny-legacy-1', type: 'destiny' } as unknown as Partial<HistoryItem>)
+    );
+
+    expect(useHistoryStore.getState().items).toEqual([]);
+  });
+});
+
+describe('useHistoryStore 持久化水合清洗', () => {
+  beforeEach(() => {
+    useHistoryStore.setState({ items: [], isInitialized: true });
+  });
+
+  it('merge 剔除遗留 destiny 与 null 脏数据，并补齐合法条目的身份字段', () => {
+    const merge = useHistoryStore.persist.getOptions().merge;
+    expect(merge).toBeTypeOf('function');
+
+    const legacyDestiny = {
+      id: 'destiny-1',
+      type: 'destiny',
+      title: '遗留命理记录',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const validMissingId = baseItem({ title: '合法视频记录' });
+    const currentState = useHistoryStore.getState();
+
+    const merged = merge!(
+      { items: [legacyDestiny, null, validMissingId] } as unknown,
+      currentState
+    );
+
+    expect(merged.items).toHaveLength(1);
+    expect(merged.items[0].type).toBe('video');
+    expect(merged.items[0].title).toBe('合法视频记录');
+    expect(merged.items[0].id).toBeTruthy();
+    expect(merged.items[0].createdAt).toBeTruthy();
+    expect(merged.items[0].updatedAt).toBeTruthy();
+  });
 });

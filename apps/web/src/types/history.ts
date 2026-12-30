@@ -5,7 +5,16 @@
 import type { DerivationMetadata } from '@repo/shared';
 import type { ArchivedMessage } from '@/types/chat-message';
 
-export type HistoryType = 'chat' | 'voice' | 'image' | 'video' | 'agent';
+export const HISTORY_TYPES = ['chat', 'voice', 'image', 'video', 'agent'] as const;
+
+export type HistoryType = (typeof HISTORY_TYPES)[number];
+
+const HISTORY_TYPE_SET: ReadonlySet<string> = new Set(HISTORY_TYPES);
+
+/** 校验值是否为当前受支持的历史记录类型（用于拦截已下线模块或损坏的持久化数据） */
+export function isHistoryType(value: unknown): value is HistoryType {
+  return typeof value === 'string' && HISTORY_TYPE_SET.has(value);
+}
 
 export interface BaseHistoryItem extends DerivationMetadata {
   id: string;

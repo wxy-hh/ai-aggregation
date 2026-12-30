@@ -4,7 +4,13 @@ import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { createDexieStorage } from '@/lib/storage/zustand-dexie-storage';
-import { HistoryItem, HistoryType, HistoryFilter, HistoryStats } from '@/types/history';
+import {
+  isHistoryType,
+  type HistoryItem,
+  type HistoryType,
+  type HistoryFilter,
+  type HistoryStats,
+} from '@/types/history';
 import { generateUUID } from '@/lib/utils/uuid';
 import { authFetch } from '@/lib/api/client';
 
@@ -18,7 +24,7 @@ interface HistoryState {
   filter: HistoryFilter;
   isInitialized: boolean;
 
-  // Actions
+  // 操作方法
   setFilter: (filter: Partial<HistoryFilter>) => void;
   addItem: (item: HistoryItem) => void;
   updateItem: (id: string, updates: Partial<HistoryItem>) => void;
@@ -27,7 +33,7 @@ interface HistoryState {
   clearHistory: (type?: HistoryType) => void;
   fetchHistory: () => Promise<void>;
 
-  // Computed
+  // 派生查询
   getFilteredItems: () => HistoryItem[];
   getStats: () => HistoryStats;
   getItemById: (id: string) => HistoryItem | undefined;
@@ -56,12 +62,12 @@ function formatDate(date: Date): string {
 }
 
 function matchesFilter(item: HistoryItem, filter: HistoryFilter): boolean {
-  // Type filter
+  // 按类型筛选
   if (filter.type && filter.type !== 'all' && item.type !== filter.type) {
     return false;
   }
 
-  // Search filter
+  // 按关键字搜索
   if (filter.search) {
     const searchLower = filter.search.toLowerCase();
     const titleMatch = item.title.toLowerCase().includes(searchLower);
@@ -71,7 +77,7 @@ function matchesFilter(item: HistoryItem, filter: HistoryFilter): boolean {
     }
   }
 
-  // Date filters
+  // 按日期范围筛选
   if (filter.dateFrom) {
     const itemDate = new Date(item.createdAt);
     const fromDate = new Date(filter.dateFrom);
@@ -111,6 +117,15 @@ function dedupeHistoryItems(items: HistoryItem[]): HistoryItem[] {
 }
 
 // ==================== Store 实现 ====================
+
+/** 校验条目是否为当前受支持的历史记录（过滤已下线模块如 destiny 及损坏数据） */
+function isSupportedHistoryItem(item: unknown): item is HistoryItem {
+  return (
+    Boolean(item) &&
+    typeof item === 'object' &&
+    isHistoryType((item as { type?: unknown }).type)
+  );
+}
 
 /**
  * 历史项兜底：补齐 id 与时间戳。
@@ -161,6 +176,7 @@ export const useHistoryStore = create<HistoryState>()(
 
       // 添加历史记录
       addItem: (item) => {
+        if (!isSupportedHistoryItem(item)) return;
         set((state) => {
           const existing =
             typeof item.id === 'string' ? state.items.find((historyItem) => historyItem.id === item.id) : undefined;
@@ -217,7 +233,11 @@ export const useHistoryStore = create<HistoryState>()(
           if (!response.ok) throw new Error('Failed to fetch history');
 
           const data = await response.json();
-          const remoteItems = Array.isArray(data.items) ? (data.items as HistoryItem[]) : [];
+          const remoteItems = Array.isArray(data.items)
+            ? data.items
+                .filter(isSupportedHistoryItem)
+                .map((item: HistoryItem) => ensureHistoryItemIdentity(item))
+            : [];
 
           // 远端 API 仍为占位实现时返回空数组，不能覆盖本地已持久化的记录
           if (remoteItems.length === 0) {
@@ -225,7 +245,7 @@ export const useHistoryStore = create<HistoryState>()(
             return;
           }
 
-          const localItems = get().items;
+          const localItems = get().items.filter(isSupportedHistoryItem);
           const mergedMap = new Map<string, HistoryItem>();
 
           [...localItems, ...remoteItems].forEach((item) => {
@@ -282,16 +302,20 @@ export const useHistoryStore = create<HistoryState>()(
         items: state.items,
       }),
       /**
-       * 水合即修补存量脏数据（必须发生在 merge：onRehydrateStorage 回调晚于首次渲染，
-       * 那时脏数据已经渲染过一轮，key 警告照样会打出来）。
+       * 水合即清洗存量脏数据（必须发生在 merge：onRehydrateStorage 回调晚于首次渲染，
+       * 那时脏数据已经渲染过一轮，可能触发 key 警告或未知类型崩溃）。
+       * 先剔除已下线模块（如 destiny）及非对象/非法类型条目，再补齐剩余条目的 id 与时间戳；
        * 修补过的数据在 onRehydrateStorage 里回写一次，后续启动无需再补。
        */
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<HistoryState> | undefined;
         const persistedItems = persisted?.items;
         if (!Array.isArray(persistedItems)) return { ...currentState, ...persisted } as HistoryState;
-        const repaired = persistedItems.map((item) => ensureHistoryItemIdentity(item));
-        repairedOnHydrate = repaired.some((item, index) => item !== persistedItems[index]);
+        const supportedItems = persistedItems.filter(isSupportedHistoryItem);
+        const repaired = supportedItems.map((item) => ensureHistoryItemIdentity(item));
+        repairedOnHydrate =
+          supportedItems.length !== persistedItems.length ||
+          repaired.some((item, index) => item !== supportedItems[index]);
         return { ...currentState, ...persisted, items: repaired } as HistoryState;
       },
       // IndexedDB 数据水合完成后标记为已初始化，确保 historyId 恢复能在刷新后正常触发
@@ -307,7 +331,7 @@ export const useHistoryStore = create<HistoryState>()(
   )
 );
 
-// ==================== Hooks ====================
+// ==================== 快捷订阅 Hooks ====================
 
 export const useHistoryItems = () => useHistoryStore((state) => state.items);
 export const useHistoryLoading = () => useHistoryStore((state) => state.isLoading);

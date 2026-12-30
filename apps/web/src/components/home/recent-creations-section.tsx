@@ -39,7 +39,12 @@ import {
   filterHistoryItems,
   mergeHistoryWithConversations,
 } from '@/lib/history/project-conversations';
-import type { HistoryItem, HistoryType, ImageHistoryItem } from '@/types/history';
+import {
+  isHistoryType,
+  type HistoryItem,
+  type HistoryType,
+  type ImageHistoryItem,
+} from '@/types/history';
 
 const TYPE_ICONS: Record<HistoryType, React.ComponentType<{ className?: string }>> = {
   chat: MessageSquare,
@@ -47,6 +52,14 @@ const TYPE_ICONS: Record<HistoryType, React.ComponentType<{ className?: string }
   image: ImageIcon,
   video: VideoIcon,
   agent: Bot,
+};
+
+/** 未知历史类型的兜底展示配置，防止遗留或异常类型触发运行时异常 */
+const FALLBACK_TYPE_META = {
+  label: '记录',
+  accent: 'text-slate-600 dark:text-slate-400',
+  chip: 'bg-slate-100 text-slate-700 dark:bg-slate-800/60 dark:text-slate-300',
+  iconBg: 'bg-slate-100/80 dark:bg-slate-800/50',
 };
 
 type RecentCreationsSectionProps = {
@@ -65,9 +78,13 @@ export function RecentCreationsSection({ className }: RecentCreationsSectionProp
   const [previewImage, setPreviewImage] = useState<ImageHistoryItem | null>(null);
   const [query, setQuery] = useState('');
 
+  const supportedItems = useMemo(
+    () => items.filter((item) => Boolean(item) && isHistoryType(item.type)),
+    [items]
+  );
   const mergedItems = useMemo(
-    () => mergeHistoryWithConversations(items, conversations),
-    [items, conversations]
+    () => mergeHistoryWithConversations(supportedItems, conversations),
+    [supportedItems, conversations]
   );
   const matchedItems = useMemo(
     () => filterHistoryItems(mergedItems, { search: query }),
@@ -233,8 +250,8 @@ function RecentCreationCard({
   item: HistoryItem;
   onOpen: () => void;
 }) {
-  const meta = RECENT_CREATION_TYPE_META[item.type];
-  const Icon = TYPE_ICONS[item.type];
+  const meta = RECENT_CREATION_TYPE_META[item.type] ?? FALLBACK_TYPE_META;
+  const Icon = TYPE_ICONS[item.type] ?? Sparkles;
   const preview = 'preview' in item && item.preview ? item.preview : '暂无预览';
 
   return (
@@ -360,13 +377,19 @@ export function RecentFilesSidebarList({ query = '' }: { query?: string }) {
   const isInitialized = useHistoryInitialized();
   const conversations = useConversationsStore((state) => state.conversations);
   const conversationsLoaded = useConversationsStore((state) => state.isLoaded);
+  const supportedItems = useMemo(
+    () => items.filter((item) => Boolean(item) && isHistoryType(item.type)),
+    [items]
+  );
   const recentItems = useMemo(() => {
     if (!isInitialized || !conversationsLoaded) return [];
     return pickRecentHistoryItems(
-      filterHistoryItems(mergeHistoryWithConversations(items, conversations), { search: query }),
+      filterHistoryItems(mergeHistoryWithConversations(supportedItems, conversations), {
+        search: query,
+      }),
       4
     );
-  }, [conversations, conversationsLoaded, isInitialized, items, query]);
+  }, [conversations, conversationsLoaded, isInitialized, supportedItems, query]);
   const router = useRouter();
 
   if (!isInitialized || !conversationsLoaded) {
@@ -390,8 +413,8 @@ export function RecentFilesSidebarList({ query = '' }: { query?: string }) {
   return (
     <div className="space-y-1">
       {recentItems.map((item) => {
-        const meta = RECENT_CREATION_TYPE_META[item.type];
-        const Icon = TYPE_ICONS[item.type];
+        const meta = RECENT_CREATION_TYPE_META[item.type] ?? FALLBACK_TYPE_META;
+        const Icon = TYPE_ICONS[item.type] ?? Sparkles;
         return (
           <button
             key={item.id}
