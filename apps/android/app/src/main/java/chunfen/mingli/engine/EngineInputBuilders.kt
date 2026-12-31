@@ -1,8 +1,10 @@
 package chunfen.mingli.engine
 
 import chunfen.mingli.data.Birthplace
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -40,6 +42,37 @@ data class QimenForm(
     val hour: String = "",
     val minute: String = "",
     val city: Birthplace? = null,
+    val category: String = EngineInputBuilders.CATEGORY_DEFAULT,
+    val juMethod: String = EngineInputBuilders.JU_METHOD_DEFAULT,
+    val outputLength: String = EngineInputBuilders.OUTPUT_LENGTH_DEFAULT,
+    /** 时间是否由使用者改过；没改过时取当前时间 */
+    val manual: Boolean = false,
+)
+
+/** 星座的出生时间精度、时段、重复时刻选择与阅读主题 */
+data class AstroOptions(
+    /** accurate / approximate / unknown */
+    val precision: String = PRECISION_ACCURATE,
+    /** 大约档的时段，如 `09:00-12:00` */
+    val slot: String = "",
+    /** 回拨重复时刻：`first` / `second`，空串表示还没选 */
+    val disambiguation: String = "",
+    val topic: String = "self",
+) {
+    companion object {
+        const val PRECISION_ACCURATE = "accurate"
+        const val PRECISION_APPROXIMATE = "approximate"
+        const val PRECISION_UNKNOWN = "unknown"
+    }
+}
+
+/** 合盘的关系视角、关注项、对方同意与本人资料的来源记录 */
+data class CompatOptions(
+    val relation: String = "romance",
+    /** 按选中顺序 */
+    val tags: List<String> = emptyList(),
+    val consent: Boolean = false,
+    val fromRecordId: String? = null,
 )
 
 /**
@@ -48,10 +81,9 @@ data class QimenForm(
  * 字段形状以引擎包的输入类型为准：
  * - 八字 `BaziChartInput`、紫微 `DestinyReportRequest`（同形状）；
  * - 奇门 `QimenLocalReportInput`；
- * - 星座是表单级输入，由 bundle 内按 `astrology-mappers.ts` 的准确档归一成 `AstroBirthProfile`；
+ * - 星座是表单级输入，由 bundle 内用引擎包的 `form-profile` 换算成 `AstroBirthProfile`；
  * - 合盘 `CompatibilityPersonInput` × 2。
  *
- * 08 阶段模块专属项用默认值：奇门拆补法 / 事业 / 详细，星座准确档（歧义取第一次）。
  */
 object EngineInputBuilders {
 
@@ -88,35 +120,51 @@ object EngineInputBuilders {
         put("datetime", "${fourDigits(form.year)}-${twoDigits(form.month)}-${twoDigits(form.day)} ${twoDigits(form.hour)}:${twoDigits(form.minute)}")
         put("longitude", form.city?.lon ?: 0.0)
         if (form.city != null) put("timezone", form.city.timezone)
-        put("juMethod", JU_METHOD_DEFAULT)
-        put("category", CATEGORY_DEFAULT)
-        put("outputLength", OUTPUT_LENGTH_DEFAULT)
+        put("juMethod", form.juMethod)
+        put("category", form.category)
+        put("outputLength", form.outputLength)
     }
 
-    /** 星座（表单级；归一在 bundle 内做） */
-    fun astrology(form: BirthProfileForm): JsonObject = buildJsonObject {
+    /** 星座：整份表单交给 bundle 换算（与 Web 共用实现） */
+    fun astrology(form: BirthProfileForm, options: AstroOptions = AstroOptions()): JsonObject = buildJsonObject {
         val city = form.city
-        put("name", if (form.name.isBlank()) JsonNull else kotlinx.serialization.json.JsonPrimitive(form.name.trim()))
+        val accurate = options.precision == AstroOptions.PRECISION_ACCURATE
+        put("name", form.name.trim())
         putJsonObject("birthDate") {
             put("year", form.year.toIntOrNull() ?: 0)
             put("month", form.month.toIntOrNull() ?: 0)
             put("day", form.day.toIntOrNull() ?: 0)
         }
+        put("timePrecision", options.precision)
         putJsonObject("birthTime") {
-            put("hour", form.hour.toIntOrNull() ?: 0)
-            put("minute", form.minute.toIntOrNull() ?: 0)
+            put("hour", if (accurate) form.hour else "")
+            put("minute", if (accurate) form.minute else "")
         }
-        put("city", city?.fullName ?: "")
-        put("latitude", city?.lat ?: 0.0)
-        put("longitude", city?.lon ?: 0.0)
-        put("timezone", city?.timezone ?: "")
-        put("timePrecision", "accurate")
+        put("approximateSlot", if (options.precision == AstroOptions.PRECISION_APPROXIMATE) options.slot else "")
+        putJsonObject("location") {
+            put("name", city?.fullName ?: "")
+            put("lat", city?.lat ?: 0.0)
+            put("lon", city?.lon ?: 0.0)
+            put("timezone", city?.timezone ?: "")
+        }
+        put(
+            "localTimeDisambiguation",
+            if (accurate && options.disambiguation.isNotEmpty()) JsonPrimitive(options.disambiguation) else JsonNull,
+        )
+        put("topic", options.topic)
     }
 
-    /** 合盘：两个人 */
-    fun compatibility(self: BirthProfileForm, partner: BirthProfileForm): JsonObject = buildJsonObject {
+    /** 合盘：两个人加关系视角与关注项 */
+    fun compatibility(
+        self: BirthProfileForm,
+        partner: BirthProfileForm,
+        options: CompatOptions = CompatOptions(),
+    ): JsonObject = buildJsonObject {
         putJsonObject("self") { person(self) }
         putJsonObject("partner") { person(partner) }
+        put("relationType", options.relation)
+        put("focusTags", JsonArray(options.tags.map { JsonPrimitive(it) }))
+        put("sourceBaziHistoryId", options.fromRecordId?.let { JsonPrimitive(it) } ?: JsonNull)
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.person(form: BirthProfileForm) {

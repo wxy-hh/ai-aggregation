@@ -110,78 +110,71 @@ class EngineInputBuilderTest {
     }
 
     @Test
-    fun 奇门输入用默认值且与默认样例一致() {
+    fun 奇门三项所选原样进输入() {
         var compared = 0
         for (case in cases("qimen")) {
             val input = case.getValue("input").jsonObject
-            // 「按标准时间」开关 08 的表单还没有，这类样例不参与逐字段比对
+            // 「按标准时间」界面上没有，这类样例不参与逐字段比对
             if (input.containsKey("isStandardTime")) continue
-            val isDefault =
-                input["juMethod"]?.jsonPrimitive?.content == EngineInputBuilders.JU_METHOD_DEFAULT &&
-                    input["category"]?.jsonPrimitive?.content == EngineInputBuilders.CATEGORY_DEFAULT &&
-                    input["outputLength"]?.jsonPrimitive?.content == EngineInputBuilders.OUTPUT_LENGTH_DEFAULT
-            if (!isDefault) continue
+            fun text(key: String) = input.getValue(key).jsonPrimitive.content
+            val datetime = text("datetime")
             val form = QimenForm(
-                year = input.getValue("datetime").jsonPrimitive.content.substring(0, 4),
-                month = input.getValue("datetime").jsonPrimitive.content.substring(5, 7),
-                day = input.getValue("datetime").jsonPrimitive.content.substring(8, 10),
-                hour = input.getValue("datetime").jsonPrimitive.content.substring(11, 13),
-                minute = input.getValue("datetime").jsonPrimitive.content.substring(14, 16),
+                year = datetime.substring(0, 4),
+                month = datetime.substring(5, 7),
+                day = datetime.substring(8, 10),
+                hour = datetime.substring(11, 13),
+                minute = datetime.substring(14, 16),
                 city = Birthplace(
-                    name = "北京",
-                    fullName = "北京市北京城区东城区",
+                    name = "样例",
+                    fullName = "样例",
                     lat = 0.0,
-                    lon = input.getValue("longitude").jsonPrimitive.content.toDouble(),
-                    timezone = input.getValue("timezone").jsonPrimitive.content,
+                    lon = text("longitude").toDouble(),
+                    timezone = text("timezone"),
                     overseas = false,
                     aliases = emptyList(),
                 ),
+                category = text("category"),
+                juMethod = text("juMethod"),
+                outputLength = text("outputLength"),
             )
             val actual = json.parseToJsonElement(EngineInputBuilders.qimen(form).toString())
-            assertEquals("奇门样例 ${case.getValue("id").jsonPrimitive.content} 的输入不一致", input, actual)
+            assertEquals("奇门样例 ${text0(case)} 的输入不一致", input, actual)
             compared += 1
         }
-        assertTrue("至少要比对一条默认参数的样例", compared >= 1)
+        assertTrue("至少要比对四条不同选项的样例", compared >= 4)
+    }
+
+    private fun text0(case: kotlinx.serialization.json.JsonObject) = case.getValue("id").jsonPrimitive.content
+
+    @Test
+    fun 奇门缺省值是事业拆补法详细() {
+        val form = QimenForm()
+        assertEquals("career", form.category)
+        assertEquals("chaibu", form.juMethod)
+        assertEquals("detailed", form.outputLength)
     }
 
     @Test
-    fun 星座输入是表单级且字段对得上() {
-        var compared = 0
-        for (case in cases("astrology")) {
-            val profile = case.getValue("input").jsonObject
-            if (profile.getValue("timePrecision").jsonPrimitive.content != "accurate") continue
-            val form = BirthProfileForm(
-                name = profile["name"]?.jsonPrimitive?.content.orEmpty(),
-                year = profile.getValue("birthDate").jsonObject.getValue("year").jsonPrimitive.content,
-                month = profile.getValue("birthDate").jsonObject.getValue("month").jsonPrimitive.content,
-                day = profile.getValue("birthDate").jsonObject.getValue("day").jsonPrimitive.content,
-                hour = profile.getValue("birthTime").jsonObject.getValue("hour").jsonPrimitive.content,
-                minute = profile.getValue("birthTime").jsonObject.getValue("minute").jsonPrimitive.content,
-                city = Birthplace(
-                    name = profile.getValue("city").jsonPrimitive.content,
-                    fullName = profile.getValue("city").jsonPrimitive.content,
-                    lat = profile.getValue("latitude").jsonPrimitive.content.toDouble(),
-                    lon = profile.getValue("longitude").jsonPrimitive.content.toDouble(),
-                    timezone = profile.getValue("timezone").jsonPrimitive.content,
-                    overseas = false,
-                    aliases = emptyList(),
-                ),
-            )
-            val actual = json.parseToJsonElement(EngineInputBuilders.astrology(form).toString()).jsonObject
-            assertEquals(
-                "星座样例 ${case.getValue("id").jsonPrimitive.content} 的城市不一致",
-                profile.getValue("city").jsonPrimitive.content,
-                actual.getValue("city").jsonPrimitive.content,
-            )
-            assertEquals(
-                "星座样例 ${case.getValue("id").jsonPrimitive.content} 的经纬度不一致",
-                profile.getValue("latitude").jsonPrimitive.content,
-                actual.getValue("latitude").jsonPrimitive.content,
-            )
-            assertEquals("accurate", actual.getValue("timePrecision").jsonPrimitive.content)
-            compared += 1
-        }
-        assertTrue("至少要比对一条准确档样例", compared >= 1)
+    fun 星座输入带整份表单() {
+        val city = Birthplace("上海", "上海市上海城区黄浦区", 31.23, 121.47, "Asia/Shanghai", false, emptyList())
+        val form = BirthProfileForm(name = " 周屿 ", year = "1995", month = "10", day = "8", hour = "14", minute = "30", city = city)
+        fun build(options: AstroOptions) = EngineInputBuilders.astrology(form, options).toString()
+        assertEquals(
+            json.parseToJsonElement(
+                """{"name":"周屿","birthDate":{"year":1995,"month":10,"day":8},"timePrecision":"accurate",
+                "birthTime":{"hour":"14","minute":"30"},"approximateSlot":"",
+                "location":{"name":"上海市上海城区黄浦区","lat":31.23,"lon":121.47,"timezone":"Asia/Shanghai"},
+                "localTimeDisambiguation":null,"topic":"self"}""",
+            ),
+            json.parseToJsonElement(build(AstroOptions())),
+        )
+        val approximate = json.parseToJsonElement(
+            build(AstroOptions(precision = "approximate", slot = "09:00-12:00", disambiguation = "second", topic = "love")),
+        ).jsonObject
+        assertEquals("09:00-12:00", approximate.getValue("approximateSlot").jsonPrimitive.content)
+        assertEquals("", approximate.getValue("birthTime").jsonObject.getValue("hour").jsonPrimitive.content)
+        assertEquals("null", approximate.getValue("localTimeDisambiguation").toString())
+        assertEquals("love", approximate.getValue("topic").jsonPrimitive.content)
     }
 
     @Test

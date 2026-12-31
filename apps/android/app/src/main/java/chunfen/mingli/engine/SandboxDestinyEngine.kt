@@ -3,7 +3,9 @@ package chunfen.mingli.engine
 import android.content.Context
 import android.util.Log
 import androidx.javascriptengine.JavaScriptSandbox
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,6 +38,12 @@ class SandboxDestinyEngine(context: Context) : DestinyEngine {
                     )
                 }
 
+                if (discipline == Discipline.ASTROLOGY && !supportsWasm()) {
+                    return@withLock ChartOutcome.Failed(
+                        EngineError("ASTROLOGY_UNSUPPORTED", "星历组件无法运行，其他四项仍可正常使用"),
+                    )
+                }
+
                 val load = runner.loadBundle(discipline.bundleAsset)
                 if (!load.ok) {
                     return@withLock ChartOutcome.Failed(
@@ -43,6 +51,7 @@ class SandboxDestinyEngine(context: Context) : DestinyEngine {
                     )
                 }
 
+                ensureActive()
                 val outcome = runner.runChart(discipline.bundleAsset, inputJson, referenceEpochMs)
                 if (!outcome.ok) {
                     return@withLock ChartOutcome.Failed(
@@ -50,6 +59,8 @@ class SandboxDestinyEngine(context: Context) : DestinyEngine {
                     )
                 }
                 ChartEnvelopeParser.parse(discipline, outcome.payload)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 // 沙箱与引擎的异常都要变成可序列化的错误，界面上给中文说明而不是卡住
                 Log.i(TAG, "排盘异常：${error.javaClass.simpleName}: ${error.message}")
@@ -58,6 +69,16 @@ class SandboxDestinyEngine(context: Context) : DestinyEngine {
                 )
             }
         }
+    }
+
+    /** 星历内核需要的沙箱能力是否齐备 */
+    private fun supportsWasm(): Boolean {
+        val sandbox = SandboxHolder.acquire(appContext)
+        return listOf(
+            JavaScriptSandbox.JS_FEATURE_WASM_COMPILATION,
+            JavaScriptSandbox.JS_FEATURE_PROVIDE_CONSUME_ARRAY_BUFFER,
+            JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN,
+        ).all { sandbox.isFeatureSupported(it) }
     }
 
     /** 关掉 isolate（进程收尾或测试用） */

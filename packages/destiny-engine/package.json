@@ -24,9 +24,17 @@
       "types": "./src/astrology/engine.ts",
       "default": "./src/astrology/engine.ts"
     },
+    "./astrology/form-profile": {
+      "types": "./src/astrology/form-profile.ts",
+      "default": "./src/astrology/form-profile.ts"
+    },
     "./compatibility": {
       "types": "./src/compatibility/index.ts",
       "default": "./src/compatibility/index.ts"
+    },
+    "./compatibility/relation-copy": {
+      "types": "./src/compatibility/relation-copy.ts",
+      "default": "./src/compatibility/relation-copy.ts"
     }
   },
   "scripts": {

@@ -2,21 +2,56 @@ package chunfen.mingli.design
 
 import androidx.compose.ui.graphics.Color
 
-/**
- * 夜幕主题的设计令牌（唯一事实源：安卓视觉样稿的生成器 `apps/android/design/tools/build-mockups.mjs`）。
- *
- * 色值逐项对应样稿里的四组色：
- * - 夜幕 CSS 变量（`themeVars('night')`）：表面、文字、强调色、五行、十神、四化；
- * - 十四主星（`STAR_COLORS_NIGHT`）；
- * - 庙旺落陷（`BRI_NIGHT`）；
- * - 占星行星（`PLANET_COLOR`，在 `mockup-rest.mjs` 里）。
- *
- * 校验命令：`node tooling/scripts/android-engine/check-theme-tokens.mjs`
- * —— 改这里必须同时改样稿（或反过来），否则校验会红。
- *
- * 命名规则：CSS 变量去掉 `--` 后按 `-` 分段转驼峰（`--panel-line` → `panelLine`）。
- * `rgba()` 的 alpha 按四舍五入换算成 8 位（0.86 → 219 = 0xDB）。
+/*
+ * 设计令牌。事实源是入库的定稿样式（apps/android/design/tools/），
+ * 校验命令：node tooling/scripts/android-engine/check-theme-tokens.mjs
+ * 命名规则：CSS 变量去掉 `--` 后转驼峰；rgba 的 alpha 四舍五入成 8 位。
  */
+
+/** 填写页与公共组件的色值（app.css 的 :root） */
+object ShellTokens {
+    val bg = Color(0xFF090F1D)
+    val panel = Color(0xFF111C30)
+    val lift = Color(0xFF17243B)
+    val sheet = Color(0xFF111C2F)
+    val line = Color(0xFF26344B)
+    val rim = Color(0xFF3A4354)
+    val cream = Color(0xFFF4F1E9)
+    val sub = Color(0xFFC5CCDC)
+    val faint = Color(0xFF9AAAC3)
+    val gold = Color(0xFFEFD099)
+    val honey = Color(0xFFD8AF72)
+    val wash = Color(0xFF342D26)
+    val gline = Color(0xFF8E744E)
+    val metal = Color(0xFFF5CC88)
+    val wood = Color(0xFF82D8BD)
+    val water = Color(0xFF92C8F6)
+    val earth = Color(0xFFDFB69C)
+    val fire = Color(0xFFFF9993)
+}
+
+/** 样式表里写在规则中、没有变量名的填色（令牌表 §1），不参与机器校验 */
+object ShellPaints {
+    /** 一组登记行共用的表面 */
+    val surfaceStart = Color(0xFF152137)
+    val surfaceEnd = Color(0xFF101A2D)
+    val surfaceEdge = Color(0xFF2C3B55)
+    /** 主按钮 */
+    val actionStart = Color(0xFFDAB271)
+    val actionMiddle = Color(0xFFF6D9A6)
+    val actionEnd = Color(0xFFE6BF80)
+    val actionInk = Color(0xFF21190D)
+    val disabled = Color(0xFF233149)
+    val disabledInk = Color(0xFFAAB5CA)
+    /** 选中 */
+    val selectedStart = Color(0xFF423524)
+    val selectedEnd = Color(0xFF302922)
+    val selectedEdge = Color(0xFF93754B)
+    /** 危险按钮上的字 */
+    val riskInk = Color(0xFF300E13)
+}
+
+/** 结果页的色值（classic.css 的 .classic 与 classic.js 的盘面配色） */
 object MingliTokens {
 
     /* ── 表面与描边 ── */
@@ -32,12 +67,11 @@ object MingliTokens {
     val line = Color(0x1AFFFFFF)
     val surface1 = Color(0x17A6AED2)
     val surface2 = Color(0x29A6AED2)
-    val trine = Color(0x42E7C873)
 
     /* ── 文字 ── */
     val t1 = Color(0xFFEDE7DA)
     val t2 = Color(0xFFC9C4D8)
-    val t3 = Color(0xFF8B87A0)
+    val t3 = Color(0xFFAAA8C0)
 
     /* ── 强调色 ── */
     val gold = Color(0xFFE7C873)

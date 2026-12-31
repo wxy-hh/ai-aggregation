@@ -1,5 +1,5 @@
 import type { RelationType } from '@repo/shared';
-import { RELATION_LABEL } from '../compatibility/constants';
+import { RELATION_LABEL } from '@repo/destiny-engine/compatibility/relation-copy';
 
 /** 合盘单人生辰输入（与后端追问契约对齐，partner.gender 允许为 null） */
 export type CompatPersonBirthInput = {

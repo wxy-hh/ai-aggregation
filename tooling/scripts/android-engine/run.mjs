@@ -18,11 +18,16 @@
  *   node tooling/scripts/android-engine/run.mjs              # 只验证
  *   node tooling/scripts/android-engine/run.mjs --write-assets  # 验证并刷新安卓 assets
  */
+import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { astroGlyphsJson } from './astro-glyphs.mjs';
+import { formOptionsJson } from './form-options.mjs';
+import { licensesJson } from './licenses.mjs';
+import { lunarTableJson } from './lunar-table.mjs';
 import { AUXILIARY_ENTRIES, MODULES, bundleAuxiliary, bundleModule, cityLibraryPath, resolveEphemeraWasm } from './bundle.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +36,148 @@ const OUT_DIR = path.join(REPO, '.scratch/android-app/spike/lib/out');
 const ASSETS_DIR = path.join(REPO, 'apps/android/app/src/main/assets');
 const SNAPSHOT_DIR = path.join(REPO, 'apps/web/src/__tests__/golden/snapshots');
 const CITY_ASSET_NAME = 'birthplaces.json';
+
+/** 定稿写定数值的样例 */
+const FIXED_CASES = [
+  {
+    module: 'astrology',
+    id: 'reading-copy',
+    input: {
+      name: '周屿', birthDate: { year: 1994, month: 1, day: 10 }, timePrecision: 'accurate',
+      birthTime: { hour: '10', minute: '30' }, approximateSlot: '',
+      location: { name: '北京市北京城区东城区', lat: 39.928353, lon: 116.416357, timezone: 'Asia/Shanghai' },
+      localTimeDisambiguation: null, topic: 'self',
+    },
+    check(envelope) {
+      assert.equal(envelope.ok, true, envelope.error?.message);
+      const { facts, copy, notes, patterns } = envelope.payload;
+      // 每颗可展示的星都要有白话一句和落宫说明
+      for (const planet of facts.planets.filter((p) => p.sign && ['stable', 'signOnly'].includes(p.stability))) {
+        assert.ok(copy[planet.body]?.plain, `缺 ${planet.body} 的白话解读`);
+      }
+      assert.ok(Array.isArray(notes) && notes.every((n) => n.length === 2 && n[0] && n[1]), '结构说明应是 [标题, 文字]');
+      assert.ok(Array.isArray(patterns) && patterns.every((text) => typeof text === 'string'));
+    },
+  },
+  ...['00', '03', '06', '09', '12', '15', '18', '21'].map((from) => {
+    const to = String(Number(from) + 3).padStart(2, '0');
+    return {
+      module: 'astrology',
+      id: `slot-${from}`,
+      input: {
+        name: '',
+        birthDate: { year: 1995, month: 10, day: 8 },
+        timePrecision: 'approximate',
+        birthTime: { hour: '', minute: '' },
+        approximateSlot: `${from}:00-${to}:00`,
+        location: { name: '上海市', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' },
+        localTimeDisambiguation: null,
+        topic: 'career',
+      },
+      // 快照里没有这些时段：与「换算函数 + 引擎直接调用」逐字段比对
+      compareDirect: true,
+      check(envelope) {
+        assert.equal(envelope.ok, true, envelope.error?.message);
+        assert.equal(envelope.payload.facts.dataCompleteness, 'without-houses');
+        const { timeRange } = envelope.payload.profile;
+        assert.equal(timeRange.localStart.slice(11, 16), `${from}:00`);
+        assert.equal(timeRange.localEnd.slice(11, 16), to === '24' ? '00:00' : `${to}:00`);
+      },
+    };
+  }),
+  {
+    module: 'compatibility',
+    id: 'relation-and-tags',
+    input: {
+      self: {
+        name: '甲', gender: 'male', calendarType: 'solar', birthDate: { year: 1993, month: 10, day: 13 },
+        birthTime: { hour: '09', minute: '20' },
+        location: { name: '北京', lat: 39.93, lon: 116.42, timezone: 'Asia/Shanghai' },
+      },
+      partner: {
+        name: '乙', gender: 'female', calendarType: 'solar', birthDate: { year: 1995, month: 1, day: 16 },
+        birthTime: { hour: '19', minute: '40' },
+        location: { name: '北京', lat: 39.93, lon: 116.42, timezone: 'Asia/Shanghai' },
+      },
+      relationType: 'partnership',
+      focusTags: ['如何决策'],
+      sourceBaziHistoryId: 'record-1',
+    },
+    check(envelope) {
+      assert.equal(envelope.ok, true, envelope.error?.message);
+      const { report } = envelope.payload;
+      assert.equal(report.relationType, 'partnership');
+      assert.deepEqual(report.focusTags, ['如何决策']);
+      assert.equal(report.sourceBaziHistoryId, 'record-1');
+    },
+  },
+  {
+    module: 'compatibility',
+    id: 'spec-scores',
+    input: {
+      self: {
+        name: '陈默', gender: 'male', calendarType: 'solar', birthDate: { year: 1993, month: 10, day: 13 },
+        birthTime: { hour: '09', minute: '20' },
+        location: { name: '北京市北京城区东城区', lat: 39.928353, lon: 116.416357, timezone: 'Asia/Shanghai' },
+      },
+      partner: {
+        name: '林晚', gender: 'female', calendarType: 'solar', birthDate: { year: 1995, month: 1, day: 16 },
+        birthTime: { hour: '19', minute: '40' },
+        location: { name: '北京市北京城区东城区', lat: 39.928353, lon: 116.416357, timezone: 'Asia/Shanghai' },
+      },
+      relationType: 'romance',
+      focusTags: [],
+    },
+    check(envelope) {
+      assert.equal(envelope.ok, true, envelope.error?.message);
+      const { facts, scores, correct, partnerCorrect, glossary } = envelope.payload;
+      // 定稿 app-spec.md §4：命盘底分 68，四视角 74 / 85 / 81 / 77
+      assert.equal(facts.score, 68);
+      assert.deepEqual(['romance', 'marriage', 'friendship', 'partnership'].map((k) => scores[k].score), [74, 85, 81, 77]);
+      for (const key of Object.keys(scores)) {
+        assert.ok(scores[key].band.title && scores[key].band.hint);
+        assert.equal(scores[key].basisLines.length, 3);
+      }
+      assert.ok(correct && partnerCorrect);
+      assert.equal(glossary, undefined);
+    },
+  },
+  {
+    module: 'ziwei',
+    id: 'correct-and-glossary',
+    input: {
+      name: '陈默', gender: 'male', calendarType: 'solar', birthDate: { year: 1993, month: 10, day: 13 },
+      birthTime: { hour: '09', minute: '20' },
+      location: { name: '新疆维吾尔自治区乌鲁木齐市天山区', lat: 43.79, lon: 87.63, timezone: 'Asia/Shanghai' },
+    },
+    check(envelope) {
+      assert.equal(envelope.ok, true, envelope.error?.message);
+      const { correct, glossary, chart } = envelope.payload;
+      assert.deepEqual([correct.hour, correct.minute], [7, 25]);
+      // 盘上每颗主星和四化都要能点开看解释
+      for (const star of chart.palaces.flatMap((p) => p.majorStars)) assert.ok(glossary[star.name], `缺词条 ${star.name}`);
+      for (const term of ['化禄', '化权', '化科', '化忌', '三方四正']) assert.ok(glossary[term], `缺词条 ${term}`);
+    },
+  },
+  {
+    module: 'bazi',
+    id: 'spec-urumqi-0920',
+    input: {
+      name: '陈默',
+      gender: 'male',
+      calendarType: 'solar',
+      birthDate: { year: 1993, month: 10, day: 13 },
+      birthTime: { hour: '09', minute: '20' },
+      location: { name: '新疆维吾尔自治区乌鲁木齐市天山区', lat: 43.79, lon: 87.63, timezone: 'Asia/Shanghai' },
+    },
+    check(envelope) {
+      assert.equal(envelope.schemaVersion, 2);
+      const { correct, baziBasis } = envelope.payload;
+      assert.deepEqual([correct.hour, correct.minute], [7, 25]);
+      assert.equal(baziBasis.pillars[3].name, '甲辰');
+    },
+  },
+];
 
 const argv = process.argv.slice(2);
 const writeAssets = argv.includes('--write-assets');
@@ -102,25 +249,32 @@ function realInputFor(modId, item) {
     return { self: item.self, partner: item.partner };
   }
   if (modId === 'astrology') {
-    const profile = item.input;
-    return {
-      name: profile.name,
-      birthDate: profile.birthDate,
-      birthTime: profile.birthTime,
-      timeRange: profile.timeRange,
-      timePrecision: profile.timePrecision,
-      city: profile.city,
-      latitude: profile.latitude,
-      longitude: profile.longitude,
-      timezone: profile.timezone,
-    };
+    return astrologyForm(item.input);
   }
   return item.input;
 }
 
-/** 这一条在首期真实入口的范围外吗（星座只有准确档） */
+/** 黄金档案 → 安卓提交的表单 */
+function astrologyForm(profile) {
+  return {
+    name: profile.name ?? '',
+    birthDate: profile.birthDate,
+    timePrecision: profile.timePrecision,
+    birthTime: {
+      hour: profile.birthTime ? String(profile.birthTime.hour) : '',
+      minute: profile.birthTime ? String(profile.birthTime.minute) : '',
+    },
+    approximateSlot: profile.timeRange
+      ? `${profile.timeRange.localStart.slice(11, 16)}-${profile.timeRange.localEnd.slice(11, 16)}`
+      : '',
+    location: { name: profile.city, lat: profile.latitude, lon: profile.longitude, timezone: profile.timezone },
+    localTimeDisambiguation: null,
+  };
+}
+
+/** 表单给不出的样例：大约档的区间 13:00–16:00 不在时段选项里 */
 function outOfRealEntryScope(modId, item) {
-  return modId === 'astrology' && item.input.timePrecision !== 'accurate';
+  return modId === 'astrology' && item.input.timePrecision === 'approximate';
 }
 
 /* ============================== 沙箱 ============================== */
@@ -215,6 +369,43 @@ fs.mkdirSync(OUT, { recursive: true });
 
 // 只给 Node 用的辅助脚本：投影函数 + 黄金样例输入
 const auxSources = [];
+/**
+ * 星座的对照实现：不经真实入口，直接调换算函数与引擎。
+ * 装在与真实入口同样垫片的沙箱里，返回 (表单, 参照时刻) => { profile, facts, analysis, report }。
+ */
+let directAstrologyRun = null;
+async function directAstrology() {
+  if (directAstrologyRun) return directAstrologyRun;
+  const entry = path.join(OUT, 'direct-astrology-entry.ts');
+  fs.mkdirSync(OUT, { recursive: true });
+  fs.writeFileSync(
+    entry,
+    `import { mapFormToAstroProfile } from '@repo/destiny-engine/astrology/form-profile';
+import { analyzeChartFacts, buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
+import { computeChartFactsAt } from '@repo/destiny-engine/astrology/engine';
+
+globalThis.__direct = (formJson: string, referenceEpochMs: number) => {
+  const form = JSON.parse(formJson);
+  const profile = mapFormToAstroProfile(form, { tzdbVersion: 'android-intl' })!;
+  const at = new Date(referenceEpochMs);
+  const facts = computeChartFactsAt(profile, at);
+  const analysis = analyzeChartFacts(facts);
+  const report = buildLocalAstrologyReport(facts, analysis, { topic: form.topic ?? null, at });
+  return JSON.stringify({ profile, facts, analysis, report });
+};
+`,
+  );
+  const bundled = await bundleAuxiliary(
+    { id: 'direct-astrology', label: '星座对照', entry: path.relative(HERE, entry) },
+    { outDir: OUT },
+  );
+  const context = createSandbox({ shims: shimsFor('astrology') });
+  vm.runInContext(bundled.source, context);
+  directAstrologyRun = (form, referenceEpochMs) =>
+    JSON.parse(vm.runInContext(`globalThis.__direct(${JSON.stringify(JSON.stringify(form))}, ${referenceEpochMs})`, context));
+  return directAstrologyRun;
+}
+
 for (const aux of AUXILIARY_ENTRIES) {
   const bundled = await bundleAuxiliary(aux, { outDir: OUT });
   auxSources.push({ id: aux.id, source: bundled.source });
@@ -375,6 +566,27 @@ for (const mod of MODULES) {
           });
         }
       }
+      /* 定稿里写定数值的样例（app-spec.md §4、§5）：真实入口的 payload 要直接给出这些值 */
+      for (const fixed of FIXED_CASES.filter((c) => c.module === mod.id)) {
+        const actual = JSON.parse(
+          vm.runInContext(
+            `JSON.stringify(globalThis.__mingli.chart(${JSON.stringify(JSON.stringify(fixed.input))}, ${referenceEpochMs}))`,
+            context,
+          ),
+        );
+        let problem = null;
+        try {
+          fixed.check(actual);
+          if (fixed.compareDirect) {
+            const { profile, facts, analysis, report } = actual.payload;
+            const expected = (await directAstrology())(fixed.input, referenceEpochMs);
+            assert.deepStrictEqual({ profile, facts, analysis, report }, expected);
+          }
+        } catch (error) {
+          problem = String(error?.message ?? error);
+        }
+        round.cases.push({ caseId: fixed.id, ok: !problem, diff: problem });
+      }
       const evaluated = round.cases.filter((c) => c.ok !== undefined);
       round.evaluated = evaluated.length;
       round.ok = evaluated.length > 0 && evaluated.every((c) => c.ok);
@@ -474,6 +686,21 @@ console.log(
   `城市库 assets ${cityInSync ? '一致' : '过期（跑 --write-assets 刷新）'}（${(fs.statSync(citySourcePath).size / 1024).toFixed(0)}K）`,
 );
 
+/* ---------- 生成出来的资产（农历月表等）：是否与生成器一致 ---------- */
+const generated = [
+  { name: 'lunar-months.json', text: lunarTableJson() },
+  { name: 'form-options.json', text: await formOptionsJson() },
+  { name: 'astro-glyphs.json', text: astroGlyphsJson() },
+  { name: 'licenses.json', text: licensesJson(MODULES.map((m) => path.join(OUT, `${m.id}.iife.js`))) },
+];
+const staleGenerated = generated.filter(({ name, text }) => {
+  const file = path.join(ASSETS_DIR, name);
+  return !fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text;
+});
+console.log(
+  `生成资产 ${generated.map((g) => g.name).join('、')} ${staleGenerated.length ? '过期（跑 --write-assets 刷新）' : '一致'}`,
+);
+
 /* ---------- 写回安卓 assets（显式要求才做） ---------- */
 if (writeAssets) {
   fs.mkdirSync(ASSETS_DIR, { recursive: true });
@@ -484,6 +711,10 @@ if (writeAssets) {
     console.log(`已写入安卓 assets：${path.relative(REPO, dest)}（${fs.statSync(dest).size} 字节）`);
   }
   fs.copyFileSync(citySourcePath, cityAssetPath);
+  for (const { name, text } of generated) {
+    fs.writeFileSync(path.join(ASSETS_DIR, name), text, 'utf8');
+    console.log(`已写入安卓 assets：apps/android/app/src/main/assets/${name}`);
+  }
   console.log(`已写入安卓 assets：${path.relative(REPO, cityAssetPath)}（${fs.statSync(cityAssetPath).size} 字节）`);
 }
 
@@ -506,7 +737,10 @@ if (staleAssets.length) {
 if (!cityInSync) {
   console.error(`\n❌ 入库的城市库已过期（跑 node tooling/scripts/android-engine/run.mjs --write-assets 刷新）`);
 }
-if (failed.length || failedReal.length || staleAssets.length || !cityInSync) {
+if (staleGenerated.length && !writeAssets) {
+  console.error(`\n❌ 生成资产已过期：${staleGenerated.map((g) => g.name).join(', ')}（跑 node tooling/scripts/android-engine/run.mjs --write-assets 刷新）`);
+}
+if (failed.length || failedReal.length || staleAssets.length || !cityInSync || (staleGenerated.length && !writeAssets)) {
   process.exit(1);
 }
 console.log('✅ 五个模块全部与黄金样例逐字段一致（验证入口与真实入口）');

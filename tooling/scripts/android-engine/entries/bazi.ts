@@ -4,6 +4,7 @@
  * 真实打包路径：`@repo/destiny-engine/bazi`（断语组装与起盘上下文）。
  */
 import { composeBaziReport } from '@repo/destiny-engine/bazi';
+import { correctedBirthTime } from './birth';
 import { BAZI_CASES } from '@/__tests__/golden/inputs';
 import {
   REFERENCE_DATE,
@@ -38,7 +39,7 @@ exposeReal({
     try {
       const input = parseInput(inputJson);
       const report = composeBaziReport({ input, referenceDate: new Date(referenceEpochMs) });
-      return envelope('bazi', report, startedAt);
+      return envelope('bazi', { ...report, correct: correctedBirthTime(input) }, startedAt);
     } catch (error) {
       return failure(error);
     }

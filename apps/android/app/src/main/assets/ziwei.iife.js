@@ -39471,7 +39471,7 @@
   }
 
   // packages/shared/src/lunar-calendar.ts
-  var import_lunar_javascript = __toESM(require_lunar_javascript());
+  var import_lunar_javascript = __toESM(require_lunar_javascript(), 1);
   function lunarToSolarDate(input) {
     const lunarMonth = input.isLeapMonth ? -input.month : input.month;
     let lunar;
@@ -39724,6 +39724,10 @@
     "\u5927\u9650": "\u6BCF\u5341\u5E74\u4E3A\u4E00\u4E2A\u5927\u9650\uFF0C\u6BCF\u4E2A\u5BAB\u4F4D\u4F9D\u6B21\u4E3B\u7BA1\u5341\u5E74\u8FD0\u52BF\u3002\u5927\u9650\u5BAB\u4F4D\u7684\u661F\u66DC\u914D\u7F6E\u5F71\u54CD\u8BE5\u9636\u6BB5\u7684\u6574\u4F53\u8FD0\u52BF\u3002",
     "\u5C0F\u9650": "\u6BCF\u5E74\u4E00\u4E2A\u5C0F\u9650\uFF0C\u6309\u5E74\u9F84\u4F9D\u6B21\u5BF9\u5E94\u4E0D\u540C\u5BAB\u4F4D\u3002\u7528\u4E8E\u5206\u6790\u6BCF\u5E74\u7684\u8FD0\u52BF\u7EC6\u8282\u3002"
   };
+  function getBaseGlossary(term) {
+    var _a;
+    return (_a = ZIWEI_BASE_GLOSSARY[term]) != null ? _a : term.endsWith("\u5BAB") ? void 0 : ZIWEI_BASE_GLOSSARY[`${term}\u5BAB`];
+  }
 
   // packages/destiny-engine/src/ziwei/ziwei-chart.ts
   var HOUR_TO_TIME_INDEX = {
@@ -43194,6 +43198,16 @@
     };
   }
 
+  // tooling/scripts/android-engine/entries/birth.ts
+  function correctedBirthTime(input) {
+    var _a, _b, _c;
+    return resolveBirthTime({
+      ...input,
+      longitude: (_b = (_a = input.location) == null ? void 0 : _a.lon) != null ? _b : null,
+      timezone: (_c = input.location) == null ? void 0 : _c.timezone
+    });
+  }
+
   // apps/web/src/__tests__/golden/inputs.ts
   var REFERENCE_INSTANT = "2026-09-16T12:00:00.000Z";
   var REFERENCE_DATE = new Date(REFERENCE_INSTANT);
@@ -43676,8 +43690,9 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+229623d57bea",
-      schemaVersion: 1,
+      engineVersion: "0.1.0+ea9d2f7b7ad0",
+      // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
+      schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,
       payload
     };
@@ -43734,10 +43749,23 @@
           astrolabe,
           referenceDate: new Date(referenceEpochMs)
         });
-        return envelope("ziwei", { chart: chartData, report }, startedAt);
+        return envelope(
+          "ziwei",
+          { chart: chartData, report, correct: correctedBirthTime(input), glossary: glossaryOf(chartData) },
+          startedAt
+        );
       } catch (error) {
         return failure(error);
       }
     }
   });
+  function glossaryOf(chart) {
+    const terms = /* @__PURE__ */ new Set(["\u4E09\u65B9\u56DB\u6B63", "\u5316\u7984", "\u5316\u6743", "\u5316\u79D1", "\u5316\u5FCC"]);
+    for (const palace of chart.palaces) for (const star of palace.majorStars) terms.add(star.name);
+    const entries = [...terms].map((term) => {
+      var _a;
+      return [term, ((_a = chart.personalizedGlossary) == null ? void 0 : _a[term]) || getBaseGlossary(term) || ""];
+    });
+    return Object.fromEntries(entries.filter(([, text]) => text));
+  }
 })();

@@ -42,6 +42,18 @@ object BirthplaceSearch {
         "江苏省南京市玄武区",
     )
 
+    /** 城市选择页的常用地点（定稿名单，按全名包含取第一条）；星座另加三个海外城市 */
+    private val COMMON_QUERIES = listOf(
+        "北京城区东城", "上海城区黄浦", "广州市天河", "深圳市南山", "成都市锦江", "杭州市西湖",
+        "武汉市武昌", "西安市雁塔", "南京市鼓楼", "重庆城区渝中", "台北", "香港", "澳门",
+    )
+    private val COMMON_OVERSEAS_QUERIES = listOf("纽约", "伦敦", "东京")
+
+    fun common(places: List<Birthplace>, scope: String = SCOPE_CHINA): List<Birthplace> {
+        val queries = if (scope == SCOPE_ALL) COMMON_QUERIES + COMMON_OVERSEAS_QUERIES else COMMON_QUERIES
+        return queries.mapNotNull { q -> places.firstOrNull { q in it.fullName } }
+    }
+
     private val ADMIN_WORD = Regex("(特别行政区|自治州|自治区|自治县|地区|省|市|区|县)")
     private val WHITESPACE = Regex("\\s+")
 

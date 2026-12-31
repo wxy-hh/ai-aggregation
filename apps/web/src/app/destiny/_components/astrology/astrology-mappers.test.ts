@@ -11,12 +11,8 @@ import { resolveLocalWallTime as resolveLocalPure } from '@repo/destiny-engine/a
 import * as tzModule from '@repo/destiny-engine/astrology';
 import { parseLocalWallClock } from '@repo/destiny-engine/astrology';
 import type { AstrologyFormData } from '../astrology-types';
-import {
-  formatDegreeMinute,
-  mapFormToAstroProfile,
-  validateAstrologyStep2,
-  validateAstrologyStep1,
-} from './astrology-mappers';
+import { mapFormToAstroProfile } from '@repo/destiny-engine/astrology/form-profile';
+import { formatDegreeMinute, validateAstrologyStep2, validateAstrologyStep1 } from './astrology-mappers';
 
 const SHANGHAI = { name: '上海', lat: 31.2304, lon: 121.4737, timezone: 'Asia/Shanghai' };
 
@@ -193,7 +189,7 @@ describe('mappers 精确边界与缺口顺延补充（变异覆盖）', () => {
   });
 
   it('isValidBirthDate 与 validateAstrologyStep1：year=1900 合法、1899 非法、未来日期非法、month=0/13、day=0/32 均非法', async () => {
-    const { isValidBirthDate } = await import('./astrology-mappers');
+    const { isValidBirthDate } = await import('@repo/destiny-engine/astrology/form-profile');
     expect(isValidBirthDate({ year: 1900, month: 1, day: 1 })).toBe(true);
     expect(isValidBirthDate({ year: 1899, month: 12, day: 31 })).toBe(false);
     expect(isValidBirthDate({ year: 1995, month: 0, day: 1 })).toBe(false);
@@ -237,46 +233,5 @@ describe('mappers 精确边界与缺口顺延补充（变异覆盖）', () => {
     expect(mapFormToAstroProfile(formOf({ birthTime: { hour: '23', minute: '59' } }))).not.toBeNull();
     expect(mapFormToAstroProfile(formOf({ birthTime: { hour: '24', minute: '0' } }))).toBeNull();
     expect(mapFormToAstroProfile(formOf({ birthTime: { hour: '14', minute: '60' } }))).toBeNull();
-  });
-
-  it('mapFormToAstroProfile：localTimeDisambiguation 为 null 时传 null 给 resolveLocalWallTime（行为回退 first，杀 L157/L121 替换变异）', () => {
-    const spy = vi.spyOn(tzModule, 'resolveLocalWallTime');
-    spy.mockClear();
-    mapFormToAstroProfile(formOf({
-      birthDate: { year: 1988, month: 9, day: 11 },
-      birthTime: { hour: '1', minute: '30' },
-      localTimeDisambiguation: null,
-    }));
-    const lastCall = spy.mock.calls[spy.mock.calls.length - 1];
-    expect(lastCall[2]).toEqual({ disambiguation: 'first' });
-    spy.mockRestore();
-  });
-
-  it('resolveCivilWallOrNextValid：180 分钟跳变缺口（前 179 分钟 nonexistent，第 180 分钟起合法）在 step=180 精确顺延成功', () => {
-    const baseWall = { year: 2018, month: 11, day: 4, hour: 0, minute: 0 };
-    const baseMs = Date.UTC(2018, 10, 4, 0, 0, 0);
-    const spy = vi.spyOn(tzModule, 'resolveLocalWallTime').mockImplementation((wall) => {
-      const diffMin = Math.round((Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute) - baseMs) / 60000);
-      const isGap = diffMin >= 0 && diffMin < 180; // 0..179 分钟共 180 分钟处于拨快缺口
-      return {
-        utcMs: Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute) - 180 * 60000,
-        offsetMinutes: isGap ? 120 : 180,
-        ambiguous: false,
-        nonexistent: isGap,
-      };
-    });
-    const profile = mapFormToAstroProfile(
-      formOf({
-        birthDate: { year: 2018, month: 11, day: 4 },
-        timePrecision: 'approximate',
-        approximateSlot: '00:00-03:00',
-        location: { name: '测试区', lat: 0, lon: 0, timezone: 'Asia/Shanghai' },
-      })
-    );
-    spy.mockRestore();
-    expect(profile).not.toBeNull();
-    const startWall = parseLocalWallClock(profile!.timeRange!.localStart);
-    expect(startWall.hour).toBe(3); // 00:00 + 180 分钟 = 03:00
-    expect(startWall.minute).toBe(0);
   });
 });

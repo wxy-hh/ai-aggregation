@@ -21,7 +21,8 @@ import type {
   PartialDestinyReport,
 } from './types';
 import type { DestinyModuleKey } from './layout/left-nav';
-import { createDefaultPartnerForm, RELATION_OPTIONS } from './compatibility/constants';
+import { RELATION_OPTIONS } from '@repo/destiny-engine/compatibility/relation-copy';
+import { createDefaultPartnerForm } from './compatibility/constants';
 import { CompatibilityPartnerForm } from './compatibility/partner-form';
 import { CompatibilityReportView } from './compatibility/report/compatibility-report';
 import { useCompatibilityFlow, unwrapCompatibilityReport } from './compatibility/hooks/use-compatibility-flow';

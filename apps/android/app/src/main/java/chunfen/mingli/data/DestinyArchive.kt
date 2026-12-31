@@ -53,6 +53,10 @@ class HistoryRepository(private val database: Database) {
 
     fun count(): Long = database.destinyRecordQueries.selectCount().executeAsOne()
 
+    fun delete(id: String) {
+        database.destinyRecordQueries.deleteById(id)
+    }
+
     private fun DestinyRecord.toArchive() = DestinyArchive(
         id = id,
         discipline = discipline,

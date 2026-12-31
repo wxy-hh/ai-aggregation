@@ -23,11 +23,8 @@ import { AstrologyCtaButton } from './astrology-cta-button';
 import { AstrologyWheel } from './astrology-wheel';
 import { AstrologyStarfield } from './astrology-starfield';
 import { AstrologyBirthDateSection, AstrologyTimeCitySection } from './astrology-form-sections';
-import {
-  isValidBirthDate,
-  validateAstrologyStep1,
-  validateAstrologyStep2,
-} from './astrology-mappers';
+import { isValidBirthDate } from '@repo/destiny-engine/astrology/form-profile';
+import { validateAstrologyStep1, validateAstrologyStep2 } from './astrology-mappers';
 import type { AstrologyFormData } from '../astrology-types';
 
 const DELIVERABLES = [

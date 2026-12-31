@@ -22,7 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import chunfen.mingli.MingliBottomBar
+import chunfen.mingli.design.MingliBottomBar
 import chunfen.mingli.design.ArtifactFrame
 import chunfen.mingli.design.BottomFade
 import chunfen.mingli.design.Capsule

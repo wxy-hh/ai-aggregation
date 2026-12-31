@@ -9,8 +9,21 @@
 import {
   analyzeChartFacts,
   buildLocalAstrologyReport,
-  resolveLocalWallTime,
 } from '@repo/destiny-engine/astrology';
+import {
+  DIGNITY_LABEL,
+  PLANET_CN,
+  buildSeventhRulerCopy,
+  buildTenthRulerCopy,
+  describePattern,
+  dignityPlainNote,
+  planetHouseText,
+  planetPlainSentence,
+  type DignityKind,
+  type PlanetBody,
+} from '@repo/destiny-engine/astrology';
+import { mapFormToAstroProfile, type AstroFormInput } from '@repo/destiny-engine/astrology/form-profile';
+import { resolveLocalWallTime } from '@repo/destiny-engine/astrology';
 import { computeChartFactsAt } from '@repo/destiny-engine/astrology/engine';
 import { ASTROLOGY_CASES } from '@/__tests__/golden/inputs';
 import {
@@ -44,59 +57,66 @@ expose({
 /**
  * 真实入口：按生辰出盘。
  *
- * 宿主给的是表单级输入；这里按 Web 端 `astrology-mappers.ts` 的准确档口径归一成
- * 出生档案（`utcOffsetMinutes`、夏令时歧义都在沙箱里用 Intl 算）。
+ * 宿主给整份表单（时间精度、时段、重复时刻的选择、阅读主题）；换算与 Web 端共用同一份实现
+ * （ADR-0098），`utcOffsetMinutes` 与夏令时歧义都在沙箱里用 Intl 算。
  */
 exposeReal({
   id: 'astrology',
   chart(inputJson, referenceEpochMs) {
     const startedAt = Date.now();
     try {
-      const form = parseInput(inputJson);
-      const profile = toBirthProfile(form);
+      const form = parseInput(inputJson) as AstroFormInput & { topic?: any };
+      const profile = mapFormToAstroProfile(form, { tzdbVersion: 'android-intl' });
+      if (!profile) throw new RealInputError('INVALID_INPUT', rejectReason(form));
       const at = new Date(referenceEpochMs);
       const facts = computeChartFactsAt(profile, at);
       const analysis = analyzeChartFacts(facts);
-      const report = buildLocalAstrologyReport(facts, analysis, { at });
-      return envelope('astrology', { facts, analysis, report }, startedAt);
+      const report = buildLocalAstrologyReport(facts, analysis, { topic: form.topic ?? null, at });
+      // profile：换算后的出生档案，结果页要显示时段与重复时刻的选择
+      return envelope(
+        'astrology',
+        { profile, facts, analysis, report, ...readingCopy(facts, analysis) },
+        startedAt,
+      );
     } catch (error) {
       return failure(error);
     }
   },
 });
 
-/** 表单级输入 → 出生档案（准确档；歧义取第一次） */
-function toBirthProfile(form: any) {
-  if (form.timePrecision !== 'accurate') {
-    // 首期的真实入口只做准确档；约时档与未知时辰档留给后续工单
-    throw new RealInputError('INVALID_INPUT', '首期只支持准确档（精确到分钟）');
+/** 换算不出档案时给出能照着改的原因 */
+function rejectReason(form: AstroFormInput): string {
+  if (form.timePrecision === 'accurate' && form.birthDate && form.location?.timezone) {
+    const wall = { ...form.birthDate, hour: Number(form.birthTime.hour), minute: Number(form.birthTime.minute) };
+    if (resolveLocalWallTime(wall, form.location.timezone, { disambiguation: 'first' }).nonexistent) {
+      return '该出生时间因夏令时拨快而不存在，请核对或改选其他时间';
+    }
   }
-  const wall = {
-    year: form.birthDate.year,
-    month: form.birthDate.month,
-    day: form.birthDate.day,
-    hour: form.birthTime.hour,
-    minute: form.birthTime.minute,
-  };
-  const resolved = resolveLocalWallTime(wall, form.timezone, { disambiguation: 'first' });
-  if (resolved.nonexistent) {
-    throw new RealInputError(
-      'INVALID_INPUT',
-      '该出生时间因夏令时拨快而不存在，请核对或改选其他时间',
-    );
+  return '请核对出生日期、时间与出生地';
+}
+
+/** 星体详情与结构说明的文案：从共享词典组装，随结果存下（口径同定稿原型） */
+function readingCopy(facts: any, analysis: any) {
+  const copy = Object.fromEntries(
+    facts.planets
+      .filter((p: any) => p.sign && ['stable', 'signOnly'].includes(p.stability))
+      .map((p: any) => [
+        p.body,
+        { plain: planetPlainSentence(p.body, p.sign), house: planetHouseText(p.body, p.house) },
+      ]),
+  );
+  const notes = analysis.dignities.map((d: any) => [
+    `${PLANET_CN[d.body as PlanetBody]} · ${DIGNITY_LABEL[d.dignity as DignityKind]}`,
+    dignityPlainNote(d.dignity, d.body, d.sign),
+  ]);
+  for (const ruler of analysis.houseRulers ?? []) {
+    if ((ruler.house !== 7 && ruler.house !== 10) || !ruler.placementHouse) continue;
+    const build = ruler.house === 7 ? buildSeventhRulerCopy : buildTenthRulerCopy;
+    notes.push([`第${ruler.house}宫主星 · ${PLANET_CN[ruler.ruler as PlanetBody]}`, build(ruler.ruler, ruler.placementHouse)]);
   }
   return {
-    name: form.name ?? null,
-    birthDate: form.birthDate,
-    birthTime: form.birthTime,
-    timeRange: null,
-    timePrecision: 'accurate',
-    city: form.city,
-    latitude: form.latitude,
-    longitude: form.longitude,
-    timezone: form.timezone,
-    utcOffsetMinutes: resolved.offsetMinutes,
-    localTimeDisambiguation: resolved.ambiguous ? 'first' : null,
-    tzdbVersion: 'android-intl',
+    copy,
+    notes: notes.map(([title, text]: [string, any]) => [title, typeof text === 'string' ? text : text.text]),
+    patterns: analysis.patterns.map((p: any) => describePattern(p, (body) => PLANET_CN[body])),
   };
 }

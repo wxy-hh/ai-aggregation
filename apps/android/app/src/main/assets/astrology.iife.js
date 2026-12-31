@@ -77,6 +77,18 @@
     scorpio: "water",
     pisces: "water"
   };
+  var PLANET_THEME = {
+    sun: "\u6838\u5FC3\u81EA\u6211",
+    moon: "\u60C5\u7EEA\u9700\u8981",
+    mercury: "\u601D\u8003\u4E0E\u8868\u8FBE",
+    venus: "\u7231\u4E0E\u5BA1\u7F8E",
+    mars: "\u884C\u52A8\u4E0E\u6B32\u671B",
+    jupiter: "\u4FE1\u5FF5\u4E0E\u673A\u9047",
+    saturn: "\u8D23\u4EFB\u4E0E\u8FB9\u754C",
+    uranus: "\u72EC\u7ACB\u4E0E\u6539\u53D8",
+    neptune: "\u68A6\u60F3\u4E0E\u76F4\u89C9",
+    pluto: "\u8F6C\u5316\u4E0E\u6DF1\u5EA6"
+  };
   var SIGN_STYLE = {
     aries: "\u76F4\u63A5\u800C\u6025\u5207",
     taurus: "\u7F13\u6162\u800C\u6301\u4E45",
@@ -91,6 +103,9 @@
     aquarius: "\u72EC\u7ACB\u800C\u524D\u77BB",
     pisces: "\u67D4\u8F6F\u800C\u5171\u60C5"
   };
+  function planetPlainSentence(body, sign) {
+    return `\u4F60\u7684${PLANET_THEME[body]}\uFF0C\u503E\u5411\u4EE5${SIGN_STYLE[sign]}\u7684\u65B9\u5F0F\u5448\u73B0\u3002`;
+  }
   var SUN_READINGS = {
     aries: { plain: "\u4F60\u4E60\u60EF\u5148\u505A\u518D\u8BF4\uFF0C\u51B2\u5728\u524D\u9762\u662F\u4F60\u7684\u8212\u9002\u533A\u3002", action: "\u7EC3\u4E60\u5728\u5F00\u53E3\u524D\u5148\u6570\u4E09\u79D2\uFF0C\u8BA9\u5224\u65AD\u8FFD\u4E0A\u884C\u52A8\u3002" },
     taurus: { plain: "\u4F60\u8981\u7684\u662F\u770B\u5F97\u89C1\u6478\u5F97\u7740\u7684\u8E0F\u5B9E\uFF0C\u6162\uFF0C\u4F46\u4E0D\u662F\u62D6\u5EF6\u3002", action: "\u7EC3\u4E60\u6BCF\u5468\u7559\u4E00\u4EF6\u4E0D\u4E3A\u7ED3\u679C\u3001\u53EA\u4E3A\u559C\u6B22\u7684\u4E8B\u3002" },
@@ -1996,6 +2011,131 @@
     if (signOfLongitude(range.min) !== signOfLongitude(range.max)) return "unstable";
     if (Math.floor(degreeInSign(range.min)) !== Math.floor(degreeInSign(range.max))) return "signOnly";
     return "stable";
+  }
+
+  // packages/destiny-engine/src/astrology/form-profile.ts
+  var APPROXIMATE_SLOTS = [
+    { value: "00:00-03:00", label: "00:00\u201303:00", rangeHint: "00:00 \u81F3 02:59" },
+    { value: "03:00-06:00", label: "03:00\u201306:00", rangeHint: "03:00 \u81F3 05:59" },
+    { value: "06:00-09:00", label: "06:00\u201309:00", rangeHint: "06:00 \u81F3 08:59" },
+    { value: "09:00-12:00", label: "09:00\u201312:00", rangeHint: "09:00 \u81F3 11:59" },
+    { value: "12:00-15:00", label: "12:00\u201315:00", rangeHint: "12:00 \u81F3 14:59" },
+    { value: "15:00-18:00", label: "15:00\u201318:00", rangeHint: "15:00 \u81F3 17:59" },
+    { value: "18:00-21:00", label: "18:00\u201321:00", rangeHint: "18:00 \u81F3 20:59" },
+    { value: "21:00-24:00", label: "21:00\u201324:00", rangeHint: "21:00 \u81F3 23:59" }
+  ];
+  function resolveCivilWallOrNextValid(wall, timezone, disambiguation) {
+    const first = resolveLocalWallTime(wall, timezone, { disambiguation });
+    if (!first.nonexistent) {
+      return { ...first, wall };
+    }
+    const baseMs = Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, 0);
+    for (let step = 1; step <= 180; step++) {
+      const next = new Date(baseMs + step * 6e4);
+      const candidate = {
+        year: next.getUTCFullYear(),
+        month: next.getUTCMonth() + 1,
+        day: next.getUTCDate(),
+        hour: next.getUTCHours(),
+        minute: next.getUTCMinutes()
+      };
+      const resolved = resolveLocalWallTime(candidate, timezone, { disambiguation });
+      if (!resolved.nonexistent) {
+        return { ...resolved, wall: candidate };
+      }
+    }
+    return { ...first, wall };
+  }
+  function isValidBirthDate(date) {
+    if (!date) return false;
+    const { year, month, day } = date;
+    const currentYear = (/* @__PURE__ */ new Date()).getFullYear();
+    if (year < 1900 || year > currentYear) return false;
+    if (month < 1 || month > 12) return false;
+    const dim = new Date(year, month, 0).getDate();
+    if (day < 1 || day > dim) return false;
+    const d = new Date(year, month - 1, day);
+    const today = /* @__PURE__ */ new Date();
+    today.setHours(23, 59, 59, 999);
+    return d.getTime() <= today.getTime();
+  }
+  function isoOffset(offsetMinutes) {
+    const sign = offsetMinutes >= 0 ? "+" : "-";
+    const abs = Math.abs(offsetMinutes);
+    return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
+  }
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+  function mapFormToAstroProfile(formData, options = {}) {
+    var _a;
+    if (!isValidBirthDate(formData.birthDate)) return null;
+    const { year, month, day } = formData.birthDate;
+    const { name, location } = formData;
+    if (location.lat === null || location.lon === null || !location.timezone) return null;
+    const disambiguation = formData.localTimeDisambiguation || "first";
+    const base = {
+      name: name.trim() || null,
+      birthDate: { year, month, day },
+      city: location.name,
+      latitude: location.lat,
+      longitude: location.lon,
+      timezone: location.timezone,
+      tzdbVersion: (_a = options.tzdbVersion) != null ? _a : "browser-intl"
+    };
+    if (formData.timePrecision === "accurate") {
+      const hour = Number(formData.birthTime.hour);
+      const minute = Number(formData.birthTime.minute);
+      if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return null;
+      }
+      const wall = { year, month, day, hour, minute };
+      const resolved = resolveLocalWallTime(wall, location.timezone, { disambiguation });
+      if (resolved.nonexistent) return null;
+      return {
+        ...base,
+        timePrecision: "accurate",
+        birthTime: { hour, minute },
+        timeRange: null,
+        utcOffsetMinutes: resolved.offsetMinutes,
+        localTimeDisambiguation: resolved.ambiguous ? disambiguation : null
+      };
+    }
+    if (formData.timePrecision === "approximate") {
+      const slot = APPROXIMATE_SLOTS.find((s) => s.value === formData.approximateSlot);
+      if (!slot) return null;
+      const [startStr, endStr] = slot.value.split("-");
+      const [sh, sm] = startStr.split(":").map(Number);
+      const nextDay = new Date(Date.UTC(year, month - 1, day + 1));
+      const endWallInput = endStr === "24:00" ? { year: nextDay.getUTCFullYear(), month: nextDay.getUTCMonth() + 1, day: nextDay.getUTCDate(), hour: 0, minute: 0 } : (() => {
+        const [eh, em] = endStr.split(":").map(Number);
+        return { year, month, day, hour: eh, minute: em };
+      })();
+      const startRes = resolveCivilWallOrNextValid({ year, month, day, hour: sh, minute: sm }, location.timezone, disambiguation);
+      const endRes = resolveCivilWallOrNextValid(endWallInput, location.timezone, disambiguation);
+      const toIso = (w, offsetMinutes) => `${w.year}-${pad2(w.month)}-${pad2(w.day)}T${pad2(w.hour)}:${pad2(w.minute)}:00${isoOffset(offsetMinutes)}`;
+      return {
+        ...base,
+        timePrecision: "approximate",
+        birthTime: null,
+        timeRange: {
+          localStart: toIso(startRes.wall, startRes.offsetMinutes),
+          localEnd: toIso(endRes.wall, endRes.offsetMinutes),
+          timezone: location.timezone
+        },
+        utcOffsetMinutes: startRes.offsetMinutes,
+        localTimeDisambiguation: startRes.ambiguous ? disambiguation : null
+      };
+    }
+    const midnight = resolveCivilWallOrNextValid({ year, month, day, hour: 0, minute: 0 }, location.timezone, disambiguation);
+    return {
+      ...base,
+      timePrecision: "unknown",
+      birthTime: null,
+      timeRange: null,
+      utcOffsetMinutes: midnight.offsetMinutes,
+      localTimeDisambiguation: midnight.ambiguous ? disambiguation : null
+    };
   }
 
   // node_modules/.pnpm/@astrologer+ephemera@1.3.0/node_modules/@astrologer/ephemera/ephemeris.mjs
@@ -4089,8 +4229,9 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+474aac03b652",
-      schemaVersion: 1,
+      engineVersion: "0.1.0+6a06dc70c6b4",
+      // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
+      schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,
       payload
     };
@@ -4133,52 +4274,57 @@
   exposeReal({
     id: "astrology",
     chart(inputJson, referenceEpochMs) {
+      var _a;
       const startedAt = Date.now();
       try {
         const form = parseInput(inputJson);
-        const profile = toBirthProfile(form);
+        const profile = mapFormToAstroProfile(form, { tzdbVersion: "android-intl" });
+        if (!profile) throw new RealInputError("INVALID_INPUT", rejectReason(form));
         const at = new Date(referenceEpochMs);
         const facts = computeChartFactsAt(profile, at);
         const analysis = analyzeChartFacts(facts);
-        const report = buildLocalAstrologyReport(facts, analysis, { at });
-        return envelope("astrology", { facts, analysis, report }, startedAt);
+        const report = buildLocalAstrologyReport(facts, analysis, { topic: (_a = form.topic) != null ? _a : null, at });
+        return envelope(
+          "astrology",
+          { profile, facts, analysis, report, ...readingCopy(facts, analysis) },
+          startedAt
+        );
       } catch (error) {
         return failure(error);
       }
     }
   });
-  function toBirthProfile(form) {
+  function rejectReason(form) {
     var _a;
-    if (form.timePrecision !== "accurate") {
-      throw new RealInputError("INVALID_INPUT", "\u9996\u671F\u53EA\u652F\u6301\u51C6\u786E\u6863\uFF08\u7CBE\u786E\u5230\u5206\u949F\uFF09");
+    if (form.timePrecision === "accurate" && form.birthDate && ((_a = form.location) == null ? void 0 : _a.timezone)) {
+      const wall = { ...form.birthDate, hour: Number(form.birthTime.hour), minute: Number(form.birthTime.minute) };
+      if (resolveLocalWallTime(wall, form.location.timezone, { disambiguation: "first" }).nonexistent) {
+        return "\u8BE5\u51FA\u751F\u65F6\u95F4\u56E0\u590F\u4EE4\u65F6\u62E8\u5FEB\u800C\u4E0D\u5B58\u5728\uFF0C\u8BF7\u6838\u5BF9\u6216\u6539\u9009\u5176\u4ED6\u65F6\u95F4";
+      }
     }
-    const wall = {
-      year: form.birthDate.year,
-      month: form.birthDate.month,
-      day: form.birthDate.day,
-      hour: form.birthTime.hour,
-      minute: form.birthTime.minute
-    };
-    const resolved = resolveLocalWallTime(wall, form.timezone, { disambiguation: "first" });
-    if (resolved.nonexistent) {
-      throw new RealInputError(
-        "INVALID_INPUT",
-        "\u8BE5\u51FA\u751F\u65F6\u95F4\u56E0\u590F\u4EE4\u65F6\u62E8\u5FEB\u800C\u4E0D\u5B58\u5728\uFF0C\u8BF7\u6838\u5BF9\u6216\u6539\u9009\u5176\u4ED6\u65F6\u95F4"
-      );
+    return "\u8BF7\u6838\u5BF9\u51FA\u751F\u65E5\u671F\u3001\u65F6\u95F4\u4E0E\u51FA\u751F\u5730";
+  }
+  function readingCopy(facts, analysis) {
+    var _a;
+    const copy = Object.fromEntries(
+      facts.planets.filter((p) => p.sign && ["stable", "signOnly"].includes(p.stability)).map((p) => [
+        p.body,
+        { plain: planetPlainSentence(p.body, p.sign), house: planetHouseText(p.body, p.house) }
+      ])
+    );
+    const notes = analysis.dignities.map((d) => [
+      `${PLANET_CN[d.body]} \xB7 ${DIGNITY_LABEL[d.dignity]}`,
+      dignityPlainNote(d.dignity, d.body, d.sign)
+    ]);
+    for (const ruler of (_a = analysis.houseRulers) != null ? _a : []) {
+      if (ruler.house !== 7 && ruler.house !== 10 || !ruler.placementHouse) continue;
+      const build = ruler.house === 7 ? buildSeventhRulerCopy : buildTenthRulerCopy;
+      notes.push([`\u7B2C${ruler.house}\u5BAB\u4E3B\u661F \xB7 ${PLANET_CN[ruler.ruler]}`, build(ruler.ruler, ruler.placementHouse)]);
     }
     return {
-      name: (_a = form.name) != null ? _a : null,
-      birthDate: form.birthDate,
-      birthTime: form.birthTime,
-      timeRange: null,
-      timePrecision: "accurate",
-      city: form.city,
-      latitude: form.latitude,
-      longitude: form.longitude,
-      timezone: form.timezone,
-      utcOffsetMinutes: resolved.offsetMinutes,
-      localTimeDisambiguation: resolved.ambiguous ? "first" : null,
-      tzdbVersion: "android-intl"
+      copy,
+      notes: notes.map(([title, text]) => [title, typeof text === "string" ? text : text.text]),
+      patterns: analysis.patterns.map((p) => describePattern(p, (body) => PLANET_CN[body]))
     };
   }
 })();

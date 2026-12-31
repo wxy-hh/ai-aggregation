@@ -79,4 +79,12 @@ class HistoryRepositoryTest {
     fun 找不到的ID返回空() {
         assertNull(repository.byId("不存在的ID"))
     }
+
+    @Test
+    fun `删除只删选中的一条`() {
+        val first = repository.insert(archive(createdAt = 1))
+        val second = repository.insert(archive(createdAt = 2))
+        repository.delete(first.id)
+        assertEquals(listOf(second.id), repository.all().map { it.id })
+    }
 }

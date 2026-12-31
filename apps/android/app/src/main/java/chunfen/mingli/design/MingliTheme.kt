@@ -32,24 +32,27 @@ object MingliType {
     val value = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MingliTokens.t1, fontFamily = SerifFamily)
 }
 
-/** 夜幕主题：色值全部来自 [MingliTokens]（与样稿逐项一致） */
+/** 应用主题：填写与公共控件用 [ShellTokens]，结果盘面另用 [MingliTokens] */
 @Composable
 fun MingliTheme(content: @Composable () -> Unit) {
     val colors = darkColorScheme(
-        primary = MingliTokens.gold,
-        onPrimary = MingliTokens.bg,
-        secondary = MingliTokens.violet,
-        onSecondary = MingliTokens.bg,
-        background = MingliTokens.bg,
-        onBackground = MingliTokens.t1,
-        surface = MingliTokens.panel,
-        onSurface = MingliTokens.t1,
-        surfaceVariant = MingliTokens.surface1,
-        onSurfaceVariant = MingliTokens.t2,
-        outline = MingliTokens.line,
-        outlineVariant = MingliTokens.panelLine,
-        error = MingliTokens.ji,
-        onError = MingliTokens.bg,
+        primary = ShellTokens.gold,
+        onPrimary = ShellPaints.actionInk,
+        secondary = ShellTokens.honey,
+        onSecondary = ShellPaints.actionInk,
+        background = ShellTokens.bg,
+        onBackground = ShellTokens.cream,
+        surface = ShellTokens.panel,
+        onSurface = ShellTokens.cream,
+        surfaceVariant = ShellTokens.lift,
+        onSurfaceVariant = ShellTokens.sub,
+        surfaceContainer = ShellTokens.sheet,
+        surfaceContainerHigh = ShellTokens.sheet,
+        surfaceContainerLow = ShellTokens.sheet,
+        outline = ShellTokens.rim,
+        outlineVariant = ShellTokens.line,
+        error = ShellTokens.fire,
+        onError = ShellTokens.bg,
     )
     MaterialTheme(colorScheme = colors, content = content)
 }

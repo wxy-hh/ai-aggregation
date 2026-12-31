@@ -1,181 +1,240 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package chunfen.mingli.feature
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import chunfen.mingli.design.MingliTokens
-import chunfen.mingli.design.MingliType
-import chunfen.mingli.design.TextAction
+import androidx.compose.ui.unit.sp
+import chunfen.mingli.R
+import chunfen.mingli.design.FieldRow
+import chunfen.mingli.design.RowDivider
+import chunfen.mingli.design.RowValue
+import chunfen.mingli.design.Segmented
+import chunfen.mingli.design.ShellTokens
+import chunfen.mingli.design.Slab
 import chunfen.mingli.engine.BirthProfileForm
 import chunfen.mingli.engine.QimenForm
 
+/** 称呼最多 40 个输入单元 */
+private const val NAME_LIMIT = 40
+
 /**
- * 共享生辰表单（姓名、性别、历法、出生日期与时刻、出生城市）。
+ * 生辰资料：称呼、性别、出生日期与时间、出生地。
  *
- * 控件与 Web 端表单一致：公历 / 农历分段、农历多一个「闰月」开关、年月日时分五个数字输入。
- * 不引入日历选择器 —— 农历没有现成控件。
+ * [key] 是这份表单在错误表和测试标签里的前缀（`self` / `partner`）。
  */
 @Composable
 fun BirthProfileForm(
     form: BirthProfileForm,
+    key: String,
+    errors: Map<String, String>,
+    requesters: Map<String, BringIntoViewRequester>,
+    cityPlaceholder: String,
     onChange: (BirthProfileForm) -> Unit,
+    onPickDate: () -> Unit,
+    onPickTime: () -> Unit,
     onPickCity: () -> Unit,
-    modifier: Modifier = Modifier,
-    showName: Boolean = true,
     showGender: Boolean = true,
-    tagPrefix: String = "self",
+    allowLunar: Boolean = true,
+    showPeriod: Boolean = true,
+    /** 非空时替换默认的出生时间行 */
+    timeContent: (@Composable () -> Unit)? = null,
+    afterCity: @Composable () -> Unit = {},
 ) {
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (showName) {
-            OutlinedTextField(
+    val focus = LocalFocusManager.current
+    Slab {
+        FieldRow(R.drawable.ic_user, "称呼") {
+            BasicTextField(
                 value = form.name,
-                onValueChange = { onChange(form.copy(name = it)) },
-                label = { Text("姓名") },
+                onValueChange = { onChange(form.copy(name = it.take(NAME_LIMIT))) },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                textStyle = TextStyle(fontSize = 16.sp, color = ShellTokens.cream, textAlign = TextAlign.End),
+                cursorBrush = SolidColor(ShellTokens.gold),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+                // 高度撑在内层：点击区和读屏节点都按它算
+                decorationBox = { field ->
+                    Box(Modifier.fillMaxWidth().heightIn(min = 44.dp), contentAlignment = Alignment.CenterEnd) {
+                        if (form.name.isEmpty()) {
+                            Text(
+                                "选填",
+                                style = TextStyle(fontSize = 14.sp, color = ShellTokens.faint, textAlign = TextAlign.End),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        field()
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("field-$key-name")
+                    .semantics { contentDescription = if (key == "partner") "对方称呼" else "本人称呼" },
             )
         }
         if (showGender) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("性别", style = MingliType.note)
-                ChoiceChip(
-                    text = "男",
-                    selected = form.gender == BirthProfileForm.GENDER_MALE,
-                    onClick = { onChange(form.copy(gender = BirthProfileForm.GENDER_MALE)) },
-                )
-                ChoiceChip(
-                    text = "女",
-                    selected = form.gender == BirthProfileForm.GENDER_FEMALE,
-                    onClick = { onChange(form.copy(gender = BirthProfileForm.GENDER_FEMALE)) },
+            RowDivider()
+            FieldRow(R.drawable.ic_gender, "性别") {
+                Spacer(Modifier.weight(1f))
+                Segmented(
+                    options = listOf(BirthProfileForm.GENDER_MALE to "男", BirthProfileForm.GENDER_FEMALE to "女"),
+                    selected = form.gender,
+                    onSelect = { onChange(form.copy(gender = it)) },
+                    modifier = Modifier.width(150.dp),
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("历法", style = MingliType.note)
-            ChoiceChip(
-                text = "公历",
-                selected = form.calendarType == BirthProfileForm.CALENDAR_SOLAR,
-                onClick = { onChange(form.copy(calendarType = BirthProfileForm.CALENDAR_SOLAR, leapMonth = false)) },
-            )
-            ChoiceChip(
-                text = "农历",
-                selected = form.calendarType == BirthProfileForm.CALENDAR_LUNAR,
-                onClick = { onChange(form.copy(calendarType = BirthProfileForm.CALENDAR_LUNAR)) },
-            )
-            if (form.calendarType == BirthProfileForm.CALENDAR_LUNAR) {
-                ChoiceChip(
-                    text = "闰月",
-                    selected = form.leapMonth,
-                    onClick = { onChange(form.copy(leapMonth = !form.leapMonth)) },
-                )
-            }
+        RowDivider()
+        DateRow(
+            label = "出生日期",
+            key = key,
+            value = dateLabel(form.year, form.month, form.day, form.calendarType == BirthProfileForm.CALENDAR_LUNAR, form.leapMonth),
+            placeholder = if (allowLunar) "公历或农历" else "选择公历日期",
+            error = errors["$key.date"],
+            requester = requesters["$key.date"],
+        ) { onPickDate() }
+        RowDivider()
+        if (timeContent != null) {
+            timeContent()
+        } else {
+            val time = timeLabel(form.hour, form.minute)
+            TimeRow(
+                label = "出生时间",
+                key = key,
+                value = time?.let { if (showPeriod) "$it · ${PERIOD_NAMES[periodOfHour(form.hour.toInt())]}时" else it },
+                error = errors["$key.time"],
+                requester = requesters["$key.time"],
+            ) { onPickTime() }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumberField("年", "$tagPrefix-year", form.year, Modifier.weight(1f)) { onChange(form.copy(year = it)) }
-            NumberField("月", "$tagPrefix-month", form.month, Modifier.weight(1f)) { onChange(form.copy(month = it)) }
-            NumberField("日", "$tagPrefix-day", form.day, Modifier.weight(1f)) { onChange(form.copy(day = it)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumberField("时", "$tagPrefix-hour", form.hour, Modifier.weight(1f)) { onChange(form.copy(hour = it)) }
-            NumberField("分", "$tagPrefix-minute", form.minute, Modifier.weight(1f)) { onChange(form.copy(minute = it)) }
-        }
-        CityRow(form.city?.fullName, onPickCity, "pick-city-$tagPrefix")
+        RowDivider()
+        CityRow("出生地", key, form.city?.fullName, cityPlaceholder, errors["$key.city"], requesters["$key.city"], onPickCity)
+        afterCity()
     }
 }
 
-/** 奇门的起局表单（公历日期时间 + 城市） */
+/** 奇门的起局时间与地点 */
 @Composable
 fun QimenForm(
     form: QimenForm,
-    onChange: (QimenForm) -> Unit,
+    errors: Map<String, String>,
+    requesters: Map<String, BringIntoViewRequester>,
+    onPickDate: () -> Unit,
+    onPickTime: () -> Unit,
     onPickCity: () -> Unit,
-    modifier: Modifier = Modifier,
-    tagPrefix: String = "qimen",
 ) {
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumberField("年", "$tagPrefix-year", form.year, Modifier.weight(1f)) { onChange(form.copy(year = it)) }
-            NumberField("月", "$tagPrefix-month", form.month, Modifier.weight(1f)) { onChange(form.copy(month = it)) }
-            NumberField("日", "$tagPrefix-day", form.day, Modifier.weight(1f)) { onChange(form.copy(day = it)) }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            NumberField("时", "$tagPrefix-hour", form.hour, Modifier.weight(1f)) { onChange(form.copy(hour = it)) }
-            NumberField("分", "$tagPrefix-minute", form.minute, Modifier.weight(1f)) { onChange(form.copy(minute = it)) }
-        }
-        CityRow(form.city?.fullName, onPickCity, "pick-city-$tagPrefix")
+    Slab {
+        DateRow(
+            "起局日期",
+            "qimen",
+            dateLabel(form.year, form.month, form.day, lunar = false, leap = false),
+            "选择日期",
+            errors["qimen.date"],
+            requesters["qimen.date"],
+            onPickDate,
+        )
+        RowDivider()
+        TimeRow(
+            "起局时间",
+            "qimen",
+            timeLabel(form.hour, form.minute)?.let { "$it · ${if (form.manual) "手动" else "当前"}" },
+            errors["qimen.time"],
+            requesters["qimen.time"],
+            onPickTime,
+        )
+        RowDivider()
+        CityRow("起局地点", "qimen", form.city?.fullName, "选择城市", errors["qimen.city"], requesters["qimen.city"], onPickCity)
     }
 }
 
-/** 出生城市行：显示当前城市 + 「选择」入口 */
-@Composable
-private fun CityRow(cityFullName: String?, onPickCity: () -> Unit, tag: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = "出生城市：${cityFullName ?: "未选择城市"}",
-            style = MingliType.body,
-            color = if (cityFullName == null) MingliTokens.t3 else MingliTokens.t1,
-            modifier = Modifier.testTag("city-label-$tag"),
-        )
-        TextAction(
-            text = "选择",
-            color = MingliTokens.goldText,
-            onClick = onPickCity,
-            modifier = Modifier.testTag(tag),
-        )
-    }
+/** `HH:mm`；时或分缺一个返回 null */
+fun timeLabel(hour: String, minute: String): String? {
+    val h = hour.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+    val m = minute.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+    return "%02d:%02d".format(h, m)
 }
 
-/** 数字输入 */
 @Composable
-private fun NumberField(
+private fun DateRow(
     label: String,
-    tag: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    onChange: (String) -> Unit,
+    key: String,
+    value: String?,
+    placeholder: String,
+    error: String?,
+    requester: BringIntoViewRequester?,
+    onClick: () -> Unit,
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { text -> onChange(text.filter { it.isDigit() }.take(4)) },
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier.testTag("field-$tag"),
-    )
+    FieldRow(
+        R.drawable.ic_date,
+        label,
+        modifier = Modifier.anchor(requester).testTag("pick-date-$key"),
+        error = error,
+        onClick = onClick,
+    ) {
+        RowValue(value, placeholder)
+    }
 }
 
-/** 可选的胶囊（选中时鎏金描边） */
 @Composable
-fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        modifier = modifier
-            .clip(CircleShape)
-            .background(if (selected) MingliTokens.surface1 else Color.Transparent)
-            .then(if (selected) Modifier.border(1.dp, MingliTokens.gold, CircleShape) else Modifier)
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        style = MingliType.note.copy(color = if (selected) MingliTokens.gold else MingliTokens.t3),
-    )
+private fun TimeRow(
+    label: String,
+    key: String,
+    value: String?,
+    error: String?,
+    requester: BringIntoViewRequester?,
+    onClick: () -> Unit,
+) {
+    FieldRow(
+        R.drawable.ic_time,
+        label,
+        modifier = Modifier.anchor(requester).testTag("pick-time-$key"),
+        error = error,
+        onClick = onClick,
+    ) {
+        RowValue(value, "选择时间")
+    }
 }
+
+@Composable
+private fun CityRow(
+    label: String,
+    key: String,
+    cityFullName: String?,
+    placeholder: String,
+    error: String?,
+    requester: BringIntoViewRequester?,
+    onPickCity: () -> Unit,
+) {
+    FieldRow(
+        R.drawable.ic_city,
+        label,
+        modifier = Modifier.anchor(requester).testTag("pick-city-$key"),
+        error = error,
+        onClick = onPickCity,
+    ) {
+        RowValue(cityFullName, placeholder, Modifier.testTag("city-label-pick-city-$key"))
+    }
+}
+
+private fun Modifier.anchor(requester: BringIntoViewRequester?): Modifier =
+    if (requester == null) this else bringIntoViewRequester(requester)

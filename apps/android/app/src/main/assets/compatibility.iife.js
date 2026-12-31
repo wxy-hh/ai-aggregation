@@ -23907,6 +23907,33 @@
       breakdown: { base, blended }
     };
   }
+  function biasToneText(bias, meanBias) {
+    const delta = bias - meanBias;
+    if (delta >= 6) return "\u7ED3\u6784\u4FE1\u53F7\u5BF9\u8FD9\u4E2A\u5173\u7CFB\u5F62\u6001\u660E\u663E\u52A0\u5206";
+    if (delta >= 2) return "\u7ED3\u6784\u4FE1\u53F7\u5BF9\u8FD9\u79CD\u76F8\u5904\u65B9\u5F0F\u7565\u6709\u52A9\u76CA";
+    if (delta <= -6) return "\u7ED3\u6784\u4FE1\u53F7\u5728\u8FD9\u4E2A\u5173\u7CFB\u5F62\u6001\u4E0B\u9700\u8981\u66F4\u591A\u7ECF\u8425";
+    if (delta <= -2) return "\u7ED3\u6784\u4FE1\u53F7\u5BF9\u8FD9\u79CD\u76F8\u5904\u65B9\u5F0F\u7A0D\u6709\u6311\u6218";
+    return "\u7ED3\u6784\u4FE1\u53F7\u4E0E\u5176\u4ED6\u89C6\u89D2\u63A5\u8FD1\uFF0C\u65E0\u989D\u5916\u503E\u659C";
+  }
+  function buildScoreBasis(facts, relationType, feel) {
+    const signals = extractChartSignals(facts);
+    const meanBias = ALL_RELATIONS.reduce(
+      (sum, r) => sum + computeRelationBias(r, signals),
+      0
+    ) / ALL_RELATIONS.length;
+    const overlap = signals.branchOverlap;
+    const rawBlended = Math.round(feel.breakdown.blended * 10) / 10;
+    const unrounded = Math.round((16.4 + rawBlended * 0.82) * 10) / 10;
+    const biasRounded = Math.round(feel.bias * 10) / 10;
+    return {
+      basePart: calibrateScore(feel.breakdown.base),
+      basisLines: [
+        `\u547D\u76D8\u5E95\u5206 ${Math.round(feel.breakdown.base)}\uFF1A\u7531\u53CC\u65B9\u4E94\u884C\u5206\u5E03\u3001\u65E5\u4E3B\u5173\u7CFB\u4E0E\u5730\u652F\u547C\u5E94 ${overlap} \u5904\u7B49\u7ED3\u6784\u4FE1\u53F7\u6784\u6210\uFF0C\u56DB\u89C6\u89D2\u5171\u7528`,
+        `\u89C6\u89D2\u9002\u914D\u503C ${rawBlended}\uFF1A\u5E95\u5206 + \u89C6\u89D2\u4FEE\u6B63 ${biasRounded} \xD7 0.7\uFF08${biasToneText(feel.bias, meanBias)}\uFF09`,
+        `\u5C55\u793A\u5206 ${feel.score}\uFF1A\u9002\u914D\u503C ${rawBlended} \u6309\u7EDF\u4E00\u6807\u5C3A\u6362\u7B97\uFF0816.4 + ${rawBlended} \xD7 0.82 \u2248 ${unrounded}\uFF0C\u56DB\u820D\u4E94\u5165\u5E76\u9650\u5728 30\u201390\uFF09\uFF1B\u516D\u7EF4\u4E09\u6863\u4E0D\u53C2\u4E0E\u603B\u5206\u52A0\u51CF`
+      ]
+    };
+  }
 
   // packages/destiny-engine/src/compatibility/corpus.ts
   var NARRATIVE_LIB = {
@@ -24595,6 +24622,32 @@
     };
   }
 
+  // packages/destiny-engine/src/compatibility/relation-copy.ts
+  var SCORE_BAND_COPY = {
+    high: {
+      title: "\u9ED8\u5951\u57FA\u7840\u8F83\u597D",
+      hint: "\u7ED3\u6784\u5951\u5408\u70B9\u8F83\u591A\uFF0C\u5C5E\u4E8E\u5C11\u89C1\u7684\u9AD8\u5951\u5408\u7EC4\u5408\uFF1B\u628A\u5DEE\u5F02\u8BF4\u6E05\u4F1A\u66F4\u7A33\u3002"
+    },
+    mid: {
+      title: "\u4E92\u8865\u53EF\u7ECF\u8425",
+      hint: "\u5927\u591A\u6570\u7EC4\u5408\u90FD\u843D\u5728\u8FD9\u4E2A\u533A\u95F4\uFF0C\u5173\u7CFB\u9700\u8981\u7ECF\u8425\u800C\u975E\u5951\u5408\u5EA6\u5DEE\uFF1B\u6709\u5438\u5F15\u4E5F\u6709\u8282\u594F\u5DEE\u5F02\uFF0C\u5EFA\u8BAE\u4F18\u5148\u89E3\u51B3\u9AD8\u9891\u6469\u64E6\u3002"
+    },
+    low: {
+      title: "\u5DEE\u5F02\u503C\u5F97\u88AB\u770B\u89C1",
+      hint: "\u9700\u8981\u66F4\u591A\u534F\u5546\u4E0E\u8FB9\u754C\uFF0C\u8FD9\u4E0D\u4EE3\u8868\u5173\u7CFB\u6CE8\u5B9A\u4E0D\u597D\uFF0C\u53EA\u662F\u8981\u591A\u7528\u70B9\u5FC3\u3002"
+    }
+  };
+
+  // tooling/scripts/android-engine/entries/birth.ts
+  function correctedBirthTime(input) {
+    var _a, _b, _c;
+    return resolveBirthTime({
+      ...input,
+      longitude: (_b = (_a = input.location) == null ? void 0 : _a.lon) != null ? _b : null,
+      timezone: (_c = input.location) == null ? void 0 : _c.timezone
+    });
+  }
+
   // apps/web/src/__tests__/golden/inputs.ts
   var REFERENCE_INSTANT = "2026-09-16T12:00:00.000Z";
   var REFERENCE_DATE = new Date(REFERENCE_INSTANT);
@@ -25053,8 +25106,9 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+cd9f63e2baaf",
-      schemaVersion: 1,
+      engineVersion: "0.1.0+1b7f4f78d34b",
+      // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
+      schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,
       payload
     };
@@ -25107,12 +25161,42 @@
         const report = composeCompatibilityReport({
           self: input.self,
           partner: input.partner,
+          relationType: input.relationType,
+          focusTags: input.focusTags,
+          sourceBaziHistoryId: input.sourceBaziHistoryId,
           referenceDate: new Date(referenceEpochMs)
         });
-        return envelope("compatibility", { facts, report }, startedAt);
+        return envelope(
+          "compatibility",
+          {
+            facts,
+            report,
+            scores: scoresOf(report),
+            correct: correctedBirthTime(input.self),
+            partnerCorrect: correctedBirthTime(input.partner)
+          },
+          startedAt
+        );
       } catch (error) {
         return failure(error);
       }
     }
   });
+  function scoresOf(report) {
+    return Object.fromEntries(
+      Object.keys(report.views).map((key) => {
+        const relation = key;
+        const feel = computeRelationFeelScore(report.chartFacts, relation);
+        return [
+          relation,
+          {
+            score: feel.score,
+            scoreBand: feel.scoreBand,
+            band: SCORE_BAND_COPY[feel.scoreBand],
+            basisLines: buildScoreBasis(report.chartFacts, relation, feel).basisLines
+          }
+        ];
+      })
+    );
+  }
 })();

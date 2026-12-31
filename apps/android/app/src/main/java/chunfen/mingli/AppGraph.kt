@@ -1,7 +1,10 @@
 package chunfen.mingli
 
 import android.content.Context
+import chunfen.mingli.data.ArchiveStore
 import chunfen.mingli.data.BirthplaceRepository
+import chunfen.mingli.data.SqlArchiveStore
+import chunfen.mingli.engine.CHART_TIMEOUT_MS
 import chunfen.mingli.data.DatabaseFactory
 import chunfen.mingli.data.HistoryRepository
 import chunfen.mingli.data.SettingsRepository
@@ -16,10 +19,14 @@ import chunfen.mingli.engine.SandboxDestinyEngine
 class AppContainer(
     context: Context,
     val engine: DestinyEngine = SandboxDestinyEngine(context),
+    /** 落盘实现；缺省写本地库 */
+    archiveStore: ArchiveStore? = null,
+    val chartTimeoutMs: Long = CHART_TIMEOUT_MS,
 ) {
     private val appContext = context.applicationContext
     val database = DatabaseFactory.create(appContext)
     val historyRepository = HistoryRepository(database)
+    val archiveStore: ArchiveStore = archiveStore ?: SqlArchiveStore(database)
     val settingsRepository = SettingsRepository(database)
     val birthplaceRepository = BirthplaceRepository(appContext)
 }

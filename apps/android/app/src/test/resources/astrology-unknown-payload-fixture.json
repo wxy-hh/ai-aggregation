@@ -1,0 +1,595 @@
+{
+  "profile": {
+    "name": "周屿",
+    "birthDate": {
+      "year": 1994,
+      "month": 1,
+      "day": 10
+    },
+    "city": "北京市北京城区东城区",
+    "latitude": 39.928353,
+    "longitude": 116.416357,
+    "timezone": "Asia/Shanghai",
+    "tzdbVersion": "android-intl",
+    "timePrecision": "unknown",
+    "birthTime": null,
+    "timeRange": null,
+    "utcOffsetMinutes": 480,
+    "localTimeDisambiguation": null
+  },
+  "facts": {
+    "zodiacSystem": "tropical",
+    "calculatedAt": "2026-09-16T12:00:00.000Z",
+    "timezone": "Asia/Shanghai",
+    "engineVersion": "astro-engine-2.0.0+ephemera1.3.0",
+    "orbTableVersion": "2026-07-26-v1",
+    "calculationRevision": "astro-ede1ed87",
+    "transits": [],
+    "houseSystem": null,
+    "dataCompleteness": "without-houses",
+    "planets": [
+      {
+        "body": "sun",
+        "sign": "capricorn",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "signOnly"
+      },
+      {
+        "body": "moon",
+        "sign": null,
+        "degree": null,
+        "house": null,
+        "retrograde": null,
+        "stability": "unstable"
+      },
+      {
+        "body": "mercury",
+        "sign": "capricorn",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "signOnly"
+      },
+      {
+        "body": "venus",
+        "sign": "capricorn",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "signOnly"
+      },
+      {
+        "body": "mars",
+        "sign": "capricorn",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "signOnly"
+      },
+      {
+        "body": "jupiter",
+        "sign": "scorpio",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "saturn",
+        "sign": "aquarius",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "uranus",
+        "sign": "capricorn",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "neptune",
+        "sign": "capricorn",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "stable"
+      },
+      {
+        "body": "pluto",
+        "sign": "scorpio",
+        "degree": null,
+        "house": null,
+        "retrograde": false,
+        "stability": "stable"
+      }
+    ],
+    "extraPoints": {
+      "chiron": {
+        "point": "chiron",
+        "longitude": null,
+        "sign": "virgo",
+        "degreeInSign": null,
+        "house": null,
+        "retrograde": true,
+        "stability": "signOnly",
+        "label": "凯龙"
+      },
+      "northNode": {
+        "point": "northNode",
+        "longitude": null,
+        "sign": "sagittarius",
+        "degreeInSign": null,
+        "house": null,
+        "retrograde": true,
+        "stability": "stable",
+        "label": "北交点"
+      },
+      "southNode": {
+        "point": "southNode",
+        "longitude": null,
+        "sign": "gemini",
+        "degreeInSign": null,
+        "house": null,
+        "retrograde": true,
+        "stability": "stable",
+        "label": "南交点"
+      }
+    },
+    "angles": {
+      "ascendant": {
+        "point": "ascendant",
+        "sign": null,
+        "degree": null,
+        "longitude": null,
+        "stability": "unstable"
+      },
+      "midheaven": {
+        "point": "midheaven",
+        "sign": null,
+        "degree": null,
+        "longitude": null,
+        "stability": "unstable"
+      }
+    },
+    "houses": [],
+    "aspects": [
+      {
+        "source": "sun",
+        "target": "mercury",
+        "type": "conjunction",
+        "orb": 3.8934,
+        "strength": 0.513,
+        "stability": "stable"
+      },
+      {
+        "source": "sun",
+        "target": "venus",
+        "type": "conjunction",
+        "orb": 1.6531,
+        "strength": 0.793,
+        "stability": "stable"
+      },
+      {
+        "source": "sun",
+        "target": "mars",
+        "type": "conjunction",
+        "orb": 3.5983,
+        "strength": 0.55,
+        "stability": "stable"
+      },
+      {
+        "source": "sun",
+        "target": "uranus",
+        "type": "conjunction",
+        "orb": 2.4393,
+        "strength": 0.695,
+        "stability": "stable"
+      },
+      {
+        "source": "sun",
+        "target": "neptune",
+        "type": "conjunction",
+        "orb": 1.1262,
+        "strength": 0.859,
+        "stability": "stable"
+      },
+      {
+        "source": "mercury",
+        "target": "venus",
+        "type": "conjunction",
+        "orb": 5.5465,
+        "strength": 0.307,
+        "stability": "stable"
+      },
+      {
+        "source": "mercury",
+        "target": "mars",
+        "type": "conjunction",
+        "orb": 7.4917,
+        "strength": 0.064,
+        "stability": "stable"
+      },
+      {
+        "source": "mercury",
+        "target": "uranus",
+        "type": "conjunction",
+        "orb": 1.4541,
+        "strength": 0.818,
+        "stability": "stable"
+      },
+      {
+        "source": "mercury",
+        "target": "neptune",
+        "type": "conjunction",
+        "orb": 2.7672,
+        "strength": 0.654,
+        "stability": "stable"
+      },
+      {
+        "source": "mercury",
+        "target": "pluto",
+        "type": "sextile",
+        "orb": null,
+        "strength": null,
+        "stability": "unstable"
+      },
+      {
+        "source": "venus",
+        "target": "mars",
+        "type": "conjunction",
+        "orb": 1.9452,
+        "strength": 0.757,
+        "stability": "stable"
+      },
+      {
+        "source": "venus",
+        "target": "uranus",
+        "type": "conjunction",
+        "orb": 4.0924,
+        "strength": 0.488,
+        "stability": "stable"
+      },
+      {
+        "source": "venus",
+        "target": "neptune",
+        "type": "conjunction",
+        "orb": 2.7793,
+        "strength": 0.653,
+        "stability": "stable"
+      },
+      {
+        "source": "mars",
+        "target": "uranus",
+        "type": "conjunction",
+        "orb": 6.0376,
+        "strength": 0.245,
+        "stability": "stable"
+      },
+      {
+        "source": "mars",
+        "target": "neptune",
+        "type": "conjunction",
+        "orb": 4.7245,
+        "strength": 0.409,
+        "stability": "stable"
+      },
+      {
+        "source": "saturn",
+        "target": "pluto",
+        "type": "square",
+        "orb": 0.5708,
+        "strength": 0.905,
+        "stability": "stable"
+      },
+      {
+        "source": "uranus",
+        "target": "neptune",
+        "type": "conjunction",
+        "orb": 1.3131,
+        "strength": 0.836,
+        "stability": "stable"
+      }
+    ],
+    "factStability": {
+      "angles": {
+        "displayable": false,
+        "reason": "time-unknown",
+        "detail": "出生时间未知，不计算上升与天顶（文档 §9.2）"
+      },
+      "houses": {
+        "displayable": false,
+        "reason": "time-unknown",
+        "detail": "出生时间未知，不计算十二宫（文档 §9.2）"
+      },
+      "placements": {
+        "sun": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座在整日内稳定，度数不展示"
+        },
+        "moon": {
+          "displayable": false,
+          "reason": "time-unknown",
+          "detail": "该星体在当日跨星座，当前资料无法确定"
+        },
+        "mercury": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座在整日内稳定，度数不展示"
+        },
+        "venus": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座在整日内稳定，度数不展示"
+        },
+        "mars": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座在整日内稳定，度数不展示"
+        },
+        "jupiter": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
+        },
+        "saturn": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
+        },
+        "uranus": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
+        },
+        "neptune": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
+        },
+        "pluto": {
+          "displayable": true,
+          "reason": null,
+          "detail": "该星体星座与整度数在当日稳定；时间未知档不展示度数"
+        }
+      },
+      "aspects": {
+        "displayable": true,
+        "reason": null,
+        "detail": "整日内成相且稳定的相位共 16 条"
+      },
+      "note": "出生时间未知：未计算上升、天顶与宫位；仅展示整日内稳定的星体星座与主要相位"
+    }
+  },
+  "analysis": {
+    "elements": {
+      "fire": 0,
+      "earth": 7.5,
+      "air": 1,
+      "water": 1.5
+    },
+    "elementPercents": {
+      "fire": 0,
+      "earth": 0.75,
+      "air": 0.1,
+      "water": 0.15
+    },
+    "modes": {
+      "cardinal": 7.5,
+      "fixed": 2.5,
+      "mutable": 0
+    },
+    "modePercents": {
+      "cardinal": 0.75,
+      "fixed": 0.25,
+      "mutable": 0
+    },
+    "dominantElement": "earth",
+    "dominantMode": "cardinal",
+    "missingElements": [],
+    "dominantMismatch": false,
+    "dignities": [
+      {
+        "body": "mars",
+        "dignity": "exaltation",
+        "sign": "capricorn",
+        "plainNoteKey": "dignity:mars:exaltation"
+      },
+      {
+        "body": "saturn",
+        "dignity": "domicile",
+        "sign": "aquarius",
+        "plainNoteKey": "dignity:saturn:domicile"
+      }
+    ],
+    "chartRuler": null,
+    "houseRulers": [],
+    "patterns": []
+  },
+  "report": {
+    "headline": {
+      "text": "你有把话说得好听的天赋，练习用它说出真正重要的事。",
+      "factReferences": [
+        "planet:mercury:sign",
+        "planet:venus:sign"
+      ]
+    },
+    "bigThree": {
+      "sun": {
+        "plain": "你习惯用扛住一切来证明可靠，很少喊累。",
+        "action": "练习把「我自己来」换成「帮我一下」。"
+      },
+      "moon": null,
+      "ascendant": null
+    },
+    "modules": [
+      {
+        "id": "who",
+        "title": "我是谁",
+        "summary": "你习惯用扛住一切来证明可靠，很少喊累。",
+        "tags": [
+          "自我主轴",
+          "土象的踏实建构"
+        ],
+        "action": "练习把「我自己来」换成「帮我一下」。",
+        "factReferences": [
+          "planet:sun:sign",
+          "aspect:neptune:conjunction:sun"
+        ],
+        "scenario": "遇到需要表态的场合，你往往先露出「克制而有计划」的那一面，熟悉之后才让人看见里面更细的心思。"
+      },
+      {
+        "id": "love",
+        "title": "关系如何运作",
+        "summary": "金星落摩羯座，你在亲密关系里看重「克制而有计划」的互动质感。把你在意的相处细节说出口，比等对方猜更有效。",
+        "tags": [
+          "亲密关系",
+          "相处节奏"
+        ],
+        "action": "练习在关系里直接表达一次具体偏好，而不是让对方猜。",
+        "factReferences": [
+          "planet:venus:sign",
+          "aspect:sun:conjunction:venus"
+        ]
+      },
+      {
+        "id": "career",
+        "title": "事业如何发挥",
+        "summary": "火星落摩羯座，你推动事情的节奏偏「克制而有计划」。土星落水瓶座，职业优势来自长期纪律。",
+        "tags": [
+          "事业节奏",
+          "长期主义"
+        ],
+        "action": "把一个拖延的工作任务切成 25 分钟一段，先做两段再评估。",
+        "factReferences": [
+          "planet:mars:sign",
+          "aspect:pluto:square:saturn"
+        ]
+      },
+      {
+        "id": "strengths",
+        "title": "我的优势与盲点",
+        "summary": "摩羯座（擢升）：行动被自律驾驭，能为了长期目标持久发力而不轻易泄气，这颗火星给你的行动推进力添了底气。",
+        "tags": [
+          "火星擢升",
+          "优势练习"
+        ],
+        "action": "盲点在于太依赖熟悉路径，遇到新规则时转向偏慢，本周刻意练一次「只做到八分就交稿」。",
+        "factReferences": [
+          "planet:mars:sign",
+          "planet:sun:sign",
+          "point:chiron:sign"
+        ]
+      },
+      {
+        "id": "week",
+        "title": "本周宇宙提示",
+        "summary": "9 月 14 日 – 9 月 20 日：本周行运没有密集触发你的核心落点，适合把节奏放慢半拍，回头打理本命盘里最长期的主题。",
+        "tags": [
+          "本周",
+          "本命长期结构"
+        ],
+        "action": "本周选一个固定的小仪式坚持七天，比追新计划更有帮助。",
+        "factReferences": [
+          "planet:sun:sign"
+        ],
+        "weekly": null
+      }
+    ],
+    "transits": {
+      "weekRange": "9 月 14 日 – 9 月 20 日",
+      "transitNote": "",
+      "opportunity": "",
+      "caution": "",
+      "action": "",
+      "transitReferences": [],
+      "keyAspects": [
+        {
+          "refKey": "aspect:pluto:square:saturn",
+          "energy": "深层意志与规则责任在刑相里顶在一起，张力一上来两边都不肯先退。",
+          "life": "外头一有风吹草动，刑相里的冥王星和土星就会同时被触发，你的反应比旁人更强烈。",
+          "practice": "面对刑相的拉扯写一张双栏便签，左边写冥王星想要什么，右边写土星在担心什么，找一处让步。"
+        },
+        {
+          "refKey": "aspect:neptune:conjunction:sun",
+          "energy": "自我边界像水一样柔软，想象力与共情力是你的天赋底色。",
+          "life": "艺术感受力很强，也容易受周围人影响而忘了自己要什么。",
+          "practice": "每天留十分钟独处不碰手机，只听自己心里真正的念头。"
+        },
+        {
+          "refKey": "aspect:neptune:conjunction:uranus",
+          "energy": "直觉想象与改变冲动通过合相熔成一团，构成你性格里很鲜明的一组底色。",
+          "life": "合相让海王星与天王星成为一对好搭档：平日互相补短板，关键时候也能一起顶住事。",
+          "practice": "借合相的顺畅劲邀请一位信任的人搭档做件小事，练习让海王星和天王星都不必独自硬撑。"
+        },
+        {
+          "refKey": "aspect:mercury:conjunction:uranus",
+          "energy": "合相把水星与天王星绑得很紧，你的思维表达一出场就自带改变冲动的底色。",
+          "life": "合相让水星与天王星成为一对好搭档：平日互相补短板，关键时候也能一起顶住事。",
+          "practice": "借着这组合相的助力，本周找一件同时用上水星和天王星的小事做一次，记下哪一步最省力。"
+        },
+        {
+          "refKey": "aspect:sun:conjunction:venus",
+          "energy": "核心方向与审美偏好通过合相熔成一团，构成你性格里很鲜明的一组底色。",
+          "life": "遇到新事情时，带着合相节奏的太阳会先去拉金星一起想办法，配合起来比单干省力。",
+          "practice": "借合相的顺畅劲邀请一位信任的人搭档做件小事，练习让太阳和金星都不必独自硬撑。"
+        }
+      ]
+    }
+  },
+  "copy": {
+    "sun": {
+      "plain": "你的核心自我，倾向以克制而有计划的方式呈现。",
+      "house": null
+    },
+    "mercury": {
+      "plain": "你的思考与表达，倾向以克制而有计划的方式呈现。",
+      "house": null
+    },
+    "venus": {
+      "plain": "你的爱与审美，倾向以克制而有计划的方式呈现。",
+      "house": null
+    },
+    "mars": {
+      "plain": "你的行动与欲望，倾向以克制而有计划的方式呈现。",
+      "house": null
+    },
+    "jupiter": {
+      "plain": "你的信念与机遇，倾向以深刻而强烈的方式呈现。",
+      "house": null
+    },
+    "saturn": {
+      "plain": "你的责任与边界，倾向以独立而前瞻的方式呈现。",
+      "house": null
+    },
+    "uranus": {
+      "plain": "你的独立与改变，倾向以克制而有计划的方式呈现。",
+      "house": null
+    },
+    "neptune": {
+      "plain": "你的梦想与直觉，倾向以克制而有计划的方式呈现。",
+      "house": null
+    },
+    "pluto": {
+      "plain": "你的转化与深度，倾向以深刻而强烈的方式呈现。",
+      "house": null
+    }
+  },
+  "notes": [
+    [
+      "火星 · 擢升",
+      "摩羯座（擢升）：行动被自律驾驭，能为了长期目标持久发力而不轻易泄气。"
+    ],
+    [
+      "土星 · 入庙",
+      "水瓶座（入庙）：规则与责任落在擅长的结构里，自律和边界感能稳扎稳打地发挥。"
+    ]
+  ],
+  "patterns": []
+}

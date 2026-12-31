@@ -15,7 +15,7 @@ import {
   buildCompatFocusQuestion,
   type CompatibilityCopilotConfig,
 } from './compat-copilot-config';
-import { RELATION_LABEL } from '../compatibility/constants';
+import { RELATION_LABEL } from '@repo/destiny-engine/compatibility/relation-copy';
 
 export type { CompatibilityCopilotConfig } from './compat-copilot-config';
 

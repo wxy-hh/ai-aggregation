@@ -8,10 +8,7 @@ import {
   destinyPrimaryBtnClass,
   destinySecondaryBtnClass,
 } from '../../layout/destiny-result-header';
-import {
-  RELATION_OPTIONS,
-  SCORE_BAND_COPY,
-} from '../constants';
+import { RELATION_OPTIONS, SCORE_BAND_COPY } from '@repo/destiny-engine/compatibility/relation-copy';
 import {
   computeRelationFeelScore,
   orderByFocusTags,

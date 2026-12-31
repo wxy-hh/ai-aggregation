@@ -11,7 +11,8 @@
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import type { AstrologyChartFacts } from '@repo/destiny-engine/astrology';
 import { ZODIAC_CN } from '@repo/destiny-engine/astrology';
-import { APPROXIMATE_SLOTS, formatDegreeMinute } from '@/app/destiny/_components/astrology/astrology-mappers';
+import { APPROXIMATE_SLOTS } from '@repo/destiny-engine/astrology/form-profile';
+import { formatDegreeMinute } from '@/app/destiny/_components/astrology/astrology-mappers';
 
 /**
  * 统一出生资料摘要函数

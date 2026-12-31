@@ -22240,8 +22240,9 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+84cd5a9a9291",
-      schemaVersion: 1,
+      engineVersion: "0.1.0+a8f095d472d5",
+      // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
+      schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,
       payload
     };

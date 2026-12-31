@@ -28,3 +28,13 @@ SELECT count(*) FROM destinyRecord;
 insert:
 INSERT INTO destinyRecord (id, discipline, recordType, schemaVersion, engineVersion, referenceEpochMs, elapsedMs, inputJson, payload, summary, createdAt)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+insertIgnore:
+INSERT OR IGNORE INTO destinyRecord (id, discipline, recordType, schemaVersion, engineVersion, referenceEpochMs, elapsedMs, inputJson, payload, summary, createdAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteById:
+DELETE FROM destinyRecord WHERE id = ?;
+
+deleteAll:
+DELETE FROM destinyRecord;

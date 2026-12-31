@@ -1,4 +1,4 @@
-import { RELATION_LABEL, SCORE_BAND_COPY } from '../constants';
+import { RELATION_LABEL, SCORE_BAND_COPY } from '@repo/destiny-engine/compatibility/relation-copy';
 import { computeRelationFeelScore } from '@repo/destiny-engine/compatibility';
 import type { CompatibilityReport, RelationType } from '../types';
 import {

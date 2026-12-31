@@ -8,7 +8,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { GlassCard } from '../../layout/glass-card';
-import { RELATION_HERO_TITLE } from '../constants';
+import { RELATION_HERO_TITLE } from '@repo/destiny-engine/compatibility/relation-copy';
 import {
   AttractionsList,
   FrictionsList,

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动只用系统启动屏：底色与页面一致，图标用应用图标 -->
+    <style name="Theme.Mingli" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/mingli_bg</item>
+        <item name="android:statusBarColor">@color/mingli_bg</item>
+        <item name="android:navigationBarColor">@color/mingli_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/mingli_bg</item>
+    </style>
+</resources>

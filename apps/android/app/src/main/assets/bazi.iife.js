@@ -20471,7 +20471,7 @@
   var EventManager = _EventManager;
 
   // packages/shared/src/lunar-calendar.ts
-  var import_lunar_javascript = __toESM(require_lunar_javascript());
+  var import_lunar_javascript = __toESM(require_lunar_javascript(), 1);
   function lunarToSolarDate(input) {
     const lunarMonth = input.isLeapMonth ? -input.month : input.month;
     let lunar;
@@ -25590,6 +25590,16 @@
     return report;
   }
 
+  // tooling/scripts/android-engine/entries/birth.ts
+  function correctedBirthTime(input) {
+    var _a, _b, _c;
+    return resolveBirthTime({
+      ...input,
+      longitude: (_b = (_a = input.location) == null ? void 0 : _a.lon) != null ? _b : null,
+      timezone: (_c = input.location) == null ? void 0 : _c.timezone
+    });
+  }
+
   // apps/web/src/__tests__/golden/inputs.ts
   var REFERENCE_INSTANT = "2026-09-16T12:00:00.000Z";
   var REFERENCE_DATE = new Date(REFERENCE_INSTANT);
@@ -26151,8 +26161,9 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+1c7c180f77b1",
-      schemaVersion: 1,
+      engineVersion: "0.1.0+7ad833eb0160",
+      // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
+      schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,
       payload
     };
@@ -26197,7 +26208,7 @@
       try {
         const input = parseInput(inputJson);
         const report = composeBaziReport({ input, referenceDate: new Date(referenceEpochMs) });
-        return envelope("bazi", report, startedAt);
+        return envelope("bazi", { ...report, correct: correctedBirthTime(input) }, startedAt);
       } catch (error) {
         return failure(error);
       }

@@ -3,8 +3,14 @@ package chunfen.mingli.engine
 import android.content.Context
 import androidx.javascriptengine.JavaScriptIsolate
 import androidx.javascriptengine.JavaScriptSandbox
+import com.google.common.util.concurrent.ListenableFuture
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * JS Bundle 执行器：在安卓沙箱里跑引擎脚本。
@@ -128,15 +134,23 @@ class JsBundleRunner(private val context: Context) {
         }
     }
 
-    /** 真实入口：按生辰出盘，返回版本信封的原始 JSON 文本 */
-    fun runChart(assetName: String, inputJson: String, referenceEpochMs: Long): RunOutcome {
+    /**
+     * 真实入口：按生辰出盘，返回版本信封的原始 JSON 文本。
+     *
+     * 协程被取消（用户取消或超时）时关掉这个 isolate：正在跑的脚本随之终止，
+     * 下次计算会重新载入，不会排在一个没结束的求值后面。
+     */
+    suspend fun runChart(assetName: String, inputJson: String, referenceEpochMs: Long): RunOutcome {
         val isolateInstance = isolateOf(assetName) ?: return RunOutcome(false, 0, "沙箱未初始化")
         val start = System.nanoTime()
         return try {
             val json = isolateInstance.evaluateJavaScriptAsync(
                 "JSON.stringify(globalThis.__mingli.chart(${jsStringLiteral(inputJson)}, ${referenceEpochMs.toLong()}))"
-            ).get(120, TimeUnit.SECONDS)
+            ).awaitCancellable()
             RunOutcome(true, (System.nanoTime() - start) / 1_000_000, json)
+        } catch (cancelled: CancellationException) {
+            discard(assetName)
+            throw cancelled
         } catch (error: Exception) {
             RunOutcome(
                 false,
@@ -144,6 +158,29 @@ class JsBundleRunner(private val context: Context) {
                 "运行失败：${error.javaClass.simpleName}: ${error.message}",
             )
         }
+    }
+
+    /** 关掉并摘掉某个 bundle 的 isolate */
+    fun discard(assetName: String) {
+        synchronized(lock) {
+            isolates.remove(assetName)?.let { isolate -> runCatching { isolate.close() } }
+        }
+    }
+
+    private suspend fun <T> ListenableFuture<T>.awaitCancellable(): T = suspendCancellableCoroutine { continuation ->
+        addListener(
+            {
+                try {
+                    continuation.resume(get())
+                } catch (error: ExecutionException) {
+                    continuation.resumeWithException(error.cause ?: error)
+                } catch (error: Exception) {
+                    continuation.resumeWithException(error)
+                }
+            },
+            { it.run() },
+        )
+        continuation.invokeOnCancellation { cancel(true) }
     }
 
     /** 列出某个 bundle 里的样例 id */

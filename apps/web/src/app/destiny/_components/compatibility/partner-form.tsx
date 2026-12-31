@@ -6,7 +6,7 @@ import { ArrowLeft, Check, ChevronsUpDown, Heart, Info, Shield, UserRound } from
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { getPopularBirthplaces, searchBirthplaces, lunarToSolarDate } from '@repo/shared';
-import { RELATION_OPTIONS } from './constants';
+import { RELATION_OPTIONS } from '@repo/destiny-engine/compatibility/relation-copy';
 import type { PartnerProfileForm, RelationType } from './types';
 
 type PartnerFormProps = {

@@ -4,8 +4,20 @@ import chunfen.mingli.engine.BirthProfileForm
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-/** 解码出来的上次资料：表单 + 城市全名（城市本体在仓库里查） */
-data class SavedProfile(val form: BirthProfileForm, val cityFullName: String?)
+/** 解码出来的上次资料：表单 + 城市标识（城市本体在仓库里查） */
+data class SavedProfile(
+    val form: BirthProfileForm,
+    val cityFullName: String?,
+    val cityLat: Double? = null,
+    val cityLon: Double? = null,
+) {
+    /** 按经纬度找回城市（库里有同名不同经纬的条目）；旧记录没有经纬度时按全名 */
+    fun cityIn(places: List<Birthplace>): Birthplace? = when {
+        cityLat != null && cityLon != null -> places.firstOrNull { it.lat == cityLat && it.lon == cityLon }
+        cityFullName != null -> places.firstOrNull { it.fullName == cityFullName }
+        else -> null
+    }
+}
 
 /**
  * 生辰表单的存取：存在应用设置里，下次打开预填。
@@ -29,6 +41,8 @@ object FormCodec {
             hour = form.hour,
             minute = form.minute,
             city = form.city?.fullName ?: "",
+            cityLat = form.city?.lat,
+            cityLon = form.city?.lon,
         ),
     )
 
@@ -47,6 +61,8 @@ object FormCodec {
                 minute = saved.minute,
             ),
             cityFullName = saved.city.ifBlank { null },
+            cityLat = saved.cityLat,
+            cityLon = saved.cityLon,
         )
     }.getOrNull()
 
@@ -62,5 +78,7 @@ object FormCodec {
         val hour: String = "",
         val minute: String = "",
         val city: String = "",
+        val cityLat: Double? = null,
+        val cityLon: Double? = null,
     )
 }

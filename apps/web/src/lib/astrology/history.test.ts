@@ -22,7 +22,7 @@ import {
 } from '@repo/destiny-engine/astrology/engine';
 import { analyzeChartFacts } from '@repo/destiny-engine/astrology';
 import { buildLocalAstrologyReport } from '@repo/destiny-engine/astrology';
-import { mapFormToAstroProfile } from '@/app/destiny/_components/astrology/astrology-mappers';
+import { mapFormToAstroProfile } from '@repo/destiny-engine/astrology/form-profile';
 import type { AstrologyFormData } from '@/app/destiny/_components/astrology-types';
 import { useAuthStore } from '@/stores/auth-store';
 import { useHistoryStore } from '@/stores/history-store';

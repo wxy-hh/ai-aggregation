@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeStemTenGod, type RelationType } from '@repo/shared';
-import {
-  RELATION_OPTIONS,
-} from '@/app/destiny/_components/compatibility/constants';
+import { RELATION_OPTIONS } from '@repo/destiny-engine/compatibility/relation-copy';
 import { computeRelationFeelScore } from '@repo/destiny-engine/compatibility';
 import type { CompatibilityPersonInput } from '@repo/destiny-engine/compatibility';
 import { composeCompatibilityReport } from '@repo/destiny-engine/compatibility';
