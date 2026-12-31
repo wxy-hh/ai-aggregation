@@ -15,7 +15,7 @@ import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
 import { computeZiweiAstrolabeAndChart } from '@repo/destiny-engine/ziwei';
-import { detectAndAdapt } from '@repo/destiny-engine/ziwei';
+import { describeZiweiDecade, detectAndAdapt } from '@repo/destiny-engine/ziwei';
 import { ZiweiBirthRequestSchema } from './request-schema';
 
 export const ZIWEI_COPILOT_TIMEOUT_MS = 100000;
@@ -74,20 +74,52 @@ export function parseZiweiBirthParams(
 
 type Astrolabe = ReturnType<typeof computeZiweiAstrolabeAndChart>['astrolabe'];
 
+type ChartData = ReturnType<typeof computeZiweiAstrolabeAndChart>['chartData'];
+
+/** 宫名补上「宫」字；「命宫」本身已带 */
+const palaceLabel = (name: string) => (name === '命宫' ? name : `${name}宫`);
+
+/** 某一时点的流年事实：流年命宫、流年四化与所处大限，当前年与指定年共用 */
+function yearlyFactsText(chartData: ChartData, astrolabe: Astrolabe, solarDate: string): { ganZhi: string; facts: string } {
+  const h = astrolabe.horoscope(solarDate);
+  const lifeBranch = h.yearly.earthlyBranch;
+  // 十二宫地支各不相同且齐全，流年地支必能对上一个本命宫
+  const natal = chartData.palaces.find((p) => p.earthlyBranch === lifeBranch)!;
+  const natalStars = natal.majorStars.map((s) => s.name).join('、') || '空宫';
+  const yearlyPalaceOf = (star: string) => {
+    const idx = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star));
+    return idx >= 0 ? palaceLabel(h.yearly.palaceNames[idx]) : '相关宫';
+  };
+  const transformations = h.yearly.mutagen
+    .map((star, i) => `${star}化${'禄权科忌'[i]}（落流年${yearlyPalaceOf(star)}）`)
+    .join('、');
+  const decade = describeZiweiDecade(astrolabe, h);
+  const decadeText =
+    decade.kind === 'decade'
+      ? `所处大限为${decade.stemBranch}大限（虚岁${decade.startAge}–${decade.endAge}岁）`
+      : decade.kind === 'childhood'
+        ? '尚未起运（童限），不要按任何大限解读'
+        : '已超出十二步大限';
+
+  return {
+    ganZhi: `${h.yearly.heavenlyStem}${h.yearly.earthlyBranch}`,
+    facts: `流年命宫在${lifeBranch}（落本命${palaceLabel(natal.name)}，宫内主星 ${natalStars}），${decadeText}。流年四化：${transformations}。`,
+  };
+}
+
 /**
- * 当前时间锚点：公历日期（按中国时区）+ 当前流年干支，让「今年 / 明年」这类说法有明确指向。
+ * 当前时间锚点：公历日期（按中国时区）、当前流年干支与当年流年事实，让「今年 / 明年」这类说法有明确指向。
  * 只放进最新一条用户消息，不进 system 与盘面事实消息，保持前缀稳定（ADR-0091 的前缀缓存约定）。
  */
-function currentTimeAnchor(astrolabe: Astrolabe): string {
-  const now = new Date();
+function currentTimeAnchor(chartData: ChartData, astrolabe: Astrolabe): string {
   const solarDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(now);
-  const yearly = astrolabe.horoscope(solarDate).yearly;
-  return `【时间锚点】当前公历日期 ${solarDate}；当前流年干支 ${yearly.heavenlyStem}${yearly.earthlyBranch}。用户所说的「今年」即指该流年。`;
+  }).format(new Date());
+  const { ganZhi, facts } = yearlyFactsText(chartData, astrolabe, solarDate);
+  return `【时间锚点】当前公历日期 ${solarDate}；当前流年干支 ${ganZhi}。用户所说的「今年」即指该流年。\n【当前流年事实】${facts}`;
 }
 
 /** 组装紫微追问消息：系统约束与盘面事实在前保持不变 → 历史按序追加 → 最新用户消息内嵌聚焦展开 */
@@ -126,7 +158,7 @@ export function buildZiweiCopilotMessages(args: {
     },
     {
       role: 'user',
-      content: `【本命盘事实（服务端重算）】\n出生信息：${chartData.solarDate}（农历 ${chartData.lunarDate}）${chartData.time}（${chartData.timeRange}），生肖${chartData.zodiac}，五行局${chartData.fiveElementsClass}\n四柱：${chartData.chineseDate}\n命主/身主：${chartData.soul}/${chartData.body}；命宫地支${chartData.soulPalaceBranch}，身宫地支${chartData.bodyPalaceBranch}\n${sihuaText}\n${patternText}${cautionText}\n十二宫：${palaceSummary}\n时间修正：${chartData.solarCorrection || '按原始时间'}`,
+      content: `【本命盘事实（服务端重算）】\n性别${astrolabe.gender}\n出生信息：${chartData.solarDate}（农历 ${chartData.lunarDate}）${chartData.time}（${chartData.timeRange}），生肖${chartData.zodiac}，五行局${chartData.fiveElementsClass}\n四柱：${chartData.chineseDate}\n命主/身主：${chartData.soul}/${chartData.body}；命宫地支${chartData.soulPalaceBranch}，身宫地支${chartData.bodyPalaceBranch}\n${sihuaText}\n${patternText}${cautionText}\n十二宫：${palaceSummary}\n时间修正：${chartData.solarCorrection || '按原始时间'}`,
     },
     { role: 'assistant', content: '已收到你的紫微命盘事实与格局判定。请告诉我你想了解的方向，我会围绕本命星曜、格局与四化为你具体分析。' },
   ];
@@ -155,25 +187,13 @@ export function buildZiweiCopilotMessages(args: {
 
   if (args.focusYear) {
     // 若 focusYear 落在当月之后（阳历年份），按该农历年的正月初一取流年；iztro 按农历正月初一切换
-    const dateForYear = lunarNewYearToSolarYmd(args.focusYear);
-    const h = astrolabe.horoscope(dateForYear);
-    const palIdx = h.yearly.index;
-    const yearlyNames = h.yearly.palaceNames;
-    const lifeBranch = h.yearly.earthlyBranch;
-    const lifeNatalPalace = chartData.palaces.find((p) => p.earthlyBranch === lifeBranch);
-    const luStar = h.yearly.mutagen[0];
-    const jiStar = h.yearly.mutagen[3];
-    const luIdx = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === luStar));
-    const jiIdx = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === jiStar));
-    const lifePalaceObj = chartData.palaces.find((p) => p.earthlyBranch === lifeBranch);
-    const decRange = astrolabe.palaces[h.decadal.index >= 0 ? h.decadal.index : 0]?.decadal.range;
-    const decRangeText = decRange ? `虚岁${decRange[0]}–${decRange[1]}岁` : '';
+    const { ganZhi, facts } = yearlyFactsText(chartData, astrolabe, lunarNewYearToSolarYmd(args.focusYear));
     focusBlocks.push(
-      `【用户本轮聚焦流年】${args.focusYear}农历年（干支 ${h.yearly.heavenlyStem}${h.yearly.earthlyBranch}）：流年命宫在${lifeBranch}（落本命${lifeNatalPalace?.name || '对应'}宫位${lifePalaceObj ? `，宫内主星 ${lifePalaceObj.majorStars.map((s) => s.name).join('、') || '空宫'}` : ''}），当前所处大限为${h.decadal.heavenlyStem}${h.decadal.earthlyBranch}大限${decRangeText ? `（${decRangeText}）` : ''}。流年四化：${luStar}化禄（落流年${luIdx >= 0 ? yearlyNames[luIdx] : '相关'}宫）、${h.yearly.mutagen[1]}化权、${h.yearly.mutagen[2]}化科、${jiStar}化忌（落流年${jiIdx >= 0 ? yearlyNames[jiIdx] : '相关'}宫）。请结合本命与流年四化互动展开回答。`
+      `【用户本轮聚焦流年】${args.focusYear}农历年（干支 ${ganZhi}）：${facts}请结合本命与流年四化互动展开回答。`
     );
   }
 
-  const timeAnchor = currentTimeAnchor(astrolabe);
+  const timeAnchor = currentTimeAnchor(chartData, astrolabe);
   messages.push({
     role: 'user',
     content:

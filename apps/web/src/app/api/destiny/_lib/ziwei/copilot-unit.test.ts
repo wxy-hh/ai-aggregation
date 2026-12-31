@@ -189,3 +189,128 @@ describe('时间锚点与回答长度约束', () => {
     expect(sys.content).toContain('先给一句结论');
   });
 });
+
+describe('追问事实：性别、当前流年与大限', () => {
+  const birth = (gender: 'male' | 'female', year = 1990, month = 5, day = 20) => ({
+    name: '事实样本', gender, calendarType: 'solar' as const,
+    birthDate: { year, month, day }, birthTime: { hour: '10', minute: '00' },
+    location: { name: '北京', lat: 39.9, lon: 116.4 },
+  });
+
+  function messagesAt(now: string, input: ReturnType<typeof birth>, extra: { focusYear?: number } = {}) {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(now));
+    try {
+      const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(input);
+      return buildZiweiCopilotMessages({ chartData, astrolabe, question: '我今年财运怎么样？', ...extra });
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('性别写在稳定的盘面事实消息里，男女不同', () => {
+    expect(messagesAt('2026-12-31T12:00:00+08:00', birth('male'))[1].content).toContain('性别男');
+    expect(messagesAt('2026-12-31T12:00:00+08:00', birth('female'))[1].content).toContain('性别女');
+  });
+
+  it('不带聚焦时，最新消息也给出当前流年命宫、流年四化与所处大限；稳定前缀不含这些', () => {
+    const msgs = messagesAt('2026-12-31T12:00:00+08:00', birth('male'));
+    const last = msgs.at(-1)!.content;
+    expect(last).toMatch(/流年命宫在[子丑寅卯辰巳午未申酉戌亥]（落本命[^）]+）/);
+    expect(last).toMatch(/流年四化：天同化禄（落流年[^）]+）、[^、]+化权（落流年[^）]+）、[^、]+化科（落流年[^）]+）、廉贞化忌（落流年[^）]+）/);
+    expect(last).toMatch(/所处大限为..大限（虚岁\d+–\d+岁）/);
+    expect(msgs[1].content).not.toContain('流年命宫');
+  });
+
+  it('元旦到春节前仍是上一农历年的流年', () => {
+    const last = messagesAt('2027-01-15T12:00:00+08:00', birth('male')).at(-1)!.content;
+    expect(last).toContain('当前流年干支 丙午');
+    expect(last).toContain('天同化禄');
+  });
+
+  it('起运前写尚未起运，不给大限岁数', () => {
+    const last = messagesAt('2026-12-31T12:00:00+08:00', birth('male', 2025, 6, 15)).at(-1)!.content;
+    expect(last).toContain('尚未起运（童限）');
+    expect(last).not.toMatch(/大限（虚岁/);
+  });
+
+  it('聚焦某一年时，起运前同样写尚未起运', () => {
+    const last = messagesAt('2026-12-31T12:00:00+08:00', birth('male', 2025, 6, 15), { focusYear: 2027 }).at(-1)!.content;
+    expect(last).toContain('【用户本轮聚焦流年】2027农历年');
+    expect(last).toContain('尚未起运（童限）');
+    expect(last).not.toMatch(/大限（虚岁/);
+  });
+});
+
+describe('聚焦其他年份时的大限措辞', () => {
+  it('聚焦块不写「当前」，避免把那一年的大限当成今年的', () => {
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart({
+      name: '聚焦样本', gender: 'male', calendarType: 'solar',
+      birthDate: { year: 1990, month: 5, day: 20 }, birthTime: { hour: '10', minute: '00' },
+      location: { name: '北京', lat: 39.9, lon: 116.4 },
+    });
+    const last = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q', focusYear: 2036 }).at(-1)!.content;
+    const focus = last.slice(last.indexOf('【用户本轮聚焦流年】'), last.indexOf('用户问题：'));
+    expect(focus).toMatch(/所处大限为..大限（虚岁46–55岁）/);
+    expect(focus).not.toContain('当前');
+  });
+});
+
+describe('流年事实逐字段精确断言', () => {
+  const birth = {
+    name: '流年样本', gender: 'male' as const, calendarType: 'solar' as const,
+    birthDate: { year: 1990, month: 5, day: 1 }, birthTime: { hour: '18', minute: '00' },
+    location: { name: '北京', lat: 39.9, lon: 116.4 },
+  };
+  const focusBlock = (focusYear: number) => {
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+    const last = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q', focusYear }).at(-1)!.content;
+    return last.slice(last.indexOf('【用户本轮聚焦流年】'), last.indexOf('用户问题：'));
+  };
+
+  const palaceLabel = (name: string) => (name === '命宫' ? name : `${name}宫`);
+
+  it('十二个流年里四化都给出落宫，且不出现「命宫宫」叠字', () => {
+    const phrase = /化[禄权科忌]（落流年(?:命宫|(?:兄弟|夫妻|子女|财帛|疾厄|迁移|仆役|官禄|田宅|福德|父母)宫)）/g;
+    for (let year = 2026; year <= 2037; year += 1) {
+      const focus = focusBlock(year);
+      expect(focus.match(phrase), String(year)).toHaveLength(4);
+      expect(focus, String(year)).not.toContain('命宫宫');
+    }
+  });
+
+  it('四化落在流年命宫、或流年命宫叠本命命宫时，都只写一个「宫」字', () => {
+    expect(focusBlock(2032)).toContain('武曲化忌（落流年命宫）');
+    expect(focusBlock(2033)).toContain('太阴化科（落流年命宫）');
+    expect(focusBlock(2035)).toContain('天机化禄（落流年命宫）');
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+    const year = [2026, 2027, 2028, 2029, 2030, 2031, 2032, 2033, 2034, 2035, 2036, 2037].find(
+      (y) => astrolabe.horoscope(`${y}-06-01`).yearly.earthlyBranch === chartData.soulPalaceBranch
+    )!;
+    expect(focusBlock(year)).toContain(`（落本命命宫，宫内主星 `);
+  });
+
+  it('流年命宫叠到无主星的本命宫时写明宫名与「空宫」', () => {
+    expect(focusBlock(2027)).toContain('流年命宫在未（落本命夫妻宫，宫内主星 空宫）');
+  });
+
+  it('叠宫主星、禄忌落宫与 iztro 运限逐项一致（含星曜位于首个宫位的情况）', () => {
+    // 2028 年化禄星贪狼在盘面首个宫位（下标 0），该流年职能宫为迁移
+    const focus = focusBlock(2028);
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth);
+    const yearly = astrolabe.horoscope('2028-01-26').yearly;
+    const natal = chartData.palaces.find((p) => p.earthlyBranch === yearly.earthlyBranch)!;
+    const palaceOf = (star: string) =>
+      yearly.palaceNames[astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star))];
+    expect(natal.majorStars.length).toBeGreaterThan(0);
+    expect(focus).toContain(
+      `流年命宫在${yearly.earthlyBranch}（落本命${palaceLabel(natal.name)}，宫内主星 ${natal.majorStars.map((s) => s.name).join('、')}）`
+    );
+    expect(focus).toContain('贪狼化禄（落流年迁移宫）');
+    ['化权', '化科', '化忌'].forEach((label, i) => {
+      const star = yearly.mutagen[i + 1];
+      expect(focus).toContain(`${star}${label}（落流年${palaceLabel(palaceOf(star))}）`);
+    });
+    expect(palaceOf(yearly.mutagen[3])).not.toBe('迁移');
+  });
+});

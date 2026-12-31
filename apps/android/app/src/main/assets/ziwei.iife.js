@@ -41083,6 +41083,25 @@
     ji: "\u5316\u5FCC"
   };
 
+  // packages/destiny-engine/src/ziwei/decade.ts
+  function describeZiweiDecade(astrolabe, horoscope) {
+    var _a;
+    const { index, name, heavenlyStem, earthlyBranch } = horoscope.decadal;
+    if (name === "\u7AE5\u9650") return { kind: "childhood" };
+    const range = index >= 0 ? (_a = astrolabe.palaces[index]) == null ? void 0 : _a.decadal.range : void 0;
+    if (range) {
+      return {
+        kind: "decade",
+        stemBranch: `${heavenlyStem}${earthlyBranch}`,
+        palaceIndex: index,
+        startAge: range[0],
+        endAge: range[1]
+      };
+    }
+    const lastAge = Math.max(...astrolabe.palaces.map((p) => p.decadal.range[1]));
+    return horoscope.age.nominalAge > lastAge ? { kind: "beyond" } : { kind: "childhood" };
+  }
+
   // packages/destiny-engine/src/ziwei/patterns-dinggui.ts
   var KONG_STARS = ["\u65EC\u7A7A", "\u526F\u65EC", "\u622A\u8DEF", "\u622A\u7A7A", "\u7A7A\u4EA1", "\u526F\u622A"];
   var JI_STARS = ["\u5DE6\u8F85", "\u53F3\u5F3C", "\u6587\u660C", "\u6587\u66F2", "\u5929\u9B41", "\u5929\u94BA", "\u7984\u5B58", "\u5929\u9A6C"];
@@ -42938,8 +42957,7 @@
         entries
       };
     }
-    const tail = entries[0].suggestions[0] || "\u7A33\u4F4F\u8282\u594F";
-    const text = `${uniqueStars.join("\u4E0E")}\u540C\u5BAB\u5728${palace}\uFF0C\u65E2${traits}\uFF0C\u53C8\u8BA9${palace}\u76F8\u5173\u4E8B\u52A1\u66F4\u5177\u5C42\u6B21\u3002\u5173\u952E\u662F\u4E0D\u8BA9\u4E24\u80A1\u52B2\u4E92\u76F8\u62C9\u626F\uFF0C\u5206\u6E05\u4E3B\u6B21\u3001${tail}\uFF0C\u53D1\u6325\u4F1A\u66F4\u7A33\u5B9A\u3002`;
+    const text = `${uniqueStars.join("\u4E0E")}\u540C\u5BAB\u5728${palace}\uFF0C\u65E2${traits}\uFF0C\u53C8\u8BA9${palace}\u76F8\u5173\u4E8B\u52A1\u66F4\u5177\u5C42\u6B21\u3002\u5173\u952E\u662F\u4E0D\u8BA9\u4E24\u80A1\u52B2\u4E92\u76F8\u62C9\u626F\uFF0C\u5206\u6E05\u4E3B\u6B21\uFF0C\u53D1\u6325\u4F1A\u66F4\u7A33\u5B9A\u3002`;
     return { text, entries };
   }
   function buildPalaceSummaryParts(palace, opposite, sihua) {
@@ -42974,7 +42992,7 @@
       \u5F97: "\u661F\u66DC\u5F97\u5730\uFF0C\u8868\u73B0\u5E73\u7A33\u8E0F\u5B9E\u3002",
       \u5229: "\u661F\u66DC\u5F97\u5229\uFF0C\u540E\u5929\u52AA\u529B\u89C1\u6548\u660E\u663E\u3002",
       \u5E73: "\u661F\u66DC\u5E73\u548C\uFF0C\u6210\u8D25\u66F4\u770B\u4E2A\u4EBA\u7ECF\u8425\u3002",
-      \u4E0D\u5F97\u5730: "\u4EAE\u5EA6\u504F\u5F31\uFF0C\u5B9C\u653E\u6162\u8282\u594F\u8BB2\u7B56\u7565\u3002",
+      \u4E0D: "\u4EAE\u5EA6\u504F\u5F31\uFF0C\u5B9C\u653E\u6162\u8282\u594F\u8BB2\u7B56\u7565\u3002",
       \u9677: "\u661F\u66DC\u843D\u9677\uFF0C\u5B9C\u5185\u7701\u8C03\u6574\u4E0E\u501F\u529B\u3002"
     };
     const SHORT_SHA_MOD = {
@@ -42991,31 +43009,11 @@
       [...palace.majorStars, ...palace.minorStars].filter((s) => s.type === "tough").map((s) => s.name)
     ).filter((n) => n in SHORT_SHA_MOD).slice(0, 1);
     const shaText = toughNames.map((n) => SHORT_SHA_MOD[n]).join("");
-    const sihuaShortNotes = [];
-    ["lu", "quan", "ke", "ji"].forEach((k) => {
-      const pal = palaceNameOfStar([palace], sihua[k]);
-      if (pal) {
-        const lbl = SIHUA_LABEL[k];
-        const shortTail = k === "ji" ? "\u5B9C\u591A\u7559\u6C9F\u901A\u4E0E\u73B0\u91D1\u4F59\u5730\u3002" : "\u5E26\u6765\u6B63\u5411\u52A9\u529B\uFF0C\u5B9C\u4E3B\u52A8\u628A\u63E1\u3002";
-        sihuaShortNotes.push(`${lbl}${sihua[k]}\u5165\u672C\u5BAB\uFF0C${shortTail}`);
-      }
-    });
-    const segments = baseSummary.split("\u3002").map((x) => x.trim()).filter(Boolean).map((x) => `${x}\u3002`);
-    let summary = "";
-    for (const seg of segments) {
-      if (summary.length < 48 && summary.length + seg.length <= 60) summary += seg;
-    }
-    if (summary.length < 45) summary = `${baseSummary.slice(0, 52)}\uFF0C\u628A\u63E1\u8282\u594F\u66F4\u987A\u3002`;
-    const extras = [brightMod || "", shaText, sihuaShortNotes[0] || ""].filter(Boolean);
-    for (const extra of extras) {
-      if (summary.length + extra.length <= 88) summary += extra;
-    }
-    while (summary.length < 50) {
-      summary = `${summary}\u5B9C\u7ED3\u5408\u5B9E\u9645\u7A33\u6B65\u7ECF\u8425\u3002`;
-      if (summary.length > 88) break;
-    }
-    const safeSummary = summary.length <= 90 ? summary : `${summary.slice(0, 88)}\u3002`;
-    return { summary: safeSummary, advantages, suggestions, borrowedStars, mainNames };
+    const sihuaNotes = ["lu", "quan", "ke", "ji"].filter((k) => palaceNameOfStar([palace], sihua[k])).map(
+      (k) => k === "ji" ? `${SIHUA_LABEL.ji}${sihua.ji}\u5165\u672C\u5BAB\uFF0C\u5B9C\u591A\u7559\u6C9F\u901A\u4E0E\u73B0\u91D1\u4F59\u5730\u3002` : SIHUA_PALACE_CORPUS[k][palace.name]
+    );
+    const summary = [baseSummary, brightMod != null ? brightMod : "", shaText, ...sihuaNotes].join("");
+    return { summary, advantages, suggestions, borrowedStars, mainNames };
   }
   function buildCautions(palace, sihua, extraCautions = []) {
     const cautions = [...extraCautions];
@@ -43031,7 +43029,7 @@
     return uniq(cautions).slice(0, 4);
   }
   function buildYearlyFacts(astrolabe, startLunarYear) {
-    var _a, _b, _c;
+    var _a, _b;
     const out = [];
     for (let offset = 0; offset < 3; offset += 1) {
       const ly = startLunarYear + offset;
@@ -43044,21 +43042,18 @@
       );
       const jiPalaceIdx = jiEntry ? astrolabe.palaces.indexOf(jiEntry) : -1;
       const jiPalaceName = (jiPalaceIdx >= 0 ? yearlyNames[jiPalaceIdx] : void 0) || lifePalaceName;
-      const decadalIndex = h.decadal.index >= 0 ? h.decadal.index : 0;
-      const decadalLifeName = h.decadal.palaceNames[decadalIndex] || "\u547D\u5BAB";
-      const natalDecadalPalace = astrolabe.palaces[decadalIndex];
-      const decRangeSafe = ((_b = natalDecadalPalace == null ? void 0 : natalDecadalPalace.decadal) == null ? void 0 : _b.range) || [1, 10];
+      const decade = describeZiweiDecade(astrolabe, h);
+      const decadeText = decade.kind === "decade" ? `\u5904\u4E8E${decade.stemBranch}\u5927\u9650\uFF08\u865A\u5C81 ${decade.startAge}\u2013${decade.endAge}\uFF09` : decade.kind === "childhood" ? "\u5C1A\u672A\u8D77\u8FD0\uFF08\u7AE5\u9650\uFF09" : "\u5DF2\u8D85\u51FA\u5341\u4E8C\u6B65\u5927\u9650";
       out.push({
         year: lunarYearGregorian(ly),
         lunarYear: ly,
         ganZhi: `${h.yearly.heavenlyStem}${h.yearly.earthlyBranch}`,
         lifePalaceName,
         lifePalaceBranch: h.yearly.earthlyBranch,
-        decadalPalaceName: decadalLifeName,
-        decadeRangeText: `${h.decadal.heavenlyStem}${h.decadal.earthlyBranch}\u5927\u9650\uFF08\u865A\u5C81 ${decRangeSafe[0]}\u2013${decRangeSafe[1]}\uFF09`,
+        decadeText,
         mutagen: h.yearly.mutagen,
         jiPalaceName,
-        jiPalaceBranch: (_c = jiEntry == null ? void 0 : jiEntry.earthlyBranch) != null ? _c : ""
+        jiPalaceBranch: (_b = jiEntry == null ? void 0 : jiEntry.earthlyBranch) != null ? _b : ""
       });
     }
     return out;
@@ -43146,7 +43141,7 @@
       return {
         year: f.lunarYear,
         title: `${f.ganZhi}\u6D41\u5E74 \xB7 \u91CD\u70B9\u843D\u5728${theme.focus.split("\u4E0E")[0]}`,
-        summary: `${f.lunarYear}\u5E74\uFF08${f.ganZhi}\uFF09\u5904\u4E8E${f.decadeRangeText}\uFF0C\u6D41\u5E74\u547D\u5BAB\u5728${f.lifePalaceBranch}\uFF08\u53E0${natalLabel}\uFF09\uFF0C\u5E74\u5EA6\u91CD\u70B9\u5728${theme.focus}\u3002${luPlaceText}${jiPlaceText}`,
+        summary: `${f.lunarYear}\u5E74\uFF08${f.ganZhi}\uFF09${f.decadeText}\uFF0C\u6D41\u5E74\u547D\u5BAB\u5728${f.lifePalaceBranch}\uFF08\u53E0${natalLabel}\uFF09\uFF0C\u5E74\u5EA6\u91CD\u70B9\u5728${theme.focus}\u3002${luPlaceText}${jiPlaceText}`,
         detail: {
           opportunities: [
             `${f.mutagen[2]}\u5316\u79D1\uFF0C\u9002\u5408\u9760\u4E13\u4E1A\u79EF\u7D2F\u4E0E\u597D\u53E3\u7891\u6253\u5F00\u5C40\u9762`,
@@ -43690,7 +43685,7 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+a952a3b6b8f4",
+      engineVersion: "0.1.0+2c931e2b54be",
       // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
       schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,

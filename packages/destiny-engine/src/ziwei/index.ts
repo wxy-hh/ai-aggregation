@@ -5,6 +5,7 @@
  */
 export * from './ziwei-chart';
 export * from './compose-report';
+export * from './decade';
 export * from './corpus';
 export * from './patterns';
 export * from './patterns-ref-core';

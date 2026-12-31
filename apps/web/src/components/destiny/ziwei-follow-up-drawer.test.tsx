@@ -38,8 +38,7 @@ describe('ZiweiFollowUpDrawer（紫微结果页追问抽屉）', () => {
     mocks.authFetch.mockImplementation(() => Promise.resolve(sseResponse(['答：', '星盘建议。'])));
   });
 
-  it('展示 4 条含当前年份的预设问题；预设点击发起流式请求且不写命理档案', async () => {
-    const y = new Date().getFullYear();
+  it('展示 4 条预设问题，问题里只说「今年」不写公历年份；预设点击发起流式请求且不写命理档案', async () => {
     render(
       <ZiweiFollowUpDrawer
         open
@@ -58,7 +57,9 @@ describe('ZiweiFollowUpDrawer（紫微结果页追问抽屉）', () => {
     await screen.findAllByText('答：星盘建议。');
     const body = JSON.parse((mocks.authFetch.mock.calls[0][1] as { body: string }).body);
     expect(body.discipline).toBe('ziwei');
-    expect(body.question).toContain(String(y));
+    // 公历年份与农历流年在元旦到春节前对不上，年份交给服务端时间锚点决定
+    expect(body.question).toContain('今年');
+    expect(body.question).not.toMatch(/\d{4}/);
     expect(mocks.addItem).not.toHaveBeenCalled();
   });
 
@@ -457,4 +458,20 @@ it('紫微抽屉上下文 badge 按性别三分支精确生成：male 显示乾�
   fireEvent.click(screen.getByRole('button', { name: /详情/ }));
   expect(screen.getByTestId('copilot-context-badges').textContent).toContain('坤造（女命）');
   expect(screen.getByTestId('copilot-context-badges').textContent).not.toContain('乾造');
+});
+
+describe('预设问题不写公历年份', () => {
+  beforeEach(() => {
+    mocks.authFetch.mockReset();
+    mocks.authFetch.mockImplementation(() => Promise.resolve(sseResponse(['答'])));
+  });
+
+  it.each([1, 2])('第 %i 个带年份语义的预设只说「今年」', async (index) => {
+    render(<ZiweiFollowUpDrawer open onOpenChange={() => {}} formData={createDefaultBaziFormData()} />);
+    fireEvent.click(screen.getAllByTestId('ziwei-follow-up-preset')[index]);
+    await waitFor(() => expect(mocks.authFetch).toHaveBeenCalledTimes(1));
+    const body = JSON.parse((mocks.authFetch.mock.calls[0][1] as { body: string }).body);
+    expect(body.question).toContain('今年');
+    expect(body.question).not.toMatch(/\d{4}/);
+  });
 });

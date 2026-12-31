@@ -70,7 +70,9 @@ describe('mergeStarSummaries 条件分支精确断言（经 buildPalaceSummaryPa
     );
     expect(dual.summary).toContain('同宫');
     expect(dual.summary.length).toBeGreaterThanOrEqual(50);
-    expect(dual.summary.length).toBeLessThanOrEqual(90);
+    // 模板两句都完整保留（此前第二句总被字数预算裁掉）
+    expect(dual.summary).toContain('分清主次');
+    expect(dual.summary).toContain('发挥会更稳定。');
 
     // 借宫只有 1 主星 → entries.length=1 但 borrowedFrom 存在：!opts?.borrowedFrom 为 false，走借宫文案（若 && 变 ||：length===1 为 true 时因 !borrowedFrom 为 false 整体仍 false，故必须测非借宫条件另一侧；换测：双主星且 borrowedFrom 存在走借宫文案）
     const borrowedDual = buildPalaceSummaryParts(
@@ -102,7 +104,9 @@ describe('mergeStarSummaries 条件分支精确断言', () => {
     );
     expect(dual.summary).toContain('同宫');
     expect(dual.summary.length).toBeGreaterThanOrEqual(50);
-    expect(dual.summary.length).toBeLessThanOrEqual(90);
+    // 模板两句都完整保留（此前第二句总被字数预算裁掉）
+    expect(dual.summary).toContain('分清主次');
+    expect(dual.summary).toContain('发挥会更稳定。');
 
     // 借宫仅 1 主星（entries.length===1 且 opts.borrowedFrom 非空）→ !opts?.borrowedFrom 必须为 false 才走借宫文案
     // 若 && 变 ||：entries.length===1 为 true 时因 borrowedFrom 非空 !borrowedFrom=false 整式仍 false（不受影响），但当 opts.borrowedFrom 为 undefined 且 entries.length>1 时会误判；此处验证借宫走借星文案：

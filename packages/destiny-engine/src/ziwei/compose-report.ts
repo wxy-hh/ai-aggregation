@@ -24,6 +24,7 @@ import {
   type PalaceName,
   type SihuaKey,
 } from './corpus';
+import { describeZiweiDecade } from './decade';
 import { detectAndAdapt, type AstrolabeLike } from './patterns';
 
 const PALACE_THEME_KEYS: readonly string[] = PALACE_ORDER;
@@ -111,9 +112,8 @@ function mergeStarSummaries(
     };
   }
 
-  // 双主星同宫：主星名 + 核心特质 + 宫位落点 + 可执行建议（保证 50–90 字通顺完整）
-  const tail = entries[0].suggestions[0] || '稳住节奏'; // qa-mutate-ignore: 所有断语库 suggestions[0] 均为非空中文短句（truthy），右侧回退恒不触发，|| 与 && 差异分支不可达
-  const text = `${uniqueStars.join('与')}同宫在${palace}，既${traits}，又让${palace}相关事务更具层次。关键是不让两股劲互相拉扯，分清主次、${tail}，发挥会更稳定。`;
+  // 双主星同宫：主星名 + 核心特质 + 宫位落点（建议条目单独展示，不嵌进正文）
+  const text = `${uniqueStars.join('与')}同宫在${palace}，既${traits}，又让${palace}相关事务更具层次。关键是不让两股劲互相拉扯，分清主次，发挥会更稳定。`;
   return { text, entries };
 }
 
@@ -149,14 +149,14 @@ export function buildPalaceSummaryParts(
     }
   }
 
-  // 亮度修饰短句（精炼，不占满预算）
+  // 亮度修饰短句（键须与 iztro 的亮度取值一致）
   const SHORT_BRIGHT_MOD: Record<string, string> = {
     庙: '庙旺得位，上述优势更容易稳定发挥。',
     旺: '旺相得力，长处发挥顺畅。',
     得: '星曜得地，表现平稳踏实。',
     利: '星曜得利，后天努力见效明显。',
     平: '星曜平和，成败更看个人经营。',
-    不得地: '亮度偏弱，宜放慢节奏讲策略。',
+    不: '亮度偏弱，宜放慢节奏讲策略。',
     陷: '星曜落陷，宜内省调整与借力。',
   };
   const SHORT_SHA_MOD: Record<string, string> = {
@@ -176,35 +176,18 @@ export function buildPalaceSummaryParts(
   ).filter((n) => n in SHORT_SHA_MOD).slice(0, 1);
   const shaText = toughNames.map((n) => SHORT_SHA_MOD[n]).join('');
 
-  const sihuaShortNotes: string[] = [];
-  (['lu', 'quan', 'ke', 'ji'] as SihuaKey[]).forEach((k) => {
-    const pal = palaceNameOfStar([palace], sihua[k]);
-    if (pal) {
-      const lbl = SIHUA_LABEL[k];
-      const shortTail = k === 'ji' ? '宜多留沟通与现金余地。' : '带来正向助力，宜主动把握。';
-      sihuaShortNotes.push(`${lbl}${sihua[k]}入本宫，${shortTail}`);
-    }
-  });
+  // 生年四化：禄、权、科用落宫断语原句；忌的整句在 buildCautions 里进「需留意」，摘要只留短提示
+  const sihuaNotes = (['lu', 'quan', 'ke', 'ji'] as SihuaKey[])
+    .filter((k) => palaceNameOfStar([palace], sihua[k]))
+    .map((k) =>
+      k === 'ji'
+        ? `${SIHUA_LABEL.ji}${sihua.ji}入本宫，宜多留沟通与现金余地。`
+        : SIHUA_PALACE_CORPUS[k][palace.name as PalaceName]
+    );
 
-  // 拼装基础正文：截取完整分句作为主干（控制 40–56 字），再按剩余字数预算追加精炼修饰，确保最终 summary 在 50–90 字之间且句句完整
-  const segments = baseSummary.split('。').map((x) => x.trim()).filter(Boolean).map((x) => `${x}。`);
-  let summary = '';
-  for (const seg of segments) {
-    if (summary.length < 48 && summary.length + seg.length <= 60) summary += seg;
-  }
-  if (summary.length < 45) summary = `${baseSummary.slice(0, 52)}，把握节奏更顺。`;
-
-  const extras = [brightMod || '', shaText, sihuaShortNotes[0] || ''].filter(Boolean);
-  for (const extra of extras) {
-    if (summary.length + extra.length <= 88) summary += extra;
-  }
-  while (summary.length < 50) {
-    summary = `${summary}宜结合实际稳步经营。`;
-    if (summary.length > 88) break;
-  }
-
-  const safeSummary = summary.length <= 90 ? summary : `${summary.slice(0, 88)}。`;
-  return { summary: safeSummary, advantages, suggestions, borrowedStars, mainNames };
+  // 摘要不按字数裁剪：审定断语整段保留，修饰句逐条追加在后
+  const summary = [baseSummary, brightMod ?? '', shaText, ...sihuaNotes].join('');
+  return { summary, advantages, suggestions, borrowedStars, mainNames };
 }
 
 function buildCautions(
@@ -232,8 +215,8 @@ type YearlyFact = {
   ganZhi: string;
   lifePalaceName: PalaceName;
   lifePalaceBranch: string;
-  decadalPalaceName: PalaceName;
-  decadeRangeText: string;
+  /** 所处大限的说法，接在年份干支后面 */
+  decadeText: string;
   mutagen: [string, string, string, string];
   jiPalaceName: PalaceName;
   jiPalaceBranch: string;
@@ -256,10 +239,13 @@ function buildYearlyFacts(astrolabe: AstrolabeLike, startLunarYear: number): Yea
     const jiPalaceIdx = jiEntry ? astrolabe.palaces.indexOf(jiEntry) : -1;
     const jiPalaceName: PalaceName = (jiPalaceIdx >= 0 ? yearlyNames[jiPalaceIdx] : undefined) || lifePalaceName;
 
-    const decadalIndex = h.decadal.index >= 0 ? h.decadal.index : 0;
-    const decadalLifeName = (h.decadal.palaceNames as PalaceName[])[decadalIndex] || '命宫';
-    const natalDecadalPalace = astrolabe.palaces[decadalIndex];
-    const decRangeSafe = natalDecadalPalace?.decadal?.range || [1, 10];
+    const decade = describeZiweiDecade(astrolabe, h);
+    const decadeText =
+      decade.kind === 'decade'
+        ? `处于${decade.stemBranch}大限（虚岁 ${decade.startAge}–${decade.endAge}）`
+        : decade.kind === 'childhood'
+          ? '尚未起运（童限）'
+          : '已超出十二步大限';
 
     out.push({
       year: lunarYearGregorian(ly),
@@ -267,8 +253,7 @@ function buildYearlyFacts(astrolabe: AstrolabeLike, startLunarYear: number): Yea
       ganZhi: `${h.yearly.heavenlyStem}${h.yearly.earthlyBranch}`,
       lifePalaceName,
       lifePalaceBranch: h.yearly.earthlyBranch,
-      decadalPalaceName: decadalLifeName,
-      decadeRangeText: `${h.decadal.heavenlyStem}${h.decadal.earthlyBranch}大限（虚岁 ${decRangeSafe[0]}–${decRangeSafe[1]}）`,
+      decadeText,
       mutagen: h.yearly.mutagen as [string, string, string, string],
       jiPalaceName,
       jiPalaceBranch: jiEntry?.earthlyBranch ?? '',
@@ -380,7 +365,7 @@ export function composeZiweiReport(args: {
     return {
       year: f.lunarYear,
       title: `${f.ganZhi}流年 · 重点落在${theme.focus.split('与')[0]}`,
-      summary: `${f.lunarYear}年（${f.ganZhi}）处于${f.decadeRangeText}，流年命宫在${f.lifePalaceBranch}（叠${natalLabel}），年度重点在${theme.focus}。${luPlaceText}${jiPlaceText}`,
+      summary: `${f.lunarYear}年（${f.ganZhi}）${f.decadeText}，流年命宫在${f.lifePalaceBranch}（叠${natalLabel}），年度重点在${theme.focus}。${luPlaceText}${jiPlaceText}`,
       detail: {
         opportunities: [
           `${f.mutagen[2]}化科，适合靠专业积累与好口碑打开局面`,

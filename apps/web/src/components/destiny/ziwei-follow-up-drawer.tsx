@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { MessageCircleQuestion } from 'lucide-react';
@@ -27,6 +27,17 @@ export type ZiweiFollowUpLaunch = {
 };
 
 const MAX_ROUNDS = 10; // 最多保留 10 轮（20 条消息）
+
+/**
+ * 预设问题。年份只说「今年」：流年按农历年走，元旦到春节前与公历年份对不上，
+ * 具体是哪一年由服务端的时间锚点决定。
+ */
+const PRESET_QUESTIONS = [
+  { key: 'overview', label: '今年整体运势', question: '请结合我的本命盘与大运流年，分析我今年的整体运势重点与注意事项。' },
+  { key: 'career', label: '事业发展方向', question: '结合我的官禄宫与今年流年，看看我今年在事业上适合深耕还是调整方向？' },
+  { key: 'wealth', label: '财运与理财', question: '结合我的财帛宫主星与四化，分析我今年的财运特点与理财建议。' },
+  { key: 'love', label: '感情相处建议', question: '结合我的夫妻宫主星与桃花星曜，给我一些亲密关系经营的建议。' },
+] as const;
 
 /** 助手回答的 Markdown 排版：标题降级为加粗段落，链接只保留文字不跳转 */
 const ASSISTANT_MARKDOWN_COMPONENTS: Components = {
@@ -85,17 +96,6 @@ export function ZiweiFollowUpDrawer({
   const lastHandledLaunchRef = useRef<string>('');
   const abortRef = useRef<AbortController | null>(null);
   messagesRef.current = messages;
-
-  const currentYear = new Date().getFullYear();
-  const presets = useMemo(
-    () => [
-      { key: 'overview', label: '今年整体运势', question: `请结合我的本命盘与大运流年，分析我${currentYear}年的整体运势重点与注意事项。` },
-      { key: 'career', label: '事业发展方向', question: `结合我的官禄宫与${currentYear}流年，看看我${currentYear}年在事业上适合深耕还是调整方向？` },
-      { key: 'wealth', label: '财运与理财', question: `结合我的财帛宫主星与四化，分析我${currentYear}年的财运特点与理财建议。` },
-      { key: 'love', label: '感情相处建议', question: '结合我的夫妻宫主星与桃花星曜，给我一些亲密关系经营的建议。' },
-    ],
-    [currentYear]
-  );
 
   const sendQuestion = useCallback(
     async (question: string, focus?: { focusPalace?: string; focusYear?: number }) => {
@@ -245,7 +245,7 @@ export function ZiweiFollowUpDrawer({
       contextBadges={contextBadges}
       toolbar={
         <div className="flex flex-wrap gap-2">
-          {presets.map((p) => (
+          {PRESET_QUESTIONS.map((p) => (
             <button
               key={p.key}
               type="button"
