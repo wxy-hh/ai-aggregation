@@ -7,7 +7,11 @@ import { composeZiweiReport, computeZiweiAstrolabeAndChart } from '@repo/destiny
 import { ZIWEI_CASES } from '@/__tests__/golden/inputs';
 import {
   REFERENCE_DATE,
+  envelope,
   expose,
+  exposeReal,
+  failure,
+  parseInput,
   projectZiweiChart,
   projectZiweiReport,
   requireCase,
@@ -29,5 +33,26 @@ expose({
       chart: projectZiweiChart(chartData),
       report: projectZiweiReport(report),
     };
+  },
+});
+
+/** 真实入口：按生辰出盘。payload 里不放 astrolabe（iztro 的对象不可序列化） */
+exposeReal({
+  id: 'ziwei',
+  chart(inputJson, referenceEpochMs) {
+    const startedAt = Date.now();
+    try {
+      const input = parseInput(inputJson);
+      const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(input);
+      const report = composeZiweiReport({
+        input,
+        chartData,
+        astrolabe,
+        referenceDate: new Date(referenceEpochMs),
+      });
+      return envelope('ziwei', { chart: chartData, report }, startedAt);
+    } catch (error) {
+      return failure(error);
+    }
   },
 });

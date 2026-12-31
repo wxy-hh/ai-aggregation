@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  调试源集的清单（不进 release 包）：
+  - 引擎探针页：工单 06a/06b 的 29/29 比对工具，保留是因为交付命令还要用它；
+  - 组件陈列页：工单 08 的主题验收载体，与样稿并排比对。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <activity
+            android:name=".ProbeActivity"
+            android:exported="true"
+            android:label="引擎探针" />
+
+        <activity
+            android:name=".showcase.ShowcaseActivity"
+            android:exported="true"
+            android:label="组件陈列">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

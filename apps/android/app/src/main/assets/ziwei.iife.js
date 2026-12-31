@@ -43655,12 +43655,51 @@
   function expose(module) {
     globalThis.__spike = module;
   }
+  function exposeReal(module) {
+    globalThis.__mingli = module;
+  }
   function requireCase(cases, caseId) {
     const found = cases.find((c) => c.id === caseId);
     if (!found) {
       throw new Error(`\u672A\u77E5\u6837\u4F8B id\uFF1A${caseId}\uFF08\u53EF\u7528\uFF1A${cases.map((c) => c.id).join(", ")}\uFF09`);
     }
     return found;
+  }
+  var RealInputError = class extends Error {
+    constructor(code, message) {
+      super(message);
+      __publicField(this, "code");
+      this.code = code;
+    }
+  };
+  function envelope(discipline, payload, startedAt) {
+    return {
+      ok: true,
+      discipline,
+      engineVersion: "0.1.0+229623d57bea",
+      schemaVersion: 1,
+      elapsedMs: Date.now() - startedAt,
+      payload
+    };
+  }
+  function failure(error) {
+    var _a, _b;
+    const err = error;
+    return {
+      ok: false,
+      error: {
+        code: (_a = err == null ? void 0 : err.code) != null ? _a : "ENGINE_EXCEPTION",
+        message: (_b = err == null ? void 0 : err.message) != null ? _b : String(error)
+      }
+    };
+  }
+  function parseInput(inputJson) {
+    var _a;
+    try {
+      return JSON.parse(inputJson);
+    } catch (error) {
+      throw new RealInputError("INVALID_INPUT", `\u8F93\u5165\u4E0D\u662F\u5408\u6CD5 JSON\uFF1A${(_a = error == null ? void 0 : error.message) != null ? _a : error}`);
+    }
   }
 
   // tooling/scripts/android-engine/entries/ziwei.ts
@@ -43680,6 +43719,25 @@
         chart: projectZiweiChart(chartData),
         report: projectZiweiReport(report)
       };
+    }
+  });
+  exposeReal({
+    id: "ziwei",
+    chart(inputJson, referenceEpochMs) {
+      const startedAt = Date.now();
+      try {
+        const input = parseInput(inputJson);
+        const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(input);
+        const report = composeZiweiReport({
+          input,
+          chartData,
+          astrolabe,
+          referenceDate: new Date(referenceEpochMs)
+        });
+        return envelope("ziwei", { chart: chartData, report }, startedAt);
+      } catch (error) {
+        return failure(error);
+      }
     }
   });
 })();

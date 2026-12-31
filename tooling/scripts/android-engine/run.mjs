@@ -5,9 +5,11 @@
  * 1. 用 esbuild 把五个模块各打成一份 IIFE 脚本（不压缩 + 压缩各一份，记体积）
  * 2. 把脚本放进「只有纯 JS」的沙箱里跑：
  *    - 基线轮：只保留 ECMAScript 标准内建 + Intl + 必需垫片，跑全部样例并与黄金样例逐字段比对
+ *    - 真实入口轮：按生辰出盘（真实入口），投影后与黄金样例逐字段比对
  *    - 垫片探针：在基线之上逐项移除某个垫片，看谁报错 → 得出「缺哪些 API」的清单
  * 3. 记录首次加载耗时、单次排盘耗时（冷/热）
- * 4. 加 --write-assets 时，把五份非压缩 bundle 写进安卓 assets 目录（供安卓沙箱执行）
+ * 4. 校验安卓 assets 里的 bundle 与城市库和当前源码一致（不一致要 --write-assets 刷新）
+ * 5. 加 --write-assets 时，把五份非压缩 bundle 与城市库写进安卓 assets 目录
  *
  * 沙箱用 Node 的 `node:vm` 裸上下文：默认没有 process/require/Buffer，
  * 只保留 ECMAScript 标准内建 + Intl。Intl 按工单 02 的要求保留，但会单独做依赖探针。
@@ -21,13 +23,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { MODULES, bundleModule, resolveEphemeraWasm } from './bundle.mjs';
+import { AUXILIARY_ENTRIES, MODULES, bundleAuxiliary, bundleModule, cityLibraryPath, resolveEphemeraWasm } from './bundle.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '../../..');
 const OUT_DIR = path.join(REPO, '.scratch/android-app/spike/lib/out');
 const ASSETS_DIR = path.join(REPO, 'apps/android/app/src/main/assets');
 const SNAPSHOT_DIR = path.join(REPO, 'apps/web/src/__tests__/golden/snapshots');
+const CITY_ASSET_NAME = 'birthplaces.json';
 
 const argv = process.argv.slice(2);
 const writeAssets = argv.includes('--write-assets');
@@ -88,6 +91,36 @@ function findNonFinite(value, trail = '') {
     }
   }
   return null;
+}
+
+/**
+ * 真实入口的输入：黄金样例的输入。
+ * 星座要换成表单级输入（归一在 bundle 内做），并带上样例本来的时间精度。
+ */
+function realInputFor(modId, item) {
+  if (modId === 'compatibility') {
+    return { self: item.self, partner: item.partner };
+  }
+  if (modId === 'astrology') {
+    const profile = item.input;
+    return {
+      name: profile.name,
+      birthDate: profile.birthDate,
+      birthTime: profile.birthTime,
+      timeRange: profile.timeRange,
+      timePrecision: profile.timePrecision,
+      city: profile.city,
+      latitude: profile.latitude,
+      longitude: profile.longitude,
+      timezone: profile.timezone,
+    };
+  }
+  return item.input;
+}
+
+/** 这一条在首期真实入口的范围外吗（星座只有准确档） */
+function outOfRealEntryScope(modId, item) {
+  return modId === 'astrology' && item.input.timePrecision !== 'accurate';
 }
 
 /* ============================== 沙箱 ============================== */
@@ -180,6 +213,13 @@ function describeError(error) {
 
 fs.mkdirSync(OUT, { recursive: true });
 
+// 只给 Node 用的辅助脚本：投影函数 + 黄金样例输入
+const auxSources = [];
+for (const aux of AUXILIARY_ENTRIES) {
+  const bundled = await bundleAuxiliary(aux, { outDir: OUT });
+  auxSources.push({ id: aux.id, source: bundled.source });
+}
+
 const results = {
   generatedAt: new Date().toISOString(),
   node: process.version,
@@ -197,6 +237,7 @@ for (const mod of MODULES) {
   const record = {
     id: mod.id,
     label: mod.label,
+    engineVersion: plain.engineVersion,
     bytes: {
       plain: plain.bytes,
       plainGzip: zlib.gzipSync(source).length,
@@ -213,6 +254,7 @@ for (const mod of MODULES) {
     /** 打包产物里对 Intl 的引用次数（跨端一致性的硬依赖） */
     intlUsage: (source.match(/Intl\.[A-Za-z]+/g) || []).length,
     baseline: null,
+    real: null,
     probes: [],
   };
 
@@ -267,6 +309,81 @@ for (const mod of MODULES) {
     record.baseline = round;
   }
 
+  /* ---------- 真实入口轮：按生辰出盘，投影后与快照逐字段一致 ---------- */
+  {
+    const shims = shimsFor(mod.id);
+    const context = createSandbox({ shims });
+    const round = { name: '真实入口轮 · 按生辰出盘', ok: false, error: null, cases: [] };
+    try {
+      for (const aux of auxSources) vm.runInContext(aux.source, context);
+      vm.runInContext(source, context, { filename: `${mod.id}.js` });
+
+      const golden = vm.runInContext('globalThis.__golden', context);
+      const referenceEpochMs = golden.referenceEpochMs;
+      const items = golden[mod.id] ?? [];
+      round.referenceEpochMs = referenceEpochMs;
+
+      for (const item of items) {
+        const input = realInputFor(mod.id, item);
+        const expectSuccess = !outOfRealEntryScope(mod.id, item);
+        const inputJson = JSON.stringify(input);
+        let out;
+        try {
+          out = vm.runInContext(
+            `(function () {
+               var env = globalThis.__mingli.chart(${JSON.stringify(inputJson)}, ${referenceEpochMs});
+               var text = JSON.stringify(env);
+               return {
+                 text: text,
+                 ok: !!env.ok,
+                 error: env.error || null,
+                 projected: env.ok ? globalThis.__project.${mod.id}(env.payload) : null,
+               };
+             })()`,
+            context,
+          );
+        } catch (error) {
+          round.cases.push({
+            caseId: item.id,
+            ok: !expectSuccess,
+            error: String(error?.message ?? error),
+          });
+          continue;
+        }
+        if (expectSuccess) {
+          if (!out.ok) {
+            round.cases.push({ caseId: item.id, ok: false, error: out.error?.message ?? '未知错误' });
+            continue;
+          }
+          const expected = readSnapshot(`${mod.id}-${item.id}`);
+          const nonFinite = findNonFinite(out.projected);
+          const plainActual = JSON.parse(JSON.stringify(out.projected));
+          const d = diffPath(plainActual, expected);
+          round.cases.push({
+            caseId: item.id,
+            ok: !d && !nonFinite,
+            payloadBytes: out.text.length,
+            diff: d,
+            nonFinite,
+          });
+        } else {
+          // 范围外的档位：真实入口要明确拒绝，而不是悄悄当成准确档
+          round.cases.push({
+            caseId: item.id,
+            ok: !out.ok && out.error?.code === 'INVALID_INPUT',
+            error: out.error?.message ?? '',
+          });
+        }
+      }
+      const evaluated = round.cases.filter((c) => c.ok !== undefined);
+      round.evaluated = evaluated.length;
+      round.ok = evaluated.length > 0 && evaluated.every((c) => c.ok);
+    } catch (error) {
+      round.error = describeError(error);
+    }
+    record.real = round;
+  }
+
   /* ---------- 零垫片轮：什么都不给，看第一个撞上什么 ---------- */
   {
     // 星座必须同时给宿主注入 WASM 字节，否则「未注入字节」这个自定义错误
@@ -309,6 +426,12 @@ for (const mod of MODULES) {
     record.probes.push(probe);
   }
 
+  /* ---------- 入库 assets 与当前源码是否一致 ---------- */
+  const assetPath = path.join(ASSETS_DIR, `${mod.id}.iife.js`);
+  record.assetsInSync =
+    fs.existsSync(assetPath) &&
+    fs.readFileSync(assetPath).equals(fs.readFileSync(plain.outfile));
+
   results.modules.push(record);
 
   const r = record.baseline;
@@ -317,11 +440,18 @@ for (const mod of MODULES) {
     : r.error
       ? `❌ ${r.error.message.slice(0, 90)}`
       : `❌ ${r.cases.filter((c) => !c.ok).length} 个样例不一致`;
+  const real = record.real;
+  const realStatus = real.ok
+    ? `✅ 真实入口 ${real.evaluated}/${real.evaluated} 一致`
+    : real.error
+      ? `❌ ${real.error.message.slice(0, 90)}`
+      : `❌ ${real.cases.filter((c) => c.ok === false).length} 条不一致`;
   console.log(
     `${mod.label.padEnd(6)} ${String((record.bytes.plain / 1024).toFixed(0)).padStart(4)}K  ` +
       `gzip ${String((record.bytes.plainGzip / 1024).toFixed(0)).padStart(4)}K  ` +
-      `加载 ${String(r.loadMs ?? '-').padStart(8)}ms  ${status}`
+      `加载 ${String(r.loadMs ?? '-').padStart(8)}ms  ${status}  ${realStatus}`
   );
+  console.log(`       引擎版本 ${record.engineVersion}  assets ${record.assetsInSync ? '一致' : '过期（跑 --write-assets 刷新）'}`);
   const needed = record.probes.filter((p) => p.needed);
   console.log(
     `       必需垫片：${needed.length ? needed.map((p) => p.removed).join(', ') : '（无，只需标准内建 + Intl）'}`
@@ -334,6 +464,16 @@ for (const mod of MODULES) {
   }
 }
 
+/* ---------- 出生城市库：assets 与源文件是否一致 ---------- */
+const cityAssetPath = path.join(ASSETS_DIR, CITY_ASSET_NAME);
+const citySourcePath = cityLibraryPath();
+const cityInSync =
+  fs.existsSync(cityAssetPath) &&
+  fs.readFileSync(cityAssetPath).equals(fs.readFileSync(citySourcePath));
+console.log(
+  `城市库 assets ${cityInSync ? '一致' : '过期（跑 --write-assets 刷新）'}（${(fs.statSync(citySourcePath).size / 1024).toFixed(0)}K）`,
+);
+
 /* ---------- 写回安卓 assets（显式要求才做） ---------- */
 if (writeAssets) {
   fs.mkdirSync(ASSETS_DIR, { recursive: true });
@@ -343,6 +483,8 @@ if (writeAssets) {
     fs.copyFileSync(src, dest);
     console.log(`已写入安卓 assets：${path.relative(REPO, dest)}（${fs.statSync(dest).size} 字节）`);
   }
+  fs.copyFileSync(citySourcePath, cityAssetPath);
+  console.log(`已写入安卓 assets：${path.relative(REPO, cityAssetPath)}（${fs.statSync(cityAssetPath).size} 字节）`);
 }
 
 const outFile = path.join(OUT, 'report.json');
@@ -350,8 +492,21 @@ fs.writeFileSync(outFile, `${JSON.stringify(results, null, 2)}\n`, 'utf8');
 console.log(`\n报告已写入 ${path.relative(REPO, outFile)}`);
 
 const failed = results.modules.filter((m) => !m.baseline?.ok);
+const failedReal = results.modules.filter((m) => !m.real?.ok);
+const staleAssets = results.modules.filter((m) => !m.assetsInSync);
 if (failed.length) {
   console.error(`\n❌ ${failed.length} 个模块与黄金样例不一致：${failed.map((m) => m.id).join(', ')}`);
+}
+if (failedReal.length) {
+  console.error(`\n❌ ${failedReal.length} 个模块的真实入口与黄金样例不一致：${failedReal.map((m) => m.id).join(', ')}`);
+}
+if (staleAssets.length) {
+  console.error(`\n❌ 入库 assets 已过期：${staleAssets.map((m) => m.id).join(', ')}（跑 node tooling/scripts/android-engine/run.mjs --write-assets 刷新）`);
+}
+if (!cityInSync) {
+  console.error(`\n❌ 入库的城市库已过期（跑 node tooling/scripts/android-engine/run.mjs --write-assets 刷新）`);
+}
+if (failed.length || failedReal.length || staleAssets.length || !cityInSync) {
   process.exit(1);
 }
-console.log('✅ 五个模块全部与黄金样例逐字段一致');
+console.log('✅ 五个模块全部与黄金样例逐字段一致（验证入口与真实入口）');

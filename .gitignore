@@ -40,6 +40,9 @@ yarn-error.log*
 *.db
 *.db-journal
 
+# SQLDelight 的库结构文件要入库：迁移校验（verify…Migration）拿它当基线
+!apps/android/app/src/main/sqldelight/databases/*.db
+
 # Uploads & local docs test storage
 apps/web/public/feedback-attachments/docs/
 

@@ -142,11 +142,11 @@ class ProbeActivity : Activity() {
                     continue
                 }
 
-                val caseIds = runner.listCaseIds()
+                val caseIds = runner.listCaseIds(assetName)
                 appendLine("样例：${caseIds.size} 个")
                 var matched = 0
                 for (caseId in caseIds) {
-                    val outcome = runner.runCase(caseId)
+                    val outcome = runner.runCase(assetName, caseId)
                     if (!outcome.ok) {
                         appendLine("  ✘ $caseId → ${outcome.payload}")
                         continue

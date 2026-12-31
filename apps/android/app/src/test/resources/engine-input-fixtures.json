@@ -1,0 +1,654 @@
+{
+  "bazi": [
+    {
+      "id": "lichun-before",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 2000,
+          "month": 2,
+          "day": 4
+        },
+        "birthTime": {
+          "hour": "20",
+          "minute": "38"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "lichun-after",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 2000,
+          "month": 2,
+          "day": 4
+        },
+        "birthTime": {
+          "hour": "20",
+          "minute": "45"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "zi-late",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "23",
+          "minute": "30"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "zi-early",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 16
+        },
+        "birthTime": {
+          "hour": "00",
+          "minute": "30"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "dst-1988-auto",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1988,
+          "month": 7,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "10",
+          "minute": "00"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "dst-1988-standard",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1988,
+          "month": 7,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "10",
+          "minute": "00",
+          "isStandardTime": true
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "leap-month",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "lunar",
+        "birthDate": {
+          "year": 2023,
+          "month": 2,
+          "day": 10,
+          "isLeapMonth": true
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "上海市上海城区嘉定区",
+          "lat": 31.375869,
+          "lon": 121.265374,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "true-solar-on",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "新疆维吾尔自治区乌鲁木齐市天山区",
+          "lat": 43.794399,
+          "lon": 87.631676,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "true-solar-off",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "未选择城市",
+          "lat": null,
+          "lon": null
+        }
+      }
+    },
+    {
+      "id": "shanghai-1990",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1990,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "上海市上海城区嘉定区",
+          "lat": 31.375869,
+          "lon": 121.265374,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "hongkong",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1990,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "香港特别行政区中西区",
+          "lat": 22.281981,
+          "lon": 114.154373,
+          "timezone": "Asia/Hong_Kong"
+        }
+      }
+    }
+  ],
+  "ziwei": [
+    {
+      "id": "zi-late",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "23",
+          "minute": "30"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "zi-early",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 16
+        },
+        "birthTime": {
+          "hour": "00",
+          "minute": "30"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "leap-month",
+      "input": {
+        "name": "样例",
+        "gender": "female",
+        "calendarType": "lunar",
+        "birthDate": {
+          "year": 2023,
+          "month": 2,
+          "day": 10,
+          "isLeapMonth": true
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "上海市上海城区嘉定区",
+          "lat": 31.375869,
+          "lon": 121.265374,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "dst-1988",
+      "input": {
+        "name": "样例",
+        "gender": "female",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1988,
+          "month": 7,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "10",
+          "minute": "00"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "true-solar-urumqi",
+      "input": {
+        "name": "样例",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "新疆维吾尔自治区乌鲁木齐市天山区",
+          "lat": 43.794399,
+          "lon": 87.631676,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    }
+  ],
+  "qimen": [
+    {
+      "id": "dst-1988-chaibu",
+      "input": {
+        "datetime": "1988-07-15 10:00",
+        "longitude": 116.41649,
+        "timezone": "Asia/Shanghai",
+        "juMethod": "chaibu",
+        "category": "career",
+        "outputLength": "detailed"
+      }
+    },
+    {
+      "id": "dst-1988-standard",
+      "input": {
+        "datetime": "1988-07-15 10:00",
+        "longitude": 116.41649,
+        "timezone": "Asia/Shanghai",
+        "isStandardTime": true,
+        "juMethod": "chaibu",
+        "category": "career",
+        "outputLength": "detailed"
+      }
+    },
+    {
+      "id": "zi-late-chaibu",
+      "input": {
+        "datetime": "1995-05-15 23:30",
+        "longitude": 121.265374,
+        "timezone": "Asia/Shanghai",
+        "juMethod": "chaibu",
+        "category": "wealth",
+        "outputLength": "detailed"
+      }
+    },
+    {
+      "id": "lichun-after-zhirun",
+      "input": {
+        "datetime": "2000-02-04 20:45",
+        "longitude": 103.923566,
+        "timezone": "Asia/Shanghai",
+        "juMethod": "zhirun",
+        "category": "decision",
+        "outputLength": "detailed"
+      }
+    },
+    {
+      "id": "lichun-after-maoshan",
+      "input": {
+        "datetime": "2000-02-04 20:45",
+        "longitude": 103.923566,
+        "timezone": "Asia/Shanghai",
+        "juMethod": "maoshan",
+        "category": "decision",
+        "outputLength": "detailed"
+      }
+    },
+    {
+      "id": "urumqi-chaibu",
+      "input": {
+        "datetime": "1995-05-15 12:00",
+        "longitude": 87.631676,
+        "timezone": "Asia/Shanghai",
+        "juMethod": "chaibu",
+        "category": "love",
+        "outputLength": "brief"
+      }
+    }
+  ],
+  "astrology": [
+    {
+      "id": "accurate-shanghai",
+      "input": {
+        "name": null,
+        "birthTime": {
+          "hour": 14,
+          "minute": 30
+        },
+        "timeRange": null,
+        "timePrecision": "accurate",
+        "city": "上海市上海城区嘉定区",
+        "latitude": 31.375869,
+        "longitude": 121.265374,
+        "timezone": "Asia/Shanghai",
+        "utcOffsetMinutes": 480,
+        "localTimeDisambiguation": null,
+        "tzdbVersion": "golden-fixed",
+        "birthDate": {
+          "year": 1995,
+          "month": 10,
+          "day": 8
+        }
+      }
+    },
+    {
+      "id": "approximate-shanghai",
+      "input": {
+        "name": null,
+        "birthTime": null,
+        "timeRange": {
+          "localStart": "1995-10-08T13:00:00+08:00",
+          "localEnd": "1995-10-08T16:00:00+08:00",
+          "timezone": "Asia/Shanghai"
+        },
+        "timePrecision": "approximate",
+        "city": "上海市上海城区嘉定区",
+        "latitude": 31.375869,
+        "longitude": 121.265374,
+        "timezone": "Asia/Shanghai",
+        "utcOffsetMinutes": 480,
+        "localTimeDisambiguation": null,
+        "tzdbVersion": "golden-fixed",
+        "birthDate": {
+          "year": 1995,
+          "month": 10,
+          "day": 8
+        }
+      }
+    },
+    {
+      "id": "unknown-shanghai",
+      "input": {
+        "name": null,
+        "birthTime": null,
+        "timeRange": null,
+        "timePrecision": "unknown",
+        "city": "上海市上海城区嘉定区",
+        "latitude": 31.375869,
+        "longitude": 121.265374,
+        "timezone": "Asia/Shanghai",
+        "utcOffsetMinutes": null,
+        "localTimeDisambiguation": null,
+        "tzdbVersion": "golden-fixed",
+        "birthDate": {
+          "year": 1995,
+          "month": 10,
+          "day": 10
+        }
+      }
+    },
+    {
+      "id": "dst-1988-shanghai",
+      "input": {
+        "name": null,
+        "birthTime": {
+          "hour": 10,
+          "minute": 0
+        },
+        "timeRange": null,
+        "timePrecision": "accurate",
+        "city": "上海市上海城区嘉定区",
+        "latitude": 31.375869,
+        "longitude": 121.265374,
+        "timezone": "Asia/Shanghai",
+        "utcOffsetMinutes": 540,
+        "localTimeDisambiguation": null,
+        "tzdbVersion": "golden-fixed",
+        "birthDate": {
+          "year": 1988,
+          "month": 7,
+          "day": 15
+        }
+      }
+    },
+    {
+      "id": "accurate-hongkong",
+      "input": {
+        "name": null,
+        "birthTime": {
+          "hour": 12,
+          "minute": 0
+        },
+        "timeRange": null,
+        "timePrecision": "accurate",
+        "city": "香港特别行政区中西区",
+        "latitude": 22.281981,
+        "longitude": 114.154373,
+        "timezone": "Asia/Hong_Kong",
+        "utcOffsetMinutes": 480,
+        "localTimeDisambiguation": null,
+        "tzdbVersion": "golden-fixed",
+        "birthDate": {
+          "year": 1990,
+          "month": 5,
+          "day": 15
+        }
+      }
+    }
+  ],
+  "compatibility": [
+    {
+      "id": "late-zi-x-dst",
+      "self": {
+        "name": "我方",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "23",
+          "minute": "30"
+        },
+        "location": {
+          "name": "北京市北京城区东城区",
+          "lat": 39.928341,
+          "lon": 116.41649,
+          "timezone": "Asia/Shanghai"
+        }
+      },
+      "partner": {
+        "name": "对方",
+        "gender": "female",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1988,
+          "month": 7,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "10",
+          "minute": "00"
+        },
+        "location": {
+          "name": "上海市上海城区嘉定区",
+          "lat": 31.375869,
+          "lon": 121.265374,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    },
+    {
+      "id": "leap-x-true-solar",
+      "self": {
+        "name": "我方",
+        "gender": "female",
+        "calendarType": "lunar",
+        "birthDate": {
+          "year": 2023,
+          "month": 2,
+          "day": 10,
+          "isLeapMonth": true
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "上海市上海城区嘉定区",
+          "lat": 31.375869,
+          "lon": 121.265374,
+          "timezone": "Asia/Shanghai"
+        }
+      },
+      "partner": {
+        "name": "对方",
+        "gender": "male",
+        "calendarType": "solar",
+        "birthDate": {
+          "year": 1995,
+          "month": 5,
+          "day": 15
+        },
+        "birthTime": {
+          "hour": "12",
+          "minute": "00"
+        },
+        "location": {
+          "name": "新疆维吾尔自治区乌鲁木齐市天山区",
+          "lat": 43.794399,
+          "lon": 87.631676,
+          "timezone": "Asia/Shanghai"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+-- 命理档案（术语表「命理档案」）：一次排盘的结果快照 + 输入快照。
+--
+-- id 稳定（UUID v4）；schemaVersion 是引擎结果的结构版本（信封里的 schemaVersion），
+-- engineVersion 是算出这份结果的引擎版本；referenceEpochMs 是排盘那一刻的参照时刻。
+CREATE TABLE destinyRecord (
+  id TEXT NOT NULL PRIMARY KEY,
+  discipline TEXT NOT NULL,
+  recordType TEXT NOT NULL,
+  schemaVersion INTEGER NOT NULL,
+  engineVersion TEXT NOT NULL,
+  referenceEpochMs INTEGER NOT NULL,
+  elapsedMs INTEGER NOT NULL,
+  inputJson TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  createdAt INTEGER NOT NULL
+);
+
+selectAll:
+SELECT * FROM destinyRecord ORDER BY createdAt DESC;
+
+selectById:
+SELECT * FROM destinyRecord WHERE id = ?;
+
+selectCount:
+SELECT count(*) FROM destinyRecord;
+
+insert:
+INSERT INTO destinyRecord (id, discipline, recordType, schemaVersion, engineVersion, referenceEpochMs, elapsedMs, inputJson, payload, summary, createdAt)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

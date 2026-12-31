@@ -63,13 +63,10 @@ object SandboxProbe {
             )
         }
 
-        // isFeatureSupported 是实例方法，不是静态方法 —— 必须先有沙箱实例
-        val sandbox = createSandbox(context)
-        val features = try {
-            FEATURES.associateWith { sandbox.isFeatureSupported(it) }
-        } finally {
-            sandbox.close()
-        }
+        // isFeatureSupported 是实例方法，不是静态方法 —— 必须先有沙箱实例。
+        // 沙箱是进程内单例（见 SandboxHolder）：这里不能关，引擎可能正用着它。
+        val sandbox = SandboxHolder.acquire(context)
+        val features = FEATURES.associateWith { sandbox.isFeatureSupported(it) }
 
         return SandboxCapabilities(
             supported = true,

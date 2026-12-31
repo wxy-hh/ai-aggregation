@@ -1,4 +1,8 @@
 (() => {
+  var __defProp = Object.defineProperty;
+  var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+
   // packages/destiny-engine/src/astrology/chart-facts.ts
   var ORB_TABLE = {
     conjunction: 8,
@@ -4064,12 +4068,51 @@
   function expose(module) {
     globalThis.__spike = module;
   }
+  function exposeReal(module) {
+    globalThis.__mingli = module;
+  }
   function requireCase(cases, caseId) {
     const found = cases.find((c) => c.id === caseId);
     if (!found) {
       throw new Error(`\u672A\u77E5\u6837\u4F8B id\uFF1A${caseId}\uFF08\u53EF\u7528\uFF1A${cases.map((c) => c.id).join(", ")}\uFF09`);
     }
     return found;
+  }
+  var RealInputError = class extends Error {
+    constructor(code, message) {
+      super(message);
+      __publicField(this, "code");
+      this.code = code;
+    }
+  };
+  function envelope(discipline, payload, startedAt) {
+    return {
+      ok: true,
+      discipline,
+      engineVersion: "0.1.0+474aac03b652",
+      schemaVersion: 1,
+      elapsedMs: Date.now() - startedAt,
+      payload
+    };
+  }
+  function failure(error) {
+    var _a, _b;
+    const err = error;
+    return {
+      ok: false,
+      error: {
+        code: (_a = err == null ? void 0 : err.code) != null ? _a : "ENGINE_EXCEPTION",
+        message: (_b = err == null ? void 0 : err.message) != null ? _b : String(error)
+      }
+    };
+  }
+  function parseInput(inputJson) {
+    var _a;
+    try {
+      return JSON.parse(inputJson);
+    } catch (error) {
+      throw new RealInputError("INVALID_INPUT", `\u8F93\u5165\u4E0D\u662F\u5408\u6CD5 JSON\uFF1A${(_a = error == null ? void 0 : error.message) != null ? _a : error}`);
+    }
   }
 
   // tooling/scripts/android-engine/entries/astrology.ts
@@ -4087,4 +4130,55 @@
       };
     }
   });
+  exposeReal({
+    id: "astrology",
+    chart(inputJson, referenceEpochMs) {
+      const startedAt = Date.now();
+      try {
+        const form = parseInput(inputJson);
+        const profile = toBirthProfile(form);
+        const at = new Date(referenceEpochMs);
+        const facts = computeChartFactsAt(profile, at);
+        const analysis = analyzeChartFacts(facts);
+        const report = buildLocalAstrologyReport(facts, analysis, { at });
+        return envelope("astrology", { facts, analysis, report }, startedAt);
+      } catch (error) {
+        return failure(error);
+      }
+    }
+  });
+  function toBirthProfile(form) {
+    var _a;
+    if (form.timePrecision !== "accurate") {
+      throw new RealInputError("INVALID_INPUT", "\u9996\u671F\u53EA\u652F\u6301\u51C6\u786E\u6863\uFF08\u7CBE\u786E\u5230\u5206\u949F\uFF09");
+    }
+    const wall = {
+      year: form.birthDate.year,
+      month: form.birthDate.month,
+      day: form.birthDate.day,
+      hour: form.birthTime.hour,
+      minute: form.birthTime.minute
+    };
+    const resolved = resolveLocalWallTime(wall, form.timezone, { disambiguation: "first" });
+    if (resolved.nonexistent) {
+      throw new RealInputError(
+        "INVALID_INPUT",
+        "\u8BE5\u51FA\u751F\u65F6\u95F4\u56E0\u590F\u4EE4\u65F6\u62E8\u5FEB\u800C\u4E0D\u5B58\u5728\uFF0C\u8BF7\u6838\u5BF9\u6216\u6539\u9009\u5176\u4ED6\u65F6\u95F4"
+      );
+    }
+    return {
+      name: (_a = form.name) != null ? _a : null,
+      birthDate: form.birthDate,
+      birthTime: form.birthTime,
+      timeRange: null,
+      timePrecision: "accurate",
+      city: form.city,
+      latitude: form.latitude,
+      longitude: form.longitude,
+      timezone: form.timezone,
+      utcOffsetMinutes: resolved.offsetMinutes,
+      localTimeDisambiguation: resolved.ambiguous ? "first" : null,
+      tzdbVersion: "android-intl"
+    };
+  }
 })();

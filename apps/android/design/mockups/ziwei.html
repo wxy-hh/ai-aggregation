@@ -1,0 +1,1343 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>紫微盘样稿 · 深空鎏金</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+.t-night{
+  --bg:#07080d; --bg2:#0c0e16; --bg3:#10131c;
+  --panel:rgba(12,17,40,.86); --panel-line:rgba(231,200,115,.18);
+  --palace:rgba(18,24,48,.92); --palace-line:rgba(255,255,255,.10);
+  --center:rgba(13,19,48,.97); --center-line:rgba(231,200,115,.26);
+  --t1:#ede7da; --t2:#c9c4d8; --t3:#8b87a0;
+  --gold:#e7c873; --gold-text:#e7c873; --violet:#a78bfa;
+  --dot-self:#e7c873; --dot-family:#fda4af; --dot-career:#7dd3fc; --dot-spirit:#6ee7b7;
+  --line:rgba(255,255,255,.10); --shadow:0 10px 28px -12px rgba(0,0,0,.85);
+  --surface-1:rgba(166,174,210,.09); --surface-2:rgba(166,174,210,.16);
+  --el-metal:#f5b85c; --el-wood:#34d399; --el-water:#7dd3fc; --el-fire:#fb7185; --el-earth:#a8988c;
+  --god-self:#a6aed2; --god-expr:#e7c873; --god-wealth:#34d399; --god-order:#7dd3fc; --god-res:#a78bfa;
+  --lu:#6ee7b7; --quan:#e7c873; --ke:#7dd3fc; --ji:#fda4af; --lv-good:#5eead4;
+  --lu-bg:#6ee7b7; --quan-bg:#e7c873; --ke-bg:#7dd3fc; --ji-bg:#fda4af; --good-bg:#5eead4;
+  --lu-ink:#04241a; --quan-ink:#2b1d00; --ke-ink:#04202e; --ji-ink:#2d0508; --good-ink:#04241a;
+  --trine:rgba(231,200,115,.26);}
+.t-day{
+  --bg:#f7f3ea; --bg2:#efe8da; --bg3:#fbf8f2;
+  --panel:rgba(255,255,255,.82); --panel-line:rgba(120,95,27,.26);
+  --palace:rgba(255,255,255,.95); --palace-line:rgba(15,23,42,.14);
+  --center:rgba(255,255,255,.98); --center-line:rgba(120,95,27,.34);
+  --t1:#1e293b; --t2:#475569; --t3:#64748b;
+  --gold:#a07d2e; --gold-text:#8a6a1f; --violet:#6d28d9;
+  --dot-self:#a07d2e; --dot-family:#e11d48; --dot-career:#0284c7; --dot-spirit:#059669;
+  --line:rgba(15,23,42,.11); --shadow:0 6px 18px -8px rgba(15,23,42,.18);
+  --surface-1:rgba(100,116,139,.09); --surface-2:rgba(100,116,139,.15);
+  --el-metal:#b45309; --el-wood:#047857; --el-water:#1d4ed8; --el-fire:#be123c; --el-earth:#57534e;
+  --god-self:#64748b; --god-expr:#8a6a1f; --god-wealth:#047857; --god-order:#1d4ed8; --god-res:#6d28d9;
+  --lu:#047051; --quan:#8a6a1f; --ke:#0369a1; --ji:#be123c; --lv-good:#0e6e66;
+  --lu-bg:#d9f5e8; --quan-bg:#fdf0d0; --ke-bg:#d8eefb; --ji-bg:#fce1e6; --good-bg:#d5f3ef;
+  --lu-ink:#047051; --quan-ink:#6b5315; --ke-ink:#0369a1; --ji-ink:#be123c; --good-ink:#0e6e66;
+  --trine:rgba(160,125,46,.36);}
+*{box-sizing:border-box;margin:0;padding:0}
+html{ -webkit-text-size-adjust:100% }
+body{ font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif; }
+.phone{ width:360px; height:760px; border-radius:34px; position:relative; overflow:hidden;
+  background:var(--bg); border:1px solid var(--line); box-shadow:var(--shadow); color:var(--t1); }
+.screen{ position:absolute; inset:0; display:flex; flex-direction:column; overflow:hidden; }
+.scroll{ flex:1; overflow-y:auto; scrollbar-width:none; }
+.scroll::-webkit-scrollbar{ display:none }
+
+/* 顶栏 */
+.appbar{ display:flex; align-items:center; justify-content:space-between; padding:14px 16px 10px; }
+.ab-title{ font-size:19px; font-weight:700; letter-spacing:-.01em; }
+.ab-sub{ font-size:11px; color:var(--t3); margin-top:3px; }
+.ab-chip{ font-size:11px; padding:4px 10px; border-radius:999px; border:1px solid var(--panel-line); color:var(--gold-text); background:var(--panel); }
+.meta-strip{ display:flex; gap:6px; padding:0 16px 10px; flex-wrap:wrap; }
+.meta-strip span{ font-size:10px; padding:3px 8px; border-radius:999px; background:var(--panel); border:1px solid var(--line); color:var(--t2); }
+
+/* 卡片 */
+.card{ margin:10px 12px; padding:14px; border-radius:20px; background:var(--panel); border:1px solid var(--panel-line); }
+.card-title{ font-size:15px; font-weight:700; display:flex; align-items:baseline; gap:8px; }
+.card-note{ font-size:10px; font-weight:400; color:var(--t3); margin-left:auto; }
+.card-text{ font-size:12.5px; line-height:1.7; color:var(--t2); margin-top:8px; }
+.card-text-dim{ color:var(--t3); }
+.tone-headline{ font-size:17px; font-weight:700; color:var(--gold-text); margin-top:8px; line-height:1.5; }
+.chip-row{ display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; align-items:center; }
+.chip-k{ font-size:10px; color:var(--t3); margin-right:2px; }
+.tag{ font-size:11px; padding:4px 9px; border-radius:999px; border:1px solid var(--line); color:var(--t2); background:var(--surface-1); }
+.tag-good{ color:var(--lu); border-color:color-mix(in srgb,var(--lu) 42%,transparent); }
+.tag-pattern{ border-style:dashed; color:var(--t2); }
+
+/* 四化与档位 chip：夜幕=实心底+深字；白昼=亮底+描边+深字（对比度达标） */
+.sh-chip{ display:inline-flex; align-items:center; gap:3px; font-family:"Songti SC","Noto Serif SC",serif;
+  font-size:10.5px; color:var(--t2); border:1px solid var(--line); border-radius:6px; padding:2px 5px; }
+.sh-chip i{ font-style:normal; font-size:9px; line-height:1; padding:2px 3px; border-radius:3px; }
+.sh-chip em{ font-style:normal; font-size:9px; color:var(--t3); }
+.shi-lu i{ background:var(--lu-bg); color:var(--lu-ink); border:1px solid color-mix(in srgb,var(--lu) 55%,transparent); }
+.shi-quan i{ background:var(--quan-bg); color:var(--quan-ink); border:1px solid color-mix(in srgb,var(--quan) 55%,transparent); }
+.shi-ke i{ background:var(--ke-bg); color:var(--ke-ink); border:1px solid color-mix(in srgb,var(--ke) 55%,transparent); }
+.shi-ji i{ background:var(--ji-bg); color:var(--ji-ink); border:1px solid color-mix(in srgb,var(--ji) 55%,transparent); }
+
+/* ── 紫微盘面 ── */
+.chart{ position:relative; margin:0 8px; }
+.chart-full{ display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:repeat(4,96px); gap:3px; }
+.trine-svg{ position:absolute; inset:0; pointer-events:none; z-index:3; }
+.trine-svg line{ stroke:var(--trine); stroke-width:1; }
+.pc{ position:relative; z-index:1; border-radius:10px; background:var(--palace); border:1px solid var(--palace-line);
+  padding:4px 5px; overflow:hidden; display:flex; flex-direction:column; }
+.pc-ming{ border-color:color-mix(in srgb,var(--gold) 58%,transparent); box-shadow:0 0 0 1px color-mix(in srgb,var(--gold) 24%,transparent), 0 0 14px color-mix(in srgb,var(--gold) 16%,transparent); }
+.pc-related{ border-color:color-mix(in srgb,var(--gold) 45%,transparent); }
+.pc-active{ border-color:var(--violet); box-shadow:0 0 0 1px color-mix(in srgb,var(--violet) 42%,transparent), 0 0 16px color-mix(in srgb,var(--violet) 26%,transparent); z-index:2; }
+.pc-top{ display:flex; align-items:center; gap:3px; white-space:nowrap; }
+.pc-stem{ font-size:10px; font-weight:700; color:var(--c); }
+.pc-name{ font-family:"Songti SC","Noto Serif SC",serif; font-size:11.5px; font-weight:700; color:var(--t1); position:relative; padding-left:6px; }
+.pc-ming .pc-name{ color:var(--gold-text); }
+.pc-name::before{ content:''; position:absolute; left:0; top:50%; transform:translateY(-50%); width:4px; height:4px; border-radius:999px; background:var(--dot); }
+.pc-age{ margin-left:auto; font-size:9px; color:var(--t3); font-variant-numeric:tabular-nums; }
+.pg{ font-style:normal; font-size:8px; line-height:1; padding:2px 2px; border-radius:3px; flex:0 0 auto; }
+.pg-shen{ color:var(--gold-text); border:1px solid color-mix(in srgb,var(--gold) 45%,transparent); }
+.pg-laiyin{ color:var(--violet); border:1px solid color-mix(in srgb,var(--violet) 45%,transparent); }
+.pc-body{ margin-top:3px; display:flex; flex-direction:column; gap:2px; overflow:hidden; }
+.st-row{ display:flex; flex-wrap:wrap; align-items:baseline; gap:1px 4px; line-height:1.25; }
+.st{ font-family:"Songti SC","Noto Serif SC",serif; font-size:10.5px; color:var(--c,var(--t1)); white-space:nowrap; }
+.st-major{ font-size:11px; font-weight:700; }
+.st-minor{ font-size:10px; }
+.st-adj{ font-size:10px; color:var(--t3); font-family:-apple-system,"PingFang SC",sans-serif; }
+.st-empty{ color:var(--t3); font-size:10px; font-weight:400; }
+.st-more{ font-size:9.5px; color:var(--t3); font-family:-apple-system,"PingFang SC",sans-serif; }
+.bri{ font-style:normal; font-size:9px; color:var(--bc); margin-left:1px; }
+
+/* 中心盘仪 */
+.chart-center{ z-index:4; margin:3px; border-radius:10px; background:var(--center); border:1px solid var(--center-line);
+  padding:8px 9px; display:flex; flex-direction:column; gap:5px; justify-content:center; }
+.cc-row{ display:flex; align-items:center; gap:5px; }
+.cc-k{ font-size:10px; color:var(--t3); }
+.cc-v{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; font-weight:700; color:var(--gold-text); margin-right:8px; }
+.cc-div{ height:1px; background:var(--panel-line); margin:2px 0; }
+.cc-sh{ font-size:10px; color:var(--t3); }
+.cc-sihua{ display:grid; grid-template-columns:1fr 1fr; gap:4px; }
+
+/* 方向二：主盘 */
+.sihua-bar{ display:flex; align-items:center; gap:5px; padding:0 4px 6px; flex-wrap:wrap; }
+.sihua-k{ font-size:10px; color:var(--t3); }
+.big-grid{ display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:0 0 4px; }
+.big-palace{ border-radius:14px; background:var(--palace); border:1px solid var(--palace-line); padding:9px 10px; min-height:104px; display:flex; flex-direction:column; }
+.bp-top{ display:flex; align-items:center; gap:5px; margin-bottom:6px; }
+.bp-name{ font-family:"Songti SC","Noto Serif SC",serif; font-size:14px; font-weight:700; color:var(--gold-text); }
+.bp-branch{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; color:var(--t2); }
+.bp-age{ margin-left:auto; font-size:10px; color:var(--t3); }
+.big-palace .st{ font-size:12px; } .big-palace .st-major{ font-size:13px; } .big-palace .st-minor{ font-size:11px; } .big-palace .st-adj{ font-size:10.5px; }
+.bp-foot{ margin-top:auto; padding-top:7px; font-size:10px; color:var(--t3); }
+.strip-head{ display:flex; align-items:baseline; gap:8px; padding:10px 14px 6px; font-size:11px; color:var(--t2); }
+.strip-hint{ margin-left:auto; font-size:10px; color:var(--t3); }
+.strip{ display:flex; gap:6px; overflow-x:auto; padding:0 12px 4px; scrollbar-width:none; }
+.strip::-webkit-scrollbar{ display:none }
+.strip-palace{ flex:0 0 96px; border-radius:12px; background:var(--palace); border:1px solid var(--palace-line); padding:8px; }
+.sp-top{ display:flex; align-items:baseline; gap:4px; }
+.sp-name{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; font-weight:700; }
+.sp-branch{ font-size:10px; color:var(--t3); }
+.sp-stars{ font-family:"Songti SC","Noto Serif SC",serif; font-size:10.5px; color:var(--gold-text); margin-top:4px; line-height:1.35; }
+.sp-minor{ font-size:10px; color:var(--t2); margin-top:2px; line-height:1.35; }
+.sp-foot{ display:flex; align-items:center; gap:4px; margin-top:5px; }
+.sp-age{ font-size:9.5px; color:var(--t3); margin-right:auto; }
+.sp-sh{ padding:1px 3px; }
+.sp-sh i{ font-size:8.5px; padding:1px 2px; }
+
+/* 详情抽屉 */
+.scrim{ position:absolute; inset:0; z-index:5; background:rgba(4,6,14,.58); }
+.sheet{ position:absolute; left:0; right:0; bottom:0; z-index:6; background:var(--bg2);
+  border-top:1px solid var(--panel-line); border-radius:20px 20px 0 0; padding:8px 16px 18px; box-shadow:0 -12px 30px -12px rgba(0,0,0,.7); }
+.sheet-grab{ width:36px; height:4px; border-radius:999px; background:var(--surface-2); margin:0 auto 10px; }
+.sheet-head{ display:flex; align-items:baseline; gap:8px; }
+.sheet-name{ font-family:"Songti SC","Noto Serif SC",serif; font-size:16px; font-weight:700; color:var(--gold-text); }
+.sheet-branch{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; color:var(--t2); }
+.sheet-meta{ margin-left:auto; font-size:10px; color:var(--t3); }
+.sheet-group{ display:flex; gap:8px; margin-top:9px; align-items:flex-start; }
+.sheet-gk{ flex:0 0 30px; font-size:10.5px; color:var(--t3); padding-top:2px; }
+.sheet-gv{ display:flex; flex-wrap:wrap; gap:4px 7px; }
+.sheet-gv .st{ font-size:12px; }
+.sheet-text{ font-size:12px; line-height:1.7; color:var(--t2); margin-top:11px; padding-top:11px; border-top:1px solid var(--line); }
+
+/* ── 八字 ── */
+.card-pillars{ padding:12px 10px; }
+.pillars{ display:grid; grid-template-columns:repeat(4,1fr); }
+.pillar{ text-align:center; padding:6px 2px; border-radius:12px; }
+.pillar.is-day{ background:color-mix(in srgb,var(--gold) 10%,transparent); border:1px solid color-mix(in srgb,var(--gold) 35%,transparent); }
+.pl-label{ font-size:10.5px; color:var(--t3); }
+.pl-god{ font-size:11px; color:var(--t2); margin:2px 0 1px; }
+.pl-stem{ font-family:"Songti SC","Noto Serif SC",serif; font-size:30px; font-weight:700; color:var(--c); line-height:1.15; }
+.pl-branch{ font-family:"Songti SC","Noto Serif SC",serif; font-size:26px; font-weight:700; color:var(--c); line-height:1.2; }
+.pl-hidden{ margin-top:4px; display:flex; justify-content:center; gap:3px; font-family:"Songti SC","Noto Serif SC",serif; font-size:10.5px; }
+.hd{ color:var(--c); } .hd-main{ font-weight:700; } .hd-middle{ opacity:.72; } .hd-residual{ opacity:.5; }
+.pl-sound{ font-size:9.5px; color:var(--t3); margin-top:3px; }
+.bars{ margin-top:10px; display:flex; flex-direction:column; gap:7px; }
+.bar-row{ display:flex; align-items:center; gap:8px; }
+.bar-k{ flex:0 0 30px; font-family:"Songti SC","Noto Serif SC",serif; font-size:12.5px; font-weight:700; color:var(--c); white-space:nowrap; }
+.bar-track{ flex:1; height:7px; border-radius:999px; background:var(--surface-2); position:relative; }
+.bar-fill{ display:block; height:100%; border-radius:999px; background:var(--c); }
+.bar-ref{ position:absolute; top:-2px; bottom:-2px; width:1px; background:var(--t3); opacity:.7; }
+.bar-v{ flex:0 0 32px; text-align:right; font-size:11px; color:var(--t2); font-variant-numeric:tabular-nums; }
+.df-strip{ display:flex; gap:6px; overflow-x:auto; margin-top:10px; scrollbar-width:none; }
+.df-strip::-webkit-scrollbar{ display:none }
+.df-item{ flex:0 0 52px; border-radius:12px; background:var(--palace); border:1px solid var(--palace-line); padding:7px 2px; text-align:center; }
+.df-item.is-active{ border-color:color-mix(in srgb,var(--gold) 55%,transparent); background:color-mix(in srgb,var(--gold) 8%,var(--palace)); }
+.df-age{ font-size:9.5px; color:var(--t3); font-variant-numeric:tabular-nums; }
+.df-gz{ font-family:"Songti SC","Noto Serif SC",serif; font-size:15px; font-weight:700; margin:2px 0; }
+.df-year{ font-size:9.5px; color:var(--t3); font-variant-numeric:tabular-nums; }
+.dims{ margin-top:10px; display:flex; flex-direction:column; gap:9px; }
+.dim-row{ display:flex; align-items:baseline; gap:8px; }
+.dim-k{ flex:0 0 58px; font-size:12px; font-weight:600; white-space:nowrap; }
+.dim-lv{ flex:0 0 auto; min-width:40px; text-align:center; font-size:10px; padding:2px 7px; border-radius:999px; border:1px solid; }
+.lv-strong{ color:var(--lu-ink); background:var(--lu-bg); border-color:color-mix(in srgb,var(--lu) 55%,transparent); }
+.lv-good{ color:var(--good-ink); background:var(--good-bg); border-color:color-mix(in srgb,var(--lv-good) 55%,transparent); }
+.lv-steady{ color:var(--ke-ink); background:var(--ke-bg); border-color:color-mix(in srgb,var(--ke) 55%,transparent); }
+.lv-caution{ color:var(--quan-ink); background:var(--quan-bg); border-color:color-mix(in srgb,var(--quan) 55%,transparent); }
+.lv-weak{ color:var(--ji-ink); background:var(--ji-bg); border-color:color-mix(in srgb,var(--ji) 55%,transparent); }
+.dim-s{ flex:1; font-size:11px; color:var(--t3); line-height:1.5; }
+.home-ind{ position:absolute; bottom:6px; left:50%; transform:translateX(-50%); width:104px; height:4px; border-radius:999px; background:var(--surface-2); }
+
+body{ background:#101218; color:#e6e8ef; padding:26px 20px 60px; display:flex; flex-direction:column; align-items:center; gap:22px; }
+.page-note{ max-width:860px; font-size:13px; line-height:1.85; color:#a7adbe; }
+.page-note b{ color:#e6e8ef; }
+.page-note h2{ color:#e6e8ef; font-size:16px; margin:16px 0 6px; }
+.page-note ul{ padding-left:20px; }
+.dual{ display:flex; gap:22px; }
+.triple{ display:flex; gap:20px; }
+</style></head>
+<body>
+    <style>
+.rack{ display:flex; flex-wrap:wrap; justify-content:center; gap:22px; }
+.col{ display:flex; flex-direction:column; gap:8px; }
+.col-label{ font-size:12px; color:#8b93a6; }
+.board-hint{ margin:6px 14px 0; font-size:10px; color:var(--t3); text-align:center; }
+.sec{ margin:16px 16px 0; font-size:15px; font-weight:700; }
+.win{ margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
+.win-p{ font-size:12px; font-weight:700; color:var(--gold-text); }
+.win p{ margin-top:4px; font-size:12.5px; line-height:1.7; color:var(--t2); }
+.act,.win p.act{ margin-top:8px; font-size:12px; line-height:1.7; color:var(--lu); }
+.kv{ display:grid; grid-template-columns:auto 1fr; gap:6px 12px; margin-top:10px; font-size:12px; line-height:1.6; }
+.kv dt{ color:var(--t3); white-space:nowrap; }
+.kv dd{ color:var(--t1); }
+.dots,.nums{ margin-top:8px; padding-left:18px; font-size:12.5px; line-height:1.7; color:var(--t2); }
+.dots-warn li::marker{ color:var(--ji); }
+.nums li::marker{ color:var(--gold); }
+.pat{ color:var(--t1); font-size:13px; }
+
+/* ── 奇门 ── */
+.stance{ display:flex; align-items:center; gap:8px; margin:0 12px 8px; }
+.stance .dim-lv{ font-size:12px; padding:3px 10px; }
+.stance-text{ font-size:11px; line-height:1.5; color:var(--t2); }
+.qboard{ display:grid; grid-template-columns:repeat(3,1fr); grid-auto-rows:124px; gap:4px; margin:0 8px; }
+.qc{ border-radius:10px; background:var(--palace); border:1px solid var(--palace-line); padding:6px 7px; display:flex; flex-direction:column; }
+.qc.is-value{ border-color:color-mix(in srgb,var(--gold) 58%,transparent); box-shadow:0 0 12px color-mix(in srgb,var(--gold) 14%,transparent); }
+.qc.is-void{ border-style:dashed; border-color:color-mix(in srgb,var(--ji) 55%,transparent); }
+.qc.is-sel{ border-style:solid; border-color:var(--violet); box-shadow:0 0 0 1px color-mix(in srgb,var(--violet) 45%,transparent); }
+.qc-top{ display:flex; justify-content:space-between; align-items:baseline; white-space:nowrap; }
+.qc-god{ font-family:"Songti SC","Noto Serif SC",serif; font-size:11px; color:var(--t2); }
+.qc-name{ font-size:10px; color:var(--t3); }
+.qc-body{ flex:1; display:grid; grid-template-columns:1fr auto; grid-template-rows:1fr 1fr; align-items:center; margin-top:2px; }
+.qc-star{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; color:var(--t1); }
+.qc-door{ font-family:"Songti SC","Noto Serif SC",serif; font-size:16px; font-weight:700; }
+.qc-hs{ font-family:"Songti SC","Noto Serif SC",serif; font-size:24px; font-weight:700; color:var(--gold-text); text-align:right; }
+.qc-es{ font-family:"Songti SC","Noto Serif SC",serif; font-size:17px; font-weight:700; color:var(--t2); text-align:right; padding-right:3px; }
+.d-good,.d-bad,.d-mid{ font-style:normal; }
+.d-good{ color:var(--lu); } .d-bad{ color:var(--ji); } .d-mid{ color:var(--ke); }
+.qc-marks{ display:flex; gap:2px; min-height:16px; white-space:nowrap; }
+.mk{ font-style:normal; font-size:10px; line-height:14px; padding:0 2px; border-radius:4px; border:1px solid var(--line); color:var(--t2); }
+.mk-gold{ color:var(--gold-text); border-color:color-mix(in srgb,var(--gold) 45%,transparent); }
+.mk-rose{ color:var(--ji); border-color:color-mix(in srgb,var(--ji) 45%,transparent); }
+.mk-violet{ color:var(--violet); border-color:color-mix(in srgb,var(--violet) 45%,transparent); }
+.qc-center{ background:var(--center); border-color:var(--center-line); justify-content:center; align-items:center; gap:3px; }
+.qc-ju{ font-family:"Songti SC","Noto Serif SC",serif; font-size:15px; font-weight:700; color:var(--gold-text); white-space:nowrap; }
+.qc-kv{ font-size:10px; color:var(--t3); }
+.qc-kv b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; color:var(--t1); }
+.qc-qin{ font-size:10px; color:var(--t3); margin-top:2px; }
+.legend{ display:grid; grid-template-columns:auto 1fr; gap:8px 12px; margin-top:10px; font-size:11px; line-height:1.7; color:var(--t2); }
+.lg-k{ color:var(--t3); }
+
+/* ── 星座 ── */
+.headline{ margin:2px 16px 10px; font-size:17px; font-weight:700; line-height:1.5; color:var(--gold-text); }
+.three{ display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin:0 12px 10px; }
+.t3{ display:flex; flex-direction:column; align-items:center; gap:3px; padding:8px 4px; border-radius:14px; background:var(--panel); border:1px solid var(--panel-line); }
+.t3-k{ font-size:11px; font-weight:700; }
+.t3-k span{ margin-left:4px; font-size:10px; font-weight:400; color:var(--t3); }
+.t3-v{ font-family:"Songti SC","Noto Serif SC",serif; font-size:15px; font-weight:700; }
+.t3-d{ font-size:10px; color:var(--t3); font-variant-numeric:tabular-nums; }
+.wheel-wrap{ margin:0 8px; }
+.wheel{ display:block; width:100%; height:auto; }
+.wheel text{ text-anchor:middle; dominant-baseline:central; font-size:10px; fill:var(--t2); font-variant-numeric:tabular-nums; }
+.w-bg{ fill:var(--bg2); }
+.w-ring{ fill:none; stroke:var(--panel-line); }
+.w-wedge{ stroke:var(--panel-line); stroke-width:.5; }
+.w-cusp{ stroke:var(--line); }
+.wheel .w-house{ fill:var(--t3); }
+.w-axis{ stroke:var(--gold); stroke-width:1.2; opacity:.75; }
+.w-axis-pill{ fill:var(--bg2); stroke:var(--center-line); }
+.wheel .w-axis-text{ fill:var(--gold-text); }
+.w-asp{ stroke-width:1; opacity:.55; }
+.w-hard{ stroke:var(--ji); } .w-soft{ stroke:var(--gold); }
+.w-dash{ stroke-dasharray:3 4; }
+.w-on{ opacity:1; stroke-width:1.6; } .w-off{ opacity:.12; }
+.w-tick{ stroke:var(--t1); stroke-width:1.2; }
+.w-leader{ stroke:var(--t3); stroke-width:.8; }
+.w-sel{ fill:none; stroke:var(--violet); stroke-width:2; }
+.wheel .w-deg{ paint-order:stroke; stroke:var(--bg2); stroke-width:3px; }
+.plist{ margin:10px 12px 0; border-radius:16px; background:var(--panel); border:1px solid var(--panel-line); overflow:hidden; }
+.prow{ display:flex; align-items:center; gap:8px; min-height:44px; padding:0 12px; border-bottom:1px solid var(--line); font-size:12px; }
+.prow:last-child{ border-bottom:0; }
+.prow.is-sel{ background:color-mix(in srgb,var(--violet) 14%,transparent); }
+.pdisc{ display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:999px; flex:0 0 auto; }
+.pname{ flex:0 0 42px; font-weight:700; }
+.psign{ flex:1; display:flex; align-items:center; gap:4px; color:var(--t2); font-variant-numeric:tabular-nums; }
+.psign em{ font-style:normal; font-size:10px; color:var(--ji); }
+.phouse{ font-size:11px; color:var(--t3); }
+.prow.is-sel .phouse{ color:var(--t2); }
+.sheet-tall .sheet-head{ align-items:center; }
+.acc summary{ display:flex; align-items:center; justify-content:space-between; min-height:44px; margin:-14px 0; cursor:pointer; list-style:none; }
+.acc[open] summary{ margin-bottom:0; }
+.acc summary::-webkit-details-marker{ display:none }
+.chev{ color:var(--t3); }
+.acc[open] .chev{ transform:rotate(180deg); }
+
+/* ── 合盘 ── */
+.ptable{ display:grid; grid-template-columns:40px repeat(4,1fr); gap:6px 4px; align-items:center; text-align:center; }
+.ph{ font-size:10px; color:var(--t3); }
+.who{ display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:999px; font-size:11px; font-weight:700; white-space:nowrap; justify-self:start; flex:0 0 auto; }
+.me{ color:var(--ke-ink); background:var(--ke-bg); }
+.ta{ color:var(--ji-ink); background:var(--ji-bg); }
+.gz{ display:flex; justify-content:center; gap:2px; padding:7px 0; border-radius:10px; font-family:"Songti SC","Noto Serif SC",serif; font-size:20px; background:var(--palace); border:1px solid var(--palace-line); }
+.gz.is-day{ border-color:color-mix(in srgb,var(--gold) 45%,transparent); background:color-mix(in srgb,var(--gold) 9%,var(--palace)); }
+.mirror-head{ display:flex; justify-content:space-between; margin:14px 0 6px; font-size:10px; color:var(--t3); }
+.mirror{ display:grid; grid-template-columns:30px 1fr 22px 1fr 30px; align-items:center; gap:5px; height:18px; }
+.mv{ font-size:10px; color:var(--t2); font-variant-numeric:tabular-nums; }
+.mirror .mv:last-child{ text-align:right; }
+.mt{ display:flex; height:7px; border-radius:999px; background:var(--surface-2); overflow:hidden; }
+.mt-l{ justify-content:flex-end; }
+.mt i{ display:block; height:100%; }
+.mk-el{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; font-weight:700; text-align:center; }
+.rel-tabs{ position:sticky; top:0; z-index:4; display:grid; grid-template-columns:repeat(4,1fr); gap:4px; margin:0 12px; padding:6px 0; background:var(--bg); }
+.rel-tabs button{ min-height:44px; border-radius:12px; border:1px solid var(--line); background:var(--surface-1); color:var(--t3); font-size:13px; font-weight:700; cursor:pointer; }
+.rel-tabs button[aria-selected="true"]{ color:var(--rel); border-color:var(--rel); background:color-mix(in srgb,var(--rel) 14%,transparent); }
+.focus{ margin:4px 12px 0; }
+.focus-row{ display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; margin-top:4px; }
+.focus-chip{ flex:0 0 auto; min-height:44px; padding:0 14px; border-radius:999px; border:1px solid var(--line); background:var(--surface-1); color:var(--t2); font-size:12px; cursor:pointer; }
+.focus-chip[aria-pressed="true"]{ color:var(--violet); border-color:var(--violet); }
+.hero{ border-color:color-mix(in srgb,var(--rel) 34%,transparent); }
+.eyebrow{ display:inline-block; font-size:11px; font-weight:700; color:var(--rel); border:1px solid color-mix(in srgb,var(--rel) 45%,transparent); border-radius:999px; padding:2px 9px; }
+.hero-title{ margin-top:8px; font-size:17px; font-weight:700; line-height:1.5; }
+.duo{ display:flex; align-items:center; justify-content:space-between; margin-top:12px; }
+.duo-p{ display:flex; flex-direction:column; align-items:center; gap:4px; width:72px; }
+.duo-av{ display:inline-flex; align-items:center; justify-content:center; width:40px; height:40px; border-radius:999px; font-size:12px; font-weight:700; }
+.duo-gz{ font-family:"Songti SC","Noto Serif SC",serif; font-size:15px; font-weight:700; }
+.duo-k{ font-size:10px; color:var(--t3); }
+.ring{ position:relative; width:96px; height:96px; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+.ring svg{ position:absolute; inset:0; }
+.ring-bg{ fill:none; stroke:var(--surface-2); stroke-width:7; }
+.ring-fg{ fill:none; stroke:var(--rel); stroke-width:7; stroke-linecap:round; }
+.ring b{ font-size:28px; line-height:1.1; font-variant-numeric:tabular-nums; }
+.ring span{ font-size:10px; color:var(--t3); }
+.why{ margin-top:6px; }
+.why summary{ min-height:44px; display:flex; align-items:center; font-size:12px; color:var(--gold-text); cursor:pointer; }
+.dim-k-w{ flex-basis:84px; }
+.need{ margin-top:10px; padding-top:10px; border-top:1px solid var(--line); }
+.need-tag{ font-size:12px; font-weight:700; color:var(--gold-text); }
+.need-row{ display:flex; gap:8px; margin-top:8px; }
+.need-row .who{ width:30px; height:30px; font-size:10px; }
+.need-row p{ font-size:12.5px; line-height:1.6; color:var(--t1); }
+.need-row small{ display:block; margin-top:2px; font-size:11px; line-height:1.6; color:var(--t3); }
+.action{ border-color:color-mix(in srgb,var(--rel) 34%,transparent); }
+.do-btn{ margin-top:10px; width:100%; min-height:44px; border-radius:12px; border:1px solid var(--rel); background:transparent; color:var(--rel); font-size:13px; font-weight:700; cursor:pointer; }
+.do-btn[aria-pressed="true"]{ background:var(--rel); color:#0b0e1a; }
+.two{ display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:10px; }
+.uref{ border-radius:12px; background:var(--palace); border:1px solid var(--palace-line); padding:10px; }
+.uref-who{ font-size:11px; color:var(--t2); }
+.uref-v{ margin-top:4px; font-size:12px; color:var(--t3); }
+.uref-v b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:22px; color:var(--gold-text); }
+.uref-s{ margin-top:4px; font-size:10px; line-height:1.6; color:var(--t3); }
+
+/* ═══════════ 第二版：盘是器物，解读是安静的排版 ═══════════ */
+.screen{ background:
+  radial-gradient(1px 1px at 12% 9%, rgba(237,231,218,.45), transparent 60%),
+  radial-gradient(1px 1px at 68% 5%, rgba(237,231,218,.35), transparent 60%),
+  radial-gradient(1px 1px at 87% 14%, rgba(237,231,218,.3), transparent 60%),
+  radial-gradient(1px 1px at 41% 13%, rgba(237,231,218,.22), transparent 60%),
+  radial-gradient(120% 46% at 50% 0%, rgba(34,44,98,.55), transparent 70%); }
+.appbar{ padding:16px 16px 8px; }
+.ab-title{ font-family:"Songti SC","Noto Serif SC",serif; font-size:22px; letter-spacing:.08em; color:var(--t1); }
+.ab-act{ min-height:44px; padding:0 2px 0 14px; border:0; background:none; color:var(--gold-text); font-size:12px; cursor:pointer; }
+.meta-strip{ align-items:center; gap:8px; padding:0 16px 10px; }
+.meta-strip span{ padding:0; border:0; background:none; font-size:11px; }
+.meta-strip i{ width:3px; height:3px; transform:rotate(45deg); background:var(--gold); opacity:.6; }
+
+/* 解读区去掉卡片框：只留菱形标题和一根渐隐线 */
+.card{ margin:22px 16px 0; padding:0; border:0; border-radius:0; background:none; }
+.card:last-child{ margin-bottom:24px; }
+.card-title{ align-items:center; font-family:"Songti SC","Noto Serif SC",serif; font-size:16px; letter-spacing:.06em; }
+.card-title::before{ content:''; width:6px; height:6px; flex:0 0 auto; transform:rotate(45deg); background:var(--gold); }
+.card-title::after{ content:''; flex:1; height:1px; order:1; background:linear-gradient(90deg, color-mix(in srgb,var(--gold) 34%,transparent), transparent); }
+.card-note{ order:2; margin-left:0; }
+.sec{ margin-top:26px; font-family:"Songti SC","Noto Serif SC",serif; letter-spacing:.06em; }
+.win-p{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; }
+.tag{ border-color:var(--panel-line); background:none; }
+
+/* 器物框：双线加四角 */
+.instrument,.card.pair,.card.hero{ position:relative; border:1px solid color-mix(in srgb,var(--gold) 36%,transparent); border-radius:6px; background:linear-gradient(180deg, rgba(20,27,62,.92), rgba(9,12,28,.92)); box-shadow:0 14px 30px -18px rgba(0,0,0,.9), inset 0 0 0 3px var(--bg), inset 0 0 0 4px color-mix(in srgb,var(--gold) 18%,transparent); }
+.instrument::after,.card.pair::after,.card.hero::after{ content:''; position:absolute; inset:-1px; pointer-events:none; --c:var(--gold);
+  background:
+    linear-gradient(var(--c),var(--c)) 0 0/10px 1.5px, linear-gradient(var(--c),var(--c)) 0 0/1.5px 10px,
+    linear-gradient(var(--c),var(--c)) 100% 0/10px 1.5px, linear-gradient(var(--c),var(--c)) 100% 0/1.5px 10px,
+    linear-gradient(var(--c),var(--c)) 0 100%/10px 1.5px, linear-gradient(var(--c),var(--c)) 0 100%/1.5px 10px,
+    linear-gradient(var(--c),var(--c)) 100% 100%/10px 1.5px, linear-gradient(var(--c),var(--c)) 100% 100%/1.5px 10px;
+  background-repeat:no-repeat; }
+
+/* ── 奇门 ── */
+.stance{ gap:12px; margin:0 14px 12px; }
+.seal{ flex:0 0 auto; display:flex; align-items:center; justify-content:center; width:46px; height:46px; border-radius:5px; font-family:"Songti SC","Noto Serif SC",serif; font-size:17px; font-weight:700; line-height:1.1; letter-spacing:.1em; writing-mode:vertical-rl; border:1.5px solid currentColor; box-shadow:inset 0 0 0 2px var(--bg), inset 0 0 0 3px currentColor; }
+.seal-strong{ color:var(--lu); } .seal-steady{ color:var(--ke); } .seal-caution{ color:var(--quan); }
+.stance-text{ font-size:12px; line-height:1.65; }
+.plink{ font-weight:700; color:var(--gold-text); border-bottom:1px solid color-mix(in srgb,var(--gold) 50%,transparent); }
+.instrument{ margin:0 8px; padding:6px; }
+.qboard{ grid-auto-rows:126px; gap:1px; margin:0; background:color-mix(in srgb,var(--gold) 20%,var(--bg)); border:1px solid color-mix(in srgb,var(--gold) 20%,var(--bg)); }
+.qc{ position:relative; border:0; border-radius:0; background:#0E1330; padding:6px 6px 5px; }
+.qc.is-void{ background:linear-gradient(0deg, rgba(120,36,60,.30), transparent 62%), #0E1330; }
+.qc.is-value{ background:linear-gradient(180deg, rgba(150,112,38,.34), rgba(92,66,24,.14)), #0E1330; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--gold) 70%,transparent); }
+.qc.is-void{ border:0; box-shadow:none; }
+.qc.is-sel{ box-shadow:inset 0 0 0 1.5px var(--violet), inset 0 0 18px color-mix(in srgb,var(--violet) 34%,transparent); }
+.qc-name{ display:flex; align-items:center; gap:3px; }
+.tri{ fill:var(--gold); opacity:.75; flex:0 0 auto; }
+.qc-star{ font-size:13.5px; color:var(--t2); }
+.qc-door{ font-size:20px; letter-spacing:.04em; }
+.qc-hs{ font-size:25px; }
+.qc-es{ font-size:15px; color:var(--t3); }
+.qc-center{ position:relative; background:radial-gradient(circle at 50% 50%, rgba(42,54,118,.6), #0B0F26 72%); gap:2px; }
+.qc-dial{ position:absolute; inset:0; width:100%; height:100%; fill:none; stroke:color-mix(in srgb,var(--gold) 30%,transparent); stroke-width:1; }
+.qc-center>div{ position:relative; }
+.qc-ju{ font-size:17px; letter-spacing:.06em; margin-bottom:2px; }
+.qc-center .qc-kv,.qc-center .qc-qin,.qc.is-value .qc-name,.qc.is-value .qc-es{ color:var(--t2); }
+.big{ display:grid; grid-template-columns:104px 1fr; gap:14px; margin-top:12px; align-items:center; }
+.big-stems{ display:grid; grid-template-columns:1fr 1fr; gap:1px; background:var(--panel-line); border:1px solid var(--panel-line); border-radius:8px; overflow:hidden; text-align:center; }
+.big-stems>div{ display:flex; flex-direction:column; padding:10px 0; background:var(--palace); }
+.big-stems b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:28px; }
+.big-stems .hs{ color:var(--gold-text); } .big-stems .es{ color:var(--t2); }
+.big-stems span{ font-size:10px; color:var(--t3); }
+.big .kv{ margin-top:0; }
+.sheet{ border-top-color:color-mix(in srgb,var(--gold) 55%,transparent); background:linear-gradient(180deg, #141A3A, var(--bg2) 46%); }
+.sheet-head{ align-items:center; }
+
+/* ── 星盘 ── */
+.headline{ margin:4px 24px 16px; text-align:center; font-family:"Songti SC","Noto Serif SC",serif; font-size:18px; line-height:1.75; letter-spacing:.04em; }
+.headline::before{ content:'◆'; display:block; font-size:8px; margin-bottom:6px; opacity:.7; }
+.three{ gap:0; margin:0 16px 14px; }
+.t3{ gap:3px; padding:0 4px; border:0; border-radius:0; background:none; }
+.t3+.t3{ border-left:1px solid var(--panel-line); }
+.t3-medal{ display:flex; align-items:center; justify-content:center; width:44px; height:44px; border-radius:999px; border:1px solid color-mix(in srgb,var(--gold) 45%,transparent); box-shadow:0 0 0 3px var(--bg), 0 0 0 4px color-mix(in srgb,var(--gold) 16%,transparent); margin-bottom:5px; }
+.t3-v{ font-size:16px; }
+.wheel-wrap{ margin:0 6px; }
+.wheel{ filter:drop-shadow(0 10px 22px rgba(40,56,140,.35)); }
+.w-face{ fill:#090D22; }
+.w-seg{ fill:#161D45; stroke:color-mix(in srgb,var(--gold) 30%,transparent); stroke-width:.6; }
+.w-seg.is-odd{ fill:#111738; }
+.w-rim{ fill:none; stroke:color-mix(in srgb,var(--gold) 75%,transparent); stroke-width:1.2; }
+.w-rim-2{ fill:none; stroke:color-mix(in srgb,var(--gold) 22%,transparent); }
+.w-ring{ fill:none; stroke:color-mix(in srgb,var(--gold) 55%,transparent); }
+.w-ring-2{ fill:none; stroke:color-mix(in srgb,var(--gold) 24%,transparent); }
+.w-core{ fill:#0C1130; stroke:color-mix(in srgb,var(--gold) 34%,transparent); }
+.w-scale{ stroke:color-mix(in srgb,var(--gold) 55%,transparent); stroke-width:.7; }
+.w-cusp{ stroke:color-mix(in srgb,var(--gold) 34%,transparent); }
+.w-axis{ stroke:var(--gold); stroke-width:1.1; opacity:.85; }
+.w-axis-far{ opacity:.3; }
+.w-axis-pill{ fill:#0C1130; stroke:color-mix(in srgb,var(--gold) 60%,transparent); }
+.w-leader{ fill:none; stroke-width:.9; opacity:.55; }
+.w-disc{ fill:#090D22; }
+.w-disc.is-sel{ stroke:var(--violet); stroke-width:1.6; fill:color-mix(in srgb,var(--violet) 24%,#090D22); }
+.w-asp{ opacity:.9; stroke-width:1.1; }
+.w-on{ opacity:1; stroke-width:1.8; } .w-off{ opacity:.12; }
+.board-hint .key{ display:inline-block; width:12px; height:0; border-top:2px solid; vertical-align:middle; margin-right:3px; }
+.key-hard{ border-color:var(--ji)!important; } .key-soft{ border-color:var(--gold)!important; } .key-dash{ border-top-style:dashed!important; border-color:var(--gold)!important; }
+.plist{ margin:14px 16px 0; border:0; border-radius:0; background:none; border-top:1px solid var(--panel-line); }
+.prow{ padding:0 2px; }
+.pdisc{ box-shadow:0 0 8px rgba(174,198,246,.22); }
+.pname{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; }
+.acc{ margin-top:14px; padding:14px; border:1px solid var(--panel-line); border-radius:10px; background:rgba(12,17,40,.6); }
+.acc .card-title{ flex:1; }
+.acc .card-title::after{ display:none; }
+.acc+.card:not(.acc){ margin-top:26px; }
+
+/* ── 合盘 ── */
+.card.pair{ margin:4px 12px 0; padding:14px 12px 16px; }
+.ptable{ position:relative; }
+.ptable>*{ position:relative; z-index:1; }
+.ptable>.day-col{ z-index:0; grid-column:4; grid-row:1 / span 3; align-self:stretch; border-radius:999px; background:linear-gradient(180deg, color-mix(in srgb,var(--gold) 22%,transparent), color-mix(in srgb,var(--gold) 8%,transparent)); border:1px solid color-mix(in srgb,var(--gold) 45%,transparent); }
+.ph{ padding-top:3px; }
+.gz{ flex-direction:column; align-items:center; gap:0; padding:4px 0; border:0; background:none; font-size:22px; line-height:1.2; }
+.ptable>.gz+.gz{ border-left:0; }
+.ptable>.who{ justify-self:center; width:36px; height:36px; }
+.mirror{ height:20px; grid-template-columns:30px 1fr 24px 1fr 30px; }
+.mt{ height:8px; border-radius:2px; }
+.mk-el{ font-size:13px; }
+.rel-tabs{ gap:0; margin:12px 12px 0; padding:0; border:1px solid var(--panel-line); border-radius:12px; background:var(--bg2); overflow:hidden; box-shadow:0 0 0 12px var(--bg); clip-path:inset(-12px -12px 0 -12px round 0); }
+.rel-tabs button{ border:0; border-radius:0; background:none; font-family:"Songti SC","Noto Serif SC",serif; font-size:14px; letter-spacing:.1em; }
+.rel-tabs button[aria-selected="true"]{ background:linear-gradient(180deg, transparent, color-mix(in srgb,var(--rel) 20%,transparent)); box-shadow:inset 0 -2px 0 var(--rel); }
+.focus{ margin:10px 0 0; padding:0 12px; }
+.focus-row{ flex-wrap:wrap; overflow:visible; gap:4px; }
+.focus-chip{ background:none; border-color:var(--panel-line); }
+.card.hero{ margin:12px 12px 0; padding:16px 14px 6px; text-align:center; }
+.eyebrow{ border:0; font-family:"Songti SC","Noto Serif SC",serif; letter-spacing:.2em; }
+.eyebrow::before,.eyebrow::after{ content:'—'; margin:0 6px; opacity:.5; }
+.hero-title{ font-family:"Songti SC","Noto Serif SC",serif; font-size:18px; letter-spacing:.04em; margin-top:4px; }
+.hero .card-text,.hero .why{ text-align:left; }
+.duo{ justify-content:space-between; margin-top:10px; }
+.duo-p{ width:68px; }
+.duo-av{ width:34px; height:34px; }
+.duo-gz{ font-size:19px; }
+.ring,.ring svg{ width:128px; height:128px; }
+.ring b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:38px; }
+.tk{ stroke:var(--surface-2); stroke-width:2; }
+.tk-on{ stroke:var(--rel); stroke-width:2; }
+.ring-in{ fill:none; stroke:color-mix(in srgb,var(--rel) 30%,transparent); }
+.dim2{ padding:10px 0; border-bottom:1px solid var(--line); }
+.dim2:last-child{ border-bottom:0; }
+.dim2-h{ display:flex; align-items:center; justify-content:space-between; }
+.dim2-k{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13.5px; font-weight:700; }
+.dim2 p{ margin-top:4px; font-size:12px; line-height:1.65; color:var(--t2); }
+.uref{ background:none; border-radius:8px; }
+.do-btn{ border-radius:8px; }
+.need-tag{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; }
+
+/* ── 第三轮：降噪与节奏 ── */
+.scroll{ padding-bottom:30px; }
+.screen::after{ content:''; position:absolute; left:0; right:0; bottom:0; height:30px; z-index:4; pointer-events:none; background:linear-gradient(transparent, var(--bg) 78%); }
+.pdisc{ width:28px; height:28px; border:1px solid color-mix(in srgb,var(--pc) 45%,transparent); background:color-mix(in srgb,var(--pc) 9%,transparent); box-shadow:none; }
+.pname{ flex-basis:44px; }
+
+/* 生活切面 */
+.acc{ margin:0 16px; padding:0; border:0; border-radius:0; background:none; border-bottom:1px solid var(--panel-line); }
+.sec+.acc{ margin-top:8px; border-top:1px solid var(--panel-line); }
+.acc summary{ justify-content:flex-start; gap:12px; min-height:52px; margin:0; }
+.acc-no{ display:flex; align-items:center; justify-content:center; width:24px; height:24px; font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; color:var(--gold-text); border:1px solid color-mix(in srgb,var(--gold) 45%,transparent); border-radius:3px; }
+.acc-title{ flex:1; font-family:"Songti SC","Noto Serif SC",serif; font-size:15px; font-weight:700; letter-spacing:.05em; }
+.chev{ width:7px; height:7px; border-right:1.5px solid var(--t3); border-bottom:1.5px solid var(--t3); transform:rotate(45deg); margin:0 4px 4px 0; }
+.acc[open] .chev{ transform:rotate(225deg); margin-bottom:-4px; }
+.acc[open]>:last-child{ margin-bottom:14px; }
+
+/* 奇门 */
+.qc>*{ position:relative; z-index:1; }
+.mk{ border:0; padding:0 1px; font-family:"Songti SC","Noto Serif SC",serif; font-size:11px; }
+.mk-gold{ padding:0 3px; border-radius:2px; color:#1d1503; background:var(--gold); font-weight:700; }
+.mk-rose{ color:var(--ji); } .mk-violet{ color:var(--violet); } .mk-dim{ color:var(--t2); }
+.qc-marks{ gap:4px; }
+.card .plink{ border-bottom:0; font-weight:600; }
+.card .dots{ list-style:none; padding-left:0; }
+.card .dots li{ position:relative; padding-left:14px; margin-top:9px; }
+.card .dots li::before{ content:''; position:absolute; left:1px; top:.68em; width:4px; height:4px; transform:rotate(45deg); background:var(--gold); }
+.card .dots-warn li::before{ background:var(--ji); }
+.card .card-text{ margin-top:12px; }
+.tl{ list-style:none; margin-top:14px; }
+.tl li{ position:relative; display:flex; gap:12px; padding-bottom:18px; }
+.tl li:not(:last-child)::before{ content:''; position:absolute; left:17px; top:36px; bottom:0; width:1px; background:color-mix(in srgb,var(--gold) 30%,transparent); }
+.tl-zhi{ flex:0 0 36px; height:36px; display:flex; align-items:center; justify-content:center; border-radius:999px; font-family:"Songti SC","Noto Serif SC",serif; font-size:17px; font-weight:700; color:var(--gold-text); border:1px solid color-mix(in srgb,var(--gold) 55%,transparent); }
+.tl-when{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13.5px; font-weight:700; }
+.tl-k{ font-size:11px; color:var(--t3); margin-top:1px; }
+.tl p{ font-size:12.5px; line-height:1.7; color:var(--t2); margin-top:6px; }
+
+/* 合盘 */
+.ptable>.who,.duo-av{ background:transparent; border:1.5px solid currentColor; font-family:"Songti SC","Noto Serif SC",serif; }
+.me{ color:var(--ke); background:transparent; } .ta{ color:var(--ji); background:transparent; }
+.ptable>.day-col{ background:color-mix(in srgb,var(--gold) 9%,transparent); border-color:color-mix(in srgb,var(--gold) 34%,transparent); border-radius:8px; }
+.focus-chip{ position:relative; isolation:isolate; flex:1 0 auto; border:0; background:none; padding:0 8px; font-size:11.5px; }
+.focus-chip::before{ content:''; position:absolute; inset:7px 0; z-index:-1; border-radius:999px; border:1px solid var(--panel-line); }
+.focus-chip[aria-pressed="true"]::before{ border-color:var(--violet); background:color-mix(in srgb,var(--violet) 14%,transparent); }
+.need{ border-top:0; margin-top:16px; padding-top:0; }
+.need-tag{ display:flex; align-items:center; gap:10px; }
+.need-tag::after{ content:''; flex:1; height:1px; background:var(--line); }
+.need-row{ display:block; margin-top:10px; padding-left:12px; border-left:2px solid; }
+.need-row.is-me{ border-color:var(--ke); } .need-row.is-ta{ border-color:var(--ji); }
+.need-who{ display:block; font-size:10px; font-weight:700; margin-bottom:2px; }
+.is-me .need-who{ color:var(--ke); } .is-ta .need-who{ color:var(--ji); }
+.hero-line{ margin-top:14px; font-family:"Songti SC","Noto Serif SC",serif; font-size:14.5px; line-height:1.85; text-align:left; color:var(--t1); }
+.facts{ display:flex; align-items:center; gap:12px; margin-top:12px; padding:10px 0; border-top:1px solid color-mix(in srgb,var(--rel) 24%,transparent); border-bottom:1px solid color-mix(in srgb,var(--rel) 24%,transparent); text-align:left; }
+.facts>div{ display:flex; flex-direction:column; align-items:center; flex:0 0 52px; border-right:1px solid var(--line); padding-right:10px; }
+.facts b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:22px; color:var(--gold-text); line-height:1.1; }
+.facts span{ font-size:10px; color:var(--t3); white-space:nowrap; }
+.facts ul{ list-style:none; font-size:12px; line-height:1.65; color:var(--t2); }
+.hero-hint{ margin-top:10px; font-size:12px; line-height:1.7; text-align:left; color:var(--t2); }
+.why{ margin-top:2px; }
+
+/* ── 第四轮 ── */
+.is-scrolled .appbar{ padding:6px 16px; border-bottom:1px solid var(--panel-line); }
+.is-scrolled .ab-title{ font-size:16px; }
+.is-scrolled .ab-sub,.is-scrolled .meta-strip{ display:none; }
+.w-planet{ filter:drop-shadow(0 0 2.5px color-mix(in srgb, currentColor 55%, transparent)); }
+.wheel .w-deg{ fill:var(--t1); font-size:10px; }
+.w-leader{ opacity:.5; stroke-width:.8; }
+/* 行动建议序号与生活切面编号同一套 */
+.card .nums{ list-style:none; padding-left:0; counter-reset:n; }
+.card .nums li{ position:relative; counter-increment:n; padding-left:32px; margin-top:12px; }
+.card .nums li::before{ content:counter(n, cjk-ideographic); position:absolute; left:0; top:1px; width:20px; height:20px; display:flex; align-items:center; justify-content:center; font-family:"Songti SC","Noto Serif SC",serif; font-size:11px; color:var(--gold-text); border:1px solid color-mix(in srgb,var(--gold) 45%,transparent); border-radius:3px; }
+.more summary{ display:flex; align-items:center; gap:8px; min-height:44px; margin-top:4px; font-size:12px; color:var(--gold-text); cursor:pointer; list-style:none; }
+.more summary::-webkit-details-marker{ display:none; }
+.more summary::after{ content:''; width:6px; height:6px; border-right:1.5px solid; border-bottom:1.5px solid; transform:rotate(45deg) translateY(-2px); }
+.more[open] summary::after{ transform:rotate(225deg); }
+.more .card-text:first-of-type{ margin-top:0; }
+.sec{ display:flex; align-items:center; gap:8px; font-size:16px; }
+.sec::before{ content:''; width:6px; height:6px; flex:0 0 auto; transform:rotate(45deg); background:var(--gold); }
+.sec::after{ content:''; flex:1; height:1px; background:linear-gradient(90deg, color-mix(in srgb,var(--gold) 34%,transparent), transparent); }
+
+.qc>.qc-dial{ position:absolute; z-index:0; }
+
+/* ── 紫微 ── */
+.zframe{ margin:0 6px; padding:4px; }
+.zgrid{ position:relative; display:grid; grid-template-columns:repeat(4,1fr); grid-template-rows:repeat(4,96px); gap:1px; background:color-mix(in srgb,var(--gold) 20%,var(--bg)); border:0; }
+.zp{ position:relative; z-index:1; display:flex; flex-direction:column; overflow:hidden; padding:4px 5px; background:#0E1330; }
+.zp.pc-ming{ background:linear-gradient(180deg, rgba(150,112,38,.34), rgba(92,66,24,.14)), #0E1330; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--gold) 70%,transparent); }
+.zp.is-related{ box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--gold) 50%,transparent); }
+.zp.is-active{ box-shadow:inset 0 0 0 1.5px var(--violet), inset 0 0 18px color-mix(in srgb,var(--violet) 34%,transparent); }
+.zp.pc-ming .pc-name{ color:var(--gold-text); }
+.ztri{ position:absolute; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; }
+.ztri-bg{ fill:#0B0F27; }
+.ztri polygon{ fill:color-mix(in srgb,var(--gold) 5%,transparent); stroke:color-mix(in srgb,var(--gold) 34%,transparent); stroke-width:1; }
+.ztri circle{ fill:var(--gold); }
+.zc{ position:relative; z-index:2; grid-column:2 / span 2; grid-row:2 / span 2; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; text-align:center; text-shadow:0 0 4px #0B0F27, 0 0 4px #0B0F27, 0 0 8px #0B0F27; }
+.zc-name{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; font-weight:700; letter-spacing:.1em; }
+.zc-date{ font-size:10px; line-height:1.6; color:var(--t2); font-variant-numeric:tabular-nums; }
+.zc-ju{ font-family:"Songti SC","Noto Serif SC",serif; font-size:20px; font-weight:700; letter-spacing:.2em; color:var(--gold-text); margin:2px 0 0 .2em; }
+.zc-lords{ font-size:10px; color:var(--t3); }
+.zc-lords b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12.5px; color:var(--t1); }
+.zc-sihua{ display:grid; grid-template-columns:auto auto; gap:4px; margin-top:3px; text-shadow:none; }
+.zc-sihua .sh-chip{ background:#0E1330; font-size:11px; }
+.pros{ display:grid; grid-template-columns:1fr 1fr; margin-top:14px; border-top:1px solid var(--panel-line); }
+.pros>div{ padding:10px 10px 0 0; }
+.pros>div+div{ padding:10px 0 0 12px; border-left:1px solid var(--panel-line); }
+.pros-k{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; font-weight:700; color:var(--lu); }
+.is-tip .pros-k{ color:var(--gold-text); }
+.pros p{ margin-top:6px; font-size:12px; line-height:1.6; color:var(--t2); }
+.geju{ margin-top:16px; padding-left:12px; border-left:2px solid color-mix(in srgb,var(--gold) 55%,transparent); }
+.geju-h{ display:flex; flex-direction:column; gap:2px; }
+.geju-name{ font-family:"Songti SC","Noto Serif SC",serif; font-size:17px; font-weight:700; letter-spacing:.1em; color:var(--gold-text); }
+.geju-src{ font-size:10px; color:var(--t3); }
+.geju p{ margin-top:7px; font-size:12.5px; line-height:1.7; color:var(--t2); }
+.geju p.geju-break{ color:var(--t3); }
+.geju-palaces{ display:flex; gap:14px; margin-top:9px; font-size:12px; }
+.zs-major{ display:flex; gap:22px; margin-top:14px; }
+.zs-major div{ display:flex; align-items:baseline; gap:5px; }
+.zs-major b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:26px; }
+.zs-major span{ font-size:11px; }
+.zs-list{ display:grid; grid-template-columns:auto 1fr; gap:9px 12px; margin-top:12px; }
+.zs-list dt{ font-size:10.5px; color:var(--t3); padding-top:2px; }
+.zs-list dd{ display:flex; flex-wrap:wrap; gap:3px 10px; font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; }
+
+/* ── 八字 ── */
+.bz{ margin:0 8px; padding:12px 8px 14px; }
+.bz-grid{ display:grid; grid-template-columns:28px repeat(4,1fr); row-gap:4px; align-items:center; justify-items:center; }
+.bz-grid>*{ position:relative; z-index:1; }
+.bz-grid>.bz-day{ z-index:0; align-self:stretch; justify-self:stretch; margin:-4px 3px -6px; border-radius:6px; background:linear-gradient(180deg, color-mix(in srgb,var(--gold) 15%,transparent), color-mix(in srgb,var(--gold) 4%,transparent)); border:1px solid color-mix(in srgb,var(--gold) 40%,transparent); }
+.bz-k{ font-size:10px; color:var(--t3); }
+.bz-label{ font-size:11px; color:var(--t3); padding:2px 0; }
+.bz-god{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12.5px; color:var(--t1); }
+.bz-gz{ font-family:"Songti SC","Noto Serif SC",serif; font-size:36px; font-weight:700; line-height:1.18; text-shadow:0 0 14px color-mix(in srgb,currentColor 34%,transparent); }
+.bz-hid{ align-self:start; display:flex; flex-direction:column; align-items:center; gap:2px; margin-top:6px; padding-top:7px; width:80%; border-top:1px solid var(--line); font-size:10px; color:var(--t3); }
+.bz-hid b{ font-family:"Songti SC","Noto Serif SC",serif; font-size:13px; margin-right:4px; }
+.bz-hid .hid-main{ color:var(--t2); }
+.bz-sound{ font-size:10px; color:var(--t3); margin-top:4px; }
+.bz-grid>.bz-k:nth-of-type(5){ align-self:start; margin-top:14px; }
+.wx{ position:relative; display:grid; grid-template-columns:repeat(5,1fr); margin-top:14px; }
+.wx-ref{ position:absolute; left:4px; right:4px; height:0; border-top:1px dashed color-mix(in srgb,var(--gold) 55%,transparent); z-index:1; }
+.wx-col{ display:flex; flex-direction:column; align-items:center; gap:6px; }
+.wx-v{ font-size:11px; color:var(--t2); font-variant-numeric:tabular-nums; }
+.wx-tube{ position:relative; width:10px; height:84px; border-radius:5px; background:var(--surface-1); box-shadow:inset 0 0 0 1px var(--line); }
+.wx-tube i{ position:absolute; left:0; right:0; bottom:0; border-radius:5px; background:linear-gradient(180deg, var(--c), color-mix(in srgb,var(--c) 35%,#0B0F27)); box-shadow:0 0 10px color-mix(in srgb,var(--c) 30%,transparent); }
+.wx-k{ font-family:"Songti SC","Noto Serif SC",serif; font-size:15px; line-height:21px; font-weight:700; color:var(--c); }
+.card .bar-track{ height:4px; }
+.card .bar-fill{ box-shadow:0 0 8px color-mix(in srgb,var(--c) 30%,transparent); }
+.card .bars{ margin-top:14px; gap:10px; }
+.geju-row{ display:flex; flex-wrap:wrap; gap:8px; margin-top:16px; }
+.geju-row span{ font-family:"Songti SC","Noto Serif SC",serif; font-size:12px; letter-spacing:.08em; color:var(--gold-text); padding:5px 10px; border:1px solid color-mix(in srgb,var(--gold) 40%,transparent); border-radius:3px; }
+.dy{ display:flex; overflow-x:auto; margin-top:14px; scrollbar-width:none; }
+.dy::-webkit-scrollbar{ display:none; }
+.dy-i{ flex:0 0 58px; display:flex; flex-direction:column; align-items:center; gap:5px; padding:6px 0; border-radius:6px; }
+.dy-age,.dy-year{ font-size:10px; color:var(--t3); font-variant-numeric:tabular-nums; }
+.dy-dot{ position:relative; align-self:stretch; height:9px; }
+.dy-dot::before{ content:''; position:absolute; left:0; right:0; top:4px; height:1px; background:color-mix(in srgb,var(--gold) 34%,transparent); }
+.dy-dot::after{ content:''; position:absolute; left:50%; top:1.5px; width:6px; height:6px; margin-left:-3px; transform:rotate(45deg); background:var(--bg); border:1px solid color-mix(in srgb,var(--gold) 70%,transparent); box-sizing:border-box; }
+.dy-gz{ display:flex; flex-direction:column; align-items:center; font-family:"Songti SC","Noto Serif SC",serif; font-size:19px; line-height:1.2; }
+.dy-i.is-on{ background:linear-gradient(180deg, color-mix(in srgb,var(--gold) 16%,transparent), color-mix(in srgb,var(--gold) 4%,transparent)); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--gold) 55%,transparent); }
+.dy-i.is-on .dy-dot::after{ background:var(--gold); }
+.dy-i.is-on .dy-age,.dy-i.is-on .dy-year{ color:var(--t1); }
+.tone{ margin:30px 16px 0; text-align:center; }
+.tone-tag{ font-family:"Songti SC","Noto Serif SC",serif; font-size:11px; letter-spacing:.3em; color:var(--t3); }
+.tone-head{ margin-top:10px; font-family:"Songti SC","Noto Serif SC",serif; font-size:20px; font-weight:700; line-height:1.75; letter-spacing:.04em; color:var(--gold-text); }
+.tone .card-text{ text-align:left; margin-top:12px; }
+.tone+.card{ margin-top:28px; }
+
+/* 格局是静态结论，用菱形分隔的文字，不做成按钮模样 */
+.geju-row{ gap:0; align-items:center; }
+.geju-row span{ padding:0; border:0; font-size:13px; }
+.geju-row span+span::before{ content:''; display:inline-block; width:4px; height:4px; margin:0 12px 2px; transform:rotate(45deg); background:var(--gold); opacity:.6; }
+/* 档位徽章改细描边，五页统一 */
+.dim-lv,.lv-strong,.lv-good,.lv-steady,.lv-caution,.lv-weak{ background:transparent; }
+.dim-lv{ border-radius:3px; font-size:11px; font-family:"Songti SC","Noto Serif SC",serif; letter-spacing:.08em; }
+.lv-strong{ color:var(--lu); } .lv-good{ color:var(--lv-good,#5EEAD4); } .lv-steady{ color:var(--ke); } .lv-caution{ color:var(--quan); } .lv-weak{ color:var(--ji); }
+/* 大运横滑：右缘渐隐提示还有内容 */
+.dy{ -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 34px),transparent); mask-image:linear-gradient(90deg,#000 calc(100% - 34px),transparent); }
+.tone-head{ line-height:1.6; }
+.ztri polygon{ stroke:color-mix(in srgb,var(--gold) 26%,transparent); }
+.zp.pc-ming .pc-age,.zp.pc-ming .st-minor,.zp.pc-ming .st-adj,.zc-lords{ color:var(--t2); }
+.zp .pc-age,.zp .bri,.zp .st-more{ font-size:10px; }
+.zp .pg{ font-size:10px; padding:1px; }
+.zp .pc-top{ gap:2px; }
+.zp{ padding-left:4px; padding-right:4px; }
+.zp .pc-name{ padding-left:6px; }
+.sh-chip i{ font-size:10px; }
+.zp .st-major{ font-size:12px; letter-spacing:0; }
+.ztri polygon{ stroke:color-mix(in srgb,var(--gold) 42%,transparent); }
+.w-leader{ opacity:.38; }
+</style>
+    <div class="page-note"><b>紫微斗数 · 360dp 手机稿。</b>手机框内可以上下滚动。盘面按传统十二地支定位。主星、辅星写全称；杂曜默认取第 2 个字，撞字的保留全称，每格最多 6 颗，其余写成「+N」，点宫看全称。</div>
+    <div class="rack"><div class="col"><span class="col-label">首屏：全盘</span><div class="phone t-night" role="img" aria-label="首屏：全盘"><div class="screen">
+    <header class="appbar">
+      <div class="ab-l"><h1 class="ab-title">紫微斗数</h1><p class="ab-sub">陈默 · 1993-10-13 巳时</p></div>
+      <button type="button" class="ab-act">改资料</button>
+    </header><div class="scroll">
+    
+    <div class="instrument zframe" data-a="board"><div class="zgrid">
+      <svg class="ztri" viewBox="0 0 338 387" preserveAspectRatio="none" aria-hidden="true">
+      <defs><radialGradient id="zfade1-g"><stop offset=".45" stop-color="#000"/><stop offset=".95" stop-color="#fff"/></radialGradient>
+        <mask id="zfade1" maskUnits="userSpaceOnUse" x="84.75" y="97" width="168.5" height="193"><rect x="84.75" y="97" width="168.5" height="193" fill="#fff"/><ellipse cx="169" cy="193.5" rx="104.47" ry="108.08000000000001" fill="url(#zfade1-g)"/></mask></defs>
+      <rect x="84.75" y="97" width="168.5" height="193" class="ztri-bg"/>
+      <polygon points="84.75,145 211.375,290 253.25,97" mask="url(#zfade1)"/>
+      <circle cx="84.75" cy="145" r="3.5"/><circle cx="211.375" cy="290" r="2.5"/><circle cx="253.25" cy="97" r="2.5"/>
+    </svg>
+      
+    <div class="zp" style="grid-column:1;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">甲</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">夫妻</span>
+        <i class="pg pg-shen">身</i>
+        <span class="pc-age">25</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-empty">空宫</span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">神</span><span class="st st-adj" style="--c:var(--t3)">台</span><span class="st st-adj" style="--c:var(--t3)">月德</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:1;grid-row:3">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">乙</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">兄弟</span>
+        
+        <span class="pc-age">15</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-empty">空宫</span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">右弼</span><span class="st st-minor" style="--c:var(--t3)">天魁</span><span class="st st-minor" style="--c:var(--t3)">铃星</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">虚</span></div>
+      </div>
+    </div>
+    <div class="zp pc-ming" style="grid-column:1;grid-row:2">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-fire)">丙</span>
+        <span class="pc-name" style="--dot:var(--dot-self)">命宫</span>
+        
+        <span class="pc-age">5</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#86efac">天同<i class="bri" style="--bc:#94a3b8">平</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">地劫</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">刑</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:1;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-fire)">丁</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">父母</span>
+        
+        <span class="pc-age">115</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#93c5fd">武曲<i class="bri" style="--bc:#94a3b8">平</i></span><span class="st st-major" style="--c:#f0abfc">破军<i class="bri" style="--bc:#94a3b8">平</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">文昌</span><span class="st st-minor" style="--c:var(--t3)">天钺</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">天福</span><span class="st st-adj" style="--c:var(--t3)">碎</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:2;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-earth)">戊</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">福德</span>
+        
+        <span class="pc-age">105</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#fcd34d">太阳<i class="bri" style="--bc:#6ee7b7">旺</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">地空</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">鸾</span><span class="st st-adj" style="--c:var(--t3)">咸池</span><span class="st st-adj" style="--c:var(--t3)">天官</span><span class="st st-adj" style="--c:var(--t3)">天德</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:3;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-earth)">己</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">田宅</span>
+        
+        <span class="pc-age">95</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#6ee7b7">天府<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">光</span><span class="st st-adj" style="--c:var(--t3)">诰</span><span class="st st-adj" style="--c:var(--t3)">月</span><span class="st st-adj" style="--c:var(--t3)">宿</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-metal)">庚</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">官禄</span>
+        
+        <span class="pc-age">85</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#5eead4">天机<i class="bri" style="--bc:#7dd3fc">得</i></span><span class="st st-major" style="--c:#a5b4fc">太阴<i class="bri" style="--bc:#a5b4fc">利</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">火星</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">姚</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:2">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-metal)">辛</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">仆役</span>
+        
+        <span class="pc-age">75</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#c4b5fd">紫微<i class="bri" style="--bc:#6ee7b7">旺</i></span><span class="st st-major" style="--c:#fdba74">贪狼<i class="bri" style="--bc:#a5b4fc">利</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">文曲</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">哭</span><span class="st st-adj" style="--c:var(--t3)">伤</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:3">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-water)">壬</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">迁移</span>
+        
+        <span class="pc-age">65</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#cbd5e1">巨门<i class="bri" style="--bc:#fb7185">陷</i></span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">天空</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-water)">癸</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">疾厄</span>
+        <i class="pg pg-laiyin">因</i>
+        <span class="pc-age">55</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#7dd3fc">天相<i class="bri" style="--bc:#7dd3fc">得</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">左辅</span><span class="st st-minor" style="--c:var(--t3)">天马</span><span class="st st-minor" style="--c:var(--t3)">陀罗</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">贵</span><span class="st st-adj" style="--c:var(--t3)">寿</span><span class="st st-adj" style="--c:var(--t3)">台辅</span><span class="st st-adj" style="--c:var(--t3)">巫</span><span class="st st-adj" style="--c:var(--t3)">厨</span><span class="st st-adj" style="--c:var(--t3)">旬空</span><span class="st st-more">+3</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:3;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">甲</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">财帛</span>
+        
+        <span class="pc-age">45</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#bef264">天梁<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">禄存</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">喜</span><span class="st st-adj" style="--c:var(--t3)">座</span><span class="st st-adj" style="--c:var(--t3)">路</span><span class="st st-adj" style="--c:var(--t3)">煞</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:2;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">乙</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">子女</span>
+        
+        <span class="pc-age">35</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#fda4af">廉贞<i class="bri" style="--bc:#a5b4fc">利</i></span><span class="st st-major" style="--c:#fca5a5">七杀<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">擎羊</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">池</span><span class="st st-adj" style="--c:var(--t3)">阁</span><span class="st st-adj" style="--c:var(--t3)">才</span><span class="st st-adj" style="--c:var(--t3)">盖</span><span class="st st-adj" style="--c:var(--t3)">空亡</span><span class="st st-adj" style="--c:var(--t3)">解</span></div>
+      </div>
+    </div>
+      <div class="zc">
+        <div class="zc-name">陈默 · 乾造</div>
+        <div class="zc-date">阳历 1993-10-13 09:20<br>农历 八月廿八 巳时</div>
+        <div class="zc-ju">土五局</div>
+        <div class="zc-lords">命主 <b>廉贞</b>　身主 <b>天同</b></div>
+        <div class="zc-sihua"><span class="sh-chip shi-lu"><i>禄</i>破军</span><span class="sh-chip shi-quan"><i>权</i>巨门</span><span class="sh-chip shi-ke"><i>科</i>太阴</span><span class="sh-chip shi-ji"><i>忌</i>贪狼</span></div>
+      </div>
+    </div></div>
+    <p class="board-hint">点任一宫看全部星曜 · 中宫连线 = 命宫的三方</p>
+    <section class="card" data-a="read">
+      <h2 class="card-title">命宫主星 · 天同</h2>
+      <p class="card-text">天同坐命的人性情温和、重感受、懂生活，有股天真与善意，喜欢让周围人舒服，不爱硬碰硬。温和不等于退让，该表态时说清楚。星曜平和，成败更看个人经营。带地劫变动，预算留一成余量。</p>
+      <div class="pros">
+        <div><span class="pros-k">长处</span><p>性情温和人缘好</p><p>善于调和矛盾</p></div>
+        <div class="is-tip"><span class="pros-k">建议</span><p>重要利益要敢开口</p><p>把拒绝说得温和坚定</p></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="card-title">命中格局</h2>
+      
+      <div class="geju">
+        <div class="geju-h"><span class="geju-name">机月同梁</span><span class="geju-src">《紫微斗数全书·机月同梁格》</span></div>
+        <p>天机、太阴、天同、天梁在命财官三方会照，心思细腻、擅谋善守。</p>
+        <p>在专业机构或稳定平台做策划统筹、顾问参谋更能发挥长处。</p>
+        <p class="geju-break">煞星冲重时容易思虑过多、行动偏慢。</p>
+        <div class="geju-palaces"><b class="plink">命宫</b><b class="plink">官禄</b><b class="plink">财帛</b></div>
+      </div>
+      <div class="geju">
+        <div class="geju-h"><span class="geju-name">魁钺夹命</span><span class="geju-src">《紫微斗数全书》</span></div>
+        <p>天魁、天钺在命宫两侧夹辅，贵人星护持明显。</p>
+        <p>在求学、求职或关键选择上容易得前辈点拨。</p>
+        <p class="geju-break">贵人指点后仍需自己努力执行。</p>
+        <div class="geju-palaces"><b class="plink">命宫</b><b class="plink">兄弟</b><b class="plink">父母</b></div>
+      </div>
+    </section></div></div><div class="home-ind"></div></div></div><div class="col"><span class="col-label">点开疾厄宫</span><div class="phone t-night" role="img" aria-label="点开疾厄宫"><div class="screen">
+    <header class="appbar">
+      <div class="ab-l"><h1 class="ab-title">紫微斗数</h1><p class="ab-sub">陈默 · 1993-10-13 巳时</p></div>
+      <button type="button" class="ab-act">改资料</button>
+    </header><div class="scroll">
+    
+    <div class="instrument zframe" data-a="board"><div class="zgrid">
+      <svg class="ztri" viewBox="0 0 338 387" preserveAspectRatio="none" aria-hidden="true">
+      <defs><radialGradient id="zfade2-g"><stop offset=".45" stop-color="#000"/><stop offset=".95" stop-color="#fff"/></radialGradient>
+        <mask id="zfade2" maskUnits="userSpaceOnUse" x="84.75" y="97" width="168.5" height="193"><rect x="84.75" y="97" width="168.5" height="193" fill="#fff"/><ellipse cx="169" cy="193.5" rx="104.47" ry="108.08000000000001" fill="url(#zfade2-g)"/></mask></defs>
+      <rect x="84.75" y="97" width="168.5" height="193" class="ztri-bg"/>
+      <polygon points="253.25,290 211.375,97 84.75,242" mask="url(#zfade2)"/>
+      <circle cx="253.25" cy="290" r="3.5"/><circle cx="211.375" cy="97" r="2.5"/><circle cx="84.75" cy="242" r="2.5"/>
+    </svg>
+      
+    <div class="zp" style="grid-column:1;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">甲</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">夫妻</span>
+        <i class="pg pg-shen">身</i>
+        <span class="pc-age">25</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-empty">空宫</span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">神</span><span class="st st-adj" style="--c:var(--t3)">台</span><span class="st st-adj" style="--c:var(--t3)">月德</span></div>
+      </div>
+    </div>
+    <div class="zp is-related" style="grid-column:1;grid-row:3">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">乙</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">兄弟</span>
+        
+        <span class="pc-age">15</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-empty">空宫</span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">右弼</span><span class="st st-minor" style="--c:var(--t3)">天魁</span><span class="st st-minor" style="--c:var(--t3)">铃星</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">虚</span></div>
+      </div>
+    </div>
+    <div class="zp pc-ming" style="grid-column:1;grid-row:2">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-fire)">丙</span>
+        <span class="pc-name" style="--dot:var(--dot-self)">命宫</span>
+        
+        <span class="pc-age">5</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#86efac">天同<i class="bri" style="--bc:#94a3b8">平</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">地劫</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">刑</span></div>
+      </div>
+    </div>
+    <div class="zp is-related" style="grid-column:1;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-fire)">丁</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">父母</span>
+        
+        <span class="pc-age">115</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#93c5fd">武曲<i class="bri" style="--bc:#94a3b8">平</i></span><span class="st st-major" style="--c:#f0abfc">破军<i class="bri" style="--bc:#94a3b8">平</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">文昌</span><span class="st st-minor" style="--c:var(--t3)">天钺</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">天福</span><span class="st st-adj" style="--c:var(--t3)">碎</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:2;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-earth)">戊</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">福德</span>
+        
+        <span class="pc-age">105</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#fcd34d">太阳<i class="bri" style="--bc:#6ee7b7">旺</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">地空</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">鸾</span><span class="st st-adj" style="--c:var(--t3)">咸池</span><span class="st st-adj" style="--c:var(--t3)">天官</span><span class="st st-adj" style="--c:var(--t3)">天德</span></div>
+      </div>
+    </div>
+    <div class="zp is-related" style="grid-column:3;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-earth)">己</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">田宅</span>
+        
+        <span class="pc-age">95</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#6ee7b7">天府<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">光</span><span class="st st-adj" style="--c:var(--t3)">诰</span><span class="st st-adj" style="--c:var(--t3)">月</span><span class="st st-adj" style="--c:var(--t3)">宿</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-metal)">庚</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">官禄</span>
+        
+        <span class="pc-age">85</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#5eead4">天机<i class="bri" style="--bc:#7dd3fc">得</i></span><span class="st st-major" style="--c:#a5b4fc">太阴<i class="bri" style="--bc:#a5b4fc">利</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">火星</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">姚</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:2">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-metal)">辛</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">仆役</span>
+        
+        <span class="pc-age">75</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#c4b5fd">紫微<i class="bri" style="--bc:#6ee7b7">旺</i></span><span class="st st-major" style="--c:#fdba74">贪狼<i class="bri" style="--bc:#a5b4fc">利</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">文曲</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">哭</span><span class="st st-adj" style="--c:var(--t3)">伤</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:3">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-water)">壬</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">迁移</span>
+        
+        <span class="pc-age">65</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#cbd5e1">巨门<i class="bri" style="--bc:#fb7185">陷</i></span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">天空</span></div>
+      </div>
+    </div>
+    <div class="zp is-active" style="grid-column:4;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-water)">癸</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">疾厄</span>
+        <i class="pg pg-laiyin">因</i>
+        <span class="pc-age">55</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#7dd3fc">天相<i class="bri" style="--bc:#7dd3fc">得</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">左辅</span><span class="st st-minor" style="--c:var(--t3)">天马</span><span class="st st-minor" style="--c:var(--t3)">陀罗</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">贵</span><span class="st st-adj" style="--c:var(--t3)">寿</span><span class="st st-adj" style="--c:var(--t3)">台辅</span><span class="st st-adj" style="--c:var(--t3)">巫</span><span class="st st-adj" style="--c:var(--t3)">厨</span><span class="st st-adj" style="--c:var(--t3)">旬空</span><span class="st st-more">+3</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:3;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">甲</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">财帛</span>
+        
+        <span class="pc-age">45</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#bef264">天梁<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">禄存</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">喜</span><span class="st st-adj" style="--c:var(--t3)">座</span><span class="st st-adj" style="--c:var(--t3)">路</span><span class="st st-adj" style="--c:var(--t3)">煞</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:2;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">乙</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">子女</span>
+        
+        <span class="pc-age">35</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#fda4af">廉贞<i class="bri" style="--bc:#a5b4fc">利</i></span><span class="st st-major" style="--c:#fca5a5">七杀<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">擎羊</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">池</span><span class="st st-adj" style="--c:var(--t3)">阁</span><span class="st st-adj" style="--c:var(--t3)">才</span><span class="st st-adj" style="--c:var(--t3)">盖</span><span class="st st-adj" style="--c:var(--t3)">空亡</span><span class="st st-adj" style="--c:var(--t3)">解</span></div>
+      </div>
+    </div>
+      <div class="zc">
+        <div class="zc-name">陈默 · 乾造</div>
+        <div class="zc-date">阳历 1993-10-13 09:20<br>农历 八月廿八 巳时</div>
+        <div class="zc-ju">土五局</div>
+        <div class="zc-lords">命主 <b>廉贞</b>　身主 <b>天同</b></div>
+        <div class="zc-sihua"><span class="sh-chip shi-lu"><i>禄</i>破军</span><span class="sh-chip shi-quan"><i>权</i>巨门</span><span class="sh-chip shi-ke"><i>科</i>太阴</span><span class="sh-chip shi-ji"><i>忌</i>贪狼</span></div>
+      </div>
+    </div></div>
+    <p class="board-hint">点任一宫看全部星曜 · 中宫连线 = 疾厄宫的三方</p>
+    <section class="card" data-a="read">
+      <h2 class="card-title">命宫主星 · 天同</h2>
+      <p class="card-text">天同坐命的人性情温和、重感受、懂生活，有股天真与善意，喜欢让周围人舒服，不爱硬碰硬。温和不等于退让，该表态时说清楚。星曜平和，成败更看个人经营。带地劫变动，预算留一成余量。</p>
+      <div class="pros">
+        <div><span class="pros-k">长处</span><p>性情温和人缘好</p><p>善于调和矛盾</p></div>
+        <div class="is-tip"><span class="pros-k">建议</span><p>重要利益要敢开口</p><p>把拒绝说得温和坚定</p></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="card-title">命中格局</h2>
+      
+      <div class="geju">
+        <div class="geju-h"><span class="geju-name">机月同梁</span><span class="geju-src">《紫微斗数全书·机月同梁格》</span></div>
+        <p>天机、太阴、天同、天梁在命财官三方会照，心思细腻、擅谋善守。</p>
+        <p>在专业机构或稳定平台做策划统筹、顾问参谋更能发挥长处。</p>
+        <p class="geju-break">煞星冲重时容易思虑过多、行动偏慢。</p>
+        <div class="geju-palaces"><b class="plink">命宫</b><b class="plink">官禄</b><b class="plink">财帛</b></div>
+      </div>
+      <div class="geju">
+        <div class="geju-h"><span class="geju-name">魁钺夹命</span><span class="geju-src">《紫微斗数全书》</span></div>
+        <p>天魁、天钺在命宫两侧夹辅，贵人星护持明显。</p>
+        <p>在求学、求职或关键选择上容易得前辈点拨。</p>
+        <p class="geju-break">贵人指点后仍需自己努力执行。</p>
+        <div class="geju-palaces"><b class="plink">命宫</b><b class="plink">兄弟</b><b class="plink">父母</b></div>
+      </div>
+    </section></div>
+    <div class="scrim"></div>
+    <div class="sheet">
+      <div class="sheet-grab"></div>
+      <div class="sheet-head"><span class="sheet-name">疾厄宫</span><span class="sheet-branch">癸亥</span><span class="sheet-meta">长生「绝」· 大限 55–64 岁</span></div>
+      <div class="zs-major"><div><b style="color:#7dd3fc">天相</b><span style="color:#7dd3fc">得</span></div></div>
+      <dl class="zs-list"><dt>辅星</dt><dd><span>左辅</span><span>天马</span><span>陀罗</span></dd><dt>杂曜</dt><dd><span>天贵</span><span>天寿</span><span>台辅</span><span>天巫</span><span>天厨</span><span>旬空</span><span>孤辰</span><span>蜚廉</span><span>天使</span></dd></dl>
+      <p class="sheet-text">天相在疾厄宫，你对保养讲规律、讲科学，愿遵循医嘱规范，整体状态维持有序。容易出小状况多因长期操劳或应酬饮食不规律。星曜得地，表现平稳踏实。带陀罗拉扯，卡壳时换方法推进。</p>
+    </div></div><div class="home-ind"></div></div></div><div class="col"><span class="col-label">往下滚：解读与格局</span><div class="phone t-night" role="img" aria-label="往下滚：解读与格局"><div class="screen">
+    <header class="appbar">
+      <div class="ab-l"><h1 class="ab-title">紫微斗数</h1><p class="ab-sub">陈默 · 1993-10-13 巳时</p></div>
+      <button type="button" class="ab-act">改资料</button>
+    </header><div class="scroll" data-anchor="read">
+    
+    <div class="instrument zframe" data-a="board"><div class="zgrid">
+      <svg class="ztri" viewBox="0 0 338 387" preserveAspectRatio="none" aria-hidden="true">
+      <defs><radialGradient id="zfade3-g"><stop offset=".45" stop-color="#000"/><stop offset=".95" stop-color="#fff"/></radialGradient>
+        <mask id="zfade3" maskUnits="userSpaceOnUse" x="84.75" y="97" width="168.5" height="193"><rect x="84.75" y="97" width="168.5" height="193" fill="#fff"/><ellipse cx="169" cy="193.5" rx="104.47" ry="108.08000000000001" fill="url(#zfade3-g)"/></mask></defs>
+      <rect x="84.75" y="97" width="168.5" height="193" class="ztri-bg"/>
+      <polygon points="84.75,145 211.375,290 253.25,97" mask="url(#zfade3)"/>
+      <circle cx="84.75" cy="145" r="3.5"/><circle cx="211.375" cy="290" r="2.5"/><circle cx="253.25" cy="97" r="2.5"/>
+    </svg>
+      
+    <div class="zp" style="grid-column:1;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">甲</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">夫妻</span>
+        <i class="pg pg-shen">身</i>
+        <span class="pc-age">25</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-empty">空宫</span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">神</span><span class="st st-adj" style="--c:var(--t3)">台</span><span class="st st-adj" style="--c:var(--t3)">月德</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:1;grid-row:3">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">乙</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">兄弟</span>
+        
+        <span class="pc-age">15</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-empty">空宫</span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">右弼</span><span class="st st-minor" style="--c:var(--t3)">天魁</span><span class="st st-minor" style="--c:var(--t3)">铃星</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">虚</span></div>
+      </div>
+    </div>
+    <div class="zp pc-ming" style="grid-column:1;grid-row:2">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-fire)">丙</span>
+        <span class="pc-name" style="--dot:var(--dot-self)">命宫</span>
+        
+        <span class="pc-age">5</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#86efac">天同<i class="bri" style="--bc:#94a3b8">平</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">地劫</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">刑</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:1;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-fire)">丁</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">父母</span>
+        
+        <span class="pc-age">115</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#93c5fd">武曲<i class="bri" style="--bc:#94a3b8">平</i></span><span class="st st-major" style="--c:#f0abfc">破军<i class="bri" style="--bc:#94a3b8">平</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">文昌</span><span class="st st-minor" style="--c:var(--t3)">天钺</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">天福</span><span class="st st-adj" style="--c:var(--t3)">碎</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:2;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-earth)">戊</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">福德</span>
+        
+        <span class="pc-age">105</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#fcd34d">太阳<i class="bri" style="--bc:#6ee7b7">旺</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">地空</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">鸾</span><span class="st st-adj" style="--c:var(--t3)">咸池</span><span class="st st-adj" style="--c:var(--t3)">天官</span><span class="st st-adj" style="--c:var(--t3)">天德</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:3;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-earth)">己</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">田宅</span>
+        
+        <span class="pc-age">95</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#6ee7b7">天府<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">光</span><span class="st st-adj" style="--c:var(--t3)">诰</span><span class="st st-adj" style="--c:var(--t3)">月</span><span class="st st-adj" style="--c:var(--t3)">宿</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:1">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-metal)">庚</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">官禄</span>
+        
+        <span class="pc-age">85</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#5eead4">天机<i class="bri" style="--bc:#7dd3fc">得</i></span><span class="st st-major" style="--c:#a5b4fc">太阴<i class="bri" style="--bc:#a5b4fc">利</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">火星</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">姚</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:2">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-metal)">辛</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">仆役</span>
+        
+        <span class="pc-age">75</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#c4b5fd">紫微<i class="bri" style="--bc:#6ee7b7">旺</i></span><span class="st st-major" style="--c:#fdba74">贪狼<i class="bri" style="--bc:#a5b4fc">利</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">文曲</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">哭</span><span class="st st-adj" style="--c:var(--t3)">伤</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:3">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-water)">壬</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">迁移</span>
+        
+        <span class="pc-age">65</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#cbd5e1">巨门<i class="bri" style="--bc:#fb7185">陷</i></span></div>
+        
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">天空</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:4;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-water)">癸</span>
+        <span class="pc-name" style="--dot:var(--dot-spirit)">疾厄</span>
+        <i class="pg pg-laiyin">因</i>
+        <span class="pc-age">55</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#7dd3fc">天相<i class="bri" style="--bc:#7dd3fc">得</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">左辅</span><span class="st st-minor" style="--c:var(--t3)">天马</span><span class="st st-minor" style="--c:var(--t3)">陀罗</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">贵</span><span class="st st-adj" style="--c:var(--t3)">寿</span><span class="st st-adj" style="--c:var(--t3)">台辅</span><span class="st st-adj" style="--c:var(--t3)">巫</span><span class="st st-adj" style="--c:var(--t3)">厨</span><span class="st st-adj" style="--c:var(--t3)">旬空</span><span class="st st-more">+3</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:3;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">甲</span>
+        <span class="pc-name" style="--dot:var(--dot-career)">财帛</span>
+        
+        <span class="pc-age">45</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#bef264">天梁<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">禄存</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">喜</span><span class="st st-adj" style="--c:var(--t3)">座</span><span class="st st-adj" style="--c:var(--t3)">路</span><span class="st st-adj" style="--c:var(--t3)">煞</span></div>
+      </div>
+    </div>
+    <div class="zp" style="grid-column:2;grid-row:4">
+      <div class="pc-top">
+        <span class="pc-stem" style="--c:var(--el-wood)">乙</span>
+        <span class="pc-name" style="--dot:var(--dot-family)">子女</span>
+        
+        <span class="pc-age">35</span>
+      </div>
+      <div class="pc-body">
+        <div class="st-row"><span class="st st-major" style="--c:#fda4af">廉贞<i class="bri" style="--bc:#a5b4fc">利</i></span><span class="st st-major" style="--c:#fca5a5">七杀<i class="bri" style="--bc:#34d399">庙</i></span></div>
+        <div class="st-row"><span class="st st-minor" style="--c:var(--t3)">擎羊</span></div>
+        <div class="st-row"><span class="st st-adj" style="--c:var(--t3)">池</span><span class="st st-adj" style="--c:var(--t3)">阁</span><span class="st st-adj" style="--c:var(--t3)">才</span><span class="st st-adj" style="--c:var(--t3)">盖</span><span class="st st-adj" style="--c:var(--t3)">空亡</span><span class="st st-adj" style="--c:var(--t3)">解</span></div>
+      </div>
+    </div>
+      <div class="zc">
+        <div class="zc-name">陈默 · 乾造</div>
+        <div class="zc-date">阳历 1993-10-13 09:20<br>农历 八月廿八 巳时</div>
+        <div class="zc-ju">土五局</div>
+        <div class="zc-lords">命主 <b>廉贞</b>　身主 <b>天同</b></div>
+        <div class="zc-sihua"><span class="sh-chip shi-lu"><i>禄</i>破军</span><span class="sh-chip shi-quan"><i>权</i>巨门</span><span class="sh-chip shi-ke"><i>科</i>太阴</span><span class="sh-chip shi-ji"><i>忌</i>贪狼</span></div>
+      </div>
+    </div></div>
+    <p class="board-hint">点任一宫看全部星曜 · 中宫连线 = 命宫的三方</p>
+    <section class="card" data-a="read">
+      <h2 class="card-title">命宫主星 · 天同</h2>
+      <p class="card-text">天同坐命的人性情温和、重感受、懂生活，有股天真与善意，喜欢让周围人舒服，不爱硬碰硬。温和不等于退让，该表态时说清楚。星曜平和，成败更看个人经营。带地劫变动，预算留一成余量。</p>
+      <div class="pros">
+        <div><span class="pros-k">长处</span><p>性情温和人缘好</p><p>善于调和矛盾</p></div>
+        <div class="is-tip"><span class="pros-k">建议</span><p>重要利益要敢开口</p><p>把拒绝说得温和坚定</p></div>
+      </div>
+    </section>
+    <section class="card">
+      <h2 class="card-title">命中格局</h2>
+      
+      <div class="geju">
+        <div class="geju-h"><span class="geju-name">机月同梁</span><span class="geju-src">《紫微斗数全书·机月同梁格》</span></div>
+        <p>天机、太阴、天同、天梁在命财官三方会照，心思细腻、擅谋善守。</p>
+        <p>在专业机构或稳定平台做策划统筹、顾问参谋更能发挥长处。</p>
+        <p class="geju-break">煞星冲重时容易思虑过多、行动偏慢。</p>
+        <div class="geju-palaces"><b class="plink">命宫</b><b class="plink">官禄</b><b class="plink">财帛</b></div>
+      </div>
+      <div class="geju">
+        <div class="geju-h"><span class="geju-name">魁钺夹命</span><span class="geju-src">《紫微斗数全书》</span></div>
+        <p>天魁、天钺在命宫两侧夹辅，贵人星护持明显。</p>
+        <p>在求学、求职或关键选择上容易得前辈点拨。</p>
+        <p class="geju-break">贵人指点后仍需自己努力执行。</p>
+        <div class="geju-palaces"><b class="plink">命宫</b><b class="plink">兄弟</b><b class="plink">父母</b></div>
+      </div>
+    </section></div></div><div class="home-ind"></div></div></div></div><script>
+  const jump = () => document.querySelectorAll('.scroll[data-anchor]').forEach((s) => {
+    const t = [...s.querySelectorAll('[data-a="' + s.dataset.anchor + '"]')].find((e) => e.offsetParent);
+    // 吸顶标签会盖住目标区块的标题，落点要让出它的高度
+    const tabs = s.querySelector('.rel-tabs');
+    const offset = tabs && s.dataset.anchor !== 'tabs' ? tabs.offsetHeight + 12 : 10;
+    if (t) s.scrollTop += t.getBoundingClientRect().top - s.getBoundingClientRect().top - offset;
+  });
+  document.querySelectorAll('.scroll').forEach((s) => s.addEventListener('scroll', () => {
+    const screen = s.closest('.screen');
+    // 进出阈值错开，避免顶栏高度变化引起来回抖动
+    if (s.scrollTop > 90) screen.classList.add('is-scrolled');
+    else if (s.scrollTop < 8) screen.classList.remove('is-scrolled');
+  }, { passive: true }));
+  document.fonts.ready.then(jump);
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-rel]');
+    if (tab) {
+      const screen = tab.closest('.screen');
+      screen.querySelectorAll('[data-rel]').forEach((b) => b.setAttribute('aria-selected', String(b === tab)));
+      screen.querySelectorAll('[data-view]').forEach((v) => { v.hidden = v.dataset.view !== tab.dataset.rel; });
+    }
+    const t = e.target.closest('.focus-chip,.do-btn');
+    if (t) t.setAttribute('aria-pressed', String(t.getAttribute('aria-pressed') !== 'true'));
+  });
+  </script></body></html>

@@ -7,28 +7,33 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 /**
- * JS Bundle 执行器：在安卓沙箱里跑工单 02 打好的脚本。
+ * JS Bundle 执行器：在安卓沙箱里跑引擎脚本。
  *
- * 工单 02 的脚本约定：
- * - bundle 求值后挂出 `globalThis.__spike.caseIds`（样例 id 数组）
- * - `globalThis.__spike.run(caseId)` 返回该样例的投影结果（纯 JSON 可序列化）
+ * 两种入口（ADR-0097 决策 1，两个入口在同一份 bundle 里）：
+ * - 验证入口 `globalThis.__spike.run(caseId)`：按黄金样例 id 出盘并投影，探针 App 用它跑 29/29；
+ * - 真实入口 `globalThis.__mingli.chart(inputJson, referenceEpochMs)`：按生辰出盘，返回版本信封。
  *
- * 星座的 WASM 字节注入：工单 02 的脚本读 `globalThis.__SPIKE_EPHEMERA_WASM__['1as-chiron']`
+ * 沙箱是进程内单例（见 [SandboxHolder]），isolate 按 bundle 分开：一个模块一个 isolate。
+ *
+ * 星座的 WASM 字节注入：脚本读 `globalThis.__SPIKE_EPHEMERA_WASM__['1as-chiron']`
  * （普通数字数组）。安卓侧用 `provideNamedData` 传字节（走 ArrayBuffer 通道），
  * 再在沙箱里转成数组 —— 避免 254KB 字节挤进求值表达式触发 Binder 事务上限。
  */
 class JsBundleRunner(private val context: Context) {
 
-    private var sandbox: JavaScriptSandbox? = null
-    private var isolate: JavaScriptIsolate? = null
+    private val isolates = mutableMapOf<String, JavaScriptIsolate>()
+    private val lock = Any()
 
-    /** bundle 在 assets 里的名字，例如 `bazi.iife.js` */
-    fun loadBundle(assetName: String): LoadOutcome {
+    /** 载入某个 bundle（已载入过就直接返回） */
+    fun loadBundle(assetName: String): LoadOutcome = synchronized(lock) {
+        if (isolates.containsKey(assetName)) {
+            return LoadOutcome(ok = true, elapsedMs = 0, message = "bundle 已载入")
+        }
         val start = System.nanoTime()
         return try {
-            val sandboxInstance = sandbox ?: SandboxProbe.createSandbox(context).also { sandbox = it }
+            val sandboxInstance = SandboxHolder.acquire(context)
             val isolateInstance = sandboxInstance.createIsolate()
-            isolate = isolateInstance
+            isolates[assetName] = isolateInstance
 
             val code = readAsset(assetName)
             // 顺序要紧：先注入垫片，再注入 WASM 字节，等字节就绪，最后跑 bundle
@@ -43,6 +48,11 @@ class JsBundleRunner(private val context: Context) {
                 message = "bundle 载入完成（${code.length} 字符）",
             )
         } catch (error: Exception) {
+            // 载入失败要把 isolate 摘掉并关掉：留在表里的话，下次会命中「已载入」
+            // 而一直用坏 isolate，只能重启进程才恢复得了
+            synchronized(lock) {
+                isolates.remove(assetName)?.let { broken -> runCatching { broken.close() } }
+            }
             LoadOutcome(
                 ok = false,
                 elapsedMs = (System.nanoTime() - start) / 1_000_000,
@@ -99,9 +109,9 @@ class JsBundleRunner(private val context: Context) {
         isolate.evaluateJavaScriptAsync("globalThis.__WASM_READY__").get(60, TimeUnit.SECONDS)
     }
 
-    /** 跑一个样例，返回沙箱内的原始 JSON 文本。 */
-    fun runCase(caseId: String): RunOutcome {
-        val isolateInstance = isolate ?: return RunOutcome(false, 0, "沙箱未初始化")
+    /** 验证入口：跑一个黄金样例，返回沙箱内的原始 JSON 文本 */
+    fun runCase(assetName: String, caseId: String): RunOutcome {
+        val isolateInstance = isolateOf(assetName) ?: return RunOutcome(false, 0, "沙箱未初始化")
         val start = System.nanoTime()
         return try {
             // 脚本求值结果必须是字符串，所以显式 JSON.stringify
@@ -118,9 +128,27 @@ class JsBundleRunner(private val context: Context) {
         }
     }
 
-    /** 列出 bundle 里的样例 id。 */
-    fun listCaseIds(): List<String> {
-        val isolateInstance = isolate ?: return emptyList()
+    /** 真实入口：按生辰出盘，返回版本信封的原始 JSON 文本 */
+    fun runChart(assetName: String, inputJson: String, referenceEpochMs: Long): RunOutcome {
+        val isolateInstance = isolateOf(assetName) ?: return RunOutcome(false, 0, "沙箱未初始化")
+        val start = System.nanoTime()
+        return try {
+            val json = isolateInstance.evaluateJavaScriptAsync(
+                "JSON.stringify(globalThis.__mingli.chart(${jsStringLiteral(inputJson)}, ${referenceEpochMs.toLong()}))"
+            ).get(120, TimeUnit.SECONDS)
+            RunOutcome(true, (System.nanoTime() - start) / 1_000_000, json)
+        } catch (error: Exception) {
+            RunOutcome(
+                false,
+                (System.nanoTime() - start) / 1_000_000,
+                "运行失败：${error.javaClass.simpleName}: ${error.message}",
+            )
+        }
+    }
+
+    /** 列出某个 bundle 里的样例 id */
+    fun listCaseIds(assetName: String): List<String> {
+        val isolateInstance = isolateOf(assetName) ?: return emptyList()
         return try {
             val raw = isolateInstance.evaluateJavaScriptAsync(
                 "JSON.stringify(globalThis.__spike.caseIds)"
@@ -132,17 +160,13 @@ class JsBundleRunner(private val context: Context) {
     }
 
     fun close() {
-        try {
-            isolate?.close()
-        } catch (_: Exception) {
+        synchronized(lock) {
+            isolates.values.forEach { isolate -> runCatching { isolate.close() } }
+            isolates.clear()
         }
-        try {
-            sandbox?.close()
-        } catch (_: Exception) {
-        }
-        isolate = null
-        sandbox = null
     }
+
+    private fun isolateOf(assetName: String): JavaScriptIsolate? = synchronized(lock) { isolates[assetName] }
 
     private fun readAsset(name: String): String =
         String(readAssetBytes(name), StandardCharsets.UTF_8)
@@ -171,9 +195,13 @@ class JsBundleRunner(private val context: Context) {
         return result
     }
 
-    /** 把字符串转成 JS 字面量（转义引号与反斜杠）。 */
+    /** 把字符串转成 JS 字面量（转义引号、反斜杠与 JS 里的行分隔符） */
     private fun jsStringLiteral(value: String): String {
-        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+        val escaped = value
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
         return "\"$escaped\""
     }
 

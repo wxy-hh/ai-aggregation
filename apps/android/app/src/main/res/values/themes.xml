@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色主题：窗口底色与页面底色一致，避免启动闪白 -->
+    <style name="Theme.Mingli" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/mingli_bg</item>
+        <item name="android:statusBarColor">@color/mingli_bg</item>
+        <item name="android:navigationBarColor">@color/mingli_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

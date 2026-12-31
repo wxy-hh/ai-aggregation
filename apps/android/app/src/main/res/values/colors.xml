@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 页面底色（夜幕主题） -->
+    <color name="mingli_bg">#FF07080D</color>
+</resources>

@@ -1,0 +1,14 @@
+-- 应用设置（键值对）：上次填的生辰资料等。
+CREATE TABLE appSetting (
+  key TEXT NOT NULL PRIMARY KEY,
+  settingValue TEXT NOT NULL
+);
+
+get:
+SELECT settingValue FROM appSetting WHERE key = ?;
+
+put:
+INSERT OR REPLACE INTO appSetting (key, settingValue) VALUES (?, ?);
+
+delete:
+DELETE FROM appSetting WHERE key = ?;
