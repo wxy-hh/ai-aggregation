@@ -217,9 +217,11 @@ type YearlyFact = {
   lifePalaceBranch: string;
   /** 所处大限的说法，接在年份干支后面 */
   decadeText: string;
+  /** 起运前（童限） */
+  childhood: boolean;
+  /** 流年四化星与各自落的流年宫，顺序：禄、权、科、忌 */
   mutagen: [string, string, string, string];
-  jiPalaceName: PalaceName;
-  jiPalaceBranch: string;
+  mutagenPalaces: [PalaceName, PalaceName, PalaceName, PalaceName];
 };
 
 function buildYearlyFacts(astrolabe: AstrolabeLike, startLunarYear: number): YearlyFact[] {
@@ -231,13 +233,12 @@ function buildYearlyFacts(astrolabe: AstrolabeLike, startLunarYear: number): Yea
     const yearlyNames = h.yearly.palaceNames as PalaceName[];
     const lifePalaceName: PalaceName = yearlyNames[h.yearly.index] ?? '命宫';
 
-    // 流年化忌星落宫
-    const jiStar = h.yearly.mutagen[3];
-    const jiEntry = astrolabe.palaces.find((p) =>
-      [...p.majorStars, ...p.minorStars].some((s) => s.name === jiStar)
-    );
-    const jiPalaceIdx = jiEntry ? astrolabe.palaces.indexOf(jiEntry) : -1;
-    const jiPalaceName: PalaceName = (jiPalaceIdx >= 0 ? yearlyNames[jiPalaceIdx] : undefined) || lifePalaceName;
+    // 四化星限于主星与昌曲辅弼，本命盘上必定能找到
+    const mutagen = h.yearly.mutagen as YearlyFact['mutagen'];
+    const mutagenPalaces = mutagen.map(
+      (star) =>
+        yearlyNames[astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star))]
+    ) as YearlyFact['mutagenPalaces'];
 
     const decade = describeZiweiDecade(astrolabe, h);
     const decadeText =
@@ -254,9 +255,9 @@ function buildYearlyFacts(astrolabe: AstrolabeLike, startLunarYear: number): Yea
       lifePalaceName,
       lifePalaceBranch: h.yearly.earthlyBranch,
       decadeText,
-      mutagen: h.yearly.mutagen as [string, string, string, string],
-      jiPalaceName,
-      jiPalaceBranch: jiEntry?.earthlyBranch ?? '',
+      childhood: decade.kind === 'childhood',
+      mutagen,
+      mutagenPalaces,
     });
   }
   return out;
@@ -350,30 +351,39 @@ export function composeZiweiReport(args: {
     父母: { focus: '长辈沟通与上级资源协调', action: '主动向上汇报阶段进展争取支持' },
   };
 
+  /** 流年职能宫的说法：落在流年命宫时写「流年命位」，避免「命宫宫」 */
+  const yearlyPosition = (palace: PalaceName) => (palace === '命宫' ? '流年命位' : `流年${palace}宫`);
+
   const timeline: DestinyReport['timeline'] = yearlyFacts.map((f) => {
     const branchOwner = chartData.palaces.find((p) => p.earthlyBranch === f.lifePalaceBranch);
-    const natalLabel = branchOwner ? `本盘${branchOwner.name}宫` : `${f.lifePalaceBranch}位`;
-    const luIdxInAstrolabe = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === f.mutagen[0]));
-    const h = astrolabe.horoscope(horoscopeDateForLunarYear(f.lunarYear));
-    const yearlyNames = h.yearly.palaceNames as PalaceName[];
-    const luFuncPalace = luIdxInAstrolabe >= 0 ? yearlyNames[luIdxInAstrolabe] : undefined;
+    const natalLabel = branchOwner
+      ? `本盘${branchOwner.name === '命宫' ? '命宫' : `${branchOwner.name}宫`}`
+      : `${f.lifePalaceBranch}位`;
+    const [lu, quan, ke, ji] = f.mutagen;
+    const [luPalace, quanPalace, kePalace, jiPalace] = f.mutagenPalaces;
     // 流年命宫本身落在流年人事体系里就是「命宫」，这里取其叠宫主题作行动锚点（三年各不相同）
     const theme = TIMELINE_THEME[branchOwner && PALACE_THEME_KEYS.includes(branchOwner.name as PalaceName) ? (branchOwner.name as PalaceName) : f.lifePalaceName];
-    const luPlaceText = luFuncPalace ? `流年化禄（${f.mutagen[0]}）落在${luFuncPalace === '命宫' ? '流年命位' : `流年${luFuncPalace}宫`}。` : '';
-    const jiPlaceText = `流年化忌（${f.mutagen[3]}）落在${f.jiPalaceName === '命宫' ? '流年命位' : `流年${f.jiPalaceName}宫`}，对应领域宜多留余地。`;
+    const sihuaText = `流年四化：${lu}化禄落${yearlyPosition(luPalace)}、${quan}化权落${yearlyPosition(quanPalace)}、${ke}化科落${yearlyPosition(kePalace)}、${ji}化忌落${yearlyPosition(jiPalace)}。`;
 
     return {
       year: f.lunarYear,
       title: `${f.ganZhi}流年 · 重点落在${theme.focus.split('与')[0]}`,
-      summary: `${f.lunarYear}年（${f.ganZhi}）${f.decadeText}，流年命宫在${f.lifePalaceBranch}（叠${natalLabel}），年度重点在${theme.focus}。${luPlaceText}${jiPlaceText}`,
-      detail: {
-        opportunities: [
-          `${f.mutagen[2]}化科，适合靠专业积累与好口碑打开局面`,
-          luFuncPalace ? `多留意${luFuncPalace === '命宫' ? '自身状态与主动选择' : luFuncPalace + '相关事务'}上的资源` : '保持开放心态迎接新机会',
-        ],
-        risks: [`${f.mutagen[3]}化忌提醒：${theme.focus.split('与')[0]}相关事务不宜操之过急，重要承诺留文字记录`],
-        actions: [theme.action, '重要决定预留一周冷静期再拍板'],
-      },
+      summary: `${f.lunarYear}年（${f.ganZhi}）${f.decadeText}，流年命宫在${f.lifePalaceBranch}（叠${natalLabel}），年度重点在${theme.focus}。${sihuaText}`,
+      detail: f.childhood
+        ? {
+            // 起运前维持原样：儿童口吻待产品决策，这里不再加成人向的四化断语
+            opportunities: [
+              `${ke}化科，适合靠专业积累与好口碑打开局面`,
+              `多留意${luPalace === '命宫' ? '自身状态与主动选择' : `${luPalace}相关事务`}上的资源`,
+            ],
+            risks: [`${ji}化忌提醒：${theme.focus.split('与')[0]}相关事务不宜操之过急，重要承诺留文字记录`],
+            actions: [theme.action, '重要决定预留一周冷静期再拍板'],
+          }
+        : {
+            opportunities: [`流年${lu}${SIHUA_PALACE_CORPUS.lu[luPalace]}`, `流年${ke}${SIHUA_PALACE_CORPUS.ke[kePalace]}`],
+            risks: [`流年${ji}化忌入${jiPalace === '命宫' ? '命' : `${jiPalace}宫`}：${SIHUA_PALACE_CORPUS.ji[jiPalace]}`],
+            actions: [theme.action, `流年${quan}${SIHUA_PALACE_CORPUS.quan[quanPalace]}`],
+          },
     };
   });
 
@@ -393,6 +403,9 @@ export function composeZiweiReport(args: {
     })
     .filter(Boolean);
 
+  // 机会与建议取四张亲情宫位卡各自的首条优势与建议（每张宫位卡都至少有一条）
+  const relCards = relPalaces.map((p) => palaceAnalysisByName.get(p.name)!);
+
   return {
     schemaVersion: 2,
     profile: {
@@ -409,15 +422,9 @@ export function composeZiweiReport(args: {
     timeline,
     relations: {
       summary: `从四张亲情宫位看：${relParts.join('；')}。亲人相处重在互相体谅分寸，亲密而不越界。`,
-      opportunities: [
-        '逢喜事或家庭聚会时主动多聊两句近况，增进了解',
-        '向家人请教他们擅长的经验，彼此都更有成就感',
-      ],
+      opportunities: relCards.map((pa) => `${pa.label}宫：${pa.advantages![0]}`),
       risks: familySihua.length > 0 ? uniq(familySihua) : ['再亲近的人也怕想当然，有分歧别用沉默代替回应'],
-      actions: [
-        '每周给家人留一次不被打扰的通话时间',
-        '把期待说清楚，把感谢说出口',
-      ],
+      actions: relCards.map((pa) => `${pa.label}宫：${pa.suggestions[0]}`),
     },
   };
 }

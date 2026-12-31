@@ -85,25 +85,28 @@ function yearlyFactsText(chartData: ChartData, astrolabe: Astrolabe, solarDate: 
   const lifeBranch = h.yearly.earthlyBranch;
   // 十二宫地支各不相同且齐全，流年地支必能对上一个本命宫
   const natal = chartData.palaces.find((p) => p.earthlyBranch === lifeBranch)!;
-  const natalStars = natal.majorStars.map((s) => s.name).join('、') || '空宫';
-  const yearlyPalaceOf = (star: string) => {
-    const idx = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star));
-    return idx >= 0 ? palaceLabel(h.yearly.palaceNames[idx]) : '相关宫';
-  };
+  const mainStarText = (palace: ChartData['palaces'][number]) => palace.majorStars.map((s) => s.name).join('、') || '空宫';
+  // 四化星限于主星与昌曲辅弼，本命盘上必定能找到
+  const palaceIndexOf = (star: string) =>
+    astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star));
   const transformations = h.yearly.mutagen
-    .map((star, i) => `${star}化${'禄权科忌'[i]}（落流年${yearlyPalaceOf(star)}）`)
+    .map((star, i) => `${star}化${'禄权科忌'[i]}（落流年${palaceLabel(h.yearly.palaceNames[palaceIndexOf(star)])}）`)
     .join('、');
+
   const decade = describeZiweiDecade(astrolabe, h);
-  const decadeText =
-    decade.kind === 'decade'
-      ? `所处大限为${decade.stemBranch}大限（虚岁${decade.startAge}–${decade.endAge}岁）`
-      : decade.kind === 'childhood'
-        ? '尚未起运（童限），不要按任何大限解读'
-        : '已超出十二步大限';
+  let decadeText = decade.kind === 'childhood' ? '尚未起运（童限），不要按任何大限解读' : '已超出十二步大限';
+  if (decade.kind === 'decade') {
+    // 大限命宫与大限四化都按本命宫名陈述
+    const life = chartData.palaces[decade.palaceIndex];
+    const decadal = h.decadal.mutagen
+      .map((star, i) => `${star}化${'禄权科忌'[i]}（在本命${palaceLabel(astrolabe.palaces[palaceIndexOf(star)].name)}）`)
+      .join('、');
+    decadeText = `所处大限为${decade.stemBranch}大限（虚岁${decade.startAge}–${decade.endAge}岁），大限命宫在本命${palaceLabel(life.name)}（宫内主星 ${mainStarText(life)}），大限四化：${decadal}`;
+  }
 
   return {
     ganZhi: `${h.yearly.heavenlyStem}${h.yearly.earthlyBranch}`,
-    facts: `流年命宫在${lifeBranch}（落本命${palaceLabel(natal.name)}，宫内主星 ${natalStars}），${decadeText}。流年四化：${transformations}。`,
+    facts: `流年命宫在${lifeBranch}（落本命${palaceLabel(natal.name)}，宫内主星 ${mainStarText(natal)}），${decadeText}。流年四化：${transformations}。`,
   };
 }
 

@@ -39729,410 +39729,6 @@
     return (_a = ZIWEI_BASE_GLOSSARY[term]) != null ? _a : term.endsWith("\u5BAB") ? void 0 : ZIWEI_BASE_GLOSSARY[`${term}\u5BAB`];
   }
 
-  // packages/destiny-engine/src/ziwei/ziwei-chart.ts
-  var HOUR_TO_TIME_INDEX = {
-    0: 0,
-    // 早子时 00:00-00:59
-    1: 1,
-    // 丑时
-    2: 1,
-    3: 2,
-    // 寅时
-    4: 2,
-    5: 3,
-    // 卯时
-    6: 3,
-    7: 4,
-    // 辰时
-    8: 4,
-    9: 5,
-    // 巳时
-    10: 5,
-    11: 6,
-    // 午时
-    12: 6,
-    13: 7,
-    // 未时
-    14: 7,
-    15: 8,
-    // 申时
-    16: 8,
-    17: 9,
-    // 酉时
-    18: 9,
-    19: 10,
-    // 戌时
-    20: 10,
-    21: 11,
-    // 亥时
-    22: 11,
-    23: 12
-    // 晚子时 23:00-23:59
-  };
-  var SIHUA_TABLE = {
-    "\u7532": { lu: "\u5EC9\u8D1E", quan: "\u7834\u519B", ke: "\u6B66\u66F2", ji: "\u592A\u9633" },
-    "\u4E59": { lu: "\u5929\u673A", quan: "\u5929\u6881", ke: "\u7D2B\u5FAE", ji: "\u592A\u9634" },
-    "\u4E19": { lu: "\u5929\u540C", quan: "\u5929\u673A", ke: "\u6587\u660C", ji: "\u5EC9\u8D1E" },
-    "\u4E01": { lu: "\u592A\u9634", quan: "\u5929\u540C", ke: "\u5929\u673A", ji: "\u5DE8\u95E8" },
-    "\u620A": { lu: "\u8D2A\u72FC", quan: "\u592A\u9634", ke: "\u53F3\u5F3C", ji: "\u5929\u673A" },
-    "\u5DF1": { lu: "\u6B66\u66F2", quan: "\u8D2A\u72FC", ke: "\u5929\u6881", ji: "\u6587\u66F2" },
-    "\u5E9A": { lu: "\u592A\u9633", quan: "\u6B66\u66F2", ke: "\u592A\u9634", ji: "\u5929\u540C" },
-    "\u8F9B": { lu: "\u5DE8\u95E8", quan: "\u592A\u9633", ke: "\u6587\u66F2", ji: "\u6587\u660C" },
-    "\u58EC": { lu: "\u5929\u6881", quan: "\u7D2B\u5FAE", ke: "\u5DE6\u8F85", ji: "\u6B66\u66F2" },
-    "\u7678": { lu: "\u7834\u519B", quan: "\u5DE8\u95E8", ke: "\u592A\u9634", ji: "\u8D2A\u72FC" }
-  };
-  function hourToTimeIndex(hour) {
-    var _a;
-    return (_a = HOUR_TO_TIME_INDEX[hour]) != null ? _a : 0;
-  }
-  function extractYearStemBranch(chineseDate) {
-    const parts = chineseDate.split(" ");
-    if (parts.length >= 1 && parts[0].length >= 2) {
-      return {
-        yearStem: parts[0][0],
-        yearBranch: parts[0][1]
-      };
-    }
-    return { yearStem: "", yearBranch: "" };
-  }
-  function getSihua(yearStem) {
-    var _a;
-    return (_a = SIHUA_TABLE[yearStem]) != null ? _a : { lu: "", quan: "", ke: "", ji: "" };
-  }
-  function computeZiweiAstrolabeAndChart(input) {
-    const { birthDate, birthTime, gender, calendarType } = input;
-    const hour = parseInt(birthTime.hour, 10);
-    const minute = parseInt(birthTime.minute, 10);
-    const resolved = resolveBirthTime({
-      calendarType,
-      birthDate: {
-        year: birthDate.year,
-        month: birthDate.month,
-        day: birthDate.day,
-        isLeapMonth: birthDate.isLeapMonth
-      },
-      birthTime,
-      longitude: input.location.lon,
-      timezone: input.location.timezone,
-      isStandardTime: birthTime.isStandardTime
-    });
-    let year = resolved.year;
-    let month = resolved.month;
-    let day = resolved.day;
-    let correctedHour = resolved.hour;
-    let correctedMinute = resolved.minute;
-    const solarCorrectionSummary = resolved.summary;
-    const timeIndex = hourToTimeIndex(correctedHour);
-    const iztroGender = gender === "male" ? "\u7537" : "\u5973";
-    const dateStr = `${year}-${month}-${day}`;
-    const astrolabe = import_iztro.astro.bySolar(dateStr, timeIndex, iztroGender, true, "zh-CN");
-    const { yearStem, yearBranch } = extractYearStemBranch(astrolabe.chineseDate);
-    const palaces = astrolabe.palaces.map((p) => ({
-      name: p.name,
-      heavenlyStem: p.heavenlyStem,
-      earthlyBranch: p.earthlyBranch,
-      isBodyPalace: p.isBodyPalace,
-      isOriginalPalace: p.isOriginalPalace,
-      majorStars: p.majorStars.map((s) => {
-        var _a;
-        return {
-          name: s.name,
-          type: s.type,
-          brightness: (_a = s.brightness) != null ? _a : ""
-        };
-      }),
-      minorStars: p.minorStars.map((s) => {
-        var _a;
-        return {
-          name: s.name,
-          type: s.type,
-          brightness: (_a = s.brightness) != null ? _a : ""
-        };
-      }),
-      adjectiveStars: p.adjectiveStars.map((s) => {
-        var _a;
-        return {
-          name: s.name,
-          type: s.type,
-          brightness: (_a = s.brightness) != null ? _a : ""
-        };
-      }),
-      changsheng12: p.changsheng12,
-      stageRange: p.decadal.range,
-      stageStem: p.decadal.heavenlyStem,
-      ages: p.ages
-    }));
-    const chartData = {
-      solarDate: astrolabe.solarDate,
-      lunarDate: astrolabe.lunarDate,
-      lunarBirthYear: lunarYearOfGregorianDate(year, month, day),
-      chineseDate: astrolabe.chineseDate,
-      time: astrolabe.time,
-      timeRange: astrolabe.timeRange,
-      sign: astrolabe.sign,
-      zodiac: astrolabe.zodiac,
-      yearStem,
-      yearBranch,
-      soulPalaceBranch: astrolabe.earthlyBranchOfSoulPalace,
-      bodyPalaceBranch: astrolabe.earthlyBranchOfBodyPalace,
-      soul: astrolabe.soul,
-      body: astrolabe.body,
-      fiveElementsClass: astrolabe.fiveElementsClass,
-      sihua: getSihua(yearStem),
-      palaces,
-      solarCorrection: solarCorrectionSummary || void 0,
-      personalizedGlossary: buildPersonalizedGlossary({
-        solarDate: astrolabe.solarDate,
-        lunarDate: astrolabe.lunarDate,
-        chineseDate: astrolabe.chineseDate,
-        time: astrolabe.time,
-        timeRange: astrolabe.timeRange,
-        sign: astrolabe.sign,
-        zodiac: astrolabe.zodiac,
-        yearStem,
-        yearBranch,
-        soulPalaceBranch: astrolabe.earthlyBranchOfSoulPalace,
-        bodyPalaceBranch: astrolabe.earthlyBranchOfBodyPalace,
-        soul: astrolabe.soul,
-        body: astrolabe.body,
-        fiveElementsClass: astrolabe.fiveElementsClass,
-        sihua: getSihua(yearStem),
-        palaces
-      })
-    };
-    return { chartData, astrolabe };
-  }
-  function findStarPalace(starName, palaces) {
-    for (const p of palaces) {
-      if (p.majorStars.some((s) => s.name === starName)) return p.name;
-      if (p.minorStars.some((s) => s.name === starName)) return p.name;
-    }
-    return null;
-  }
-  var SIHUA_LU_EFFECT = {
-    "\u547D\u5BAB": "\u4F60\u5929\u751F\u81EA\u5E26\u798F\u6C14\uFF0C\u6027\u683C\u4E50\u89C2\u3001\u4EBA\u7F18\u597D\uFF0C\u4E00\u751F\u4E2D\u5E38\u6709\u610F\u5916\u4E4B\u559C\uFF0C\u505A\u4E8B\u5BB9\u6613\u9047\u5230\u597D\u673A\u4F1A\u3002",
-    "\u5B98\u7984": "\u4F60\u7684\u4E8B\u4E1A\u53D1\u5C55\u987A\u5229\uFF0C\u5DE5\u4F5C\u4E2D\u5BB9\u6613\u83B7\u5F97\u8D4F\u8BC6\u548C\u63D0\u5347\uFF0C\u9002\u5408\u4ECE\u4E8B\u4E0E\u4EBA\u8109\u76F8\u5173\u7684\u884C\u4E1A\uFF0C\u8D22\u8FD0\u968F\u4E8B\u4E1A\u6C34\u6DA8\u8239\u9AD8\u3002",
-    "\u8D22\u5E1B": "\u4F60\u7684\u8D22\u8FD0\u4EA8\u901A\uFF0C\u6B63\u8D22\u504F\u8D22\u90FD\u4E0D\u9519\uFF0C\u8D5A\u94B1\u76F8\u5BF9\u8F7B\u677E\uFF0C\u4F46\u4E5F\u9700\u6CE8\u610F\u7406\u8D22\u89C4\u5212\uFF0C\u907F\u514D\u6765\u5F97\u5FEB\u53BB\u5F97\u4E5F\u5FEB\u3002",
-    "\u592B\u59BB": "\u4F60\u7684\u611F\u60C5\u5A5A\u59FB\u8FD0\u52BF\u826F\u597D\uFF0C\u5BB9\u6613\u9047\u5230\u6761\u4EF6\u4E0D\u9519\u7684\u5BF9\u8C61\uFF0C\u5A5A\u604B\u7F8E\u6EE1\uFF0C\u914D\u5076\u5BF9\u4F60\u7684\u4E8B\u4E1A\u548C\u8D22\u8FD0\u4E5F\u6709\u5E2E\u52A9\u3002",
-    "\u75BE\u5384": "\u4F60\u4F53\u8D28\u4E0D\u9519\uFF0C\u6062\u590D\u529B\u5F3A\u3002\u5148\u5929\u5E95\u5B50\u597D\u4F46\u4E5F\u4E0D\u80FD\u6325\u970D\uFF0C\u4FDD\u6301\u826F\u597D\u751F\u6D3B\u4E60\u60EF\u5373\u53EF\u3002",
-    "\u8FC1\u79FB": "\u4F60\u5916\u51FA\u8FD0\u4F73\uFF0C\u9002\u5408\u5916\u51FA\u53D1\u5C55\uFF0C\u51FA\u95E8\u9047\u8D35\u4EBA\uFF0C\u5916\u5730\u673A\u7F18\u591A\uFF0C\u793E\u4EA4\u573A\u5408\u4E2D\u4E5F\u5BB9\u6613\u7ED9\u4EBA\u597D\u5370\u8C61\u3002",
-    "\u4EC6\u5F79": "\u4F60\u670B\u53CB\u591A\u3001\u4EBA\u8109\u5E7F\uFF0C\u670B\u53CB\u5708\u4E2D\u5E38\u6709\u8D35\u4EBA\u76F8\u52A9\uFF0C\u5408\u4F5C\u5408\u4F19\u80FD\u987A\u5229\u5F00\u5C55\uFF0C\u793E\u4EA4\u6D3B\u52A8\u4E30\u5BCC\u3002",
-    "\u4EA4\u53CB": "\u4F60\u670B\u53CB\u591A\u3001\u4EBA\u8109\u5E7F\uFF0C\u670B\u53CB\u5708\u4E2D\u5E38\u6709\u8D35\u4EBA\u76F8\u52A9\uFF0C\u5408\u4F5C\u5408\u4F19\u80FD\u987A\u5229\u5F00\u5C55\uFF0C\u793E\u4EA4\u6D3B\u52A8\u4E30\u5BCC\u3002",
-    "\u5144\u5F1F": "\u4F60\u7684\u5144\u5F1F\u59D0\u59B9\u548C\u540C\u8F88\u670B\u53CB\u5BF9\u4F60\u6709\u5E2E\u52A9\uFF0C\u5408\u4F5C\u5173\u7CFB\u548C\u8C10\uFF0C\u5171\u540C\u521B\u4E1A\u6216\u5408\u4F19\u505A\u4E8B\u5BB9\u6613\u6210\u529F\u3002",
-    "\u5B50\u5973": "\u4F60\u5B50\u5973\u7F18\u5206\u597D\uFF0C\u751F\u80B2\u987A\u5229\uFF0C\u4E0E\u5B69\u5B50\u5173\u7CFB\u878D\u6D3D\uFF0C\u5728\u521B\u9020\u529B\u548C\u5174\u8DA3\u7231\u597D\u65B9\u9762\u4E5F\u5BB9\u6613\u6709\u6536\u83B7\u3002",
-    "\u7530\u5B85": "\u4F60\u7684\u623F\u4EA7\u8FD0\u4E0D\u9519\uFF0C\u4E70\u623F\u7F6E\u4E1A\u6BD4\u8F83\u987A\u5229\uFF0C\u5BB6\u5EAD\u73AF\u5883\u6E29\u6696\u548C\u7766\uFF0C\u5BB6\u65CF\u6839\u57FA\u7A33\u56FA\u3002",
-    "\u798F\u5FB7": "\u4F60\u665A\u5E74\u798F\u6C14\u597D\uFF0C\u5FC3\u6001\u4E50\u89C2\u77E5\u8DB3\uFF0C\u7CBE\u795E\u4E16\u754C\u4E30\u5BCC\uFF0C\u559C\u6B22\u4EAB\u53D7\u751F\u6D3B\uFF0C\u665A\u5E74\u5B89\u9038\u3002",
-    "\u7236\u6BCD": "\u4F60\u7684\u7236\u6BCD\u957F\u8F88\u5BF9\u4F60\u5E2E\u52A9\u5F88\u5927\uFF0C\u957F\u8F88\u7F18\u597D\uFF0C\u5BB9\u6613\u5F97\u5230\u8D35\u4EBA\u63D0\u643A\uFF0C\u5BB6\u6559\u548C\u5B66\u5386\u80CC\u666F\u4E5F\u4E0D\u9519\u3002"
-  };
-  var SIHUA_QUAN_EFFECT = {
-    "\u547D\u5BAB": "\u4F60\u5929\u751F\u6709\u9886\u5BFC\u529B\u548C\u638C\u63A7\u6B32\uFF0C\u505A\u4E8B\u679C\u65AD\u6709\u4E3B\u89C1\u3002\u9002\u5408\u7BA1\u7406\u548C\u51B3\u7B56\u7C7B\u5DE5\u4F5C\uFF0C\u4F46\u8981\u907F\u514D\u72EC\u65AD\u4E13\u884C\u3002",
-    "\u5B98\u7984": "\u4F60\u7684\u4E8B\u4E1A\u5FC3\u5F3A\uFF0C\u6709\u62C5\u5F53\u548C\u8D23\u4EFB\u5FC3\uFF0C\u80FD\u72EC\u5F53\u4E00\u9762\uFF0C\u6709\u671B\u6210\u4E3A\u56E2\u961F\u6838\u5FC3\u6216\u9886\u5BFC\uFF0C\u9002\u5408\u81EA\u7ACB\u95E8\u6237\u3002",
-    "\u8D22\u5E1B": "\u4F60\u5BF9\u8D22\u52A1\u6709\u638C\u63A7\u529B\uFF0C\u5584\u4E8E\u4E3B\u5BFC\u8D5A\u94B1\u65B9\u5411\uFF0C\u4E0D\u6EE1\u8DB3\u4E8E\u7A33\u5B9A\u6536\u5165\uFF0C\u6709\u521B\u4E1A\u610F\u8BC6\u3002\u5EFA\u8BAE\u505A\u597D\u98CE\u9669\u628A\u63A7\u3002",
-    "\u592B\u59BB": "\u4F60\u5728\u611F\u60C5\u4E2D\u8F83\u6709\u4E3B\u5BFC\u6743\uFF0C\u4E60\u60EF\u638C\u63A7\u5173\u7CFB\u8D70\u5411\u3002\u5EFA\u8BAE\u591A\u6C9F\u901A\u534F\u5546\uFF0C\u9002\u5F53\u8BA9\u4F34\u4FA3\u4E5F\u6709\u53D1\u6325\u7A7A\u95F4\u3002",
-    "\u75BE\u5384": "\u4F60\u5BF9\u5065\u5EB7\u6709\u8F83\u5F3A\u7684\u81EA\u6211\u7BA1\u7406\u610F\u8BC6\uFF0C\u80FD\u575A\u6301\u953B\u70BC\u548C\u517B\u751F\u3002\u4F46\u907F\u514D\u8FC7\u5EA6\u5F3A\u52BF\u5BFC\u81F4\u7D27\u5F20\u538B\u529B\u3002",
-    "\u8FC1\u79FB": "\u4F60\u5916\u51FA\u65F6\u5C55\u73B0\u7684\u6C14\u573A\u548C\u80FD\u529B\u8F83\u5F3A\uFF0C\u5BB9\u6613\u5728\u5F02\u5730\u83B7\u5F97\u8BA4\u53EF\u548C\u8BDD\u8BED\u6743\uFF0C\u9002\u5408\u5230\u5916\u5730\u5F00\u62D3\u3002",
-    "\u4EC6\u5F79": "\u4F60\u5728\u670B\u53CB\u5708\u4E2D\u6BD4\u8F83\u6709\u8BDD\u8BED\u6743\uFF0C\u5584\u4E8E\u7EC4\u7EC7\u548C\u5E26\u9886\uFF0C\u4F46\u6CE8\u610F\u4E0D\u8981\u5BF9\u670B\u53CB\u8FC7\u4E8E\u6311\u5254\u6216\u5F3A\u52BF\u3002",
-    "\u4EA4\u53CB": "\u4F60\u5728\u670B\u53CB\u5708\u4E2D\u6BD4\u8F83\u6709\u8BDD\u8BED\u6743\uFF0C\u5584\u4E8E\u7EC4\u7EC7\u548C\u5E26\u9886\uFF0C\u4F46\u6CE8\u610F\u4E0D\u8981\u5BF9\u670B\u53CB\u8FC7\u4E8E\u6311\u5254\u6216\u5F3A\u52BF\u3002",
-    "\u5144\u5F1F": "\u4F60\u5728\u5144\u5F1F\u59D0\u59B9\u548C\u540C\u8F88\u4E2D\u8F83\u6709\u8BDD\u8BED\u6743\uFF0C\u5408\u4F5C\u4E2D\u4E60\u60EF\u4E3B\u5BFC\u65B9\u5411\u3002\u5EFA\u8BAE\u591A\u542C\u53D6\u4ED6\u4EBA\u610F\u89C1\uFF0C\u4FDD\u6301\u5E73\u8861\u3002",
-    "\u5B50\u5973": "\u4F60\u5BF9\u5B50\u5973\u6559\u80B2\u6709\u4E25\u683C\u8981\u6C42\u548C\u65B9\u5411\u611F\uFF0C\u5B69\u5B50\u957F\u5927\u540E\u4E5F\u6BD4\u8F83\u6709\u4E3B\u5F20\u3002\u521B\u9020\u529B\u65B9\u9762\u4F60\u6709\u8F83\u5F3A\u7684\u6267\u884C\u529B\u3002",
-    "\u7530\u5B85": "\u4F60\u5BF9\u623F\u4EA7\u548C\u5BB6\u5EAD\u4E8B\u52A1\u6709\u8F83\u5F3A\u7684\u51B3\u5B9A\u6743\uFF0C\u5BB6\u91CC\u4EE5\u4F60\u4E3A\u4E3B\u5BFC\uFF0C\u8D2D\u623F\u7F6E\u4E1A\u51B3\u7B56\u679C\u65AD\u3002",
-    "\u798F\u5FB7": "\u4F60\u665A\u5E74\u4F9D\u7136\u4FDD\u6709\u8F83\u5F3A\u4E2A\u6027\uFF0C\u7CBE\u795E\u548C\u601D\u60F3\u4E0A\u4E0D\u5BB9\u6613\u53D7\u5916\u754C\u5F71\u54CD\uFF0C\u5185\u5FC3\u4E16\u754C\u8F83\u5F3A\uFF0C\u6D3B\u5F97\u5F88\u81EA\u6211\u3002",
-    "\u7236\u6BCD": "\u4F60\u7684\u7236\u6BCD\u957F\u8F88\u5BF9\u4F60\u6BD4\u8F83\u4E25\u683C\uFF0C\u6216\u4F60\u5728\u5BB6\u5EAD\u4E2D\u627F\u62C5\u8F83\u591A\u8D23\u4EFB\uFF0C\u957F\u8F88\u5173\u7CFB\u4E2D\u6709\u8F83\u5F3A\u7684\u5F20\u529B\u3002"
-  };
-  var SIHUA_KE_EFFECT = {
-    "\u547D\u5BAB": "\u4F60\u6C14\u8D28\u597D\u3001\u6709\u624D\u534E\uFF0C\u5BB9\u6613\u7ED9\u4EBA\u7559\u4E0B\u597D\u5370\u8C61\uFF0C\u5B66\u8BC6\u4FEE\u517B\u4E0D\u9519\uFF0C\u8003\u8BD5\u8FD0\u4E5F\u6BD4\u8F83\u597D\uFF0C\u9002\u5408\u5B66\u672F\u6216\u827A\u672F\u65B9\u5411\u3002",
-    "\u5B98\u7984": "\u4F60\u7684\u4E8B\u4E1A\u53D1\u5C55\u5BB9\u6613\u83B7\u5F97\u540D\u58F0\u548C\u8BA4\u53EF\uFF0C\u5DE5\u4F5C\u4E2D\u4F60\u7684\u624D\u534E\u80FD\u88AB\u770B\u89C1\uFF0C\u9002\u5408\u9700\u8981\u5C55\u73B0\u4E13\u4E1A\u80FD\u529B\u7684\u804C\u4E1A\u3002",
-    "\u8D22\u5E1B": "\u4F60\u7684\u8D22\u8FD0\u6765\u5F97\u6BD4\u8F83\u4F53\u9762\uFF0C\u9760\u624D\u534E\u548C\u540D\u58F0\u8D5A\u94B1\uFF0C\u4E0D\u592A\u9700\u8981\u6295\u673A\u5192\u9669\uFF0C\u9002\u5408\u7A33\u624E\u7A33\u6253\u3002",
-    "\u592B\u59BB": "\u4F60\u7684\u914D\u5076\u54C1\u5473\u8F83\u597D\uFF0C\u6709\u4E00\u5B9A\u7684\u5B66\u8BC6\u4FEE\u517B\uFF0C\u5A5A\u604B\u540D\u58F0\u4E0D\u9519\uFF0C\u611F\u60C5\u5173\u7CFB\u4F53\u9762\u548C\u8C10\u3002",
-    "\u75BE\u5384": "\u4F60\u7684\u5065\u5EB7\u72B6\u51B5\u603B\u4F53\u53EF\u63A7\uFF0C\u517B\u751F\u610F\u8BC6\u5F3A\uFF0C\u613F\u610F\u5B66\u4E60\u5065\u5EB7\u77E5\u8BC6\u3002\u5EFA\u8BAE\u4FDD\u6301\u5B9A\u671F\u4F53\u68C0\u3002",
-    "\u8FC1\u79FB": "\u4F60\u5916\u51FA\u7684\u5F62\u8C61\u8868\u73B0\u5BB9\u6613\u7ED9\u4EBA\u7559\u4E0B\u826F\u597D\u5370\u8C61\uFF0C\u5F02\u5730\u53D1\u5C55\u6709\u5229\u4E8E\u540D\u58F0\u548C\u4EBA\u9645\u5173\u7CFB\u7684\u79EF\u7D2F\u3002",
-    "\u4EC6\u5F79": "\u4F60\u4EA4\u53CB\u6709\u54C1\u4F4D\uFF0C\u670B\u53CB\u5708\u7D20\u8D28\u8F83\u9AD8\uFF0C\u670B\u53CB\u4E2D\u6709\u6587\u5316\u4EBA\u6216\u4E13\u4E1A\u80FD\u529B\u5F3A\u7684\u4EBA\uFF0C\u793E\u4EA4\u4E2D\u4F60\u7684\u5F62\u8C61\u52A0\u5206\u3002",
-    "\u4EA4\u53CB": "\u4F60\u4EA4\u53CB\u6709\u54C1\u4F4D\uFF0C\u670B\u53CB\u5708\u7D20\u8D28\u8F83\u9AD8\uFF0C\u670B\u53CB\u4E2D\u6709\u6587\u5316\u4EBA\u6216\u4E13\u4E1A\u80FD\u529B\u5F3A\u7684\u4EBA\uFF0C\u793E\u4EA4\u4E2D\u4F60\u7684\u5F62\u8C61\u52A0\u5206\u3002",
-    "\u5144\u5F1F": "\u4F60\u7684\u5144\u5F1F\u670B\u53CB\u4E2D\u6709\u4EBA\u6BD4\u8F83\u6709\u624D\u534E\uFF0C\u5408\u4F5C\u5173\u7CFB\u548C\u5B66\u672F\u4EA4\u6D41\u5BF9\u4F60\u6709\u5229\uFF0C\u540C\u8F88\u4E2D\u5BB9\u6613\u4EA7\u751F\u826F\u6027\u4E92\u52A8\u3002",
-    "\u5B50\u5973": "\u4F60\u7684\u5B50\u5973\u806A\u6167\u597D\u5B66\uFF0C\u6559\u80B2\u8FD0\u597D\uFF0C\u5B69\u5B50\u6709\u624D\u827A\u5929\u8D4B\u3002\u4F60\u5728\u521B\u9020\u529B\u65B9\u9762\u4E5F\u5BB9\u6613\u83B7\u5F97\u8BA4\u53EF\u548C\u8D5E\u8D4F\u3002",
-    "\u7530\u5B85": "\u4F60\u7684\u5C45\u4F4F\u73AF\u5883\u6BD4\u8F83\u6709\u54C1\u4F4D\uFF0C\u5BB6\u5EAD\u6587\u5316\u6C1B\u56F4\u597D\uFF0C\u623F\u4EA7\u8D2D\u7F6E\u8FC7\u7A0B\u4E5F\u8F83\u987A\u5229\uFF0C\u5C5E\u4E8E\u7CBE\u81F4\u5B9C\u5C45\u7684\u7C7B\u578B\u3002",
-    "\u798F\u5FB7": "\u4F60\u665A\u5E74\u5FC3\u6001\u4F18\u96C5\uFF0C\u7CBE\u795E\u4E16\u754C\u4E30\u5BCC\uFF0C\u559C\u6B22\u9605\u8BFB\u3001\u827A\u672F\u7B49\u9AD8\u96C5\u6D3B\u52A8\uFF0C\u665A\u5E74\u751F\u6D3B\u6709\u54C1\u8D28\u6709\u683C\u8C03\u3002",
-    "\u7236\u6BCD": "\u4F60\u7684\u7236\u6BCD\u957F\u8F88\u54C1\u5473\u597D\u3001\u5B66\u8BC6\u4E0D\u9519\uFF0C\u5BF9\u4F60\u7684\u6559\u80B2\u548C\u57F9\u517B\u6BD4\u8F83\u7528\u5FC3\uFF0C\u957F\u8F88\u7F18\u597D\uFF0C\u5916\u5728\u6C14\u8D28\u51FA\u4F17\u3002"
-  };
-  var SIHUA_JI_EFFECT = {
-    "\u547D\u5BAB": "\u4F60\u4E2A\u6027\u4E2D\u5BB9\u6613\u6709\u6267\u7740\u4E0D\u653E\u7684\u4E00\u9762\uFF0C\u5BF9\u67D0\u4E9B\u4E8B\u60C5\u7279\u522B\u8F83\u771F\u3002\u5EFA\u8BAE\u5B66\u4F1A\u653E\u677E\uFF0C\u4E0D\u8981\u94BB\u725B\u89D2\u5C16\u3002",
-    "\u5B98\u7984": "\u4F60\u7684\u4E8B\u4E1A\u53D1\u5C55\u5BB9\u6613\u9047\u5230\u74F6\u9888\u548C\u963B\u529B\uFF0C\u9700\u8981\u7279\u522B\u52AA\u529B\u624D\u80FD\u7A81\u7834\u3002\u4E0D\u9002\u5408\u9891\u7E41\u8DF3\u69FD\uFF0C\u5EFA\u8BAE\u9009\u5B9A\u65B9\u5411\u6DF1\u8015\u3002",
-    "\u8D22\u5E1B": "\u4F60\u7684\u8D22\u8FD0\u6CE2\u52A8\u8F83\u5927\uFF0C\u82B1\u94B1\u7684\u5730\u65B9\u591A\uFF0C\u5EFA\u8BAE\u505A\u597D\u8D22\u52A1\u89C4\u5212\uFF0C\u907F\u514D\u51B2\u52A8\u6D88\u8D39\u548C\u6295\u8D44\uFF0C\u8D22\u6765\u8D22\u53BB\u8981\u5B88\u4F4F\u3002",
-    "\u592B\u59BB": "\u4F60\u7684\u611F\u60C5\u5A5A\u59FB\u9700\u8981\u7279\u522B\u7528\u5FC3\u7ECF\u8425\uFF0C\u5BB9\u6613\u6709\u6C9F\u901A\u4E0D\u7545\u6216\u7F18\u5206\u6CE2\u6298\u3002\u5EFA\u8BAE\u591A\u5305\u5BB9\u7406\u89E3\uFF0C\u611F\u60C5\u9700\u8981\u65F6\u95F4\u6C89\u6DC0\u3002",
-    "\u75BE\u5384": "\u5065\u5EB7\u662F\u9700\u8981\u4F60\u7279\u522B\u7559\u610F\u7684\u9886\u57DF\uFF0C\u5BB9\u6613\u6709\u6162\u6027\u75C5\u6216\u4F53\u8D28\u504F\u5F31\u3002\u5EFA\u8BAE\u517B\u6210\u89C4\u5F8B\u4F53\u68C0\u548C\u5065\u5EB7\u7BA1\u7406\u7684\u4E60\u60EF\u3002",
-    "\u8FC1\u79FB": "\u4F60\u5916\u51FA\u53D1\u5C55\u5BB9\u6613\u9047\u5230\u4E0D\u987A\uFF0C\u5EFA\u8BAE\u591A\u7559\u540E\u8DEF\u3002\u5982\u679C\u4E0D\u9002\u5408\u8FDC\u884C\uFF0C\u5C31\u8FD1\u53D1\u5C55\u672A\u5C1D\u4E0D\u662F\u597D\u7684\u9009\u62E9\u3002",
-    "\u4EC6\u5F79": "\u4F60\u7684\u670B\u53CB\u5708\u4E2D\u5BB9\u6613\u6709\u662F\u975E\u7EA0\u7EB7\uFF0C\u4EA4\u53CB\u9700\u8C28\u614E\uFF0C\u907F\u514D\u8F7B\u4FE1\u4ED6\u4EBA\u3002\u5408\u4F5C\u5408\u4F19\u5EFA\u8BAE\u7B7E\u597D\u534F\u8BAE\u7559\u6709\u8BC1\u636E\u3002",
-    "\u4EA4\u53CB": "\u4F60\u7684\u670B\u53CB\u5708\u4E2D\u5BB9\u6613\u6709\u662F\u975E\u7EA0\u7EB7\uFF0C\u4EA4\u53CB\u9700\u8C28\u614E\uFF0C\u907F\u514D\u8F7B\u4FE1\u4ED6\u4EBA\u3002\u5408\u4F5C\u5408\u4F19\u5EFA\u8BAE\u7B7E\u597D\u534F\u8BAE\u7559\u6709\u8BC1\u636E\u3002",
-    "\u5144\u5F1F": "\u4F60\u4E0E\u5144\u5F1F\u59D0\u59B9\u6216\u540C\u8F88\u4E4B\u95F4\u5BB9\u6613\u6709\u6469\u64E6\u6216\u7ADE\u4E89\uFF0C\u5408\u4F5C\u5173\u7CFB\u9700\u8981\u7279\u522B\u7EF4\u62A4\uFF0C\u5EFA\u8BAE\u591A\u6C9F\u901A\u907F\u514D\u8BEF\u4F1A\u7D2F\u79EF\u3002",
-    "\u5B50\u5973": "\u4F60\u7684\u5B50\u5973\u6210\u957F\u4E2D\u53EF\u80FD\u9700\u8981\u66F4\u591A\u5173\u7167\uFF0C\u6559\u80B2\u4E0A\u5EFA\u8BAE\u591A\u4E9B\u8010\u5FC3\u3002\u521B\u9020\u529B\u65B9\u9762\u5BB9\u6613\u78B0\u5230\u74F6\u9888\uFF0C\u4E0D\u6025\u4E8E\u6C42\u6210\u3002",
-    "\u7530\u5B85": "\u4F60\u7684\u623F\u4EA7\u5BB6\u5EAD\u65B9\u9762\u5BB9\u6613\u6709\u6CE2\u6298\uFF0C\u8D2D\u623F\u7F6E\u4E1A\u9700\u8C28\u614E\uFF0C\u5BB6\u5EAD\u5173\u7CFB\u4E5F\u9700\u8981\u591A\u82B1\u5FC3\u601D\u7EF4\u62A4\u3002",
-    "\u798F\u5FB7": "\u4F60\u665A\u5E74\u8F7B\u677E\u7684\u5FC3\u6001\u8F83\u96BE\u7EF4\u6301\uFF0C\u5BB9\u6613\u601D\u8651\u8FC7\u591A\u6216\u7CBE\u795E\u538B\u529B\u5927\u3002\u5EFA\u8BAE\u57F9\u517B\u4E00\u4E24\u9879\u653E\u677E\u8EAB\u5FC3\u7684\u7231\u597D\u3002",
-    "\u7236\u6BCD": "\u4F60\u7684\u7236\u6BCD\u957F\u8F88\u5173\u7CFB\u9700\u8981\u4F60\u591A\u5305\u5BB9\u4F53\u8C05\uFF0C\u6216\u7236\u6BCD\u5065\u5EB7\u9700\u8981\u5173\u6CE8\u3002\u5EFA\u8BAE\u591A\u548C\u5BB6\u4EBA\u6C9F\u901A\uFF0C\u5C3D\u5B5D\u8981\u53CA\u65F6\u3002"
-  };
-  var PALACE_INFLUENCE = {
-    "\u547D\u5BAB": "\u4F60\u7684\u6838\u5FC3\u6027\u683C\u3001\u5148\u5929\u672C\u8D28\u548C\u6574\u4F53\u547D\u8FD0\u57FA\u8C03",
-    "\u5B98\u7984": "\u4F60\u7684\u4E8B\u4E1A\u53D1\u5C55\u3001\u804C\u4E1A\u65B9\u5411\u548C\u793E\u4F1A\u5730\u4F4D",
-    "\u8D22\u5E1B": "\u4F60\u7684\u8D22\u8FD0\u7406\u8D22\u3001\u6536\u5165\u6765\u6E90\u548C\u7269\u8D28\u751F\u6D3B\u6C34\u5E73",
-    "\u592B\u59BB": "\u4F60\u7684\u611F\u60C5\u5A5A\u59FB\u3001\u914D\u5076\u7279\u5F81\u548C\u60C5\u611F\u6A21\u5F0F",
-    "\u75BE\u5384": "\u4F60\u7684\u5065\u5EB7\u72B6\u51B5\u3001\u4F53\u8D28\u5F3A\u5F31\u548C\u517B\u751F\u65B9\u5411",
-    "\u8FC1\u79FB": "\u4F60\u7684\u5916\u51FA\u8FD0\u52BF\u3001\u4EBA\u9645\u5173\u7CFB\u548C\u5BF9\u5916\u8868\u73B0",
-    "\u4EC6\u5F79": "\u4F60\u7684\u793E\u4EA4\u5708\u5B50\u3001\u670B\u53CB\u5173\u7CFB\u548C\u4EBA\u9645\u4E92\u52A8",
-    "\u4EA4\u53CB": "\u4F60\u7684\u793E\u4EA4\u5708\u5B50\u3001\u670B\u53CB\u5173\u7CFB\u548C\u4EBA\u9645\u4E92\u52A8",
-    "\u5144\u5F1F": "\u4F60\u7684\u5144\u5F1F\u59D0\u59B9\u3001\u540C\u8F88\u7F18\u5206\u548C\u5408\u4F5C\u5173\u7CFB",
-    "\u5B50\u5973": "\u4F60\u7684\u5B50\u5973\u7F18\u5206\u3001\u521B\u9020\u529B\u548C\u4EAB\u4E50\u65B9\u5F0F",
-    "\u7530\u5B85": "\u4F60\u7684\u5BB6\u5EAD\u73AF\u5883\u3001\u623F\u4EA7\u72B6\u51B5\u548C\u5BB6\u65CF\u6839\u57FA",
-    "\u798F\u5FB7": "\u4F60\u7684\u7CBE\u795E\u4E16\u754C\u3001\u798F\u5206\u539A\u8584\u548C\u665A\u5E74\u5FC3\u6001",
-    "\u7236\u6BCD": "\u4F60\u7684\u7236\u6BCD\u5173\u7CFB\u3001\u957F\u8F88\u7F18\u5206\u548C\u5916\u5728\u5F62\u8C61"
-  };
-  function translateBrightnessToPlain(brightness) {
-    switch (brightness) {
-      case "\u5E99":
-        return "\u80FD\u91CF\u6700\u5F3A\uFF0C\u4F18\u70B9\u4F1A\u975E\u5E38\u660E\u663E\u5730\u8868\u73B0\u51FA\u6765";
-      case "\u65FA":
-        return "\u80FD\u91CF\u5F88\u5F3A\uFF0C\u8FD9\u9897\u661F\u7684\u6B63\u9762\u7279\u8D28\u4F1A\u7A81\u51FA\u5C55\u73B0";
-      case "\u5F97":
-        return "\u80FD\u91CF\u4E0D\u9519\uFF0C\u7279\u70B9\u4F1A\u6B63\u5E38\u4E14\u7A33\u5B9A\u5730\u8868\u73B0";
-      case "\u5229":
-        return "\u80FD\u91CF\u5C1A\u53EF\uFF0C\u7279\u70B9\u4F1A\u6E29\u548C\u5730\u8868\u73B0\u51FA\u6765";
-      case "\u5E73":
-        return "\u80FD\u91CF\u4E2D\u7B49\uFF0C\u8868\u73B0\u4E0D\u7A81\u51FA\u4F46\u4E5F\u4E0D\u5F31";
-      case "\u95F2":
-        return "\u80FD\u91CF\u504F\u5F31\uFF0C\u8FD9\u9897\u661F\u7684\u8D1F\u9762\u5F71\u54CD\u9700\u8981\u7559\u610F";
-      case "\u9677":
-        return "\u80FD\u91CF\u8F83\u5F31\uFF0C\u5BB9\u6613\u8868\u73B0\u51FA\u8D1F\u9762\u7279\u70B9\uFF0C\u9700\u8981\u81EA\u6211\u8C03\u8282";
-      case "\u4E0D":
-        return "\u80FD\u91CF\u6700\u5F31\uFF0C\u8D1F\u9762\u5F71\u54CD\u53EF\u80FD\u8F83\u660E\u663E\uFF0C\u9700\u7279\u522B\u6CE8\u610F";
-      default:
-        return "\u80FD\u91CF\u4E00\u822C";
-    }
-  }
-  var EARTHLY_BRANCH_MEANING = {
-    "\u5B50": "\u5B50\u5C5E\u6C34\uFF0C\u4E3A\u6843\u82B1\u5E1D\u5EA7\uFF0C\u4EE3\u8868\u667A\u6167\u7075\u52A8\u3001\u5584\u4E8E\u53D8\u901A\uFF0C\u4F46\u4E5F\u53EF\u80FD\u5185\u5FC3\u654F\u611F\u591A\u601D\u3002",
-    "\u4E11": "\u4E11\u5C5E\u571F\uFF0C\u4E3A\u91D1\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u52E4\u52C9\u52A1\u5B9E\u3001\u7A33\u91CD\u575A\u97E7\uFF0C\u4F46\u4E5F\u53EF\u80FD\u56FA\u6267\u5B88\u65E7\u3002",
-    "\u5BC5": "\u5BC5\u5C5E\u6728\uFF0C\u4E3A\u706B\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u5F00\u521B\u8FDB\u53D6\u3001\u6D3B\u529B\u5145\u6C9B\uFF0C\u4F46\u4E5F\u53EF\u80FD\u51B2\u52A8\u6025\u8E81\u3002",
-    "\u536F": "\u536F\u5C5E\u6728\uFF0C\u4E3A\u6843\u82B1\u4E4B\u5730\uFF0C\u4EE3\u8868\u67D4\u7F8E\u7075\u6D3B\u3001\u5584\u4EA4\u9645\u8868\u8FBE\uFF0C\u4F46\u4E5F\u53EF\u80FD\u4F18\u67D4\u5BE1\u65AD\u3002",
-    "\u8FB0": "\u8FB0\u5C5E\u571F\uFF0C\u4E3A\u6C34\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u5305\u5BB9\u5927\u5EA6\u3001\u5584\u4E8E\u8C0B\u5212\uFF0C\u4F46\u4E5F\u53EF\u80FD\u9690\u85CF\u5FC3\u673A\u3002",
-    "\u5DF3": "\u5DF3\u5C5E\u706B\uFF0C\u4E3A\u91D1\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u70ED\u60C5\u79EF\u6781\u3001\u884C\u52A8\u529B\u5F3A\uFF0C\u4F46\u4E5F\u53EF\u80FD\u6025\u8E81\u591A\u53D8\u3002",
-    "\u5348": "\u5348\u5C5E\u706B\uFF0C\u4E3A\u6843\u82B1\u5E1D\u5EA7\uFF0C\u4EE3\u8868\u5149\u660E\u78CA\u843D\u3001\u70ED\u60C5\u76F4\u7387\uFF0C\u4F46\u4E5F\u53EF\u80FD\u9A84\u50B2\u81EA\u8D1F\u3002",
-    "\u672A": "\u672A\u5C5E\u571F\uFF0C\u4E3A\u6728\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u6E29\u539A\u5584\u826F\u3001\u7EC6\u817B\u5305\u5BB9\uFF0C\u4F46\u4E5F\u53EF\u80FD\u4F18\u67D4\u5BE1\u65AD\u3002",
-    "\u7533": "\u7533\u5C5E\u91D1\uFF0C\u4E3A\u6C34\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u673A\u654F\u7075\u6D3B\u3001\u5584\u4E8E\u53D8\u901A\uFF0C\u4F46\u4E5F\u53EF\u80FD\u5FC3\u733F\u610F\u9A6C\u3002",
-    "\u9149": "\u9149\u5C5E\u91D1\uFF0C\u4E3A\u6843\u82B1\u4E4B\u5730\uFF0C\u4EE3\u8868\u7CBE\u81F4\u7EC6\u817B\u3001\u5584\u4E8E\u793E\u4EA4\uFF0C\u4F46\u4E5F\u53EF\u80FD\u8FC7\u4E8E\u5728\u610F\u7EC6\u8282\u3002",
-    "\u620C": "\u620C\u5C5E\u571F\uFF0C\u4E3A\u706B\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u5FE0\u8BDA\u53EF\u9760\u3001\u6709\u62C5\u5F53\u9B44\u529B\uFF0C\u4F46\u4E5F\u53EF\u80FD\u987D\u56FA\u4E0D\u5316\u3002",
-    "\u4EA5": "\u4EA5\u5C5E\u6C34\uFF0C\u4E3A\u6728\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u806A\u660E\u7075\u6167\u3001\u76F4\u89C9\u654F\u9510\uFF0C\u4F46\u4E5F\u53EF\u80FD\u60C5\u7EEA\u6CE2\u52A8\u5927\u3002"
-  };
-  var FIVE_ELEMENT_CLASS_MEANING = {
-    "\u6C34\u4E8C\u5C40": "\u6C34\u4E3B\u667A\uFF0C\u5C5E\u6C34\u7684\u4EBA\u806A\u660E\u7075\u6167\u3001\u5584\u4E8E\u53D8\u901A\uFF0C\u4F46\u6709\u65F6\u60C5\u7EEA\u6CE2\u52A8\u8F83\u5927\u3001\u5FC3\u601D\u591A\u53D8\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
-    "\u6728\u4E09\u5C40": "\u6728\u4E3B\u4EC1\uFF0C\u5C5E\u6728\u7684\u4EBA\u5584\u826F\u6B63\u76F4\u3001\u5BCC\u6709\u540C\u7406\u5FC3\uFF0C\u4F46\u6709\u65F6\u5BB9\u6613\u4F18\u67D4\u5BE1\u65AD\u3001\u7F3A\u4E4F\u4E3B\u89C1\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
-    "\u91D1\u56DB\u5C40": "\u91D1\u4E3B\u4E49\uFF0C\u5C5E\u91D1\u7684\u4EBA\u521A\u6BC5\u679C\u65AD\u3001\u91CD\u60C5\u91CD\u4E49\uFF0C\u4F46\u6709\u65F6\u8FC7\u4E8E\u521A\u786C\u3001\u7F3A\u4E4F\u7075\u6D3B\u53D8\u901A\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
-    "\u571F\u4E94\u5C40": "\u571F\u4E3B\u4FE1\uFF0C\u5C5E\u571F\u7684\u4EBA\u7A33\u91CD\u52A1\u5B9E\u3001\u8BDA\u4FE1\u53EF\u9760\uFF0C\u4F46\u6709\u65F6\u56FA\u6267\u4FDD\u5B88\u3001\u4E0D\u5584\u53D8\u901A\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
-    "\u706B\u516D\u5C40": "\u706B\u4E3B\u793C\uFF0C\u5C5E\u706B\u7684\u4EBA\u70ED\u60C5\u5F00\u6717\u3001\u884C\u52A8\u529B\u5F3A\uFF0C\u4F46\u6709\u65F6\u6025\u8E81\u51B2\u52A8\u3001\u7F3A\u4E4F\u8010\u5FC3\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002"
-  };
-  function buildPersonalizedGlossary(chart) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
-    const glossary = {};
-    const palaceMap = new Map(chart.palaces.map((p) => [p.name, p]));
-    const fe = chart.fiveElementsClass;
-    const firstAge = fe.includes("\u4E8C") ? 2 : fe.includes("\u4E09") ? 3 : fe.includes("\u56DB") ? 4 : fe.includes("\u4E94") ? 5 : 6;
-    const feMeaning = (_a = FIVE_ELEMENT_CLASS_MEANING[fe]) != null ? _a : `${fe}\u51B3\u5B9A\u4E86\u60A8\u7684\u5927\u9650\u8D77\u59CB\u5E74\u9F84\u548C\u9012\u8F6C\u6B65\u957F\u3002`;
-    glossary["\u4E94\u884C\u5C40"] = `\u60A8\u7684\u4E94\u884C\u5C40\u4E3A${fe}\uFF0C\u5927\u9650\u4ECE${firstAge}\u5C81\u5F00\u59CB\u8D77\u8FD0\u3002${feMeaning}\uFF08\u6CE8\uFF1A\u4E94\u884C\u5C40\u662F\u7D2B\u5FAE\u6597\u6570\u4E2D\u7531\u547D\u5BAB\u5929\u5E72\u5730\u652F\u63A8\u7B97\u7684\u72EC\u7ACB\u53C2\u6570\uFF0C\u4E0E\u516B\u5B57\u6D4B\u7B97\u7684\u4E94\u884C\u5206\u5E03\u6CA1\u6709\u5BF9\u5E94\u5173\u7CFB\uFF0C\u4E24\u8005\u4E0D\u540C\u662F\u6B63\u5E38\u73B0\u8C61\u3002\uFF09`;
-    const ming = palaceMap.get("\u547D\u5BAB");
-    const mingMain = ming == null ? void 0 : ming.majorStars[0];
-    const branchMeaning = (_b = EARTHLY_BRANCH_MEANING[chart.soulPalaceBranch]) != null ? _b : `${chart.soulPalaceBranch}\u662F\u5341\u4E8C\u5730\u652F\u4E4B\u4E00\u3002`;
-    glossary["\u547D\u5BAB"] = `\u60A8\u7684\u547D\u5BAB\u5728${chart.soulPalaceBranch}\u3002${branchMeaning}${mingMain ? `\u60A8\u7684\u547D\u5BAB\u4E3B\u661F\u4E3A${mingMain.name}${mingMain.brightness ? `\uFF08${mingMain.brightness}\uFF09` : ""}\uFF0C\u4E0E${chart.soulPalaceBranch}\u5730\u652F\u7ED3\u5408\uFF0C\u5851\u9020\u4E86\u60A8\u6838\u5FC3\u6027\u683C\u7279\u8D28\u7684\u57FA\u7840\u3002` : "\u60A8\u7684\u547D\u5BAB\u4E3A\u7A7A\u5BAB\uFF0C\u9700\u501F\u5BF9\u5BAB\u661F\u66DC\u53C2\u8003\uFF0C\u4E0D\u4EE3\u8868\u547D\u8FD0\u7A7A\u767D\uFF0C\u800C\u662F\u8BE5\u9886\u57DF\u53D7\u5230\u5BF9\u5BAB\u5F71\u54CD\u8F83\u5927\u3002"}`;
-    const bodyPalace = chart.palaces.find((p) => p.isBodyPalace);
-    const bodyBranchMeaning = (_c = EARTHLY_BRANCH_MEANING[chart.bodyPalaceBranch]) != null ? _c : `${chart.bodyPalaceBranch}\u662F\u5341\u4E8C\u5730\u652F\u4E4B\u4E00\u3002`;
-    glossary["\u8EAB\u5BAB"] = `\u60A8\u7684\u8EAB\u5BAB\u5728${chart.bodyPalaceBranch}\u3002${bodyBranchMeaning}\u8EAB\u5BAB\u4EE3\u8868\u540E\u5929\u8FD0\u52BF\u7684\u91CD\u5FC3\u6240\u5728\uFF0C\u5F71\u54CD\u4E2D\u5E74\u4EE5\u540E\u7684\u4EBA\u751F\u8D70\u5411\u3002${(bodyPalace == null ? void 0 : bodyPalace.majorStars.length) ? `\u60A8\u7684\u8EAB\u5BAB\u4E3B\u661F\u4E3A${bodyPalace.majorStars.map((s) => s.name).join("\u3001")}\u3002` : "\u60A8\u7684\u8EAB\u5BAB\u4E3A\u7A7A\u5BAB\uFF0C\u9700\u501F\u5BF9\u5BAB\u661F\u66DC\u53C2\u8003\u3002"}`;
-    const soulMeaning = (_d = EARTHLY_BRANCH_MEANING[chart.soulPalaceBranch]) != null ? _d : "";
-    glossary["\u547D\u4E3B"] = `\u60A8\u7684\u547D\u4E3B\u662F${chart.soul}\u3002\u547D\u4E3B\u7531\u547D\u5BAB\u5730\u652F${chart.soulPalaceBranch}\u51B3\u5B9A\uFF0C\u4EE3\u8868\u60A8\u7684\u5148\u5929\u672C\u8D28\u548C\u6027\u683C\u6838\u5FC3\u3002${soulMeaning ? `\u547D\u5BAB\u5728${chart.soulPalaceBranch}\u7684\u8865\u5145\u8BF4\u660E\uFF1A${soulMeaning}` : ""}`;
-    const yearBranchMeaning = (_e = EARTHLY_BRANCH_MEANING[chart.yearBranch]) != null ? _e : "";
-    glossary["\u8EAB\u4E3B"] = `\u60A8\u7684\u8EAB\u4E3B\u662F${chart.body}\u3002\u8EAB\u4E3B\u7531\u51FA\u751F\u5E74\u652F${chart.yearBranch}\u51B3\u5B9A\uFF0C\u4EE3\u8868\u60A8\u7684\u540E\u5929\u53D1\u5C55\u548C\u8EAB\u4F53\u8FD0\u52BF\u3002${yearBranchMeaning ? `\u5E74\u652F${chart.yearBranch}\u7684\u8BF4\u660E\uFF1A${yearBranchMeaning}` : ""}`;
-    const pillars = chart.chineseDate.split(" ");
-    glossary["\u56DB\u67F1"] = `\u60A8\u7684\u56DB\u67F1\u4E3A${chart.chineseDate}\uFF0C\u5373\u5E74\u67F1${(_f = pillars[0]) != null ? _f : ""}\u3001\u6708\u67F1${(_g = pillars[1]) != null ? _g : ""}\u3001\u65E5\u67F1${(_h = pillars[2]) != null ? _h : ""}\u3001\u65F6\u67F1${(_i = pillars[3]) != null ? _i : ""}\u3002\u56DB\u67F1\u4EE5\u5929\u5E72\u5730\u652F\u8868\u793A\u51FA\u751F\u5E74\u6708\u65E5\u65F6\uFF0C\u662F\u7D2B\u5FAE\u6597\u6570\u6392\u76D8\u7684\u57FA\u7840\u3002`;
-    glossary["\u751F\u5E74\u56DB\u5316"] = `\u60A8\u7684\u751F\u5E74\u56DB\u5316\u7531\u5E74\u5E72${chart.yearStem}\u51B3\u5B9A\uFF1A\u5316\u7984\u5728${chart.sihua.lu}\u3001\u5316\u6743\u5728${chart.sihua.quan}\u3001\u5316\u79D1\u5728${chart.sihua.ke}\u3001\u5316\u5FCC\u5728${chart.sihua.ji}\u3002\u56DB\u5316\u662F\u7D2B\u5FAE\u6597\u6570\u4E2D\u6700\u91CD\u8981\u7684\u52A8\u6001\u80FD\u91CF\uFF0C\u51B3\u5B9A\u4E00\u751F\u8FD0\u52BF\u53D8\u5316\u7684\u4E3B\u8981\u7EBF\u7D22\u3002`;
-    const getSihuaEffectMap = (huaname) => {
-      if (huaname === "\u5316\u7984") return SIHUA_LU_EFFECT;
-      if (huaname === "\u5316\u6743") return SIHUA_QUAN_EFFECT;
-      if (huaname === "\u5316\u79D1") return SIHUA_KE_EFFECT;
-      if (huaname === "\u5316\u5FCC") return SIHUA_JI_EFFECT;
-      return null;
-    };
-    const buildSihuaGlossary = (huaname, starName, desc) => {
-      var _a2, _b2;
-      if (!starName) return `\u60A8\u7684${huaname}\u6682\u672A\u786E\u5B9A\u3002${desc}`;
-      const palaceName = findStarPalace(starName, chart.palaces);
-      const palaceKey = palaceName != null ? palaceName : "\u547D\u5BAB";
-      const palaceInfluence = (_a2 = PALACE_INFLUENCE[palaceKey]) != null ? _a2 : "\u4F60\u4EBA\u751F\u7684\u4E00\u4E2A\u65B9\u9762";
-      const displayPalace = palaceName === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${palaceName}\u5BAB`;
-      const effectMap = getSihuaEffectMap(huaname);
-      const specificEffect = (_b2 = effectMap == null ? void 0 : effectMap[palaceKey]) != null ? _b2 : `\u4F60\u5728${palaceInfluence}\u4E0A\u4F1A\u7279\u522B\u660E\u663E\u5730\u611F\u53D7\u5230\u8FD9\u80A1\u80FD\u91CF\u7684\u5F71\u54CD`;
-      return `\u60A8\u7684${huaname}\u662F${starName}\uFF0C\u843D\u5165${displayPalace}\uFF08${palaceInfluence}\uFF09\u3002${desc}\u5177\u4F53\u6765\u8BF4\uFF1A${specificEffect}`;
-    };
-    glossary["\u5316\u7984"] = buildSihuaGlossary("\u5316\u7984", chart.sihua.lu, "\u5316\u7984\u4EE3\u8868\u8D22\u5BCC\u3001\u673A\u4F1A\u3001\u987A\u5229\u548C\u589E\u52A0\u7684\u80FD\u91CF\u3002");
-    glossary["\u5316\u6743"] = buildSihuaGlossary("\u5316\u6743", chart.sihua.quan, "\u5316\u6743\u4EE3\u8868\u6743\u529B\u3001\u638C\u63A7\u3001\u80FD\u529B\u548C\u4E3B\u5BFC\u529B\u3002");
-    glossary["\u5316\u79D1"] = buildSihuaGlossary("\u5316\u79D1", chart.sihua.ke, "\u5316\u79D1\u4EE3\u8868\u540D\u58F0\u3001\u624D\u534E\u5C55\u73B0\u3001\u8003\u8BD5\u548C\u8D35\u4EBA\u3002");
-    glossary["\u5316\u5FCC"] = buildSihuaGlossary("\u5316\u5FCC", chart.sihua.ji, "\u5316\u5FCC\u4EE3\u8868\u963B\u788D\u3001\u6536\u655B\u3001\u6267\u7740\u548C\u9700\u8981\u6CE8\u610F\u4E4B\u5904\u3002");
-    glossary["\u5929\u5E72"] = `\u60A8\u7684\u5E74\u5E72\u4E3A${chart.yearStem}\u3002\u5929\u5E72\u4E0E\u5730\u652F\u914D\u5408\u7EC4\u6210\u516D\u5341\u7532\u5B50\u7EAA\u5E74\uFF0C\u662F\u63A8\u7B97\u56DB\u5316\u3001\u4E94\u884C\u5C40\u7684\u57FA\u7840\u3002`;
-    const sbMeaning = (_j = EARTHLY_BRANCH_MEANING[chart.soulPalaceBranch]) != null ? _j : "";
-    const ybMeaning = (_k = EARTHLY_BRANCH_MEANING[chart.yearBranch]) != null ? _k : "";
-    glossary["\u5730\u652F"] = `\u60A8\u7684\u547D\u5BAB\u5730\u652F\u4E3A${chart.soulPalaceBranch}\uFF0C\u5E74\u652F\u4E3A${chart.yearBranch}\u3002\u5730\u652F\u7528\u4E8E\u5212\u5206\u5BAB\u4F4D\u548C\u7EAA\u5E74\u3002${sbMeaning ? `${chart.soulPalaceBranch}\uFF1A${sbMeaning}` : ""}${ybMeaning ? ` ${chart.yearBranch}\uFF1A${ybMeaning}` : ""}`;
-    for (const p of chart.palaces) {
-      const palaceName = p.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${p.name}\u5BAB`;
-      const main = p.majorStars.map((s) => `${s.name}${s.brightness ? `\uFF08${s.brightness}\uFF09` : ""}`).join("\u3001");
-      const minor = p.minorStars.map((s) => s.name).join("\u3001");
-      const bodyTag = p.isBodyPalace ? "\uFF0C\u540C\u65F6\u4E5F\u662F\u60A8\u7684\u8EAB\u5BAB" : "";
-      const originTag = p.isOriginalPalace ? "\uFF0C\u662F\u60A8\u7684\u6765\u56E0\u5BAB" : "";
-      glossary[palaceName] = `\u60A8\u7684${palaceName}\u5728${p.heavenlyStem}${p.earthlyBranch}${bodyTag}${originTag}\u3002${main ? `\u4E3B\u661F\uFF1A${main}` : "\u65E0\u4E3B\u661F\uFF08\u7A7A\u5BAB\uFF09\uFF0C\u9700\u501F\u5BF9\u5BAB\u661F\u66DC\u53C2\u8003"}${minor ? `\uFF1B\u8F85\u661F/\u715E\u661F\uFF1A${minor}` : ""}\u3002\u5927\u9650\u8303\u56F4\uFF1A${p.stageRange[0]}-${p.stageRange[1]}\u5C81\u3002`;
-    }
-    const starPositions = /* @__PURE__ */ new Map();
-    for (const p of chart.palaces) {
-      for (const s of [...p.majorStars, ...p.minorStars]) {
-        if (!starPositions.has(s.name)) {
-          starPositions.set(s.name, {
-            palace: p.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${p.name}\u5BAB`,
-            brightness: s.brightness
-          });
-        }
-      }
-    }
-    for (const [name, info] of starPositions) {
-      const base = ZIWEI_BASE_GLOSSARY[name];
-      const palaceKey = info.palace === "\u547D\u5BAB" ? "\u547D\u5BAB" : info.palace.replace("\u5BAB", "");
-      const palaceInfluence = (_l = PALACE_INFLUENCE[palaceKey]) != null ? _l : `\u4F60\u4EBA\u751F\u7684\u67D0\u4E2A\u65B9\u9762`;
-      const energyDesc = info.brightness ? translateBrightnessToPlain(info.brightness) : "";
-      let personalizedBase = base != null ? base : "";
-      personalizedBase = personalizedBase.replace(/坐命者/g, "\u4F60").replace(/坐命/g, "\u5728\u4F60\u547D\u76D8\u4E2D").replace(/所在的宫位/g, "\u6240\u5728\u7684\u4F4D\u7F6E").replace(/代表/g, "\u610F\u5473\u7740").replace(/主/g, "\u5F71\u54CD");
-      const parts = [];
-      parts.push(`\u3010\u5728\u4F60\u547D\u76D8\u4E2D\u7684\u4F4D\u7F6E\u3011`);
-      parts.push(`\u8FD9\u9897${name}\u843D\u5728\u4F60\u7684${info.palace}\uFF0C\u4E3B\u8981\u5F71\u54CD${palaceInfluence}\u3002`);
-      if (energyDesc) {
-        parts.push(`\u3010\u80FD\u91CF\u72B6\u6001\u3011\u5B83\u7684\u80FD\u91CF\u72B6\u6001\u662F\u300C${info.brightness}\u300D\u2014\u2014${energyDesc}\u3002`);
-      }
-      if (personalizedBase) {
-        parts.push(`\u3010\u5BF9\u4F60\u7684\u5F71\u54CD\u3011${personalizedBase}`);
-      }
-      glossary[name] = parts.join("\n\n");
-    }
-    const brightnessGroups = {};
-    for (const [name, info] of starPositions) {
-      if (info.brightness) {
-        if (!brightnessGroups[info.brightness]) brightnessGroups[info.brightness] = [];
-        brightnessGroups[info.brightness].push(name);
-      }
-    }
-    for (const [brightness, stars] of Object.entries(brightnessGroups)) {
-      const base = (_m = ZIWEI_BASE_GLOSSARY[brightness]) != null ? _m : "";
-      glossary[brightness] = `\u5728\u60A8\u7684\u547D\u76D8\u4E2D\uFF0C${stars.join("\u3001")}\u5904\u4E8E${brightness}\u72B6\u6001\u3002${base}`;
-    }
-    const empty = chart.palaces.filter((p) => p.majorStars.length === 0);
-    glossary["\u7A7A\u5BAB"] = `\u7A7A\u5BAB\u662F\u6307\u67D0\u4E2A\u5BAB\u4F4D\u6CA1\u6709\u4E3B\u661F\u843D\u5165\u3002\u5728\u60A8\u7684\u547D\u76D8\u4E2D\uFF0C${empty.length > 0 ? `${empty.map((p) => p.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${p.name}\u5BAB`).join("\u3001")}\u4E3A\u7A7A\u5BAB` : "\u6CA1\u6709\u7A7A\u5BAB"}\u3002\u7A7A\u5BAB\u9700\u8981\u501F\u5BF9\u5BAB\u7684\u661F\u66DC\u6765\u53C2\u8003\u89E3\u8BFB\uFF0C\u5E76\u4E0D\u610F\u5473\u7740\u8BE5\u9886\u57DF\u5B8C\u5168\u7A7A\u767D\u3002`;
-    const origin = chart.palaces.find((p) => p.isOriginalPalace);
-    glossary["\u6765\u56E0\u5BAB"] = `\u6765\u56E0\u5BAB\u662F\u4E0E\u51FA\u751F\u5E74\u5929\u5E72${chart.yearStem}\u76F8\u540C\u7684\u5BAB\u4F4D\u3002\u5728\u60A8\u7684\u547D\u76D8\u4E2D\uFF0C${origin ? `${origin.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${origin.name}\u5BAB`}\u662F\u6765\u56E0\u5BAB` : "\u6765\u56E0\u5BAB\u9700\u8FDB\u4E00\u6B65\u63A8\u7B97"}\uFF0C\u4EE3\u8868\u60A8\u4ECA\u751F\u7684\u8D77\u70B9\uFF0C\u662F\u547D\u76D8\u7684\u6838\u5FC3\u67A2\u8F74\u3002`;
-    glossary["\u4E09\u65B9\u56DB\u6B63"] = "\u4E09\u65B9\u56DB\u6B63\u662F\u7D2B\u5FAE\u6597\u6570\u4E2D\u91CD\u8981\u7684\u5BAB\u4F4D\u5173\u7CFB\u3002\u6BCF\u4E2A\u5BAB\u4F4D\u6709\u5176\u4E09\u65B9\uFF08\u6BCF\u9694\u56DB\u4E2A\u5BAB\u4F4D\u7684\u53E6\u5916\u4E24\u4E2A\u5BAB\u4F4D\uFF09\u548C\u5BF9\u5BAB\uFF08\u6B63\u5BF9\u7684\u5BAB\u4F4D\uFF09\uFF0C\u7528\u4E8E\u7EFC\u5408\u5206\u6790\u5BAB\u4F4D\u7684\u8054\u52A8\u5F71\u54CD\u3002";
-    glossary["\u5927\u9650"] = `\u5927\u9650\u662F\u6BCF\u5341\u5E74\u4E3A\u4E00\u4E2A\u5927\u9650\uFF0C\u6BCF\u4E2A\u5BAB\u4F4D\u4F9D\u6B21\u4E3B\u7BA1\u5341\u5E74\u8FD0\u52BF\u3002\u60A8\u7684\u4E94\u884C\u5C40\u4E3A${chart.fiveElementsClass}\uFF0C\u51B3\u5B9A\u4E86\u5927\u9650\u4ECE${firstAge}\u5C81\u5F00\u59CB\u9012\u8F6C\u3002`;
-    glossary["\u5C0F\u9650"] = "\u5C0F\u9650\u662F\u6BCF\u5E74\u4E00\u4E2A\u5C0F\u9650\uFF0C\u6309\u5E74\u9F84\u4F9D\u6B21\u5BF9\u5E94\u4E0D\u540C\u5BAB\u4F4D\uFF0C\u7528\u4E8E\u5206\u6790\u6BCF\u5E74\u7684\u8FD0\u52BF\u7EC6\u8282\u3002";
-    return glossary;
-  }
-
   // packages/destiny-engine/src/ziwei/corpus.ts
   var PALACE_ORDER = [
     "\u547D\u5BAB",
@@ -41082,6 +40678,338 @@
     ke: "\u5316\u79D1",
     ji: "\u5316\u5FCC"
   };
+
+  // packages/destiny-engine/src/ziwei/ziwei-chart.ts
+  var HOUR_TO_TIME_INDEX = {
+    0: 0,
+    // 早子时 00:00-00:59
+    1: 1,
+    // 丑时
+    2: 1,
+    3: 2,
+    // 寅时
+    4: 2,
+    5: 3,
+    // 卯时
+    6: 3,
+    7: 4,
+    // 辰时
+    8: 4,
+    9: 5,
+    // 巳时
+    10: 5,
+    11: 6,
+    // 午时
+    12: 6,
+    13: 7,
+    // 未时
+    14: 7,
+    15: 8,
+    // 申时
+    16: 8,
+    17: 9,
+    // 酉时
+    18: 9,
+    19: 10,
+    // 戌时
+    20: 10,
+    21: 11,
+    // 亥时
+    22: 11,
+    23: 12
+    // 晚子时 23:00-23:59
+  };
+  var SIHUA_TABLE = {
+    "\u7532": { lu: "\u5EC9\u8D1E", quan: "\u7834\u519B", ke: "\u6B66\u66F2", ji: "\u592A\u9633" },
+    "\u4E59": { lu: "\u5929\u673A", quan: "\u5929\u6881", ke: "\u7D2B\u5FAE", ji: "\u592A\u9634" },
+    "\u4E19": { lu: "\u5929\u540C", quan: "\u5929\u673A", ke: "\u6587\u660C", ji: "\u5EC9\u8D1E" },
+    "\u4E01": { lu: "\u592A\u9634", quan: "\u5929\u540C", ke: "\u5929\u673A", ji: "\u5DE8\u95E8" },
+    "\u620A": { lu: "\u8D2A\u72FC", quan: "\u592A\u9634", ke: "\u53F3\u5F3C", ji: "\u5929\u673A" },
+    "\u5DF1": { lu: "\u6B66\u66F2", quan: "\u8D2A\u72FC", ke: "\u5929\u6881", ji: "\u6587\u66F2" },
+    "\u5E9A": { lu: "\u592A\u9633", quan: "\u6B66\u66F2", ke: "\u592A\u9634", ji: "\u5929\u540C" },
+    "\u8F9B": { lu: "\u5DE8\u95E8", quan: "\u592A\u9633", ke: "\u6587\u66F2", ji: "\u6587\u660C" },
+    "\u58EC": { lu: "\u5929\u6881", quan: "\u7D2B\u5FAE", ke: "\u5DE6\u8F85", ji: "\u6B66\u66F2" },
+    "\u7678": { lu: "\u7834\u519B", quan: "\u5DE8\u95E8", ke: "\u592A\u9634", ji: "\u8D2A\u72FC" }
+  };
+  function hourToTimeIndex(hour) {
+    var _a;
+    return (_a = HOUR_TO_TIME_INDEX[hour]) != null ? _a : 0;
+  }
+  function extractYearStemBranch(chineseDate) {
+    const parts = chineseDate.split(" ");
+    if (parts.length >= 1 && parts[0].length >= 2) {
+      return {
+        yearStem: parts[0][0],
+        yearBranch: parts[0][1]
+      };
+    }
+    return { yearStem: "", yearBranch: "" };
+  }
+  function getSihua(yearStem) {
+    var _a;
+    return (_a = SIHUA_TABLE[yearStem]) != null ? _a : { lu: "", quan: "", ke: "", ji: "" };
+  }
+  function computeZiweiAstrolabeAndChart(input) {
+    const { birthDate, birthTime, gender, calendarType } = input;
+    const hour = parseInt(birthTime.hour, 10);
+    const minute = parseInt(birthTime.minute, 10);
+    const resolved = resolveBirthTime({
+      calendarType,
+      birthDate: {
+        year: birthDate.year,
+        month: birthDate.month,
+        day: birthDate.day,
+        isLeapMonth: birthDate.isLeapMonth
+      },
+      birthTime,
+      longitude: input.location.lon,
+      timezone: input.location.timezone,
+      isStandardTime: birthTime.isStandardTime
+    });
+    let year = resolved.year;
+    let month = resolved.month;
+    let day = resolved.day;
+    let correctedHour = resolved.hour;
+    let correctedMinute = resolved.minute;
+    const solarCorrectionSummary = resolved.summary;
+    const timeIndex = hourToTimeIndex(correctedHour);
+    const iztroGender = gender === "male" ? "\u7537" : "\u5973";
+    const dateStr = `${year}-${month}-${day}`;
+    const astrolabe = import_iztro.astro.bySolar(dateStr, timeIndex, iztroGender, true, "zh-CN");
+    const { yearStem, yearBranch } = extractYearStemBranch(astrolabe.chineseDate);
+    const palaces = astrolabe.palaces.map((p) => ({
+      name: p.name,
+      heavenlyStem: p.heavenlyStem,
+      earthlyBranch: p.earthlyBranch,
+      isBodyPalace: p.isBodyPalace,
+      isOriginalPalace: p.isOriginalPalace,
+      majorStars: p.majorStars.map((s) => {
+        var _a;
+        return {
+          name: s.name,
+          type: s.type,
+          brightness: (_a = s.brightness) != null ? _a : ""
+        };
+      }),
+      minorStars: p.minorStars.map((s) => {
+        var _a;
+        return {
+          name: s.name,
+          type: s.type,
+          brightness: (_a = s.brightness) != null ? _a : ""
+        };
+      }),
+      adjectiveStars: p.adjectiveStars.map((s) => {
+        var _a;
+        return {
+          name: s.name,
+          type: s.type,
+          brightness: (_a = s.brightness) != null ? _a : ""
+        };
+      }),
+      changsheng12: p.changsheng12,
+      stageRange: p.decadal.range,
+      stageStem: p.decadal.heavenlyStem,
+      ages: p.ages
+    }));
+    const chartData = {
+      solarDate: astrolabe.solarDate,
+      lunarDate: astrolabe.lunarDate,
+      lunarBirthYear: lunarYearOfGregorianDate(year, month, day),
+      chineseDate: astrolabe.chineseDate,
+      time: astrolabe.time,
+      timeRange: astrolabe.timeRange,
+      sign: astrolabe.sign,
+      zodiac: astrolabe.zodiac,
+      yearStem,
+      yearBranch,
+      soulPalaceBranch: astrolabe.earthlyBranchOfSoulPalace,
+      bodyPalaceBranch: astrolabe.earthlyBranchOfBodyPalace,
+      soul: astrolabe.soul,
+      body: astrolabe.body,
+      fiveElementsClass: astrolabe.fiveElementsClass,
+      sihua: getSihua(yearStem),
+      palaces,
+      solarCorrection: solarCorrectionSummary || void 0,
+      personalizedGlossary: buildPersonalizedGlossary({
+        solarDate: astrolabe.solarDate,
+        lunarDate: astrolabe.lunarDate,
+        chineseDate: astrolabe.chineseDate,
+        time: astrolabe.time,
+        timeRange: astrolabe.timeRange,
+        sign: astrolabe.sign,
+        zodiac: astrolabe.zodiac,
+        yearStem,
+        yearBranch,
+        soulPalaceBranch: astrolabe.earthlyBranchOfSoulPalace,
+        bodyPalaceBranch: astrolabe.earthlyBranchOfBodyPalace,
+        soul: astrolabe.soul,
+        body: astrolabe.body,
+        fiveElementsClass: astrolabe.fiveElementsClass,
+        sihua: getSihua(yearStem),
+        palaces
+      })
+    };
+    return { chartData, astrolabe };
+  }
+  function findStarPalace(starName, palaces) {
+    for (const p of palaces) {
+      if (p.majorStars.some((s) => s.name === starName)) return p.name;
+      if (p.minorStars.some((s) => s.name === starName)) return p.name;
+    }
+    return null;
+  }
+  var PALACE_INFLUENCE = {
+    "\u547D\u5BAB": "\u4F60\u7684\u6838\u5FC3\u6027\u683C\u3001\u5148\u5929\u672C\u8D28\u548C\u6574\u4F53\u547D\u8FD0\u57FA\u8C03",
+    "\u5B98\u7984": "\u4F60\u7684\u4E8B\u4E1A\u53D1\u5C55\u3001\u804C\u4E1A\u65B9\u5411\u548C\u793E\u4F1A\u5730\u4F4D",
+    "\u8D22\u5E1B": "\u4F60\u7684\u8D22\u8FD0\u7406\u8D22\u3001\u6536\u5165\u6765\u6E90\u548C\u7269\u8D28\u751F\u6D3B\u6C34\u5E73",
+    "\u592B\u59BB": "\u4F60\u7684\u611F\u60C5\u5A5A\u59FB\u3001\u914D\u5076\u7279\u5F81\u548C\u60C5\u611F\u6A21\u5F0F",
+    "\u75BE\u5384": "\u4F60\u7684\u5065\u5EB7\u72B6\u51B5\u3001\u4F53\u8D28\u5F3A\u5F31\u548C\u517B\u751F\u65B9\u5411",
+    "\u8FC1\u79FB": "\u4F60\u7684\u5916\u51FA\u8FD0\u52BF\u3001\u4EBA\u9645\u5173\u7CFB\u548C\u5BF9\u5916\u8868\u73B0",
+    "\u4EC6\u5F79": "\u4F60\u7684\u793E\u4EA4\u5708\u5B50\u3001\u670B\u53CB\u5173\u7CFB\u548C\u4EBA\u9645\u4E92\u52A8",
+    "\u4EA4\u53CB": "\u4F60\u7684\u793E\u4EA4\u5708\u5B50\u3001\u670B\u53CB\u5173\u7CFB\u548C\u4EBA\u9645\u4E92\u52A8",
+    "\u5144\u5F1F": "\u4F60\u7684\u5144\u5F1F\u59D0\u59B9\u3001\u540C\u8F88\u7F18\u5206\u548C\u5408\u4F5C\u5173\u7CFB",
+    "\u5B50\u5973": "\u4F60\u7684\u5B50\u5973\u7F18\u5206\u3001\u521B\u9020\u529B\u548C\u4EAB\u4E50\u65B9\u5F0F",
+    "\u7530\u5B85": "\u4F60\u7684\u5BB6\u5EAD\u73AF\u5883\u3001\u623F\u4EA7\u72B6\u51B5\u548C\u5BB6\u65CF\u6839\u57FA",
+    "\u798F\u5FB7": "\u4F60\u7684\u7CBE\u795E\u4E16\u754C\u3001\u798F\u5206\u539A\u8584\u548C\u665A\u5E74\u5FC3\u6001",
+    "\u7236\u6BCD": "\u4F60\u7684\u7236\u6BCD\u5173\u7CFB\u3001\u957F\u8F88\u7F18\u5206\u548C\u5916\u5728\u5F62\u8C61"
+  };
+  function translateBrightnessToPlain(brightness) {
+    switch (brightness) {
+      case "\u5E99":
+        return "\u80FD\u91CF\u6700\u5F3A\uFF0C\u4F18\u70B9\u4F1A\u975E\u5E38\u660E\u663E\u5730\u8868\u73B0\u51FA\u6765";
+      case "\u65FA":
+        return "\u80FD\u91CF\u5F88\u5F3A\uFF0C\u8FD9\u9897\u661F\u7684\u6B63\u9762\u7279\u8D28\u4F1A\u7A81\u51FA\u5C55\u73B0";
+      case "\u5F97":
+        return "\u80FD\u91CF\u4E0D\u9519\uFF0C\u7279\u70B9\u4F1A\u6B63\u5E38\u4E14\u7A33\u5B9A\u5730\u8868\u73B0";
+      case "\u5229":
+        return "\u80FD\u91CF\u5C1A\u53EF\uFF0C\u7279\u70B9\u4F1A\u6E29\u548C\u5730\u8868\u73B0\u51FA\u6765";
+      case "\u5E73":
+        return "\u80FD\u91CF\u4E2D\u7B49\uFF0C\u8868\u73B0\u4E0D\u7A81\u51FA\u4F46\u4E5F\u4E0D\u5F31";
+      case "\u95F2":
+        return "\u80FD\u91CF\u504F\u5F31\uFF0C\u8FD9\u9897\u661F\u7684\u8D1F\u9762\u5F71\u54CD\u9700\u8981\u7559\u610F";
+      case "\u9677":
+        return "\u80FD\u91CF\u8F83\u5F31\uFF0C\u5BB9\u6613\u8868\u73B0\u51FA\u8D1F\u9762\u7279\u70B9\uFF0C\u9700\u8981\u81EA\u6211\u8C03\u8282";
+      case "\u4E0D":
+        return "\u80FD\u91CF\u6700\u5F31\uFF0C\u8D1F\u9762\u5F71\u54CD\u53EF\u80FD\u8F83\u660E\u663E\uFF0C\u9700\u7279\u522B\u6CE8\u610F";
+      default:
+        return "\u80FD\u91CF\u4E00\u822C";
+    }
+  }
+  var EARTHLY_BRANCH_MEANING = {
+    "\u5B50": "\u5B50\u5C5E\u6C34\uFF0C\u4E3A\u6843\u82B1\u5E1D\u5EA7\uFF0C\u4EE3\u8868\u667A\u6167\u7075\u52A8\u3001\u5584\u4E8E\u53D8\u901A\uFF0C\u4F46\u4E5F\u53EF\u80FD\u5185\u5FC3\u654F\u611F\u591A\u601D\u3002",
+    "\u4E11": "\u4E11\u5C5E\u571F\uFF0C\u4E3A\u91D1\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u52E4\u52C9\u52A1\u5B9E\u3001\u7A33\u91CD\u575A\u97E7\uFF0C\u4F46\u4E5F\u53EF\u80FD\u56FA\u6267\u5B88\u65E7\u3002",
+    "\u5BC5": "\u5BC5\u5C5E\u6728\uFF0C\u4E3A\u706B\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u5F00\u521B\u8FDB\u53D6\u3001\u6D3B\u529B\u5145\u6C9B\uFF0C\u4F46\u4E5F\u53EF\u80FD\u51B2\u52A8\u6025\u8E81\u3002",
+    "\u536F": "\u536F\u5C5E\u6728\uFF0C\u4E3A\u6843\u82B1\u4E4B\u5730\uFF0C\u4EE3\u8868\u67D4\u7F8E\u7075\u6D3B\u3001\u5584\u4EA4\u9645\u8868\u8FBE\uFF0C\u4F46\u4E5F\u53EF\u80FD\u4F18\u67D4\u5BE1\u65AD\u3002",
+    "\u8FB0": "\u8FB0\u5C5E\u571F\uFF0C\u4E3A\u6C34\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u5305\u5BB9\u5927\u5EA6\u3001\u5584\u4E8E\u8C0B\u5212\uFF0C\u4F46\u4E5F\u53EF\u80FD\u9690\u85CF\u5FC3\u673A\u3002",
+    "\u5DF3": "\u5DF3\u5C5E\u706B\uFF0C\u4E3A\u91D1\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u70ED\u60C5\u79EF\u6781\u3001\u884C\u52A8\u529B\u5F3A\uFF0C\u4F46\u4E5F\u53EF\u80FD\u6025\u8E81\u591A\u53D8\u3002",
+    "\u5348": "\u5348\u5C5E\u706B\uFF0C\u4E3A\u6843\u82B1\u5E1D\u5EA7\uFF0C\u4EE3\u8868\u5149\u660E\u78CA\u843D\u3001\u70ED\u60C5\u76F4\u7387\uFF0C\u4F46\u4E5F\u53EF\u80FD\u9A84\u50B2\u81EA\u8D1F\u3002",
+    "\u672A": "\u672A\u5C5E\u571F\uFF0C\u4E3A\u6728\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u6E29\u539A\u5584\u826F\u3001\u7EC6\u817B\u5305\u5BB9\uFF0C\u4F46\u4E5F\u53EF\u80FD\u4F18\u67D4\u5BE1\u65AD\u3002",
+    "\u7533": "\u7533\u5C5E\u91D1\uFF0C\u4E3A\u6C34\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u673A\u654F\u7075\u6D3B\u3001\u5584\u4E8E\u53D8\u901A\uFF0C\u4F46\u4E5F\u53EF\u80FD\u5FC3\u733F\u610F\u9A6C\u3002",
+    "\u9149": "\u9149\u5C5E\u91D1\uFF0C\u4E3A\u6843\u82B1\u4E4B\u5730\uFF0C\u4EE3\u8868\u7CBE\u81F4\u7EC6\u817B\u3001\u5584\u4E8E\u793E\u4EA4\uFF0C\u4F46\u4E5F\u53EF\u80FD\u8FC7\u4E8E\u5728\u610F\u7EC6\u8282\u3002",
+    "\u620C": "\u620C\u5C5E\u571F\uFF0C\u4E3A\u706B\u5E93\u5893\u5E93\uFF0C\u4EE3\u8868\u5FE0\u8BDA\u53EF\u9760\u3001\u6709\u62C5\u5F53\u9B44\u529B\uFF0C\u4F46\u4E5F\u53EF\u80FD\u987D\u56FA\u4E0D\u5316\u3002",
+    "\u4EA5": "\u4EA5\u5C5E\u6C34\uFF0C\u4E3A\u6728\u7684\u957F\u751F\u4E4B\u5730\uFF0C\u4EE3\u8868\u806A\u660E\u7075\u6167\u3001\u76F4\u89C9\u654F\u9510\uFF0C\u4F46\u4E5F\u53EF\u80FD\u60C5\u7EEA\u6CE2\u52A8\u5927\u3002"
+  };
+  var FIVE_ELEMENT_CLASS_MEANING = {
+    "\u6C34\u4E8C\u5C40": "\u6C34\u4E3B\u667A\uFF0C\u5C5E\u6C34\u7684\u4EBA\u806A\u660E\u7075\u6167\u3001\u5584\u4E8E\u53D8\u901A\uFF0C\u4F46\u6709\u65F6\u60C5\u7EEA\u6CE2\u52A8\u8F83\u5927\u3001\u5FC3\u601D\u591A\u53D8\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
+    "\u6728\u4E09\u5C40": "\u6728\u4E3B\u4EC1\uFF0C\u5C5E\u6728\u7684\u4EBA\u5584\u826F\u6B63\u76F4\u3001\u5BCC\u6709\u540C\u7406\u5FC3\uFF0C\u4F46\u6709\u65F6\u5BB9\u6613\u4F18\u67D4\u5BE1\u65AD\u3001\u7F3A\u4E4F\u4E3B\u89C1\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
+    "\u91D1\u56DB\u5C40": "\u91D1\u4E3B\u4E49\uFF0C\u5C5E\u91D1\u7684\u4EBA\u521A\u6BC5\u679C\u65AD\u3001\u91CD\u60C5\u91CD\u4E49\uFF0C\u4F46\u6709\u65F6\u8FC7\u4E8E\u521A\u786C\u3001\u7F3A\u4E4F\u7075\u6D3B\u53D8\u901A\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
+    "\u571F\u4E94\u5C40": "\u571F\u4E3B\u4FE1\uFF0C\u5C5E\u571F\u7684\u4EBA\u7A33\u91CD\u52A1\u5B9E\u3001\u8BDA\u4FE1\u53EF\u9760\uFF0C\u4F46\u6709\u65F6\u56FA\u6267\u4FDD\u5B88\u3001\u4E0D\u5584\u53D8\u901A\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002",
+    "\u706B\u516D\u5C40": "\u706B\u4E3B\u793C\uFF0C\u5C5E\u706B\u7684\u4EBA\u70ED\u60C5\u5F00\u6717\u3001\u884C\u52A8\u529B\u5F3A\uFF0C\u4F46\u6709\u65F6\u6025\u8E81\u51B2\u52A8\u3001\u7F3A\u4E4F\u8010\u5FC3\u3002\u5927\u9650\u6BCF\u5341\u5E74\u9012\u8FDB\u4E00\u4E2A\u5BAB\u4F4D\u3002"
+  };
+  function buildPersonalizedGlossary(chart) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
+    const glossary = {};
+    const palaceMap = new Map(chart.palaces.map((p) => [p.name, p]));
+    const fe = chart.fiveElementsClass;
+    const firstAge = fe.includes("\u4E8C") ? 2 : fe.includes("\u4E09") ? 3 : fe.includes("\u56DB") ? 4 : fe.includes("\u4E94") ? 5 : 6;
+    const feMeaning = (_a = FIVE_ELEMENT_CLASS_MEANING[fe]) != null ? _a : `${fe}\u51B3\u5B9A\u4E86\u60A8\u7684\u5927\u9650\u8D77\u59CB\u5E74\u9F84\u548C\u9012\u8F6C\u6B65\u957F\u3002`;
+    glossary["\u4E94\u884C\u5C40"] = `\u60A8\u7684\u4E94\u884C\u5C40\u4E3A${fe}\uFF0C\u5927\u9650\u4ECE${firstAge}\u5C81\u5F00\u59CB\u8D77\u8FD0\u3002${feMeaning}\uFF08\u6CE8\uFF1A\u4E94\u884C\u5C40\u662F\u7D2B\u5FAE\u6597\u6570\u4E2D\u7531\u547D\u5BAB\u5929\u5E72\u5730\u652F\u63A8\u7B97\u7684\u72EC\u7ACB\u53C2\u6570\uFF0C\u4E0E\u516B\u5B57\u6D4B\u7B97\u7684\u4E94\u884C\u5206\u5E03\u6CA1\u6709\u5BF9\u5E94\u5173\u7CFB\uFF0C\u4E24\u8005\u4E0D\u540C\u662F\u6B63\u5E38\u73B0\u8C61\u3002\uFF09`;
+    const ming = palaceMap.get("\u547D\u5BAB");
+    const mingMain = ming == null ? void 0 : ming.majorStars[0];
+    const branchMeaning = (_b = EARTHLY_BRANCH_MEANING[chart.soulPalaceBranch]) != null ? _b : `${chart.soulPalaceBranch}\u662F\u5341\u4E8C\u5730\u652F\u4E4B\u4E00\u3002`;
+    glossary["\u547D\u5BAB"] = `\u60A8\u7684\u547D\u5BAB\u5728${chart.soulPalaceBranch}\u3002${branchMeaning}${mingMain ? `\u60A8\u7684\u547D\u5BAB\u4E3B\u661F\u4E3A${mingMain.name}${mingMain.brightness ? `\uFF08${mingMain.brightness}\uFF09` : ""}\uFF0C\u4E0E${chart.soulPalaceBranch}\u5730\u652F\u7ED3\u5408\uFF0C\u5851\u9020\u4E86\u60A8\u6838\u5FC3\u6027\u683C\u7279\u8D28\u7684\u57FA\u7840\u3002` : "\u60A8\u7684\u547D\u5BAB\u4E3A\u7A7A\u5BAB\uFF0C\u9700\u501F\u5BF9\u5BAB\u661F\u66DC\u53C2\u8003\uFF0C\u4E0D\u4EE3\u8868\u547D\u8FD0\u7A7A\u767D\uFF0C\u800C\u662F\u8BE5\u9886\u57DF\u53D7\u5230\u5BF9\u5BAB\u5F71\u54CD\u8F83\u5927\u3002"}`;
+    const bodyPalace = chart.palaces.find((p) => p.isBodyPalace);
+    const bodyBranchMeaning = (_c = EARTHLY_BRANCH_MEANING[chart.bodyPalaceBranch]) != null ? _c : `${chart.bodyPalaceBranch}\u662F\u5341\u4E8C\u5730\u652F\u4E4B\u4E00\u3002`;
+    glossary["\u8EAB\u5BAB"] = `\u60A8\u7684\u8EAB\u5BAB\u5728${chart.bodyPalaceBranch}\u3002${bodyBranchMeaning}\u8EAB\u5BAB\u4EE3\u8868\u540E\u5929\u8FD0\u52BF\u7684\u91CD\u5FC3\u6240\u5728\uFF0C\u5F71\u54CD\u4E2D\u5E74\u4EE5\u540E\u7684\u4EBA\u751F\u8D70\u5411\u3002${(bodyPalace == null ? void 0 : bodyPalace.majorStars.length) ? `\u60A8\u7684\u8EAB\u5BAB\u4E3B\u661F\u4E3A${bodyPalace.majorStars.map((s) => s.name).join("\u3001")}\u3002` : "\u60A8\u7684\u8EAB\u5BAB\u4E3A\u7A7A\u5BAB\uFF0C\u9700\u501F\u5BF9\u5BAB\u661F\u66DC\u53C2\u8003\u3002"}`;
+    const soulMeaning = (_d = EARTHLY_BRANCH_MEANING[chart.soulPalaceBranch]) != null ? _d : "";
+    glossary["\u547D\u4E3B"] = `\u60A8\u7684\u547D\u4E3B\u662F${chart.soul}\u3002\u547D\u4E3B\u7531\u547D\u5BAB\u5730\u652F${chart.soulPalaceBranch}\u51B3\u5B9A\uFF0C\u4EE3\u8868\u60A8\u7684\u5148\u5929\u672C\u8D28\u548C\u6027\u683C\u6838\u5FC3\u3002${soulMeaning ? `\u547D\u5BAB\u5728${chart.soulPalaceBranch}\u7684\u8865\u5145\u8BF4\u660E\uFF1A${soulMeaning}` : ""}`;
+    const yearBranchMeaning = (_e = EARTHLY_BRANCH_MEANING[chart.yearBranch]) != null ? _e : "";
+    glossary["\u8EAB\u4E3B"] = `\u60A8\u7684\u8EAB\u4E3B\u662F${chart.body}\u3002\u8EAB\u4E3B\u7531\u51FA\u751F\u5E74\u652F${chart.yearBranch}\u51B3\u5B9A\uFF0C\u4EE3\u8868\u60A8\u7684\u540E\u5929\u53D1\u5C55\u548C\u8EAB\u4F53\u8FD0\u52BF\u3002${yearBranchMeaning ? `\u5E74\u652F${chart.yearBranch}\u7684\u8BF4\u660E\uFF1A${yearBranchMeaning}` : ""}`;
+    const pillars = chart.chineseDate.split(" ");
+    glossary["\u56DB\u67F1"] = `\u60A8\u7684\u56DB\u67F1\u4E3A${chart.chineseDate}\uFF0C\u5373\u5E74\u67F1${(_f = pillars[0]) != null ? _f : ""}\u3001\u6708\u67F1${(_g = pillars[1]) != null ? _g : ""}\u3001\u65E5\u67F1${(_h = pillars[2]) != null ? _h : ""}\u3001\u65F6\u67F1${(_i = pillars[3]) != null ? _i : ""}\u3002\u56DB\u67F1\u4EE5\u5929\u5E72\u5730\u652F\u8868\u793A\u51FA\u751F\u5E74\u6708\u65E5\u65F6\uFF0C\u662F\u7D2B\u5FAE\u6597\u6570\u6392\u76D8\u7684\u57FA\u7840\u3002`;
+    glossary["\u751F\u5E74\u56DB\u5316"] = `\u60A8\u7684\u751F\u5E74\u56DB\u5316\u7531\u5E74\u5E72${chart.yearStem}\u51B3\u5B9A\uFF1A\u5316\u7984\u5728${chart.sihua.lu}\u3001\u5316\u6743\u5728${chart.sihua.quan}\u3001\u5316\u79D1\u5728${chart.sihua.ke}\u3001\u5316\u5FCC\u5728${chart.sihua.ji}\u3002\u56DB\u5316\u662F\u7D2B\u5FAE\u6597\u6570\u4E2D\u6700\u91CD\u8981\u7684\u52A8\u6001\u80FD\u91CF\uFF0C\u51B3\u5B9A\u4E00\u751F\u8FD0\u52BF\u53D8\u5316\u7684\u4E3B\u8981\u7EBF\u7D22\u3002`;
+    const buildSihuaGlossary = (key, desc) => {
+      const huaname = SIHUA_LABEL[key];
+      const starName = chart.sihua[key];
+      if (!starName) return `\u60A8\u7684${huaname}\u6682\u672A\u786E\u5B9A\u3002${desc}`;
+      const palaceName = findStarPalace(starName, chart.palaces);
+      const displayPalace = palaceName === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${palaceName}\u5BAB`;
+      return `\u60A8\u7684${huaname}\u662F${starName}\uFF0C\u843D\u5165${displayPalace}\uFF08${PALACE_INFLUENCE[palaceName]}\uFF09\u3002${desc}\u5177\u4F53\u6765\u8BF4\uFF1A${SIHUA_PALACE_CORPUS[key][palaceName]}`;
+    };
+    glossary["\u5316\u7984"] = buildSihuaGlossary("lu", "\u5316\u7984\u4EE3\u8868\u8D22\u5BCC\u3001\u673A\u4F1A\u3001\u987A\u5229\u548C\u589E\u52A0\u7684\u80FD\u91CF\u3002");
+    glossary["\u5316\u6743"] = buildSihuaGlossary("quan", "\u5316\u6743\u4EE3\u8868\u6743\u529B\u3001\u638C\u63A7\u3001\u80FD\u529B\u548C\u4E3B\u5BFC\u529B\u3002");
+    glossary["\u5316\u79D1"] = buildSihuaGlossary("ke", "\u5316\u79D1\u4EE3\u8868\u540D\u58F0\u3001\u624D\u534E\u5C55\u73B0\u3001\u8003\u8BD5\u548C\u8D35\u4EBA\u3002");
+    glossary["\u5316\u5FCC"] = buildSihuaGlossary("ji", "\u5316\u5FCC\u4EE3\u8868\u963B\u788D\u3001\u6536\u655B\u3001\u6267\u7740\u548C\u9700\u8981\u6CE8\u610F\u4E4B\u5904\u3002");
+    glossary["\u5929\u5E72"] = `\u60A8\u7684\u5E74\u5E72\u4E3A${chart.yearStem}\u3002\u5929\u5E72\u4E0E\u5730\u652F\u914D\u5408\u7EC4\u6210\u516D\u5341\u7532\u5B50\u7EAA\u5E74\uFF0C\u662F\u63A8\u7B97\u56DB\u5316\u3001\u4E94\u884C\u5C40\u7684\u57FA\u7840\u3002`;
+    const sbMeaning = (_j = EARTHLY_BRANCH_MEANING[chart.soulPalaceBranch]) != null ? _j : "";
+    const ybMeaning = (_k = EARTHLY_BRANCH_MEANING[chart.yearBranch]) != null ? _k : "";
+    glossary["\u5730\u652F"] = `\u60A8\u7684\u547D\u5BAB\u5730\u652F\u4E3A${chart.soulPalaceBranch}\uFF0C\u5E74\u652F\u4E3A${chart.yearBranch}\u3002\u5730\u652F\u7528\u4E8E\u5212\u5206\u5BAB\u4F4D\u548C\u7EAA\u5E74\u3002${sbMeaning ? `${chart.soulPalaceBranch}\uFF1A${sbMeaning}` : ""}${ybMeaning ? ` ${chart.yearBranch}\uFF1A${ybMeaning}` : ""}`;
+    for (const p of chart.palaces) {
+      const palaceName = p.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${p.name}\u5BAB`;
+      const main = p.majorStars.map((s) => `${s.name}${s.brightness ? `\uFF08${s.brightness}\uFF09` : ""}`).join("\u3001");
+      const minor = p.minorStars.map((s) => s.name).join("\u3001");
+      const bodyTag = p.isBodyPalace ? "\uFF0C\u540C\u65F6\u4E5F\u662F\u60A8\u7684\u8EAB\u5BAB" : "";
+      const originTag = p.isOriginalPalace ? "\uFF0C\u662F\u60A8\u7684\u6765\u56E0\u5BAB" : "";
+      glossary[palaceName] = `\u60A8\u7684${palaceName}\u5728${p.heavenlyStem}${p.earthlyBranch}${bodyTag}${originTag}\u3002${main ? `\u4E3B\u661F\uFF1A${main}` : "\u65E0\u4E3B\u661F\uFF08\u7A7A\u5BAB\uFF09\uFF0C\u9700\u501F\u5BF9\u5BAB\u661F\u66DC\u53C2\u8003"}${minor ? `\uFF1B\u8F85\u661F/\u715E\u661F\uFF1A${minor}` : ""}\u3002\u5927\u9650\u8303\u56F4\uFF1A${p.stageRange[0]}-${p.stageRange[1]}\u5C81\u3002`;
+    }
+    const starPositions = /* @__PURE__ */ new Map();
+    for (const p of chart.palaces) {
+      for (const s of [...p.majorStars, ...p.minorStars]) {
+        if (!starPositions.has(s.name)) {
+          starPositions.set(s.name, {
+            palace: p.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${p.name}\u5BAB`,
+            brightness: s.brightness
+          });
+        }
+      }
+    }
+    for (const [name, info] of starPositions) {
+      const base = ZIWEI_BASE_GLOSSARY[name];
+      const palaceKey = info.palace === "\u547D\u5BAB" ? "\u547D\u5BAB" : info.palace.replace("\u5BAB", "");
+      const palaceInfluence = (_l = PALACE_INFLUENCE[palaceKey]) != null ? _l : `\u4F60\u4EBA\u751F\u7684\u67D0\u4E2A\u65B9\u9762`;
+      const energyDesc = info.brightness ? translateBrightnessToPlain(info.brightness) : "";
+      const parts = [];
+      parts.push(`\u3010\u5728\u4F60\u547D\u76D8\u4E2D\u7684\u4F4D\u7F6E\u3011`);
+      parts.push(`\u8FD9\u9897${name}\u843D\u5728\u4F60\u7684${info.palace}\uFF0C\u4E3B\u8981\u5F71\u54CD${palaceInfluence}\u3002`);
+      if (energyDesc) {
+        parts.push(`\u3010\u80FD\u91CF\u72B6\u6001\u3011\u5B83\u7684\u80FD\u91CF\u72B6\u6001\u662F\u300C${info.brightness}\u300D\u2014\u2014${energyDesc}\u3002`);
+      }
+      if (base) {
+        parts.push(`\u3010\u661F\u66DC\u7279\u8D28\u3011${base}`);
+      }
+      glossary[name] = parts.join("\n\n");
+    }
+    const brightnessGroups = {};
+    for (const [name, info] of starPositions) {
+      if (info.brightness) {
+        if (!brightnessGroups[info.brightness]) brightnessGroups[info.brightness] = [];
+        brightnessGroups[info.brightness].push(name);
+      }
+    }
+    for (const [brightness, stars] of Object.entries(brightnessGroups)) {
+      const base = (_m = ZIWEI_BASE_GLOSSARY[brightness]) != null ? _m : "";
+      glossary[brightness] = `\u5728\u60A8\u7684\u547D\u76D8\u4E2D\uFF0C${stars.join("\u3001")}\u5904\u4E8E${brightness}\u72B6\u6001\u3002${base}`;
+    }
+    const empty = chart.palaces.filter((p) => p.majorStars.length === 0);
+    glossary["\u7A7A\u5BAB"] = `\u7A7A\u5BAB\u662F\u6307\u67D0\u4E2A\u5BAB\u4F4D\u6CA1\u6709\u4E3B\u661F\u843D\u5165\u3002\u5728\u60A8\u7684\u547D\u76D8\u4E2D\uFF0C${empty.length > 0 ? `${empty.map((p) => p.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${p.name}\u5BAB`).join("\u3001")}\u4E3A\u7A7A\u5BAB` : "\u6CA1\u6709\u7A7A\u5BAB"}\u3002\u7A7A\u5BAB\u9700\u8981\u501F\u5BF9\u5BAB\u7684\u661F\u66DC\u6765\u53C2\u8003\u89E3\u8BFB\uFF0C\u5E76\u4E0D\u610F\u5473\u7740\u8BE5\u9886\u57DF\u5B8C\u5168\u7A7A\u767D\u3002`;
+    const origin = chart.palaces.find((p) => p.isOriginalPalace);
+    glossary["\u6765\u56E0\u5BAB"] = `\u6765\u56E0\u5BAB\u662F\u4E0E\u51FA\u751F\u5E74\u5929\u5E72${chart.yearStem}\u76F8\u540C\u7684\u5BAB\u4F4D\u3002\u5728\u60A8\u7684\u547D\u76D8\u4E2D\uFF0C${origin ? `${origin.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${origin.name}\u5BAB`}\u662F\u6765\u56E0\u5BAB` : "\u6765\u56E0\u5BAB\u9700\u8FDB\u4E00\u6B65\u63A8\u7B97"}\uFF0C\u4EE3\u8868\u60A8\u4ECA\u751F\u7684\u8D77\u70B9\uFF0C\u662F\u547D\u76D8\u7684\u6838\u5FC3\u67A2\u8F74\u3002`;
+    glossary["\u4E09\u65B9\u56DB\u6B63"] = "\u4E09\u65B9\u56DB\u6B63\u662F\u7D2B\u5FAE\u6597\u6570\u4E2D\u91CD\u8981\u7684\u5BAB\u4F4D\u5173\u7CFB\u3002\u6BCF\u4E2A\u5BAB\u4F4D\u6709\u5176\u4E09\u65B9\uFF08\u6BCF\u9694\u56DB\u4E2A\u5BAB\u4F4D\u7684\u53E6\u5916\u4E24\u4E2A\u5BAB\u4F4D\uFF09\u548C\u5BF9\u5BAB\uFF08\u6B63\u5BF9\u7684\u5BAB\u4F4D\uFF09\uFF0C\u7528\u4E8E\u7EFC\u5408\u5206\u6790\u5BAB\u4F4D\u7684\u8054\u52A8\u5F71\u54CD\u3002";
+    glossary["\u5927\u9650"] = `\u5927\u9650\u662F\u6BCF\u5341\u5E74\u4E3A\u4E00\u4E2A\u5927\u9650\uFF0C\u6BCF\u4E2A\u5BAB\u4F4D\u4F9D\u6B21\u4E3B\u7BA1\u5341\u5E74\u8FD0\u52BF\u3002\u60A8\u7684\u4E94\u884C\u5C40\u4E3A${chart.fiveElementsClass}\uFF0C\u51B3\u5B9A\u4E86\u5927\u9650\u4ECE${firstAge}\u5C81\u5F00\u59CB\u9012\u8F6C\u3002`;
+    glossary["\u5C0F\u9650"] = "\u5C0F\u9650\u662F\u6BCF\u5E74\u4E00\u4E2A\u5C0F\u9650\uFF0C\u6309\u5E74\u9F84\u4F9D\u6B21\u5BF9\u5E94\u4E0D\u540C\u5BAB\u4F4D\uFF0C\u7528\u4E8E\u5206\u6790\u6BCF\u5E74\u7684\u8FD0\u52BF\u7EC6\u8282\u3002";
+    return glossary;
+  }
 
   // packages/destiny-engine/src/ziwei/decade.ts
   function describeZiweiDecade(astrolabe, horoscope) {
@@ -43029,19 +42957,17 @@
     return uniq(cautions).slice(0, 4);
   }
   function buildYearlyFacts(astrolabe, startLunarYear) {
-    var _a, _b;
+    var _a;
     const out = [];
     for (let offset = 0; offset < 3; offset += 1) {
       const ly = startLunarYear + offset;
       const h = astrolabe.horoscope(horoscopeDateForLunarYear(ly));
       const yearlyNames = h.yearly.palaceNames;
       const lifePalaceName = (_a = yearlyNames[h.yearly.index]) != null ? _a : "\u547D\u5BAB";
-      const jiStar = h.yearly.mutagen[3];
-      const jiEntry = astrolabe.palaces.find(
-        (p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === jiStar)
+      const mutagen = h.yearly.mutagen;
+      const mutagenPalaces = mutagen.map(
+        (star) => yearlyNames[astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star))]
       );
-      const jiPalaceIdx = jiEntry ? astrolabe.palaces.indexOf(jiEntry) : -1;
-      const jiPalaceName = (jiPalaceIdx >= 0 ? yearlyNames[jiPalaceIdx] : void 0) || lifePalaceName;
       const decade = describeZiweiDecade(astrolabe, h);
       const decadeText = decade.kind === "decade" ? `\u5904\u4E8E${decade.stemBranch}\u5927\u9650\uFF08\u865A\u5C81 ${decade.startAge}\u2013${decade.endAge}\uFF09` : decade.kind === "childhood" ? "\u5C1A\u672A\u8D77\u8FD0\uFF08\u7AE5\u9650\uFF09" : "\u5DF2\u8D85\u51FA\u5341\u4E8C\u6B65\u5927\u9650";
       out.push({
@@ -43051,9 +42977,9 @@
         lifePalaceName,
         lifePalaceBranch: h.yearly.earthlyBranch,
         decadeText,
-        mutagen: h.yearly.mutagen,
-        jiPalaceName,
-        jiPalaceBranch: (_b = jiEntry == null ? void 0 : jiEntry.earthlyBranch) != null ? _b : ""
+        childhood: decade.kind === "childhood",
+        mutagen,
+        mutagenPalaces
       });
     }
     return out;
@@ -43128,27 +43054,30 @@
       \u798F\u5FB7: { focus: "\u7CBE\u795E\u653E\u677E\u4E0E\u5185\u5728\u6EE1\u8DB3\u611F", action: "\u6BCF\u5468\u7559\u51FA\u534A\u5929\u5B8C\u5168\u4E0D\u770B\u5DE5\u4F5C\u6D88\u606F" },
       \u7236\u6BCD: { focus: "\u957F\u8F88\u6C9F\u901A\u4E0E\u4E0A\u7EA7\u8D44\u6E90\u534F\u8C03", action: "\u4E3B\u52A8\u5411\u4E0A\u6C47\u62A5\u9636\u6BB5\u8FDB\u5C55\u4E89\u53D6\u652F\u6301" }
     };
+    const yearlyPosition = (palace) => palace === "\u547D\u5BAB" ? "\u6D41\u5E74\u547D\u4F4D" : `\u6D41\u5E74${palace}\u5BAB`;
     const timeline = yearlyFacts.map((f) => {
       const branchOwner = chartData.palaces.find((p) => p.earthlyBranch === f.lifePalaceBranch);
-      const natalLabel = branchOwner ? `\u672C\u76D8${branchOwner.name}\u5BAB` : `${f.lifePalaceBranch}\u4F4D`;
-      const luIdxInAstrolabe = astrolabe.palaces.findIndex((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === f.mutagen[0]));
-      const h = astrolabe.horoscope(horoscopeDateForLunarYear(f.lunarYear));
-      const yearlyNames = h.yearly.palaceNames;
-      const luFuncPalace = luIdxInAstrolabe >= 0 ? yearlyNames[luIdxInAstrolabe] : void 0;
+      const natalLabel = branchOwner ? `\u672C\u76D8${branchOwner.name === "\u547D\u5BAB" ? "\u547D\u5BAB" : `${branchOwner.name}\u5BAB`}` : `${f.lifePalaceBranch}\u4F4D`;
+      const [lu, quan, ke, ji] = f.mutagen;
+      const [luPalace, quanPalace, kePalace, jiPalace] = f.mutagenPalaces;
       const theme = TIMELINE_THEME[branchOwner && PALACE_THEME_KEYS.includes(branchOwner.name) ? branchOwner.name : f.lifePalaceName];
-      const luPlaceText = luFuncPalace ? `\u6D41\u5E74\u5316\u7984\uFF08${f.mutagen[0]}\uFF09\u843D\u5728${luFuncPalace === "\u547D\u5BAB" ? "\u6D41\u5E74\u547D\u4F4D" : `\u6D41\u5E74${luFuncPalace}\u5BAB`}\u3002` : "";
-      const jiPlaceText = `\u6D41\u5E74\u5316\u5FCC\uFF08${f.mutagen[3]}\uFF09\u843D\u5728${f.jiPalaceName === "\u547D\u5BAB" ? "\u6D41\u5E74\u547D\u4F4D" : `\u6D41\u5E74${f.jiPalaceName}\u5BAB`}\uFF0C\u5BF9\u5E94\u9886\u57DF\u5B9C\u591A\u7559\u4F59\u5730\u3002`;
+      const sihuaText = `\u6D41\u5E74\u56DB\u5316\uFF1A${lu}\u5316\u7984\u843D${yearlyPosition(luPalace)}\u3001${quan}\u5316\u6743\u843D${yearlyPosition(quanPalace)}\u3001${ke}\u5316\u79D1\u843D${yearlyPosition(kePalace)}\u3001${ji}\u5316\u5FCC\u843D${yearlyPosition(jiPalace)}\u3002`;
       return {
         year: f.lunarYear,
         title: `${f.ganZhi}\u6D41\u5E74 \xB7 \u91CD\u70B9\u843D\u5728${theme.focus.split("\u4E0E")[0]}`,
-        summary: `${f.lunarYear}\u5E74\uFF08${f.ganZhi}\uFF09${f.decadeText}\uFF0C\u6D41\u5E74\u547D\u5BAB\u5728${f.lifePalaceBranch}\uFF08\u53E0${natalLabel}\uFF09\uFF0C\u5E74\u5EA6\u91CD\u70B9\u5728${theme.focus}\u3002${luPlaceText}${jiPlaceText}`,
-        detail: {
+        summary: `${f.lunarYear}\u5E74\uFF08${f.ganZhi}\uFF09${f.decadeText}\uFF0C\u6D41\u5E74\u547D\u5BAB\u5728${f.lifePalaceBranch}\uFF08\u53E0${natalLabel}\uFF09\uFF0C\u5E74\u5EA6\u91CD\u70B9\u5728${theme.focus}\u3002${sihuaText}`,
+        detail: f.childhood ? {
+          // 起运前维持原样：儿童口吻待产品决策，这里不再加成人向的四化断语
           opportunities: [
-            `${f.mutagen[2]}\u5316\u79D1\uFF0C\u9002\u5408\u9760\u4E13\u4E1A\u79EF\u7D2F\u4E0E\u597D\u53E3\u7891\u6253\u5F00\u5C40\u9762`,
-            luFuncPalace ? `\u591A\u7559\u610F${luFuncPalace === "\u547D\u5BAB" ? "\u81EA\u8EAB\u72B6\u6001\u4E0E\u4E3B\u52A8\u9009\u62E9" : luFuncPalace + "\u76F8\u5173\u4E8B\u52A1"}\u4E0A\u7684\u8D44\u6E90` : "\u4FDD\u6301\u5F00\u653E\u5FC3\u6001\u8FCE\u63A5\u65B0\u673A\u4F1A"
+            `${ke}\u5316\u79D1\uFF0C\u9002\u5408\u9760\u4E13\u4E1A\u79EF\u7D2F\u4E0E\u597D\u53E3\u7891\u6253\u5F00\u5C40\u9762`,
+            `\u591A\u7559\u610F${luPalace === "\u547D\u5BAB" ? "\u81EA\u8EAB\u72B6\u6001\u4E0E\u4E3B\u52A8\u9009\u62E9" : `${luPalace}\u76F8\u5173\u4E8B\u52A1`}\u4E0A\u7684\u8D44\u6E90`
           ],
-          risks: [`${f.mutagen[3]}\u5316\u5FCC\u63D0\u9192\uFF1A${theme.focus.split("\u4E0E")[0]}\u76F8\u5173\u4E8B\u52A1\u4E0D\u5B9C\u64CD\u4E4B\u8FC7\u6025\uFF0C\u91CD\u8981\u627F\u8BFA\u7559\u6587\u5B57\u8BB0\u5F55`],
+          risks: [`${ji}\u5316\u5FCC\u63D0\u9192\uFF1A${theme.focus.split("\u4E0E")[0]}\u76F8\u5173\u4E8B\u52A1\u4E0D\u5B9C\u64CD\u4E4B\u8FC7\u6025\uFF0C\u91CD\u8981\u627F\u8BFA\u7559\u6587\u5B57\u8BB0\u5F55`],
           actions: [theme.action, "\u91CD\u8981\u51B3\u5B9A\u9884\u7559\u4E00\u5468\u51B7\u9759\u671F\u518D\u62CD\u677F"]
+        } : {
+          opportunities: [`\u6D41\u5E74${lu}${SIHUA_PALACE_CORPUS.lu[luPalace]}`, `\u6D41\u5E74${ke}${SIHUA_PALACE_CORPUS.ke[kePalace]}`],
+          risks: [`\u6D41\u5E74${ji}\u5316\u5FCC\u5165${jiPalace === "\u547D\u5BAB" ? "\u547D" : `${jiPalace}\u5BAB`}\uFF1A${SIHUA_PALACE_CORPUS.ji[jiPalace]}`],
+          actions: [theme.action, `\u6D41\u5E74${quan}${SIHUA_PALACE_CORPUS.quan[quanPalace]}`]
         }
       };
     });
@@ -43164,6 +43093,7 @@
       const jiPal = palaceNameOfStar([p], chartData.sihua.ji);
       return jiPal ? `${p.name}\u5BAB\u9022\u5316\u5FCC\uFF0C\u591A\u7ED9\u6C9F\u901A\u7559\u767D` : "";
     }).filter(Boolean);
+    const relCards = relPalaces.map((p) => palaceAnalysisByName.get(p.name));
     return {
       schemaVersion: 2,
       profile: {
@@ -43180,15 +43110,9 @@
       timeline,
       relations: {
         summary: `\u4ECE\u56DB\u5F20\u4EB2\u60C5\u5BAB\u4F4D\u770B\uFF1A${relParts.join("\uFF1B")}\u3002\u4EB2\u4EBA\u76F8\u5904\u91CD\u5728\u4E92\u76F8\u4F53\u8C05\u5206\u5BF8\uFF0C\u4EB2\u5BC6\u800C\u4E0D\u8D8A\u754C\u3002`,
-        opportunities: [
-          "\u9022\u559C\u4E8B\u6216\u5BB6\u5EAD\u805A\u4F1A\u65F6\u4E3B\u52A8\u591A\u804A\u4E24\u53E5\u8FD1\u51B5\uFF0C\u589E\u8FDB\u4E86\u89E3",
-          "\u5411\u5BB6\u4EBA\u8BF7\u6559\u4ED6\u4EEC\u64C5\u957F\u7684\u7ECF\u9A8C\uFF0C\u5F7C\u6B64\u90FD\u66F4\u6709\u6210\u5C31\u611F"
-        ],
+        opportunities: relCards.map((pa) => `${pa.label}\u5BAB\uFF1A${pa.advantages[0]}`),
         risks: familySihua.length > 0 ? uniq(familySihua) : ["\u518D\u4EB2\u8FD1\u7684\u4EBA\u4E5F\u6015\u60F3\u5F53\u7136\uFF0C\u6709\u5206\u6B67\u522B\u7528\u6C89\u9ED8\u4EE3\u66FF\u56DE\u5E94"],
-        actions: [
-          "\u6BCF\u5468\u7ED9\u5BB6\u4EBA\u7559\u4E00\u6B21\u4E0D\u88AB\u6253\u6270\u7684\u901A\u8BDD\u65F6\u95F4",
-          "\u628A\u671F\u5F85\u8BF4\u6E05\u695A\uFF0C\u628A\u611F\u8C22\u8BF4\u51FA\u53E3"
-        ]
+        actions: relCards.map((pa) => `${pa.label}\u5BAB\uFF1A${pa.suggestions[0]}`)
       }
     };
   }
@@ -43685,7 +43609,7 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+2c931e2b54be",
+      engineVersion: "0.1.0+d251f2d190dc",
       // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
       schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,

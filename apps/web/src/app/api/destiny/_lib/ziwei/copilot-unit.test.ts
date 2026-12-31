@@ -314,3 +314,52 @@ describe('流年事实逐字段精确断言', () => {
     expect(palaceOf(yearly.mutagen[3])).not.toBe('迁移');
   });
 });
+
+describe('追问大限事实：大限命宫与大限四化', () => {
+  const birth = (year: number, month: number, day: number) => ({
+    name: '大限样本', gender: 'male' as const, calendarType: 'solar' as const,
+    birthDate: { year, month, day }, birthTime: { hour: '10', minute: '00' },
+    location: { name: '北京', lat: 39.9, lon: 116.4 },
+  });
+  const palaceLabel = (name: string) => (name === '命宫' ? name : `${name}宫`);
+  const focusBlock = (input: ReturnType<typeof birth>, focusYear: number) => {
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(input);
+    const last = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q', focusYear }).at(-1)!.content;
+    return last.slice(last.indexOf('【用户本轮聚焦流年】'), last.indexOf('用户问题：'));
+  };
+
+  it('已起运时给出大限命宫（本命宫名与主星）和四化落的本命宫，与 iztro 运限一致', () => {
+    // 2036 年所在大限的天干与生年不同，大限四化不会和生年四化混淆
+    const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth(1990, 5, 20));
+    const decadal = astrolabe.horoscope('2036-06-01').decadal;
+    const natalOf = (star: string) =>
+      astrolabe.palaces.find((p) => [...p.majorStars, ...p.minorStars].some((s) => s.name === star))!.name;
+    const life = astrolabe.palaces[decadal.index];
+    const stars = chartData.palaces.find((p) => p.name === life.name)!.majorStars.map((s) => s.name).join('、') || '空宫';
+    const expected = decadal.mutagen
+      .map((star, i) => `${star}化${'禄权科忌'[i]}（在本命${palaceLabel(natalOf(star))}）`)
+      .join('、');
+    const focus = focusBlock(birth(1990, 5, 20), 2036);
+    expect(focus).toContain(`大限命宫在本命${palaceLabel(life.name)}（宫内主星 ${stars}），大限四化：${expected}。流年四化：`);
+    expect(decadal.mutagen[0]).not.toBe(chartData.sihua.lu);
+  });
+
+  it('不带聚焦时，时间锚点同样带当前大限的命宫与四化', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-31T12:00:00+08:00'));
+    try {
+      const { chartData, astrolabe } = computeZiweiAstrolabeAndChart(birth(1990, 5, 20));
+      const last = buildZiweiCopilotMessages({ chartData, astrolabe, question: 'Q' }).at(-1)!.content;
+      expect(last).toMatch(/大限命宫在本命[^（]+（宫内主星 [^）]+），大限四化：太阳化禄（在本命[^）]+）/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('起运前不给大限命宫与大限四化', () => {
+    const focus = focusBlock(birth(2025, 6, 15), 2027);
+    expect(focus).toContain('尚未起运（童限）');
+    expect(focus).not.toContain('大限命宫');
+    expect(focus).not.toContain('大限四化');
+  });
+});
