@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFakeQuotaSession } from '@/lib/billing/testing/fake-quota-session';
 import type { ModelStreamEvent } from '@repo/shared';
 
@@ -213,5 +213,49 @@ describe('八字追问：问别的年份时不锁定当前大运', () => {
     const content = await lastUserMessage({ focusYear: 2040 });
     expect(content).toContain('【本轮聚焦流年：2040年】请结合本命盘与该年所在的大运');
     expect(content).not.toContain('当前大运');
+  });
+});
+
+describe('八字追问：事实材料完整', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    // 北京时间 2027-01-01 00:30，UTC 仍是 2026-12-31
+    vi.setSystemTime(new Date('2026-12-31T16:30:00Z'));
+    state.lastMessages = [];
+    state.reserve.mockImplementation(() =>
+      createFakeQuotaSession({ inputUnits: 500, outputLimit: 2048, finalize: state.finalize, release: state.release })
+    );
+    state.finalize.mockResolvedValue({ settled: true, settledUnits: 110 });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  async function ask(extra: Record<string, unknown>) {
+    await readEvents(await POST(makeReq({ discipline: 'bazi', ...birth, question: '换岗要注意什么？', ...extra })));
+    return { facts: state.lastMessages[1].content, last: state.lastMessages[state.lastMessages.length - 1].content };
+  }
+
+  it('四柱带天干十神，带北京时间当天日期、首步交运时刻与流年干支', async () => {
+    const { facts, last } = await ask({});
+    // 1993-10-01 09:31 上海男命：乙卯日主
+    expect(facts).toContain('年柱癸酉（天干癸偏印');
+    expect(facts).toContain('月柱辛酉（天干辛七杀');
+    expect(facts).toContain('日柱乙卯（天干乙日主');
+    expect(facts).toContain('时柱辛巳（天干辛七杀');
+    expect(facts).toContain('今天：2027年1月1日（北京时间）');
+    expect(facts).toMatch(/首步大运交运时刻：\d{4}年\d{1,2}月\d{1,2}日 \d{2}:\d{2}:\d{2}/);
+    expect(facts).toContain('2026年（流年丙午，天干丙为伤官，地支午本气为食神）');
+    expect(last).toBe('换岗要注意什么？');
+  });
+
+  it('手写年份由服务端给出干支与所在大运', async () => {
+    const { last } = await ask({ question: '2040年换岗要注意什么？' });
+    expect(last).toContain('【所问年份】');
+    expect(last).toContain('2040年：流年庚申，天干庚为正官，地支申本气为正官；所在大运');
+    expect(last).toContain('用户问题：2040年换岗要注意什么？');
+  });
+
+  it('聚焦年份不在三年内时同样给出干支，与问题里的年份合并去重', async () => {
+    const { last } = await ask({ focusYear: 2040, question: '2040年呢？' });
+    expect(last.match(/2040年：流年庚申/g)).toHaveLength(1);
   });
 });

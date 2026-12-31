@@ -215,3 +215,41 @@ it('REVIEW-US3：八字输入坞上方展示计费说明小字「对话仅保留
   expect(hint).toBeTruthy();
   expect(hint.className).toContain('text-[11px]');
 });
+
+describe('失败轮次不进入历史', () => {
+  beforeEach(() => clearCopilotMemory());
+  afterEach(cleanup);
+
+  async function send(text: string) {
+    fireEvent.change(screen.getByPlaceholderText(/输入你的追问/), { target: { value: text } });
+    await waitFor(() => expect(screen.getByRole('button', { name: /发送/ })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: /发送/ }));
+  }
+
+  it('请求失败与空回答的问答对都被剔除，成功轮次保留', async () => {
+    const { authFetch } = await import('@/lib/api/client');
+    const { consumeChatResponse } = await import('@/lib/utils/chat-stream');
+    const fetchMock = vi.mocked(authFetch);
+    fetchMock.mockClear();
+    render(<AICoPilotConversation report={report} sessionKey="s-fail" />);
+
+    await send('成功的问题');
+    await waitFor(() => expect(screen.getByText(/生于酉月/)).toBeInTheDocument());
+
+    fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({ error: '额度不足' }), { status: 402 }));
+    await send('失败的问题');
+    await waitFor(() => expect(screen.getByText(/本次追问暂时失败：额度不足/)).toBeInTheDocument());
+
+    vi.mocked(consumeChatResponse).mockImplementationOnce(async () => {});
+    await send('空回答的问题');
+    await waitFor(() => expect(screen.getByText(/没有返回内容/)).toBeInTheDocument());
+
+    await send('最后的问题');
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    const body = JSON.parse((fetchMock.mock.calls[3][1] as RequestInit).body as string);
+    expect(body.history).toEqual([
+      { role: 'user', content: '成功的问题' },
+      { role: 'assistant', content: '你的日主是乙木，生于酉月。' },
+    ]);
+  });
+});

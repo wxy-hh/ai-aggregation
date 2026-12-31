@@ -19,7 +19,7 @@ import { RELATION_LABEL } from '@repo/destiny-engine/compatibility/relation-copy
 
 export type { CompatibilityCopilotConfig } from './compat-copilot-config';
 
-type MsgStatus = 'complete' | 'thinking' | 'typing';
+type MsgStatus = 'complete' | 'thinking' | 'typing' | 'failed';
 type Msg = CopilotMemoryMsg;
 
 export type CopilotFocus = {
@@ -263,9 +263,12 @@ export function AICoPilotConversation({
     scrollToBottom();
 
     try {
-      // 历史只带已完成的对话（最近 10 轮 = 20 条），不带刚发出的本轮问题与空的 thinking 占位
-      const priorTurns = messagesRef.current
-        .filter((m) => m.id !== 'm0' && (m.status === 'complete' || !m.status) && m.content.trim())
+      // 历史只带已完成的对话（最近 10 轮 = 20 条），不带刚发出的本轮问题与空的 thinking 占位；
+      // 提问与回答成对保留，失败或被停止且无内容的轮次整对剔除
+      const turns = messagesRef.current.filter((m) => m.id !== 'm0');
+      const isDone = (m?: Msg) => Boolean(m && (m.status === 'complete' || !m.status) && m.content.trim());
+      const priorTurns = turns
+        .filter((m, i) => isDone(m) && (m.role === 'assistant' || (turns[i + 1]?.role === 'assistant' && isDone(turns[i + 1]))))
         .slice(-20)
         .map((m) => ({ role: m.role, content: m.content.slice(0, 4000) }));
 
@@ -350,7 +353,7 @@ export function AICoPilotConversation({
                 ...m,
                 content: streamedAnswer || '本次追问没有返回内容，请稍后重试。',
                 displayedContent: streamedAnswer || '本次追问没有返回内容，请稍后重试。',
-                status: 'complete',
+                status: streamedAnswer ? 'complete' : 'failed',
               }
             : m
         )
@@ -383,7 +386,7 @@ export function AICoPilotConversation({
                 ...m,
                 content: `本次追问暂时失败：${message}`,
                 displayedContent: `本次追问暂时失败：${message}`,
-                status: 'complete',
+                status: 'failed',
               }
             : m
         )

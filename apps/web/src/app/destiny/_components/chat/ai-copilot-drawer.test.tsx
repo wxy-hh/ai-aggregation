@@ -2,8 +2,8 @@ import React from 'react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { AICoPilotDrawer } from './ai-copilot-drawer';
-import { clearCopilotMemory } from '@/lib/destiny/bazi-copilot-memory';
+import { AICoPilotDrawer, reportSessionKey } from './ai-copilot-drawer';
+import { clearCopilotMemory, writeCopilotMemory } from '@/lib/destiny/bazi-copilot-memory';
 import type { DestinyReport } from '../types';
 import { authFetch } from '@/lib/api/client';
 
@@ -134,5 +134,18 @@ describe('八字快捷追问的年份取报告首个流年', () => {
     const body = JSON.parse(String(vi.mocked(authFetch).mock.calls[0][1]?.body));
     expect(body.focusYear).toBe(2026);
     expect(body.question).toContain('该年所在的大运');
+  });
+});
+
+describe('八字追问会话按性别区分', () => {
+  beforeEach(() => clearCopilotMemory());
+  afterEach(cleanup);
+
+  it('同一生辰换性别后看不到上一个命盘的对话', () => {
+    writeCopilotMemory(reportSessionKey(report), [{ id: 'u1', role: 'user', content: '男命的问题', status: 'complete' }]);
+    const female = { ...report, profile: { ...report.profile, genderLabel: '坤造' } } as DestinyReport;
+    expect(reportSessionKey(female)).not.toBe(reportSessionKey(report));
+    render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={female} />);
+    expect(screen.queryByText('男命的问题')).not.toBeInTheDocument();
   });
 });

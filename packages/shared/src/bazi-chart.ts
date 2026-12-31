@@ -332,8 +332,8 @@ export function computeBaziChart(
       : input.location.name || '出生地待确认';
   const birthText = `${input.birthDate.year}年${input.birthDate.month}月${input.birthDate.day}日 ${input.birthTime.hour}:${input.birthTime.minute}`;
 
-  // 农历文本按换算前的实际生辰生成：农历输入月份需带符号（闰月为负）才会输出「闰」；公历输入按原日期转农历
-  const lunarText =
+  // 农历日期按换算前的实际生辰生成：农历输入月份需带符号（闰月为负）才会输出「闰」；公历输入按原日期转农历
+  const birthLunarText =
     input.calendarType === 'lunar'
       ? LunarHour.fromYmdHms(
           input.birthDate.year,
@@ -351,6 +351,8 @@ export function computeBaziChart(
           Number(input.birthTime.minute),
           0
         ).getLunarHour().toString();
+  // 时辰以时柱为准（真太阳时），否则同一张盘会出现两个时辰
+  const lunarText = birthLunarText.replace(/..时$/u, `${pillars[3].name}时`);
 
   const chartSummary = `${genderLabel.startsWith('坤') ? '坤造' : '乾造'}：${pillars
     .map((pillar) => pillar.name)

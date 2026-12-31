@@ -61,7 +61,7 @@ function pick<T>(items: readonly T[], seed: string): T {
 }
 
 /** 从六十甲子推算公历年干支（公元 4 年为甲子年） */
-function yearCycleName(year: number): string {
+export function yearCycleName(year: number): string {
   const offset = (((year - 4) % 60) + 60) % 60;
   return STEM_ORDER[offset % 10] + BRANCH_ORDER[offset % 12];
 }

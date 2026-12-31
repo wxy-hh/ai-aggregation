@@ -9,3 +9,4 @@ export * from './compose-report';
 export * from './context';
 export * from './corpus-types';
 export * from './fortune-corpus';
+export * from './year-facts';

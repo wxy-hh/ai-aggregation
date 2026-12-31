@@ -7,7 +7,7 @@ export type CopilotMemoryMsg = {
   id: string;
   role: 'user' | 'assistant';
   content: string;
-  status?: 'complete' | 'thinking' | 'typing';
+  status?: 'complete' | 'thinking' | 'typing' | 'failed';
   displayedContent?: string;
 };
 

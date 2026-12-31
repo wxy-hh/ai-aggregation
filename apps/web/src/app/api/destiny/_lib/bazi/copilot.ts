@@ -15,7 +15,13 @@ import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
 import { getBillingRequestId } from '@/lib/billing/request-id';
 import { createQuotaStream, type QuotaStreamControl } from '../quota-stream';
-import { composeBaziReport, lunarYearBaseYear } from '@repo/destiny-engine/bazi';
+import {
+  composeBaziReport,
+  describeBaziYear,
+  describeYearCycle,
+  extractAskedYears,
+  lunarYearBaseYear,
+} from '@repo/destiny-engine/bazi';
 import { BaziBirthRequestSchema } from './request-schema';
 import { buildShenShaNotes } from '@repo/destiny-engine/bazi';
 import { buildCorpusContext } from '@repo/destiny-engine/bazi';
@@ -85,6 +91,11 @@ const ELEMENT_ZH: Record<string, string> = { metal: '金', wood: '木', water: '
 const LEVEL_ZH: Record<string, string> = { strong: '较强', steady: '平稳', caution: '需留意' };
 const MODULE_LABEL: Record<string, string> = { personality: '性格', career: '事业', love: '感情', wealth: '财运', health: '健康' };
 
+/** 北京时间的当天日期，供模型理解「今年、下半年」这类相对说法 */
+function beijingToday(): string {
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'long' }).format(new Date());
+}
+
 /** 组装八字追问消息：系统约束 + 盘面事实（固定不变）→ 历史按序 → 最新用户消息内嵌聚焦内容 */
 function buildBaziCopilotMessages(args: {
   report: DestinyReport;
@@ -99,7 +110,7 @@ function buildBaziCopilotMessages(args: {
   const basis = report.baziBasis!;
   const a = basis.analysis!;
   const pillarsText = basis.pillars
-    .map((p) => `${p.label}${p.name}（纳音${p.sound}，藏干${p.hiddenStems.map((h) => `${h.stem}${h.tenGod}`).join('/')}）`)
+    .map((p) => `${p.label}${p.name}（天干${p.stem}${p.label === '日柱' ? '日主' : p.stemTenGod}，纳音${p.sound}，藏干${p.hiddenStems.map((h) => `${h.stem}${h.tenGod}`).join('/')}）`)
     .join('；');
   const relationText = a.relations.length
     ? mergeRelations(a.relations)
@@ -117,7 +128,7 @@ function buildBaziCopilotMessages(args: {
     .map((i) => `${i.name}：总述「${i.summary}」；前五年「${i.stemPhase}」；后五年「${i.branchPhase}」`)
     .join('\n');
   const timelineText = report.timeline
-    .map((t) => `${t.year}年「${t.title}」：${t.summary}`)
+    .map((t) => `${t.year}年（${describeYearCycle(basis.dayMaster.stem, t.year)}）「${t.title}」：${t.summary}`)
     .join('\n');
 
   const systemPrompt = [
@@ -125,6 +136,7 @@ function buildBaziCopilotMessages(args: {
     '盘面中的身强弱、八字格局、用神、刑冲合害、神煞已经由本地算法确定，你不得重新计算或改写它们。',
     '用神只作参考（子平扶抑调候口径，仅供参考）。不下顺逆结论：不主动判断或断言大运、流年、事业的顺逆吉凶（不说走好运/坏运/吉年/凶年），只讲主题、节奏与可做的事。',
     '不写颜色、方位或具体行业的建议，不使用喜神、忌神、仇神等说法，不做医疗或投资承诺，不预测具体灾祸。',
+    '流年的干支、十神与所在大运只用材料里给出的内容；「今年、明年」等说法按材料里的今天日期对应。材料没有给出某一年的干支时，请用户写明四位年份。',
     '语气温和、具体、可操作，优先引用本命盘的四柱、十神、身强弱与大运流年事实。',
   ].join('\n');
 
@@ -138,6 +150,8 @@ function buildBaziCopilotMessages(args: {
     `神煞：${shenShaText}；旬空：${a.voidBranches.join('、')}；日主十二长生（年月日时）：${a.dayMasterStages.join('、')}`,
     `人生五维三档：${(report.lifeDimensions || []).map((d) => `${d.label}${LEVEL_ZH[d.level] || d.level}（${d.summary}）`).join('；')}`,
     `六步大运：${decades}`,
+    `首步大运交运时刻：${basis.childLimit.endTime.text}（北京时间），此后每十年换一步。大运与流年的年份按农历年标注，换运那一年的具体日期以交运时刻为准。`,
+    `今天：${beijingToday()}（北京时间）`,
     `六步大运主题解读：\n${insights}`,
     `未来三年流年参考（基准农历年 ${currentYear}）：\n${timelineText}`,
   ].join('\n');
@@ -172,6 +186,10 @@ function buildBaziCopilotMessages(args: {
         ? `【本轮聚焦流年：${args.focusYear}年】${t.title}。本地流年参考：${t.summary}（机会：${t.detail.opportunities.join('、')}；需留意：${t.detail.risks.join('、')}；可做的事：${t.detail.actions.join('、')}）。请重点回答这一年。`
         : `【本轮聚焦流年：${args.focusYear}年】请结合本命盘与该年所在的大运，围绕 ${args.focusYear} 年的主题与可做的事展开（不下吉凶顺逆结论）。`
     );
+  }
+  const askedYears = [...new Set([...(args.focusYear ? [args.focusYear] : []), ...extractAskedYears(args.question)])];
+  if (askedYears.length > 0) {
+    focusBlocks.push(`【所问年份】（本地排盘给出）\n${askedYears.map((year) => describeBaziYear(basis, year)).join('\n')}`);
   }
   if (args.focusModule) {
     const m = report.modules[args.focusModule as keyof DestinyReport['modules']];

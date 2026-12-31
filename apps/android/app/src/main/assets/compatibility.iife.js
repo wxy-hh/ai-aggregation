@@ -19857,7 +19857,7 @@
     const genderLabel = input.gender === "female" ? "\u5764\u9020\uFF08\u5973\u547D\uFF09" : "\u4E7E\u9020\uFF08\u7537\u547D\uFF09";
     const locationText = input.location.name && input.location.lat != null && input.location.lon != null ? `${input.location.name}\uFF08${input.location.lat.toFixed(2)}, ${input.location.lon.toFixed(2)}\uFF09` : input.location.name || "\u51FA\u751F\u5730\u5F85\u786E\u8BA4";
     const birthText = `${input.birthDate.year}\u5E74${input.birthDate.month}\u6708${input.birthDate.day}\u65E5 ${input.birthTime.hour}:${input.birthTime.minute}`;
-    const lunarText = input.calendarType === "lunar" ? LunarHour.fromYmdHms(
+    const birthLunarText = input.calendarType === "lunar" ? LunarHour.fromYmdHms(
       input.birthDate.year,
       input.birthDate.isLeapMonth ? -input.birthDate.month : input.birthDate.month,
       input.birthDate.day,
@@ -19872,6 +19872,7 @@
       Number(input.birthTime.minute),
       0
     ).getLunarHour().toString();
+    const lunarText = birthLunarText.replace(/..时$/u, `${pillars[3].name}\u65F6`);
     const chartSummary = `${genderLabel.startsWith("\u5764") ? "\u5764\u9020" : "\u4E7E\u9020"}\uFF1A${pillars.map((pillar) => pillar.name).join(" ")}`;
     const basis = {
       profile: {
@@ -25072,7 +25073,7 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+c3711982f9af",
+      engineVersion: "0.1.0+9401563458d6",
       // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
       schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,

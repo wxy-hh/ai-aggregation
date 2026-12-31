@@ -43609,7 +43609,7 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+d251f2d190dc",
+      engineVersion: "0.1.0+117cfe6edbc9",
       // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
       schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,

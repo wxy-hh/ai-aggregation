@@ -214,7 +214,7 @@ const CASES: Case[] = [
     standard: '2000年6月15日 00:20:00',
     corrected: '2000年6月14日 22:10:00',
     startDuration: [7, 4, 14, 11],
-    lunarText: '农历庚辰年五月十四甲子时',
+    lunarText: '农历庚辰年五月十四癸亥时',
   },
   {
     title: '乌鲁木齐晚子时跨日（北京时次日 01:20 → 真太阳时当日 23:10）：日柱时柱按真太阳时当日换日',
@@ -400,4 +400,30 @@ describe('buildReportSeed 与 litePromptPayload 不使用错误起运口径', ()
     const lite = buildBaziPromptPayload(basis).litePromptPayload as { startFortune: { startAge: number } };
     expect(lite.startFortune.startAge).toBe(8);
   });
+});
+
+describe('农历文本时辰与时柱一致', () => {
+  it('固定 300 例：时辰恒等于时柱，农历日期仍按钟表生日', () => {
+    let seed = 20261231;
+    const draw = (n: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((n * seed) / 4294967296);
+    };
+    const pad = (v: number) => String(v).padStart(2, '0');
+    const bad: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const basis = computeBaziChart(
+        inputOf({
+          input: {
+            birthDate: { year: 1960 + draw(60), month: 1 + draw(12), day: 1 + draw(28) },
+            birthTime: { hour: pad(draw(24)), minute: pad(draw(60)) },
+            location: BJ,
+          },
+        } as Case),
+        { referenceYear: 2026 },
+      );
+      if (!basis.profile.lunarText.endsWith(`${basis.pillars[3].name}时`)) bad.push(basis.profile.birthText);
+    }
+    expect(bad).toEqual([]);
+  }, 30_000);
 });

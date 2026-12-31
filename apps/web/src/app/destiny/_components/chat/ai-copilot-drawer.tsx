@@ -29,14 +29,14 @@ function buildQuickAsks(year: number) {
   ];
 }
 
-function reportSessionKey(report: DestinyReport) {
+export function reportSessionKey(report: DestinyReport) {
   const pillars = report.pillars.map((p) => `${p.label}:${p.stem}${p.branch}`).join('|');
   const elements = report.elements.map((e) => `${e.key}:${e.value}`).join('|');
   const lifeDimensions =
     report.lifeDimensions?.map((item) => `${item.key}:${item.level}`).join('|') || '';
   const tenGodDomains =
     report.tenGodDomains?.map((item) => `${item.key}:${item.value}`).join('|') || '';
-  return `${report.profile.birthText}|${report.profile.locationText}|${pillars}|${elements}|${lifeDimensions}|${tenGodDomains}|bazi-local-v2`;
+  return `${report.profile.genderLabel}|${report.profile.birthText}|${report.profile.locationText}|${pillars}|${elements}|${lifeDimensions}|${tenGodDomains}|bazi-local-v2`;
 }
 
 export function AICoPilotDrawer({
