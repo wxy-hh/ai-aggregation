@@ -18,6 +18,10 @@
       "types": "./src/bazi-analysis/index.ts",
       "default": "./src/bazi-analysis/index.ts"
     },
+    "./bazi-analysis/relations": {
+      "types": "./src/bazi-analysis/relations.ts",
+      "default": "./src/bazi-analysis/relations.ts"
+    },
     "./bazi-analysis-types": {
       "types": "./src/bazi-analysis-types.ts",
       "default": "./src/bazi-analysis-types.ts"

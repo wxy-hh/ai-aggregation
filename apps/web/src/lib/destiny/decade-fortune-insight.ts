@@ -1,14 +1,13 @@
 import type { BaziChartBasis, BaziChartDecadeFortune } from '@repo/shared';
 
-/** 大运阶段标签（纯展示辅助；断语文案由服务端断语库统一产出） */
+/** 大运阶段标签（纯展示辅助；断语文案由服务端断语库统一产出）。按年表年份判断，与当前大运的取法同一口径 */
 export function getDecadePhaseLabel(
   decade: BaziChartDecadeFortune,
-  currentAge: number | null,
+  currentYear: number | null | undefined,
 ): '前五年' | '后五年' | null {
-  if (currentAge == null) return null;
-  if (currentAge < decade.startAge || currentAge > decade.endAge) return null;
-  const midAge = decade.startAge + 4;
-  return currentAge <= midAge ? '前五年' : '后五年';
+  if (currentYear == null) return null;
+  if (currentYear < decade.startYear || currentYear > decade.endYear) return null;
+  return currentYear <= decade.startYear + 4 ? '前五年' : '后五年';
 }
 
 function buildFallbackSummary(

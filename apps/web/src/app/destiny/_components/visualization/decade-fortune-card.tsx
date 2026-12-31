@@ -34,14 +34,14 @@ export function DecadeFortuneCard({
 
   const activeIndex = decadeFortunes.findIndex((d) => d.active);
   const activeDecade = activeIndex >= 0 ? decadeFortunes[activeIndex] : null;
-  const currentAge = baziBasis.annualCycles[0]?.age ?? null;
+  const currentYear = baziBasis.annualCycles[0]?.year;
 
   const hasAiInsights = Boolean(baziBasis.decadeFortuneInsights?.length);
 
   const decadeInsights = useMemo(() => baziBasis.decadeFortuneInsights ?? [], [baziBasis]);
 
   const activeInsight = activeIndex >= 0 ? decadeInsights[activeIndex] : null;
-  const activePhase = activeDecade ? getDecadePhaseLabel(activeDecade, currentAge) : null;
+  const activePhase = activeDecade ? getDecadePhaseLabel(activeDecade, currentYear) : null;
 
   const yearYang = YANG_STEMS.has(yearStem);
   const genderText = isMale ? '男命（乾造）' : '女命（坤造）';

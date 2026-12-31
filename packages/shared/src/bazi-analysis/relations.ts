@@ -5,7 +5,7 @@
  * - 相刑：子卯；寅巳申任两支、丑戌未任两支；三支齐记三刑（不再重复记相刑）；辰午酉亥见两个记自刑
  * - 范围：原局四柱之间、大运与原局、流年与原局、流年与大运
  */
-import type { BaziPosition, BaziRelation, BaziRelationScope, BaziRelationType } from '../bazi-analysis-types';
+import type { BaziPosition, BaziRelation, BaziRelationScope } from '../bazi-analysis-types';
 
 export type GanzhiPoint = { stem: string; branch: string };
 export type GanzhiRelationsInput = {
@@ -86,11 +86,8 @@ export function computeGanZhiRelations(input: GanzhiRelationsInput): BaziRelatio
   if (input.decade) slots.push({ position: '大运', ...input.decade });
   if (input.annual) slots.push({ position: '流年', ...input.annual });
 
+  // 每组柱位各记一条：同一干支出现在多处时，下游要能查到具体柱位；显示时用 mergeRelations 合并
   const results: BaziRelation[] = [];
-  // 去重键：同类型、同范围、同天干/地支组合（按集合去重），避免同干支在多处出现导致刷屏
-  const seen = new Set<string>();
-  const dedupKey = (type: BaziRelationType, scope: BaziRelationScope, items: string[]) =>
-    `${type}|${scope}|${[...items].sort().join('')}`;
 
   // 1) 找出所有三支齐的三刑位置组合，用于剔除其内部的「相刑」对
   const tripleXingSlots = new Set<string>();
@@ -110,13 +107,6 @@ export function computeGanZhiRelations(input: GanzhiRelationsInput): BaziRelatio
     }
   }
 
-  const pushRelation = (rel: BaziRelation, dedupItems: string[]) => {
-    const k = dedupKey(rel.type, rel.scope, dedupItems);
-    if (seen.has(k)) return;
-    seen.add(k);
-    results.push(rel);
-  };
-
   // 2) 两两关系（天干五合、地支六合/六冲/六害/相破/相刑/自刑）
   for (let i = 0; i < slots.length; i += 1) {
     for (let j = i + 1; j < slots.length; j += 1) {
@@ -126,54 +116,33 @@ export function computeGanZhiRelations(input: GanzhiRelationsInput): BaziRelatio
       const scope = scopeOf(positions);
 
       if (STEM_COMBINE.has(key2(a.stem, b.stem))) {
-        pushRelation(
-          {
-            type: '五合',
-            scope,
-            stems: [a.stem, b.stem],
-            branches: [],
-            positions,
-            text: `${ORDERED_STEM(a.stem, b.stem)[0]}${ORDERED_STEM(a.stem, b.stem)[1]}相合`,
-          },
-          [a.stem, b.stem]
-        );
+        results.push({
+          type: '五合',
+          scope,
+          stems: [a.stem, b.stem],
+          branches: [],
+          positions,
+          text: `${ORDERED_STEM(a.stem, b.stem)[0]}${ORDERED_STEM(a.stem, b.stem)[1]}相合`,
+        });
       }
 
       const bk = key2(a.branch, b.branch);
       if (BRANCH_COMBINE.has(bk)) {
-        pushRelation(
-          { type: '六合', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相合` },
-          [a.branch, b.branch]
-        );
+        results.push({ type: '六合', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相合` });
       }
       if (BRANCH_CLASH.has(bk)) {
-        pushRelation(
-          { type: '六冲', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相冲` },
-          [a.branch, b.branch]
-        );
+        results.push({ type: '六冲', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相冲` });
       }
       if (BRANCH_HARM.has(bk)) {
-        pushRelation(
-          { type: '六害', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相害` },
-          [a.branch, b.branch]
-        );
+        results.push({ type: '六害', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相害` });
       }
       if (BRANCH_BREAK.has(bk)) {
-        pushRelation(
-          { type: '相破', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相破` },
-          [a.branch, b.branch]
-        );
+        results.push({ type: '相破', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相破` });
       }
       if (isZiXing(a.branch, b.branch)) {
-        pushRelation(
-          { type: '自刑', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}自刑` },
-          [a.branch, b.branch]
-        );
+        results.push({ type: '自刑', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}自刑` });
       } else if (isXingPair(a.branch, b.branch) && !tripleXingSlots.has(`${i}-${j}`)) {
-        pushRelation(
-          { type: '相刑', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相刑` },
-          [a.branch, b.branch]
-        );
+        results.push({ type: '相刑', scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}相刑` });
       }
     }
   }
@@ -190,49 +159,60 @@ export function computeGanZhiRelations(input: GanzhiRelationsInput): BaziRelatio
 
         const he = SAN_HE.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
         if (he) {
-          pushRelation(
-            {
-              type: '三合',
-              scope,
-              stems: [],
-              branches: [he[0], he[1], he[2]],
-              positions,
-              text: `${he[0]}${he[1]}${he[2]}三合${he[3]}局`,
-            },
-            [he[0], he[1], he[2]]
-          );
+          results.push({
+            type: '三合',
+            scope,
+            stems: [],
+            branches: [he[0], he[1], he[2]],
+            positions,
+            text: `${he[0]}${he[1]}${he[2]}三合${he[3]}局`,
+          });
         }
         const hui = SAN_HUI.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
         if (hui) {
-          pushRelation(
-            {
-              type: '三会',
-              scope,
-              stems: [],
-              branches: [hui[0], hui[1], hui[2]],
-              positions,
-              text: `${hui[0]}${hui[1]}${hui[2]}三会${hui[3]}方`,
-            },
-            [hui[0], hui[1], hui[2]]
-          );
+          results.push({
+            type: '三会',
+            scope,
+            stems: [],
+            branches: [hui[0], hui[1], hui[2]],
+            positions,
+            text: `${hui[0]}${hui[1]}${hui[2]}三会${hui[3]}方`,
+          });
         }
         const xing = XING_GROUPS.find((g) => g.every((b) => branches.includes(b)));
         if (xing) {
-          pushRelation(
-            {
-              type: '三刑',
-              scope,
-              stems: [],
-              branches: [...xing],
-              positions,
-              text: `${xing.join('')}三刑`,
-            },
-            [...xing]
-          );
+          results.push({
+            type: '三刑',
+            scope,
+            stems: [],
+            branches: [...xing],
+            positions,
+            text: `${xing.join('')}三刑`,
+          });
         }
       }
     }
   }
 
   return results;
+}
+
+/** 合并后的关系：同一范围、类型、干支组合只留一条，柱位按出现顺序分组列出 */
+export type MergedBaziRelation = BaziRelation & {
+  /** 每组参与柱位，如 ['年月', '年日'] */
+  positionGroups: string[];
+};
+
+/** 供展示与追问材料使用：避免同一关系因落在多组柱位而重复成行 */
+export function mergeRelations(relations: readonly BaziRelation[]): MergedBaziRelation[] {
+  const merged = new Map<string, MergedBaziRelation>();
+  for (const r of relations) {
+    // 干支顺序随柱位变化（辰戌 / 戌辰），按集合比较
+    const key = `${r.scope}|${r.type}|${[...r.stems, ...r.branches].sort().join('')}`;
+    const group = r.positions.join('');
+    const found = merged.get(key);
+    if (found) found.positionGroups.push(group);
+    else merged.set(key, { ...r, positionGroups: [group] });
+  }
+  return [...merged.values()];
 }

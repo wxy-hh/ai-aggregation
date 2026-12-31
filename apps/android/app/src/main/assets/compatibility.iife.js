@@ -19941,10 +19941,14 @@
       timeline: annualCycles.map((item) => ({
         year: item.year,
         title: `${item.yearCycle}\u5E74 \xB7 \u8FD0\u52BF\u89E3\u8BFB`,
-        summary: `\u5F53\u524D\u5904\u4E8E${item.decadeFortune}\u5927\u8FD0\uFF0C\u53EF\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u4E0E\u5C81\u8FD0\u5173\u7CFB\u67E5\u770B\u8BE6\u7EC6\u89E3\u8BFB\u3002`,
+        summary: item.decadeFortune ? `\u5F53\u524D\u5904\u4E8E${item.decadeFortune}\u5927\u8FD0\uFF0C\u53EF\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u4E0E\u5C81\u8FD0\u5173\u7CFB\u67E5\u770B\u8BE6\u7EC6\u89E3\u8BFB\u3002` : `\u5C1A\u672A\u8D77\u8FD0\uFF0C\u53EF\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u67E5\u770B\u8BE6\u7EC6\u89E3\u8BFB\u3002`,
         detail: {
-          opportunities: [`\u7ED3\u5408 ${item.decadeFortune} \u5927\u8FD0\u89C2\u5BDF\u5E74\u5EA6\u653E\u5927\u673A\u4F1A`],
-          risks: [`\u6CE8\u610F ${item.annualFortune} \u5BF9\u8282\u594F\u4E0E\u538B\u529B\u611F\u7684\u7275\u5F15`],
+          opportunities: [
+            item.decadeFortune ? `\u7ED3\u5408 ${item.decadeFortune} \u5927\u8FD0\u89C2\u5BDF\u5E74\u5EA6\u653E\u5927\u673A\u4F1A` : `\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u89C2\u5BDF\u5E74\u5EA6\u673A\u4F1A`
+          ],
+          risks: [
+            item.decadeFortune ? `\u6CE8\u610F ${item.decadeFortune} \u5927\u8FD0\u4E0E\u6D41\u5E74 ${item.yearCycle} \u4E92\u52A8\u4E0B\u7684\u8282\u594F\u538B\u529B` : "\u5C1A\u672A\u8D77\u8FD0\uFF0C\u6CE8\u610F\u6D41\u5E74\u53D8\u52A8\u5BF9\u65E5\u5E38\u8282\u594F\u7684\u5F71\u54CD"
+          ],
           actions: ["\u7B49\u5F85\u5B8C\u6574\u6D41\u5E74\u53D9\u4E8B\u751F\u6210\u540E\u67E5\u770B\u5177\u4F53\u5EFA\u8BAE"]
         }
       }))
@@ -20123,7 +20127,7 @@
         year,
         yearCycle,
         age: year - solarTime.getYear() + 1,
-        decadeFortune: decade.getName(),
+        decadeFortune: decade ? decade.getName() : "",
         annualFortune: fortune.getName()
       };
     });
@@ -20136,7 +20140,7 @@
       }
       decade = decade.next(1);
     }
-    return childLimit.getStartDecadeFortune();
+    return null;
   }
   function calculateEquationOfTime(year, month, day) {
     const dayOfYear = getDayOfYear(year, month, day);
@@ -23572,8 +23576,6 @@
     if (input.decade) slots.push({ position: "\u5927\u8FD0", ...input.decade });
     if (input.annual) slots.push({ position: "\u6D41\u5E74", ...input.annual });
     const results = [];
-    const seen = /* @__PURE__ */ new Set();
-    const dedupKey = (type, scope, items) => `${type}|${scope}|${[...items].sort().join("")}`;
     const tripleXingSlots = /* @__PURE__ */ new Set();
     for (let i = 0; i < slots.length; i += 1) {
       for (let j = i + 1; j < slots.length; j += 1) {
@@ -23590,12 +23592,6 @@
         }
       }
     }
-    const pushRelation = (rel, dedupItems) => {
-      const k = dedupKey(rel.type, rel.scope, dedupItems);
-      if (seen.has(k)) return;
-      seen.add(k);
-      results.push(rel);
-    };
     for (let i = 0; i < slots.length; i += 1) {
       for (let j = i + 1; j < slots.length; j += 1) {
         const a = slots[i];
@@ -23603,53 +23599,32 @@
         const positions = [a.position, b.position];
         const scope = scopeOf(positions);
         if (STEM_COMBINE.has(key2(a.stem, b.stem))) {
-          pushRelation(
-            {
-              type: "\u4E94\u5408",
-              scope,
-              stems: [a.stem, b.stem],
-              branches: [],
-              positions,
-              text: `${ORDERED_STEM(a.stem, b.stem)[0]}${ORDERED_STEM(a.stem, b.stem)[1]}\u76F8\u5408`
-            },
-            [a.stem, b.stem]
-          );
+          results.push({
+            type: "\u4E94\u5408",
+            scope,
+            stems: [a.stem, b.stem],
+            branches: [],
+            positions,
+            text: `${ORDERED_STEM(a.stem, b.stem)[0]}${ORDERED_STEM(a.stem, b.stem)[1]}\u76F8\u5408`
+          });
         }
         const bk = key2(a.branch, b.branch);
         if (BRANCH_COMBINE.has(bk)) {
-          pushRelation(
-            { type: "\u516D\u5408", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5408` },
-            [a.branch, b.branch]
-          );
+          results.push({ type: "\u516D\u5408", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5408` });
         }
         if (BRANCH_CLASH.has(bk)) {
-          pushRelation(
-            { type: "\u516D\u51B2", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u51B2` },
-            [a.branch, b.branch]
-          );
+          results.push({ type: "\u516D\u51B2", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u51B2` });
         }
         if (BRANCH_HARM.has(bk)) {
-          pushRelation(
-            { type: "\u516D\u5BB3", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5BB3` },
-            [a.branch, b.branch]
-          );
+          results.push({ type: "\u516D\u5BB3", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5BB3` });
         }
         if (BRANCH_BREAK.has(bk)) {
-          pushRelation(
-            { type: "\u76F8\u7834", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u7834` },
-            [a.branch, b.branch]
-          );
+          results.push({ type: "\u76F8\u7834", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u7834` });
         }
         if (isZiXing(a.branch, b.branch)) {
-          pushRelation(
-            { type: "\u81EA\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u81EA\u5211` },
-            [a.branch, b.branch]
-          );
+          results.push({ type: "\u81EA\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u81EA\u5211` });
         } else if (isXingPair(a.branch, b.branch) && !tripleXingSlots.has(`${i}-${j}`)) {
-          pushRelation(
-            { type: "\u76F8\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5211` },
-            [a.branch, b.branch]
-          );
+          results.push({ type: "\u76F8\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5211` });
         }
       }
     }
@@ -23663,45 +23638,36 @@
           if (new Set(branches).size !== 3) continue;
           const he = SAN_HE2.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
           if (he) {
-            pushRelation(
-              {
-                type: "\u4E09\u5408",
-                scope,
-                stems: [],
-                branches: [he[0], he[1], he[2]],
-                positions,
-                text: `${he[0]}${he[1]}${he[2]}\u4E09\u5408${he[3]}\u5C40`
-              },
-              [he[0], he[1], he[2]]
-            );
+            results.push({
+              type: "\u4E09\u5408",
+              scope,
+              stems: [],
+              branches: [he[0], he[1], he[2]],
+              positions,
+              text: `${he[0]}${he[1]}${he[2]}\u4E09\u5408${he[3]}\u5C40`
+            });
           }
           const hui = SAN_HUI2.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
           if (hui) {
-            pushRelation(
-              {
-                type: "\u4E09\u4F1A",
-                scope,
-                stems: [],
-                branches: [hui[0], hui[1], hui[2]],
-                positions,
-                text: `${hui[0]}${hui[1]}${hui[2]}\u4E09\u4F1A${hui[3]}\u65B9`
-              },
-              [hui[0], hui[1], hui[2]]
-            );
+            results.push({
+              type: "\u4E09\u4F1A",
+              scope,
+              stems: [],
+              branches: [hui[0], hui[1], hui[2]],
+              positions,
+              text: `${hui[0]}${hui[1]}${hui[2]}\u4E09\u4F1A${hui[3]}\u65B9`
+            });
           }
           const xing = XING_GROUPS.find((g) => g.every((b) => branches.includes(b)));
           if (xing) {
-            pushRelation(
-              {
-                type: "\u4E09\u5211",
-                scope,
-                stems: [],
-                branches: [...xing],
-                positions,
-                text: `${xing.join("")}\u4E09\u5211`
-              },
-              [...xing]
-            );
+            results.push({
+              type: "\u4E09\u5211",
+              scope,
+              stems: [],
+              branches: [...xing],
+              positions,
+              text: `${xing.join("")}\u4E09\u5211`
+            });
           }
         }
       }
@@ -25106,7 +25072,7 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+1b7f4f78d34b",
+      engineVersion: "0.1.0+c3711982f9af",
       // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
       schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeBaziChart, type BaziChartInput } from '../bazi-chart';
-import { analyzeBaziChart, computeGanZhiRelations } from '../bazi-analysis';
+import { analyzeBaziChart, computeGanZhiRelations, mergeRelations } from '../bazi-analysis';
 import type { BaziRelationType } from '../bazi-analysis-types';
 
 const STEMS = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛', '壬', '癸'] as const;
@@ -283,6 +283,42 @@ describe('刑冲合害（工单 04）：穷举口径表', () => {
       annual: { stem: '庚', branch: '午' },
     });
     expect(again).toEqual(relations);
+  });
+});
+
+describe('刑冲合害：柱位保留与显示合并', () => {
+  // 年戌同时冲月辰与日辰
+  const natal = {
+    year: { stem: '甲', branch: '戌' },
+    month: { stem: '丙', branch: '辰' },
+    day: { stem: '戊', branch: '辰' },
+    hour: { stem: '庚', branch: '午' },
+  };
+
+  it('同一干支组合落在多组柱位时逐组记录，日支不因前面已出现而丢失', () => {
+    const clashes = computeGanZhiRelations({ natal }).filter((r) => r.type === '六冲');
+    expect(clashes.map((r) => r.positions.join(''))).toEqual(['年月', '年日']);
+  });
+
+  it('合并后每个关系只有一行，柱位分组列出，且不改动入参', () => {
+    const relations = computeGanZhiRelations({ natal });
+    const before = JSON.stringify(relations);
+    const merged = mergeRelations(relations);
+    expect(merged.filter((r) => r.type === '六冲').map((r) => [r.text, r.positionGroups])).toEqual([
+      ['戌辰相冲', ['年月', '年日']],
+    ]);
+    expect(JSON.stringify(relations)).toBe(before);
+  });
+
+  it('干支顺序相反视为同一关系；范围或类型不同不合并', () => {
+    const base = { stems: [], positions: ['年', '月'] as const, text: '' };
+    const merged = mergeRelations([
+      { ...base, type: '六冲', scope: '原局', branches: ['子', '午'], positions: ['年', '月'] },
+      { ...base, type: '六冲', scope: '原局', branches: ['午', '子'], positions: ['月', '时'] },
+      { ...base, type: '六冲', scope: '大运', branches: ['子', '午'], positions: ['大运', '月'] },
+      { ...base, type: '六害', scope: '原局', branches: ['子', '午'], positions: ['年', '日'] },
+    ]);
+    expect(merged.map((r) => r.positionGroups)).toEqual([['年月', '月时'], ['大运月'], ['年日']]);
   });
 });
 

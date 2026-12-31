@@ -10,7 +10,7 @@ import {
   type ModelMessage,
   type RelationType,
 } from '@repo/shared';
-import { computeGanZhiRelations } from '@repo/shared/bazi-analysis';
+import { computeGanZhiRelations, mergeRelations } from '@repo/shared/bazi-analysis';
 import { encodeChatSseEvent, SSE_HEADERS } from '@/lib/utils/sse';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
@@ -144,7 +144,9 @@ function natalRelationsText(pillars: CompatibilityPillarSummary[]): string {
     (r) => r.scope === '原局'
   );
   return natal.length
-    ? natal.map((r) => `${r.text}（${r.positions.join('')}）`).join('、')
+    ? mergeRelations(natal)
+        .map((r) => `${r.text}（${r.positionGroups.join('、')}）`)
+        .join('、')
     : '原局四柱之间无明显刑冲合害';
 }
 

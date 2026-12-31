@@ -428,6 +428,20 @@
           ]
         },
         {
+          "type": "五合",
+          "scope": "原局",
+          "text": "戊癸相合",
+          "branches": [],
+          "stems": [
+            "癸",
+            "戊"
+          ],
+          "positions": [
+            "年",
+            "时"
+          ]
+        },
+        {
           "type": "相破",
           "scope": "原局",
           "text": "卯午相破",
@@ -438,6 +452,34 @@
           "stems": [],
           "positions": [
             "年",
+            "时"
+          ]
+        },
+        {
+          "type": "相刑",
+          "scope": "原局",
+          "text": "卯子相刑",
+          "branches": [
+            "卯",
+            "子"
+          ],
+          "stems": [],
+          "positions": [
+            "月",
+            "日"
+          ]
+        },
+        {
+          "type": "相破",
+          "scope": "原局",
+          "text": "卯午相破",
+          "branches": [
+            "卯",
+            "午"
+          ],
+          "stems": [],
+          "positions": [
+            "月",
             "时"
           ]
         },

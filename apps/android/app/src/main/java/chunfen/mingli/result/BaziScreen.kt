@@ -444,7 +444,8 @@ private fun Readings(result: BaziResult) {
                 result.highlights.forEach { Group(it.label, listOf(it.tooltip)) }
             }
             Fold("干支关系与神煞", "bazi-relations") {
-                analysis.relations.forEach { Paragraph(it.text) }
+                // 同一关系可能落在多组柱位（且干支顺序相反），按字集合并避免重复行
+                analysis.relations.distinctBy { it.text.toList().sorted() }.forEach { Paragraph(it.text) }
                 Group("空亡", listOf(analysis.voidBranches.joinToString("、")))
                 result.shenShaNotes.forEach { Group("${it.name} · ${it.title}", listOf(it.body, it.action)) }
             }

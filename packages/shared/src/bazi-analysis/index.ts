@@ -63,5 +63,5 @@ export function analyzeBaziChart(basis: BaziAnalysisBasis): BaziAnalysis {
   };
 }
 
-export { computeGanZhiRelations } from './relations';
-export type { GanzhiPoint, GanzhiRelationsInput } from './relations';
+export { computeGanZhiRelations, mergeRelations } from './relations';
+export type { GanzhiPoint, GanzhiRelationsInput, MergedBaziRelation } from './relations';

@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
+import { mergeRelations } from '@repo/shared/bazi-analysis/relations';
 import { cn } from '@/lib/utils';
 import type { FiveElementKey, PartialDestinyReport } from '../types';
 import { GlassCard } from '../layout/glass-card';
@@ -48,6 +49,8 @@ export function BaziAnalysisCard({
   const analysis = baziBasis.analysis;
 
   if (!analysis) return null;
+  // 同一关系落在多组柱位时合并成一行，条数按合并后计
+  const relations = mergeRelations(analysis.relations);
   const shenShaNotes = (baziBasis as Basis & { shenShaNotes?: Array<{ name: string; title: string; body: string; action: string; originalLabel: string }> }).shenShaNotes || [];
 
   const deLingText = [analysis.strength.deLing ? '得令' : '失令'];
@@ -123,8 +126,8 @@ export function BaziAnalysisCard({
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
           <span className="mr-1 font-semibold text-slate-600 dark:text-slate-300">刑冲合害</span>
-          {analysis.relations.length > 0 ? (
-            analysis.relations.slice(0, 5).map((r, idx) => (
+          {relations.length > 0 ? (
+            relations.slice(0, 5).map((r, idx) => (
               <span
                 key={`${r.type}-${idx}`}
                 className="rounded-md bg-white/80 px-1.5 py-0.5 text-slate-700 dark:bg-slate-800 dark:text-slate-200"
@@ -135,7 +138,7 @@ export function BaziAnalysisCard({
           ) : (
             <span>原局四柱之间无明显刑冲合害</span>
           )}
-          {analysis.relations.length > 5 ? <span>等 {analysis.relations.length} 项</span> : null}
+          {relations.length > 5 ? <span>等 {relations.length} 项</span> : null}
         </div>
       </div>
 
@@ -157,16 +160,16 @@ export function BaziAnalysisCard({
         <div className="mt-4 space-y-4">
           <section>
             <h4 className="text-sm font-bold text-slate-800 dark:text-slate-100">刑冲合害</h4>
-            {analysis.relations.length > 0 ? (
+            {relations.length > 0 ? (
               <ul className="mt-2 flex flex-wrap gap-2">
-                {analysis.relations.map((r, idx) => (
+                {relations.map((r, idx) => (
                   <li
                     key={`${r.type}-${idx}`}
                     className="inline-flex min-h-8 items-center rounded-lg bg-slate-100/90 px-2.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-200"
                   >
                     <span className="font-semibold">{r.text}</span>
                     <span className="ml-1.5 text-[11px] text-slate-400 dark:text-slate-400">
-                      {r.positions.join('')} · {RELATION_SCOPE_LABEL[r.scope] || r.scope}
+                      {r.positionGroups.join('、')} · {RELATION_SCOPE_LABEL[r.scope] || r.scope}
                     </span>
                   </li>
                 ))}

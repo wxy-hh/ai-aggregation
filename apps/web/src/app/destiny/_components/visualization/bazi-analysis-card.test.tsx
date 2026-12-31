@@ -122,8 +122,45 @@ describe('BaziAnalysisCard 判定详情（US-2）', () => {
     const cards = screen.getAllByTestId('bazi-analysis-card');
     fireEvent.click(within(cards[cards.length - 1]).getByRole('button', { name: /查看判定明细/ }));
     const cards2 = screen.getAllByTestId('bazi-analysis-card');
-    expect(within(cards2[cards2.length - 1]).getAllByText('原局四柱之间无明显刑冲合害').length).toBeGreaterThan(0);
+    // 摘要与展开明细各给一次兜底文案
+    expect(within(cards2[cards2.length - 1]).getAllByText('原局四柱之间无明显刑冲合害')).toHaveLength(2);
     expect(within(cards2[cards2.length - 1]).getAllByText('未命中常用神煞').length).toBe(1);
+  });
+
+  it('同一关系落在多组柱位时合并成一行，柱位一并列出', () => {
+    const base = makeBasis();
+    const clash = { type: '六冲' as const, scope: '原局' as const, stems: [] };
+    const basis = {
+      ...base,
+      analysis: {
+        ...base.analysis!,
+        relations: [
+          { ...clash, branches: ['戌', '辰'], positions: ['年' as const, '月' as const], text: '戌辰相冲' },
+          { ...clash, branches: ['辰', '戌'], positions: ['月' as const, '日' as const], text: '辰戌相冲' },
+        ],
+      },
+    };
+    render(<BaziAnalysisCard baziBasis={basis} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看判定明细' }));
+    expect(screen.getAllByText('戌辰相冲')).toHaveLength(2); // 摘要与明细各一处
+    expect(screen.queryByText('辰戌相冲')).not.toBeInTheDocument();
+    expect(screen.getByText('年月、月日 · 原局')).toBeInTheDocument();
+  });
+
+  it('岁运范围的关系标成「岁运」', () => {
+    const base = makeBasis();
+    const basis = {
+      ...base,
+      analysis: {
+        ...base.analysis!,
+        relations: [
+          { type: '六冲' as const, scope: '流年大运' as const, stems: [], branches: ['子', '午'], positions: ['大运' as const, '流年' as const], text: '子午相冲' },
+        ],
+      },
+    };
+    render(<BaziAnalysisCard baziBasis={basis} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看判定明细' }));
+    expect(screen.getByText('大运流年 · 岁运')).toBeInTheDocument();
   });
 
   it('接入 ChartCenterPanel 时渲染判定卡', () => {
@@ -152,7 +189,7 @@ describe('BaziAnalysisCard 判定详情（US-2）', () => {
     const relSample = a.relations.length ? a.relations : [
       { type: '六合' as const, scope: '原局' as const, branches: ['子', '丑'], stems: [], positions: ['年' as const, '月' as const], text: '子丑相合' },
     ];
-    const makeRel = (n: number) => Array.from({ length: n }, (_, i) => ({ ...relSample[i % relSample.length], text: `关系样本${i + 1}` }));
+    const makeRel = (n: number) => Array.from({ length: n }, (_, i) => ({ ...relSample[i % relSample.length], branches: [`样本${i}`], text: `关系样本${i + 1}` }));
 
     const five = {
       ...base,

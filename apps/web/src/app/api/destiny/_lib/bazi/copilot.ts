@@ -9,6 +9,7 @@ import {
   type ModelMessage,
   type DestinyReport,
 } from '@repo/shared';
+import { mergeRelations } from '@repo/shared/bazi-analysis/relations';
 import { encodeChatSseEvent, SSE_HEADERS } from '@/lib/utils/sse';
 import { QuotaSession } from '@/lib/billing/quota-session';
 import { BillingError, billingErrorResponse } from '@/lib/billing/billing-errors';
@@ -101,7 +102,9 @@ function buildBaziCopilotMessages(args: {
     .map((p) => `${p.label}${p.name}（纳音${p.sound}，藏干${p.hiddenStems.map((h) => `${h.stem}${h.tenGod}`).join('/')}）`)
     .join('；');
   const relationText = a.relations.length
-    ? a.relations.map((r) => `${r.text}（${r.positions.join('')}）`).join('、')
+    ? mergeRelations(a.relations)
+        .map((r) => `${r.text}（${r.positionGroups.join('、')}）`)
+        .join('、')
     : '原局四柱之间无明显刑冲合害';
   const shenShaNotes = buildShenShaNotes(buildCorpusContext({ ...basis, analysis: a }, currentYear));
   const shenShaText = shenShaNotes.length

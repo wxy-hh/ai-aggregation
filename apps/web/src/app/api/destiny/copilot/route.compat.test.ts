@@ -161,7 +161,7 @@ describe('合盘追问接口（服务端重算、忽略伪造盘面、隐私保�
     expect(fact).toContain('壬申');
     // 双方各自的原局刑冲合害由服务端本地计算注入，与判定层口径一致
     expect(fact).toContain('酉酉自刑（年月）');
-    expect(fact).toContain('酉卯相冲（年日）');
+    expect(fact).toContain('酉卯相冲（年日、月日）');
     expect(sys).toContain('原局刑冲合害');
 
     // 原局无刑冲合害时给出明确兜底文案，不留空

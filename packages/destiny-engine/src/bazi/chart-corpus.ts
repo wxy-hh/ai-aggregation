@@ -4,6 +4,7 @@
  * 不用用神分顺逆，不写行业、颜色、方位与医疗投资承诺，不提特殊从格或化气格名称。
  */
 import type { BaziRelation, BaziShenSha } from '@repo/shared/bazi-analysis-types';
+import { mergeRelations } from '@repo/shared/bazi-analysis/relations';
 import type { BaziChartPillar, FiveElementKey, TenGodDomainKey } from '@repo/shared/bazi-chart';
 import type { LifeDimensionKey } from '@repo/shared/destiny-report';
 import type { ChartCorpusSections, CorpusContext, TenGodName } from './corpus-types';
@@ -463,6 +464,19 @@ function hasDayBranchRelation(ctx: CorpusContext, types: string[]): boolean {
   return natalRelations(ctx).some((r) => types.includes(r.type) && relationPositions(r).includes('日'));
 }
 
+/** 藏干里是否有指定十神（文案里「藏支、有根」一类说法以此为准） */
+function hasHiddenTenGod(ctx: CorpusContext, names: TenGodName[], pillars: BaziChartPillar[] = ctx.basis.pillars): boolean {
+  return pillars.some((p) => p.hiddenStems.some((h) => (names as string[]).includes(h.tenGod)));
+}
+
+const OFFICER_GODS: TenGodName[] = ['正官', '七杀'];
+const WEALTH_GODS: TenGodName[] = ['正财', '偏财'];
+const OUTPUT_GODS: TenGodName[] = ['食神', '伤官'];
+const RESOURCE_GODS: TenGodName[] = ['正印', '偏印'];
+const PEER_GODS: TenGodName[] = ['比肩', '劫财'];
+/** 夏月与燥土月支 */
+const DRY_MONTH_BRANCHES: ReadonlySet<string> = new Set(['巳', '午', '未', '戌']);
+
 function hasMonthOrDayOfficerRoot(ctx: CorpusContext): boolean {
   return ctx.branchMainTenGods.some((g) => g === '正官' || g === '七杀');
 }
@@ -487,7 +501,12 @@ function evaluateCareer(ctx: CorpusContext): DimensionResult {
     return { level: 'strong', summary: '官星有印相扶且落点清楚，做事讲章法，推进职责型事务较顺手。' };
   }
   if (ctx.basis.analysis.structure.name.includes('食神制杀') || (hasShaStem && stems.includes('食神'))) {
-    return { level: 'strong', summary: '食神透出制杀有力，遇到硬任务能拿出办法，抗压推进较顺手。' };
+    return {
+      level: 'strong',
+      summary: stems.includes('食神')
+        ? '食神透出制杀有力，遇到硬任务能拿出办法，抗压推进较顺手。'
+        : '面对硬任务和压力，能拿出办法拆开推进，抗压比较顺手。',
+    };
   }
   if (hasOfficerStem && (hasMonthOrDayOfficerRoot(ctx) || monthOfficer)) {
     return { level: 'strong', summary: '官杀透干有根可依，责任感和目标感强，担事容易出成绩。' };
@@ -498,7 +517,12 @@ function evaluateCareer(ctx: CorpusContext): DimensionResult {
   if (monthOfficer || hasOfficerStem) {
     return { level: 'steady', summary: '官杀在局中有落点而制化平常，按职责稳步做事能攒口碑。' };
   }
-  return { level: 'steady', summary: '官杀多藏地支未透天干，做事不靠职位压人，适合凭实绩说话。' };
+  return {
+    level: 'steady',
+    summary: hasHiddenTenGod(ctx, OFFICER_GODS)
+      ? '官杀多藏地支未透天干，做事不靠职位压人，适合凭实绩说话。'
+      : '原局未见官杀星，做事不靠职位压人，适合凭实绩说话。',
+  };
 }
 
 function evaluateWealth(ctx: CorpusContext): DimensionResult {
@@ -508,6 +532,7 @@ function evaluateWealth(ctx: CorpusContext): DimensionResult {
   const peerStems = stems.filter((g) => g === '比肩' || g === '劫财').length;
   const wealthRooted = ctx.branchMainTenGods.some((g) => g === '正财' || g === '偏财');
   const wealthStem = stems.includes('正财') || stems.includes('偏财');
+  const wealthHidden = hasHiddenTenGod(ctx, WEALTH_GODS);
   const outputPct = ctx.domainPercents.expression;
   const branchPositions = (r: BaziRelation): number[] =>
     r.positions.map((pos) => (['年', '月', '日', '时'] as const).indexOf(pos as '年')).filter((idx) => idx >= 0);
@@ -524,10 +549,23 @@ function evaluateWealth(ctx: CorpusContext): DimensionResult {
     return { level: 'strong', summary: '食伤生财链条顺畅，点子与技能容易转成实际进账和回报。' };
   }
   if ((wealthStem || wealthRooted) && wealthPct >= 24 && peerStems === 0) {
-    return { level: 'strong', summary: '财星透干得根且比劫少透，进账有来路，账目安排也比较稳。' };
+    const summary = !wealthStem
+      ? '财星藏支有根且比劫未透，进账有来路，账目安排也比较稳。'
+      : wealthHidden
+        ? '财星透干得根且比劫少透，进账有来路，账目安排也比较稳。'
+        : '财星透干且比劫未透，进账有来路，账目安排也比较稳。';
+    return { level: 'strong', summary };
   }
   if (wealthStem || wealthRooted || wealthPct >= 20) {
-    return { level: 'steady', summary: '财星藏支有根、比劫未成群，收入靠慢慢积累，账面起伏不大。' };
+    const crowded = peerStems >= 2;
+    const summary = wealthHidden
+      ? crowded
+        ? '财星藏支有根而比劫偏多，收入靠慢慢积累，花销宜留余地。'
+        : '财星藏支有根、比劫未成群，收入靠慢慢积累，账面起伏不大。'
+      : crowded
+        ? '财星只见天干、比劫偏多，收入靠慢慢积累，花销宜留余地。'
+        : '财星只见天干、比劫未成群，收入靠慢慢积累，账要记细。';
+    return { level: 'steady', summary };
   }
   return { level: 'steady', summary: '财星在原局占比不高，进账更依赖本职输出，宜先把主业做扎实。' };
 }
@@ -538,25 +576,62 @@ function evaluateHealth(ctx: CorpusContext): DimensionResult {
   const maxElementPct = Math.max(...Object.values(ctx.elementPercents));
   const dayClashed = hasDayBranchRelation(ctx, ['六冲']);
   const dayPunished = hasDayBranchRelation(ctx, ['相刑', '三刑', '自刑']);
+  const level = ctx.basis.analysis.strength.level;
+  const evenSpread = maxElementPct <= 36;
+  const skewed = fireEarth >= 55 || metalWater >= 58;
+  const rooted = hasHiddenTenGod(ctx, PEER_GODS);
   if (ctx.climate === 'dry' && (dayClashed || dayPunished)) {
     return { level: 'caution', summary: '盘面偏燥且日支逢冲刑，熬夜赶工时睡眠和情绪容易跟着波动。' };
   }
-  if (dayClashed && ctx.basis.analysis.strength.level !== 'strong') {
-    return { level: 'caution', summary: '日支逢冲而日主根基不算厚，劳累过度时身体恢复容易变慢。' };
+  if (dayClashed && level !== 'strong') {
+    return {
+      level: 'caution',
+      summary: STRONG_LEVELS.has(level)
+        ? '日支逢冲、作息容易打乱，劳累过度时身体恢复容易变慢。'
+        : '日支逢冲而日主根基不算厚，劳累过度时身体恢复容易变慢。',
+    };
   }
   if (ctx.climate === 'dry') {
-    return { level: 'caution', summary: '月令偏燥而水气偏弱，忙累时睡眠和喝水习惯容易跟不上。' };
+    return {
+      level: 'caution',
+      summary: DRY_MONTH_BRANCHES.has(ctx.basis.pillars[1].branch)
+        ? '月令偏燥而水气偏弱，忙累时睡眠和喝水习惯容易跟不上。'
+        : '盘面偏燥而水气偏弱，忙累时睡眠和喝水习惯容易跟不上。',
+    };
   }
-  if (ctx.climate === 'cold' && WEAK_LEVELS.has(ctx.basis.analysis.strength.level)) {
+  if (ctx.climate === 'cold' && WEAK_LEVELS.has(level)) {
     return { level: 'caution', summary: '盘面偏寒而日主偏弱，久坐少动时手脚凉和疲劳感容易明显。' };
   }
-  if (maxElementPct <= 36 && (ctx.basis.analysis.strength.deDi || ctx.basis.analysis.strength.deLing) && !dayClashed && !dayPunished) {
-    return { level: 'strong', summary: '五行分布较匀称且日主有根，作息规律时体力和恢复力较好。' };
+  if (evenSpread && (ctx.basis.analysis.strength.deDi || ctx.basis.analysis.strength.deLing) && !dayClashed && !dayPunished) {
+    return {
+      level: 'strong',
+      summary: rooted
+        ? '五行分布较匀称且日主有根，作息规律时体力和恢复力较好。'
+        : '五行分布较匀称且月令有助，作息规律时体力和恢复力较好。',
+    };
   }
-  if (dayPunished || fireEarth >= 55 || metalWater >= 58) {
-    return { level: 'steady', summary: dayPunished ? '地支带自刑相刑而整体未偏枯，压力大时记得主动松弦。' : '五行略有偏侧但未冲日支，保持规律运动和睡眠就能稳住。' };
+  if (dayPunished) {
+    return {
+      level: 'steady',
+      summary: skewed
+        ? '日支带刑且五行有偏重，压力大时记得主动松一松弦。'
+        : '日支带刑而整体未偏枯，压力大时记得主动松一松弦。',
+    };
   }
-  return { level: 'steady', summary: '日主根气与五行分布大体平稳，规律作息下精力起伏不大。' };
+  if (skewed) {
+    return {
+      level: 'steady',
+      summary: dayClashed
+        ? '五行略有偏侧且日支逢冲，保持规律运动和睡眠就能稳住。'
+        : '五行略有偏侧但未冲日支，保持规律运动和睡眠就能稳住。',
+    };
+  }
+  const summary = !evenSpread
+    ? '五行有一行占比突出，规律作息下精力起伏不大。'
+    : rooted
+      ? '日主根气与五行分布大体平稳，规律作息下精力起伏不大。'
+      : '五行分布大体平稳，规律作息下精力起伏不大。';
+  return { level: 'steady', summary };
 }
 
 function evaluateLove(ctx: CorpusContext): DimensionResult {
@@ -567,7 +642,13 @@ function evaluateLove(ctx: CorpusContext): DimensionResult {
   const isStarOnDay = isMale ? starBranchG === '正财' || starBranchG === '偏财' : starBranchG === '正官' || starBranchG === '七杀';
   const spouseClash = hasDayBranchRelation(ctx, ['六冲']);
   const spouseHarm = hasDayBranchRelation(ctx, ['六害', '相刑', '三刑', '自刑']);
-  const spouseHe = natalRelations(ctx).some((r) => (r.type === '六合' || r.type === '五合') && relationPositions(r).includes('日'));
+  // 只认地支六合：天干五合不代表夫妻宫相合
+  const spouseHe = hasDayBranchRelation(ctx, ['六合']);
+  const starGods = isMale ? WEALTH_GODS : OFFICER_GODS;
+  const starOnDayHidden = hasHiddenTenGod(ctx, starGods, [ctx.basis.pillars[2]]);
+  const neighborHe = natalRelations(ctx).some(
+    (r) => r.type === '六合' && r.positions.includes('日') && (r.positions.includes('月') || r.positions.includes('时'))
+  );
   const hurtingStem = ctx.stemTenGods.includes('伤官');
 
   if (spouseClash && hurtingStem) {
@@ -577,15 +658,33 @@ function evaluateLove(ctx: CorpusContext): DimensionResult {
     return { level: 'caution', summary: spouseClash ? '日支夫妻宫逢六冲，两个人作息与主意常打架，需要留缓冲。' : '日支受刑害牵扯，心里在意却容易憋着，误会有时靠猜。' };
   }
   if ((isStarOnDay || (spouseHe && starStem)) && !spouseHarm) {
-    return { level: 'strong', summary: spouseHe ? '日支坐伴侣星且与邻支相合，亲密关系里愿意付出也听得进话。' : `日支本气为${starBranchG}，亲密关系里愿意付出也听得进话。` };
+    const summary = !spouseHe
+      ? `日支本气为${starBranchG}，亲密关系里愿意付出也听得进话。`
+      : !starOnDayHidden
+        ? '伴侣星透干且日支得合，亲密关系里愿意付出也听得进话。'
+        : neighborHe
+          ? '日支藏着伴侣星又与邻支相合，亲密关系里愿意付出也听得进话。'
+          : '日支藏着伴侣星又得六合，亲密关系里愿意付出也听得进话。';
+    return { level: 'strong', summary };
   }
   if (spouseHe) {
-    return { level: 'strong', summary: '日支得六合相合而无刑冲，相处懂得照顾对方感受，关系黏合度好。' };
+    return {
+      level: 'strong',
+      summary: hasDayBranchRelation(ctx, ['相刑', '三刑', '自刑'])
+        ? '日支有六合也带点刑，相处有吸引力，有分歧时好好说就更顺。'
+        : '日支得六合相合而无刑冲，相处懂得照顾对方感受，关系黏合度好。',
+    };
   }
   if (starStem || isStarOnDay) {
     return { level: 'steady', summary: `${isMale ? '财星' : '官星'}在局中有落点且日支安稳，感情态度认真，慢热但可靠。` };
   }
-  return { level: 'steady', summary: `代表伴侣的${isMale ? '财' : '官'}星多藏不透，感情表达偏含蓄，熟了才放开。` };
+  const star = isMale ? '财' : '官';
+  return {
+    level: 'steady',
+    summary: hasHiddenTenGod(ctx, starGods)
+      ? `代表伴侣的${star}星多藏不透，感情表达偏含蓄，熟了才放开。`
+      : `原局未见代表伴侣的${star}星，感情表达偏含蓄，熟了才放开。`,
+  };
 }
 
 function evaluateWisdom(ctx: CorpusContext): DimensionResult {
@@ -598,13 +697,32 @@ function evaluateWisdom(ctx: CorpusContext): DimensionResult {
   const outputRooted = ctx.branchMainTenGods.some((g) => g === '食神' || g === '伤官');
 
   if (foodHurtStem && (monthGeneratesOutput || outputRooted || outputPct >= 28) && (outputPct + resPct >= 45 || outputPct >= 32)) {
-    return { level: 'strong', summary: '食伤透干得月令或根气相助，想法转成作品和表达的速度比较快。' };
+    return {
+      level: 'strong',
+      summary: monthGeneratesOutput || outputRooted
+        ? '食伤透干得月令或根气相助，想法转成作品和表达的速度比较快。'
+        : '食伤透干且分量较足，想法转成作品和表达的速度比较快。',
+    };
   }
   if (resPct >= 30 && outputPct <= 18) {
-    return { level: 'steady', summary: '印星有力而食伤藏支，擅长吸收钻研，对外输出需要推一把。' };
+    return {
+      level: 'steady',
+      summary: hasHiddenTenGod(ctx, OUTPUT_GODS)
+        ? '印星有力而食伤藏支，擅长吸收钻研，对外输出需要推一把。'
+        : '印星有力而食伤偏弱，擅长吸收钻研，对外输出需要推一把。',
+    };
   }
   if (foodHurtStem || outputPct >= 25 || resourceStem) {
-    return { level: 'steady', summary: foodHurtStem && resourceStem ? '食伤与印星同透天干，既能吸收又能表达，注意别互相打断。' : '食伤与印星各有落点，灵感和积累都在，属于慢热型输出。' };
+    const hasOutput = foodHurtStem || hasHiddenTenGod(ctx, OUTPUT_GODS);
+    const hasResource = resourceStem || hasHiddenTenGod(ctx, RESOURCE_GODS);
+    const summary = foodHurtStem && resourceStem
+      ? '食伤与印星同透天干，既能吸收又能表达，注意别互相打断。'
+      : !hasResource
+        ? '局中有食伤而未见印星，灵感来得快，记下来才好沉淀。'
+        : !hasOutput
+          ? '局中有印星而未见食伤，积累扎实，表达上需要多练一练。'
+          : '食伤与印星各有落点，灵感和积累都在，属于慢热型输出。';
+    return { level: 'steady', summary };
   }
   return { level: 'steady', summary: '食伤印星未透天干，想法更多留在心里，借写作或复盘能练出来。' };
 }
@@ -842,7 +960,7 @@ function buildPatternHighlights(ctx: CorpusContext): ChartCorpusSections['patter
   }
 
   // 4. 原局真实三合、六合、六冲
-  for (const r of natalRelations(ctx)) {
+  for (const r of mergeRelations(natalRelations(ctx))) {
     if (items.length >= 4) break;
     if (r.type === '三合') {
       items.push({ label: '地支三合', tooltip: `${r.text}，${r.branches.join('、')}三支成局，同类力量在盘里聚得更集中。` });

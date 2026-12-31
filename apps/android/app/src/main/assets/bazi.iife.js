@@ -11762,6 +11762,174 @@
     }
   });
 
+  // packages/shared/src/bazi-analysis/relations.ts
+  var STEM_ORDER = ["\u7532", "\u4E59", "\u4E19", "\u4E01", "\u620A", "\u5DF1", "\u5E9A", "\u8F9B", "\u58EC", "\u7678"];
+  function ORDERED_STEM(a, b) {
+    return STEM_ORDER.indexOf(a) <= STEM_ORDER.indexOf(b) ? [a, b] : [b, a];
+  }
+  var STEM_COMBINE = /* @__PURE__ */ new Set(["\u7532\u5DF1", "\u5DF1\u7532", "\u4E59\u5E9A", "\u5E9A\u4E59", "\u4E19\u8F9B", "\u8F9B\u4E19", "\u4E01\u58EC", "\u58EC\u4E01", "\u620A\u7678", "\u7678\u620A"]);
+  var BRANCH_COMBINE = /* @__PURE__ */ new Set(["\u5B50\u4E11", "\u4E11\u5B50", "\u5BC5\u4EA5", "\u4EA5\u5BC5", "\u536F\u620C", "\u620C\u536F", "\u8FB0\u9149", "\u9149\u8FB0", "\u5DF3\u7533", "\u7533\u5DF3", "\u5348\u672A", "\u672A\u5348"]);
+  var BRANCH_CLASH = /* @__PURE__ */ new Set(["\u5B50\u5348", "\u5348\u5B50", "\u4E11\u672A", "\u672A\u4E11", "\u5BC5\u7533", "\u7533\u5BC5", "\u536F\u9149", "\u9149\u536F", "\u8FB0\u620C", "\u620C\u8FB0", "\u5DF3\u4EA5", "\u4EA5\u5DF3"]);
+  var BRANCH_HARM = /* @__PURE__ */ new Set(["\u5B50\u672A", "\u672A\u5B50", "\u4E11\u5348", "\u5348\u4E11", "\u5BC5\u5DF3", "\u5DF3\u5BC5", "\u536F\u8FB0", "\u8FB0\u536F", "\u7533\u4EA5", "\u4EA5\u7533", "\u9149\u620C", "\u620C\u9149"]);
+  var BRANCH_BREAK = /* @__PURE__ */ new Set(["\u5B50\u9149", "\u9149\u5B50", "\u4E11\u8FB0", "\u8FB0\u4E11", "\u5BC5\u4EA5", "\u4EA5\u5BC5", "\u536F\u5348", "\u5348\u536F", "\u5DF3\u7533", "\u7533\u5DF3", "\u672A\u620C", "\u620C\u672A"]);
+  var SAN_HE = [
+    ["\u7533", "\u5B50", "\u8FB0", "\u6C34"],
+    ["\u5BC5", "\u5348", "\u620C", "\u706B"],
+    ["\u5DF3", "\u9149", "\u4E11", "\u91D1"],
+    ["\u4EA5", "\u536F", "\u672A", "\u6728"]
+  ];
+  var SAN_HUI = [
+    ["\u5BC5", "\u536F", "\u8FB0", "\u6728"],
+    ["\u5DF3", "\u5348", "\u672A", "\u706B"],
+    ["\u7533", "\u9149", "\u620C", "\u91D1"],
+    ["\u4EA5", "\u5B50", "\u4E11", "\u6C34"]
+  ];
+  var XING_GROUPS = [
+    ["\u5BC5", "\u5DF3", "\u7533"],
+    ["\u4E11", "\u620C", "\u672A"]
+  ];
+  function key2(a, b) {
+    return a + b;
+  }
+  function isXingPair(a, b) {
+    if (a === "\u5B50" && b === "\u536F" || a === "\u536F" && b === "\u5B50") return true;
+    if (a === b) return false;
+    return XING_GROUPS.some((g) => g.includes(a) && g.includes(b));
+  }
+  function isZiXing(a, b) {
+    return a === b && (a === "\u8FB0" || a === "\u5348" || a === "\u9149" || a === "\u4EA5");
+  }
+  function scopeOf(positions) {
+    const hasDecade = positions.includes("\u5927\u8FD0");
+    const hasAnnual = positions.includes("\u6D41\u5E74");
+    if (hasDecade && hasAnnual) return "\u6D41\u5E74\u5927\u8FD0";
+    if (hasDecade) return "\u5927\u8FD0";
+    if (hasAnnual) return "\u6D41\u5E74";
+    return "\u539F\u5C40";
+  }
+  function computeGanZhiRelations(input) {
+    const slots = [];
+    if (input.natal) {
+      slots.push(
+        { position: "\u5E74", ...input.natal.year },
+        { position: "\u6708", ...input.natal.month },
+        { position: "\u65E5", ...input.natal.day },
+        { position: "\u65F6", ...input.natal.hour }
+      );
+    }
+    if (input.decade) slots.push({ position: "\u5927\u8FD0", ...input.decade });
+    if (input.annual) slots.push({ position: "\u6D41\u5E74", ...input.annual });
+    const results = [];
+    const tripleXingSlots = /* @__PURE__ */ new Set();
+    for (let i = 0; i < slots.length; i += 1) {
+      for (let j = i + 1; j < slots.length; j += 1) {
+        for (let k = j + 1; k < slots.length; k += 1) {
+          const branches = [slots[i].branch, slots[j].branch, slots[k].branch];
+          if (new Set(branches).size !== 3) continue;
+          if (XING_GROUPS.some((g) => g.every((b) => branches.includes(b)))) {
+            for (const a of [i, j, k]) {
+              for (const b of [i, j, k]) {
+                if (a !== b) tripleXingSlots.add(`${a}-${b}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    for (let i = 0; i < slots.length; i += 1) {
+      for (let j = i + 1; j < slots.length; j += 1) {
+        const a = slots[i];
+        const b = slots[j];
+        const positions = [a.position, b.position];
+        const scope = scopeOf(positions);
+        if (STEM_COMBINE.has(key2(a.stem, b.stem))) {
+          results.push({
+            type: "\u4E94\u5408",
+            scope,
+            stems: [a.stem, b.stem],
+            branches: [],
+            positions,
+            text: `${ORDERED_STEM(a.stem, b.stem)[0]}${ORDERED_STEM(a.stem, b.stem)[1]}\u76F8\u5408`
+          });
+        }
+        const bk = key2(a.branch, b.branch);
+        if (BRANCH_COMBINE.has(bk)) {
+          results.push({ type: "\u516D\u5408", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5408` });
+        }
+        if (BRANCH_CLASH.has(bk)) {
+          results.push({ type: "\u516D\u51B2", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u51B2` });
+        }
+        if (BRANCH_HARM.has(bk)) {
+          results.push({ type: "\u516D\u5BB3", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5BB3` });
+        }
+        if (BRANCH_BREAK.has(bk)) {
+          results.push({ type: "\u76F8\u7834", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u7834` });
+        }
+        if (isZiXing(a.branch, b.branch)) {
+          results.push({ type: "\u81EA\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u81EA\u5211` });
+        } else if (isXingPair(a.branch, b.branch) && !tripleXingSlots.has(`${i}-${j}`)) {
+          results.push({ type: "\u76F8\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5211` });
+        }
+      }
+    }
+    for (let i = 0; i < slots.length; i += 1) {
+      for (let j = i + 1; j < slots.length; j += 1) {
+        for (let k = j + 1; k < slots.length; k += 1) {
+          const trio = [slots[i], slots[j], slots[k]];
+          const positions = trio.map((s) => s.position);
+          const scope = scopeOf(positions);
+          const branches = trio.map((s) => s.branch);
+          if (new Set(branches).size !== 3) continue;
+          const he = SAN_HE.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
+          if (he) {
+            results.push({
+              type: "\u4E09\u5408",
+              scope,
+              stems: [],
+              branches: [he[0], he[1], he[2]],
+              positions,
+              text: `${he[0]}${he[1]}${he[2]}\u4E09\u5408${he[3]}\u5C40`
+            });
+          }
+          const hui = SAN_HUI.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
+          if (hui) {
+            results.push({
+              type: "\u4E09\u4F1A",
+              scope,
+              stems: [],
+              branches: [hui[0], hui[1], hui[2]],
+              positions,
+              text: `${hui[0]}${hui[1]}${hui[2]}\u4E09\u4F1A${hui[3]}\u65B9`
+            });
+          }
+          const xing = XING_GROUPS.find((g) => g.every((b) => branches.includes(b)));
+          if (xing) {
+            results.push({
+              type: "\u4E09\u5211",
+              scope,
+              stems: [],
+              branches: [...xing],
+              positions,
+              text: `${xing.join("")}\u4E09\u5211`
+            });
+          }
+        }
+      }
+    }
+    return results;
+  }
+  function mergeRelations(relations) {
+    const merged = /* @__PURE__ */ new Map();
+    for (const r of relations) {
+      const key = `${r.scope}|${r.type}|${[...r.stems, ...r.branches].sort().join("")}`;
+      const group = r.positions.join("");
+      const found = merged.get(key);
+      if (found) found.positionGroups.push(group);
+      else merged.set(key, { ...r, positionGroups: [group] });
+    }
+    return [...merged.values()];
+  }
+
   // packages/destiny-engine/src/bazi/context.ts
   var STEM_ELEMENTS = {
     \u7532: "wood",
@@ -12162,6 +12330,15 @@
   function hasDayBranchRelation(ctx, types) {
     return natalRelations(ctx).some((r) => types.includes(r.type) && relationPositions(r).includes("\u65E5"));
   }
+  function hasHiddenTenGod(ctx, names, pillars = ctx.basis.pillars) {
+    return pillars.some((p) => p.hiddenStems.some((h) => names.includes(h.tenGod)));
+  }
+  var OFFICER_GODS = ["\u6B63\u5B98", "\u4E03\u6740"];
+  var WEALTH_GODS = ["\u6B63\u8D22", "\u504F\u8D22"];
+  var OUTPUT_GODS = ["\u98DF\u795E", "\u4F24\u5B98"];
+  var RESOURCE_GODS = ["\u6B63\u5370", "\u504F\u5370"];
+  var PEER_GODS = ["\u6BD4\u80A9", "\u52AB\u8D22"];
+  var DRY_MONTH_BRANCHES = /* @__PURE__ */ new Set(["\u5DF3", "\u5348", "\u672A", "\u620C"]);
   function hasMonthOrDayOfficerRoot(ctx) {
     return ctx.branchMainTenGods.some((g) => g === "\u6B63\u5B98" || g === "\u4E03\u6740");
   }
@@ -12185,7 +12362,10 @@
       return { level: "strong", summary: "\u5B98\u661F\u6709\u5370\u76F8\u6276\u4E14\u843D\u70B9\u6E05\u695A\uFF0C\u505A\u4E8B\u8BB2\u7AE0\u6CD5\uFF0C\u63A8\u8FDB\u804C\u8D23\u578B\u4E8B\u52A1\u8F83\u987A\u624B\u3002" };
     }
     if (ctx.basis.analysis.structure.name.includes("\u98DF\u795E\u5236\u6740") || hasShaStem && stems.includes("\u98DF\u795E")) {
-      return { level: "strong", summary: "\u98DF\u795E\u900F\u51FA\u5236\u6740\u6709\u529B\uFF0C\u9047\u5230\u786C\u4EFB\u52A1\u80FD\u62FF\u51FA\u529E\u6CD5\uFF0C\u6297\u538B\u63A8\u8FDB\u8F83\u987A\u624B\u3002" };
+      return {
+        level: "strong",
+        summary: stems.includes("\u98DF\u795E") ? "\u98DF\u795E\u900F\u51FA\u5236\u6740\u6709\u529B\uFF0C\u9047\u5230\u786C\u4EFB\u52A1\u80FD\u62FF\u51FA\u529E\u6CD5\uFF0C\u6297\u538B\u63A8\u8FDB\u8F83\u987A\u624B\u3002" : "\u9762\u5BF9\u786C\u4EFB\u52A1\u548C\u538B\u529B\uFF0C\u80FD\u62FF\u51FA\u529E\u6CD5\u62C6\u5F00\u63A8\u8FDB\uFF0C\u6297\u538B\u6BD4\u8F83\u987A\u624B\u3002"
+      };
     }
     if (hasOfficerStem && (hasMonthOrDayOfficerRoot(ctx) || monthOfficer)) {
       return { level: "strong", summary: "\u5B98\u6740\u900F\u5E72\u6709\u6839\u53EF\u4F9D\uFF0C\u8D23\u4EFB\u611F\u548C\u76EE\u6807\u611F\u5F3A\uFF0C\u62C5\u4E8B\u5BB9\u6613\u51FA\u6210\u7EE9\u3002" };
@@ -12196,7 +12376,10 @@
     if (monthOfficer || hasOfficerStem) {
       return { level: "steady", summary: "\u5B98\u6740\u5728\u5C40\u4E2D\u6709\u843D\u70B9\u800C\u5236\u5316\u5E73\u5E38\uFF0C\u6309\u804C\u8D23\u7A33\u6B65\u505A\u4E8B\u80FD\u6512\u53E3\u7891\u3002" };
     }
-    return { level: "steady", summary: "\u5B98\u6740\u591A\u85CF\u5730\u652F\u672A\u900F\u5929\u5E72\uFF0C\u505A\u4E8B\u4E0D\u9760\u804C\u4F4D\u538B\u4EBA\uFF0C\u9002\u5408\u51ED\u5B9E\u7EE9\u8BF4\u8BDD\u3002" };
+    return {
+      level: "steady",
+      summary: hasHiddenTenGod(ctx, OFFICER_GODS) ? "\u5B98\u6740\u591A\u85CF\u5730\u652F\u672A\u900F\u5929\u5E72\uFF0C\u505A\u4E8B\u4E0D\u9760\u804C\u4F4D\u538B\u4EBA\uFF0C\u9002\u5408\u51ED\u5B9E\u7EE9\u8BF4\u8BDD\u3002" : "\u539F\u5C40\u672A\u89C1\u5B98\u6740\u661F\uFF0C\u505A\u4E8B\u4E0D\u9760\u804C\u4F4D\u538B\u4EBA\uFF0C\u9002\u5408\u51ED\u5B9E\u7EE9\u8BF4\u8BDD\u3002"
+    };
   }
   function evaluateWealth(ctx) {
     const stems = ctx.stemTenGods;
@@ -12205,6 +12388,7 @@
     const peerStems = stems.filter((g) => g === "\u6BD4\u80A9" || g === "\u52AB\u8D22").length;
     const wealthRooted = ctx.branchMainTenGods.some((g) => g === "\u6B63\u8D22" || g === "\u504F\u8D22");
     const wealthStem = stems.includes("\u6B63\u8D22") || stems.includes("\u504F\u8D22");
+    const wealthHidden = hasHiddenTenGod(ctx, WEALTH_GODS);
     const outputPct = ctx.domainPercents.expression;
     const branchPositions = (r) => r.positions.map((pos) => ["\u5E74", "\u6708", "\u65E5", "\u65F6"].indexOf(pos)).filter((idx) => idx >= 0);
     const wealthClash = natalRelations(ctx).some(
@@ -12220,10 +12404,13 @@
       return { level: "strong", summary: "\u98DF\u4F24\u751F\u8D22\u94FE\u6761\u987A\u7545\uFF0C\u70B9\u5B50\u4E0E\u6280\u80FD\u5BB9\u6613\u8F6C\u6210\u5B9E\u9645\u8FDB\u8D26\u548C\u56DE\u62A5\u3002" };
     }
     if ((wealthStem || wealthRooted) && wealthPct >= 24 && peerStems === 0) {
-      return { level: "strong", summary: "\u8D22\u661F\u900F\u5E72\u5F97\u6839\u4E14\u6BD4\u52AB\u5C11\u900F\uFF0C\u8FDB\u8D26\u6709\u6765\u8DEF\uFF0C\u8D26\u76EE\u5B89\u6392\u4E5F\u6BD4\u8F83\u7A33\u3002" };
+      const summary = !wealthStem ? "\u8D22\u661F\u85CF\u652F\u6709\u6839\u4E14\u6BD4\u52AB\u672A\u900F\uFF0C\u8FDB\u8D26\u6709\u6765\u8DEF\uFF0C\u8D26\u76EE\u5B89\u6392\u4E5F\u6BD4\u8F83\u7A33\u3002" : wealthHidden ? "\u8D22\u661F\u900F\u5E72\u5F97\u6839\u4E14\u6BD4\u52AB\u5C11\u900F\uFF0C\u8FDB\u8D26\u6709\u6765\u8DEF\uFF0C\u8D26\u76EE\u5B89\u6392\u4E5F\u6BD4\u8F83\u7A33\u3002" : "\u8D22\u661F\u900F\u5E72\u4E14\u6BD4\u52AB\u672A\u900F\uFF0C\u8FDB\u8D26\u6709\u6765\u8DEF\uFF0C\u8D26\u76EE\u5B89\u6392\u4E5F\u6BD4\u8F83\u7A33\u3002";
+      return { level: "strong", summary };
     }
     if (wealthStem || wealthRooted || wealthPct >= 20) {
-      return { level: "steady", summary: "\u8D22\u661F\u85CF\u652F\u6709\u6839\u3001\u6BD4\u52AB\u672A\u6210\u7FA4\uFF0C\u6536\u5165\u9760\u6162\u6162\u79EF\u7D2F\uFF0C\u8D26\u9762\u8D77\u4F0F\u4E0D\u5927\u3002" };
+      const crowded = peerStems >= 2;
+      const summary = wealthHidden ? crowded ? "\u8D22\u661F\u85CF\u652F\u6709\u6839\u800C\u6BD4\u52AB\u504F\u591A\uFF0C\u6536\u5165\u9760\u6162\u6162\u79EF\u7D2F\uFF0C\u82B1\u9500\u5B9C\u7559\u4F59\u5730\u3002" : "\u8D22\u661F\u85CF\u652F\u6709\u6839\u3001\u6BD4\u52AB\u672A\u6210\u7FA4\uFF0C\u6536\u5165\u9760\u6162\u6162\u79EF\u7D2F\uFF0C\u8D26\u9762\u8D77\u4F0F\u4E0D\u5927\u3002" : crowded ? "\u8D22\u661F\u53EA\u89C1\u5929\u5E72\u3001\u6BD4\u52AB\u504F\u591A\uFF0C\u6536\u5165\u9760\u6162\u6162\u79EF\u7D2F\uFF0C\u82B1\u9500\u5B9C\u7559\u4F59\u5730\u3002" : "\u8D22\u661F\u53EA\u89C1\u5929\u5E72\u3001\u6BD4\u52AB\u672A\u6210\u7FA4\uFF0C\u6536\u5165\u9760\u6162\u6162\u79EF\u7D2F\uFF0C\u8D26\u8981\u8BB0\u7EC6\u3002";
+      return { level: "steady", summary };
     }
     return { level: "steady", summary: "\u8D22\u661F\u5728\u539F\u5C40\u5360\u6BD4\u4E0D\u9AD8\uFF0C\u8FDB\u8D26\u66F4\u4F9D\u8D56\u672C\u804C\u8F93\u51FA\uFF0C\u5B9C\u5148\u628A\u4E3B\u4E1A\u505A\u624E\u5B9E\u3002" };
   }
@@ -12233,25 +12420,48 @@
     const maxElementPct = Math.max(...Object.values(ctx.elementPercents));
     const dayClashed = hasDayBranchRelation(ctx, ["\u516D\u51B2"]);
     const dayPunished = hasDayBranchRelation(ctx, ["\u76F8\u5211", "\u4E09\u5211", "\u81EA\u5211"]);
+    const level = ctx.basis.analysis.strength.level;
+    const evenSpread = maxElementPct <= 36;
+    const skewed = fireEarth >= 55 || metalWater >= 58;
+    const rooted = hasHiddenTenGod(ctx, PEER_GODS);
     if (ctx.climate === "dry" && (dayClashed || dayPunished)) {
       return { level: "caution", summary: "\u76D8\u9762\u504F\u71E5\u4E14\u65E5\u652F\u9022\u51B2\u5211\uFF0C\u71AC\u591C\u8D76\u5DE5\u65F6\u7761\u7720\u548C\u60C5\u7EEA\u5BB9\u6613\u8DDF\u7740\u6CE2\u52A8\u3002" };
     }
-    if (dayClashed && ctx.basis.analysis.strength.level !== "strong") {
-      return { level: "caution", summary: "\u65E5\u652F\u9022\u51B2\u800C\u65E5\u4E3B\u6839\u57FA\u4E0D\u7B97\u539A\uFF0C\u52B3\u7D2F\u8FC7\u5EA6\u65F6\u8EAB\u4F53\u6062\u590D\u5BB9\u6613\u53D8\u6162\u3002" };
+    if (dayClashed && level !== "strong") {
+      return {
+        level: "caution",
+        summary: STRONG_LEVELS.has(level) ? "\u65E5\u652F\u9022\u51B2\u3001\u4F5C\u606F\u5BB9\u6613\u6253\u4E71\uFF0C\u52B3\u7D2F\u8FC7\u5EA6\u65F6\u8EAB\u4F53\u6062\u590D\u5BB9\u6613\u53D8\u6162\u3002" : "\u65E5\u652F\u9022\u51B2\u800C\u65E5\u4E3B\u6839\u57FA\u4E0D\u7B97\u539A\uFF0C\u52B3\u7D2F\u8FC7\u5EA6\u65F6\u8EAB\u4F53\u6062\u590D\u5BB9\u6613\u53D8\u6162\u3002"
+      };
     }
     if (ctx.climate === "dry") {
-      return { level: "caution", summary: "\u6708\u4EE4\u504F\u71E5\u800C\u6C34\u6C14\u504F\u5F31\uFF0C\u5FD9\u7D2F\u65F6\u7761\u7720\u548C\u559D\u6C34\u4E60\u60EF\u5BB9\u6613\u8DDF\u4E0D\u4E0A\u3002" };
+      return {
+        level: "caution",
+        summary: DRY_MONTH_BRANCHES.has(ctx.basis.pillars[1].branch) ? "\u6708\u4EE4\u504F\u71E5\u800C\u6C34\u6C14\u504F\u5F31\uFF0C\u5FD9\u7D2F\u65F6\u7761\u7720\u548C\u559D\u6C34\u4E60\u60EF\u5BB9\u6613\u8DDF\u4E0D\u4E0A\u3002" : "\u76D8\u9762\u504F\u71E5\u800C\u6C34\u6C14\u504F\u5F31\uFF0C\u5FD9\u7D2F\u65F6\u7761\u7720\u548C\u559D\u6C34\u4E60\u60EF\u5BB9\u6613\u8DDF\u4E0D\u4E0A\u3002"
+      };
     }
-    if (ctx.climate === "cold" && WEAK_LEVELS.has(ctx.basis.analysis.strength.level)) {
+    if (ctx.climate === "cold" && WEAK_LEVELS.has(level)) {
       return { level: "caution", summary: "\u76D8\u9762\u504F\u5BD2\u800C\u65E5\u4E3B\u504F\u5F31\uFF0C\u4E45\u5750\u5C11\u52A8\u65F6\u624B\u811A\u51C9\u548C\u75B2\u52B3\u611F\u5BB9\u6613\u660E\u663E\u3002" };
     }
-    if (maxElementPct <= 36 && (ctx.basis.analysis.strength.deDi || ctx.basis.analysis.strength.deLing) && !dayClashed && !dayPunished) {
-      return { level: "strong", summary: "\u4E94\u884C\u5206\u5E03\u8F83\u5300\u79F0\u4E14\u65E5\u4E3B\u6709\u6839\uFF0C\u4F5C\u606F\u89C4\u5F8B\u65F6\u4F53\u529B\u548C\u6062\u590D\u529B\u8F83\u597D\u3002" };
+    if (evenSpread && (ctx.basis.analysis.strength.deDi || ctx.basis.analysis.strength.deLing) && !dayClashed && !dayPunished) {
+      return {
+        level: "strong",
+        summary: rooted ? "\u4E94\u884C\u5206\u5E03\u8F83\u5300\u79F0\u4E14\u65E5\u4E3B\u6709\u6839\uFF0C\u4F5C\u606F\u89C4\u5F8B\u65F6\u4F53\u529B\u548C\u6062\u590D\u529B\u8F83\u597D\u3002" : "\u4E94\u884C\u5206\u5E03\u8F83\u5300\u79F0\u4E14\u6708\u4EE4\u6709\u52A9\uFF0C\u4F5C\u606F\u89C4\u5F8B\u65F6\u4F53\u529B\u548C\u6062\u590D\u529B\u8F83\u597D\u3002"
+      };
     }
-    if (dayPunished || fireEarth >= 55 || metalWater >= 58) {
-      return { level: "steady", summary: dayPunished ? "\u5730\u652F\u5E26\u81EA\u5211\u76F8\u5211\u800C\u6574\u4F53\u672A\u504F\u67AF\uFF0C\u538B\u529B\u5927\u65F6\u8BB0\u5F97\u4E3B\u52A8\u677E\u5F26\u3002" : "\u4E94\u884C\u7565\u6709\u504F\u4FA7\u4F46\u672A\u51B2\u65E5\u652F\uFF0C\u4FDD\u6301\u89C4\u5F8B\u8FD0\u52A8\u548C\u7761\u7720\u5C31\u80FD\u7A33\u4F4F\u3002" };
+    if (dayPunished) {
+      return {
+        level: "steady",
+        summary: skewed ? "\u65E5\u652F\u5E26\u5211\u4E14\u4E94\u884C\u6709\u504F\u91CD\uFF0C\u538B\u529B\u5927\u65F6\u8BB0\u5F97\u4E3B\u52A8\u677E\u4E00\u677E\u5F26\u3002" : "\u65E5\u652F\u5E26\u5211\u800C\u6574\u4F53\u672A\u504F\u67AF\uFF0C\u538B\u529B\u5927\u65F6\u8BB0\u5F97\u4E3B\u52A8\u677E\u4E00\u677E\u5F26\u3002"
+      };
     }
-    return { level: "steady", summary: "\u65E5\u4E3B\u6839\u6C14\u4E0E\u4E94\u884C\u5206\u5E03\u5927\u4F53\u5E73\u7A33\uFF0C\u89C4\u5F8B\u4F5C\u606F\u4E0B\u7CBE\u529B\u8D77\u4F0F\u4E0D\u5927\u3002" };
+    if (skewed) {
+      return {
+        level: "steady",
+        summary: dayClashed ? "\u4E94\u884C\u7565\u6709\u504F\u4FA7\u4E14\u65E5\u652F\u9022\u51B2\uFF0C\u4FDD\u6301\u89C4\u5F8B\u8FD0\u52A8\u548C\u7761\u7720\u5C31\u80FD\u7A33\u4F4F\u3002" : "\u4E94\u884C\u7565\u6709\u504F\u4FA7\u4F46\u672A\u51B2\u65E5\u652F\uFF0C\u4FDD\u6301\u89C4\u5F8B\u8FD0\u52A8\u548C\u7761\u7720\u5C31\u80FD\u7A33\u4F4F\u3002"
+      };
+    }
+    const summary = !evenSpread ? "\u4E94\u884C\u6709\u4E00\u884C\u5360\u6BD4\u7A81\u51FA\uFF0C\u89C4\u5F8B\u4F5C\u606F\u4E0B\u7CBE\u529B\u8D77\u4F0F\u4E0D\u5927\u3002" : rooted ? "\u65E5\u4E3B\u6839\u6C14\u4E0E\u4E94\u884C\u5206\u5E03\u5927\u4F53\u5E73\u7A33\uFF0C\u89C4\u5F8B\u4F5C\u606F\u4E0B\u7CBE\u529B\u8D77\u4F0F\u4E0D\u5927\u3002" : "\u4E94\u884C\u5206\u5E03\u5927\u4F53\u5E73\u7A33\uFF0C\u89C4\u5F8B\u4F5C\u606F\u4E0B\u7CBE\u529B\u8D77\u4F0F\u4E0D\u5927\u3002";
+    return { level: "steady", summary };
   }
   function evaluateLove(ctx) {
     const isMale = ctx.basis.originalInput.gender === "male";
@@ -12260,7 +12470,12 @@
     const isStarOnDay = isMale ? starBranchG === "\u6B63\u8D22" || starBranchG === "\u504F\u8D22" : starBranchG === "\u6B63\u5B98" || starBranchG === "\u4E03\u6740";
     const spouseClash = hasDayBranchRelation(ctx, ["\u516D\u51B2"]);
     const spouseHarm = hasDayBranchRelation(ctx, ["\u516D\u5BB3", "\u76F8\u5211", "\u4E09\u5211", "\u81EA\u5211"]);
-    const spouseHe = natalRelations(ctx).some((r) => (r.type === "\u516D\u5408" || r.type === "\u4E94\u5408") && relationPositions(r).includes("\u65E5"));
+    const spouseHe = hasDayBranchRelation(ctx, ["\u516D\u5408"]);
+    const starGods = isMale ? WEALTH_GODS : OFFICER_GODS;
+    const starOnDayHidden = hasHiddenTenGod(ctx, starGods, [ctx.basis.pillars[2]]);
+    const neighborHe = natalRelations(ctx).some(
+      (r) => r.type === "\u516D\u5408" && r.positions.includes("\u65E5") && (r.positions.includes("\u6708") || r.positions.includes("\u65F6"))
+    );
     const hurtingStem = ctx.stemTenGods.includes("\u4F24\u5B98");
     if (spouseClash && hurtingStem) {
       return { level: "caution", summary: "\u65E5\u652F\u9022\u51B2\u4E14\u4F24\u5B98\u900F\u51FA\uFF0C\u4EB2\u8FD1\u65F6\u8BF4\u8BDD\u504F\u76F4\uFF0C\u5C0F\u4E8B\u5BB9\u6613\u8D77\u6469\u64E6\u3002" };
@@ -12269,15 +12484,23 @@
       return { level: "caution", summary: spouseClash ? "\u65E5\u652F\u592B\u59BB\u5BAB\u9022\u516D\u51B2\uFF0C\u4E24\u4E2A\u4EBA\u4F5C\u606F\u4E0E\u4E3B\u610F\u5E38\u6253\u67B6\uFF0C\u9700\u8981\u7559\u7F13\u51B2\u3002" : "\u65E5\u652F\u53D7\u5211\u5BB3\u7275\u626F\uFF0C\u5FC3\u91CC\u5728\u610F\u5374\u5BB9\u6613\u618B\u7740\uFF0C\u8BEF\u4F1A\u6709\u65F6\u9760\u731C\u3002" };
     }
     if ((isStarOnDay || spouseHe && starStem) && !spouseHarm) {
-      return { level: "strong", summary: spouseHe ? "\u65E5\u652F\u5750\u4F34\u4FA3\u661F\u4E14\u4E0E\u90BB\u652F\u76F8\u5408\uFF0C\u4EB2\u5BC6\u5173\u7CFB\u91CC\u613F\u610F\u4ED8\u51FA\u4E5F\u542C\u5F97\u8FDB\u8BDD\u3002" : `\u65E5\u652F\u672C\u6C14\u4E3A${starBranchG}\uFF0C\u4EB2\u5BC6\u5173\u7CFB\u91CC\u613F\u610F\u4ED8\u51FA\u4E5F\u542C\u5F97\u8FDB\u8BDD\u3002` };
+      const summary = !spouseHe ? `\u65E5\u652F\u672C\u6C14\u4E3A${starBranchG}\uFF0C\u4EB2\u5BC6\u5173\u7CFB\u91CC\u613F\u610F\u4ED8\u51FA\u4E5F\u542C\u5F97\u8FDB\u8BDD\u3002` : !starOnDayHidden ? "\u4F34\u4FA3\u661F\u900F\u5E72\u4E14\u65E5\u652F\u5F97\u5408\uFF0C\u4EB2\u5BC6\u5173\u7CFB\u91CC\u613F\u610F\u4ED8\u51FA\u4E5F\u542C\u5F97\u8FDB\u8BDD\u3002" : neighborHe ? "\u65E5\u652F\u85CF\u7740\u4F34\u4FA3\u661F\u53C8\u4E0E\u90BB\u652F\u76F8\u5408\uFF0C\u4EB2\u5BC6\u5173\u7CFB\u91CC\u613F\u610F\u4ED8\u51FA\u4E5F\u542C\u5F97\u8FDB\u8BDD\u3002" : "\u65E5\u652F\u85CF\u7740\u4F34\u4FA3\u661F\u53C8\u5F97\u516D\u5408\uFF0C\u4EB2\u5BC6\u5173\u7CFB\u91CC\u613F\u610F\u4ED8\u51FA\u4E5F\u542C\u5F97\u8FDB\u8BDD\u3002";
+      return { level: "strong", summary };
     }
     if (spouseHe) {
-      return { level: "strong", summary: "\u65E5\u652F\u5F97\u516D\u5408\u76F8\u5408\u800C\u65E0\u5211\u51B2\uFF0C\u76F8\u5904\u61C2\u5F97\u7167\u987E\u5BF9\u65B9\u611F\u53D7\uFF0C\u5173\u7CFB\u9ECF\u5408\u5EA6\u597D\u3002" };
+      return {
+        level: "strong",
+        summary: hasDayBranchRelation(ctx, ["\u76F8\u5211", "\u4E09\u5211", "\u81EA\u5211"]) ? "\u65E5\u652F\u6709\u516D\u5408\u4E5F\u5E26\u70B9\u5211\uFF0C\u76F8\u5904\u6709\u5438\u5F15\u529B\uFF0C\u6709\u5206\u6B67\u65F6\u597D\u597D\u8BF4\u5C31\u66F4\u987A\u3002" : "\u65E5\u652F\u5F97\u516D\u5408\u76F8\u5408\u800C\u65E0\u5211\u51B2\uFF0C\u76F8\u5904\u61C2\u5F97\u7167\u987E\u5BF9\u65B9\u611F\u53D7\uFF0C\u5173\u7CFB\u9ECF\u5408\u5EA6\u597D\u3002"
+      };
     }
     if (starStem || isStarOnDay) {
       return { level: "steady", summary: `${isMale ? "\u8D22\u661F" : "\u5B98\u661F"}\u5728\u5C40\u4E2D\u6709\u843D\u70B9\u4E14\u65E5\u652F\u5B89\u7A33\uFF0C\u611F\u60C5\u6001\u5EA6\u8BA4\u771F\uFF0C\u6162\u70ED\u4F46\u53EF\u9760\u3002` };
     }
-    return { level: "steady", summary: `\u4EE3\u8868\u4F34\u4FA3\u7684${isMale ? "\u8D22" : "\u5B98"}\u661F\u591A\u85CF\u4E0D\u900F\uFF0C\u611F\u60C5\u8868\u8FBE\u504F\u542B\u84C4\uFF0C\u719F\u4E86\u624D\u653E\u5F00\u3002` };
+    const star = isMale ? "\u8D22" : "\u5B98";
+    return {
+      level: "steady",
+      summary: hasHiddenTenGod(ctx, starGods) ? `\u4EE3\u8868\u4F34\u4FA3\u7684${star}\u661F\u591A\u85CF\u4E0D\u900F\uFF0C\u611F\u60C5\u8868\u8FBE\u504F\u542B\u84C4\uFF0C\u719F\u4E86\u624D\u653E\u5F00\u3002` : `\u539F\u5C40\u672A\u89C1\u4EE3\u8868\u4F34\u4FA3\u7684${star}\u661F\uFF0C\u611F\u60C5\u8868\u8FBE\u504F\u542B\u84C4\uFF0C\u719F\u4E86\u624D\u653E\u5F00\u3002`
+    };
   }
   function evaluateWisdom(ctx) {
     const stems = ctx.stemTenGods;
@@ -12288,13 +12511,22 @@
     const monthGeneratesOutput = GENERATES[ctx.basis.pillars[1].branchElement] === STEM_ELEMENT[ctx.dayElement] ? false : GENERATES[ctx.dayElement] === ctx.basis.pillars[1].branchElement;
     const outputRooted = ctx.branchMainTenGods.some((g) => g === "\u98DF\u795E" || g === "\u4F24\u5B98");
     if (foodHurtStem && (monthGeneratesOutput || outputRooted || outputPct >= 28) && (outputPct + resPct >= 45 || outputPct >= 32)) {
-      return { level: "strong", summary: "\u98DF\u4F24\u900F\u5E72\u5F97\u6708\u4EE4\u6216\u6839\u6C14\u76F8\u52A9\uFF0C\u60F3\u6CD5\u8F6C\u6210\u4F5C\u54C1\u548C\u8868\u8FBE\u7684\u901F\u5EA6\u6BD4\u8F83\u5FEB\u3002" };
+      return {
+        level: "strong",
+        summary: monthGeneratesOutput || outputRooted ? "\u98DF\u4F24\u900F\u5E72\u5F97\u6708\u4EE4\u6216\u6839\u6C14\u76F8\u52A9\uFF0C\u60F3\u6CD5\u8F6C\u6210\u4F5C\u54C1\u548C\u8868\u8FBE\u7684\u901F\u5EA6\u6BD4\u8F83\u5FEB\u3002" : "\u98DF\u4F24\u900F\u5E72\u4E14\u5206\u91CF\u8F83\u8DB3\uFF0C\u60F3\u6CD5\u8F6C\u6210\u4F5C\u54C1\u548C\u8868\u8FBE\u7684\u901F\u5EA6\u6BD4\u8F83\u5FEB\u3002"
+      };
     }
     if (resPct >= 30 && outputPct <= 18) {
-      return { level: "steady", summary: "\u5370\u661F\u6709\u529B\u800C\u98DF\u4F24\u85CF\u652F\uFF0C\u64C5\u957F\u5438\u6536\u94BB\u7814\uFF0C\u5BF9\u5916\u8F93\u51FA\u9700\u8981\u63A8\u4E00\u628A\u3002" };
+      return {
+        level: "steady",
+        summary: hasHiddenTenGod(ctx, OUTPUT_GODS) ? "\u5370\u661F\u6709\u529B\u800C\u98DF\u4F24\u85CF\u652F\uFF0C\u64C5\u957F\u5438\u6536\u94BB\u7814\uFF0C\u5BF9\u5916\u8F93\u51FA\u9700\u8981\u63A8\u4E00\u628A\u3002" : "\u5370\u661F\u6709\u529B\u800C\u98DF\u4F24\u504F\u5F31\uFF0C\u64C5\u957F\u5438\u6536\u94BB\u7814\uFF0C\u5BF9\u5916\u8F93\u51FA\u9700\u8981\u63A8\u4E00\u628A\u3002"
+      };
     }
     if (foodHurtStem || outputPct >= 25 || resourceStem) {
-      return { level: "steady", summary: foodHurtStem && resourceStem ? "\u98DF\u4F24\u4E0E\u5370\u661F\u540C\u900F\u5929\u5E72\uFF0C\u65E2\u80FD\u5438\u6536\u53C8\u80FD\u8868\u8FBE\uFF0C\u6CE8\u610F\u522B\u4E92\u76F8\u6253\u65AD\u3002" : "\u98DF\u4F24\u4E0E\u5370\u661F\u5404\u6709\u843D\u70B9\uFF0C\u7075\u611F\u548C\u79EF\u7D2F\u90FD\u5728\uFF0C\u5C5E\u4E8E\u6162\u70ED\u578B\u8F93\u51FA\u3002" };
+      const hasOutput = foodHurtStem || hasHiddenTenGod(ctx, OUTPUT_GODS);
+      const hasResource = resourceStem || hasHiddenTenGod(ctx, RESOURCE_GODS);
+      const summary = foodHurtStem && resourceStem ? "\u98DF\u4F24\u4E0E\u5370\u661F\u540C\u900F\u5929\u5E72\uFF0C\u65E2\u80FD\u5438\u6536\u53C8\u80FD\u8868\u8FBE\uFF0C\u6CE8\u610F\u522B\u4E92\u76F8\u6253\u65AD\u3002" : !hasResource ? "\u5C40\u4E2D\u6709\u98DF\u4F24\u800C\u672A\u89C1\u5370\u661F\uFF0C\u7075\u611F\u6765\u5F97\u5FEB\uFF0C\u8BB0\u4E0B\u6765\u624D\u597D\u6C89\u6DC0\u3002" : !hasOutput ? "\u5C40\u4E2D\u6709\u5370\u661F\u800C\u672A\u89C1\u98DF\u4F24\uFF0C\u79EF\u7D2F\u624E\u5B9E\uFF0C\u8868\u8FBE\u4E0A\u9700\u8981\u591A\u7EC3\u4E00\u7EC3\u3002" : "\u98DF\u4F24\u4E0E\u5370\u661F\u5404\u6709\u843D\u70B9\uFF0C\u7075\u611F\u548C\u79EF\u7D2F\u90FD\u5728\uFF0C\u5C5E\u4E8E\u6162\u70ED\u578B\u8F93\u51FA\u3002";
+      return { level: "steady", summary };
     }
     return { level: "steady", summary: "\u98DF\u4F24\u5370\u661F\u672A\u900F\u5929\u5E72\uFF0C\u60F3\u6CD5\u66F4\u591A\u7559\u5728\u5FC3\u91CC\uFF0C\u501F\u5199\u4F5C\u6216\u590D\u76D8\u80FD\u7EC3\u51FA\u6765\u3002" };
   }
@@ -12487,7 +12719,7 @@
         items.push({ label, tooltip: `\u6708\u4EE4\u6216\u900F\u5E72\u4EE5${short}\u4E3A\u4E3B\u5BFC\uFF0C\u8FD9\u4E00\u683C\u4EE3\u8868\u4F60\u505A\u4E8B\u65F6\u6700\u7A33\u5B9A\u7684\u60EF\u6027\u503E\u5411\u3002` });
       }
     }
-    for (const r of natalRelations(ctx)) {
+    for (const r of mergeRelations(natalRelations(ctx))) {
       if (items.length >= 4) break;
       if (r.type === "\u4E09\u5408") {
         items.push({ label: "\u5730\u652F\u4E09\u5408", tooltip: `${r.text}\uFF0C${r.branches.join("\u3001")}\u4E09\u652F\u6210\u5C40\uFF0C\u540C\u7C7B\u529B\u91CF\u5728\u76D8\u91CC\u805A\u5F97\u66F4\u96C6\u4E2D\u3002` });
@@ -20675,7 +20907,7 @@
     \u620C: ["\u620A", "\u8F9B", "\u4E01"],
     \u4EA5: ["\u58EC", "\u7532"]
   };
-  var BRANCH_CLASH = {
+  var BRANCH_CLASH2 = {
     \u5B50: "\u5348",
     \u5348: "\u5B50",
     \u4E11: "\u672A",
@@ -20689,7 +20921,7 @@
     \u5DF3: "\u4EA5",
     \u4EA5: "\u5DF3"
   };
-  var BRANCH_COMBINE = {
+  var BRANCH_COMBINE2 = {
     \u5B50: "\u4E11",
     \u4E11: "\u5B50",
     \u5BC5: "\u4EA5",
@@ -20741,10 +20973,10 @@
     const notes = [];
     for (const pillar of basis.pillars) {
       const domain = (_a = PILLAR_DOMAIN[pillar.label]) != null ? _a : pillar.label;
-      if (BRANCH_CLASH[decadeBranch] === pillar.branch) {
+      if (BRANCH_CLASH2[decadeBranch] === pillar.branch) {
         notes.push(`${domain}\u8D77\u4F0F\u4F1A\u66F4\u660E\u663E`);
       }
-      if (BRANCH_COMBINE[decadeBranch] === pillar.branch) {
+      if (BRANCH_COMBINE2[decadeBranch] === pillar.branch) {
         notes.push(`${domain}\u6613\u6709\u5408\u4F5C\u5951\u673A`);
       }
       if (decadeStem && decadeStem !== pillar.stem && pillar.label !== "\u65E5\u67F1") {
@@ -20982,10 +21214,14 @@
       timeline: annualCycles.map((item) => ({
         year: item.year,
         title: `${item.yearCycle}\u5E74 \xB7 \u8FD0\u52BF\u89E3\u8BFB`,
-        summary: `\u5F53\u524D\u5904\u4E8E${item.decadeFortune}\u5927\u8FD0\uFF0C\u53EF\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u4E0E\u5C81\u8FD0\u5173\u7CFB\u67E5\u770B\u8BE6\u7EC6\u89E3\u8BFB\u3002`,
+        summary: item.decadeFortune ? `\u5F53\u524D\u5904\u4E8E${item.decadeFortune}\u5927\u8FD0\uFF0C\u53EF\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u4E0E\u5C81\u8FD0\u5173\u7CFB\u67E5\u770B\u8BE6\u7EC6\u89E3\u8BFB\u3002` : `\u5C1A\u672A\u8D77\u8FD0\uFF0C\u53EF\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u67E5\u770B\u8BE6\u7EC6\u89E3\u8BFB\u3002`,
         detail: {
-          opportunities: [`\u7ED3\u5408 ${item.decadeFortune} \u5927\u8FD0\u89C2\u5BDF\u5E74\u5EA6\u653E\u5927\u673A\u4F1A`],
-          risks: [`\u6CE8\u610F ${item.annualFortune} \u5BF9\u8282\u594F\u4E0E\u538B\u529B\u611F\u7684\u7275\u5F15`],
+          opportunities: [
+            item.decadeFortune ? `\u7ED3\u5408 ${item.decadeFortune} \u5927\u8FD0\u89C2\u5BDF\u5E74\u5EA6\u653E\u5927\u673A\u4F1A` : `\u7ED3\u5408\u6D41\u5E74 ${item.yearCycle} \u89C2\u5BDF\u5E74\u5EA6\u673A\u4F1A`
+          ],
+          risks: [
+            item.decadeFortune ? `\u6CE8\u610F ${item.decadeFortune} \u5927\u8FD0\u4E0E\u6D41\u5E74 ${item.yearCycle} \u4E92\u52A8\u4E0B\u7684\u8282\u594F\u538B\u529B` : "\u5C1A\u672A\u8D77\u8FD0\uFF0C\u6CE8\u610F\u6D41\u5E74\u53D8\u52A8\u5BF9\u65E5\u5E38\u8282\u594F\u7684\u5F71\u54CD"
+          ],
           actions: ["\u7B49\u5F85\u5B8C\u6574\u6D41\u5E74\u53D9\u4E8B\u751F\u6210\u540E\u67E5\u770B\u5177\u4F53\u5EFA\u8BAE"]
         }
       }))
@@ -21164,7 +21400,7 @@
         year,
         yearCycle,
         age: year - solarTime.getYear() + 1,
-        decadeFortune: decade.getName(),
+        decadeFortune: decade ? decade.getName() : "",
         annualFortune: fortune.getName()
       };
     });
@@ -21177,7 +21413,7 @@
       }
       decade = decade.next(1);
     }
-    return childLimit.getStartDecadeFortune();
+    return null;
   }
   function calculateEquationOfTime(year, month, day) {
     const dayOfYear = getDayOfYear(year, month, day);
@@ -22850,13 +23086,13 @@
       result.secondaryTags = tags;
     return result;
   }
-  var SAN_HE = [
+  var SAN_HE2 = [
     ["yin", "wu_dz", "xu", "fire"],
     ["si", "you", "chou", "metal"],
     ["hai", "mao", "wei", "wood"],
     ["shen", "zi", "chen", "water"]
   ];
-  var SAN_HUI = [
+  var SAN_HUI2 = [
     ["yin", "mao", "chen", "wood"],
     ["si", "wu_dz", "wei", "fire"],
     ["shen", "you", "xu", "metal"],
@@ -22864,11 +23100,11 @@
   ];
   function detectFormationOf(branches, targetWX) {
     const set = new Set(branches);
-    for (const [a, b, c, wx] of SAN_HE) {
+    for (const [a, b, c, wx] of SAN_HE2) {
       if (wx === targetWX && set.has(a) && set.has(b) && set.has(c))
         return `\u4E09\u5408${chineseOf3(wx)}\u5C40`;
     }
-    for (const [a, b, c, wx] of SAN_HUI) {
+    for (const [a, b, c, wx] of SAN_HUI2) {
       if (wx === targetWX && set.has(a) && set.has(b) && set.has(c))
         return `\u4E09\u4F1A${chineseOf3(wx)}\u65B9`;
     }
@@ -22912,11 +23148,11 @@
   }
   function branchAbsorbedElement(b, branches) {
     const set = new Set(branches);
-    for (const [x, y, z, wx] of SAN_HE) {
+    for (const [x, y, z, wx] of SAN_HE2) {
       if ((b === x || b === y || b === z) && set.has(x) && set.has(y) && set.has(z))
         return wx;
     }
-    for (const [x, y, z, wx] of SAN_HUI) {
+    for (const [x, y, z, wx] of SAN_HUI2) {
       if ((b === x || b === y || b === z) && set.has(x) && set.has(y) && set.has(z))
         return wx;
     }
@@ -24443,201 +24679,6 @@
     return out;
   }
 
-  // packages/shared/src/bazi-analysis/relations.ts
-  var STEM_ORDER = ["\u7532", "\u4E59", "\u4E19", "\u4E01", "\u620A", "\u5DF1", "\u5E9A", "\u8F9B", "\u58EC", "\u7678"];
-  function ORDERED_STEM(a, b) {
-    return STEM_ORDER.indexOf(a) <= STEM_ORDER.indexOf(b) ? [a, b] : [b, a];
-  }
-  var STEM_COMBINE = /* @__PURE__ */ new Set(["\u7532\u5DF1", "\u5DF1\u7532", "\u4E59\u5E9A", "\u5E9A\u4E59", "\u4E19\u8F9B", "\u8F9B\u4E19", "\u4E01\u58EC", "\u58EC\u4E01", "\u620A\u7678", "\u7678\u620A"]);
-  var BRANCH_COMBINE2 = /* @__PURE__ */ new Set(["\u5B50\u4E11", "\u4E11\u5B50", "\u5BC5\u4EA5", "\u4EA5\u5BC5", "\u536F\u620C", "\u620C\u536F", "\u8FB0\u9149", "\u9149\u8FB0", "\u5DF3\u7533", "\u7533\u5DF3", "\u5348\u672A", "\u672A\u5348"]);
-  var BRANCH_CLASH2 = /* @__PURE__ */ new Set(["\u5B50\u5348", "\u5348\u5B50", "\u4E11\u672A", "\u672A\u4E11", "\u5BC5\u7533", "\u7533\u5BC5", "\u536F\u9149", "\u9149\u536F", "\u8FB0\u620C", "\u620C\u8FB0", "\u5DF3\u4EA5", "\u4EA5\u5DF3"]);
-  var BRANCH_HARM = /* @__PURE__ */ new Set(["\u5B50\u672A", "\u672A\u5B50", "\u4E11\u5348", "\u5348\u4E11", "\u5BC5\u5DF3", "\u5DF3\u5BC5", "\u536F\u8FB0", "\u8FB0\u536F", "\u7533\u4EA5", "\u4EA5\u7533", "\u9149\u620C", "\u620C\u9149"]);
-  var BRANCH_BREAK = /* @__PURE__ */ new Set(["\u5B50\u9149", "\u9149\u5B50", "\u4E11\u8FB0", "\u8FB0\u4E11", "\u5BC5\u4EA5", "\u4EA5\u5BC5", "\u536F\u5348", "\u5348\u536F", "\u5DF3\u7533", "\u7533\u5DF3", "\u672A\u620C", "\u620C\u672A"]);
-  var SAN_HE2 = [
-    ["\u7533", "\u5B50", "\u8FB0", "\u6C34"],
-    ["\u5BC5", "\u5348", "\u620C", "\u706B"],
-    ["\u5DF3", "\u9149", "\u4E11", "\u91D1"],
-    ["\u4EA5", "\u536F", "\u672A", "\u6728"]
-  ];
-  var SAN_HUI2 = [
-    ["\u5BC5", "\u536F", "\u8FB0", "\u6728"],
-    ["\u5DF3", "\u5348", "\u672A", "\u706B"],
-    ["\u7533", "\u9149", "\u620C", "\u91D1"],
-    ["\u4EA5", "\u5B50", "\u4E11", "\u6C34"]
-  ];
-  var XING_GROUPS = [
-    ["\u5BC5", "\u5DF3", "\u7533"],
-    ["\u4E11", "\u620C", "\u672A"]
-  ];
-  function key2(a, b) {
-    return a + b;
-  }
-  function isXingPair(a, b) {
-    if (a === "\u5B50" && b === "\u536F" || a === "\u536F" && b === "\u5B50") return true;
-    if (a === b) return false;
-    return XING_GROUPS.some((g) => g.includes(a) && g.includes(b));
-  }
-  function isZiXing(a, b) {
-    return a === b && (a === "\u8FB0" || a === "\u5348" || a === "\u9149" || a === "\u4EA5");
-  }
-  function scopeOf(positions) {
-    const hasDecade = positions.includes("\u5927\u8FD0");
-    const hasAnnual = positions.includes("\u6D41\u5E74");
-    if (hasDecade && hasAnnual) return "\u6D41\u5E74\u5927\u8FD0";
-    if (hasDecade) return "\u5927\u8FD0";
-    if (hasAnnual) return "\u6D41\u5E74";
-    return "\u539F\u5C40";
-  }
-  function computeGanZhiRelations(input) {
-    const slots = [];
-    if (input.natal) {
-      slots.push(
-        { position: "\u5E74", ...input.natal.year },
-        { position: "\u6708", ...input.natal.month },
-        { position: "\u65E5", ...input.natal.day },
-        { position: "\u65F6", ...input.natal.hour }
-      );
-    }
-    if (input.decade) slots.push({ position: "\u5927\u8FD0", ...input.decade });
-    if (input.annual) slots.push({ position: "\u6D41\u5E74", ...input.annual });
-    const results = [];
-    const seen = /* @__PURE__ */ new Set();
-    const dedupKey = (type, scope, items) => `${type}|${scope}|${[...items].sort().join("")}`;
-    const tripleXingSlots = /* @__PURE__ */ new Set();
-    for (let i = 0; i < slots.length; i += 1) {
-      for (let j = i + 1; j < slots.length; j += 1) {
-        for (let k = j + 1; k < slots.length; k += 1) {
-          const branches = [slots[i].branch, slots[j].branch, slots[k].branch];
-          if (new Set(branches).size !== 3) continue;
-          if (XING_GROUPS.some((g) => g.every((b) => branches.includes(b)))) {
-            for (const a of [i, j, k]) {
-              for (const b of [i, j, k]) {
-                if (a !== b) tripleXingSlots.add(`${a}-${b}`);
-              }
-            }
-          }
-        }
-      }
-    }
-    const pushRelation = (rel, dedupItems) => {
-      const k = dedupKey(rel.type, rel.scope, dedupItems);
-      if (seen.has(k)) return;
-      seen.add(k);
-      results.push(rel);
-    };
-    for (let i = 0; i < slots.length; i += 1) {
-      for (let j = i + 1; j < slots.length; j += 1) {
-        const a = slots[i];
-        const b = slots[j];
-        const positions = [a.position, b.position];
-        const scope = scopeOf(positions);
-        if (STEM_COMBINE.has(key2(a.stem, b.stem))) {
-          pushRelation(
-            {
-              type: "\u4E94\u5408",
-              scope,
-              stems: [a.stem, b.stem],
-              branches: [],
-              positions,
-              text: `${ORDERED_STEM(a.stem, b.stem)[0]}${ORDERED_STEM(a.stem, b.stem)[1]}\u76F8\u5408`
-            },
-            [a.stem, b.stem]
-          );
-        }
-        const bk = key2(a.branch, b.branch);
-        if (BRANCH_COMBINE2.has(bk)) {
-          pushRelation(
-            { type: "\u516D\u5408", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5408` },
-            [a.branch, b.branch]
-          );
-        }
-        if (BRANCH_CLASH2.has(bk)) {
-          pushRelation(
-            { type: "\u516D\u51B2", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u51B2` },
-            [a.branch, b.branch]
-          );
-        }
-        if (BRANCH_HARM.has(bk)) {
-          pushRelation(
-            { type: "\u516D\u5BB3", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5BB3` },
-            [a.branch, b.branch]
-          );
-        }
-        if (BRANCH_BREAK.has(bk)) {
-          pushRelation(
-            { type: "\u76F8\u7834", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u7834` },
-            [a.branch, b.branch]
-          );
-        }
-        if (isZiXing(a.branch, b.branch)) {
-          pushRelation(
-            { type: "\u81EA\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u81EA\u5211` },
-            [a.branch, b.branch]
-          );
-        } else if (isXingPair(a.branch, b.branch) && !tripleXingSlots.has(`${i}-${j}`)) {
-          pushRelation(
-            { type: "\u76F8\u5211", scope, stems: [], branches: [a.branch, b.branch], positions, text: `${a.branch}${b.branch}\u76F8\u5211` },
-            [a.branch, b.branch]
-          );
-        }
-      }
-    }
-    for (let i = 0; i < slots.length; i += 1) {
-      for (let j = i + 1; j < slots.length; j += 1) {
-        for (let k = j + 1; k < slots.length; k += 1) {
-          const trio = [slots[i], slots[j], slots[k]];
-          const positions = trio.map((s) => s.position);
-          const scope = scopeOf(positions);
-          const branches = trio.map((s) => s.branch);
-          if (new Set(branches).size !== 3) continue;
-          const he = SAN_HE2.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
-          if (he) {
-            pushRelation(
-              {
-                type: "\u4E09\u5408",
-                scope,
-                stems: [],
-                branches: [he[0], he[1], he[2]],
-                positions,
-                text: `${he[0]}${he[1]}${he[2]}\u4E09\u5408${he[3]}\u5C40`
-              },
-              [he[0], he[1], he[2]]
-            );
-          }
-          const hui = SAN_HUI2.find(([x, y, z]) => branches.includes(x) && branches.includes(y) && branches.includes(z));
-          if (hui) {
-            pushRelation(
-              {
-                type: "\u4E09\u4F1A",
-                scope,
-                stems: [],
-                branches: [hui[0], hui[1], hui[2]],
-                positions,
-                text: `${hui[0]}${hui[1]}${hui[2]}\u4E09\u4F1A${hui[3]}\u65B9`
-              },
-              [hui[0], hui[1], hui[2]]
-            );
-          }
-          const xing = XING_GROUPS.find((g) => g.every((b) => branches.includes(b)));
-          if (xing) {
-            pushRelation(
-              {
-                type: "\u4E09\u5211",
-                scope,
-                stems: [],
-                branches: [...xing],
-                positions,
-                text: `${xing.join("")}\u4E09\u5211`
-              },
-              [...xing]
-            );
-          }
-        }
-      }
-    }
-    return results;
-  }
-
   // packages/shared/src/bazi-analysis/index.ts
   function analyzeBaziChart(basis) {
     if (!basis.pillars || basis.pillars.length < 4) {
@@ -25465,7 +25506,7 @@
           phaseSentence = `${luckLabel}\u5927\u8FD0\u8D70\u5230\u540E\u534A\u6BB5\u6536\u53E3\u671F\uFF0C\u91CD\u5FC3\u504F\u5411\u5DE9\u56FA\u53E3\u7891\u548C\u6E05\u7406\u4F4E\u6548\u65E7\u644A\u5B50\u3002`;
           break;
         default:
-          phaseSentence = `\u4F60\u5904\u5728${luckLabel}\u5927\u8FD0\u7684\u4E2D\u6BB5\u63A8\u8FDB\u671F\uFF0C\u4E3B\u9898\u8BB2\u7A76\u6301\u7EED\u6DF1\u8015\u4E0E\u7A33\u6B65\u5151\u73B0\u3002`;
+          phaseSentence = decadeName ? `\u4F60\u5904\u5728${luckLabel}\u5927\u8FD0\u7684\u4E2D\u6BB5\u63A8\u8FDB\u671F\uFF0C\u4E3B\u9898\u8BB2\u7A76\u6301\u7EED\u6DF1\u8015\u4E0E\u7A33\u6B65\u5151\u73B0\u3002` : "\u8FD9\u4E00\u5E74\u5DF2\u8D85\u51FA\u672C\u76D8\u6240\u5217\u7684\u516D\u6B65\u5927\u8FD0\uFF0C\u4EE5\u4E0B\u53EA\u6309\u5F53\u5E74\u4E3B\u9898\u6765\u770B\u3002";
           break;
       }
       const seed = `y|${year}|${cycleName}|${daySeed(ctx)}`;
@@ -26161,7 +26202,7 @@
     return {
       ok: true,
       discipline,
-      engineVersion: "0.1.0+7ad833eb0160",
+      engineVersion: "0.1.0+7b733d9399e2",
       // 2：payload 带界面要显示的现算内容（校正后的出生时间等），历史回看不重算
       schemaVersion: 2,
       elapsedMs: Date.now() - startedAt,
