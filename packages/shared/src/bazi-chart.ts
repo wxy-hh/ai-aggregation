@@ -453,7 +453,7 @@ export function buildBaziPromptPayload(basis: BaziChartBasis): BaziPromptPayload
       topTenGods: basis.tenGodStats.slice(0, 6).map((item) => `${item.label}${item.value}`),
       startFortune: {
         forward: basis.childLimit.forward,
-        startAge: basis.childLimit.startAge,
+        startAge: basis.decadeFortunes[0]?.startAge ?? basis.childLimit.startAge,
         duration: basis.childLimit.duration,
       },
       annualCycles: basis.annualCycles,
@@ -500,10 +500,20 @@ function buildReportSeed(
     timeline: annualCycles.map((item) => ({
       year: item.year,
       title: `${item.yearCycle}年 · 运势解读`,
-      summary: `当前处于${item.decadeFortune}大运，可结合流年 ${item.yearCycle} 与岁运关系查看详细解读。`,
+      summary: item.decadeFortune
+        ? `当前处于${item.decadeFortune}大运，可结合流年 ${item.yearCycle} 与岁运关系查看详细解读。`
+        : `尚未起运，可结合流年 ${item.yearCycle} 查看详细解读。`,
       detail: {
-        opportunities: [`结合 ${item.decadeFortune} 大运观察年度放大机会`],
-        risks: [`注意 ${item.annualFortune} 对节奏与压力感的牵引`],
+        opportunities: [
+          item.decadeFortune
+            ? `结合 ${item.decadeFortune} 大运观察年度放大机会`
+            : `结合流年 ${item.yearCycle} 观察年度机会`,
+        ],
+        risks: [
+          item.decadeFortune
+            ? `注意 ${item.decadeFortune} 大运与流年 ${item.yearCycle} 互动下的节奏压力`
+            : '尚未起运，注意流年变动对日常节奏的影响',
+        ],
         actions: ['等待完整流年叙事生成后查看具体建议'],
       },
     })),
@@ -732,7 +742,7 @@ function buildAnnualCycles(
       year,
       yearCycle,
       age: year - solarTime.getYear() + 1,
-      decadeFortune: decade.getName(),
+      decadeFortune: decade ? decade.getName() : '',
       annualFortune: fortune.getName(),
     };
   });
@@ -749,7 +759,8 @@ function findDecadeFortuneForYear(childLimit: any, year: number) {
     }
     decade = decade.next(1);
   }
-  return childLimit.getStartDecadeFortune();
+  // 尚未起运的年份不属于任何一步大运
+  return null;
 }
 
 /**

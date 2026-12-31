@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeBaziChart, type BaziChartInput } from '../bazi-chart';
+import { buildBaziPromptPayload, computeBaziChart, type BaziChartInput } from '../bazi-chart';
 
 /**
  * 节气时间基准边界命例（ADR-0093 工单 02）：
@@ -358,5 +358,46 @@ describe('computeBaziChart 节气时间基准与时间链（US-1 / US-2）', () 
     expect(resolved.hour).toBe(20);
     expect(resolved.minute).toBe(17);
     expect(resolved.standard).toEqual({ year: 2000, month: 2, day: 4, hour: 20, minute: 45 });
+  });
+});
+
+describe('尚未起运的流年不回填第一步大运', () => {
+  const born = (year: number) =>
+    computeBaziChart(
+      inputOf({ input: { birthDate: { year, month: 6, day: 15 }, birthTime: { hour: '12', minute: '00' }, location: { name: '' } } } as Case),
+      { referenceYear: 2026 },
+    );
+
+  it('早于首运的年份大运为空，交运当年起才填首运', () => {
+    const basis = born(2025);
+    expect(basis.decadeFortunes[0].startYear).toBe(2028);
+    expect(basis.annualCycles.map((c) => c.decadeFortune)).toEqual(['', '', basis.decadeFortunes[0].name]);
+    expect(basis.reportSeed.timeline[0].summary).toContain('尚未起运');
+    expect(basis.reportSeed.timeline[0].summary).not.toContain('大运');
+    expect(basis.reportSeed.timeline[0].detail.opportunities[0]).not.toContain('大运');
+    expect(basis.reportSeed.timeline[2].summary).toContain(`当前处于${basis.decadeFortunes[0].name}大运`);
+  });
+});
+
+describe('buildReportSeed 与 litePromptPayload 不使用错误起运口径', () => {
+  it('未起运年份的 risks 不拿小运字段牵引大运压力，提示流年主题', () => {
+    const basis = computeBaziChart(
+      inputOf({ input: { birthDate: { year: 2025, month: 6, day: 15 }, birthTime: { hour: '12', minute: '00' }, location: { name: '' } } } as Case),
+      { referenceYear: 2026 },
+    );
+    expect(basis.annualCycles[0].decadeFortune).toBe('');
+    expect(basis.reportSeed.timeline[0].detail.risks[0]).not.toBe(`注意 ${basis.annualCycles[0].annualFortune} 对节奏与压力感的牵引`);
+    expect(basis.reportSeed.timeline[0].detail.risks[0]).toContain('尚未起运');
+  });
+
+  it('litePromptPayload.startFortune.startAge 与首步大运虚岁一致（1990 男为 8 而非 childLimit 的 1）', () => {
+    const basis = computeBaziChart(
+      inputOf({ input: { birthDate: { year: 1990, month: 6, day: 15 }, birthTime: { hour: '12', minute: '00' }, location: { name: '' } } } as Case),
+      { referenceYear: 2026 },
+    );
+    expect(basis.childLimit.startAge).toBe(1);
+    expect(basis.decadeFortunes[0].startAge).toBe(8);
+    const lite = buildBaziPromptPayload(basis).litePromptPayload as { startFortune: { startAge: number } };
+    expect(lite.startFortune.startAge).toBe(8);
   });
 });

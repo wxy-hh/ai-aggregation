@@ -1,10 +1,11 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AICoPilotDrawer } from './ai-copilot-drawer';
 import { clearCopilotMemory } from '@/lib/destiny/bazi-copilot-memory';
 import type { DestinyReport } from '../types';
+import { authFetch } from '@/lib/api/client';
 
 vi.mock('@/lib/api/client', () => ({ authFetch: vi.fn() }));
 
@@ -109,4 +110,29 @@ it('contextBadges 为空（无性别与干支）但 summary 非空时，顶栏 c
   const brief = screen.getByTestId('copilot-brief-summary');
   expect(brief.textContent?.length).toBeGreaterThan(0);
   expect(brief.textContent).toContain('已结合当前报告');
+});
+
+describe('八字快捷追问的年份取报告首个流年', () => {
+  beforeEach(() => {
+    clearCopilotMemory();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-01-15T12:00:00+08:00'));
+    vi.mocked(authFetch).mockReset();
+    vi.mocked(authFetch).mockResolvedValue(new Response('', { status: 500 }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    cleanup();
+  });
+
+  it('公历已进 2027、报告首个流年仍是 2026 时，按钮与发送内容都用 2026', async () => {
+    const rep = { ...report, timeline: [{ year: 2026 }] } as unknown as DestinyReport;
+    render(<AICoPilotDrawer open onOpenChange={vi.fn()} report={rep} />);
+    expect(screen.queryByRole('button', { name: '2027年事业' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '2026年事业' }));
+    await waitFor(() => expect(authFetch).toHaveBeenCalled());
+    const body = JSON.parse(String(vi.mocked(authFetch).mock.calls[0][1]?.body));
+    expect(body.focusYear).toBe(2026);
+    expect(body.question).toContain('该年所在的大运');
+  });
 });

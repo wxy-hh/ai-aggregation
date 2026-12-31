@@ -425,3 +425,24 @@ describe('fortune-corpus 精确变异击杀（在 tests[0] 内断言）', () => 
     expect(luckTenGods('甲', '乙子').stemTenGod).toBe('劫财');
   });
 });
+
+describe('超出六步大运的流年不写阶段', () => {
+  const summaries = (year: number) => {
+    const basis = computeBaziChart(makeChartInput(year, 6, 15, 12, 'male'), { referenceYear: 2026 });
+    return composeFortuneSections(buildContextFor(basis, 2026)).timeline.map((t) => t.summary);
+  };
+
+  it('六步走完后流年摘要不出现「中段」，仍在字数区间内', () => {
+    for (const summary of summaries(1956)) {
+      expect(summary).not.toContain('中段');
+      expect(summary.length).toBeGreaterThanOrEqual(45);
+      expect(summary.length).toBeLessThanOrEqual(75);
+    }
+  });
+
+  it('仍在六步之内的中段年份照常写「中段」', () => {
+    const basis = computeBaziChart(makeChartInput(1990, 6, 15, 12, 'male'), { referenceYear: 2026 });
+    const midYear = basis.decadeFortunes[3].startYear + 4;
+    expect(composeFortuneSections(buildContextFor(basis, midYear)).timeline[0].summary).toContain('中段');
+  });
+});

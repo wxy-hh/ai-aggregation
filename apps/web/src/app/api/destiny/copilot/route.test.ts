@@ -188,3 +188,30 @@ describe('八字追问接口（服务端重算盘面、历史、配额，US-7/US
   });
 
 });
+
+describe('八字追问：问别的年份时不锁定当前大运', () => {
+  beforeEach(() => {
+    state.lastMessages = [];
+    state.reserve.mockImplementation(() =>
+      createFakeQuotaSession({ inputUnits: 500, outputLimit: 2048, finalize: state.finalize, release: state.release })
+    );
+    state.finalize.mockResolvedValue({ settled: true, settledUnits: 110 });
+  });
+
+  async function lastUserMessage(extra: Record<string, unknown>) {
+    await readEvents(await POST(makeReq({ discipline: 'bazi', ...birth, question: '2030 年呢？', ...extra })));
+    return state.lastMessages[state.lastMessages.length - 1].content;
+  }
+
+  it('聚焦大运时默认围绕该步，并允许按其他年份所在大运回答', async () => {
+    const content = await lastUserMessage({ focusDecadeName: '庚申' });
+    expect(content).toContain('默认围绕这一步；用户问到其他年份时，按那一年所在的大运回答');
+    expect(content).not.toContain('不要泛泛讨论其他步大运');
+  });
+
+  it('聚焦年份不在三年流年内时，按该年所在的大运展开', async () => {
+    const content = await lastUserMessage({ focusYear: 2040 });
+    expect(content).toContain('【本轮聚焦流年：2040年】请结合本命盘与该年所在的大运');
+    expect(content).not.toContain('当前大运');
+  });
+});

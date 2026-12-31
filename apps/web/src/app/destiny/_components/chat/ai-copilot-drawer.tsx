@@ -22,7 +22,7 @@ import {
 function buildQuickAsks(year: number) {
   return [
     { key: 'overview', label: '性格底色', question: '结合我的四柱和身强弱，我的性格里最核心的优势和容易卡住自己的地方是什么？' },
-    { key: 'career', label: `${year}年事业`, question: `结合本命盘与当前大运，${year}年我的事业和工作重点适合怎么安排？` },
+    { key: 'career', label: `${year}年事业`, question: `结合本命盘与该年所在的大运，${year}年我的事业和工作重点适合怎么安排？`, focus: { year } },
     { key: 'love', label: '感情相处', question: '结合我的日支与十神特点，我在亲密关系里容易怎样相处，可以多做哪些具体的事？' },
     { key: 'wealth', label: '收支规划', question: '结合我的财星与比劫特点，我在日常收支、储蓄和人情开销上要注意什么？' },
     { key: 'health', label: '作息精力', question: '结合我的五行偏性与身强弱，我平时怎样安排作息和节奏更容易保持精力？' },
@@ -86,12 +86,14 @@ export function AICoPilotDrawer({
     [compatConfig, report]
   );
   const compatRelationType = compatConfig?.relationType;
-  const quickAsks = useMemo(
+  // 年份跟随报告的首个流年（农历年），公历跨年后与报告仍一致
+  const reportYear = report?.timeline?.[0]?.year;
+  const quickAsks = useMemo<Array<{ key: string; label: string; question: string; focus?: QueuedQuestion['focus'] }>>(
     () =>
       compatRelationType
         ? buildCompatQuickAsks(compatRelationType)
-        : buildQuickAsks(new Date().getFullYear()),
-    [compatRelationType]
+        : buildQuickAsks(typeof reportYear === 'number' ? reportYear : new Date().getFullYear()),
+    [compatRelationType, reportYear]
   );
 
   const contextBadges = useMemo(() => {
@@ -152,6 +154,7 @@ export function AICoPilotDrawer({
                 setLocalQueuedQuestion({
                   id: Date.now() + idx,
                   text: item.question,
+                  focus: item.focus,
                 })
               }
               className={cn(

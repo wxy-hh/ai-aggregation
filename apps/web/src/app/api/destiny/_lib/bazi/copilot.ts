@@ -158,7 +158,7 @@ function buildBaziCopilotMessages(args: {
       focusBlocks.push(
         `【本轮聚焦大运：${d.name}（${d.startAge}-${d.endAge}岁，${d.startYear}-${d.endYear}年）】天干十神参考${computeStemTenGod(basis.dayMaster.stem, d.name[0]) || '未知'}。` +
           (ins ? `本地断语参考：总述「${ins.summary}」；前五年「${ins.stemPhase}」；后五年「${ins.branchPhase}」。` : '') +
-          '请围绕这一步大运的主题展开，不要泛泛讨论其他步大运，也不要下顺逆结论。'
+          '默认围绕这一步；用户问到其他年份时，按那一年所在的大运回答。不要下顺逆结论。'
       );
     }
   }
@@ -167,7 +167,7 @@ function buildBaziCopilotMessages(args: {
     focusBlocks.push(
       t
         ? `【本轮聚焦流年：${args.focusYear}年】${t.title}。本地流年参考：${t.summary}（机会：${t.detail.opportunities.join('、')}；需留意：${t.detail.risks.join('、')}；可做的事：${t.detail.actions.join('、')}）。请重点回答这一年。`
-        : `【本轮聚焦流年：${args.focusYear}年】请结合本命盘与当前大运，围绕 ${args.focusYear} 年的主题与可做的事展开（不下吉凶顺逆结论）。`
+        : `【本轮聚焦流年：${args.focusYear}年】请结合本命盘与该年所在的大运，围绕 ${args.focusYear} 年的主题与可做的事展开（不下吉凶顺逆结论）。`
     );
   }
   if (args.focusModule) {

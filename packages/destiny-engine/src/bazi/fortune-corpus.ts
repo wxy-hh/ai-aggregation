@@ -901,7 +901,10 @@ function buildTimeline(ctx: CorpusContext): FortuneCorpusSections['timeline'] {
         phaseSentence = `${luckLabel}大运走到后半段收口期，重心偏向巩固口碑和清理低效旧摊子。`;
         break;
       default:
-        phaseSentence = `你处在${luckLabel}大运的中段推进期，主题讲究持续深耕与稳步兑现。`;
+        // 没有大运名说明该年超出所列六步，不能再写所处阶段
+        phaseSentence = decadeName
+          ? `你处在${luckLabel}大运的中段推进期，主题讲究持续深耕与稳步兑现。`
+          : '这一年已超出本盘所列的六步大运，以下只按当年主题来看。';
         break;
     }
 

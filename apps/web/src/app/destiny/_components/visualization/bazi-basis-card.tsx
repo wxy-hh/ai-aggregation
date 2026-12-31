@@ -207,7 +207,7 @@ export function BaziBasisCard({
         <BasisSummaryCard
           label="日主与起运"
           value={`${baziBasis.dayMaster.stem}${elementLabel(baziBasis.dayMaster.element)}日主`}
-          detail={`${baziBasis.dayMaster.yinYang === 'yin' ? '阴' : '阳'} · ${baziBasis.childLimit.forward ? '顺排' : '逆排'}大运 · ${baziBasis.childLimit.startAge} 岁起运`}
+          detail={`${baziBasis.dayMaster.yinYang === 'yin' ? '阴' : '阳'} · ${baziBasis.childLimit.forward ? '顺排' : '逆排'}大运 · ${baziBasis.decadeFortunes[0]?.startAge} 岁起运`}
           accent="master"
         />
       </div>
@@ -306,7 +306,7 @@ export function BaziBasisCard({
               <BasisMetaCard
                 title="起运信息"
                 rows={[
-                  `${baziBasis.childLimit.forward ? '顺排大运' : '逆排大运'}，${baziBasis.childLimit.startAge} 岁起运`,
+                  `${baziBasis.childLimit.forward ? '顺排大运' : '逆排大运'}，${baziBasis.decadeFortunes[0]?.startAge} 岁起运`,
                   `${baziBasis.childLimit.endTime.text.slice(0, 10)} 起算 · 童限 ${baziBasis.childLimit.duration.years}年${baziBasis.childLimit.duration.months}月`,
                 ]}
               />
@@ -314,7 +314,7 @@ export function BaziBasisCard({
                 title="未来三年岁运"
                 rows={baziBasis.annualCycles.map(
                   (item) =>
-                    `${item.year} · ${item.yearCycle} · ${item.decadeFortune}大运 · 流年 ${item.annualFortune}`
+                    `${item.year} · 流年${item.yearCycle} · ${item.decadeFortune ? `${item.decadeFortune}大运` : '尚未起运'}`
                 )}
               />
             </div>

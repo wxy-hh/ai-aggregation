@@ -127,7 +127,7 @@ export function DestinyShell({
       openCopilot({
         queuedQuestion: {
           id: Date.now(),
-          text: `请结合本命盘与当前大运，讲一讲 ${year} 年的主题和安排建议。`,
+          text: `请结合本命盘与该年所在的大运，讲一讲 ${year} 年的主题和安排建议。`,
           focus: { year },
         },
       });

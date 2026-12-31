@@ -142,3 +142,14 @@ function act_onOpenChange(props: Record<string, unknown> | undefined, open: bool
   const fn = props?.onOpenChange as ((v: boolean) => void) | undefined;
   act(() => { fn?.(open); });
 }
+
+it('按年份追问时带 focus.year，问题指向该年所在的大运而非当前大运', () => {
+  render(<DestinyShell report={report} activeModule="bazi" onModuleChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: /2026/ }));
+  fireEvent.click(screen.getByRole('button', { name: '追问 2026 年' }));
+  const q = mockDrawerProps[mockDrawerProps.length - 1]?.queuedQuestion as { text: string; focus?: { year?: number } };
+  expect(q.focus?.year).toBe(2026);
+  expect(q.text).toContain('该年所在的大运');
+  expect(q.text).not.toContain('当前大运');
+  cleanup();
+});

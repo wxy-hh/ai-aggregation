@@ -57,16 +57,15 @@ export function DecadeFortuneCard({
       : `年干${yearStem}为阴，命主为${genderText}，符合阴男阳女逆排规则`;
   }, [childLimit.forward, yearStem, yearYang, genderText]);
 
+  // 全页起运年龄统一取首步大运的虚岁
+  const startAge = baziBasis.decadeFortunes[0]?.startAge;
+
   const startAgeReason = useMemo(() => {
-    const termName = childLimit.forward
-      ? baziBasis.solarTerms.next.name
-      : baziBasis.solarTerms.previous.name;
-    const termTime = childLimit.forward
-      ? baziBasis.solarTerms.next.solarTime.text
-      : baziBasis.solarTerms.previous.solarTime.text;
-    const direction = childLimit.forward ? '下一个' : '上一个';
-    return `从出生时刻到${direction}节气「${termName}」（${termTime}）的时长为 ${childLimit.duration.years}年${childLimit.duration.months}月${childLimit.duration.days}天，折算后命主 ${childLimit.startAge} 岁起运`;
-  }, [childLimit, baziBasis.solarTerms]);
+    const { years, months, days } = childLimit.duration;
+    const { year, month, day } = childLimit.endTime;
+    const date = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return `出生后 ${years} 年 ${months} 个月 ${days} 天交运（${date}），按虚岁算 ${startAge} 岁起运`;
+  }, [childLimit, startAge]);
 
   return (
     <GlassCard className={cn('p-3 sm:p-4', className)}>
@@ -158,7 +157,7 @@ export function DecadeFortuneCard({
           <p className="mt-2">
             <span className="font-bold text-slate-800 dark:text-slate-100">起运</span>：
             {directionReason}。{startAgeReason}
-            ，此后每十年进入下一步大运。
+            ，此后每十年进入下一步大运。表格年份按虚岁排，与交运日期可能相差一年。
           </p>
         </div>
       )}
@@ -296,7 +295,7 @@ export function DecadeFortuneCard({
           <span>
             {yearStem}
             {YANG_STEMS.has(yearStem) ? '阳' : '阴'}年{isMale ? '男' : '女'} ·{' '}
-            {childLimit.forward ? '顺排' : '逆排'} · {childLimit.startAge} 岁起运
+            {childLimit.forward ? '顺排' : '逆排'} · {startAge} 岁起运
           </span>
           <span>
             {activeIndex >= 0
@@ -312,7 +311,7 @@ export function DecadeFortuneCard({
 function AiExclusiveBadge({ className }: { className?: string }) {
   return (
     <span
-      title="可一键追问，AI 将只围绕该步大运作答"
+      title="可一键追问，AI 默认围绕该步大运作答"
       className={cn(
         'inline-flex items-center gap-0.5 rounded-full border border-[#5D7CFA]/20 bg-gradient-to-r from-[#4969E9]/[0.12] to-[#7B8FFF]/[0.12] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#5D7CFA] dark:border-[#9BADFF]/25 dark:from-[#4969E9]/20 dark:to-[#7B8FFF]/20 dark:text-[#9BADFF]',
         className
