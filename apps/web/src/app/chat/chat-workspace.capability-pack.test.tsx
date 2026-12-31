@@ -64,6 +64,7 @@ describe('ChatWorkspace 场景能力包空态卡片交互 (ADR-0014 / 工单 01)
       ],
       currentConversationId: 'test-conv-1',
       mode: 'single',
+      isLoaded: true,
     });
     useSettingsStore.setState({ agentModeEnabled: false });
   });

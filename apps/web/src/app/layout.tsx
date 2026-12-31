@@ -7,6 +7,7 @@ import { QueryProvider } from '@/components/providers/query-provider';
 import { ConversationOrchestratorMount } from '@/components/providers/conversation-orchestrator-mount';
 import { Toaster } from '@/components/ui/toaster';
 import { QuotaExhaustedDialog } from '@/components/quota-exhausted-dialog';
+import { AuthRedirectNotice } from '@/components/auth/auth-redirect-notice';
 
 // 构建时间：通过环境变量注入，用于控制台输出判断更新是否成功
 const BUILD_TIME = process.env.BUILD_TIME || 'unknown';
@@ -83,6 +84,7 @@ export default function RootLayout({
           <QuotaExhaustedDialog />
         </QueryProvider>
         <Toaster />
+        <AuthRedirectNotice />
       </body>
     </html>
   );

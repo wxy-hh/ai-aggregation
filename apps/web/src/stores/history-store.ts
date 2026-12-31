@@ -3,7 +3,7 @@
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { createDexieStorage } from '@/lib/storage/zustand-dexie-storage';
+import { createPartitionedDexieStorage } from '@/lib/storage/partitioned-dexie-storage';
 import {
   isHistoryType,
   type HistoryItem,
@@ -297,7 +297,11 @@ export const useHistoryStore = create<HistoryState>()(
     },
     {
       name: 'ai-history-store',
-      storage: createJSONStorage(() => createDexieStorage('ai-history-db')),
+      // 归属确定前不自动读盘；storage 层同时加归属写入门闩，防止未水合先写覆盖已有数据
+      skipHydration: true,
+      storage: createJSONStorage(() =>
+        createPartitionedDexieStorage('history', 'ai-history-db')
+      ),
       partialize: (state) => ({
         items: state.items,
       }),

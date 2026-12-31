@@ -89,6 +89,29 @@ describe('AppLayout 单一认证门禁 (AuthGate)', () => {
     expect(replaceMock).not.toHaveBeenCalled();
   });
 
+  it('unverified（首次核验遇瞬态故障）时渲染原地重试面板，不跳登录页也不渲染工作台内容', () => {
+    useAuthStore.setState({
+      status: 'unverified',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+      ownerUserId: null,
+      identityChangeReason: null,
+    });
+
+    render(
+      <AppLayout>
+        <div data-testid="secret-workspace">工作台内容</div>
+      </AppLayout>
+    );
+
+    expect(screen.getByTestId('auth-unverified-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('auth-unverified-retry')).toBeInTheDocument();
+    expect(screen.queryByTestId('secret-workspace')).not.toBeInTheDocument();
+    expect(screen.queryByText('加载中...')).not.toBeInTheDocument();
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
   it('ready 且已认证时渲染受保护工作台内容', () => {
     useAuthStore.setState({
       status: 'ready',

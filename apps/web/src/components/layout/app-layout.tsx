@@ -8,6 +8,7 @@ import { MobileHeader } from './mobile-header';
 import { MobileBottomNav } from './mobile-bottom-nav';
 import { MobileAppDrawer } from './mobile-app-drawer';
 import { useRequireAuth } from '@/hooks/use-auth';
+import { AuthUnverifiedPanel } from '@/components/auth/auth-unverified-panel';
 
 interface AppLayoutProps {
   children: ReactNode;
@@ -17,6 +18,11 @@ export function AppLayout({ children }: AppLayoutProps) {
   const { status, isAuthenticated } = useRequireAuth();
   const pathname = usePathname();
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // 待核验状态：原地展示手动重试面板，不跳登录页、不渲染子工作台
+  if (status === 'unverified') {
+    return <AuthUnverifiedPanel />;
+  }
 
   // 统一工作台门禁：引导未结束或未认证时阻塞渲染，杜绝无效会话渲染出“幽灵工作台”
   if (status !== 'ready' || !isAuthenticated) {

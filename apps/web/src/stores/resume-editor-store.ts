@@ -14,7 +14,11 @@
  */
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
+import {
+  getBoundLocalDataOwner,
+  resolvePartitionName,
+} from '@/lib/storage/local-data-owner';
 import type {
   ResumeDocument,
   EditModule,
@@ -284,6 +288,42 @@ const initialState = {
 };
 
 /**
+ * 按当前绑定归属动态解析 localStorage 键名的持久化适配器。
+ * 归属未绑定时 getItem 返回 null、setItem/removeItem 直接丢弃（绝不读写无后缀的裸键），
+ * 防止模块加载早于归属绑定时读到认领账号「张三」的存量草稿，或用空初始态覆盖它。
+ * local-data-owner 不 import 任何 store，无循环依赖。
+ */
+const partitionAwareResumeStorage: StateStorage = {
+  getItem: (name) => {
+    const owner = getBoundLocalDataOwner();
+    if (!owner) return null;
+    try {
+      return localStorage.getItem(resolvePartitionName(name, owner));
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    const owner = getBoundLocalDataOwner();
+    if (!owner) return;
+    try {
+      localStorage.setItem(resolvePartitionName(name, owner), value);
+    } catch {
+      // localStorage 不可用时静默丢弃，不影响编辑内存态
+    }
+  },
+  removeItem: (name) => {
+    const owner = getBoundLocalDataOwner();
+    if (!owner) return;
+    try {
+      localStorage.removeItem(resolvePartitionName(name, owner));
+    } catch {
+      // 同上
+    }
+  },
+};
+
+/**
  * 简历编辑器 Store
  */
 export const useResumeEditorStore = create<ResumeEditorState>()(
@@ -517,6 +557,9 @@ export const useResumeEditorStore = create<ResumeEditorState>()(
     }),
     {
       name: 'resume-editor:v1',
+      storage: createJSONStorage(() => partitionAwareResumeStorage),
+      // 禁止模块加载自动水合，统一由 hydrateScopedStoresForUser 在归属确定后触发 rehydrate
+      skipHydration: true,
       // 仅持久化必要字段
       partialize: (state) => ({
         doc: state.doc,

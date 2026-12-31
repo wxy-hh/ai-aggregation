@@ -45,16 +45,19 @@ function useAuth(options?: { skipRemoteCheck?: boolean }) {
 /** 要求用户已登录，否则重定向到 /login 并携带来源路径 */
 export function useRequireAuth() {
   const auth = useAuth();
+  const identityChangeReason = useAuthStore((s) => s.identityChangeReason);
   const { isAuthenticated, status } = auth;
   const router = useRouter();
 
   useEffect(() => {
+    // 身份变化（换账号/跨标签页登出/本页失效/主动登出）统一交给 store 的整页跳转，避免客户端 router 抢先导航
+    if (identityChangeReason) return;
     if (status === 'ready' && !isAuthenticated) {
       const currentPath =
         typeof window !== 'undefined' ? window.location.pathname + window.location.search : '';
       router.replace(buildLoginRedirectPath(currentPath));
     }
-  }, [status, isAuthenticated, router]);
+  }, [status, isAuthenticated, identityChangeReason, router]);
 
   return auth;
 }
@@ -118,6 +121,11 @@ export function useRedirectRealUserToHome() {
 
   useEffect(() => {
     if (!parsedQuery || parsedQuery.isLogoutFlow || initialGateResolvedRef.current) return;
+    if (status === 'unverified') {
+      // 待核验状态直接让位给登录表单：锁死初始自动门禁，确保随后用户在表单 login() 成功后不触发第二次自动跳转
+      initialGateResolvedRef.current = true;
+      return;
+    }
     if (status !== 'ready') return;
 
     initialGateResolvedRef.current = true;
@@ -132,6 +140,10 @@ export function useRedirectRealUserToHome() {
   }
 
   if (parsedQuery.isLogoutFlow) {
+    return false;
+  }
+
+  if (status === 'unverified') {
     return false;
   }
 

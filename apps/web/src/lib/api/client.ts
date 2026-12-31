@@ -87,7 +87,18 @@ export async function rawAuthFetch(url: string, options?: RequestInit): Promise<
     await waitForInFlightBootstrap();
   }
 
-  const sentToken = getAccessToken();
+  const sentState = useAuthStore.getState();
+  const sentToken = sentState.accessToken;
+  const sentUserId = sentState.user?.id;
+  const sentEpoch = sentState.sessionEpoch;
+  // 仅引导期发出的无身份请求可在引导建立身份后换用新令牌重发
+  const canAdoptBootstrapIdentity = sentState.status === 'bootstrapping';
+  const isSameIdentity = () => {
+    const current = useAuthStore.getState();
+    if (current.sessionEpoch !== sentEpoch) return false;
+    if (sentUserId !== undefined) return current.user?.id === sentUserId;
+    return canAdoptBootstrapIdentity;
+  };
   const headers = buildRequestHeaders(options?.headers);
   const isFormData = options?.body instanceof FormData;
 
@@ -104,6 +115,16 @@ export async function rawAuthFetch(url: string, options?: RequestInit): Promise<
     return response;
   }
 
+  // 待核验状态（首次核验遇瞬态故障）：401 不代表会话已确认失效，绝不自动刷新或初始化，直接返回原 401 交给用户手动重试
+  if (useAuthStore.getState().status === 'unverified') {
+    return response;
+  }
+
+  // 收到 401 时身份或会话代次已变（登出/换账号）：直接返回原响应，不重发、不刷新、不跳转
+  if (!isSameIdentity()) {
+    return response;
+  }
+
   // 若发出前引导尚未开始或仍在途，先等待完成（复用 store 单飞引导）
   const store = useAuthStore.getState();
   if (store.status === 'bootstrapping') {
@@ -112,7 +133,16 @@ export async function rawAuthFetch(url: string, options?: RequestInit): Promise<
     await waitForInFlightBootstrap();
   }
 
-  // 检查在途引导或并发请求是否已经换回了新凭证
+  if (!isSameIdentity()) {
+    return response;
+  }
+
+  // 等待引导期间若落入待核验状态，同样停止自动刷新
+  if (useAuthStore.getState().status === 'unverified') {
+    return response;
+  }
+
+  // 检查在途引导或并发请求是否已经换回了新凭证（仅同一身份内有效）
   const latestToken = getAccessToken();
   if (latestToken && latestToken !== sentToken) {
     headers.set('Authorization', `Bearer ${latestToken}`);
@@ -122,14 +152,30 @@ export async function rawAuthFetch(url: string, options?: RequestInit): Promise<
     });
   }
 
+  if (!isSameIdentity()) {
+    return response;
+  }
+
   // 401：走 auth-store 单飞刷新与结构化错误分级
   const refreshResult = await useAuthStore.getState().refreshSession();
 
   if (!refreshResult.ok) {
+    // 本次刷新确认会话失效（非过期结果）；若此刻已有新会话建立则不覆盖
     if (refreshResult.reason === 'unauthorized' || refreshResult.reason === 'forbidden') {
-      useAuthStore.getState().expireSession();
-      redirectToLoginPreservingIntent();
+      const current = useAuthStore.getState();
+      if (!current.isAuthenticated) {
+        current.expireSession();
+        // 有归属页面的身份变化已由 store 统一整页跳转；无归属（如匿名探测）在此兜底跳登录页
+        if (!useAuthStore.getState().identityChangeReason) {
+          redirectToLoginPreservingIntent();
+        }
+      }
     }
+    return response;
+  }
+
+  // 刷新成功但期间发生外部换人/登出（例如共享了跨代次的旧在途刷新）时不重发
+  if (!isSameIdentity()) {
     return response;
   }
 

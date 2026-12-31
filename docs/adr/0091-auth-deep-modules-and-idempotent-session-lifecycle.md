@@ -2,7 +2,7 @@
 
 * **状态**：已接受
 * **日期**：2026-12-15
-* **关联**：补充并局部修订 [ADR-0007](./0007-auth-hardening.md)，取代 [ADR-0008](./0008-oauth-popup-postmessage-flow.md)，延续 [ADR-0018](./0018-decommission-anonymous-auth.md)
+* **关联**：补充并局部修订 [ADR-0007](./0007-auth-hardening.md)，取代 [ADR-0008](./0008-oauth-popup-postmessage-flow.md)，延续 [ADR-0018](./0018-decommission-anonymous-auth.md)；跨标签页同步与认证门禁由 [ADR-0109](./0109-local-work-data-ownership-and-session-identity.md) 及[优化方案第 05 项](../plans/2026-12-31-auth-chat-knowledge-optimization.md)补充
 
 ## 背景
 

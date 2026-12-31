@@ -13,6 +13,10 @@
 
 import { useEffect, useRef, useCallback } from 'react';
 import { useResumeEditorStore } from '@/stores/resume-editor-store';
+import {
+  getBoundLocalDataOwner,
+  resolvePartitionName,
+} from '@/lib/storage/local-data-owner';
 import type { ResumeDocument } from '@/types/resume-editor';
 
 /**
@@ -56,9 +60,17 @@ export function useAutoSave(config: AutoSaveConfig = {}) {
         // 模拟保存到 localStorage（实际项目中可能是 API 调用）
         await new Promise((resolve) => setTimeout(resolve, 300));
 
+        // 按当前绑定归属写入对应分区键；归属未绑定时绝不写裸 resume-editor:v1（会覆盖认领账号草稿）
+        const ownerUserId = getBoundLocalDataOwner();
+        if (!ownerUserId) {
+          console.warn('[AutoSave] 本地数据归属尚未确定，跳过本次简历落盘');
+          setSaveStatus('error');
+          return;
+        }
+
         // 保存成功
         localStorage.setItem(
-          'resume-editor:v1',
+          resolvePartitionName('resume-editor:v1', ownerUserId),
           JSON.stringify({
             state: {
               doc: docToSave,

@@ -37,24 +37,25 @@ function serialize(
 /**
  * 每个用例使用全新的模块实例（全新存储单例），模拟一次页面启动。
  * 种子必须在 import store 之前写入，旧 localStorage 只在每次启动时参与一次合并。
+ * 工单 04 起三个本地 store 改为 skipHydration：须显式绑定测试归属并触发水合。
  */
 async function loadFreshStore(seed?: string) {
   vi.resetModules();
+  const { bindLocalDataOwner, markLocalDataScopeHydrated } = await import(
+    '@/lib/storage/local-data-owner'
+  );
+  bindLocalDataOwner('dedupe-test-owner');
+  markLocalDataScopeHydrated('conversations', 'dedupe-test-owner');
+  markLocalDataScopeHydrated('history', 'dedupe-test-owner');
+  markLocalDataScopeHydrated('relay', 'dedupe-test-owner');
+
   const { conversationStorage } = await import('@/lib/storage/conversation-storage');
   await conversationStorage.removeItem(STORAGE_KEY);
   localStorage.clear();
   if (seed !== undefined) localStorage.setItem(STORAGE_KEY, seed);
   const { useConversationsStore } = await import('./conversations-store');
 
-  // 模块导入会触发一次自动水合；等它完成并把写回落库，避免迟到的写入跨用例污染
-  if (!useConversationsStore.persist.hasHydrated()) {
-    await new Promise<void>((resolve) => {
-      const unsubscribe = useConversationsStore.persist.onFinishHydration(() => {
-        unsubscribe();
-        resolve();
-      });
-    });
-  }
+  await useConversationsStore.persist.rehydrate();
   await conversationStorage.flushPending();
 
   return { storage: conversationStorage, store: useConversationsStore };

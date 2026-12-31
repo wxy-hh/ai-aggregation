@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { useRequireAuth } from '@/hooks/use-auth';
+import { AuthUnverifiedPanel } from './auth-unverified-panel';
 
 interface AuthGuardProps {
   children: React.ReactNode;
@@ -11,6 +12,10 @@ interface AuthGuardProps {
 /** 独立页面客户端认证守卫（无 AppLayout 包裹的页面使用）；未登录时显示 fallback 并重定向到 /login */
 export function AuthGuard({ children, fallback }: AuthGuardProps) {
   const { isAuthenticated, status } = useRequireAuth();
+
+  if (status === 'unverified') {
+    return <AuthUnverifiedPanel />;
+  }
 
   if (status !== 'ready' || !isAuthenticated) {
     return <>{fallback ?? <DefaultLoading />}</>;

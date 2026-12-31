@@ -382,6 +382,8 @@ export const useConversationsStore = create<ConversationsState>()(
         }),
         {
             name: 'ai-chat-conversations', // IndexedDB kv 键名（旧 localStorage 键作为只读备份参与首次合并）
+            // 归属确定前不自动读盘；由 hydrateScopedStoresForUser 显式触发 rehydrate
+            skipHydration: true,
             // IndexedDB 后端 + 写前合并 + 墓碑 + 跨标签页广播 + 配额降级（ADR-0078）
             storage: createJSONStorage(() => conversationStorage),
             // 持久化会话列表、全局活动模式、当前会话指针及双模式记忆

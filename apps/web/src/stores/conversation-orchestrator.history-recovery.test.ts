@@ -65,27 +65,24 @@ const makeChatItem = (overrides: Partial<ChatHistoryItem> & { id: string }): Cha
   ...overrides,
 });
 
-const waitForHydration = async (
-  store: { persist: { hasHydrated: () => boolean; onFinishHydration: (fn: () => void) => () => void } }
-): Promise<void> => {
-  if (store.persist.hasHydrated()) return;
-  await new Promise<void>((resolve) => {
-    const unsubscribe = store.persist.onFinishHydration(() => {
-      unsubscribe();
-      resolve();
-    });
-  });
-};
-
 type FreshModules = Awaited<ReturnType<typeof loadFreshModules>>;
 
 async function loadFreshModules() {
+  // 工单 04 起本地 store 采用 skipHydration：测试 setup 显式绑定测试归属并触发水合
+  const { bindLocalDataOwner, markLocalDataScopeHydrated } = await import(
+    '@/lib/storage/local-data-owner'
+  );
+  bindLocalDataOwner('history-recovery-test-owner');
+  markLocalDataScopeHydrated('conversations', 'history-recovery-test-owner');
+  markLocalDataScopeHydrated('history', 'history-recovery-test-owner');
+  markLocalDataScopeHydrated('relay', 'history-recovery-test-owner');
+
   const { useConversationsStore } = await import('./conversations-store');
   const { useHistoryStore } = await import('./history-store');
   const orchestrator = await import('./conversation-orchestrator');
 
-  await waitForHydration(useConversationsStore);
-  await waitForHydration(useHistoryStore);
+  await useConversationsStore.persist.rehydrate();
+  await useHistoryStore.persist.rehydrate();
 
   useConversationsStore.setState({
     conversations: [],

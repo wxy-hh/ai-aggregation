@@ -67,6 +67,13 @@ describe('useRequireAuth 的跳转时机', () => {
     replaceMock.mockReset();
     refreshMock.mockReset();
     refreshMock.mockImplementation(() => createPendingRefresh());
+    useAuthStore.setState({
+      ownerUserId: null,
+      identityChangeReason: null,
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+    });
   });
 
   afterEach(async () => {
@@ -119,6 +126,65 @@ describe('useRequireAuth 的跳转时机', () => {
     rerender();
     expect(result.current.isAdmin).toBe(true);
   });
+
+  it('因身份变化（换账号或跨标签页登出）进入未认证时，不再发客户端 router.replace', async () => {
+    setMockUrl('http://localhost:3030/profile?tab=usage');
+    useAuthStore.setState({
+      status: 'ready',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+      ownerUserId: 'u1',
+      identityChangeReason: 'remote-logout',
+    });
+
+    renderHook(() => useRequireAuth());
+    await act(async () => {});
+
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it('无归属页面进入 ready 且未认证（无身份变化原因）仍按原逻辑发客户端 router.replace', async () => {
+    setMockUrl('http://localhost:3030/profile');
+    useAuthStore.setState({
+      status: 'ready',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+      ownerUserId: null,
+      identityChangeReason: null,
+    });
+
+    renderHook(() => useRequireAuth());
+    await act(async () => {});
+
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith('/login?redirect=%2Fprofile'));
+  });
+  it('unverified（待核验）状态下 useRequireAuth 不发 router.replace，挂载 initialize 也不自动重试刷新', async () => {
+    setMockUrl('http://localhost:3030/history');
+    refreshMock.mockRejectedValueOnce(
+      new AuthApiError('服务暂时不可用', { status: 503, kind: 'transient' })
+    );
+    useAuthStore.setState({
+      status: 'bootstrapping',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+      ownerUserId: null,
+      identityChangeReason: null,
+    });
+    // 先完成一次真实引导进入 unverified，再挂载 hook（模拟导航到受保护页）
+    await useAuthStore.getState().initialize();
+    expect(useAuthStore.getState().status).toBe('unverified');
+    refreshMock.mockClear();
+
+    renderHook(() => useRequireAuth());
+    await act(async () => {});
+
+    expect(replaceMock).not.toHaveBeenCalled();
+    expect(refreshMock).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().status).toBe('unverified');
+  });
 });
 
 describe('useRedirectRealUserToHome（登录页自动回跳与致命竞态回归保护）', () => {
@@ -127,6 +193,7 @@ describe('useRedirectRealUserToHome（登录页自动回跳与致命竞态回归
     replaceMock.mockReset();
     refreshMock.mockReset();
     loginMock.mockReset();
+    useAuthStore.setState({ ownerUserId: null, identityChangeReason: null });
     setMockUrl('http://localhost:3030/login');
   });
 
@@ -343,5 +410,68 @@ describe('useRedirectRealUserToHome（登录页自动回跳与致命竞态回归
     ).toHaveLength(0);
 
     act(() => root?.unmount());
+  });
+
+  it('认证服务暂时故障（首次引导 503 → unverified）：照常显示表单、不自动重试，表单 login 成功后绝不触发第二次自动跳转', async () => {
+    setMockUrl('http://localhost:3030/login?redirect=%2Fhistory');
+    refreshMock.mockRejectedValueOnce(
+      new AuthApiError('服务暂时不可用', { status: 503, kind: 'transient' })
+    );
+    loginMock.mockResolvedValueOnce({
+      success: true,
+      data: {
+        user: { id: 'u3', username: 'alice', role: 'user', email: null, name: null, avatar: null, emailVerified: null },
+        accessToken: 'login-after-unverified-token',
+      },
+    });
+
+    useAuthStore.setState({
+      status: 'bootstrapping',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+      ownerUserId: null,
+      identityChangeReason: null,
+    });
+
+    const { result, rerender } = renderHook(() => useRedirectRealUserToHome());
+    await act(async () => {});
+    rerender();
+
+    expect(useAuthStore.getState().status).toBe('unverified');
+    expect(result.current).toBe(false);
+    expect(refreshMock).toHaveBeenCalledTimes(1);
+    expect(replaceMock).not.toHaveBeenCalled();
+
+    // 用户在登录表单提交账密登录成功：Hook 不额外自动跳转，只由表单自身的跳转逻辑跳一次
+    await act(async () => {
+      await useAuthStore.getState().login('alice', 'password123');
+    });
+    rerender();
+
+    expect(useAuthStore.getState().status).toBe('ready');
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().ownerUserId).toBe('u3');
+    expect(result.current).toBe(false);
+    expect(replaceMock).not.toHaveBeenCalled();
+  });
+
+  it('unverified 状态下已挂载登录页收到已登录结论也不自动跳走（初始门禁已让位于手动表单）', async () => {
+    setMockUrl('http://localhost:3030/login');
+    useAuthStore.setState({
+      status: 'unverified',
+      isAuthenticated: false,
+      user: null,
+      accessToken: null,
+      ownerUserId: null,
+      identityChangeReason: null,
+    });
+
+    const { result } = renderHook(() => useRedirectRealUserToHome());
+    await act(async () => {});
+
+    expect(result.current).toBe(false);
+    expect(refreshMock).not.toHaveBeenCalled();
+    expect(replaceMock).not.toHaveBeenCalled();
   });
 });

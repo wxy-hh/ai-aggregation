@@ -18,6 +18,39 @@ import {
   clearVoiceHistory,
 } from '../lib/services/voice-history-service';
 import { createIndexedDBStorage } from '../lib/storage';
+import {
+  getBoundLocalDataOwner,
+  onLocalDataOwnerChange,
+  resolvePartitionName,
+} from '../lib/storage/local-data-owner';
+
+/** 等待本地数据归属绑定的最长毫秒数：超时后安全失败，绝不回退到无后缀的基础库 */
+const OWNER_BIND_WAIT_TIMEOUT_MS = 5000;
+
+/**
+ * 获取当前绑定归属；尚未绑定时订阅归属变化等待最多 5 秒。
+ * 超时时抛出中文错误，由调用方落入 error 状态（不创建任何 AudioHistoryDB 实例）。
+ */
+function waitForBoundLocalDataOwner(): Promise<string> {
+  const current = getBoundLocalDataOwner();
+  if (current) return Promise.resolve(current);
+
+  return new Promise<string>((resolve, reject) => {
+    // resolve 后 Promise 不可再改，clearTimeout 防止超时定时器触发退订
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(new Error('本地数据归属确认超时，语音记录服务未初始化，请稍后重试'));
+    }, OWNER_BIND_WAIT_TIMEOUT_MS);
+    const unsubscribe = onLocalDataOwnerChange(() => {
+      const owner = getBoundLocalDataOwner();
+      if (owner) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(owner);
+      }
+    });
+  });
+}
 
 // ==================== 类型定义 ====================
 
@@ -135,8 +168,15 @@ export const useAudioHistoryStore = create<AudioHistoryState>()(
             );
           }
 
-          // 创建 IndexedDB 存储
-          const storage = await createIndexedDBStorage();
+          // 归属可能晚于组件挂载确定（OrchestratorEffect 异步完成绑定）：
+          // 必须等归属确定后按其分区名建库，未归属时绝不读取无后缀的基础 AudioHistoryDB
+          const ownerUserId = await waitForBoundLocalDataOwner();
+          if (getBoundLocalDataOwner() !== ownerUserId) {
+            throw new Error('本地数据归属已变化，语音记录服务停止初始化');
+          }
+          const storage = await createIndexedDBStorage(
+            resolvePartitionName('AudioHistoryDB', ownerUserId)
+          );
 
           // 创建服务实例
           const service = new AudioHistoryService({

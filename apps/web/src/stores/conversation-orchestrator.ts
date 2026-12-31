@@ -21,6 +21,13 @@ import {
 import { abortAgentRun } from '@/lib/utils/chat-stream';
 import { useConversationsStore, type Conversation } from './conversations-store';
 import { conversationStorage } from '@/lib/storage/conversation-storage';
+import {
+  getBoundLocalDataOwner,
+  canWriteLocalData,
+  canRehydrateConversationsNow,
+  unbindLocalDataOwner,
+} from '@/lib/storage/local-data-owner';
+import { hydrateScopedStoresForUser } from '@/lib/storage/hydrate-scoped-stores';
 import { useChatStore } from './chat-store';
 import { useComparisonStore } from './comparison-store';
 import { useHistoryStore } from './history-store';
@@ -1298,24 +1305,58 @@ export function recoverConversationsFromHistory(): Promise<number> {
 const REMOTE_REHYDRATE_DEBOUNCE_MS = 200;
 
 /**
- * 应用初始化入口：水合完成后执行一次刷新恢复与历史回填。
+ * 从认证状态推导当前可绑定的本地数据归属。
+ * 认证引导未完成（status !== 'ready'）或未认证时一律返回 null，不读本地数据。
+ */
+function resolveReadyOwnerUserId(state: {
+  status: string;
+  isAuthenticated: boolean;
+  ownerUserId: string | null;
+}): string | null {
+  if (state.status !== 'ready' || !state.isAuthenticated) return null;
+  return state.ownerUserId;
+}
+
+/**
+ * 应用初始化入口：归属确定且完成水合后执行一次刷新恢复与历史回填。
  * 由 components/providers/conversation-orchestrator-mount.tsx 懒加载挂载。
  */
 export function OrchestratorEffect(): null {
+  const authStatus = useAuthStore((s) => s.status);
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const ownerUserId = useAuthStore((s) => s.ownerUserId);
+
   useEffect(() => {
-    // 水合完成后恢复上次会话运行时（应用生命周期内只执行一次）
-    const unsubscribeHydration = useConversationsStore.persist.onFinishHydration(() => {
-      conversationOrchestrator.initializeOnce();
-      void recoverConversationsFromHistory();
+    const resolvedOwnerId = resolveReadyOwnerUserId({
+      status: authStatus,
+      isAuthenticated,
+      ownerUserId,
     });
-    if (useConversationsStore.persist.hasHydrated()) {
+    // 归属未知时不读盘、不恢复；若此前已绑定归属而当前登录态失效，
+    // 立即解绑，保证整页重载前不再写库。归属不一致则由 hydrateScopedStoresForUser 解绑拒绝。
+    if (!resolvedOwnerId) {
+      if (getBoundLocalDataOwner()) unbindLocalDataOwner();
+      return;
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const hydrated = await hydrateScopedStoresForUser(resolvedOwnerId);
+      if (cancelled || !hydrated) return;
+      if (getBoundLocalDataOwner() !== resolvedOwnerId) return;
+
+      // 会话与历史均已水合后才执行刷新恢复与一次性历史回填（各自保持幂等）
       conversationOrchestrator.initializeOnce();
       void recoverConversationsFromHistory();
-    }
-    return () => unsubscribeHydration();
-  }, []);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, isAuthenticated, ownerUserId]);
 
   // 其他标签页写入会话库后，本页防抖再水合，避免长期持有过期快照。
+  // 仅在已绑定归属且会话库已完成首次水合时生效；归属未知/解绑后收到广播一律忽略。
   // 后台页不读库（省电、避免与用户正在操作的页抢焦点状态）；
   // 本页有流式生成时推迟到结束后再水合，防止覆盖正在流出的消息。
   useEffect(() => {
@@ -1323,14 +1364,16 @@ export function OrchestratorEffect(): null {
     /** 有尚未处理的远端写入（后台/流式期间挂起） */
     let pendingRemote = false;
 
+    const isBoundAndHydrated = (): boolean => canWriteLocalData('conversations');
+
     const canRehydrateNow = (): boolean => {
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
-        return false;
-      }
       try {
-        return !useChatStore.getState().isLoading;
+        return canRehydrateConversationsNow(
+          typeof document !== 'undefined' ? document.visibilityState : 'hidden',
+          useChatStore.getState().isLoading
+        );
       } catch {
-        return true;
+        return canWriteLocalData('conversations');
       }
     };
 
@@ -1342,15 +1385,18 @@ export function OrchestratorEffect(): null {
       if (!pendingRemote || !canRehydrateNow()) return;
       pendingRemote = false;
       rehydrateChain = rehydrateChain.then(async () => {
+        if (!canWriteLocalData('conversations')) return;
         // 先落库本页待写数据：再水合会用库中快照合并内存态，
         // 若本页还有未冲刷的改动，读到的旧库会把它们从内存里挤掉。
         await conversationStorage.flushPending();
+        if (!canWriteLocalData('conversations')) return;
         if (conversationStorage.didReadFail()) return;
         await useConversationsStore.persist.rehydrate();
       });
     };
 
     const scheduleRemoteRehydrate = () => {
+      if (!isBoundAndHydrated()) return;
       pendingRemote = true;
       if (!canRehydrateNow()) return;
       if (timer) clearTimeout(timer);
