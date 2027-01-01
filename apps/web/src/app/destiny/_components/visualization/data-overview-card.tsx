@@ -52,7 +52,7 @@ const ELEMENT_COLORS: Record<FiveElementKey, DistributionPalette> = {
   },
   wood: {
     chip: 'bg-emerald-50/95 ring-emerald-300/50 dark:bg-emerald-950/45 dark:ring-emerald-700/35',
-    text: 'text-emerald-600 dark:text-emerald-300',
+    text: 'text-emerald-700 dark:text-emerald-300',
     indicator: 'bg-emerald-400 dark:bg-emerald-500',
     bar: 'bg-gradient-to-r from-emerald-400 via-emerald-400 to-green-300 dark:from-emerald-500 dark:via-emerald-400 dark:to-green-400',
     barGlow: 'shadow-[0_2px_8px_-2px_rgba(16,185,129,0.2)]',
@@ -91,21 +91,21 @@ const DOMAIN_COLORS: Record<string, DistributionPalette> = {
   },
   创造才能: {
     chip: 'bg-teal-50 ring-teal-200/60 dark:bg-teal-950/50 dark:ring-teal-700/35',
-    text: 'text-teal-600 dark:text-teal-300',
+    text: 'text-teal-700 dark:text-teal-300',
     indicator: 'bg-teal-400 dark:bg-teal-500',
     bar: 'bg-gradient-to-r from-teal-400 via-emerald-400 to-cyan-300 dark:from-teal-500 dark:via-emerald-400 dark:to-cyan-400',
     barGlow: 'shadow-[0_2px_8px_-2px_rgba(20,184,166,0.2)]',
   },
   自我表达: {
     chip: 'bg-sky-50 ring-sky-200/60 dark:bg-sky-950/50 dark:ring-sky-700/35',
-    text: 'text-sky-600 dark:text-sky-300',
+    text: 'text-sky-700 dark:text-sky-300',
     indicator: 'bg-sky-400 dark:bg-sky-500',
     bar: 'bg-gradient-to-r from-sky-400 via-blue-400 to-[#9badff] dark:from-sky-500 dark:via-blue-400 dark:to-[#9badff]',
     barGlow: 'shadow-[0_2px_8px_-2px_rgba(56,189,248,0.2)]',
   },
   财富积累: {
     chip: 'bg-amber-50 ring-amber-200/60 dark:bg-amber-950/50 dark:ring-amber-700/35',
-    text: 'text-amber-600 dark:text-amber-300',
+    text: 'text-amber-700 dark:text-amber-300',
     indicator: 'bg-amber-400 dark:bg-amber-500',
     bar: 'bg-gradient-to-r from-amber-400 via-amber-400 to-orange-300 dark:from-amber-500 dark:via-amber-400 dark:to-orange-400',
     barGlow: 'shadow-[0_2px_8px_-2px_rgba(245,158,11,0.2)]',
@@ -282,7 +282,7 @@ export function DataOverviewCard({
             <h3 className="font-heading text-base font-bold text-slate-900 sm:text-lg dark:text-slate-100">
               五行数据概览
             </h3>
-            <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-300">
               日主{dayStem}
               {ELEMENT_LABELS[dayMasterElement]}
               {strengthLabel ? ` · ${strengthLabel}` : ''}
@@ -314,7 +314,7 @@ export function DataOverviewCard({
               >
                 {ELEMENT_LABELS[usefulElement]}
               </span>
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] text-slate-600 dark:text-slate-300">
                 子平扶抑调候口径，仅供参考
               </span>
             </div>
@@ -397,10 +397,10 @@ export function DataOverviewCard({
               type="button"
               onClick={() => setShowTenGodDetail((v) => !v)}
               className={cn(
-                'inline-flex min-h-8 items-center gap-0.5 rounded-full px-2.5 text-[11px] font-bold transition-colors',
+                'inline-flex min-h-11 items-center gap-0.5 rounded-full px-2.5 text-[11px] font-bold transition-colors',
                 showTenGodDetail
-                  ? 'bg-[#5D7CFA]/[0.12] text-[#5D7CFA] dark:bg-[#5D7CFA]/20 dark:text-[#9BADFF]'
-                  : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                  ? 'bg-[#5D7CFA]/[0.12] text-indigo-700 dark:bg-[#5D7CFA]/20 dark:text-[#9BADFF]'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
               )}
             >
               {showTenGodDetail ? '五维归并' : '各十神明细'}
@@ -421,7 +421,7 @@ export function DataOverviewCard({
                         className={cn('h-3.5 w-1 shrink-0 rounded-full', group.indicatorClass)}
                         aria-hidden
                       />
-                      <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
                         {group.label}
                       </span>
                     </div>
@@ -545,7 +545,7 @@ function MetricPanel({
       <div className="flex min-h-8 items-center justify-between gap-2">
         <p className="min-w-0 text-[13px] leading-tight text-slate-800 dark:text-slate-100">
           <span className="font-bold">{title}</span>
-          <span className="font-normal text-slate-400 dark:text-slate-500"> · {subtitle}</span>
+          <span className="font-normal text-slate-600 dark:text-slate-300"> · {subtitle}</span>
         </p>
         {action}
       </div>
@@ -607,7 +607,7 @@ function DistributionRow({
                   {badge}
                 </div>
                 {subtitle ? (
-                  <p className="mt-0.5 truncate text-[11px] leading-tight text-slate-500 dark:text-slate-400">
+                  <p className="mt-0.5 truncate text-[11px] leading-tight text-slate-600 dark:text-slate-300">
                     {subtitle}
                   </p>
                 ) : null}
@@ -619,7 +619,7 @@ function DistributionRow({
               className="w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-lg dark:border-white/10 dark:bg-slate-900"
             >
               <div className="text-xs font-bold text-slate-700 dark:text-slate-200">{popoverTitle}</div>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
                 {popoverBody}
               </p>
               {popoverFooter ? (
@@ -669,7 +669,7 @@ function WeightSourcePopover({
 }) {
   return (
     <>
-      <div className="text-xs font-bold text-slate-500 dark:text-slate-400">
+      <div className="text-xs font-bold text-slate-600 dark:text-slate-300">
         权重来源（本行合计 {item.weight} 点）
       </div>
       <div className="mt-2 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">

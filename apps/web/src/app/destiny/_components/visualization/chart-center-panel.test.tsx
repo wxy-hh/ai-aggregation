@@ -582,6 +582,13 @@ describe('八字报告可读性收口（US-7）：金句括号剥离、大运干
     const labels = track.querySelectorAll('[data-testid="decade-stem-branch"]');
     expect(labels.length).toBe(4);
     expect(labels[2].className).toContain('font-bold');
+    const trigger = labels[3].closest('button');
+    expect(trigger).toContainElement(track.querySelectorAll<HTMLElement>('[data-testid="decade-start-age"]')[3]);
+    fireEvent.click(labels[3]);
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('2034-2043')).toBeVisible();
+    expect(screen.getByText('· 未来')).toBeVisible();
+    expect(screen.queryByText('· 已过')).not.toBeInTheDocument();
   });
 
   it('「规避」小字使用对比度达标的深字色类，不落浅灰半透明字', () => {

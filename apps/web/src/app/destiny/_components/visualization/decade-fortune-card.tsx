@@ -74,7 +74,7 @@ export function DecadeFortuneCard({
         <div className="flex items-center gap-2 min-w-0">
           <div className="flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-[#F3F6FF] dark:bg-[#1a2245]">
             <AssetToneIcon
-              className="h-3.5 w-3.5 sm:h-3 sm:w-3 text-[#5D7CFA] dark:text-[#9BADFF]"
+              className="h-3.5 w-3.5 sm:h-3 sm:w-3 text-indigo-700 dark:text-[#9BADFF]"
               src={dayunIcon}
             />
           </div>
@@ -82,7 +82,7 @@ export function DecadeFortuneCard({
             十年大运
           </span>
           {activeDecade && (
-            <span className="shrink-0 rounded-full bg-[#5D7CFA]/10 dark:bg-[#5D7CFA]/20 px-2 py-0.5 text-[11px] font-semibold text-[#5D7CFA] dark:text-[#9BADFF]">
+            <span className="shrink-0 rounded-full bg-[#5D7CFA]/10 dark:bg-[#5D7CFA]/20 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:text-[#9BADFF]">
               {activeDecade.name} · {activeDecade.startAge}-{activeDecade.endAge} 岁
             </span>
           )}
@@ -90,7 +90,7 @@ export function DecadeFortuneCard({
         <button
           type="button"
           onClick={() => setShowIntro(!showIntro)}
-          className="shrink-0 ml-2 text-[11px] sm:text-xs font-medium text-slate-400 dark:text-slate-500 hover:text-[#5D7CFA] dark:hover:text-[#9BADFF] transition-colors"
+          className="min-h-11 shrink-0 ml-2 text-[11px] sm:text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#5D7CFA] dark:hover:text-[#9BADFF] transition-colors"
         >
           {showIntro ? '收起说明' : '什么是大运？'}
         </button>
@@ -101,11 +101,11 @@ export function DecadeFortuneCard({
         <div className="mt-3 rounded-xl border border-[#5D7CFA]/15 bg-[#5D7CFA]/[0.04] px-3 py-2.5 dark:border-[#5D7CFA]/25 dark:bg-[#5D7CFA]/10">
           <div className="flex items-start gap-2">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-extrabold text-[#5D7CFA] dark:text-[#9BADFF]">
+              <span className="text-[11px] font-extrabold text-indigo-700 dark:text-[#9BADFF]">
                 {activeInsight.stemTenGod}运 · {activeInsight.branchMainTenGod}藏
               </span>
               {activePhase && (
-                <span className="rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
+                <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold text-slate-500 dark:bg-slate-800/80 dark:text-slate-400">
                   当前{activePhase}
                 </span>
               )}
@@ -122,7 +122,7 @@ export function DecadeFortuneCard({
                     endAge: activeDecade.endAge,
                   })
                 }
-                className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs font-semibold text-indigo-600 hover:underline focus-visible:outline-none dark:text-indigo-300"
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-1.5 text-xs font-semibold text-indigo-600 hover:underline focus-visible:outline-none dark:text-indigo-300"
               >
                 <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="hidden sm:inline">追问当前大运</span>
@@ -130,7 +130,7 @@ export function DecadeFortuneCard({
             ) : null}
           </div>
           {insightsPending && !hasAiInsights ? (
-            <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500">
+            <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300">
               正在结合你的命盘生成专属大运解读…
             </p>
           ) : (
@@ -138,7 +138,7 @@ export function DecadeFortuneCard({
               {activeInsight.summary}
             </p>
           )}
-          <p className="mt-1 text-[10px] leading-relaxed text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
             {activePhase === '后五年'
               ? `后五年：${activeInsight.branchPhase}`
               : `前五年：${activeInsight.stemPhase}`}
@@ -180,17 +180,37 @@ export function DecadeFortuneCard({
                   <button
                     type="button"
                     className={cn(
-                      'relative flex-1 rounded-t-md transition-all duration-200',
-                      'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5D7CFA]/30 dark:focus-visible:ring-[#5D7CFA]/50',
-                      isActive
-                        ? 'bg-[#5D7CFA] dark:bg-[#5D7CFA] outline outline-2 outline-offset-0 outline-[#5D7CFA] shadow-[0_2px_8px_rgba(93,124,250,0.35)]'
-                        : isPast
-                          ? 'bg-slate-300/60 dark:bg-slate-600/40 hover:bg-[#5D7CFA]/30 dark:hover:bg-[#5D7CFA]/20'
-                          : 'bg-slate-200 dark:bg-slate-700/50 hover:bg-[#5D7CFA]/30 dark:hover:bg-[#5D7CFA]/20'
+                      'group flex min-h-11 w-full flex-col items-stretch rounded-md pb-1 text-center tabular-nums',
+                      'transition-colors duration-200 hover:bg-blue-50 data-[state=open]:bg-indigo-50 dark:hover:bg-slate-800 dark:data-[state=open]:bg-indigo-950',
+                      'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5D7CFA]',
+                      isActive && 'outline outline-2 -outline-offset-2 outline-[#5D7CFA]'
                     )}
-                    style={{ height: isActive ? 48 : isPast ? 36 : 40 }}
                     aria-label={`${decade.name} · ${decade.startAge}-${decade.endAge}岁 · ${insight?.stemTenGod ?? ''}运`}
-                  />
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'rounded-t-md transition-colors duration-200 group-data-[state=open]:ring-2 group-data-[state=open]:ring-inset group-data-[state=open]:ring-indigo-600',
+                        isActive
+                          ? 'h-12 bg-[#5D7CFA]'
+                          : isPast
+                            ? 'h-9 bg-slate-300/60 group-hover:bg-indigo-200 dark:bg-slate-600/40'
+                            : 'h-10 bg-slate-200 group-hover:bg-indigo-200 dark:bg-slate-700/50'
+                      )}
+                    />
+                    <span
+                      data-testid="decade-stem-branch"
+                      className={cn(
+                        'mt-1 text-xs',
+                        isActive ? 'font-bold text-indigo-700 dark:text-indigo-200' : 'text-slate-700 dark:text-slate-200'
+                      )}
+                    >
+                      {decade.name}
+                    </span>
+                    <span data-testid="decade-start-age" className="text-[11px] leading-4 text-slate-600 dark:text-slate-300">
+                      {decade.startAge}岁
+                    </span>
+                  </button>
                 </PopoverTrigger>
                 <PopoverContent
                   side="top"
@@ -201,11 +221,11 @@ export function DecadeFortuneCard({
                     <span className="text-base font-extrabold text-slate-900 dark:text-slate-100">
                       {decade.name}
                     </span>
-                    <span className="text-xs text-slate-400 dark:text-slate-500">
+                    <span className="text-xs text-slate-600 dark:text-slate-300">
                       {decade.sixtyCycle}
                     </span>
                     {isActive && (
-                      <span className="rounded-full bg-[#5D7CFA] px-2 py-0.5 text-[10px] font-extrabold text-white">
+                      <span className="rounded-full bg-indigo-700 px-2 py-0.5 text-[11px] font-extrabold text-white">
                         当前
                       </span>
                     )}
@@ -218,10 +238,10 @@ export function DecadeFortuneCard({
                         <span className="text-amber-700 dark:text-amber-300">
                           {insight.stemTenGod}运 · {insight.branchMainTenGod}藏
                         </span>
-                        <span className="text-slate-500 dark:text-slate-400"> · </span>
+                        <span className="text-slate-600 dark:text-slate-300"> · </span>
                         {insight.summary}
                       </p>
-                      <div className="grid grid-cols-2 gap-1.5 text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px] leading-snug text-slate-600 dark:text-slate-300">
                         <p>
                           <span className="font-semibold text-slate-600 dark:text-slate-300">
                             前五年
@@ -240,7 +260,7 @@ export function DecadeFortuneCard({
                     </div>
                   )}
 
-                  <div className="mt-2 flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="mt-2 flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                     <span>
                       {decade.startAge}-{decade.endAge} 岁
                     </span>
@@ -248,9 +268,9 @@ export function DecadeFortuneCard({
                     <span>
                       {decade.startYear}-{decade.endYear}
                     </span>
-                    {isPast && <span className="text-slate-400 dark:text-slate-500">· 已过</span>}
+                    {isPast && <span className="text-slate-600 dark:text-slate-300">· 已过</span>}
                     {!isActive && !isPast && (
-                      <span className="text-slate-400 dark:text-slate-500">· 未来</span>
+                      <span className="text-slate-600 dark:text-slate-300">· 未来</span>
                     )}
                   </div>
 
@@ -273,25 +293,13 @@ export function DecadeFortuneCard({
                   ) : null}
                 </PopoverContent>
               </Popover>
-              <span
-                data-testid="decade-stem-branch"
-                className={cn(
-                  'mt-1 text-center text-[11px] tabular-nums leading-tight',
-                  isActive ? 'font-bold text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-600 dark:text-slate-300'
-                )}
-              >
-                {decade.name}
-              </span>
-              <span data-testid="decade-start-age" className="text-center text-[10px] sm:text-[11px] tabular-nums leading-tight text-slate-500 dark:text-slate-400">
-                {decade.startAge}岁
-              </span>
               </div>
             );
           })}
         </div>
 
         {/* 底部标签 */}
-        <div className="mt-2 flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400 dark:text-slate-500">
+        <div className="mt-2 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
           <span>
             {yearStem}
             {YANG_STEMS.has(yearStem) ? '阳' : '阴'}年{isMale ? '男' : '女'} ·{' '}
@@ -313,7 +321,7 @@ function AiExclusiveBadge({ className }: { className?: string }) {
     <span
       title="可一键追问，AI 默认围绕该步大运作答"
       className={cn(
-        'inline-flex items-center gap-0.5 rounded-full border border-[#5D7CFA]/20 bg-gradient-to-r from-[#4969E9]/[0.12] to-[#7B8FFF]/[0.12] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#5D7CFA] dark:border-[#9BADFF]/25 dark:from-[#4969E9]/20 dark:to-[#7B8FFF]/20 dark:text-[#9BADFF]',
+        'inline-flex items-center gap-0.5 rounded-full border border-[#5D7CFA]/20 bg-gradient-to-r from-[#4969E9]/[0.12] to-[#7B8FFF]/[0.12] px-1.5 py-0.5 text-[11px] font-bold leading-none text-indigo-700 dark:border-[#9BADFF]/25 dark:from-[#4969E9]/20 dark:to-[#7B8FFF]/20 dark:text-[#9BADFF]',
         className
       )}
     >

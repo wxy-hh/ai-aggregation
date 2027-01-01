@@ -64,3 +64,50 @@ describe('右栏流年标题两行结构（B-U2）', () => {
     expect(screen.getByText('今年').className).toContain('shrink-0');
   });
 });
+
+it('从已展开年份切到下一年时补偿上方收起的高度，追问指向新年份', () => {
+  const onAskYear = vi.fn();
+  const [first] = report.timeline!;
+  render(<ReportRightRail report={{ ...report, timeline: [first, { ...first, year: 2027 }] }} onAskYear={onAskYear} />);
+  const next = screen.getByRole('button', { name: /2027/ });
+  const scroll = next.closest('.custom-scrollbar') as HTMLElement;
+  Object.defineProperties(scroll, { clientHeight: { value: 640 }, scrollHeight: { value: 1400 } });
+  scroll.style.overflowY = 'auto';
+  scroll.scrollTop = 400;
+  fireEvent.click(screen.getByRole('button', { name: /2026/ }));
+  const rect = (top: number) => ({ top, bottom: top + 80 } as DOMRect);
+  vi.spyOn(next, 'getBoundingClientRect').mockReturnValueOnce(rect(380)).mockReturnValue(rect(120));
+  fireEvent.click(next);
+  expect(scroll.scrollTop).toBe(140);
+  expect(screen.queryByText('追问 2026 年')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '追问 2027 年' }));
+  expect(onAskYear).toHaveBeenCalledWith(2027);
+});
+
+it('手机报告栏刚好放下内容时校正外层抽屉，刚好可见时不滚动', () => {
+  const [first] = report.timeline!;
+  const { container } = render(
+    <div style={{ overflowY: 'auto' }}>
+      <ReportRightRail report={{ ...report, timeline: [first, { ...first, year: 2027 }] }} />
+    </div>
+  );
+  const drawer = container.firstElementChild as HTMLElement;
+  const next = screen.getByRole('button', { name: /2027/ });
+  const rail = next.closest('.custom-scrollbar') as HTMLElement;
+  rail.style.overflowY = 'auto';
+  Object.defineProperties(drawer, { clientHeight: { value: 600 }, scrollHeight: { value: 1200 } });
+  drawer.scrollTop = 360;
+  drawer.scrollBy = vi.fn();
+  const firstButton = screen.getByRole('button', { name: /2026/ });
+  vi.spyOn(drawer, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 600 } as DOMRect);
+  vi.spyOn(firstButton.parentElement!, 'getBoundingClientRect').mockReturnValue({ top: 36, bottom: 588 } as DOMRect);
+  fireEvent.click(firstButton);
+  expect(drawer.scrollBy).not.toHaveBeenCalled();
+  vi.spyOn(next, 'getBoundingClientRect')
+    .mockReturnValueOnce({ top: 420 } as DOMRect)
+    .mockReturnValue({ top: 180 } as DOMRect);
+  fireEvent.click(next);
+  expect(drawer.scrollTop).toBe(120);
+  fireEvent.click(next);
+  expect(next).toHaveAttribute('aria-expanded', 'false');
+});

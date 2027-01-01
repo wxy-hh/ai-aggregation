@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import timelineIcon from '@/assets/image/timeline.svg';
 import { cn } from '@/lib/utils';
@@ -41,53 +41,53 @@ export function ReportRightRail({
   const [expandedYear, setExpandedYear] = useState<number | null>(null);
   /** 整栏统一滚动容器：模块解读与流年时间轴共享，卡片高度随内容自适应 */
   const railScrollRef = useRef<HTMLDivElement>(null);
-  const yearItemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const shouldScrollYearRef = useRef(false);
+  const yearAnchor = useRef<{ button: HTMLButtonElement; top: number; switching: boolean } | null>(null);
 
-  const scrollExpandedYearIntoView = useCallback((year: number) => {
-    const container = railScrollRef.current;
-    const item = yearItemRefs.current.get(year);
-    if (!container || !item) return;
-
-    const padding = 12;
-    const containerRect = container.getBoundingClientRect();
-    const itemRect = item.getBoundingClientRect();
-
-    if (itemRect.top < containerRect.top + padding) {
-      container.scrollBy({
-        top: itemRect.top - containerRect.top - padding,
-        behavior: 'smooth',
-      });
-      return;
-    }
-
-    if (itemRect.bottom > containerRect.bottom - padding) {
-      container.scrollBy({
-        top: itemRect.bottom - containerRect.bottom + padding,
-        behavior: 'smooth',
-      });
-    }
-  }, []);
-
-  const handleYearToggle = useCallback((year: number, isCurrentlyExpanded: boolean) => {
-    if (isCurrentlyExpanded) {
-      shouldScrollYearRef.current = false;
+  function handleYearToggle(year: number, button: HTMLButtonElement) {
+    if (expandedYear === year) {
       setExpandedYear(null);
       return;
     }
-    shouldScrollYearRef.current = true;
+    yearAnchor.current = {
+      button,
+      top: button.getBoundingClientRect().top,
+      switching: expandedYear !== null,
+    };
     setExpandedYear(year);
-  }, []);
+  }
 
-  useEffect(() => {
-    if (expandedYear == null || !shouldScrollYearRef.current) return;
-    shouldScrollYearRef.current = false;
-    // 等展开内容完成布局后再滚动，避免仍停留在上一年的滚动位置
-    const frame = requestAnimationFrame(() => {
-      requestAnimationFrame(() => scrollExpandedYearIntoView(expandedYear));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [expandedYear, scrollExpandedYearIntoView]);
+  useLayoutEffect(() => {
+    const anchor = yearAnchor.current;
+    yearAnchor.current = null;
+    if (!anchor) return;
+    let scroller: HTMLElement | null = railScrollRef.current;
+
+    // 桌面在报告栏滚动，手机在外层抽屉滚动。只校正实际承载滚动的容器。
+    while (
+      scroller &&
+      (scroller.scrollHeight <= scroller.clientHeight ||
+        !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))
+    ) {
+      scroller = scroller.parentElement;
+    }
+    if (!scroller) return;
+    const { button, top, switching } = anchor;
+    if (switching) {
+      // 先扣除浏览器已做的滚动锚定，在绘制前抵消上一项折叠造成的位移。
+      scroller.scrollTop += button.getBoundingClientRect().top - top;
+      return;
+    }
+
+    const item = button.parentElement;
+    if (!item) return;
+    const bounds = scroller.getBoundingClientRect();
+    const rect = item.getBoundingClientRect();
+    const delta = Math.min(rect.top - bounds.top - 12, rect.bottom - bounds.bottom + 12);
+    if (delta > 0) {
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      scroller.scrollBy({ top: delta, behavior: reduceMotion ? 'instant' : 'smooth' });
+    }
+  }, [expandedYear]);
 
   const module = useMemo(() => {
     const m = report.modules;
@@ -118,7 +118,7 @@ export function ReportRightRail({
   const statusTone = useMemo(() => {
     if (streamError) return 'text-[#E54350]';
     if (streaming) return 'text-amber-600 dark:text-amber-400';
-    return 'text-slate-500 dark:text-slate-400';
+    return 'text-slate-600 dark:text-slate-300';
   }, [streamError, streaming]);
 
   const tabMeta: Record<
@@ -157,7 +157,7 @@ export function ReportRightRail({
               disabled={!onOpenCopilot}
               className={cn(
                 'ml-auto min-h-11 rounded-full px-3 text-xs font-bold',
-                'bg-gradient-to-r from-[#4969E9] to-[#7B8FFF] text-white shadow-[0_6px_16px_rgba(93,124,250,0.28)]',
+                'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-[0_6px_16px_rgba(93,124,250,0.28)]',
                 'hover:brightness-[1.03] focus-visible:ring-2 focus-visible:ring-[#5D7CFA]/30'
               )}
             >
@@ -184,17 +184,17 @@ export function ReportRightRail({
           {/* 模块 Tab + 解读：高度随内容自适应，不再限高内滚 */}
           <div className={cn('flex shrink-0 flex-col', sectionShellClass)}>
             <Tabs value={tab} onValueChange={(v) => setTab(v as TabKey)}>
-              <TabsList className="grid h-11 grid-cols-5 rounded-xl bg-slate-200/45 p-1 sm:h-11 dark:bg-slate-800/55">
+              <TabsList className="grid h-auto grid-cols-5 rounded-xl bg-slate-200/45 p-1 dark:bg-slate-800/55">
                 {(Object.entries(tabMeta) as [TabKey, (typeof tabMeta)[TabKey]][]).map(
                   ([key, meta]) => (
                     <TabsTrigger
                       key={key}
                       value={key}
                       className={cn(
-                        'inline-flex min-h-7 sm:min-h-9 items-center justify-center gap-1 rounded-lg text-[10px] sm:text-xs font-bold transition-all',
+                        'inline-flex min-h-11 px-1 items-center justify-center gap-1 rounded-lg text-xs font-bold transition-colors',
                         'data-[state=active]:bg-white data-[state=active]:text-[#3C58D8] data-[state=active]:shadow-[0_1px_2px_rgba(15,23,42,0.06)]',
                         'dark:data-[state=active]:bg-slate-900 dark:data-[state=active]:text-[#9BADFF]',
-                        'data-[state=inactive]:text-slate-500 data-[state=inactive]:hover:text-slate-700'
+                        'data-[state=inactive]:text-slate-600 dark:data-[state=inactive]:text-slate-300 data-[state=inactive]:hover:text-slate-700'
                       )}
                     >
                       <meta.Icon className="h-3 w-3 sm:h-3.5 sm:w-3.5 shrink-0" />
@@ -302,10 +302,6 @@ export function ReportRightRail({
                     return (
                       <div
                         key={t.year}
-                        ref={(node) => {
-                          if (node) yearItemRefs.current.set(t.year, node);
-                          else yearItemRefs.current.delete(t.year);
-                        }}
                         className="relative scroll-mt-2 pb-4 sm:pb-5 last:pb-0"
                       >
                         {/* 时间线圆点 */}
@@ -324,7 +320,7 @@ export function ReportRightRail({
                         <button
                           type="button"
                           aria-expanded={isExpanded}
-                          onClick={() => handleYearToggle(t.year, isExpanded)}
+                          onClick={(event) => handleYearToggle(t.year, event.currentTarget)}
                           className={cn(
                             'w-full min-h-11 rounded-lg text-left transition',
                             'hover:bg-white/50 dark:hover:bg-slate-800/40',
@@ -338,7 +334,7 @@ export function ReportRightRail({
                               </span>
                             )}
                             <div data-testid="timeline-year-title" className="min-w-0 flex-1">
-                              <p className={cn('text-xs font-semibold tabular-nums leading-snug', isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-day-muted dark:text-night-muted')}>
+                              <p className={cn('text-xs font-semibold tabular-nums leading-snug', isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-600 dark:text-night-muted')}>
                                 {t.year} 年
                               </p>
                               <p className={cn('mt-0.5 break-words text-xs font-bold leading-snug sm:text-sm', isFirst ? 'text-[#3C58D8] dark:text-[#9BADFF]' : 'text-slate-700 dark:text-slate-200')}>
@@ -355,7 +351,7 @@ export function ReportRightRail({
                             />
                           </div>
                           {/* 摘要不截断：流年概述是这一段的主信息，截断后展开也读不到完整句（移动端无 hover 可用） */}
-                          <p className="mt-1 text-[11px] leading-relaxed text-slate-500 sm:text-xs">
+                          <p className="mt-1 text-[11px] leading-relaxed text-slate-600 sm:text-xs dark:text-slate-300">
                             {t.summary}
                           </p>
                         </button>
@@ -371,7 +367,7 @@ export function ReportRightRail({
                                 {t.detail.opportunities.map((item) => (
                                   <li
                                     key={item}
-                                    className="flex gap-2 text-[11px] sm:text-xs text-slate-600"
+                                    className="flex gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300"
                                   >
                                     <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
                                     <span className="leading-relaxed">{item}</span>
@@ -387,7 +383,7 @@ export function ReportRightRail({
                                 {t.detail.risks.map((item) => (
                                   <li
                                     key={item}
-                                    className="flex gap-2 text-[11px] sm:text-xs text-slate-600"
+                                    className="flex gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300"
                                   >
                                     <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
                                     <span className="leading-relaxed">{item}</span>
@@ -403,7 +399,7 @@ export function ReportRightRail({
                                 {t.detail.actions.map((item) => (
                                   <li
                                     key={item}
-                                    className="flex gap-2 text-[11px] sm:text-xs text-slate-600"
+                                    className="flex gap-2 text-[11px] sm:text-xs text-slate-600 dark:text-slate-300"
                                   >
                                     <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-blue-400 shrink-0" />
                                     <span className="leading-relaxed">{item}</span>
