@@ -17,6 +17,8 @@ import {
   replaceDocumentChunksInTransaction,
   claimDispatchExecution,
   recordDispatchFailure,
+  renewDispatchLease,
+  markExhaustedDispatchIntentIfNeeded,
   enqueueStorageReclaimTasks,
   drainStorageReclaimTasks,
   revalidateFaqsForDocumentVersion,
@@ -63,6 +65,14 @@ export interface ProcessRagIndexDependencies {
   claimDispatchFn?: typeof claimDispatchExecution;
   /** 可选故障分级记录函数（用于致命错误与暂时故障指数退避管理） */
   recordDispatchFailureFn?: typeof recordDispatchFailure;
+  /** 可选执行租约时长（毫秒），未传时优先读环境变量 RAG_INDEX_LEASE_MS，否则沿用存储层默认 120s */
+  leaseMs?: number;
+  /** 可选后台续期间隔（毫秒），默认夹在 [5s, 30s] 区间的租约时长 1/3，测试可注入小值 */
+  leaseRenewIntervalMs?: number;
+  /** 可选租约续期函数（用于续期行为注入与单测模拟） */
+  renewLeaseFn?: typeof renewDispatchLease;
+  /** 可选已达次数上限耗尽失败收尾函数（事务外独立事务落库，支持单测注入） */
+  markExhaustedIfNeededFn?: typeof markExhaustedDispatchIntentIfNeeded;
   /** 可选换版后 FAQ 确定性核验函数（用于单测注入） */
   revalidateFaqsFn?: typeof revalidateFaqsForDocumentVersion;
   /** 可选环境变量映射，用于测试切换/回退门控 */
@@ -403,7 +413,9 @@ export async function processRagIndexJob(
     deps.recordDispatchFailureFn ??
     (hasDispatchSupport ? recordDispatchFailure : undefined);
 
+  const jobStartedAt = Date.now();
   let leaseToken: string | undefined;
+  let initialLeaseExpiresAt: Date | undefined;
   if (hasDispatchSupport) {
     const claim = await claimDispatch(
       {
@@ -454,6 +466,7 @@ export async function processRagIndexJob(
     }
     if (claim.status === 'claimed') {
       leaseToken = claim.leaseToken;
+      initialLeaseExpiresAt = claim.leaseExpiresAt;
     }
   }
 
@@ -490,475 +503,631 @@ export async function processRagIndexJob(
     await safeMarkDocumentFailed(db, documentId, errorMessage);
   };
 
-  // 2. 派生源格式：Document.sourceType 优先，jobData.sourceType 兼容旧任务回退，最后按 file-like 处理。
-  //    必须使用任务自带的 storageKey（与实际下载 buffer 同源），不得使用可能已指向重传新版本的 document.storageKey。
-  const sourceType = doc.sourceType || jobData.sourceType || 'file';
-  const sourceFormat = deriveSourceFormat({ sourceType, storageKey });
+  // 执行期租约续期与主动失权检查：仅在拿到租约令牌且具备续期能力（显式注入 renewLeaseFn 或 db 支持 updateMany）时启动
+  const envLeaseMs = Number(process.env.RAG_INDEX_LEASE_MS);
+  const effectiveLeaseMs =
+    deps.leaseMs ??
+    (Number.isFinite(envLeaseMs) && envLeaseMs > 0 ? envLeaseMs : 120_000);
+  const effectiveRenewIntervalMs =
+    deps.leaseRenewIntervalMs ??
+    Math.min(Math.max(Math.floor(effectiveLeaseMs / 3), 5_000), 30_000);
+  const renewLease = deps.renewLeaseFn ?? renewDispatchLease;
+  const canRunLeaseRenewal =
+    Boolean(leaseToken) &&
+    (Boolean(deps.renewLeaseFn) ||
+      typeof (db as { documentDispatchIntent?: { updateMany?: unknown } }).documentDispatchIntent
+        ?.updateMany === 'function');
 
-  // 3. 标记版本进入处理中 (processing)；若已有可用 servingVersion 在服务，绝不改写主表 status，保持旧版可用
-  const docVersionModel = (
-    db as { documentVersion?: { updateMany?: (args: unknown) => Promise<unknown> } }
-  ).documentVersion;
-  if (typeof docVersionModel?.updateMany === 'function') {
-    await docVersionModel
-      .updateMany({
-        where: {
+  let leaseLost = false;
+  let trackedLeaseExpiresAt = initialLeaseExpiresAt ?? new Date(Date.now() + effectiveLeaseMs);
+  let renewInFlight = false;
+  let renewalTimer: ReturnType<typeof setInterval> | null = null;
+  let parseDurationMs = 0;
+  let embedDurationMs = 0;
+
+  const runLeaseRenewOnce = async (): Promise<boolean> => {
+    if (!leaseToken) return true;
+    if (leaseLost) return false;
+    try {
+      const res = await renewLease(
+        {
+          documentId,
+          documentVersion: version,
+          leaseToken,
+          leaseMs: effectiveLeaseMs,
+        },
+        db
+      );
+      if (!res.renewed) {
+        leaseLost = true;
+        logger.warn('索引租约续期返回未续上，本地标记执行权失效并放弃后续处理', {
           documentId,
           version,
-          status: { in: ['pending', 'failed'] },
-        },
-        data: {
-          status: 'processing',
-          errorMessage: null,
-        },
-      })
-      .catch(() => {});
-  }
-  if (docServingVersion === null) {
-    await db.document.update({
-      where: { id: documentId },
-      data: {
-        status: 'processing',
-        errorMessage: null,
-      },
-    });
-  }
-
-  let parsedChunks: ParsedDocumentChunks;
-  // 记录本次索引过程中新写入对象存储的键，便于并发删库/删文档时回收孤儿对象
-  const uploadedKeys: string[] = [];
-  try {
-    let fileBuffer: Buffer;
-    const isUrlDoc = sourceType === 'url' && Boolean(jobData.sourceUrl || doc.sourceUrl);
-    const targetUrl = jobData.sourceUrl || doc.sourceUrl || '';
-
-    if (isUrlDoc && deps.useStoredMarkdown) {
-      // 上游（如飞书入库/覆盖）已完成抓取、配图转存与 Markdown 上传，直接读取源文件切片
-      fileBuffer = await storage.download(storageKey);
-    } else if (isUrlDoc) {
-      let extracted;
-      try {
-        extracted = await fetchAndExtractWebArticle(targetUrl, {
-          guardedFetchFn: deps.guardedFetchFn,
-          extractHtmlFn: deps.extractContentFn,
-          fallbackFetchFn: deps.fallbackFetchFn,
-          enableFallback: deps.enableUrlFallback,
-          analyzeVisionFn: deps.analyzeVisionFn,
         });
-      } catch (err) {
-        if (err instanceof SsrfSecurityError) {
-          logger.error('RAG 外链抓取触发 SSRF 防御拦截', err, { documentId, targetUrl });
-          await recordIndexedFailure(`安全拦截: ${err.message}`, true);
-          return {
-            success: false,
-            documentId,
-            version,
-            chunkCount: 0,
-            errorMessage: err.message,
-            isFatal: true,
-          };
-        }
-        if (err instanceof WebArticleHttpError) {
-          const isFatalStatus =
-            err.status === 404 || err.status === 403 || err.status === 410;
-          const errorMsg = err.message;
-          logger.error(errorMsg, undefined, { documentId, targetUrl, status: err.status });
-          await recordIndexedFailure(errorMsg, isFatalStatus);
-          return {
-            success: false,
-            documentId,
-            version,
-            chunkCount: 0,
-            errorMessage: errorMsg,
-            isFatal: isFatalStatus,
-          };
-        }
-        throw err;
+        return false;
       }
-
-      // 方案 3：转存高防盗链/易过期平台配图到对象存储（提前复查文档存活状态，避免并发删库写入孤儿图片）
-      const abortedBeforeMirror = await abortIfDocumentDeleted(
-        db,
-        storage,
-        uploadedKeys,
+      trackedLeaseExpiresAt = res.leaseExpiresAt ?? new Date(Date.now() + effectiveLeaseMs);
+      return true;
+    } catch (renewErr) {
+      logger.warn('索引租约续期调用异常，等待下一周期重试', {
         documentId,
         version,
-        'RAG 文档在抓取后已被删除，中止配图转存与上传并跳过索引',
-        false,
-        { userId, knowledgeBaseId }
-      );
-      if (abortedBeforeMirror) return abortedBeforeMirror;
-
-      const shouldMirrorImages = deps.enableImageMirror ?? !deps.guardedFetchFn;
-      let finalMarkdown = extracted.markdown;
-      let mirroredAssetKeys: string[] = [];
-      if (shouldMirrorImages) {
-        const mirrored = await mirrorArticleImagesToStorage({
-          markdown: extracted.markdown,
-          storageKey,
-          storage,
-          platform: extracted.platform,
-          guardedFetchFn: deps.guardedFetchFn,
-        });
-        finalMarkdown = mirrored.markdown;
-        mirroredAssetKeys = mirrored.storedAssetKeys;
-        if (mirroredAssetKeys.length > 0) {
-          uploadedKeys.push(...mirroredAssetKeys);
-        }
-      }
-
-      // URL 源资产固定为归一化 Markdown，真实标题只用于文档名称与上下文，不再为解析合成后缀
-      fileBuffer = Buffer.from(finalMarkdown, 'utf8');
-
-      // URL 上传前复查文档存活状态，防止并发删库/软删后向对象存储写入无效文件
-      const abortedBeforeUrlUpload = await abortIfDocumentDeleted(
-        db,
-        storage,
-        uploadedKeys,
-        documentId,
-        version,
-        'RAG 文档在抓取后已被删除，中止上传并跳过索引',
-        false,
-        { userId, knowledgeBaseId }
-      );
-      if (abortedBeforeUrlUpload) return abortedBeforeUrlUpload;
-
-      // 存储提纯后的 Markdown，保持存储与切片体系一致
-      await storage.upload(storageKey, fileBuffer, 'text/markdown');
-      uploadedKeys.push(storageKey);
-
-      // 更新真实文档标题与转存图片索引键；若期间被并发硬删，由外层 catch 统一按删除状态处理并回收
-      const existingMetadata =
-        (doc as { metadata?: unknown }).metadata &&
-        typeof (doc as { metadata?: unknown }).metadata === 'object' &&
-        !Array.isArray((doc as { metadata?: unknown }).metadata)
-          ? ((doc as { metadata?: Record<string, unknown> }).metadata as Record<string, unknown>)
-          : {};
-      await db.document.update({
-        where: { id: documentId },
-        data:
-          mirroredAssetKeys.length > 0
-            ? {
-                name: extracted.title,
-                metadata: {
-                  ...existingMetadata,
-                  storedAssetKeys: mirroredAssetKeys,
-                },
-              }
-            : { name: extracted.title },
+        error: renewErr instanceof Error ? renewErr.message : String(renewErr),
       });
-    } else {
-      // 4. 从对象存储下载任务指定版本的文件
-      fileBuffer = await storage.download(storageKey);
-    }
-
-    // 5. 按显式 SourceFormat 解析文档并执行语义切块与中文分词
-    const parseResult = await parseDocument(fileBuffer, fileName, sourceFormat);
-    parsedChunks = parseResult;
-
-    // 6. 仅 DOCX/XLSX/CSV 通过共享布局规则写入衍生 Markdown 缓存；
-    //    MD/TXT 的 fullMarkdown 只用于解析与大纲，URL 只保留自身源资产 (ADR-0053)
-    if (requiresDerivedContent(sourceFormat) && parseResult.fullMarkdown) {
-      // 衍生正文上传前复查文档存活状态，避免并发删库/软删后产生多余 content.md
-      const abortedBeforeDerived = await abortIfDocumentDeleted(
-        db,
-        storage,
-        uploadedKeys,
-        documentId,
-        version,
-        'RAG 文档在解析后已被删除，中止衍生缓存写入并跳过索引',
-        false,
-        { userId, knowledgeBaseId }
-      );
-      if (abortedBeforeDerived) return abortedBeforeDerived;
-      const parsedContentKey = deriveParsedContentKey(storageKey);
-      try {
-        await storage.upload(
-          parsedContentKey,
-          Buffer.from(parseResult.fullMarkdown, 'utf8'),
-          'text/markdown'
-        );
-        uploadedKeys.push(parsedContentKey);
-      } catch (uploadErr) {
-        logger.warn('提纯 Markdown 缓存写入对象存储失败（不阻断主索引流程）', {
-          documentId,
-          error: uploadErr instanceof Error ? uploadErr.message : String(uploadErr),
-        });
+      if (Date.now() >= trackedLeaseExpiresAt.getTime()) {
+        leaseLost = true;
+        return false;
       }
+      return !leaseLost;
     }
-  } catch (error) {
-    // 优先复查文档是否已并发删除：防止 URL 上传后遭遇致命解析错误时 db.document.update 抛 P2025 且泄漏存储键
-    const abortedInParse = await abortIfDocumentDeleted(
-      db,
-      storage,
-      uploadedKeys,
-      documentId,
-      version,
-      'RAG 文档处理期间已被删除，终止重试并按删除类型处理对象',
-      true,
-      { userId, knowledgeBaseId }
-    );
-    if (abortedInParse) return abortedInParse;
-
-    if (error instanceof DocumentParseError && error.isFatal) {
-      // 永久性致命格式错误（损坏 PDF、空文件、不支持类型）：立即置 failed 并记录中文原因，不向外抛错以避免死循环重试
-      logger.error('RAG 文档解析失败（致命错误，终止重试）', error, {
-        documentId,
-        fileName,
-      });
-
-      await recordIndexedFailure(error.message, true);
-
-      return {
-        success: false,
-        documentId,
-        version,
-        chunkCount: 0,
-        errorMessage: error.message,
-        isFatal: true,
-      };
-    }
-
-    // 下载失败或其他未知异常：按分级策略记录状态并向外抛出交由队列重试
-    const errorMsg = error instanceof Error ? error.message : '文档下载或解析异常';
-    logger.error('RAG 文档处理阶段出现异常', error as Error, { documentId });
-
-    await recordIndexedFailure(`处理异常: ${errorMsg}`, false);
-
-    throw error;
-  }
-
-  // 7. 批量向量化（统一分批政策：64 条/批、顺序保持、逐批观测）
-  let allEmbeddings: number[][];
-
-  try {
-    allEmbeddings = await embedAll(
-      parsedChunks.map((chunk) => chunk.content),
-      {
-        feature: 'rag-index',
-        context: { documentId, userId },
-      }
-    );
-  } catch (error) {
-    const abortedInEmbed = await abortIfDocumentDeleted(
-      db,
-      storage,
-      uploadedKeys,
-      documentId,
-      version,
-      'RAG 文档向量化期间已被删除，终止重试并按删除类型处理对象',
-      true,
-      { userId, knowledgeBaseId }
-    );
-    if (abortedInEmbed) return abortedInEmbed;
-
-    const errorMsg = error instanceof Error ? error.message : 'Embedding 接口调用失败';
-    logger.error('RAG 文档向量化失败', error as Error, { documentId });
-
-    await recordIndexedFailure(`向量化失败: ${errorMsg}`, false);
-
-    throw error;
-  }
-
-  // 8. 准备入库切片数据；切片元数据不再由 processor 拼装，
-  //    改传文档继承事实，由共享构造规则在 chunk-store 层统一构造 (C1 / ADR-0032 修订)
-  const rawDocMetadata =
-    doc.metadata && typeof doc.metadata === 'object' && !Array.isArray(doc.metadata)
-      ? (doc.metadata as Record<string, unknown>)
-      : {};
-  // 显式解构剔除历史旧 outline 与 parseCoverage，确保 Document 主表 metadata 干净且更新时不会残留过期结构 (P-W7 / ADR-0036 / 工单 20)
-  const { outline: _oldOutline, parseCoverage: _oldCoverage, ...cleanDocMetadata } = rawDocMetadata;
-
-  const updatedDocMetadata: Record<string, unknown> = {
-    ...cleanDocMetadata,
   };
-  if (parsedChunks.outline) {
-    updatedDocMetadata.outline = parsedChunks.outline;
+
+  if (leaseToken && canRunLeaseRenewal) {
+    renewalTimer = setInterval(() => {
+      if (renewInFlight || leaseLost) return;
+      renewInFlight = true;
+      void runLeaseRenewOnce().finally(() => {
+        renewInFlight = false;
+      });
+    }, effectiveRenewIntervalMs);
   }
-  if (parsedChunks.coverage) {
-    updatedDocMetadata.parseCoverage = parsedChunks.coverage;
-  }
 
-  const chunksToInsert = parsedChunks.map((chunk, idx) => {
-    const chunkPrivateMetadata: Record<string, unknown> = {};
-    if (chunk.sheetName) chunkPrivateMetadata.sheetName = chunk.sheetName;
-    if (chunk.rowRange) chunkPrivateMetadata.rowRange = chunk.rowRange;
-    if (chunk.columnRange) chunkPrivateMetadata.columnRange = chunk.columnRange;
+  const stopLeaseRenewal = () => {
+    if (renewalTimer) {
+      clearInterval(renewalTimer);
+      renewalTimer = null;
+    }
+  };
 
-    return {
-      documentId,
-      knowledgeBaseId,
-      userId,
-      documentVersion: version,
-      chunkIndex: chunk.chunkIndex,
-      content: chunk.content,
-      contentSegmented: chunk.contentSegmented,
-      headingPath: chunk.headingPath,
-      pageNumber: chunk.pageNumber,
-      tokenCount: chunk.tokenCount,
-      embedding: allEmbeddings[idx],
-      ...(Object.keys(chunkPrivateMetadata).length > 0 ? { metadata: chunkPrivateMetadata } : {}),
-    };
-  });
+  const markExhaustedIfNeeded =
+    deps.markExhaustedIfNeededFn ??
+    (typeof (db as { $transaction?: unknown }).$transaction === 'function'
+      ? markExhaustedDispatchIntentIfNeeded
+      : undefined);
 
-  // 9. 事务内原子删旧版本切片 + 插入新切片 + 更新 Document 状态为 ready 与 chunkCount，并持久化大纲元数据 (ADR-0036)
-  // 落库前无条件复查文档存活状态：避免并发硬删残留孤儿对象，也防止 MD/TXT/PDF 软删后被错误回写为 ready
-  const abortedBeforeReplace = await abortIfDocumentDeleted(
-    db,
-    storage,
-    uploadedKeys,
-    documentId,
-    version,
-    'RAG 文档在切片落库前已被删除，跳过入库并按删除类型处理对象',
-    false,
-    { userId, knowledgeBaseId }
-  );
-  if (abortedBeforeReplace) return abortedBeforeReplace;
-
-  // 9.1 切换/回退门控：暂停或回退模式下且文档已有 servingVersion 时，绝不覆盖原可用版本，
-  // 释放执行租约并保留退避待恢复的投递意图（删除保护与迟到旧版拦截已在前方持续生效）。
-  if (!isVersionSwitchPublishAllowed(deps.env) && docServingVersion !== null) {
-    const mode = resolveRagCutoverMode(deps.env);
-    const pauseReason =
-      describeCutoverPauseReason(mode) ?? '新版本切换发布已暂停，保留原有效版本待恢复';
-    logger.info('RAG 切换处于暂停或回退模式，跳过覆盖现有服务版本并保留待处理意图', {
-      documentId,
-      version,
-      servingVersion: docServingVersion,
-      mode,
-    });
-    if (leaseToken && typeof db.documentDispatchIntent?.updateMany === 'function') {
-      try {
-        await db.documentDispatchIntent.updateMany({
-          where: {
-            documentId,
-            documentVersion: version,
-            deliveryStage: 'processing',
-            leaseToken,
-          },
-          data: {
-            deliveryStage: 'queued',
-            leaseToken: null,
-            leaseExpiresAt: null,
-            nextRetryAt: new Date(Date.now() + 60_000),
-            lastError: pauseReason,
-          },
-        });
-      } catch (releaseErr) {
-        logger.warn('暂停切换时释放投递租约失败，等待租约到期后重新恢复', {
+  /**
+   * 事务外尽力执行已达上限的过期任务收尾：
+   * 独立事务落 failed，绝不随发布事务回滚，也不覆盖已 ready 或未达上限的意图。
+   */
+  const tryMarkExhaustedIfNeeded = async () => {
+    if (!markExhaustedIfNeeded) return;
+    try {
+      await markExhaustedIfNeeded(
+        {
           documentId,
-          version,
-          error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
-        });
+          documentVersion: version,
+        },
+        db
+      );
+    } catch (markErr) {
+      logger.warn('事务外检查重投次数耗尽收尾失败，等待后续领取或扫描兜底', {
+        documentId,
+        version,
+        error: markErr instanceof Error ? markErr.message : String(markErr),
+      });
+    }
+  };
+
+  /** 关键阶段间主动核验执行权：已标记失权或主动续期未成功时返回放弃结果，不覆盖状态 */
+  const abortIfLeaseLost = async (): Promise<ProcessRagIndexResult | null> => {
+    if (!leaseToken || !canRunLeaseRenewal) return null;
+    if (!leaseLost) {
+      // 显式注入续期函数时在检查点强制核验；默认路径仅在租约临近过期（剩余不足 1/3）时主动续期，避免高频写库
+      const shouldProactivelyRenew =
+        Boolean(deps.renewLeaseFn) ||
+        Date.now() + Math.floor(effectiveLeaseMs / 3) >= trackedLeaseExpiresAt.getTime();
+      if (shouldProactivelyRenew) {
+        await runLeaseRenewOnce();
       }
     }
+    if (!leaseLost) return null;
+    logger.warn('索引任务检测到执行权已失效，主动放弃后续高成本步骤与发布', {
+      documentId,
+      version,
+      totalDurationMs: Date.now() - jobStartedAt,
+    });
+    await tryMarkExhaustedIfNeeded();
     return {
       success: false,
       documentId,
       version,
       chunkCount: 0,
-      errorMessage: pauseReason,
-      paused: true,
+      errorMessage: '索引执行权已失效，放弃本次任务',
     };
-  }
+  };
+
   try {
-    const derivedContentKey =
-      requiresDerivedContent(sourceFormat) && parsedChunks.fullMarkdown
-        ? deriveParsedContentKey(storageKey)
-        : null;
-    await replaceChunks({
-      documentId,
-      version,
-      storageKey,
-      ...(derivedContentKey ? { derivedContentKey } : {}),
-      chunks: chunksToInsert,
-      metadata: updatedDocMetadata,
-      inheritance: {
-        sourceType,
-        name: fileName,
-        storageKey,
-        tags: (doc as { tags?: string[] }).tags || [],
-        metadata: cleanDocMetadata,
-      },
-      ...(leaseToken ? { leaseToken } : {}),
-    });
+    // 2. 派生源格式：Document.sourceType 优先，jobData.sourceType 兼容旧任务回退，最后按 file-like 处理。
+    //    必须使用任务自带的 storageKey（与实际下载 buffer 同源），不得使用可能已指向重传新版本的 document.storageKey。
+    const sourceType = doc.sourceType || jobData.sourceType || 'file';
+    const sourceFormat = deriveSourceFormat({ sourceType, storageKey });
 
-    logger.info('RAG 文档索引成功入库', {
-      documentId,
-      version,
-      chunkCount: chunksToInsert.length,
-    });
-
-    // 换版发布成功后尽力触发确定性 FAQ 核验（容错告警，兼容未提供 knowledgeFaq 表的旧单测桩）
-    if (version > 1) {
-      const canRevalidate =
-        Boolean(deps.revalidateFaqsFn) ||
-        !deps.prismaClient ||
-        typeof (db as { knowledgeFaq?: { findMany?: unknown } }).knowledgeFaq?.findMany ===
-          'function';
-      if (canRevalidate) {
-        const revalidate = deps.revalidateFaqsFn ?? revalidateFaqsForDocumentVersion;
-        try {
-          await revalidate({
-            userId,
-            documentId,
-            targetServingVersion: version,
-            db,
-          });
-        } catch (revalErr) {
-          logger.warn('文档换版后触发标准问答核验失败（不影响本次文档发布）', {
+    // 3. 标记版本进入处理中 (processing)；若已有可用 servingVersion 在服务，绝不改写主表 status，保持旧版可用
+    const docVersionModel = (
+      db as { documentVersion?: { updateMany?: (args: unknown) => Promise<unknown> } }
+    ).documentVersion;
+    if (typeof docVersionModel?.updateMany === 'function') {
+      await docVersionModel
+        .updateMany({
+          where: {
             documentId,
             version,
-            error: revalErr instanceof Error ? revalErr.message : String(revalErr),
+            status: { in: ['pending', 'failed'] },
+          },
+          data: {
+            status: 'processing',
+            errorMessage: null,
+          },
+        })
+        .catch(() => {});
+    }
+    if (docServingVersion === null) {
+      await db.document.update({
+        where: { id: documentId },
+        data: {
+          status: 'processing',
+          errorMessage: null,
+        },
+      });
+    }
+
+    let parsedChunks: ParsedDocumentChunks;
+    // 记录本次索引过程中新写入对象存储的键，便于并发删库/删文档时回收孤儿对象
+    const uploadedKeys: string[] = [];
+    try {
+      let fileBuffer: Buffer;
+      const isUrlDoc = sourceType === 'url' && Boolean(jobData.sourceUrl || doc.sourceUrl);
+      const targetUrl = jobData.sourceUrl || doc.sourceUrl || '';
+
+      if (isUrlDoc && deps.useStoredMarkdown) {
+        // 上游（如飞书入库/覆盖）已完成抓取、配图转存与 Markdown 上传，直接读取源文件切片
+        fileBuffer = await storage.download(storageKey);
+      } else if (isUrlDoc) {
+        let extracted;
+        try {
+          extracted = await fetchAndExtractWebArticle(targetUrl, {
+            guardedFetchFn: deps.guardedFetchFn,
+            extractHtmlFn: deps.extractContentFn,
+            fallbackFetchFn: deps.fallbackFetchFn,
+            enableFallback: deps.enableUrlFallback,
+            analyzeVisionFn: deps.analyzeVisionFn,
+          });
+        } catch (err) {
+          if (err instanceof SsrfSecurityError) {
+            logger.error('RAG 外链抓取触发 SSRF 防御拦截', err, { documentId, targetUrl });
+            await recordIndexedFailure(`安全拦截: ${err.message}`, true);
+            return {
+              success: false,
+              documentId,
+              version,
+              chunkCount: 0,
+              errorMessage: err.message,
+              isFatal: true,
+            };
+          }
+          if (err instanceof WebArticleHttpError) {
+            const isFatalStatus =
+              err.status === 404 || err.status === 403 || err.status === 410;
+            const errorMsg = err.message;
+            logger.error(errorMsg, undefined, { documentId, targetUrl, status: err.status });
+            await recordIndexedFailure(errorMsg, isFatalStatus);
+            return {
+              success: false,
+              documentId,
+              version,
+              chunkCount: 0,
+              errorMessage: errorMsg,
+              isFatal: isFatalStatus,
+            };
+          }
+          throw err;
+        }
+
+        // 方案 3：转存高防盗链/易过期平台配图到对象存储（提前复查文档存活状态，避免并发删库写入孤儿图片）
+        const abortedBeforeMirror = await abortIfDocumentDeleted(
+          db,
+          storage,
+          uploadedKeys,
+          documentId,
+          version,
+          'RAG 文档在抓取后已被删除，中止配图转存与上传并跳过索引',
+          false,
+          { userId, knowledgeBaseId }
+        );
+        if (abortedBeforeMirror) return abortedBeforeMirror;
+
+        const shouldMirrorImages = deps.enableImageMirror ?? !deps.guardedFetchFn;
+        let finalMarkdown = extracted.markdown;
+        let mirroredAssetKeys: string[] = [];
+        if (shouldMirrorImages) {
+          const mirrored = await mirrorArticleImagesToStorage({
+            markdown: extracted.markdown,
+            storageKey,
+            storage,
+            platform: extracted.platform,
+            guardedFetchFn: deps.guardedFetchFn,
+          });
+          finalMarkdown = mirrored.markdown;
+          mirroredAssetKeys = mirrored.storedAssetKeys;
+          if (mirroredAssetKeys.length > 0) {
+            uploadedKeys.push(...mirroredAssetKeys);
+          }
+        }
+
+        // URL 源资产固定为归一化 Markdown，真实标题只用于文档名称与上下文，不再为解析合成后缀
+        fileBuffer = Buffer.from(finalMarkdown, 'utf8');
+
+        // URL 上传前复查文档存活状态，防止并发删库/软删后向对象存储写入无效文件
+        const abortedBeforeUrlUpload = await abortIfDocumentDeleted(
+          db,
+          storage,
+          uploadedKeys,
+          documentId,
+          version,
+          'RAG 文档在抓取后已被删除，中止上传并跳过索引',
+          false,
+          { userId, knowledgeBaseId }
+        );
+        if (abortedBeforeUrlUpload) return abortedBeforeUrlUpload;
+
+        // 存储提纯后的 Markdown，保持存储与切片体系一致
+        await storage.upload(storageKey, fileBuffer, 'text/markdown');
+        uploadedKeys.push(storageKey);
+
+        // 更新真实文档标题与转存图片索引键；若期间被并发硬删，由外层 catch 统一按删除状态处理并回收
+        const existingMetadata =
+          (doc as { metadata?: unknown }).metadata &&
+          typeof (doc as { metadata?: unknown }).metadata === 'object' &&
+          !Array.isArray((doc as { metadata?: unknown }).metadata)
+            ? ((doc as { metadata?: Record<string, unknown> }).metadata as Record<string, unknown>)
+            : {};
+        await db.document.update({
+          where: { id: documentId },
+          data:
+            mirroredAssetKeys.length > 0
+              ? {
+                  name: extracted.title,
+                  metadata: {
+                    ...existingMetadata,
+                    storedAssetKeys: mirroredAssetKeys,
+                  },
+                }
+              : { name: extracted.title },
+        });
+      } else {
+        // 4. 从对象存储下载任务指定版本的文件
+        fileBuffer = await storage.download(storageKey);
+      }
+
+      // 5. 按显式 SourceFormat 解析文档并执行语义切块与中文分词
+      const parseStartedAt = Date.now();
+      const parseResult = await parseDocument(fileBuffer, fileName, sourceFormat);
+      parseDurationMs = Date.now() - parseStartedAt;
+      parsedChunks = parseResult;
+
+      // 6. 仅 DOCX/XLSX/CSV 通过共享布局规则写入衍生 Markdown 缓存；
+      //    MD/TXT 的 fullMarkdown 只用于解析与大纲，URL 只保留自身源资产 (ADR-0053)
+      if (requiresDerivedContent(sourceFormat) && parseResult.fullMarkdown) {
+        // 衍生正文上传前复查文档存活状态，避免并发删库/软删后产生多余 content.md
+        const abortedBeforeDerived = await abortIfDocumentDeleted(
+          db,
+          storage,
+          uploadedKeys,
+          documentId,
+          version,
+          'RAG 文档在解析后已被删除，中止衍生缓存写入并跳过索引',
+          false,
+          { userId, knowledgeBaseId }
+        );
+        if (abortedBeforeDerived) return abortedBeforeDerived;
+        const parsedContentKey = deriveParsedContentKey(storageKey);
+        try {
+          await storage.upload(
+            parsedContentKey,
+            Buffer.from(parseResult.fullMarkdown, 'utf8'),
+            'text/markdown'
+          );
+          uploadedKeys.push(parsedContentKey);
+        } catch (uploadErr) {
+          logger.warn('提纯 Markdown 缓存写入对象存储失败（不阻断主索引流程）', {
+            documentId,
+            error: uploadErr instanceof Error ? uploadErr.message : String(uploadErr),
           });
         }
       }
+    } catch (error) {
+      // 优先复查文档是否已并发删除：防止 URL 上传后遭遇致命解析错误时 db.document.update 抛 P2025 且泄漏存储键
+      const abortedInParse = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档处理期间已被删除，终止重试并按删除类型处理对象',
+        true,
+        { userId, knowledgeBaseId }
+      );
+      if (abortedInParse) return abortedInParse;
+
+      if (error instanceof DocumentParseError && error.isFatal) {
+        // 永久性致命格式错误（损坏 PDF、空文件、不支持类型）：立即置 failed 并记录中文原因，不向外抛错以避免死循环重试
+        logger.error('RAG 文档解析失败（致命错误，终止重试）', error, {
+          documentId,
+          fileName,
+        });
+
+        await recordIndexedFailure(error.message, true);
+
+        return {
+          success: false,
+          documentId,
+          version,
+          chunkCount: 0,
+          errorMessage: error.message,
+          isFatal: true,
+        };
+      }
+
+      // 下载失败或其他未知异常：按分级策略记录状态并向外抛出交由队列重试
+      const errorMsg = error instanceof Error ? error.message : '文档下载或解析异常';
+      logger.error('RAG 文档处理阶段出现异常', error as Error, { documentId });
+
+      await recordIndexedFailure(`处理异常: ${errorMsg}`, false);
+
+      throw error;
     }
 
-    return {
-      success: true,
-      documentId,
-      version,
-      chunkCount: chunksToInsert.length,
+    // 解析完成后、向量化开始前主动核验租约：失权时立即停止高成本向量化且不覆盖状态
+    const abortedAfterParse = await abortIfLeaseLost();
+    if (abortedAfterParse) return abortedAfterParse;
+
+    // 7. 批量向量化（统一分批政策：64 条/批、顺序保持、逐批观测）
+    let allEmbeddings: number[][];
+
+    const embedStartedAt = Date.now();
+    try {
+      allEmbeddings = await embedAll(
+        parsedChunks.map((chunk) => chunk.content),
+        {
+          feature: 'rag-index',
+          context: { documentId, userId },
+        }
+      );
+      embedDurationMs = Date.now() - embedStartedAt;
+    } catch (error) {
+      const abortedInEmbed = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档向量化期间已被删除，终止重试并按删除类型处理对象',
+        true,
+        { userId, knowledgeBaseId }
+      );
+      if (abortedInEmbed) return abortedInEmbed;
+
+      const errorMsg = error instanceof Error ? error.message : 'Embedding 接口调用失败';
+      logger.error('RAG 文档向量化失败', error as Error, { documentId });
+
+      await recordIndexedFailure(`向量化失败: ${errorMsg}`, false);
+
+      throw error;
+    }
+
+    // 8. 准备入库切片数据；切片元数据不再由 processor 拼装，
+    //    改传文档继承事实，由共享构造规则在 chunk-store 层统一构造 (C1 / ADR-0032 修订)
+    const rawDocMetadata =
+      doc.metadata && typeof doc.metadata === 'object' && !Array.isArray(doc.metadata)
+        ? (doc.metadata as Record<string, unknown>)
+        : {};
+    // 显式解构剔除历史旧 outline 与 parseCoverage，确保 Document 主表 metadata 干净且更新时不会残留过期结构 (P-W7 / ADR-0036 / 工单 20)
+    const { outline: _oldOutline, parseCoverage: _oldCoverage, ...cleanDocMetadata } = rawDocMetadata;
+
+    const updatedDocMetadata: Record<string, unknown> = {
+      ...cleanDocMetadata,
     };
-  } catch (error) {
-    if (
-      error instanceof DispatchLeaseLostError ||
-      error instanceof StaleDocumentVersionError ||
-      error instanceof DocumentUnavailableError
-    ) {
-      logger.warn('发布阶段触发并发门控保护，放弃覆写且不标记失败', {
-        documentId,
-        version,
-        errorName: error.name,
-        error: error.message,
-      });
-      return {
-        success: false,
-        documentId,
-        version,
-        chunkCount: 0,
-        errorMessage: error.message,
-      };
+    if (parsedChunks.outline) {
+      updatedDocMetadata.outline = parsedChunks.outline;
+    }
+    if (parsedChunks.coverage) {
+      updatedDocMetadata.parseCoverage = parsedChunks.coverage;
     }
 
-    const abortedInReplace = await abortIfDocumentDeleted(
+    const chunksToInsert = parsedChunks.map((chunk, idx) => {
+      const chunkPrivateMetadata: Record<string, unknown> = {};
+      if (chunk.sheetName) chunkPrivateMetadata.sheetName = chunk.sheetName;
+      if (chunk.rowRange) chunkPrivateMetadata.rowRange = chunk.rowRange;
+      if (chunk.columnRange) chunkPrivateMetadata.columnRange = chunk.columnRange;
+
+      return {
+        documentId,
+        knowledgeBaseId,
+        userId,
+        documentVersion: version,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        contentSegmented: chunk.contentSegmented,
+        headingPath: chunk.headingPath,
+        pageNumber: chunk.pageNumber,
+        tokenCount: chunk.tokenCount,
+        embedding: allEmbeddings[idx],
+        ...(Object.keys(chunkPrivateMetadata).length > 0 ? { metadata: chunkPrivateMetadata } : {}),
+      };
+    });
+
+    // 9. 事务内原子删旧版本切片 + 插入新切片 + 更新 Document 状态为 ready 与 chunkCount，并持久化大纲元数据 (ADR-0036)
+    // 落库前无条件复查文档存活状态：避免并发硬删残留孤儿对象，也防止 MD/TXT/PDF 软删后被错误回写为 ready
+    const abortedBeforeReplace = await abortIfDocumentDeleted(
       db,
       storage,
       uploadedKeys,
       documentId,
       version,
-      'RAG 文档切片落库期间已被删除，跳过入库并按删除类型处理对象',
-      true,
+      'RAG 文档在切片落库前已被删除，跳过入库并按删除类型处理对象',
+      false,
       { userId, knowledgeBaseId }
     );
-    if (abortedInReplace) return abortedInReplace;
+    if (abortedBeforeReplace) return abortedBeforeReplace;
 
-    const errorMsg = error instanceof Error ? error.message : '数据库事务提交失败';
-    logger.error('RAG 文档切片事务落库失败', error as Error, { documentId });
+    // 向量化完成后、发布前再次主动核验租约（发布事务内部亦按 leaseExpiresAt > now 兜底）
+    const abortedBeforePublishByLease = await abortIfLeaseLost();
+    if (abortedBeforePublishByLease) return abortedBeforePublishByLease;
 
-    await recordIndexedFailure(`切片落库失败: ${errorMsg}`, false);
+    // 9.1 切换/回退门控：暂停或回退模式下且文档已有 servingVersion 时，绝不覆盖原可用版本，
+    // 释放执行租约并保留退避待恢复的投递意图（删除保护与迟到旧版拦截已在前方持续生效）。
+    if (!isVersionSwitchPublishAllowed(deps.env) && docServingVersion !== null) {
+      const mode = resolveRagCutoverMode(deps.env);
+      const pauseReason =
+        describeCutoverPauseReason(mode) ?? '新版本切换发布已暂停，保留原有效版本待恢复';
+      logger.info('RAG 切换处于暂停或回退模式，跳过覆盖现有服务版本并保留待处理意图', {
+        documentId,
+        version,
+        servingVersion: docServingVersion,
+        mode,
+      });
+      if (leaseToken && typeof db.documentDispatchIntent?.updateMany === 'function') {
+        try {
+          await db.documentDispatchIntent.updateMany({
+            where: {
+              documentId,
+              documentVersion: version,
+              deliveryStage: 'processing',
+              leaseToken,
+            },
+            data: {
+              deliveryStage: 'queued',
+              leaseToken: null,
+              leaseExpiresAt: null,
+              nextRetryAt: new Date(Date.now() + 60_000),
+              lastError: pauseReason,
+            },
+          });
+        } catch (releaseErr) {
+          logger.warn('暂停切换时释放投递租约失败，等待租约到期后重新恢复', {
+            documentId,
+            version,
+            error: releaseErr instanceof Error ? releaseErr.message : String(releaseErr),
+          });
+        }
+      }
+      return {
+        success: false,
+        documentId,
+        version,
+        chunkCount: 0,
+        errorMessage: pauseReason,
+        paused: true,
+      };
+    }
+    try {
+      const derivedContentKey =
+        requiresDerivedContent(sourceFormat) && parsedChunks.fullMarkdown
+          ? deriveParsedContentKey(storageKey)
+          : null;
+      await replaceChunks({
+        documentId,
+        version,
+        storageKey,
+        ...(derivedContentKey ? { derivedContentKey } : {}),
+        chunks: chunksToInsert,
+        metadata: updatedDocMetadata,
+        inheritance: {
+          sourceType,
+          name: fileName,
+          storageKey,
+          tags: (doc as { tags?: string[] }).tags || [],
+          metadata: cleanDocMetadata,
+        },
+        ...(leaseToken ? { leaseToken } : {}),
+      });
 
-    throw error;
+      logger.info('RAG 文档索引成功入库', {
+        documentId,
+        version,
+        chunkCount: chunksToInsert.length,
+        parseDurationMs,
+        embedDurationMs,
+        totalDurationMs: Date.now() - jobStartedAt,
+      });
+
+      // 换版发布成功后尽力触发确定性 FAQ 核验（容错告警，兼容未提供 knowledgeFaq 表的旧单测桩）
+      if (version > 1) {
+        const canRevalidate =
+          Boolean(deps.revalidateFaqsFn) ||
+          !deps.prismaClient ||
+          typeof (db as { knowledgeFaq?: { findMany?: unknown } }).knowledgeFaq?.findMany ===
+            'function';
+        if (canRevalidate) {
+          const revalidate = deps.revalidateFaqsFn ?? revalidateFaqsForDocumentVersion;
+          try {
+            await revalidate({
+              userId,
+              documentId,
+              targetServingVersion: version,
+              db,
+            });
+          } catch (revalErr) {
+            logger.warn('文档换版后触发标准问答核验失败（不影响本次文档发布）', {
+              documentId,
+              version,
+              error: revalErr instanceof Error ? revalErr.message : String(revalErr),
+            });
+          }
+        }
+      }
+
+      return {
+        success: true,
+        documentId,
+        version,
+        chunkCount: chunksToInsert.length,
+      };
+    } catch (error) {
+      if (
+        error instanceof DispatchLeaseLostError ||
+        error instanceof StaleDocumentVersionError ||
+        error instanceof DocumentUnavailableError
+      ) {
+        logger.warn('发布阶段触发并发门控保护，放弃覆写且不标记失败', {
+          documentId,
+          version,
+          errorName: error.name,
+          error: error.message,
+        });
+        // 发布事务已回滚后，在事务外检查是否因连续超时达到次数上限并落失败（同事务写入会随回滚丢失）
+        if (error instanceof DispatchLeaseLostError) {
+          await tryMarkExhaustedIfNeeded();
+        }
+        return {
+          success: false,
+          documentId,
+          version,
+          chunkCount: 0,
+          errorMessage: error.message,
+        };
+      }
+
+      const abortedInReplace = await abortIfDocumentDeleted(
+        db,
+        storage,
+        uploadedKeys,
+        documentId,
+        version,
+        'RAG 文档切片落库期间已被删除，跳过入库并按删除类型处理对象',
+        true,
+        { userId, knowledgeBaseId }
+      );
+      if (abortedInReplace) return abortedInReplace;
+
+      const errorMsg = error instanceof Error ? error.message : '数据库事务提交失败';
+      logger.error('RAG 文档切片事务落库失败', error as Error, { documentId });
+
+      await recordIndexedFailure(`切片落库失败: ${errorMsg}`, false);
+
+      throw error;
+    }
+  } finally {
+    stopLeaseRenewal();
   }
 }

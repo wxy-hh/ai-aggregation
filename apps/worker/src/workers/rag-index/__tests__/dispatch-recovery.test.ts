@@ -292,3 +292,40 @@ describe('recoverPendingDocumentDispatches 补投恢复扫描器', () => {
     expect(markQueuedFn).not.toHaveBeenCalled();
   });
 });
+
+describe('工单 05 补投次数上限防御', () => {
+  it('扫描列表若混入已达 maxAttempts 的记录，扫描器跳过入队并标记为耗尽', async () => {
+    const listFn = vi.fn(async () => [
+      {
+        id: 'intent_over',
+        userId: 'u_1',
+        knowledgeBaseId: 'kb_1',
+        documentId: 'doc_over',
+        documentVersion: 1,
+        attemptCount: 3,
+        maxAttempts: 3,
+        deliveryStage: 'processing',
+        document: {
+          id: 'doc_over',
+          storageKey: 'docs/u_1/doc_over/v1/over.md',
+          name: 'over.md',
+          sourceType: 'file',
+          sourceUrl: null,
+          deletedAt: null,
+        },
+      },
+    ] as any);
+    const queueAdd = vi.fn(async () => ({ id: 'job' }));
+    const markQueuedFn = vi.fn(async () => ({ updated: true, intent: null }));
+
+    const result = await recoverPendingDocumentDispatches({
+      listRecoverableFn: listFn,
+      queueAddFn: queueAdd,
+      markQueuedFn,
+    });
+
+    expect(result.requeued).toBe(0);
+    expect(queueAdd).not.toHaveBeenCalled();
+    expect(markQueuedFn).not.toHaveBeenCalled();
+  });
+});

@@ -13,6 +13,7 @@ import {
   buildFileStorageKey,
   buildUrlStorageKey,
   collectDocumentStorageKeys,
+  deriveAssetDirPrefix,
   deriveParsedContentKey,
   deriveSourceFormat,
   parseOwnedDocumentAssetKey,
@@ -229,5 +230,113 @@ describe('document-storage-layout 文档存储布局纯契约 (C7 工单 01)', (
       assetKey,
       'docs/u-owner/url-1700-abcd/v1/origin.jpg',
     ]);
+  });
+
+  it('带 attemptToken 的 file 键包含尝试目录，空串或不传保持原格式，非法 token 抛中文错误', () => {
+    const baseFacts = {
+      userId: 'user-1',
+      documentId: 'doc-1',
+      version: 2,
+      safeFileName: '报告.docx',
+    };
+    const key = buildFileStorageKey({ ...baseFacts, attemptToken: 'a1b2c3d4e5f6' });
+    expect(key).toBe('docs/user-1/doc-1/v2/a1b2c3d4e5f6/报告.docx');
+    expect(deriveSourceFormat({ sourceType: 'file', storageKey: key })).toBe('docx');
+    expect(deriveParsedContentKey(key)).toBe(
+      'docs/user-1/doc-1/v2/a1b2c3d4e5f6/content.md'
+    );
+    expect(deriveAssetDirPrefix(key)).toBe(
+      'docs/user-1/doc-1/v2/a1b2c3d4e5f6/assets/'
+    );
+
+    expect(buildFileStorageKey(baseFacts)).toBe('docs/user-1/doc-1/v2/报告.docx');
+    expect(buildFileStorageKey({ ...baseFacts, attemptToken: '' })).toBe(
+      'docs/user-1/doc-1/v2/报告.docx'
+    );
+
+    for (const badToken of [
+      '../escape',
+      'a/b',
+      'a\\b',
+      'abc..def',
+      'token with space',
+      'token-1',
+      '中文token',
+    ]) {
+      expect(() => buildFileStorageKey({ ...baseFacts, attemptToken: badToken })).toThrowError(
+        /非法.*attemptToken|attemptToken.*非法/
+      );
+    }
+  });
+
+  it('带尝试目录与存量目录的配图 key 均通过归属校验，路径穿越与他人一律拒绝', () => {
+    const attemptSourceKey = buildFileStorageKey({
+      userId: 'u-owner',
+      documentId: 'doc-1',
+      version: 2,
+      safeFileName: 'a.docx',
+      attemptToken: 'tok123ABC',
+    });
+    const attemptAssetKey = buildDocumentImageAssetKey(attemptSourceKey, 'img-1-a1b2c3d4.png');
+    expect(attemptAssetKey).toBe(
+      'docs/u-owner/doc-1/v2/tok123ABC/assets/img-1-a1b2c3d4.png'
+    );
+    expect(parseOwnedDocumentAssetKey(attemptAssetKey, 'u-owner')).toEqual({
+      ok: true,
+      key: attemptAssetKey,
+      ext: 'png',
+    });
+    expect(parseOwnedDocumentAssetKey(attemptAssetKey, 'u-other').ok).toBe(false);
+
+    // 存量无尝试段资产键继续有效
+    const legacyAssetKey = 'docs/u-owner/doc-1/v1/assets/legacy.png';
+    expect(parseOwnedDocumentAssetKey(legacyAssetKey, 'u-owner').ok).toBe(true);
+    expect(parseOwnedDocumentAssetKey(legacyAssetKey, 'u-other').ok).toBe(false);
+
+    // 路径穿越、反斜杠、多余目录段或伪装 attemptToken 一律拒绝
+    for (const badKey of [
+      'docs/u-owner/doc-1/v2/../assets/a.png',
+      'docs/u-owner/doc-1/v2/tok123ABC/../assets/a.png',
+      'docs/u-owner/doc-1/v2/tok123ABC\\evil/assets/a.png',
+      'docs/u-owner/doc-1/v2/tok123ABC/sub/assets/a.png',
+      'docs/u-owner/doc-1/v2/tok..123/assets/a.png',
+      'docs/u-owner/doc-1/v2/a/b/assets/a.png',
+      'docs/u-owner/doc-1/v2/tok123ABC/assets/a.exe',
+    ]) {
+      expect(parseOwnedDocumentAssetKey(badKey, 'u-owner').ok).toBe(false);
+    }
+  });
+
+  it('collectDocumentStorageKeys 对带尝试段的新键只收集本尝试源文件、衍生正文与配图，不误收集其他尝试', () => {
+    const storageKey = buildFileStorageKey({
+      userId: 'u-owner',
+      documentId: 'doc-1',
+      version: 2,
+      safeFileName: '报告.docx',
+      attemptToken: 'tokA111',
+    });
+    const otherAttemptKey = buildFileStorageKey({
+      userId: 'u-owner',
+      documentId: 'doc-1',
+      version: 2,
+      safeFileName: '报告.docx',
+      attemptToken: 'tokB222',
+    });
+    const ownAssetKey = buildDocumentImageAssetKey(storageKey, 'img-1-a1b2c3d4.png');
+
+    const collected = collectDocumentStorageKeys({
+      userId: 'u-owner',
+      sourceType: 'file',
+      storageKey,
+      metadata: {
+        storedAssetKeys: [ownAssetKey],
+      },
+    });
+
+    expect(collected).toContain(storageKey);
+    expect(collected).toContain('docs/u-owner/doc-1/v2/tokA111/content.md');
+    expect(collected).toContain(ownAssetKey);
+    expect(collected).not.toContain(otherAttemptKey);
+    expect(collected.some((k) => k.startsWith('docs/u-owner/doc-1/v2/tokB222/'))).toBe(false);
   });
 });

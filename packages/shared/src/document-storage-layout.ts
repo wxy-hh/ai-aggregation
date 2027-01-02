@@ -33,6 +33,8 @@ export interface FileStorageKeyFacts {
   documentId: string;
   version: number;
   safeFileName: string;
+  /** 每次写入尝试的隔离令牌（可选）；非空时插入版本目录与文件名之间，空串或不传保持原格式 */
+  attemptToken?: string;
 }
 
 /** URL / Artifact 源资产 key 的构造事实；时间与随机段由调用方提供 */
@@ -85,8 +87,22 @@ export function deriveSourceFormat(facts: DocumentSourceFormatFacts): SourceForm
   return deriveFileLikeSourceFormat(facts.storageKey);
 }
 
-/** 构造 file 源资产 key：docs/{userId}/{documentId}/v{version}/{safeFileName} */
+/** 尝试令牌只允许纯字母数字，杜绝路径分隔符、点号与路径穿越 */
+const ATTEMPT_TOKEN_PATTERN = /^[a-zA-Z0-9]+$/;
+
+/**
+ * 构造 file 源资产 key：
+ * - 传入非空 attemptToken 时：docs/{userId}/{documentId}/v{version}/{attemptToken}/{safeFileName}
+ * - 不传或空串时保持存量格式：docs/{userId}/{documentId}/v{version}/{safeFileName}
+ */
 export function buildFileStorageKey(facts: FileStorageKeyFacts): string {
+  const { attemptToken } = facts;
+  if (attemptToken) {
+    if (!ATTEMPT_TOKEN_PATTERN.test(attemptToken)) {
+      throw new Error(`非法 attemptToken（仅允许纯字母数字）: ${attemptToken}`);
+    }
+    return `docs/${facts.userId}/${facts.documentId}/v${facts.version}/${attemptToken}/${facts.safeFileName}`;
+  }
   return `docs/${facts.userId}/${facts.documentId}/v${facts.version}/${facts.safeFileName}`;
 }
 
@@ -167,7 +183,7 @@ export function parseOwnedDocumentAssetKey(
     return { ok: false };
   }
   const match = trimmed.match(
-    /^docs\/([^/]+)\/([^/]+)\/v\d+\/assets\/([a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp|gif))$/i
+    /^docs\/([^/]+)\/([^/]+)\/v\d+\/(?:[a-zA-Z0-9]+\/)?assets\/([a-zA-Z0-9_.-]+\.(jpg|jpeg|png|webp|gif))$/i
   );
   if (!match) {
     return { ok: false };

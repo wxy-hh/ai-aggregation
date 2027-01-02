@@ -23,6 +23,7 @@ import { guardedFetch, validateUrlLiteral } from '@repo/shared/server';
 import {
   DocumentUnavailableError,
   DocumentVersionConflictError,
+  enqueueStorageReclaimTasks,
   getUserChannelSessionAnchor,
   moveDocumentToKnowledgeBase,
   prisma,
@@ -474,6 +475,9 @@ export async function handleFeishuIngestCorrection(input: {
     let nextMetadata: Record<string, unknown> | undefined;
     let newAssetKeys: string[] = [];
 
+    // 每次覆盖尝试使用独立随机令牌隔离目录，避免并发尝试互相覆盖或误删对方源文件
+    const attemptToken = randomUUID().replace(/-/g, '');
+
     if (pending.kind === 'file' && pending.contentBase64) {
       const buf = Buffer.from(pending.contentBase64, 'base64');
       nextName = pending.fileName || existingDoc.name;
@@ -483,13 +487,14 @@ export async function handleFeishuIngestCorrection(input: {
         documentId: existingDoc.id,
         version: nextVersion,
         safeFileName: nextName,
+        attemptToken,
       });
       nextSourceType = 'file';
       await storage.upload(nextStorageKey, buf, 'application/octet-stream');
     } else if (pending.kind === 'markdown' && pending.markdown) {
       nextName = pending.fileName || existingDoc.name;
       nextHash = pending.contentHash || sha256Hex(pending.markdown);
-      nextStorageKey = `docs/${binding.userId}/feishu-md-${existingDoc.id}/v${nextVersion}/content.md`;
+      nextStorageKey = `docs/${binding.userId}/feishu-md-${existingDoc.id}/v${nextVersion}/${attemptToken}/content.md`;
       nextSourceType = 'file';
       await storage.upload(
         nextStorageKey,
@@ -574,9 +579,50 @@ export async function handleFeishuIngestCorrection(input: {
     }
 
     const uploadedKeys = [nextStorageKey, ...newAssetKeys];
+    // 仅回收本次尝试新上传的对象：逐个检查删除结果，删除失败或接口不可用时登记 late_worker_orphan 兜底
     const cleanupUploadedKeys = async () => {
-      if (typeof storage.delete !== 'function' || uploadedKeys.length === 0) return;
-      await Promise.allSettled(uploadedKeys.map((key) => storage.delete(key)));
+      if (uploadedKeys.length === 0) return;
+      const failedKeys: string[] = [];
+      if (typeof storage.delete === 'function') {
+        const settled = await Promise.allSettled(uploadedKeys.map((key) => storage.delete(key)));
+        settled.forEach((item, index) => {
+          if (item.status === 'rejected') {
+            failedKeys.push(uploadedKeys[index]!);
+          }
+        });
+      } else {
+        failedKeys.push(...uploadedKeys);
+      }
+      if (failedKeys.length === 0) return;
+
+      const reclaimDb = db as unknown as {
+        storageReclaimTask?: { findFirst?: unknown; create?: unknown };
+      };
+      if (
+        typeof reclaimDb.storageReclaimTask?.findFirst !== 'function' ||
+        typeof reclaimDb.storageReclaimTask?.create !== 'function'
+      ) {
+        console.warn('[feishu/correction] 数据库客户端不支持回收任务表，跳过孤儿回收登记:', failedKeys);
+        return;
+      }
+      try {
+        await enqueueStorageReclaimTasks(
+          failedKeys.map((key) => ({
+            userId: binding.userId,
+            knowledgeBaseId: existingDoc.knowledgeBaseId,
+            documentId: existingDoc.id,
+            documentVersion: nextVersion,
+            storageKey: key,
+            reason: 'late_worker_orphan' as const,
+          })),
+          reclaimDb as Parameters<typeof enqueueStorageReclaimTasks>[1]
+        );
+      } catch (reclaimErr) {
+        console.warn('[feishu/correction] 登记存储回收兜底任务失败:', {
+          keys: failedKeys,
+          error: reclaimErr instanceof Error ? reclaimErr.message : String(reclaimErr),
+        });
+      }
     };
 
     // 优先经事务双版本存储原子推进版本，绝不覆写正在服务的 servingVersion
@@ -731,8 +777,8 @@ export async function handleFeishuIngestCorrection(input: {
     );
 
     if (!ragRes.success) {
-      // 仅清理本次未发布新对象，绝不误删仍在服务的旧版或更高版本对象
-      await cleanupUploadedKeys();
+      // 新版本已被数据库事务受理并写入 Document.storageKey，源文件必须保留供补投扫描器与队列重试下载，
+      // 绝不因一次索引暂时失败删除已受理源文件或旧服务版对象。
 
       let latestVersion = nextVersion;
       let latestServingVersion: number | null = currentServingVersion;

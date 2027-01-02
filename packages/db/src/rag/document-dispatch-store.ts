@@ -58,6 +58,15 @@ export interface CompleteDispatchIntentResult {
   updated: boolean;
 }
 
+export interface MarkExhaustedDispatchIntentResult {
+  markedFailed: boolean;
+  intent: DocumentDispatchIntent | null;
+}
+
+/** 重投次数耗尽且租约过期时的默认中文失败原因（非文件格式致命错误，isFatal 保持 false） */
+const EXHAUSTED_DISPATCH_ERROR_MESSAGE =
+  '索引任务多次执行超时或未完成，已达到最大重试次数，请重新上传文档';
+
 /**
  * 投递执行权（租约令牌）失效异常。
  * 当旧执行者或重复投递在失去有效 leaseToken 后尝试发布切片或更新状态时抛出。
@@ -205,10 +214,6 @@ export async function markDispatchQueued(
           deliveryStage: 'queued',
           OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
         },
-        {
-          deliveryStage: 'processing',
-          leaseExpiresAt: { not: null, lte: now },
-        },
       ],
     },
     data: {
@@ -219,6 +224,38 @@ export async function markDispatchQueued(
     },
   });
 
+  // processing 过期分支限制 attemptCount < maxAttempts，防止达上限记录被刷成 queued 绕过领取拦截；
+  // processing 期间 attemptCount 不会被合法执行路径递增，故以标量上界写入 Prisma updateMany 条件实现原子比较
+  const current = await findDispatchIntentByDocumentVersion(
+    { documentId: params.documentId, documentVersion: params.documentVersion },
+    db
+  );
+  let expiredProcessingCount = 0;
+  if (
+    current &&
+    current.deliveryStage === 'processing' &&
+    current.leaseExpiresAt !== null &&
+    current.leaseExpiresAt.getTime() <= now.getTime() &&
+    current.attemptCount < current.maxAttempts
+  ) {
+    const res = await db.documentDispatchIntent.updateMany({
+      where: {
+        id: current.id,
+        isFatal: false,
+        deliveryStage: 'processing',
+        leaseExpiresAt: { not: null, lte: now },
+        attemptCount: { lt: current.maxAttempts },
+      },
+      data: {
+        deliveryStage: 'queued',
+        dispatchedAt: now,
+        leaseToken: null,
+        leaseExpiresAt: null,
+      },
+    });
+    expiredProcessingCount = res.count;
+  }
+
   const intent = await findDispatchIntentByDocumentVersion(
     {
       documentId: params.documentId,
@@ -228,9 +265,160 @@ export async function markDispatchQueued(
   );
 
   return {
-    updated: updatedRes.count > 0,
+    updated: updatedRes.count + expiredProcessingCount > 0,
     intent,
   };
+}
+
+/**
+ * 判定意图是否为已耗尽次数的过期 processing 记录
+ */
+function isExpiredOverLimitIntent(
+  intent: Pick<DocumentDispatchIntent, 'deliveryStage' | 'leaseExpiresAt' | 'attemptCount' | 'maxAttempts'>,
+  now: Date
+): boolean {
+  return (
+    intent.deliveryStage === 'processing' &&
+    intent.leaseExpiresAt !== null &&
+    intent.leaseExpiresAt.getTime() <= now.getTime() &&
+    intent.attemptCount >= intent.maxAttempts
+  );
+}
+
+/**
+ * 在事务内对已达次数上限且租约过期的 processing 意图落失败状态并同步版本/文档主表。
+ * 通过 SELECT ... FOR UPDATE 锁定意图行后核对条件，保证并发领取/收尾只有一个事务写入。
+ */
+async function failExhaustedDispatchIntentInTransaction(
+  tx: Prisma.TransactionClient,
+  documentId: string,
+  documentVersion: number,
+  now: Date,
+  reason: string
+): Promise<MarkExhaustedDispatchIntentResult> {
+  const lockedRows = await tx.$queryRaw<
+    Array<{
+      id: string;
+      delivery_stage: string;
+      lease_expires_at: Date | null;
+      attempt_count: number;
+      max_attempts: number;
+    }>
+  >`
+    SELECT "id", "delivery_stage", "lease_expires_at", "attempt_count", "max_attempts"
+    FROM "document_dispatch_intents"
+    WHERE "document_id" = ${documentId}
+      AND "document_version" = ${documentVersion}
+    FOR UPDATE;
+  `;
+  const locked = lockedRows[0];
+  if (!locked || locked.delivery_stage !== 'processing') {
+    const current = await tx.documentDispatchIntent.findUnique({
+      where: { documentId_documentVersion: { documentId, documentVersion } },
+    });
+    return { markedFailed: false, intent: current };
+  }
+
+  const leaseExpired =
+    locked.lease_expires_at !== null && locked.lease_expires_at.getTime() <= now.getTime();
+  if (!leaseExpired || locked.attempt_count < locked.max_attempts) {
+    const current = await tx.documentDispatchIntent.findUnique({
+      where: { id: locked.id },
+    });
+    return { markedFailed: false, intent: current };
+  }
+
+  const updatedIntent = await tx.documentDispatchIntent.update({
+    where: { id: locked.id },
+    data: {
+      deliveryStage: 'failed',
+      lastError: reason,
+      leaseToken: null,
+      leaseExpiresAt: null,
+      nextRetryAt: null,
+      completedAt: now,
+      isFatal: false,
+    },
+  });
+
+  // 同步文档版本失败状态，但绝不覆盖已 ready / superseded 终态
+  await tx.documentVersion.updateMany({
+    where: {
+      documentId,
+      version: documentVersion,
+      status: { notIn: ['ready', 'superseded'] },
+    },
+    data: {
+      status: 'failed',
+      errorMessage: reason,
+    },
+  });
+
+  // 锁定文档主表：仅在未删除、任务等于最新提交版本且无旧版 serving_version 提供服务时才把主表置 failed
+  const lockedDocs = await tx.$queryRaw<
+    Array<{ version: number; serving_version: number | null; deleted_at: Date | null }>
+  >`
+    SELECT "version", "serving_version", "deleted_at"
+    FROM "documents"
+    WHERE "id" = ${documentId}
+    FOR UPDATE;
+  `;
+  const lockedDoc = lockedDocs[0];
+  if (
+    lockedDoc &&
+    lockedDoc.deleted_at === null &&
+    lockedDoc.version === documentVersion &&
+    lockedDoc.serving_version === null
+  ) {
+    await tx.document.update({
+      where: { id: documentId },
+      data: {
+        status: 'failed',
+        errorMessage: reason,
+      },
+    });
+  }
+
+  return { markedFailed: true, intent: updatedIntent };
+}
+
+/**
+ * 事务外/可组合调用的耗尽失败收尾入口。
+ * 仅当意图仍处于 processing 且租约已过期且 attemptCount >= maxAttempts 时才独立事务落失败；
+ * 已 ready 或已 failed、或尚未过期/未达上限时一律不写库，返回 markedFailed: false。
+ */
+export async function markExhaustedDispatchIntentIfNeeded(
+  params: {
+    documentId: string;
+    documentVersion: number;
+    now?: Date;
+    reason?: string;
+  },
+  db: PrismaLike = prisma
+): Promise<MarkExhaustedDispatchIntentResult> {
+  const now = params.now ?? new Date();
+  const reason = params.reason ?? EXHAUSTED_DISPATCH_ERROR_MESSAGE;
+
+  // 若传入的已是事务客户端（无 $transaction 方法），直接复用当前事务，避免嵌套开启事务报错
+  const maybePrisma = db as typeof prisma;
+  if (typeof maybePrisma.$transaction === 'function') {
+    return maybePrisma.$transaction((tx) =>
+      failExhaustedDispatchIntentInTransaction(
+        tx,
+        params.documentId,
+        params.documentVersion,
+        now,
+        reason
+      )
+    );
+  }
+  return failExhaustedDispatchIntentInTransaction(
+    db as Prisma.TransactionClient,
+    params.documentId,
+    params.documentVersion,
+    now,
+    reason
+  );
 }
 
 /**
@@ -272,10 +460,30 @@ export async function claimDispatchExecution(
     return { status: 'exhausted_failed', intent: existing };
   }
 
+  // processing 租约已过期且已达 maxAttempts：不再递增领取，直接落耗尽失败并返回 exhausted_failed
+  if (isExpiredOverLimitIntent(existing, now)) {
+    const exhaustedRes = await markExhaustedDispatchIntentIfNeeded(
+      { documentId: params.documentId, documentVersion: params.documentVersion, now },
+      db
+    );
+    const latest =
+      exhaustedRes.intent ??
+      (await findDispatchIntentByDocumentVersion(
+        { documentId: params.documentId, documentVersion: params.documentVersion },
+        db
+      ));
+    if (!latest) return { status: 'not_found' };
+    if (latest.deliveryStage === 'ready') return { status: 'already_ready', intent: latest };
+    if (latest.deliveryStage === 'failed') return { status: 'exhausted_failed', intent: latest };
+    return { status: 'busy', intent: latest };
+  }
+
   const claimed = await db.documentDispatchIntent.updateMany({
     where: {
       id: existing.id,
       isFatal: false,
+      // 原子排除已达上限记录（maxAttempts 为该行固定上限值，可作标量比较），防止并发领取同时超上限递增
+      attemptCount: { lt: existing.maxAttempts },
       deliveryStage: { notIn: ['ready', 'failed'] },
       OR: [
         { deliveryStage: { in: ['received', 'queued'] } },
@@ -307,6 +515,23 @@ export async function claimDispatchExecution(
     if (latest.deliveryStage === 'ready') return { status: 'already_ready', intent: latest };
     if (latest.isFatal) return { status: 'fatal_failed', intent: latest };
     if (latest.deliveryStage === 'failed') return { status: 'exhausted_failed', intent: latest };
+    // 并发下另一条领取恰好耗尽到上限导致本次 updateMany 未命中：补做事务外耗尽收尾
+    if (isExpiredOverLimitIntent(latest, now)) {
+      const exhaustedRes = await markExhaustedDispatchIntentIfNeeded(
+        { documentId: params.documentId, documentVersion: params.documentVersion, now },
+        db
+      );
+      if (exhaustedRes.markedFailed && exhaustedRes.intent) {
+        return { status: 'exhausted_failed', intent: exhaustedRes.intent };
+      }
+      const afterRes = await findDispatchIntentByDocumentVersion(
+        { documentId: params.documentId, documentVersion: params.documentVersion },
+        db
+      );
+      if (afterRes?.deliveryStage === 'failed') {
+        return { status: 'exhausted_failed', intent: afterRes };
+      }
+    }
     return { status: 'busy', intent: latest };
   }
 
@@ -452,7 +677,47 @@ export async function recordDispatchFailure(
 }
 
 /**
- * 在发布完成时原子核对 leaseToken 并推进投递意图为 ready。
+ * 在租约有效期内顺延执行权期限。
+ * 仅当阶段为 processing、leaseToken 匹配且当前 leaseExpiresAt > now 时顺延至 now + leaseMs；
+ * 已过期租约禁止通过续期复活。
+ */
+export async function renewDispatchLease(
+  params: {
+    documentId: string;
+    documentVersion: number;
+    leaseToken: string;
+    leaseMs?: number;
+    now?: Date;
+  },
+  db: PrismaLike = prisma
+): Promise<{ renewed: boolean; leaseExpiresAt?: Date }> {
+  const now = params.now ?? new Date();
+  const leaseMs = params.leaseMs ?? DEFAULT_DISPATCH_LEASE_MS;
+  const nextLeaseExpiresAt = new Date(now.getTime() + leaseMs);
+
+  const updatedRes = await db.documentDispatchIntent.updateMany({
+    where: {
+      documentId: params.documentId,
+      documentVersion: params.documentVersion,
+      deliveryStage: 'processing',
+      leaseToken: params.leaseToken,
+      leaseExpiresAt: { gt: now },
+    },
+    data: {
+      leaseExpiresAt: nextLeaseExpiresAt,
+    },
+  });
+
+  if (updatedRes.count === 0) {
+    return { renewed: false };
+  }
+
+  return { renewed: true, leaseExpiresAt: nextLeaseExpiresAt };
+}
+
+/**
+ * 在发布完成时原子核对 leaseToken 与租约有效期并推进投递意图为 ready。
+ * 过期或租约期限为空时即使 leaseToken 匹配也返回 updated=false，且不做隐式失败标记。
  */
 export async function completeDispatchIntent(
   params: {
@@ -470,6 +735,7 @@ export async function completeDispatchIntent(
       documentVersion: params.documentVersion,
       deliveryStage: 'processing',
       leaseToken: params.leaseToken,
+      leaseExpiresAt: { gt: now },
     },
     data: {
       deliveryStage: 'ready',
@@ -502,7 +768,36 @@ export async function listRecoverableDispatchIntents(
   const now = params?.now ?? new Date();
   const limit = params?.limit ?? 50;
 
-  return db.documentDispatchIntent.findMany({
+  // 1. 先收尾“最后一次执行期间进程崩溃”遗留的已达次数上限过期任务（审查 F1 修复）：
+  //    这些任务不会再被领取也不会重投，若不主动落失败会永远卡在 processing。
+  //    维护定时器每 30s 调用本函数，由这里驱动周期收尾（单批限量 50 条，避免长事务）。
+  const exhaustedRows = await db.$queryRaw<
+    Array<{ document_id: string; document_version: number }>
+  >`
+    SELECT intent."document_id", intent."document_version"
+    FROM "document_dispatch_intents" AS intent
+    WHERE intent."delivery_stage" = 'processing'
+      AND intent."lease_expires_at" IS NOT NULL
+      AND intent."lease_expires_at" <= ${now}
+      AND intent."attempt_count" >= intent."max_attempts"
+      AND intent."is_fatal" = false
+    ORDER BY intent."lease_expires_at" ASC
+    LIMIT 50
+  `;
+  for (const row of exhaustedRows) {
+    try {
+      await markExhaustedDispatchIntentIfNeeded(
+        { documentId: row.document_id, documentVersion: row.document_version, now },
+        db
+      );
+    } catch (error) {
+      console.warn('[dispatch-store] 收尾已达上限的过期投递意图失败，留待下轮重试:', error);
+    }
+  }
+
+  // 2. 单次 Prisma findMany 在同一数据库快照内完成状态、时间与活跃关系过滤（避免两步查询间并发删文档导致关联为 null）；
+  //    列间比较 attemptCount < maxAttempts 在结果侧用 JS 过滤，不依赖 SQL 时间强转，也不对候选先截断 LIMIT（避免饥饿）。
+  const candidates = await db.documentDispatchIntent.findMany({
     where: {
       isFatal: false,
       document: {
@@ -527,6 +822,9 @@ export async function listRecoverableDispatchIntents(
       document: true,
     },
     orderBy: [{ createdAt: 'asc' }],
-    take: limit,
   });
+
+  return candidates
+    .filter((item) => item.attemptCount < item.maxAttempts)
+    .slice(0, limit);
 }

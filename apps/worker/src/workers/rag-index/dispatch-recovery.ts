@@ -91,9 +91,11 @@ export async function recoverPendingDocumentDispatches(
       item.document as { knowledgeBase?: { status?: string } | null } | null | undefined
     )?.knowledgeBase?.status;
     // 已发布、致命失败、关联文档已软删除或所属知识库已归档的记录自动跳过
+    // 防御性拦截：即使扫描结果混入已达 maxAttempts 的脏数据，也不再入队或置 queued，交由领取/收尾流程落 failed
     if (
       item.deliveryStage === 'ready' ||
       item.isFatal ||
+      (typeof item.maxAttempts === 'number' && item.attemptCount >= item.maxAttempts) ||
       !item.document ||
       item.document.deletedAt !== null ||
       (kbStatus !== undefined && kbStatus !== 'active')

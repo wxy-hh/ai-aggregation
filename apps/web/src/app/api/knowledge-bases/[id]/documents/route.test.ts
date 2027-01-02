@@ -28,6 +28,10 @@ const mocks = vi.hoisted(() => {
     queueAdd: vi.fn(),
     storageUpload: vi.fn(),
     storageDelete: vi.fn(),
+    storageSupportsDelete: true,
+    // 带真实字节内容的内存对象存储替身，便于断言胜出源文件未被误删且字节一致
+    storageObjects: new Map<string, Buffer>(),
+    enqueueStorageReclaimTasks: vi.fn(),
   };
 });
 
@@ -94,6 +98,7 @@ vi.mock('@repo/db', () => ({
   findLatestDocumentVersionsByDocumentIds: mocks.versionFindLatestMap,
   submitDocumentReuploadVersionInTransaction: mocks.submitReupload,
   countActiveServingChunksByUser: mocks.countActiveServingChunks,
+  enqueueStorageReclaimTasks: mocks.enqueueStorageReclaimTasks,
   DocumentVersionConflictError: class DocumentVersionConflictError extends Error {
     constructor(
       public readonly documentId: string,
@@ -128,11 +133,28 @@ vi.mock('@repo/db', () => ({
 }));
 
 vi.mock('@repo/storage', () => ({
-  createStorageProvider: vi.fn(() => ({
-    upload: mocks.storageUpload,
-    delete: mocks.storageDelete,
-    getUrl: vi.fn(async (key: string) => `http://storage.local/${key}`),
-  })),
+  createStorageProvider: vi.fn(() => {
+    const provider: {
+      upload: (key: string, data: Buffer, contentType?: string) => Promise<unknown>;
+      delete?: (key: string) => Promise<unknown>;
+      getUrl: (key: string) => Promise<string>;
+    } = {
+      upload: async (key: string, data: Buffer, contentType?: string) => {
+        mocks.storageObjects.set(key, Buffer.from(data));
+        return mocks.storageUpload(key, data, contentType);
+      },
+      getUrl: async (key: string) => `http://storage.local/${key}`,
+    };
+    if (mocks.storageSupportsDelete) {
+      provider.delete = async (key: string) => {
+        const result = await mocks.storageDelete(key);
+        // mock 自身抛错代表删除失败，对象仍留在存储中；成功才从内存移除
+        mocks.storageObjects.delete(key);
+        return result;
+      };
+    }
+    return provider;
+  }),
 }));
 
 import { POST, GET, DELETE } from './route';
@@ -140,8 +162,32 @@ import { POST, GET, DELETE } from './route';
 describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上传与列表)', () => {
   const routeContext = { params: Promise.resolve({ id: 'kb_1' }) };
 
+  function createMultipartRequest(
+    fileContent: string,
+    fileName: string,
+    fileType: string,
+    extraFields: Record<string, string> = {}
+  ) {
+    const formData = new FormData();
+    const file = new File([fileContent], fileName, { type: fileType });
+    formData.append('file', file);
+
+    for (const [key, value] of Object.entries(extraFields)) {
+      formData.append(key, value);
+    }
+
+    return new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents', {
+      method: 'POST',
+      body: formData,
+    });
+  }
+
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.storageObjects.clear();
+    mocks.storageSupportsDelete = true;
+    mocks.enqueueStorageReclaimTasks.mockResolvedValue([]);
+    mocks.storageDelete.mockResolvedValue(undefined);
     mocks.currentUser = { id: 'user_1', username: 'testuser' };
     mocks.kbFindUnique.mockResolvedValue({
       id: 'kb_1',
@@ -274,21 +320,6 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
   });
 
   describe('POST /api/knowledge-bases/[id]/documents (上传与版本化)', () => {
-    function createMultipartRequest(fileContent: string, fileName: string, fileType: string, extraFields: Record<string, string> = {}) {
-      const formData = new FormData();
-      const file = new File([fileContent], fileName, { type: fileType });
-      formData.append('file', file);
-
-      for (const [key, value] of Object.entries(extraFields)) {
-        formData.append(key, value);
-      }
-
-      return new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents', {
-        method: 'POST',
-        body: formData,
-      });
-    }
-
     it('未登录用户上传返回 401', async () => {
       mocks.currentUser = null as any;
 
@@ -391,9 +422,9 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       expect(body.data.document.status).toBe('pending');
       expect(body.data.document.version).toBe(1);
 
-      // 验证 storage key 符合规范 docs/{userId}/{documentId}/v{version}/{filename}
+      // 验证 storage key 符合规范 docs/{userId}/{documentId}/v{version}/{attemptToken}/{filename}
       expect(mocks.storageUpload).toHaveBeenCalledWith(
-        expect.stringMatching(/^docs\/user_1\/[^/]+\/v1\/产品设计\.pdf$/),
+        expect.stringMatching(/^docs\/user_1\/[^/]+\/v1\/[a-zA-Z0-9]+\/产品设计\.pdf$/),
         expect.any(Buffer),
         'application/pdf'
       );
@@ -444,7 +475,7 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       expect(mocks.storageUpload).not.toHaveBeenCalled();
     });
 
-    it('重新上传同名文档时 version+1 并更新为 pending', async () => {
+    it('同名上传未带 documentId 时先返回 409 同名确认提示且对象存储与 DB 零写入；确认带 documentId+expectedVersion 后 version+1', async () => {
       // 知识库中已有同名文档版本 1
       const existingDoc = {
         id: 'doc_v1',
@@ -454,10 +485,35 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
         storageKey: 'docs/user_1/doc_v1/v1/readme.md',
         status: 'ready',
         version: 1,
+        servingVersion: 1,
         deletedAt: null,
       };
-      mocks.docFindFirst.mockResolvedValueOnce(existingDoc);
+      mocks.docFindFirst.mockResolvedValue(existingDoc);
 
+      // 第一次：网页首次选择文件只带 file（与 requestId），未带 documentId → 409 同名确认
+      const firstRes = await POST(
+        createMultipartRequest('# Version 2', 'readme.md', 'text/markdown', {
+          requestId: 'req-reupload-1',
+        }),
+        routeContext
+      );
+      expect(firstRes.status).toBe(409);
+      const firstBody = await firstRes.json();
+      expect(firstBody.success).toBe(false);
+      expect(firstBody.error).toContain('readme.md');
+      expect(firstBody.details.existingDocument).toEqual({
+        id: 'doc_v1',
+        name: 'readme.md',
+        currentVersion: 1,
+        servingVersion: 1,
+      });
+      // 在写对象存储和数据库事务之前拦截，零写入
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+      expect(mocks.storageObjects.size).toBe(0);
+      expect(mocks.docCreate).not.toHaveBeenCalled();
+      expect(mocks.submitReupload).not.toHaveBeenCalled();
+
+      // 第二次：用户点「更新」确认后携带 documentId、expectedVersion 与同一 requestId 重传
       const updatedDoc = {
         ...existingDoc,
         version: 2,
@@ -466,17 +522,24 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       };
       mocks.docUpdate.mockResolvedValueOnce(updatedDoc);
 
-      const req = createMultipartRequest('# Version 2', 'readme.md', 'text/markdown');
-      const res = await POST(req, routeContext);
+      const confirmRes = await POST(
+        createMultipartRequest('# Version 2', 'readme.md', 'text/markdown', {
+          documentId: 'doc_v1',
+          expectedVersion: '1',
+          requestId: 'req-reupload-1',
+        }),
+        routeContext
+      );
 
-      expect(res.status).toBe(202);
-      const body = await res.json();
+      expect(confirmRes.status).toBe(202);
+      const body = await confirmRes.json();
       expect(body.data.document.version).toBe(2);
       expect(body.data.document.status).toBe('pending');
+      expect(mocks.submitReupload.mock.calls[0][1].expectedVersion).toBe(1);
 
-      // 验证 storage key 中的版本为 v2
+      // 验证 storage key 中的版本为 v2 且带独立尝试目录段
       expect(mocks.storageUpload).toHaveBeenCalledWith(
-        'docs/user_1/doc_v1/v2/readme.md',
+        expect.stringMatching(/^docs\/user_1\/doc_v1\/v2\/[a-zA-Z0-9]+\/readme\.md$/),
         expect.any(Buffer),
         'text/markdown'
       );
@@ -493,6 +556,126 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       expect(mocks.docCreate).not.toHaveBeenCalled();
     });
 
+    it('携带 documentId 但 expectedVersion 过期时返回普通版本冲突 409，不返回同名确认 existingDocument 结构', async () => {
+      const { DocumentVersionConflictError } = await import('@repo/db');
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_v1',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: 'readme.md',
+        status: 'ready',
+        version: 3,
+        servingVersion: 1,
+        deletedAt: null,
+      });
+      mocks.submitReupload.mockRejectedValueOnce(
+        new DocumentVersionConflictError('doc_v1', 1, 3, 1)
+      );
+
+      const res = await POST(
+        createMultipartRequest('# 过期版本重传', 'readme.md', 'text/markdown', {
+          documentId: 'doc_v1',
+          expectedVersion: '1',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(409);
+      const body = await res.json();
+      expect(body.details.existingDocument).toBeUndefined();
+      expect(body.details).toMatchObject({ currentVersion: 3, servingVersion: 1 });
+      expect(body.error).toContain('文档已被更新');
+    });
+
+    it('携带 documentId 但未提供 expectedVersion 时返回 400，绝不静默回退到 existingDoc.version', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({
+        id: 'doc_v1',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: 'readme.md',
+        status: 'ready',
+        version: 4,
+        servingVersion: 1,
+        deletedAt: null,
+      });
+
+      const res = await POST(
+        createMultipartRequest('# 缺预期版本号', 'readme.md', 'text/markdown', {
+          documentId: 'doc_v1',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error).toContain('expectedVersion');
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+      expect(mocks.submitReupload).not.toHaveBeenCalled();
+      expect(mocks.docCreate).not.toHaveBeenCalled();
+    });
+
+    it('携带不存在或不属于该库的 documentId 时返回 404 且不静默转为新建', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce(null);
+
+      const res = await POST(
+        createMultipartRequest('# 无效目标', 'readme.md', 'text/markdown', {
+          documentId: 'doc_missing',
+          expectedVersion: '1',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(404);
+      const body = await res.json();
+      expect(body.error).toContain('指定更新的文档不存在');
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+      expect(mocks.docCreate).not.toHaveBeenCalled();
+    });
+
+    it('同名场景下 requestId 幂等检查优先：命中已有相同 requestId 与内容时直接返回幂等 202 而非同名确认 409', async () => {
+      const sameContent = '# 已受理的同名内容';
+      const sameHash = createHash('sha256').update(sameContent).digest('hex');
+      mocks.dispatchFindByKey.mockResolvedValueOnce({
+        id: 'intent_same_name',
+        userId: 'user_1',
+        knowledgeBaseId: 'kb_1',
+        channel: 'web_file',
+        requestId: 'req-idem-same',
+        contentHash: sameHash,
+        deliveryStage: 'queued',
+        document: {
+          id: 'doc_v1',
+          knowledgeBaseId: 'kb_1',
+          userId: 'user_1',
+          name: 'policy.md',
+          status: 'pending',
+          version: 2,
+          servingVersion: 1,
+        },
+      });
+      // 即便库中已有同名文档，也不应返回同名确认 409
+      mocks.docFindFirst.mockResolvedValue({
+        id: 'doc_v1',
+        knowledgeBaseId: 'kb_1',
+        userId: 'user_1',
+        name: 'policy.md',
+        version: 2,
+      });
+
+      const res = await POST(
+        createMultipartRequest(sameContent, 'policy.md', 'text/markdown', {
+          requestId: 'req-idem-same',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.data.document.id).toBe('doc_v1');
+      expect(body.data.document.version).toBe(2);
+      expect(mocks.storageUpload).not.toHaveBeenCalled();
+    });
+
     it('TC04-1 文件上传使用共享 file key 构造', async () => {
       // 让主表创建返回路由实际生成的事实（含 Document ID），以便用同一事实调用共享构造器
       mocks.docCreate.mockImplementationOnce(async ({ data }: any) => ({ ...data }));
@@ -502,16 +685,23 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
 
       expect(res.status).toBe(202);
 
-      const [uploadedKey] = mocks.storageUpload.mock.calls[0];
+      const [uploadedKey] = mocks.storageUpload.mock.calls[0] as [string];
       const persisted = mocks.docCreate.mock.calls[0][0].data;
+      const keyPrefix = `docs/user_1/${persisted.id}/v${persisted.version}/`;
+      expect(uploadedKey.startsWith(keyPrefix)).toBe(true);
+      const attemptToken = uploadedKey
+        .slice(keyPrefix.length)
+        .slice(0, -(persisted.name.length + 1));
       const expectedKey = buildFileStorageKey({
         userId: 'user_1',
         documentId: persisted.id,
         version: persisted.version,
         safeFileName: persisted.name,
+        attemptToken,
       });
 
-      // 上传对象与主表持久化使用同一 key，且与共享 file 构造器输出完全一致
+      // 上传对象与主表持久化使用同一带尝试目录的 key，且与共享 file 构造器输出完全一致
+      expect(attemptToken).toMatch(/^[a-zA-Z0-9]+$/);
       expect(uploadedKey).toBe(expectedKey);
       expect(persisted.storageKey).toBe(expectedKey);
     });
@@ -792,6 +982,7 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
 
       const formData = new FormData();
       formData.append('file', new File(['# 新版本'], 'guide.md', { type: 'text/markdown' }));
+      formData.append('documentId', 'doc_v1');
       formData.append('expectedVersion', '1');
       const req = new NextRequest('http://localhost:3030/api/knowledge-bases/kb_1/documents', {
         method: 'POST',
@@ -805,7 +996,9 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
         currentVersion: 2,
         servingVersion: 1,
       });
-      expect(mocks.storageDelete).toHaveBeenCalledWith('docs/user_1/doc_v1/v2/guide.md');
+      expect(mocks.storageDelete).toHaveBeenCalledWith(
+        expect.stringMatching(/^docs\/user_1\/doc_v1\/v2\/[a-zA-Z0-9]+\/guide\.md$/)
+      );
       expect(mocks.queueAdd).not.toHaveBeenCalled();
     });
 
@@ -929,5 +1122,318 @@ describe('POST & GET /api/knowledge-bases/[id]/documents (工单 04 / 文档上�
       expect(body.data.documents[0].latestVersionStatus).toBeNull();
       expect(body.data.documents[0].latestVersionError).toBeNull();
     });
+  });
+
+  describe('同名重传对象按尝试隔离与失败清理兜底 (ADR-0108 补充 · 工单 01)', () => {
+    const baseDocV1 = {
+      id: 'doc_iso',
+      knowledgeBaseId: 'kb_1',
+      userId: 'user_1',
+      name: 'policy.md',
+      storageKey: 'docs/user_1/doc_iso/v1/policy.md',
+      status: 'ready',
+      version: 1,
+      servingVersion: 1,
+      servingStorageKey: 'docs/user_1/doc_iso/v1/policy.md',
+      servingChunkCount: 3,
+      deletedAt: null,
+    };
+
+    /**
+     * 构造两次并发同名重传：两次 upload 都完成后才放行事务仲裁；
+     * 第 1 个进入事务的请求胜出，第 2 个抛 DocumentVersionConflictError。
+     * loserDeleteDelayMs 控制失败方清理发生在胜出方返回之前（0）还是之后（60ms）。
+     */
+    async function runConcurrentSameNameReupload(loserDeleteDelayMs: number) {
+      const { DocumentVersionConflictError } = await import('@repo/db');
+      mocks.docFindFirst.mockResolvedValue(baseDocV1);
+      mocks.storageObjects.set(baseDocV1.storageKey, Buffer.from('v1 原始内容'));
+
+      const persistedDoc = { ...baseDocV1 };
+      mocks.docUpdate.mockImplementation(async ({ data }: any) => {
+        Object.assign(persistedDoc, data);
+        return { ...persistedDoc };
+      });
+
+      let releaseUploads!: () => void;
+      const uploadsBarrier = new Promise<void>((resolve) => {
+        releaseUploads = resolve;
+      });
+      let arrivedUploads = 0;
+      const originalStorageUpload = mocks.storageUpload.getMockImplementation();
+      mocks.storageUpload.mockImplementation(async (key: string, data: Buffer, contentType: string) => {
+        arrivedUploads += 1;
+        if (arrivedUploads === 2) releaseUploads();
+        await uploadsBarrier;
+        return originalStorageUpload?.(key, data, contentType);
+      });
+
+      let submitOrder = 0;
+      let resolveFirstCommitted!: () => void;
+      const firstCommitted = new Promise<void>((resolve) => {
+        resolveFirstCommitted = resolve;
+      });
+      mocks.submitReupload.mockImplementation(async (_tx: any, input: any) => {
+        const order = ++submitOrder;
+        if (order === 2) {
+          await firstCommitted;
+        }
+        if (persistedDoc.version !== input.expectedVersion) {
+          throw new DocumentVersionConflictError(
+            input.documentId,
+            input.expectedVersion,
+            persistedDoc.version,
+            persistedDoc.servingVersion
+          );
+        }
+        const updated = await mocks.docUpdate({
+          where: { id: input.documentId },
+          data: {
+            storageKey: input.storageKey,
+            version: input.expectedVersion + 1,
+            contentHash: input.contentHash,
+          },
+        });
+        resolveFirstCommitted();
+        return {
+          document: updated,
+          documentVersion: { id: 'docv_2', version: updated.version, status: 'pending' },
+          dispatchIntent: {
+            id: 'intent_2',
+            deliveryStage: 'received',
+            attemptCount: 0,
+            maxAttempts: 3,
+          },
+        };
+      });
+
+      // 对失败方的删除操作人为延迟，覆盖「先清理」与「胜出返回后再清理」两种时序
+      mocks.storageDelete.mockImplementation(async () => {
+        if (loserDeleteDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, loserDeleteDelayMs));
+        }
+      });
+
+      const contentA = '# 重传版本 A：完整字节内容甲';
+      const contentB = '# 重传版本 B：完整字节内容乙';
+      const [rA, rB] = await Promise.all([
+        POST(
+          createMultipartRequest(contentA, 'policy.md', 'text/markdown', {
+            documentId: baseDocV1.id,
+            expectedVersion: '1',
+          }),
+          routeContext
+        ),
+        POST(
+          createMultipartRequest(contentB, 'policy.md', 'text/markdown', {
+            documentId: baseDocV1.id,
+            expectedVersion: '1',
+          }),
+          routeContext
+        ),
+      ]);
+
+      const winnerRes = rA.status === 202 ? rA : rB;
+      const loserRes = rA.status === 409 ? rA : rB;
+      const winnerBody = await winnerRes.json();
+      const loserBody = await loserRes.json();
+
+      expect(winnerRes.status).toBe(202);
+      expect(loserRes.status).toBe(409);
+      expect(loserBody.error).toContain('文档已被更新');
+      expect(winnerBody.data.document.version).toBe(2);
+      expect(persistedDoc.storageKey).toBe(winnerBody.data.document.storageKey);
+
+      const winnerKey = persistedDoc.storageKey as string;
+      const winnerHash = winnerBody.data.document.contentHash as string;
+      const winnerExpectedContent =
+        winnerHash === createHash('sha256').update(contentA).digest('hex') ? contentA : contentB;
+      expect(winnerHash === createHash('sha256').update(contentA).digest('hex') ||
+        winnerHash === createHash('sha256').update(contentB).digest('hex')).toBe(true);
+
+      const uploadedKeys = mocks.storageUpload.mock.calls.map((c) => c[0] as string);
+      expect(new Set(uploadedKeys).size).toBe(2);
+      expect(winnerKey.startsWith('docs/user_1/doc_iso/v2/')).toBe(true);
+
+      // 胜出源对象字节完整等于胜出请求上传的内容；v1 原服务版源对象也未受影响
+      expect(mocks.storageObjects.get(winnerKey)?.toString('utf8')).toBe(winnerExpectedContent);
+      expect(mocks.storageObjects.get(baseDocV1.storageKey)?.toString('utf8')).toBe('v1 原始内容');
+      expect(mocks.enqueueStorageReclaimTasks).not.toHaveBeenCalled();
+      expect(mocks.queueAdd).toHaveBeenCalledTimes(1);
+      return { winnerKey, winnerExpectedContent };
+    }
+
+    it('并发同名重传 1 个 202、1 个 409；冲突方先清理时胜出源文件字节完整', async () => {
+      const { winnerKey, winnerExpectedContent } = await runConcurrentSameNameReupload(0);
+      expect(mocks.storageObjects.get(winnerKey)?.toString('utf8')).toBe(winnerExpectedContent);
+    });
+
+    it('并发同名重传：冲突方在胜出方返回后才清理，依然只删自己的孤儿键', async () => {
+      const { winnerKey, winnerExpectedContent } = await runConcurrentSameNameReupload(60);
+      expect(mocks.storageObjects.get(winnerKey)?.toString('utf8')).toBe(winnerExpectedContent);
+    });
+
+    it('冲突方 storage.delete 抛错时登记 late_worker_orphan 回收兜底，仍返回 409；回收登记自身异常也不掩盖 409', async () => {
+      const { DocumentVersionConflictError } = await import('@repo/db');
+      mocks.docFindFirst.mockResolvedValue(baseDocV1);
+      mocks.submitReupload.mockRejectedValueOnce(
+        new DocumentVersionConflictError('doc_iso', 1, 2, 1)
+      );
+      mocks.storageDelete.mockRejectedValueOnce(new Error('S3 网络超时'));
+
+      const res = await POST(
+        createMultipartRequest('# 冲突版本', 'policy.md', 'text/markdown', {
+          documentId: baseDocV1.id,
+          expectedVersion: '1',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(409);
+      expect(mocks.storageDelete).toHaveBeenCalledTimes(1);
+      const attemptedKey = mocks.storageUpload.mock.calls[0][0] as string;
+      expect(mocks.storageDelete).toHaveBeenCalledWith(attemptedKey);
+      expect(mocks.enqueueStorageReclaimTasks).toHaveBeenCalledTimes(1);
+      expect(mocks.enqueueStorageReclaimTasks).toHaveBeenCalledWith([
+        expect.objectContaining({
+          userId: 'user_1',
+          knowledgeBaseId: 'kb_1',
+          documentId: 'doc_iso',
+          documentVersion: 2,
+          storageKey: attemptedKey,
+          reason: 'late_worker_orphan',
+        }),
+      ]);
+
+      // 二次失败：回收登记本身抛错也绝不覆盖原始 409
+      mocks.submitReupload.mockRejectedValueOnce(
+        new DocumentVersionConflictError('doc_iso', 1, 2, 1)
+      );
+      mocks.storageDelete.mockRejectedValueOnce(new Error('S3 仍不可用'));
+      mocks.enqueueStorageReclaimTasks.mockRejectedValueOnce(new Error('DB 连接闪断'));
+
+      const res2 = await POST(
+        createMultipartRequest('# 冲突版本 2', 'policy.md', 'text/markdown', {
+          documentId: baseDocV1.id,
+          expectedVersion: '1',
+        }),
+        routeContext
+      );
+      expect(res2.status).toBe(409);
+    });
+
+    it('storage.delete 接口不存在时同样登记 late_worker_orphan 回收兜底', async () => {
+      const { DocumentVersionConflictError } = await import('@repo/db');
+      mocks.docFindFirst.mockResolvedValue(baseDocV1);
+      mocks.submitReupload.mockRejectedValueOnce(
+        new DocumentVersionConflictError('doc_iso', 1, 2, 1)
+      );
+      mocks.storageSupportsDelete = false;
+
+      const res = await POST(
+        createMultipartRequest('# 冲突版本', 'policy.md', 'text/markdown', {
+          documentId: baseDocV1.id,
+          expectedVersion: '1',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(409);
+      expect(mocks.enqueueStorageReclaimTasks).toHaveBeenCalledTimes(1);
+      const attemptedKey = mocks.storageUpload.mock.calls[0][0] as string;
+      expect(mocks.enqueueStorageReclaimTasks.mock.calls[0][0][0].storageKey).toBe(attemptedKey);
+    });
+
+    it('显式携带 documentId 与 expectedVersion 按乐观锁推进；未带 documentId 的同名重传一律先返回 409 确认提示', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce({ ...baseDocV1, version: 3 });
+      mocks.docUpdate.mockImplementation(async ({ data }: any) => ({ ...baseDocV1, ...data }));
+
+      const resExplicit = await POST(
+        createMultipartRequest('# 版本 3 的重传', 'policy.md', 'text/markdown', {
+          documentId: baseDocV1.id,
+          expectedVersion: '3',
+        }),
+        routeContext
+      );
+      expect(resExplicit.status).toBe(202);
+      expect(mocks.submitReupload.mock.calls[0][1].expectedVersion).toBe(3);
+
+      mocks.docFindFirst.mockResolvedValueOnce({ ...baseDocV1, version: 5 });
+      const storageUploadCallsBefore = mocks.storageUpload.mock.calls.length;
+      const resImplicit = await POST(
+        createMultipartRequest('# 未带 documentId 的同名重传', 'policy.md', 'text/markdown'),
+        routeContext
+      );
+      expect(resImplicit.status).toBe(409);
+      const bodyImplicit = await resImplicit.json();
+      expect(bodyImplicit.details.existingDocument).toMatchObject({
+        id: baseDocV1.id,
+        name: 'policy.md',
+        currentVersion: 5,
+      });
+      // 不再静默回退 existingDoc.version：不进入重传事务，也不写对象存储
+      expect(mocks.submitReupload).toHaveBeenCalledTimes(1);
+      expect(mocks.storageUpload.mock.calls.length).toBe(storageUploadCallsBefore);
+    });
+
+    it('已受理版本投递队列失败时保持 received 且不删除源对象，重试可继续读取源字节', async () => {
+      mocks.docFindFirst.mockResolvedValueOnce(baseDocV1);
+      mocks.docUpdate.mockImplementation(async ({ data }: any) => ({ ...baseDocV1, ...data }));
+      mocks.queueAdd.mockRejectedValueOnce(new Error('Redis 连接超时'));
+
+      const content = '# 已受理但队列暂不可用的正文';
+      const res = await POST(
+        createMultipartRequest(content, 'policy.md', 'text/markdown', {
+          documentId: baseDocV1.id,
+          expectedVersion: '1',
+        }),
+        routeContext
+      );
+
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.data.document.deliveryStage).toBe('received');
+      const acceptedKey = body.data.document.storageKey as string;
+      expect(mocks.storageDelete).not.toHaveBeenCalledWith(acceptedKey);
+      expect(mocks.storageObjects.get(acceptedKey)?.toString('utf8')).toBe(content);
+    });
+  });
+
+  describe('新建文档的 attemptToken 与目标版本', () => {
+    it('新建文档即使表单误传 expectedVersion=5 也从 v1 开始且键含 12 位 token 目录', async () => {
+      mocks.docFindFirst.mockResolvedValue(null);
+      mocks.docCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...data,
+        id: 'doc_new_100',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }));
+      mocks.versionCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({ ...data }));
+      mocks.dispatchCreate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+        ...data,
+        id: 'intent_new_1',
+        deliveryStage: 'received',
+      }));
+      const res = await POST(
+        createMultipartRequest('# 新文档', 'brand-new-file.md', 'text/markdown', { expectedVersion: '5' }),
+        routeContext
+      );
+      expect(res.status).toBe(202);
+      const body = await res.json();
+      expect(body.data.document.version).toBe(1);
+      expect(body.data.document.storageKey).toMatch(/^docs\/user_1\/[^/]+\/v1\/[a-zA-Z0-9]{12}\/brand-new-file\.md$/);
+    });
+  });
+
+  it('F3：用户切片配额已满时同名上传优先返回容量错误，不先弹同名确认框', async () => {
+    mocks.docFindFirst.mockResolvedValueOnce({ id: 'doc-f3-existing', name: 'policy.md', version: 1, servingVersion: 1 }); // 同名文档存在
+    mocks.countActiveServingChunks.mockResolvedValueOnce(20000);
+    const res = await POST(
+      createMultipartRequest('# 同名内容', 'policy.md', 'text/markdown'),
+      routeContext
+    );
+    expect(res.status).toBe(429);
+    expect(mocks.storageUpload).not.toHaveBeenCalled();
+    expect(mocks.submitReupload).not.toHaveBeenCalled();
   });
 });

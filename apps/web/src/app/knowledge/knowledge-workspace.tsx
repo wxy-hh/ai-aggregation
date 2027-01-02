@@ -329,6 +329,17 @@ export function KnowledgeWorkspace() {
   // 文件上传状态与引用 (ADR-0029)
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = React.useState(false);
+  // 同名上传确认弹框状态：首次 409 同名冲突时暂存文件与同一 requestId，确认后复用重传
+  const [pendingReupload, setPendingReupload] = React.useState<{
+    file: File;
+    requestId: string;
+    existing: {
+      id: string;
+      name: string;
+      currentVersion: number;
+      servingVersion?: number | null;
+    };
+  } | null>(null);
 
   // 文档预览抽屉状态
   const [previewState, setPreviewState] = React.useState<{
@@ -603,7 +614,86 @@ export function KnowledgeWorkspace() {
     });
   }, []);
 
-  // 处理文档本地文件上传 (支持 .docx / .xlsx / .csv / .pdf / .md / .txt，拦截 .doc / .xls)
+  /**
+   * 执行一次文件上传请求。
+   * - 成功：调用 handleFileUploadSuccess 刷新列表并返回 success
+   * - 命中同名首次确认（409 且附带 existingDocument）：返回 confirm，不报错也不重传
+   * - 其余失败（含版本冲突 409）：返回 error 供调用方关闭弹框并提示，避免重弹同名确认框死循环
+   */
+  const uploadFile = async (
+    file: File,
+    extra?: { documentId: string; expectedVersion: number },
+    requestId?: string
+  ): Promise<
+    | { kind: 'success' }
+    | {
+        kind: 'confirm';
+        existing: {
+          id: string;
+          name: string;
+          currentVersion: number;
+          servingVersion?: number | null;
+        };
+      }
+    | { kind: 'error'; message: string }
+  > => {
+    if (!selectedKbId) {
+      return { kind: 'error', message: '请先选择知识库' };
+    }
+
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      if (requestId) {
+        formData.append('requestId', requestId);
+      }
+      if (extra) {
+        formData.append('documentId', extra.documentId);
+        formData.append('expectedVersion', String(extra.expectedVersion));
+      }
+
+      const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}/documents`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      const json = await res.json().catch(() => ({}));
+      // createErrorResponse 将第 4 个参数序列化在 details 字段下；兼容顶层字段兜底
+      const existingCandidate =
+        json?.details?.existingDocument ?? json?.existingDocument ?? null;
+
+      if (
+        res.status === 409 &&
+        existingCandidate &&
+        typeof existingCandidate.id === 'string' &&
+        typeof existingCandidate.currentVersion === 'number'
+      ) {
+        return { kind: 'confirm', existing: existingCandidate };
+      }
+
+      if (!res.ok || !json.success) {
+        const currentVersion = json?.details?.currentVersion;
+        const isVersionConflict =
+          res.status === 409 && typeof currentVersion === 'number';
+        const message = isVersionConflict
+          ? `文档已被更新（当前最新提交版本 v${currentVersion}），请刷新后重试`
+          : json.error || '上传文档失败';
+        return { kind: 'error', message };
+      }
+
+      await handleFileUploadSuccess();
+      return { kind: 'success' };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '上传失败，请重试';
+      console.error('[knowledge] 上传文档异常:', err);
+      return { kind: 'error', message: msg };
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // 处理文档本地文件上传：单次文件选择生成一个 requestId，确认重传与幂等重试复用同一 requestId
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !selectedKbId) return;
@@ -612,32 +702,47 @@ export function KnowledgeWorkspace() {
 
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.doc') || lowerName.endsWith('.xls')) {
-      alert('暂不支持老旧的 .doc/.xls 格式，请在 Office 或 WPS 中另存为 .docx/.xlsx 后重新上传');
+      toast.error('暂不支持老旧的 .doc/.xls 格式，请在 Office 或 WPS 中另存为 .docx/.xlsx 后重新上传');
       return;
     }
 
-    setUploading(true);
-    try {
-      const formData = new FormData();
-      formData.append('file', file);
+    const requestId =
+      globalThis.crypto?.randomUUID?.() ??
+      `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
-      const res = await fetchWithAuth(`/api/knowledge-bases/${selectedKbId}/documents`, {
-        method: 'POST',
-        body: formData,
-      });
+    const result = await uploadFile(file, undefined, requestId);
+    if (result.kind === 'confirm') {
+      setPendingReupload({ file, requestId, existing: result.existing });
+    } else if (result.kind === 'error') {
+      toast.error(result.message);
+    }
+  };
 
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        throw new Error(json.error || json.message || '上传文档失败');
-      }
+  // 确认更新同名文档：携带目标 documentId 与看到的 expectedVersion 重传；若间隙内版本被推进则关闭弹框并提示冲突
+  const handleConfirmReupload = async () => {
+    if (!pendingReupload || uploading) return;
 
-      await handleFileUploadSuccess();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '上传失败，请重试';
-      console.error('[knowledge] 上传文档异常:', err);
-      alert(msg);
-    } finally {
-      setUploading(false);
+    const target = pendingReupload;
+    const result = await uploadFile(
+      target.file,
+      {
+        documentId: target.existing.id,
+        expectedVersion: target.existing.currentVersion,
+      },
+      target.requestId
+    );
+
+    if (result.kind === 'success') {
+      setPendingReupload(null);
+      return;
+    }
+
+    // 普通版本冲突或其他失败一律关闭确认弹框，绝不重开同名确认框造成死循环
+    setPendingReupload(null);
+    if (result.kind === 'error') {
+      toast.error(result.message);
+    } else {
+      toast.error('文档版本状态已变化，请刷新列表后重新上传');
     }
   };
 
@@ -1721,6 +1826,61 @@ export function KnowledgeWorkspace() {
           }
         }}
       />
+
+      {/* 同名上传更新确认弹窗（工单 03：首次同名 409 先确认再更新，取消零写入） */}
+      <Dialog
+        open={Boolean(pendingReupload)}
+        onOpenChange={(open) => {
+          if (!open && !uploading) {
+            setPendingReupload(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold">更新同名文档</DialogTitle>
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              {pendingReupload
+                ? `将把《${pendingReupload.existing.name}》从 v${pendingReupload.existing.currentVersion} 更新为 v${pendingReupload.existing.currentVersion + 1}。新版本索引发布前仍使用当前版本，发布后旧版正文不再提供检索。`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+
+          {pendingReupload && (
+            <div className="min-w-0 space-y-1.5 rounded-xl border border-[var(--kb-border)] bg-[var(--kb-subtle)] px-3.5 py-2.5 text-xs text-foreground">
+              <p className="font-medium break-all">{pendingReupload.existing.name}</p>
+              <p className="text-muted-foreground break-words">
+                当前最新提交版本 v{pendingReupload.existing.currentVersion}
+                {pendingReupload.existing.servingVersion != null
+                  ? ` · 当前检索版本 v${pendingReupload.existing.servingVersion}`
+                  : ''}
+              </p>
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 pt-1 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="reupload-confirm-cancel"
+              onClick={() => setPendingReupload(null)}
+              disabled={uploading}
+              className="min-h-[44px] rounded-xl text-xs"
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="reupload-confirm-update"
+              onClick={handleConfirmReupload}
+              disabled={uploading}
+              className="min-h-[44px] rounded-xl text-xs font-semibold"
+            >
+              {uploading ? '更新中...' : '更新'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 文档删除二次确认弹窗（单删与批量删共用） */}
       <Dialog

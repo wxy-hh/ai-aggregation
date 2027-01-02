@@ -7,8 +7,10 @@
  *   - 仅支持 PDF/Markdown/TXT，超限与非法文件立即拒绝且 DB/Storage 零残留
  *   - 已归档知识库拒绝写入（409）
  *   - 配额检查（50 文档/20000 切片）超限返回 429
- *   - 对象存储 key 由 @repo/shared 的 buildFileStorageKey 统一构造：docs/{userId}/{documentId}/v{version}/{filename}
+ *   - 对象存储 key 由 @repo/shared 的 buildFileStorageKey 统一构造：docs/{userId}/{documentId}/v{version}/{attemptToken}/{filename}
  *   - 幂等性：携带 requestId 时核对 (userId, kbId, channel, requestId) 与 SHA-256 contentHash，一致返回已有状态，不同返回 409
+ *   - 网页同名确认：未带 documentId 命中同名文档时先返回 409（details.existingDocument），不写对象存储与数据库；
+ *     确认重传须显式携带 documentId 与 expectedVersion，严格按乐观锁仲裁，不再静默回退 existingDoc.version
  *   - 同事务写入 Document(status=pending, contentHash) 与 DocumentDispatchIntent(deliveryStage=received)
  *   - 队列确认入队后推进为 queued；队列异常保持 received 并返回 202「文档已接收，等待投递」
  * - DELETE /api/knowledge-bases/[id]/documents：批量软删除文档（请求体 { documentIds: string[] }，单次上限 100 篇）
@@ -25,6 +27,7 @@ import {
   createDocumentVersionInTransaction,
   findLatestDocumentVersionsByDocumentIds,
   submitDocumentReuploadVersionInTransaction,
+  enqueueStorageReclaimTasks,
   countActiveServingChunksByUser,
   batchDeleteDocumentsWithInvalidationInTransaction,
   DocumentVersionConflictError,
@@ -340,7 +343,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
       }
     }
 
-    // 5. 检查是否为同名或指定文档的重上传（重上传同文档 version+1）
+    // 5. 同名确认与指定文档重传判定：
+    // - 未带 documentId 且命中同名未删除文档：在写对象存储与数据库之前返回 409 同名确认信息，由用户确认后带 documentId+expectedVersion 重传
+    // - 带 documentId：必须找到该库该用户未软删除的文档（否则 404），且必须显式提供 expectedVersion（否则 400），绝不静默回退版本号
     let existingDoc = null;
     if (specifiedDocId) {
       existingDoc = await prisma.document.findFirst({
@@ -351,15 +356,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
           deletedAt: null,
         },
       });
-    } else {
-      existingDoc = await prisma.document.findFirst({
-        where: {
-          knowledgeBaseId,
-          userId: user.id,
-          name: safeFileName,
-          deletedAt: null,
-        },
-      });
+      if (!existingDoc) {
+        return ApiError.notFound('指定更新的文档不存在或已被删除');
+      }
+      if (!expectedVersionParsed.provided) {
+        return ApiError.badRequest(
+          '更新指定文档时必须提供预期版本号 expectedVersion，请先获取文档最新版本后重试'
+        );
+      }
     }
 
     const isReupload = Boolean(existingDoc);
@@ -387,21 +391,51 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return ApiError.tooManyRequests(RAG_CAPACITY_ERROR_MESSAGES.maxChunks);
     }
 
+    // 6.5 同名首次确认放在容量配额检查之后（审查 F3 修复）：配额已满先提示容量错误，不引导用户做无谓确认
+    if (!specifiedDocId) {
+      const sameNameDoc = await prisma.document.findFirst({
+        where: {
+          knowledgeBaseId,
+          userId: user.id,
+          name: safeFileName,
+          deletedAt: null,
+        },
+      });
+      if (sameNameDoc) {
+        return createErrorResponse(
+          `文档《${sameNameDoc.name}》已存在（当前最新提交版本 v${sameNameDoc.version}），请确认是否更新`,
+          ErrorCode.INVALID_REQUEST,
+          409,
+          {
+            existingDocument: {
+              id: sameNameDoc.id,
+              name: sameNameDoc.name,
+              currentVersion: sameNameDoc.version,
+              servingVersion: sameNameDoc.servingVersion,
+            },
+          }
+        );
+      }
+    }
+
     // 7. 计算目标 Document ID 与预期/目标版本号
     const targetDocId = existingDoc
       ? existingDoc.id
       : (globalThis.crypto?.randomUUID?.() ?? `doc_${Date.now()}_${Math.random().toString(36).slice(2)}`);
-    const expectedVersion = existingDoc
-      ? (expectedVersionParsed.provided ? expectedVersionParsed.value : existingDoc.version)
-      : 0;
+    // 重传已在第 5 步强制要求显式 expectedVersion，此处直接使用客户端给出的预期版本，绝不回退 existingDoc.version
+    const explicitExpectedVersion = expectedVersionParsed.provided ? expectedVersionParsed.value : 0;
+    const expectedVersion = existingDoc ? explicitExpectedVersion : 0;
     const targetVersion = existingDoc ? expectedVersion + 1 : 1;
 
-    // 8. 对象存储 key 由共享布局构造器统一产出：docs/{userId}/{documentId}/v{version}/{filename}
+    // 8. 对象存储 key 按本次写入尝试隔离：docs/{userId}/{documentId}/v{version}/{attemptToken}/{filename}
+    // Node 18+ 与现代浏览器均原生支持 crypto.randomUUID，直接取前 12 位纯字母数字作为尝试标识
+    const attemptToken = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
     const storageKey = buildFileStorageKey({
       userId: user.id,
       documentId: targetDocId,
       version: targetVersion,
       safeFileName,
+      attemptToken,
     });
 
     // 9. 将文件写入对象存储
@@ -508,14 +542,39 @@ export async function POST(req: NextRequest, context: RouteContext) {
       dispatchIntent = txResult.dispatchIntent;
       documentVersionRecord = txResult.documentVersion;
     } catch (txError) {
-      // 事务失败（版本冲突、容量超限等）立即尽力清理刚上传的孤儿存储对象，绝不污染原服务版
+      // 事务失败（版本冲突、容量超限等）只清理本次尝试独立目录下的对象，绝不触碰其他尝试或已受理版本的键。
+      // 若即时删除失败或删除接口不可用，登记 late_worker_orphan 回收任务，由后台回收前做活跃引用复核兜底。
+      let cleanedUp = false;
       if (typeof storage.delete === 'function') {
-        await Promise.resolve(storage.delete(storageKey)).catch((cleanupErr) => {
+        try {
+          await storage.delete(storageKey);
+          cleanedUp = true;
+        } catch (cleanupErr) {
           console.warn('[knowledge-bases/documents] 清理冲突上传对象失败:', {
             storageKey,
             error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
           });
-        });
+        }
+      }
+
+      if (!cleanedUp) {
+        try {
+          await enqueueStorageReclaimTasks([
+            {
+              userId: user.id,
+              knowledgeBaseId,
+              documentId: targetDocId,
+              documentVersion: targetVersion,
+              storageKey,
+              reason: 'late_worker_orphan',
+            },
+          ]);
+        } catch (reclaimErr) {
+          console.warn('[knowledge-bases/documents] 登记存储回收兜底任务失败:', {
+            storageKey,
+            error: reclaimErr instanceof Error ? reclaimErr.message : String(reclaimErr),
+          });
+        }
       }
 
       if (txError instanceof DocumentVersionConflictError) {

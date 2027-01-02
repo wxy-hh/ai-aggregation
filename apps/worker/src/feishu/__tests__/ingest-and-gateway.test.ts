@@ -3,6 +3,11 @@ import type { ChannelDbClient, UserChannelBinding } from '@repo/db';
 import type { StorageProvider } from '@repo/storage';
 import { FeishuGatewayManager } from '../gateway-manager';
 import { dispatchFeishuBundle } from '../dispatcher';
+import {
+  executeFeishuIngestBundle,
+  indexMarkdownToKnowledgeBase,
+} from '../ingest-service';
+import type { FeishuRouteDecision } from '@repo/shared';
 import { normalizeFeishuReceiveEvent } from '../message-normalizer';
 import type { FeishuBotApi, FeishuMessageBundle } from '../types';
 
@@ -1014,5 +1019,449 @@ describe('FeishuGatewayManager 与入库/群聊守卫链路', () => {
     const patchedJson = JSON.stringify(bot.patchedCards.at(-1)?.card);
     expect(patchedJson).toContain('"template":"red"');
     expect(patchedJson).not.toContain('已入库');
+  });
+
+  describe('工单 02：飞书入库源文件保留与幂等重传一致性', () => {
+    function createMapStorage() {
+      const objects = new Map<string, Buffer>();
+      const deleted: string[] = [];
+      const storage: StorageProvider = {
+        upload: vi.fn(async (key: string, body: Buffer) => {
+          objects.set(key, Buffer.from(body));
+          return key;
+        }),
+        download: vi.fn(async (key: string) => {
+          const found = objects.get(key);
+          if (!found) throw new Error(`源文件不存在: ${key}`);
+          return found;
+        }),
+        delete: vi.fn(async (key: string) => {
+          deleted.push(key);
+          objects.delete(key);
+        }),
+        getUrl: vi.fn(async (key: string) => key),
+      };
+      return { objects, deleted, storage };
+    }
+
+    function createIngestDb(options?: { failCreateTx?: boolean }) {
+      const binding = makeBinding({ defaultKbId: 'kb-1' });
+      const docs = new Map<string, Record<string, unknown>>();
+      const versions = new Map<string, Record<string, unknown>>();
+      const intents = new Map<string, Record<string, unknown>>();
+      const reclaimRows: Array<Record<string, unknown>> = [];
+      let docSeq = 0;
+
+      const runWrite = (tx: Record<string, unknown>) => tx;
+
+      const makeTxClient = () => ({
+        knowledgeBase: {
+          findFirst: vi.fn(async () => ({ id: 'kb-1', name: '技术库', status: 'active' })),
+        },
+        userChannelBinding: {
+          update: vi.fn(async () => binding),
+        },
+        document: {
+          create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+            docSeq += 1;
+            const id = `doc-file-${docSeq}`;
+            const row = { id, version: 1, servingVersion: null, deletedAt: null, ...args.data };
+            docs.set(id, row);
+            return row;
+          }),
+          update: vi.fn(async (args: { where: { id: string }; data: Record<string, unknown> }) => {
+            const row = docs.get(args.where.id) ?? {};
+            Object.assign(row, args.data);
+            docs.set(args.where.id, row);
+            return row;
+          }),
+        },
+        documentVersion: {
+          upsert: vi.fn(async (args: { create: Record<string, unknown> }) => {
+            versions.set(`${args.create.documentId}:${args.create.version}`, args.create);
+            return args.create;
+          }),
+        },
+        documentDispatchIntent: {
+          create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+            const row: Record<string, unknown> = {
+              deliveryStage: 'received',
+              attemptCount: 0,
+              maxAttempts: 3,
+              ...args.data,
+            };
+            intents.set(`${args.data.documentId}:${args.data.documentVersion}`, row);
+            return row;
+          }),
+        },
+      });
+
+      const sharedTx = makeTxClient();
+      const fakeDb = {
+        $transaction: vi.fn(async (fn: (tx: Record<string, unknown>) => Promise<unknown>) => {
+          if (options?.failCreateTx) {
+            throw Object.assign(new Error('唯一约束冲突 P2002'), { code: 'P2002' });
+          }
+          return fn(sharedTx as unknown as Record<string, unknown>);
+        }),
+        knowledgeBase: {
+          findFirst: vi.fn(async () => ({ id: 'kb-1', name: '技术库', status: 'active' })),
+          findMany: vi.fn(async () => [{ id: 'kb-1', name: '技术库', _count: { documents: 0 } }]),
+        },
+        document: {
+          count: vi.fn(async () => 0),
+          findFirst: vi.fn(async () => null),
+          findUnique: vi.fn(async (args: { where: { id: string } }) => docs.get(args.where.id) ?? null),
+          create: sharedTx.document.create,
+          update: sharedTx.document.update,
+        },
+        documentVersion: {
+          upsert: sharedTx.documentVersion.upsert,
+          findUnique: vi.fn(
+            async (args: { where: { documentId_version: { documentId: string; version: number } } }) => {
+              const key = `${args.where.documentId_version.documentId}:${args.where.documentId_version.version}`;
+              return versions.get(key) ?? null;
+            }
+          ),
+          updateMany: vi.fn(
+            async (args: {
+              where: { documentId: string; version: number };
+              data: Record<string, unknown>;
+            }) => {
+              const row = versions.get(`${args.where.documentId}:${args.where.version}`);
+              if (row) Object.assign(row, args.data);
+              return { count: row ? 1 : 0 };
+            }
+          ),
+        },
+        documentDispatchIntent: {
+          create: sharedTx.documentDispatchIntent.create,
+          findUnique: vi.fn(
+            async (args: {
+              where: {
+                userId_knowledgeBaseId_channel_requestId?: {
+                  userId: string;
+                  knowledgeBaseId: string;
+                  channel: string;
+                  requestId: string;
+                };
+              };
+            }) => {
+              const req = args.where.userId_knowledgeBaseId_channel_requestId;
+              if (!req) return null;
+              for (const intent of intents.values()) {
+                if (
+                  intent.userId === req.userId &&
+                  intent.knowledgeBaseId === req.knowledgeBaseId &&
+                  intent.channel === req.channel &&
+                  intent.requestId === req.requestId
+                ) {
+                  return { ...intent, document: docs.get(String(intent.documentId)) ?? null };
+                }
+              }
+              return null;
+            }
+          ),
+        },
+        storageReclaimTask: {
+          findFirst: vi.fn(
+            async (args: { where: { storageKey: string } }) =>
+              reclaimRows.find(
+                (row) => row.storageKey === args.where.storageKey && row.status === 'pending'
+              ) ?? null
+          ),
+          create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+            const row = { id: `reclaim-${reclaimRows.length + 1}`, ...args.data };
+            reclaimRows.push(row);
+            return row;
+          }),
+        },
+        channelSessionAnchor: { upsert: vi.fn(async () => ({})) },
+        userChannelBinding: {
+          findUnique: vi.fn(async () => binding),
+          update: vi.fn(async () => binding),
+        },
+      } as unknown as ChannelDbClient;
+
+      return { binding, docs, versions, intents, reclaimRows, fakeDb };
+    }
+
+    function makeFileBundle(primaryMessageId: string, fileName: string): FeishuMessageBundle {
+      return {
+        bundleId: `b-${primaryMessageId}`,
+        chatId: 'oc_p2p_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        messages: [],
+        combinedText: '',
+        urls: [],
+        hasFile: true,
+        fileMessages: [
+          {
+            eventId: `e-${primaryMessageId}`,
+            messageId: primaryMessageId,
+            chatId: 'oc_p2p_1',
+            chatType: 'p2p',
+            senderOpenId: 'ou_owner',
+            msgType: 'file',
+            text: '',
+            urls: [],
+            fileKey: `fk-${primaryMessageId}`,
+            fileName,
+            imageKeys: [],
+            createdAtMs: Date.now(),
+          },
+        ],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId,
+      };
+    }
+
+    function makeFileRoute(): FeishuRouteDecision {
+      return {
+        rule: 'R1',
+        urls: [],
+        strippedText: '',
+        matchedKb: { kbId: 'kb-1', kbName: '技术库' },
+      } as unknown as FeishuRouteDecision;
+    }
+
+    it('文件入库索引暂时失败时保留已受理源文件，不调用 storage.delete(源文件键)', async () => {
+      const { binding, docs, fakeDb } = createIngestDb();
+      const { objects, deleted, storage } = createMapStorage();
+      const bot = createFakeBotApi();
+      const sourceBytes = Buffer.from('文件原始正文内容，供后续重试下载');
+
+      const processRagFn = vi.fn(async () => ({
+        success: false,
+        documentId: 'doc-file-1',
+        version: 1,
+        chunkCount: 0,
+        errorMessage: '向量化服务暂时 503',
+      }));
+
+      await executeFeishuIngestBundle({
+        binding,
+        bundle: makeFileBundle('om_file_fail_1', 'notes.txt'),
+        route: makeFileRoute(),
+        api: {
+          ...bot.api,
+          downloadMessageResource: vi.fn(async () => ({
+            buffer: sourceBytes,
+            contentType: 'text/plain',
+          })),
+        },
+        deps: {
+          db: fakeDb,
+          storage,
+          processRagIndexFn: processRagFn as never,
+        },
+      });
+
+      const doc = [...docs.values()][0]!;
+      const storageKey = String(doc.storageKey);
+      expect(storageKey).not.toBe('pending');
+      expect(deleted).not.toContain(storageKey);
+      expect(objects.get(storageKey)?.equals(sourceBytes)).toBe(true);
+      expect(JSON.stringify(bot.patchedCards.at(-1)?.card)).toContain('向量化服务暂时 503');
+    });
+
+    it('首次入库成功后 Document 与 DocumentVersion 的 storageKey 一致且带尝试目录', async () => {
+      const { binding, docs, versions, fakeDb } = createIngestDb();
+      const { objects, storage } = createMapStorage();
+      const bot = createFakeBotApi();
+      const sourceBytes = Buffer.from('成功入库的正文内容');
+
+      const processRagFn = vi.fn(async (job: { documentId: string; version: number; storageKey: string }) => ({
+        success: true,
+        documentId: job.documentId,
+        version: job.version,
+        chunkCount: 2,
+      }));
+
+      await executeFeishuIngestBundle({
+        binding,
+        bundle: makeFileBundle('om_file_ok_1', 'notes.txt'),
+        route: makeFileRoute(),
+        api: {
+          ...bot.api,
+          downloadMessageResource: vi.fn(async () => ({
+            buffer: sourceBytes,
+            contentType: 'text/plain',
+          })),
+        },
+        deps: {
+          db: fakeDb,
+          storage,
+          processRagIndexFn: processRagFn as never,
+        },
+      });
+
+      const doc = [...docs.values()][0]!;
+      const version = [...versions.values()][0]!;
+      expect(String(doc.storageKey)).toMatch(/^docs\/user-owner\/[^/]+\/v1\/[a-zA-Z0-9]+\/notes\.txt$/);
+      expect(version.storageKey).toBe(doc.storageKey);
+      expect(objects.get(String(doc.storageKey))?.equals(sourceBytes)).toBe(true);
+    });
+
+    it('幂等重入复用未发布意图（reuseDocId）时重传至该版本已登记键，不另起随机目录', async () => {
+      const { binding, docs, versions, intents, fakeDb } = createIngestDb();
+      const { objects, storage } = createMapStorage();
+      const bot = createFakeBotApi();
+
+      // 预置一条首次尝试留下的未发布 v1 意图（上一次上传中断或索引失败退避中），源键已登记
+      const firstKey = 'docs/user-owner/doc-file-99/v1/AbCd1234/notes.txt';
+      docs.set('doc-file-99', {
+        id: 'doc-file-99',
+        name: 'notes.txt',
+        storageKey: firstKey,
+        version: 1,
+        servingVersion: null,
+        chunkCount: 0,
+        servingChunkCount: 0,
+        deletedAt: null,
+        knowledgeBaseId: 'kb-1',
+      });
+      versions.set('doc-file-99:1', {
+        documentId: 'doc-file-99',
+        version: 1,
+        storageKey: firstKey,
+      });
+      intents.set('doc-file-99:1', {
+        userId: binding.userId,
+        knowledgeBaseId: 'kb-1',
+        channel: 'feishu',
+        requestId: 'feishu:om_file_reuse_1',
+        documentId: 'doc-file-99',
+        documentVersion: 1,
+        deliveryStage: 'queued',
+        leaseExpiresAt: null,
+      });
+
+      const jobs: Array<{ storageKey: string; version: number }> = [];
+      const processRagFn = vi.fn(async (job: { documentId: string; version: number; storageKey: string }) => {
+        jobs.push({ storageKey: job.storageKey, version: job.version });
+        // 第二次运行模拟索引暂时失败：已重传源文件也必须保留
+        return {
+          success: jobs.length > 1,
+          documentId: job.documentId,
+          version: job.version,
+          chunkCount: jobs.length > 1 ? 3 : 0,
+          ...(jobs.length > 1 ? {} : { errorMessage: '暂时失败' }),
+        };
+      });
+
+      const bundle = makeFileBundle('om_file_reuse_1', 'notes.txt');
+      const api = {
+        ...bot.api,
+        downloadMessageResource: vi.fn(async () => ({
+          buffer: Buffer.from('重入上传内容'),
+          contentType: 'text/plain',
+        })),
+      };
+
+      await executeFeishuIngestBundle({
+        binding,
+        bundle,
+        route: makeFileRoute(),
+        api,
+        deps: { db: fakeDb, storage, processRagIndexFn: processRagFn as never },
+      });
+      await executeFeishuIngestBundle({
+        binding,
+        bundle,
+        route: makeFileRoute(),
+        api,
+        deps: { db: fakeDb, storage, processRagIndexFn: processRagFn as never },
+      });
+
+      // 复用已有 doc，不新建第二份文档；两次运行都传回同一个已登记 storageKey
+      expect(docs.size).toBe(1);
+      expect(jobs).toHaveLength(2);
+      expect(jobs[0]!.storageKey).toBe(firstKey);
+      expect(jobs[1]!.storageKey).toBe(firstKey);
+      expect(String(versions.get('doc-file-99:1')!.storageKey)).toBe(firstKey);
+      expect(objects.get(firstKey)?.toString('utf-8')).toBe('重入上传内容');
+    });
+
+    it('Markdown 写库失败时清理本次上传对象并兜底登记删除失败的键；索引失败则保留已受理源文件', async () => {
+      const bot = createFakeBotApi();
+      const bundle = { chatId: 'oc_1', primaryMessageId: 'om_md_1' };
+      const kbRes = { kbId: 'kb-1', kbName: '技术库', fallbackNotice: null };
+      const baseParams = {
+        api: bot.api,
+        binding: makeBinding({ defaultKbId: 'kb-1' }),
+        bundle,
+        pendingMessageId: 'om_md_1',
+        kbRes,
+        title: '笔记.md',
+        markdown: '# 笔记正文',
+        sourceType: 'file' as const,
+        contentHash: 'hash-md',
+        summaryHint: '摘要',
+        publicBaseUrl: null,
+      };
+
+      // 1. 写库事务失败 + 删除接口抛错 -> 上传键进入 late_worker_orphan 回收表，异常被正常抛出而非未捕获拒绝
+      const failDb = createIngestDb({ failCreateTx: true });
+      const failStorage = createMapStorage();
+      failStorage.storage.delete = vi.fn(async () => {
+        throw new Error('对象存储暂时不可用');
+      });
+      await expect(
+        indexMarkdownToKnowledgeBase({
+          ...baseParams,
+          db: failDb.fakeDb,
+          storage: failStorage.storage,
+          processRagFn: vi.fn() as never,
+        })
+      ).rejects.toThrow('P2002');
+      expect(failStorage.storage.upload).toHaveBeenCalledTimes(1);
+      const attemptedKey = (failStorage.storage.upload as ReturnType<typeof vi.fn>).mock
+        .calls[0]![0] as string;
+      expect(failDb.reclaimRows).toHaveLength(1);
+      expect(failDb.reclaimRows[0]).toMatchObject({
+        storageKey: attemptedKey,
+        reason: 'late_worker_orphan',
+      });
+
+      // 2. 写库事务失败且删除正常 -> 刚上传对象立即被清理、零回收残留
+      const okCleanupDb = createIngestDb({ failCreateTx: true });
+      const okCleanupStorage = createMapStorage();
+      await expect(
+        indexMarkdownToKnowledgeBase({
+          ...baseParams,
+          db: okCleanupDb.fakeDb,
+          storage: okCleanupStorage.storage,
+          processRagFn: vi.fn() as never,
+        })
+      ).rejects.toThrow('P2002');
+      expect(okCleanupStorage.objects.size).toBe(0);
+      expect(okCleanupDb.reclaimRows).toHaveLength(0);
+
+      // 3. 已受理后索引失败 -> 不删除已受理源文件
+      const indexFailDb = createIngestDb();
+      const indexFailStorage = createMapStorage();
+      const failProcessFn = vi.fn(async () => ({
+        success: false,
+        documentId: 'doc-file-1',
+        version: 1,
+        chunkCount: 0,
+        errorMessage: '向量化暂时超时',
+      }));
+      await indexMarkdownToKnowledgeBase({
+        ...baseParams,
+        db: indexFailDb.fakeDb,
+        storage: indexFailStorage.storage,
+        processRagFn: failProcessFn as never,
+      });
+      const acceptedKey = String([...indexFailDb.docs.values()][0]!.storageKey);
+      expect(acceptedKey).not.toBe('pending');
+      expect(indexFailStorage.deleted).not.toContain(acceptedKey);
+      expect(indexFailStorage.objects.get(acceptedKey)?.toString('utf-8')).toBe('# 笔记正文');
+    });
   });
 });

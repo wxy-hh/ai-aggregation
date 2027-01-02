@@ -24,6 +24,7 @@ import {
 } from '@repo/shared';
 import { guardedFetch, SsrfSecurityError, validateUrlLiteral } from '@repo/shared/server';
 import {
+  enqueueStorageReclaimTasks,
   findDuplicateUserDocument,
   getUserChannelSessionAnchor,
   prisma,
@@ -1013,6 +1014,101 @@ function isPrismaUniqueConflict(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { code?: string }).code === 'P2002');
 }
 
+/**
+ * 清理未成功落库的本次新上传孤儿对象：逐个核对删除结果，删除失败或接口不可用时登记 late_worker_orphan 兜底。
+ * 仅在写库事务尚未提交、对象未成为任何已受理版本源文件时调用。
+ */
+async function cleanupOrphanUploadedKeys(params: {
+  keys: string[];
+  db: ChannelDbClient;
+  storage: StorageProvider;
+  userId: string;
+  knowledgeBaseId: string;
+  documentId?: string | null;
+  documentVersion?: number | null;
+}): Promise<void> {
+  const { keys, db, storage, userId, knowledgeBaseId, documentId, documentVersion } = params;
+  if (keys.length === 0) return;
+
+  const failedKeys: string[] = [];
+  if (typeof storage.delete === 'function') {
+    const settled = await Promise.allSettled(keys.map((key) => storage.delete(key)));
+    settled.forEach((item, index) => {
+      if (item.status === 'rejected') failedKeys.push(keys[index]!);
+    });
+  } else {
+    failedKeys.push(...keys);
+  }
+  if (failedKeys.length === 0) return;
+
+  const reclaimDb = db as unknown as {
+    storageReclaimTask?: { findFirst?: unknown; create?: unknown };
+  };
+  if (
+    typeof reclaimDb.storageReclaimTask?.findFirst !== 'function' ||
+    typeof reclaimDb.storageReclaimTask?.create !== 'function'
+  ) {
+    console.warn('[feishu/ingest] 数据库客户端不支持回收任务表，跳过孤儿回收登记:', failedKeys);
+    return;
+  }
+
+  try {
+    await enqueueStorageReclaimTasks(
+      failedKeys.map((key) => ({
+        userId,
+        knowledgeBaseId,
+        ...(documentId ? { documentId } : {}),
+        ...(typeof documentVersion === 'number' ? { documentVersion } : {}),
+        storageKey: key,
+        reason: 'late_worker_orphan' as const,
+      })),
+      reclaimDb as Parameters<typeof enqueueStorageReclaimTasks>[1]
+    );
+  } catch (reclaimErr) {
+    console.warn('[feishu/ingest] 登记存储回收兜底任务失败:', {
+      keys: failedKeys,
+      error: reclaimErr instanceof Error ? reclaimErr.message : String(reclaimErr),
+    });
+  }
+}
+
+/** 读取已复用意图版本已登记的源文件 storageKey，避免幂等重入另起目录导致与 DB 不一致 */
+async function resolveRegisteredStorageKey(
+  db: ChannelDbClient,
+  documentId: string,
+  version: number
+): Promise<string | null> {
+  const candidate = db as unknown as {
+    documentVersion?: {
+      findUnique?: (args: unknown) => Promise<{ storageKey?: string | null } | null>;
+    };
+    document?: {
+      findUnique?: (args: unknown) => Promise<{ storageKey?: string | null } | null>;
+    };
+  };
+
+  if (typeof candidate.documentVersion?.findUnique === 'function') {
+    const row = await candidate.documentVersion
+      .findUnique({
+        where: { documentId_version: { documentId, version } },
+        select: { storageKey: true },
+      })
+      .catch(() => null);
+    if (row?.storageKey && row.storageKey !== 'pending') return row.storageKey;
+  }
+
+  if (typeof candidate.document?.findUnique === 'function') {
+    const doc = await candidate.document
+      .findUnique({
+        where: { id: documentId },
+        select: { storageKey: true },
+      })
+      .catch(() => null);
+    if (doc?.storageKey && doc.storageKey !== 'pending') return doc.storageKey;
+  }
+  return null;
+}
+
 async function createDocumentWithVersionAndIntent(
   db: ChannelDbClient,
   input: {
@@ -1400,13 +1496,21 @@ async function indexFileBufferToKnowledgeBase(params: {
   let storageKey: string;
   if (reuseDocId) {
     doc = { id: reuseDocId };
-    storageKey = buildFileStorageKey({
-      userId: binding.userId,
-      documentId: doc.id,
-      version: targetVersion,
-      safeFileName: fileName,
-    });
+    // 幂等重入属于同一版本的再次执行：重传到该版本已登记的 storageKey（无有效登记时回退确定性原格式键），
+    // 保证 Document / DocumentVersion.storageKey 与实际上传对象一致，补投扫描器也能下载到源文件
+    const registeredKey = await resolveRegisteredStorageKey(db, doc.id, targetVersion);
+    storageKey =
+      registeredKey ??
+      buildFileStorageKey({
+        userId: binding.userId,
+        documentId: doc.id,
+        version: targetVersion,
+        safeFileName: fileName,
+      });
     await storage.upload(storageKey, buffer, contentType);
+    if (db.document.update) {
+      await db.document.update({ where: { id: doc.id }, data: { storageKey } }).catch(() => undefined);
+    }
   } else {
     try {
       doc = await createDocumentWithVersionAndIntent(db, {
@@ -1468,10 +1572,23 @@ async function indexFileBufferToKnowledgeBase(params: {
       documentId: doc.id,
       version: 1,
       safeFileName: fileName,
+      attemptToken: randomUUID().replace(/-/g, ''),
     });
 
     await storage.upload(storageKey, buffer, contentType);
     await db.document.update({ where: { id: doc.id }, data: { storageKey } });
+    // 同步回写 DocumentVersion.storageKey，替换建库占位 'pending'，避免索引失败时版本表残留无效键
+    const versionDb = db as unknown as {
+      documentVersion?: { updateMany?: (args: unknown) => Promise<unknown> };
+    };
+    if (typeof versionDb.documentVersion?.updateMany === 'function') {
+      await versionDb.documentVersion
+        .updateMany({
+          where: { documentId: doc.id, version: 1 },
+          data: { storageKey },
+        })
+        .catch(() => undefined);
+    }
   }
 
   await upsertChannelSessionAnchor(
@@ -1506,9 +1623,7 @@ async function indexFileBufferToKnowledgeBase(params: {
   );
 
   if (!indexResult.success) {
-    if (typeof storage.delete === 'function') {
-      await Promise.resolve(storage.delete(storageKey)).catch(() => undefined);
-    }
+    // 已受理版本源文件必须保留供队列与补投扫描器重试下载，不在索引失败时删除源文件
     const isEmptyOrScanned = /空|扫描件|未能提取|无法提取/i.test(indexResult.errorMessage || '');
     await api.patchCard(
       pendingMessageId,
@@ -1774,10 +1889,14 @@ export async function indexMarkdownToKnowledgeBase(params: {
         operationKey,
       });
     } catch (err) {
-      // 写库失败立即回收刚写入的 Markdown 与配图资产，防止服务器留下孤儿文件
-      if (typeof storage.delete === 'function') {
-        await Promise.allSettled(uploadedNow.map((k) => storage.delete(k)));
-      }
+      // 写库失败立即回收刚写入的 Markdown 与配图资产，删除失败时登记回收任务兜底，防止服务器留下孤儿文件
+      await cleanupOrphanUploadedKeys({
+        keys: uploadedNow,
+        db,
+        storage,
+        userId: binding.userId,
+        knowledgeBaseId: kbRes.kbId,
+      });
       if (isPrismaUniqueConflict(err)) {
         const winner = await findFeishuDispatchIntent(db, {
           userId: binding.userId,
@@ -1843,9 +1962,7 @@ export async function indexMarkdownToKnowledgeBase(params: {
   );
 
   if (!indexResult.success) {
-    if (typeof storage.delete === 'function') {
-      await Promise.allSettled(uploadedNow.map((k) => storage.delete(k)));
-    }
+    // 文档与版本已落库受理，正文源文件与转存配图保留供重试与检索资产复核使用，不做索引失败即删
     await api.patchCard(
       pendingMessageId,
       buildFeishuIngestFailedCard({

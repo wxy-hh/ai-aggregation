@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ChannelDbClient, UserChannelBinding } from '@repo/db';
+import {
+  DocumentVersionConflictError,
+  type ChannelDbClient,
+  type UserChannelBinding,
+} from '@repo/db';
 import type { StorageProvider } from '@repo/storage';
+import type { FeishuRouteDecision } from '@repo/shared';
 import { dispatchFeishuBundle } from '../dispatcher';
 import { classifyUrlFetchFailure } from '../ingest-service';
+import { handleFeishuIngestCorrection } from '../correction-service';
 import type { FeishuBotApi, FeishuMessageBundle } from '../types';
 
 function createMemoryRedis() {
@@ -1024,7 +1030,8 @@ describe('工单 03：入库失败根因分级、5 分钟补救槽、防重覆�
     expect(JSON.stringify(v2FailRes[1]?.card)).toContain('当前仍继续使用 v1 提供检索');
     expect(currentDoc.status).toBe('ready');
     expect(currentDoc.servingVersion).toBe(1);
-    expect(deletedKeys).toContain('docs/user-owner/feishu-md-doc-race-1/v2/content.md');
+    // v2 已被受理，索引暂时失败时保留 v2 源文件供补投重试，且不删 v1 服务版对象
+    expect(deletedKeys.some((key) => key.includes('/v2/'))).toBe(false);
     expect(deletedKeys).not.toContain('docs/user-owner/feishu-md-doc-race-1/v1/content.md');
 
     // 场景 3：迟到纠错（v2 处理期间 Web 已升到 v3）-> 不覆盖 v3、不误报成功
@@ -1093,5 +1100,515 @@ describe('工单 03：入库失败根因分级、5 分钟补救槽、防重覆�
       deps: { db: fakeDb, storage },
     });
     expect(bot.repliedTexts.at(-1)?.text).toContain('已不存在');
+  });
+
+  describe('工单 02：飞书并发覆盖对象隔离与回收兜底', () => {
+    function createMemoryStorage() {
+      const objects = new Map<string, Buffer>();
+      const deletedKeys: string[] = [];
+      const storage: StorageProvider = {
+        upload: vi.fn(async (key: string, body: Buffer | string) => {
+          objects.set(key, Buffer.isBuffer(body) ? Buffer.from(body) : Buffer.from(body));
+          return key;
+        }),
+        download: vi.fn(async (key: string) => {
+          const found = objects.get(key);
+          if (!found) throw new Error(`对象不存在: ${key}`);
+          return found;
+        }),
+        delete: vi.fn(async (key: string) => {
+          deletedKeys.push(key);
+          objects.delete(key);
+        }),
+        getUrl: vi.fn(async (key: string) => key),
+      };
+      return { objects, deletedKeys, storage };
+    }
+
+    function makeOverwriteBundle(messageId: string, anchorMessageId: string): FeishuMessageBundle {
+      return {
+        bundleId: `b-${messageId}`,
+        chatId: 'oc_1',
+        chatType: 'p2p',
+        senderOpenId: 'ou_owner',
+        parentId: anchorMessageId,
+        messages: [],
+        combinedText: '覆盖更新',
+        urls: [],
+        hasFile: false,
+        fileMessages: [],
+        imageMessages: [],
+        hasMergeForward: false,
+        mergeForwardMessageIds: [],
+        hasAudio: false,
+        primaryMessageId: messageId,
+      };
+    }
+
+    function makeOverwriteRoute(): FeishuRouteDecision {
+      return {
+        rule: 'R11',
+        correctionAction: { type: 'overwrite' },
+      } as unknown as FeishuRouteDecision;
+    }
+
+    async function runConcurrentOverwrite(params: {
+      pendingA: Record<string, unknown>;
+      pendingB: Record<string, unknown>;
+      anchorMessageIds: [string, string];
+      failDeleteForKey?: (key: string) => boolean;
+    }) {
+      const mem = createMemoryStorage();
+      const initialV1Key = 'docs/user-owner/doc-iso-1/v1/规范.md';
+      mem.objects.set(initialV1Key, Buffer.from('# 旧版 v1 正文', 'utf-8'));
+      if (params.failDeleteForKey) {
+        const predicate = params.failDeleteForKey;
+        mem.storage.delete = vi.fn(async (key: string) => {
+          if (predicate(key)) throw new Error(`模拟删除失败: ${key}`);
+          mem.deletedKeys.push(key);
+          mem.objects.delete(key);
+        });
+      }
+
+      const initialDoc = {
+        id: 'doc-iso-1',
+        userId: 'user-owner',
+        knowledgeBaseId: 'kb-default',
+        name: '规范.md',
+        storageKey: 'docs/user-owner/doc-iso-1/v1/规范.md',
+        servingStorageKey: 'docs/user-owner/doc-iso-1/v1/规范.md',
+        sourceType: 'file',
+        sourceUrl: null,
+        contentHash: 'hash-v1',
+        version: 1,
+        servingVersion: 1,
+        status: 'ready',
+        metadata: {},
+        deletedAt: null,
+        knowledgeBase: { id: 'kb-default', name: '默认库', status: 'active' },
+      };
+
+      // 模拟共享数据库当前已提交版本与行锁：进入事务后先按行锁串行，锁内读取最新 version 做乐观锁仲裁
+      let committedDoc = { ...initialDoc };
+      let txChain: Promise<unknown> = Promise.resolve();
+      let findFirstCalls = 0;
+      let releaseFindFirst!: () => void;
+      const bothReadSnapshot = new Promise<void>((resolve) => {
+        releaseFindFirst = resolve;
+      });
+      let releaseBarrier!: () => void;
+      const readBarrier = new Promise<void>((resolve) => {
+        releaseBarrier = resolve;
+      });
+      const barrierCheck = () => {
+        if (findFirstCalls >= 2) {
+          releaseFindFirst();
+          releaseBarrier();
+        }
+      };
+
+      const anchors = new Map<string, Record<string, unknown>>();
+      for (const [index, msgId] of params.anchorMessageIds.entries()) {
+        anchors.set(msgId, {
+          id: `anchor-${index + 1}`,
+          userId: 'user-owner',
+          channelType: 'feishu',
+          externalMessageId: msgId,
+          externalChatId: 'oc_1',
+          anchorType: 'ingest_dedup',
+          kbId: 'kb-default',
+          docId: 'doc-iso-1',
+          payloadMeta: {
+            expectedVersion: 1,
+            pendingReplacePayload: index === 0 ? params.pendingA : params.pendingB,
+          },
+        });
+      }
+
+      const versionRows: Array<Record<string, unknown>> = [];
+      const reclaimRows: Array<Record<string, unknown>> = [];
+      const reclaimDb = {
+        storageReclaimTask: {
+          findFirst: vi.fn(async (args: { where: { storageKey: string } }) =>
+            reclaimRows.find((row) => row.storageKey === args.where.storageKey && row.status === 'pending') ?? null
+          ),
+          create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+            const row = { id: `reclaim-${reclaimRows.length + 1}`, ...args.data };
+            reclaimRows.push(row);
+            return row;
+          }),
+        },
+      };
+
+      const makeTx = () => ({
+        $queryRaw: async () => [
+          {
+            id: committedDoc.id,
+            knowledge_base_id: committedDoc.knowledgeBaseId,
+            user_id: committedDoc.userId,
+            version: committedDoc.version,
+            serving_version: committedDoc.servingVersion,
+            serving_storage_key: committedDoc.servingStorageKey,
+            serving_chunk_count: 1,
+            deleted_at: null,
+          },
+        ],
+        document: {
+          update: async (args: { data: Record<string, unknown> }) => {
+            committedDoc = { ...committedDoc, ...args.data };
+            return committedDoc;
+          },
+        },
+        documentVersion: {
+          upsert: async (args: { create: Record<string, unknown> }) => {
+            versionRows.push(args.create);
+            return args.create;
+          },
+        },
+        documentDispatchIntent: {
+          create: async (args: { data: Record<string, unknown> }) => args.data,
+        },
+      });
+
+      const txSkeleton = makeTx();
+      const fakeDb = {
+        ...reclaimDb,
+        documentVersion: txSkeleton.documentVersion,
+        documentDispatchIntent: txSkeleton.documentDispatchIntent,
+        $transaction: <T,>(fn: (tx: ReturnType<typeof makeTx>) => Promise<T>): Promise<T> => {
+          const run = txChain.then(() => fn(makeTx()));
+          txChain = run.catch(() => undefined);
+          return run;
+        },
+        document: {
+          findFirst: vi.fn(async () => {
+            findFirstCalls += 1;
+            barrierCheck();
+            await readBarrier;
+            // 返回各自独立的 v1 快照拷贝
+            return { ...initialDoc, knowledgeBase: initialDoc.knowledgeBase };
+          }),
+          findUnique: vi.fn(async () => ({ ...committedDoc })),
+        },
+        channelSessionAnchor: {
+          findFirst: vi.fn(async (args: { where: { externalMessageId: string } }) =>
+            anchors.get(args.where.externalMessageId) ?? null
+          ),
+          update: vi.fn(async () => ({})),
+        },
+      } as unknown as ChannelDbClient;
+
+      const bots = [createFakeBot(), createFakeBot()];
+      const indexedJobs: Array<{ storageKey: string; content: string }> = [];
+      let indexCallCount = 0;
+
+      const makeProcessFn = (winnerTag: 'A' | 'B') =>
+        vi.fn(async (job: { documentId: string; version: number; storageKey: string }) => {
+          indexCallCount += 1;
+          // 等两个并发请求都已越过前置快照读取
+          await bothReadSnapshot;
+          const content = (await mem.storage.download(job.storageKey)).toString('utf-8');
+          indexedJobs.push({ storageKey: job.storageKey, content });
+          return { success: true, documentId: job.documentId, version: job.version, chunkCount: 3 };
+        });
+
+      await Promise.all([
+        handleFeishuIngestCorrection({
+          binding: makeBinding(),
+          bundle: makeOverwriteBundle('om_iso_a', params.anchorMessageIds[0]),
+          route: makeOverwriteRoute(),
+          anchorExternalMessageId: params.anchorMessageIds[0],
+          api: bots[0]!.api,
+          deps: {
+            db: fakeDb,
+            storage: mem.storage,
+            processRagIndexFn: makeProcessFn('A') as never,
+          },
+        }),
+        handleFeishuIngestCorrection({
+          binding: makeBinding(),
+          bundle: makeOverwriteBundle('om_iso_b', params.anchorMessageIds[1]),
+          route: makeOverwriteRoute(),
+          anchorExternalMessageId: params.anchorMessageIds[1],
+          api: bots[1]!.api,
+          deps: {
+            db: fakeDb,
+            storage: mem.storage,
+            processRagIndexFn: makeProcessFn('B') as never,
+          },
+        }),
+      ]);
+
+      return { mem, committedDoc, versionRows, reclaimRows, indexedJobs, bots };
+    }
+
+    it('并发文件覆盖只有一个版本胜出，胜出对象字节完整且失败方只删自己的键', async () => {
+      const textA = '# 并发稿 A\n来自 A 的正文';
+      const textB = '# 并发稿 B\n来自 B 的正文';
+      const result = await runConcurrentOverwrite({
+        pendingA: {
+          kind: 'file',
+          fileName: '规范.md',
+          contentBase64: Buffer.from(textA).toString('base64'),
+        },
+        pendingB: {
+          kind: 'file',
+          fileName: '规范.md',
+          contentBase64: Buffer.from(textB).toString('base64'),
+        },
+        anchorMessageIds: ['om_card_iso_a', 'om_card_iso_b'],
+      });
+
+      const uploadedKeys = (result.mem.storage.upload as ReturnType<typeof vi.fn>).mock.calls.map(
+        (call) => call[0] as string
+      );
+      expect(uploadedKeys).toHaveLength(2);
+      expect(new Set(uploadedKeys).size).toBe(2);
+
+      // 只有一个版本被受理并写入 v2 版本行，另一路收到冲突提示
+      expect(result.versionRows).toHaveLength(1);
+      expect(result.committedDoc.version).toBe(2);
+      const acceptedKey = String(result.versionRows[0]!.storageKey);
+      const winnerContent = result.indexedJobs.find((job) => job.storageKey === acceptedKey)?.content;
+      expect([textA, textB]).toContain(winnerContent);
+      expect(Buffer.from(result.mem.objects.get(acceptedKey) ?? Buffer.alloc(0)).toString('utf-8')).toBe(winnerContent);
+
+      // 失败方本次新传的对象全部被清掉，胜出的新对象在存储替身里逐字节等于胜出内容
+      const loserKeys = uploadedKeys.filter((key) => key !== acceptedKey);
+      for (const loserKey of loserKeys) {
+        expect(result.mem.objects.has(loserKey)).toBe(false);
+      }
+      expect(result.mem.objects.get(acceptedKey)?.toString('utf-8')).toBe(winnerContent);
+      // 除胜出方索引成功后回收上一版本旧键（oldKeys）外，所有被删对象都属于失败方本次上传的键
+      const previousVersionKeys = new Set(['docs/user-owner/doc-iso-1/v1/规范.md']);
+      const deletedByLoser = result.mem.deletedKeys.filter((key) => !previousVersionKeys.has(key));
+      expect(deletedByLoser.length).toBeGreaterThan(0);
+      for (const deleted of deletedByLoser) {
+        expect(loserKeys).toContain(deleted);
+      }
+
+      // 冲突方给用户回了冲突提示
+      const allTexts = [...result.bots[0].repliedTexts, ...result.bots[1].repliedTexts].map((t) => t.text);
+      expect(allTexts.some((t) => t.includes('版本冲突'))).toBe(true);
+    });
+
+    it('并发 Markdown 覆盖键互不相同，失败方清理不误删胜出内容', async () => {
+      const mdA = '# Markdown 甲版本';
+      const mdB = '# Markdown 乙版本';
+      const result = await runConcurrentOverwrite({
+        pendingA: { kind: 'markdown', fileName: '规范.md', markdown: mdA },
+        pendingB: { kind: 'markdown', fileName: '规范.md', markdown: mdB },
+        anchorMessageIds: ['om_md_iso_a', 'om_md_iso_b'],
+      });
+
+      const uploadedKeys = (result.mem.storage.upload as ReturnType<typeof vi.fn>).mock.calls.map(
+        (call) => call[0] as string
+      );
+      expect(uploadedKeys).toHaveLength(2);
+      expect(new Set(uploadedKeys).size).toBe(2);
+      for (const key of uploadedKeys) {
+        expect(key).toMatch(/^docs\/user-owner\/feishu-md-doc-iso-1\/v2\/[a-zA-Z0-9]+\/content\.md$/);
+      }
+
+      const acceptedKey = String(result.versionRows[0]!.storageKey);
+      expect(uploadedKeys).toContain(acceptedKey);
+      const winnerContent = result.indexedJobs.find((job) => job.storageKey === acceptedKey)?.content;
+      expect([mdA, mdB]).toContain(winnerContent);
+      expect(result.mem.objects.get(acceptedKey)?.toString('utf-8')).toBe(winnerContent);
+      expect(result.mem.deletedKeys).not.toContain(acceptedKey);
+    });
+
+    it('事务冲突且即时删除失败时，只针对本次尝试上传的键登记 late_worker_orphan 回收兜底', async () => {
+      const textB = '# 被拒稿';
+      // 用非事务路径（updateMany 返回 count=0）直接稳定触发「未胜出方清理 + 删除失败」分支
+      const mem = createMemoryStorage();
+      const uploaded: string[] = [];
+      mem.storage.upload = vi.fn(async (key: string, body: Buffer | string) => {
+        uploaded.push(key);
+        mem.objects.set(key, Buffer.isBuffer(body) ? Buffer.from(body) : Buffer.from(body));
+        return key;
+      });
+      mem.storage.delete = vi.fn(async () => {
+        throw new Error('对象存储暂时 503');
+      });
+
+      const existingDoc = {
+        id: 'doc-reclaim-1',
+        userId: 'user-owner',
+        knowledgeBaseId: 'kb-default',
+        name: '规范.md',
+        storageKey: 'docs/user-owner/doc-reclaim-1/v1/规范.md',
+        servingStorageKey: 'docs/user-owner/doc-reclaim-1/v1/规范.md',
+        sourceType: 'file',
+        sourceUrl: null,
+        contentHash: 'hash-v1',
+        version: 1,
+        servingVersion: 1,
+        status: 'ready',
+        metadata: {},
+        deletedAt: null,
+        knowledgeBase: { id: 'kb-default', name: '默认库', status: 'active' },
+      };
+      const reclaimRows: Array<Record<string, unknown>> = [];
+      const fakeDb = {
+        storageReclaimTask: {
+          findFirst: vi.fn(async (args: { where: { storageKey: string } }) =>
+            reclaimRows.find((row) => row.storageKey === args.where.storageKey) ?? null
+          ),
+          create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+            const row = { id: `reclaim-${reclaimRows.length + 1}`, ...args.data };
+            reclaimRows.push(row);
+            return row;
+          }),
+        },
+        document: {
+          findFirst: vi.fn(async () => ({ ...existingDoc })),
+          findUnique: vi.fn(async () => ({ version: 2, servingVersion: 1, deletedAt: null })),
+          updateMany: vi.fn(async () => ({ count: 0 })),
+        },
+        channelSessionAnchor: {
+          findFirst: vi.fn(async () => ({
+            id: 'anchor-reclaim',
+            userId: 'user-owner',
+            channelType: 'feishu',
+            externalMessageId: 'om_reclaim_card',
+            externalChatId: 'oc_1',
+            anchorType: 'ingest_dedup',
+            kbId: 'kb-default',
+            docId: 'doc-reclaim-1',
+            payloadMeta: {
+              expectedVersion: 1,
+              pendingReplacePayload: {
+                kind: 'file',
+                fileName: '规范.md',
+                contentBase64: Buffer.from(textB).toString('base64'),
+              },
+            },
+          })),
+          update: vi.fn(async () => ({})),
+        },
+      } as unknown as ChannelDbClient;
+
+      const bot = createFakeBot();
+      await handleFeishuIngestCorrection({
+        binding: makeBinding(),
+        bundle: makeOverwriteBundle('om_reclaim_overwrite', 'om_reclaim_card'),
+        route: makeOverwriteRoute(),
+        anchorExternalMessageId: 'om_reclaim_card',
+        api: bot.api,
+        deps: { db: fakeDb, storage: mem.storage },
+      });
+
+      expect(uploaded).toHaveLength(1);
+      expect(uploaded[0]).not.toBe(existingDoc.storageKey);
+      expect(reclaimRows).toHaveLength(1);
+      expect(reclaimRows[0]).toMatchObject({
+        storageKey: uploaded[0],
+        reason: 'late_worker_orphan',
+        documentId: 'doc-reclaim-1',
+        userId: 'user-owner',
+      });
+    });
+
+    it('覆盖事务抛 DocumentVersionConflictError 且清理删除失败时，同样登记回收任务并回复冲突提示', async () => {
+      const mem = createMemoryStorage();
+      mem.storage.delete = vi.fn(async () => {
+        throw new Error('S3 删除暂时失败');
+      });
+      const reclaimRows: Array<Record<string, unknown>> = [];
+      const existingDoc = {
+        id: 'doc-tx-conflict',
+        userId: 'user-owner',
+        knowledgeBaseId: 'kb-default',
+        name: '规范.md',
+        storageKey: 'docs/user-owner/doc-tx-conflict/v1/规范.md',
+        servingStorageKey: 'docs/user-owner/doc-tx-conflict/v1/规范.md',
+        sourceType: 'file',
+        sourceUrl: null,
+        contentHash: 'hash-v1',
+        version: 1,
+        servingVersion: 1,
+        status: 'ready',
+        metadata: {},
+        deletedAt: null,
+        knowledgeBase: { id: 'kb-default', name: '默认库', status: 'active' },
+      };
+      const txClient = {
+        $queryRaw: async () => [
+          {
+            id: existingDoc.id,
+            knowledge_base_id: existingDoc.knowledgeBaseId,
+            user_id: existingDoc.userId,
+            version: 2,
+            serving_version: 1,
+            serving_storage_key: existingDoc.storageKey,
+            serving_chunk_count: 1,
+            deleted_at: null,
+          },
+        ],
+        document: { update: vi.fn() },
+        documentVersion: { upsert: vi.fn() },
+        documentDispatchIntent: { create: vi.fn() },
+      };
+      const fakeDb = {
+        $transaction: vi.fn(async (fn: (tx: typeof txClient) => Promise<unknown>) => fn(txClient)),
+        storageReclaimTask: {
+          findFirst: vi.fn(async () => null),
+          create: vi.fn(async (args: { data: Record<string, unknown> }) => {
+            const row = { id: `rc-${reclaimRows.length + 1}`, ...args.data };
+            reclaimRows.push(row);
+            return row;
+          }),
+        },
+        document: {
+          findFirst: vi.fn(async () => existingDoc),
+          findUnique: vi.fn(async () => existingDoc),
+        },
+        documentVersion: { upsert: txClient.documentVersion.upsert },
+        documentDispatchIntent: { create: txClient.documentDispatchIntent.create },
+        channelSessionAnchor: {
+          findFirst: vi.fn(async () => ({
+            id: 'anchor-tx',
+            userId: 'user-owner',
+            channelType: 'feishu',
+            externalMessageId: 'om_tx_card',
+            externalChatId: 'oc_1',
+            anchorType: 'ingest_dedup',
+            kbId: 'kb-default',
+            docId: existingDoc.id,
+            payloadMeta: {
+              expectedVersion: 1,
+              pendingReplacePayload: {
+                kind: 'file',
+                fileName: '规范.md',
+                contentBase64: Buffer.from('# 冲突事务正文').toString('base64'),
+              },
+            },
+          })),
+          update: vi.fn(async () => ({})),
+        },
+      } as unknown as ChannelDbClient;
+
+      const bot = createFakeBot();
+      await handleFeishuIngestCorrection({
+        binding: makeBinding(),
+        bundle: makeOverwriteBundle('om_tx_overwrite', 'om_tx_card'),
+        route: makeOverwriteRoute(),
+        anchorExternalMessageId: 'om_tx_card',
+        api: bot.api,
+        deps: { db: fakeDb, storage: mem.storage },
+      });
+
+      const uploadedKey = (mem.storage.upload as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as string;
+      expect(uploadedKey).toMatch(/^docs\/user-owner\/doc-tx-conflict\/v2\/[a-zA-Z0-9]+\/规范\.md$/);
+      expect(reclaimRows).toHaveLength(1);
+      expect(reclaimRows[0]).toMatchObject({
+        storageKey: uploadedKey,
+        reason: 'late_worker_orphan',
+        documentId: existingDoc.id,
+        documentVersion: 2,
+      });
+      expect(bot.repliedTexts.at(-1)?.text).toContain('版本冲突');
+    });
   });
 });
