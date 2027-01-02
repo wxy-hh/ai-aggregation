@@ -578,3 +578,66 @@ describe('聊天请求传输契约接入（评审 C4 / ADR-0050）', () => {
     expect(mockAdapterStream).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('FAQ-only 分支向量调用次数按实际 hook 触发计数', () => {
+  const postFaqJson = (body: unknown) =>
+    new Request('http://localhost/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const scopeGateDeps = {
+    listUserKnowledgeBases: vi.fn(async () => [{ id: 'kb-1', name: '报销制度库', status: 'active' as const }]),
+    findKnowledgeBaseById: vi.fn(async (id: string) => ({ id, userId: 'test-user-id', name: id, status: 'active' as const })),
+    findDocumentById: vi.fn(async () => null),
+  };
+
+  it('自定义策略未触发 onEmbedQuery 时 embeddingCalls 为 0；触发一次时为 1', async () => {
+    const makeDecision = () => ({
+      kind: 'no-match' as const,
+      reason: 'below-threshold' as const,
+      queriedKnowledgeBases: [{ id: 'kb-1', name: '报销制度库' }],
+      eligibleFaqs: [],
+      skippedFaqs: [],
+      durationMs: 5,
+    });
+    let embedCallsInPolicy = 0;
+    const policy = {
+      match: vi.fn(async (_facts: unknown, opts?: { hooks?: { onEmbedQuery?: () => void } }) => {
+        if (embedCallsInPolicy > 0) opts?.hooks?.onEmbedQuery?.();
+        return makeDecision();
+      }),
+    };
+    const enc = new TextEncoder();
+    const localAdapter = {
+      stream: async (_ctx: ChatContext) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'text-delta', text: '普通降级回答' })}\n\n`));
+            controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'stream_end', outcome: 'success' })}\n\n`));
+            controller.close();
+          },
+        }),
+    };
+    const h = createChatHandler({
+      getAdapter: () => localAdapter,
+      scopeGateDeps: scopeGateDeps as never,
+      faqMatchPolicy: policy as never,
+    });
+
+    embedCallsInPolicy = 0;
+    const res0 = await h(postFaqJson({ messages: [{ role: 'user', content: '如何申请退款？' }], provider: 'xunfei', conversationId: `conv-faq-cnt-0-${Date.now()}` }));
+    expect(res0.status).toBe(200);
+    const events0 = await readSseEvents(res0);
+    expect(events0.at(-1)?.type).toBe('stream_end');
+    const r0 = events0.find((e) => e.type === 'retrieval_result') as { retrievalUsage?: { embeddingCalls?: number } } | undefined;
+    expect(policy.match).toHaveBeenCalled();
+    expect(r0?.retrievalUsage?.embeddingCalls).toBe(0);
+
+    embedCallsInPolicy = 1;
+    const res1 = await h(postFaqJson({ messages: [{ role: 'user', content: '如何申请退款？' }], provider: 'xunfei', conversationId: `conv-faq-cnt-1-${Date.now()}` }));
+    const events1 = await readSseEvents(res1);
+    const r1 = events1.find((e) => e.type === 'retrieval_result') as { retrievalUsage?: { embeddingCalls?: number } } | undefined;
+    expect(r1?.retrievalUsage?.embeddingCalls).toBe(1);
+  });
+});

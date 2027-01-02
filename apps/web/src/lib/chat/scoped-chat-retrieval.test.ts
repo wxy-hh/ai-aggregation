@@ -59,6 +59,7 @@ function createScopedOutput(
       },
     ],
     perKnowledgeBaseResults: {},
+    embeddingCalls: 1,
     chunks: [createChunk()],
     eligibleFaqs: [],
     skippedFaqs: [],
@@ -733,5 +734,54 @@ describe('buildTurnClaimGroundingSummary', () => {
     expect(summary.status).toBe('unverified');
     expect(summary.hasHardError).toBe(true);
     expect(summary.failureReasons).toContain('condition_or_scope_mismatch');
+  });
+});
+
+describe('首查检索用量按实际向量化调用次数累加', () => {
+  it('不同任务返回各自真实 embeddingCalls 时，诊断用量求和而非填任务数', async () => {
+    const fakeScoped = vi.fn(async (input: { query: string; knowledgeBaseIds: string[] }) => ({
+      overallStatus: 'empty' as const,
+      perKnowledgeBase: input.knowledgeBaseIds.map((kbId) => ({
+        knowledgeBaseId: kbId,
+        status: 'empty' as const,
+        degradationReasons: [],
+        explicitFilterApplied: undefined,
+        inferredFilterApplied: undefined,
+        relaxedInferredFilter: false,
+        denseCandidateCount: 0,
+        lexicalCandidateCount: 0,
+        returnedChunkCount: 0,
+        eligibleFaqs: [],
+        skippedFaqs: [],
+        durationMs: 5,
+      })),
+      perKnowledgeBaseResults: {},
+      chunks: [],
+      eligibleFaqs: [],
+      skippedFaqs: [],
+      hasCompetingFaqs: false,
+      // 第 1 个任务做了 3 次向量调用，第 2 个任务做了 2 次（模拟 FAQ 共享向量归属差异）
+      embeddingCalls: input.knowledgeBaseIds[0] === 'kb-a' ? 3 : 2,
+    }));
+
+    const res = await runOrdinaryChatScopedRetrieval(
+      {
+        userId: 'u1',
+        query: '报销政策',
+        messages: [{ role: 'user', content: '报销政策' }],
+        effectiveScope: {
+          mode: 'explicit',
+          knowledgeBaseIds: ['kb-a', 'kb-b'],
+          documentTargets: [
+            { knowledgeBaseId: 'kb-a', documentId: 'doc-a' },
+            { knowledgeBaseId: 'kb-b', documentId: 'doc-b' },
+          ],
+        },
+      },
+      { executeScopedRetrievalFn: fakeScoped as never }
+    );
+
+    expect(fakeScoped).toHaveBeenCalledTimes(2);
+    expect(res.retrievalEvent.retrievalUsage?.embeddingCalls).toBe(5);
   });
 });

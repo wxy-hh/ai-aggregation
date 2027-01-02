@@ -11,6 +11,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
+import { resolveRetryChannelPlan } from '@/lib/chat/retrieval-retry-mode';
 import {
   AlertTriangle,
   ChevronDown,
@@ -77,24 +78,14 @@ export function TurnDiagnosticsPanel({
   const [pendingRetryId, setPendingRetryId] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
 
-  const hasFailedKb = useMemo(
-    () =>
-      retrievalResult.perKnowledgeBase.some(
-        (kb) =>
-          kb.status === 'all_failed' ||
-          kb.status === 'partial_failed' ||
-          kb.status === 'scope_invalid' ||
-          Boolean(kb.chunkErrorReason)
-      ),
-    [retrievalResult.perKnowledgeBase]
+  const retryPlan = useMemo(
+    () => resolveRetryChannelPlan(retrievalResult),
+    [retrievalResult]
   );
-
-  const isVerificationIncomplete =
-    retrievalResult.faqVerificationStatus === 'verification_incomplete';
-
-  const canRetry = hasFailedKb || isVerificationIncomplete;
-  const retryMode: 'failed_kbs' | 'chunks_only' = hasFailedKb ? 'failed_kbs' : 'chunks_only';
-  const retryLabel = hasFailedKb ? '只补查失败库' : '重试正文查询';
+  const canRetry = retryPlan.canRetry;
+  const retryMode = retryPlan.retryMode;
+  // 文案按实际补查模式展示：chunks_only 表示只重试失败的正文通道，failed_kbs 表示按失败库补查
+  const retryLabel = retryMode === 'chunks_only' ? '只重试正文' : '只补查失败库';
 
   const canRequestGenericAdvice =
     !retrievalResult.genericAdviceOnly &&

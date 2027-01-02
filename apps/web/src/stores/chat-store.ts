@@ -55,6 +55,7 @@ import {
   type MessageApproval,
 } from '@/lib/agent/approval-display';
 import { buildChatRequestBody } from '@/lib/chat/request-projection';
+import { resolveRetryChannelPlan } from '@/lib/chat/retrieval-retry-mode';
 import {
   buildResearchFollowUpPrompt,
   collectEvidenceGapStepTitles,
@@ -306,6 +307,8 @@ const activeSingleStreams = new Map<string, BackgroundSingleStream>();
 const activeAttachControllers = new Map<string, AbortController>();
 /** 流代际号：切会话、重置或发起新流时递增，隔离旧流的异步回调与清理副作用 */
 let streamGeneration = 0;
+/** 当前在途提问的原始 turnId：供范围确认续发沿用同一 turnId，避免生成重复 user 消息记录 */
+let pendingScopeTurnId: string | null = null;
 /** 用户主动停止的 runId：传输错误不得把它误判为可重连 */
 const userStoppedRunIds = new Set<string>();
 
@@ -1041,6 +1044,43 @@ function stripAgentNotes(m: Message): Message {
  * - 其他失败 → cancelAnimationFrame 并兜底 flush 最新文本，设错误，按有留空删原则收尾并同步会话（有内容保留并标记 failed，空内容移除）。
  * 调用方只负责：deps 注入、请求体构造、前置校验与历史保存钩子。
  */
+/** 从原轮分库事实中提取本次目标库实际应用的过滤条件（首个非空 Map；全空返回 {} 以区分「明确无过滤」） */
+function canonicalFilterKey(value: Record<string, unknown> | undefined): string {
+  if (!value || Object.keys(value).length === 0) return '';
+  return JSON.stringify(
+    Object.keys(value)
+      .sort()
+      .map((k) => [k, value[k]])
+  );
+}
+
+function pickAppliedFilterMap(
+  perKb: Array<{ knowledgeBaseId: string; explicitFilterApplied?: Record<string, unknown>; inferredFilterApplied?: Record<string, unknown> }>,
+  field: 'explicitFilterApplied' | 'inferredFilterApplied',
+  targetKbIds: string[]
+): Record<string, unknown> {
+  const targets = new Set(targetKbIds);
+  // 同一库可能有多条分库执行事实（如按文档拆任务），先按库合并非空 filter
+  const byKb = new Map<string, Record<string, unknown> | undefined>();
+  for (const kb of perKb) {
+    if (!targets.has(kb.knowledgeBaseId)) continue;
+    if (kb[field] && Object.keys(kb[field]!).length) {
+      byKb.set(kb.knowledgeBaseId, kb[field]);
+    } else if (!byKb.has(kb.knowledgeBaseId)) {
+      byKb.set(kb.knowledgeBaseId, undefined);
+    }
+  }
+  if (byKb.size === 0) return {};
+  const keys = new Set(Array.from(byKb.values()).map(canonicalFilterKey));
+  // 仅当全部目标库生效条件完全一致（含一致为空）时才统一下发；
+  // 部分库原轮已放宽推断条件导致不一致时返回 {}，避免把旧 filter 强加给已放宽的库
+  if (keys.size !== 1) return {};
+  for (const value of byKb.values()) {
+    if (value) return value;
+  }
+  return {};
+}
+
 export async function runChatStreamSession(
   deps: ChatStreamSessionDeps,
   assistantId: string,
@@ -1627,8 +1667,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         ...(skip ? { lastScopeStatusLabel: '本轮不查知识库（下轮自动恢复）' } : {}),
       }),
 
-    clearScopeConfirmation: () =>
-      set({ pendingScopeConfirmation: null, confirmationInFlight: false }),
+    clearScopeConfirmation: () => {
+      pendingScopeTurnId = null;
+      set({ pendingScopeConfirmation: null, confirmationInFlight: false });
+    },
 
     respondScopeConfirmation: async (optionId) => {
       const state = get();
@@ -1642,6 +1684,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       set({ confirmationInFlight: true });
 
       if (selectedOption.action === 'cancel') {
+        pendingScopeTurnId = null;
         set({
           pendingScopeConfirmation: null,
           confirmationInFlight: false,
@@ -1651,6 +1694,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
 
       if (selectedOption.action === 'reselect') {
+        pendingScopeTurnId = null;
         set({
           pendingScopeConfirmation: null,
           confirmationInFlight: false,
@@ -1688,6 +1732,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         return 'skipped';
       }
 
+      const confirmTurnId = pendingScopeTurnId ? pendingScopeTurnId : lastUser.id;
+      pendingScopeTurnId = null;
       const generation = ++streamGeneration;
       const requestController = new AbortController();
       abortController = requestController;
@@ -1724,7 +1770,7 @@ export const useChatStore = create<ChatState>((set, get) => {
               thinking: thinkingMode,
               agentMode,
               conversationId: activeConversationId,
-              turnId: lastUser.id,
+              turnId: confirmTurnId,
               capabilityPackKey: activeCapabilityPackKey,
               disabledToolKeys,
               knowledgeScope,
@@ -2027,6 +2073,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         confirmationInFlight: false,
         lastScopeStatusLabel: null,
       });
+      pendingScopeTurnId = null;
 
       if (pendingRun?.runId) {
         void get().attachAgentRun(pendingRun.runId, pendingRun.id);
@@ -2185,6 +2232,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         lastScopeStatusLabel: null,
         // 注意：provider 和 model 保持不变，保留用户的选择
       });
+      pendingScopeTurnId = null;
     },
 
     suspendForSwitch: () => {
@@ -2386,6 +2434,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         skipKnowledgeThisTurn: false,
         pendingScopeConfirmation: null,
       });
+      pendingScopeTurnId = null;
 
       // 同步到对话列表（通过事件总线，避免静态依赖）
       if (activeConversationId) {
@@ -2465,6 +2514,7 @@ export const useChatStore = create<ChatState>((set, get) => {
               ? options?.onResearchFollowUpDraftDiscarded
               : undefined,
             onScopeConfirmationRequired: (ev) => {
+              pendingScopeTurnId = userMessage.id;
               set((prev) => ({
                 pendingScopeConfirmation: ev,
                 messages: prev.messages.filter(
@@ -2603,39 +2653,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
       if (!userQuery.trim()) return null;
 
-      const failedKbIds = Array.from(
-        new Set(
-          target.retrievalResult.perKnowledgeBase
-            .filter(
-              (kb) =>
-                kb.status === 'all_failed' ||
-                kb.status === 'partial_failed' ||
-                kb.status === 'scope_invalid' ||
-                Boolean(kb.chunkErrorReason)
-            )
-            .map((kb) => kb.knowledgeBaseId)
-        )
-      );
-      const retryMode: 'failed_kbs' | 'chunks_only' =
-        options?.retryMode ??
-        (failedKbIds.length > 0
-          ? 'failed_kbs'
-          : target.retrievalResult.faqVerificationStatus === 'verification_incomplete'
-            ? 'chunks_only'
-            : 'failed_kbs');
-
-      const targetKbIds =
-        failedKbIds.length > 0
-          ? failedKbIds
-          : retryMode === 'chunks_only'
-            ? Array.from(
-                new Set([
-                  ...target.retrievalResult.actualKnowledgeBases.map((kb) => kb.id),
-                  ...target.retrievalResult.requestedKnowledgeBaseIds,
-                ])
-              )
-            : [];
-      if (targetKbIds.length === 0) return null;
+      const plan = resolveRetryChannelPlan(target.retrievalResult, options?.retryMode);
+      if (!plan.canRetry) return null;
+      const { retryMode, targetKbIds } = plan;
 
       const priorCitations = Object.values(target.citations ?? {})
         .filter((c) => Boolean(c && (c.knowledgeBaseId || c.documentId)))
@@ -2659,6 +2679,9 @@ export const useChatStore = create<ChatState>((set, get) => {
           query: userQuery,
           failedKnowledgeBaseIds: targetKbIds,
           retryMode,
+          // 显式带上原轮实际生效的过滤条件（未生效即空对象 {}），避免服务端从问题文字重新解析已被放宽的条件
+          appliedExplicitFilter: pickAppliedFilterMap(target.retrievalResult.perKnowledgeBase, 'explicitFilterApplied', targetKbIds),
+          appliedInferredFilter: pickAppliedFilterMap(target.retrievalResult.perKnowledgeBase, 'inferredFilterApplied', targetKbIds),
           ...(documentTargets.length > 0 ? { documentTargets } : {}),
           ...(priorCitations.length > 0 ? { priorCitations } : {}),
         }),
@@ -2779,6 +2802,11 @@ export const useChatStore = create<ChatState>((set, get) => {
 
       const history = messages.slice(0, index);
       const content = messages[index].content;
+      // 原轮 assistant 的检索结果快照（决定「本轮不查」「通用建议」是否属于该轮一次性语义）
+      const prevAssistantMessage = messages
+        .slice(index + 1)
+        .find((m) => m.role === 'assistant');
+      const prevAssistantTurnScope = prevAssistantMessage?.retrievalResult;
       // 重新生成复用被重新生成那一轮的 user 消息 ID，保证服务端不会重复写 user 行
       const turnId = messages[index].id;
 
@@ -2799,7 +2827,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       const effectiveModel = agentMode ? AGENT_DEFAULT_MODEL : model;
 
       const userMessage: Message = {
-        id: `user-${Date.now()}`,
+        // 重新生成复用原轮 user 消息 ID，保证本地消息、请求 turnId 与确认续发身份一致
+        id: turnId,
         role: 'user',
         content,
       };
@@ -2858,8 +2887,35 @@ export const useChatStore = create<ChatState>((set, get) => {
               disabledToolKeys,
               artifactContext: agentMode ? artifactContextField().artifactContext : null,
               notifyFeishuOnComplete: get().notifyFeishuOnComplete,
+              // 当前会话知识范围（与输入区显示一致；对比模式由投影出口自动排除）
+              ...(get().knowledgeScope ? { knowledgeScope: get().knowledgeScope } : {}),
+              // 沿用原轮一次性选择：原轮「本轮不查」或通用建议则继续不查，单次跨范围授权不续用
+              skipKnowledgeRetrieval: prevAssistantTurnScope?.scopeMode === 'skipped',
+              genericAdviceMode: prevAssistantTurnScope?.genericAdviceOnly === true ? true : undefined,
             }),
             signal: requestController.signal,
+          },
+          undefined,
+          {
+            onScopeConfirmationRequired: (ev) => {
+              pendingScopeTurnId = turnId;
+              set((prev) => ({
+                pendingScopeConfirmation: ev,
+                messages: prev.messages.filter((m) => m.id !== assistantMessage.id),
+              }));
+            },
+            onScopeStatus: (ev) => {
+              set({ lastScopeStatusLabel: ev.label });
+              if (ev.updatedSessionScope) {
+                set({ knowledgeScope: ev.updatedSessionScope });
+                if (activeConversationId) {
+                  getConversationPort().saveKnowledgeScope?.(
+                    activeConversationId,
+                    ev.updatedSessionScope
+                  );
+                }
+              }
+            },
           }
         );
         const stillValid =

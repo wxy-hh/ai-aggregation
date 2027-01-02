@@ -213,7 +213,7 @@ describe('TurnDiagnosticsPanel', () => {
     );
 
     const retryBtn = screen.getByTestId('retry-failed-retrieval-btn');
-    expect(retryBtn).toHaveTextContent('重试正文查询');
+    expect(retryBtn).toHaveTextContent('只重试正文');
     fireEvent.click(retryBtn);
     await waitFor(() => {
       expect(onRetry).toHaveBeenCalledWith('msg-2', { retryMode: 'chunks_only' });
@@ -308,7 +308,7 @@ describe('TurnDiagnosticsPanel', () => {
       />
     );
 
-    expect(screen.getByTestId('retry-failed-retrieval-btn')).toHaveTextContent('只补查失败库');
+    expect(screen.getByTestId('retry-failed-retrieval-btn')).toHaveTextContent('只重试正文');
     expect(screen.getByTestId('retry-failed-retrieval-btn')).not.toBeDisabled();
     expect(screen.queryByTestId('turn-diagnostics-detail')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('turn-diagnostics-toggle'));
@@ -336,5 +336,38 @@ describe('TurnDiagnosticsPanel', () => {
     fireEvent.click(screen.getByTestId('turn-diagnostics-toggle'));
     const detail = screen.getByTestId('turn-diagnostics-detail');
     expect(detail.textContent).not.toMatch(/上午|下午/);
+  });
+});
+
+describe('补查按钮通道模式与标签一致', () => {
+  it('仅正文失败时按钮显示「只重试正文」并传 retryMode=chunks_only', async () => {
+    const onRetry = vi.fn(async () => {});
+    render(
+      <TurnDiagnosticsPanel
+        messageId="msg-chunk"
+        retrievalResult={makeRetrievalResult({
+          perKnowledgeBase: [
+            {
+              knowledgeBaseId: 'kb-1',
+              status: 'partial_failed',
+              chunkErrorReason: '正文超时',
+              degradationReasons: [],
+              relaxedInferredFilter: false,
+              denseCandidateCount: 0,
+              lexicalCandidateCount: 0,
+              returnedChunkCount: 0,
+              eligibleFaqs: [],
+              skippedFaqs: [],
+              durationMs: 30,
+            },
+          ],
+        })}
+        onRetryRetrieval={onRetry}
+      />
+    );
+    const btn = screen.getByTestId('retry-failed-retrieval-btn');
+    expect(btn).toHaveTextContent('只重试正文');
+    fireEvent.click(btn);
+    await waitFor(() => expect(onRetry).toHaveBeenCalledWith('msg-chunk', { retryMode: 'chunks_only' }));
   });
 });

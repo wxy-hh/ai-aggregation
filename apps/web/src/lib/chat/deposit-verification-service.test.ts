@@ -17,6 +17,7 @@ function makeEmptyRetrieval(overrides: Partial<ScopedKnowledgeRetrievalOutput> =
     overallStatus: 'empty',
     perKnowledgeBase: [],
     perKnowledgeBaseResults: {},
+    embeddingCalls: 1,
     chunks: [],
     eligibleFaqs: [],
     skippedFaqs: [],

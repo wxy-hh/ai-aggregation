@@ -2766,3 +2766,258 @@ describe('useChatStore 分库补查、确认后补充生成与主动通用建议
     expect(useChatStore.getState().messages[3]?.content).toBe('通用参考建议');
   });
 });
+
+describe('retryMessageRetrieval 通道选择与沿用原轮实际过滤条件（US-3、US-4）', () => {
+  it('某库标准问答正常但正文超时时，默认以 chunks_only 只重试正文并携带原轮实际过滤条件', async () => {
+    const saveMessages = vi.fn();
+    mockedAuthFetch.mockReset();
+    setConversationPort({ saveMessages, saveToolOverrides: vi.fn(), appendHistory: vi.fn() });
+    try {
+      useChatStore.setState({
+        activeConversationId: 'conv-chunk-only',
+        knowledgeScope: { mode: 'explicit', knowledgeBaseIds: ['kb-1'] },
+        messages: [
+          { id: 'u-c', role: 'user', content: '只查 2026 年的报销标准' },
+          {
+            id: 'a-c',
+            role: 'assistant',
+            content: '标准问答原回答',
+            isStreaming: false,
+            deliveryState: 'complete',
+            retrievalResult: {
+              type: 'retrieval_result',
+              scopeMode: 'explicit',
+              requestedKnowledgeBaseIds: ['kb-1'],
+              actualKnowledgeBases: [{ id: 'kb-1', name: '制度库', source: 'explicit' }],
+              overallStatus: 'partial_failed',
+              statusLabel: '部分失败',
+              perKnowledgeBase: [
+                {
+                  knowledgeBaseId: 'kb-1',
+                  status: 'partial_failed',
+                  chunkErrorReason: '正文检索超时',
+                  degradationReasons: [],
+                  explicitFilterApplied: { dept: '财务' },
+                  relaxedInferredFilter: false,
+                  denseCandidateCount: 0,
+                  lexicalCandidateCount: 0,
+                  returnedChunkCount: 0,
+                  eligibleFaqs: [],
+                  skippedFaqs: [],
+                  durationMs: 40,
+                },
+              ],
+            } as never,
+          },
+        ],
+      });
+
+      const retryPayload = {
+        retryId: 'r-chunk-1',
+        createdAt: new Date().toISOString(),
+        retriedKnowledgeBaseIds: ['kb-1'],
+        retryMode: 'chunks_only',
+        priorEvidenceStatus: 'valid',
+        autoRegenerated: false,
+        result: {
+          type: 'retrieval_result',
+          scopeMode: 'explicit',
+          requestedKnowledgeBaseIds: ['kb-1'],
+          actualKnowledgeBases: [{ id: 'kb-1', source: 'explicit' }],
+          overallStatus: 'empty',
+          statusLabel: '未命中',
+          perKnowledgeBase: [],
+        },
+      };
+      mockedAuthFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, retry: retryPayload }), { status: 200 })
+      );
+
+      await useChatStore.getState().retryMessageRetrieval('a-c');
+
+      const body = JSON.parse(mockedAuthFetch.mock.calls[0]?.[1]?.body as string);
+      expect(body.retryMode).toBe('chunks_only');
+      expect(body.failedKnowledgeBaseIds).toEqual(['kb-1']);
+      expect(body.appliedExplicitFilter).toEqual({ dept: '财务' });
+      expect(body.appliedInferredFilter).toEqual({});
+    } finally {
+      resetConversationPort();
+    }
+  });
+
+  it('原轮已放宽年份（explicitFilterApplied 为空对象/缺省）时也显式传空对象，防服务端从 query 重提年份', async () => {
+    mockedAuthFetch.mockReset();
+    setConversationPort({ saveMessages: vi.fn(), saveToolOverrides: vi.fn(), appendHistory: vi.fn() });
+    try {
+      useChatStore.setState({
+        activeConversationId: 'conv-relax',
+        messages: [
+          { id: 'u-r', role: 'user', content: '只查 2026 年的政策' },
+          {
+            id: 'a-r',
+            role: 'assistant',
+            content: '原回答',
+            isStreaming: false,
+            retrievalResult: {
+              type: 'retrieval_result',
+              scopeMode: 'explicit',
+              requestedKnowledgeBaseIds: ['kb-1'],
+              actualKnowledgeBases: [{ id: 'kb-1', source: 'explicit' }],
+              overallStatus: 'partial_failed',
+              statusLabel: '部分失败',
+              perKnowledgeBase: [
+                {
+                  knowledgeBaseId: 'kb-1',
+                  status: 'partial_failed',
+                  chunkErrorReason: '超时',
+                  degradationReasons: [],
+                  relaxedInferredFilter: false,
+                  denseCandidateCount: 0,
+                  lexicalCandidateCount: 0,
+                  returnedChunkCount: 0,
+                  eligibleFaqs: [],
+                  skippedFaqs: [],
+                  durationMs: 40,
+                },
+              ],
+            } as never,
+          },
+        ],
+      });
+      mockedAuthFetch.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            retry: {
+              retryId: 'r-1',
+              createdAt: new Date().toISOString(),
+              retriedKnowledgeBaseIds: ['kb-1'],
+              retryMode: 'chunks_only',
+              priorEvidenceStatus: 'valid',
+              autoRegenerated: false,
+              result: { type: 'retrieval_result' },
+            },
+          }),
+          { status: 200 }
+        )
+      );
+      await useChatStore.getState().retryMessageRetrieval('a-r');
+      const body = JSON.parse(mockedAuthFetch.mock.calls[0]?.[1]?.body as string);
+      expect(body).toHaveProperty('appliedExplicitFilter', {});
+      expect(body).toHaveProperty('appliedInferredFilter', {});
+    } finally {
+      resetConversationPort();
+    }
+  });
+describe('补查过滤条件跨库一致性保护（F3）', () => {
+  const mockRetryOk = () => {
+    mockedAuthFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          retry: {
+            retryId: 'r-f3',
+            createdAt: new Date().toISOString(),
+            retriedKnowledgeBaseIds: ['kb-a', 'kb-b'],
+            retryMode: 'failed_kbs',
+            priorEvidenceStatus: 'valid',
+            autoRegenerated: false,
+            result: { type: 'retrieval_result' },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+  };
+  const setMultiKbFailure = (facts: Array<Record<string, unknown>>) => {
+    useChatStore.setState({
+      activeConversationId: 'conv-f3',
+      messages: [
+        { id: 'u-f3', role: 'user', content: '2026 年的报销政策' },
+        {
+          id: 'a-f3',
+          role: 'assistant',
+          content: '原回答',
+          isStreaming: false,
+          retrievalResult: {
+            type: 'retrieval_result',
+            scopeMode: 'explicit',
+            requestedKnowledgeBaseIds: ['kb-a', 'kb-b'],
+            actualKnowledgeBases: [
+              { id: 'kb-a', source: 'explicit' },
+              { id: 'kb-b', source: 'explicit' },
+            ],
+            overallStatus: 'partial_failed',
+            statusLabel: '部分失败',
+            perKnowledgeBase: facts,
+          } as never,
+        },
+      ],
+    });
+  };
+  const baseFact = (kbId: string, extra: Record<string, unknown>) => ({
+    knowledgeBaseId: kbId,
+    status: 'partial_failed',
+    chunkErrorReason: '超时',
+    degradationReasons: [],
+    relaxedInferredFilter: false,
+    denseCandidateCount: 0,
+    lexicalCandidateCount: 0,
+    returnedChunkCount: 0,
+    durationMs: 40,
+    ...extra,
+  });
+
+  beforeEach(() => {
+    mockedAuthFetch.mockReset();
+    setConversationPort({ saveMessages: vi.fn(), saveToolOverrides: vi.fn(), appendHistory: vi.fn() });
+  });
+  afterEach(() => resetConversationPort());
+
+  it('库 A 保留推断条件、库 B 已放宽推断条件时：补查 appliedInferredFilter 传 {} 不强加给 B，appliedExplicitFilter 仅在两库一致时下发', async () => {
+    setMultiKbFailure([
+      baseFact('kb-a', { inferredFilterApplied: { year: 2025 }, explicitFilterApplied: { dept: '财务' } }),
+      baseFact('kb-b', { relaxedInferredFilter: true, inferredFilterApplied: undefined, explicitFilterApplied: { dept: '财务' } }),
+    ]);
+    mockRetryOk();
+    await useChatStore.getState().retryMessageRetrieval('a-f3');
+    const body = JSON.parse(mockedAuthFetch.mock.calls[0]?.[1]?.body as string);
+    expect(body.failedKnowledgeBaseIds).toEqual(expect.arrayContaining(['kb-a', 'kb-b']));
+    expect(body.appliedInferredFilter).toEqual({});
+    expect(body.appliedExplicitFilter).toEqual({ dept: '财务' });
+  });
+
+  it('两库均保留同一推断条件（键序不同）时正常下发推断条件', async () => {
+    setMultiKbFailure([
+      baseFact('kb-a', { inferredFilterApplied: { year: 2026, region: '华东' } }),
+      baseFact('kb-b', { inferredFilterApplied: { region: '华东', year: 2026 } }),
+    ]);
+    mockRetryOk();
+    await useChatStore.getState().retryMessageRetrieval('a-f3');
+    const body = JSON.parse(mockedAuthFetch.mock.calls[0]?.[1]?.body as string);
+    expect(body.appliedInferredFilter).toEqual({ year: 2026, region: '华东' });
+  });
+
+  it('两库推断条件互不相同（或一库有一库空）时均传 {} 不强加单一库条件', async () => {
+    setMultiKbFailure([
+      baseFact('kb-a', { inferredFilterApplied: { year: 2025 } }),
+      baseFact('kb-b', { inferredFilterApplied: { year: 2026 } }),
+    ]);
+    mockRetryOk();
+    await useChatStore.getState().retryMessageRetrieval('a-f3');
+    const body1 = JSON.parse(mockedAuthFetch.mock.calls[0]?.[1]?.body as string);
+    expect(body1.appliedInferredFilter).toEqual({});
+
+    // 再验证同库多条事实时非空 filter 合并与空事实不污染一致性
+    setMultiKbFailure([
+      baseFact('kb-a', { inferredFilterApplied: { year: 2026 } }),
+      baseFact('kb-a', { inferredFilterApplied: { year: 2026 } }),
+      baseFact('kb-b', { inferredFilterApplied: { year: 2026 } }),
+    ]);
+    mockRetryOk();
+    await useChatStore.getState().retryMessageRetrieval('a-f3');
+    const body2 = JSON.parse(mockedAuthFetch.mock.calls[1]?.[1]?.body as string);
+    expect(body2.appliedInferredFilter).toEqual({ year: 2026 });
+  });
+});
+});

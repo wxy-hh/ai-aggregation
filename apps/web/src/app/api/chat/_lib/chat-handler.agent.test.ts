@@ -305,7 +305,10 @@ describe('agent 模式编排（HTTP 级）', () => {
     // Agent 请求把「是否 Agent」作为事实交给政策 module；即使政策误返回直出命中，
     // 路由的执行侧硬守卫也必须阻止短路（ADR-0055 §8），保留模型编排与配额生命周期。
     expect(faqMatchPolicyMock).toHaveBeenCalledWith(
-      expect.objectContaining({ form: 'direct-answer', agent: true })
+      expect.objectContaining({ form: 'direct-answer', agent: true }),
+      expect.objectContaining({
+        hooks: expect.objectContaining({ onEmbedQuery: expect.any(Function) }),
+      })
     );
     expect(events).toContainEqual({ type: 'text-delta', text: 'Agent 正常回答' });
     expect(events).not.toContainEqual({

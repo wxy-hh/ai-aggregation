@@ -78,6 +78,7 @@ function makeScopedOutput(
       },
     ],
     perKnowledgeBaseResults: {},
+    embeddingCalls: 2,
     chunks: [
       {
         chunkId: 'chk-1',
@@ -715,5 +716,76 @@ describe('chat-handler 工单 17：普通单聊三适配器按范围查证与费
     } finally {
       completeSpy.mockRestore();
     }
+  });
+describe('FAQ-only 自动短路分支向量调用按实际计数（US-5）', () => {
+  it('未选库普通单聊命中 FAQ 时检索 usage.embeddingCalls 等于 FAQ 策略真实向量调用次数', async () => {
+    let embedCount = 0;
+    const policy = createKnowledgeFaqMatchPolicy({
+      ...faqPolicyDeps,
+      embedQuery: vi.fn(async () => {
+        embedCount += 1;
+        return [1, 0];
+      }),
+    });
+    const h = createChatHandler({
+      getAdapter: (provider: ProviderName): ChatProviderAdapter => ({
+        stream: adapterStreamByProvider[provider],
+      }),
+      faqMatchPolicy: policy,
+      scopeGateDeps,
+      scopedRetrievalFn: scopedRetrievalMock as never,
+      incrementFaqHitCountFn: incrementHitMock as never,
+    });
+
+    const response = await h(
+      postJson({
+        messages: [{ role: 'user', content: '如何申请退款？' }],
+        provider: 'xunfei',
+        conversationId: 'conv-faq-only-count',
+      })
+    );
+    const frames = parseSseFrames(await response.text());
+    expect(response.status).toBe(200);
+    const ev = frames.find((f) => f.type === 'retrieval_result') as
+      | { retrievalUsage?: { embeddingCalls?: number } }
+      | undefined;
+    expect(ev?.retrievalUsage?.embeddingCalls).toBe(1);
+    expect(embedCount).toBe(1);
+  });
+});
+
+  it('注入的自定义 FAQ 策略未触发 onEmbedQuery hook 时，FAQ-only 分支 embeddingCalls 如实为 0（不硬编码为 1）', async () => {
+    const customPolicy = {
+      match: vi.fn(async () => ({
+        kind: 'no-match' as const,
+        reason: 'no-eligible-faq' as const,
+        queriedKnowledgeBases: [{ id: 'kb-1', name: '库1' }],
+        eligibleFaqs: [],
+        skippedFaqs: [],
+        durationMs: 5,
+      })),
+    };
+    const h = createChatHandler({
+      getAdapter: (provider: ProviderName): ChatProviderAdapter => ({
+        stream: adapterStreamByProvider[provider],
+      }),
+      faqMatchPolicy: customPolicy as never,
+      scopeGateDeps,
+      scopedRetrievalFn: scopedRetrievalMock as never,
+      incrementFaqHitCountFn: incrementHitMock as never,
+    });
+    const response = await h(
+      postJson({
+        messages: [{ role: 'user', content: '如何申请退款？' }],
+        provider: 'xunfei',
+        conversationId: 'conv-faq-zero-embed',
+      })
+    );
+    const frames = parseSseFrames(await response.text());
+    const ev = frames.find((f) => f.type === 'retrieval_result') as
+      | { retrievalUsage?: { embeddingCalls?: number } }
+      | undefined;
+    expect(customPolicy.match).toHaveBeenCalled();
+    expect(ev?.retrievalUsage?.embeddingCalls).toBe(0);
   });
 });

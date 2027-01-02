@@ -24,6 +24,7 @@ import {
   hybridRetrieval,
   type HybridRetrievalExtendedResult,
 } from './hybrid-retrieval';
+import { createEmbeddingCallCounter } from './embedding-call-counter';
 
 /** 单条 FAQ 资格核验条件 */
 export interface FaqEligibilityCriteria {
@@ -66,6 +67,8 @@ export interface ScopedKnowledgeBaseRecord {
 
 /** 分库查询入参 */
 export interface ScopedKnowledgeRetrievalInput {
+  /** 可选外部注入的查询向量化函数（优先级高于 deps.embedQueryFn） */
+  embedQueryFn?: (query: string) => Promise<number[]>;
   userId: string;
   knowledgeBaseIds: string[];
   query: string;
@@ -98,6 +101,8 @@ export interface ScopedKnowledgeRetrievalDeps {
 export interface ScopedKnowledgeRetrievalOutput extends ScopedRetrievalExecutionSummary {
   /** 各库对应的原始混合检索结果映射 */
   perKnowledgeBaseResults: Record<string, HybridRetrievalExtendedResult>;
+  /** 本次执行实际尝试调用向量化的次数（含失败降级尝试） */
+  embeddingCalls: number;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -422,12 +427,14 @@ export async function executeScopedKnowledgeRetrieval(
       eligibleFaqs: [],
       skippedFaqs: [],
       hasCompetingFaqs: false,
+      embeddingCalls: 0,
     };
   }
 
   const findKb = deps.findKnowledgeBase ?? defaultFindKnowledgeBase;
   const runHybrid = deps.hybridRetrievalFn ?? hybridRetrieval;
-  const embedFn = deps.embedQueryFn ?? embedText;
+  const embedFn = input.embedQueryFn ?? deps.embedQueryFn ?? embedText;
+  const { wrapped: countedEmbed, count: embeddingCount } = createEmbeddingCallCounter(embedFn);
   const runSearchFaqs = deps.searchFaqsFn ?? searchFaqsDense;
   const includeFaqs = input.includeFaqs !== false;
   const faqTopK = input.faqTopK ?? 20;
@@ -437,7 +444,7 @@ export async function executeScopedKnowledgeRetrieval(
   let sharedFaqEmbedError: string | null = null;
   if (includeFaqs && input.query.trim()) {
     try {
-      sharedFaqVector = await embedFn(input.query);
+      sharedFaqVector = await countedEmbed(input.query);
     } catch (err: unknown) {
       sharedFaqEmbedError = err instanceof Error ? err.message : String(err);
     }
@@ -534,7 +541,8 @@ export async function executeScopedKnowledgeRetrieval(
                 headingPath: input.headingPath,
                 explicitFilter: input.explicitFilter,
                 inferredFilter: input.inferredFilter,
-              }),
+              },
+              { embedQueryFn: countedEmbed }),
             };
           } catch (err: unknown) {
             return {
@@ -722,5 +730,6 @@ export async function executeScopedKnowledgeRetrieval(
     eligibleFaqs,
     skippedFaqs,
     hasCompetingFaqs: detectCompetingFaqs(eligibleFaqs),
+    embeddingCalls: embeddingCount(),
   };
 }

@@ -38,9 +38,25 @@ const retrievalRetryBodySchema = z.object({
   documentTargets: z.array(documentTargetSchema).optional(),
   explicitConditions: z.array(conditionItemSchema).optional(),
   inferredConditions: z.array(conditionItemSchema).optional(),
+  appliedExplicitFilter: z.record(z.string(), z.unknown()).optional(),
+  appliedInferredFilter: z.record(z.string(), z.unknown()).optional(),
   priorCitations: z.array(priorCitationSchema).optional(),
   topK: z.number().int().min(1).max(20).optional(),
 });
+
+/** 构造补查过滤条件透传参数：仅在客户端显式传了对应字段时带该键（全未传返回 undefined 走原解析） */
+function buildAppliedFiltersArg(
+  explicitFilter?: Record<string, unknown>,
+  inferredFilter?: Record<string, unknown>
+): { explicitFilter?: Record<string, unknown>; inferredFilter?: Record<string, unknown> } | undefined {
+  const hasExplicit = typeof explicitFilter !== 'undefined';
+  const hasInferred = typeof inferredFilter !== 'undefined';
+  if (!hasExplicit && !hasInferred) return undefined;
+  return {
+    ...(hasExplicit ? { explicitFilter } : {}),
+    ...(hasInferred ? { inferredFilter } : {}),
+  };
+}
 
 /** 限流器最小契约 */
 interface RateLimiterLike {
@@ -124,6 +140,10 @@ export function createRetrievalRetryHandler(deps: RetrievalRetryHandlerDeps = {}
         inferredConditions: parsed.data.inferredConditions as
           | Parameters<typeof executeTurnRetrievalRetry>[0]['inferredConditions']
           | undefined,
+        appliedFilters: buildAppliedFiltersArg(
+          parsed.data.appliedExplicitFilter,
+          parsed.data.appliedInferredFilter
+        ),
         priorCitations: parsed.data.priorCitations,
         topK: parsed.data.topK,
       });

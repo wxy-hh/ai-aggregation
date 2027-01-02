@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { prisma } from '@repo/db';
 import { ToolError, type AgentToolSpec, type ToolExecutionResult } from '@/lib/agent/registry';
 import { hybridRetrieval } from '@/lib/rag/hybrid-retrieval';
+import { embedText } from '@repo/text';
 import { formatRetrievedChunksWithCitations } from '@/lib/rag/citation';
 import { MessageEvidenceRegistry } from '@/lib/rag/evidence-packer';
 import { detectChatSensitiveTopic } from '../../chat-safety';
@@ -97,7 +98,7 @@ export interface KnowledgeSearchDeps {
     userId: string,
     knowledgeBaseId: string
   ) => Promise<{ id: string; name: string } | null>;
-  matchFaqFn?: (facts: FaqMatchFacts) => Promise<KnowledgeFaqMatchDecision>;
+  matchFaqFn?: (facts: FaqMatchFacts, options?: { hooks?: { onEmbedQuery?: () => void } }) => Promise<KnowledgeFaqMatchDecision>;
   rerankProvider?: RerankProvider;
   /** 是否禁用二次语义精排（消融实验变量切缝，默认 false，即默认开启 Rerank） */
   disableRerank?: boolean;
@@ -369,13 +370,19 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
         let anyFilterRelaxed = false;
         let rerankCalled = false;
 
+        // 记录本轮实际向量函数尝试次数（含失败与 FAQ 未命中时的向量检索）
+        let embedAttempts = 0;
+        const countEmbedCall = () => {
+          embedAttempts += 1;
+        };
+
         // 并发检索目标知识库（各库独立捕获故障并保留分库执行事实），同时并发探测 FAQ 资格匹配
         const [kbOutcomes, bestFaq] = await Promise.all([
           Promise.all(
             targetKnowledgeBaseIds.map(async (kb) => {
               const kbStart = performance.now();
               try {
-                const res = await retrievalFn({
+                const hybridOpts = {
                   userId,
                   knowledgeBaseId: kb.id,
                   query: trimmedQuery,
@@ -387,7 +394,21 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
                   ...(effectiveDocumentVersion !== undefined
                     ? { documentVersion: effectiveDocumentVersion }
                     : {}),
-                });
+                };
+                // 生产默认使用真实 hybridRetrieval：通过注入 embedQueryFn 精确统计含失败降级的向量尝试次数；
+                // 外部注入自定义 hybridRetrievalFn（测试替身）时按每次调用 1 次正文向量任务计。
+                const res =
+                  deps.hybridRetrievalFn === undefined
+                    ? await retrievalFn(hybridOpts, {
+                        embedQueryFn: (q: string) => {
+                          countEmbedCall();
+                          return embedText(q);
+                        },
+                      })
+                    : await (async () => {
+                        countEmbedCall();
+                        return retrievalFn(hybridOpts);
+                      })();
                 const isRelaxed = Boolean(res.isFilterRelaxed);
                 if (isRelaxed) {
                   anyFilterRelaxed = true;
@@ -436,18 +457,25 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
             })
           ),
           !isSequentialChapterMode && trimmedQuery
-            ? matchFaqFn({
-                form: 'context-injection',
-                userId,
-                query: trimmedQuery,
-                ...(scopedKnowledgeBaseId ? { knowledgeBaseId: scopedKnowledgeBaseId } : {}),
-                // 按 ADR-0105 透传文档、版本与合并后的明确筛选条件（headingPath 仍不限制 FAQ）
-                ...(effectiveDocumentId ? { documentId: effectiveDocumentId } : {}),
-                ...(effectiveDocumentVersion !== undefined
-                  ? { documentVersion: effectiveDocumentVersion }
-                  : {}),
-                ...(effectiveExplicitFilter ? { explicitFilter: effectiveExplicitFilter } : {}),
-              })
+            ? (async () => {
+                const facts = {
+                  form: 'context-injection' as const,
+                  userId,
+                  query: trimmedQuery,
+                  ...(scopedKnowledgeBaseId ? { knowledgeBaseId: scopedKnowledgeBaseId } : {}),
+                  ...(effectiveDocumentId ? { documentId: effectiveDocumentId } : {}),
+                  ...(effectiveDocumentVersion !== undefined
+                    ? { documentVersion: effectiveDocumentVersion }
+                    : {}),
+                  ...(effectiveExplicitFilter ? { explicitFilter: effectiveExplicitFilter } : {}),
+                };
+                if (deps.matchFaqFn) {
+                  const val = await deps.matchFaqFn(facts);
+                  countEmbedCall();
+                  return val;
+                }
+                return matchFaqFn(facts, { hooks: { onEmbedQuery: countEmbedCall } });
+              })()
             : Promise.resolve(null),
         ]);
 
@@ -719,7 +747,7 @@ export function createKnowledgeSearchTool(deps: KnowledgeSearchDeps = {}): Agent
           ...(faqFailureReason ? { faqFailureReason } : {}),
           ...(conflictSummary ? { conflictSummary } : {}),
           retrievalUsage: {
-            embeddingCalls: targetKnowledgeBaseIds.length + (bestFaq ? 1 : 0),
+            embeddingCalls: embedAttempts,
             rerankCalls: rerankCalled ? 1 : 0,
             queriedKnowledgeBaseCount: targetKnowledgeBaseIds.length,
             durationMs: totalDurationMs,

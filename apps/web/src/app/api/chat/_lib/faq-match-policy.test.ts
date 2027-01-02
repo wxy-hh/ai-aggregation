@@ -665,3 +665,18 @@ describe('TC03 决策矩阵 · 选库、仲裁、计数与降级', () => {
     expect(incDisabled).not.toHaveBeenCalled();
   });
 });
+
+describe('FAQ 匹配向量调用计数 hook（US-5）', () => {
+  it('实际调用向量函数前触发 onEmbedQuery；未走到向量化提前返回时不触发', async () => {
+    const { policy } = createHarness();
+    const onEmbedQuery = vi.fn();
+
+    await policy.match(injectionFacts(), { hooks: { onEmbedQuery } });
+    expect(onEmbedQuery).toHaveBeenCalledTimes(1);
+
+    // 直出形态资格不合格提前返回（agent-ineligible）不触发向量调用
+    onEmbedQuery.mockClear();
+    await policy.match(directFacts({ agent: true }), { hooks: { onEmbedQuery } });
+    expect(onEmbedQuery).not.toHaveBeenCalled();
+  });
+});

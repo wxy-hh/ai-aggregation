@@ -105,6 +105,7 @@ describe('executeTurnRetrievalRetry', () => {
       ],
       skippedFaqs: [],
       hasCompetingFaqs: false,
+      embeddingCalls: 1,
     });
 
     const record = await executeTurnRetrievalRetry(
@@ -190,6 +191,7 @@ describe('executeTurnRetrievalRetry', () => {
       eligibleFaqs: [],
       skippedFaqs: [],
       hasCompetingFaqs: false,
+      embeddingCalls: 1,
     });
 
     const record = await executeTurnRetrievalRetry(
@@ -251,6 +253,7 @@ describe('executeTurnRetrievalRetry', () => {
       eligibleFaqs: [],
       skippedFaqs: [],
       hasCompetingFaqs: false,
+      embeddingCalls: 1,
     });
 
     const record = await executeTurnRetrievalRetry(
@@ -350,6 +353,7 @@ describe('executeTurnRetrievalRetry', () => {
       eligibleFaqs: [],
       skippedFaqs: [],
       hasCompetingFaqs: false,
+      embeddingCalls: 1,
     };
 
     const cases: Array<{
@@ -460,6 +464,7 @@ describe('executeTurnRetrievalRetry', () => {
         eligibleFaqs: [],
         skippedFaqs: [],
         hasCompetingFaqs: false,
+      embeddingCalls: 1,
       });
 
       // 归属用户复验应通过（valid）
@@ -492,5 +497,126 @@ describe('executeTurnRetrievalRetry', () => {
       await prisma.knowledgeBase.deleteMany({ where: { id: kbId } });
       await prisma.user.deleteMany({ where: { id: { in: [ownerId, otherId] } } });
     }
+  });
+});
+
+describe('补查条件沿用原轮实际生效值与向量真实计数', () => {
+  const mkBaseMock = (embeddingCalls: number) => ({
+    overallStatus: 'ok' as const,
+    perKnowledgeBase: [
+      {
+        knowledgeBaseId: 'kb-failed',
+        status: 'ok' as const,
+        degradationReasons: [],
+        relaxedInferredFilter: false,
+        denseCandidateCount: 0,
+        lexicalCandidateCount: 0,
+        returnedChunkCount: 0,
+        eligibleFaqs: [],
+        skippedFaqs: [],
+        durationMs: 3,
+      },
+    ],
+    perKnowledgeBaseResults: {},
+    chunks: [],
+    eligibleFaqs: [],
+    skippedFaqs: [],
+    hasCompetingFaqs: false,
+    embeddingCalls,
+  });
+
+  it('传入 appliedFilters 时不从 query 文字重新正则提取年份，使用原轮实际生效过滤条件', async () => {
+    const mockScoped = vi.fn().mockResolvedValue(mkBaseMock(1));
+    await executeTurnRetrievalRetry(
+      {
+        userId: 'u-1',
+        // query 里含 2026，但原轮用户已放宽年份限制（appliedFilters.explicitFilter 为空）
+        query: '只查 2026 年的报销政策',
+        failedKnowledgeBaseIds: ['kb-failed'],
+        retryMode: 'chunks_only',
+        appliedFilters: { explicitFilter: {}, inferredFilter: { dept: '财务' } },
+      },
+      {
+        executeScopedRetrievalFn: mockScoped,
+        findKnowledgeBase: async (id) => ({ id, userId: 'u-1', name: '库', status: 'active' }),
+      }
+    );
+    expect(mockScoped).toHaveBeenCalledTimes(1);
+    const callArg = mockScoped.mock.calls[0]?.[0] as { explicitFilter?: Record<string, unknown>; inferredFilter?: Record<string, unknown> };
+    expect(callArg.explicitFilter).toBeUndefined();
+    expect(callArg.inferredFilter).toEqual({ dept: '财务' });
+  });
+
+  it('未传 appliedFilters 时保持原有 query 年份解析行为（正反对照）', async () => {
+    const mockScoped = vi.fn().mockResolvedValue(mkBaseMock(1));
+    await executeTurnRetrievalRetry(
+      {
+        userId: 'u-1',
+        query: '只查 2026 年的报销政策',
+        failedKnowledgeBaseIds: ['kb-failed'],
+        retryMode: 'chunks_only',
+      },
+      {
+        executeScopedRetrievalFn: mockScoped,
+        findKnowledgeBase: async (id) => ({ id, userId: 'u-1', name: '库', status: 'active' }),
+      }
+    );
+    const callArg = mockScoped.mock.calls[0]?.[0] as { explicitFilter?: Record<string, unknown> };
+    expect(callArg.explicitFilter).toEqual({ year: 2026 });
+  });
+
+  it('补查诊断 embeddingCalls 按任务实际返回求和；appliedFilters 非空对象原样透传', async () => {
+    const mockScoped = vi
+      .fn()
+      .mockResolvedValueOnce(mkBaseMock(4))
+      .mockResolvedValueOnce(mkBaseMock(3));
+    const res = await executeTurnRetrievalRetry(
+      {
+        userId: 'u-1',
+        query: '差旅政策',
+        failedKnowledgeBaseIds: ['kb-1', 'kb-2'],
+        documentTargets: [
+          { knowledgeBaseId: 'kb-1', documentId: 'd1' },
+          { knowledgeBaseId: 'kb-2', documentId: 'd2' },
+        ],
+        retryMode: 'failed_kbs',
+        appliedFilters: { explicitFilter: { year: 2025 }, inferredFilter: {} },
+      },
+      {
+        executeScopedRetrievalFn: mockScoped,
+        findKnowledgeBase: async (id) => ({ id, userId: 'u-1', name: '库', status: 'active' }),
+      }
+    );
+    expect(res.result.retrievalUsage?.embeddingCalls).toBe(7);
+    expect(mockScoped).toHaveBeenCalledTimes(2);
+    expect(mockScoped.mock.calls[0]?.[0]).toMatchObject({ explicitFilter: { year: 2025 }, includeFaqs: true });
+  });
+});
+
+describe('appliedFilters 清洗空值边界', () => {
+  it('null、undefined 与空白字符串被剔除，有效值保留，空 map 不生成过滤条件', async () => {
+    const mockScoped = vi.fn().mockResolvedValue({
+      overallStatus: 'ok', perKnowledgeBase: [], perKnowledgeBaseResults: {}, chunks: [],
+      eligibleFaqs: [], skippedFaqs: [], hasCompetingFaqs: false, embeddingCalls: 0,
+    });
+    await executeTurnRetrievalRetry(
+      {
+        userId: 'u-1',
+        query: '测试',
+        failedKnowledgeBaseIds: ['kb-failed'],
+        retryMode: 'chunks_only',
+        appliedFilters: {
+          explicitFilter: { a: null, b: undefined, c: '   ', year: 2025 },
+          inferredFilter: {},
+        },
+      },
+      {
+        executeScopedRetrievalFn: mockScoped,
+        findKnowledgeBase: async (id) => ({ id, userId: 'u-1', name: '库', status: 'active' }),
+      }
+    );
+    const arg = mockScoped.mock.calls[0]?.[0] as { explicitFilter?: Record<string, unknown>; inferredFilter?: unknown };
+    expect(arg.explicitFilter).toEqual({ year: 2025 });
+    expect(arg.inferredFilter).toBeUndefined();
   });
 });

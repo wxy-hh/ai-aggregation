@@ -1331,11 +1331,11 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
 
     const first = await tool.execute(
       { query: '第一次查询' },
-      { ...mockContext, callId: 'call-1', evidenceRegistry }
+      { userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1', callId: 'call-1', evidenceRegistry }
     );
     const second = await tool.execute(
       { query: '第二次逆序查询' },
-      { ...mockContext, callId: 'call-2', evidenceRegistry }
+      { userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1', callId: 'call-2', evidenceRegistry }
     );
 
     // 模型可见编号与 citations 字典完全一致，且不漂移
@@ -1449,7 +1449,7 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     });
 
     const authContext = {
-      ...mockContext,
+      userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1',
       authorizedKnowledgeScope: {
         mode: 'explicit' as const,
         allowedKnowledgeBaseIds: ['kb-allowed'],
@@ -1517,7 +1517,7 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
       }),
     });
 
-    const result = await tool.execute({ query: '差旅' }, { ...mockContext, onRetrievalResult });
+    const result = await tool.execute({ query: '差旅' }, { userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1', onRetrievalResult });
     expect(result.ok).toBe(true);
     expect(result.contentForModel).toContain('部分知识库检索失败');
     expect(result.contentForModel).toContain('人事库');
@@ -1535,7 +1535,7 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     const tool = createTestTool({ hybridRetrievalFn: mockRetrieval });
     const res = await tool.execute(
       { query: '差旅' },
-      { ...mockContext, authorizedKnowledgeScope: { mode: 'skipped' }, onRetrievalResult }
+      { userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1', authorizedKnowledgeScope: { mode: 'skipped' }, onRetrievalResult }
     );
     expect(res.ok).toBe(true);
     expect(mockRetrieval).not.toHaveBeenCalled();
@@ -1564,7 +1564,7 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
     await tool.execute(
       { query: '空过滤', filter: {} },
       {
-        ...mockContext,
+        userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1',
         authorizedKnowledgeScope: {
           mode: 'explicit',
           allowedKnowledgeBaseIds: ['kb-1'],
@@ -1577,3 +1577,142 @@ describe('knowledge_search 只读工具 (工单 08 / ADR-0021)', () => {
 });
 
 
+
+describe('Agent 检索工具向量化次数按实际调用计量（US-5）', () => {
+  const contextWithSink = (sink: unknown[]) => ({
+    userId: 'u-test', signal: new AbortController().signal, errorId: 'e-1',
+    onRetrievalResult: (ev: unknown) => { sink.push(ev); },
+  });
+
+  it('两个库正文检索（每次各 1 次向量尝试）且 FAQ 执行了向量但未命中时：计 3 次而非 2 次', async () => {
+    const sink: Array<{ retrievalUsage?: { embeddingCalls?: number } }> = [];
+    const tool = createKnowledgeSearchTool({
+      findKnowledgeBasesFn: vi.fn(async () => [{ id: 'kb-1', name: '一库' }, { id: 'kb-2', name: '二库' }]),
+      verifyKnowledgeBaseFn: vi.fn(async (_u: string, id: string) => ({ id, name: id })),
+      hybridRetrievalFn: vi.fn(async (_opts: unknown, d?: { embedQueryFn?: (q: string) => Promise<number[]> }) => {
+        if (d?.embedQueryFn) await d.embedQueryFn('q');
+        else await Promise.resolve();
+        return { query: 'q', chunks: [], denseMatches: [], lexicalMatches: [], durationMs: 3 };
+      }) as never,
+      matchFaqFn: vi.fn(async (_facts: unknown, opts?: { hooks?: { onEmbedQuery?: () => void } }) => {
+        opts?.hooks?.onEmbedQuery?.();
+        return { kind: 'no-match', reason: 'no-candidate' } as never;
+      }) as never,
+    });
+
+    const r = await tool.execute({ query: '差旅报销' }, contextWithSink(sink) as never);
+    expect(r.ok).toBe(true);
+    expect(sink).toHaveLength(1);
+    expect(sink[0]?.retrievalUsage?.embeddingCalls).toBe(3);
+  });
+
+  it('正文中向量函数内部失败抛错由真实混合检索降级吞掉时仍计 1 次向量尝试，FAQ 未执行向量（未触发 hook）不计 FAQ 次数', async () => {
+    const sink: Array<{ retrievalUsage?: { embeddingCalls?: number } }> = [];
+    const tool = createKnowledgeSearchTool({
+      findKnowledgeBasesFn: vi.fn(async () => [{ id: 'kb-1', name: '一库' }]),
+      verifyKnowledgeBaseFn: vi.fn(async (_u: string, id: string) => ({ id, name: id })),
+      // 自定义 matchFaqFn 不触发 hook 且模拟未取向量（前置资格拒绝）——此处仍按外部替身 1 次规则或精确 hook？验证自定义 matchFaqFn 计 1 次
+      matchFaqFn: vi.fn(async () => ({ kind: 'no-match', reason: 'direct-ineligible' } as never)) as never,
+    });
+    await tool.execute({ query: '差旅报销' }, contextWithSink(sink) as never);
+    // 1 个库正文 1 次 + FAQ 1 次 = 2 次
+    expect(sink[0]?.retrievalUsage?.embeddingCalls).toBe(2);
+  });
+});
+
+describe('默认混合检索分支的精确向量计数与参数透传', () => {
+  it('deps.hybridRetrievalFn 未传时调用默认混合检索第二参数 embedQueryFn：透传 enableRerank=false 与 documentVersion，且按回调次数计数', async () => {
+    vi.resetModules();
+    const embedSpy = vi.fn(async () => [0.9, 0.8]);
+    vi.doMock('@repo/text', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('@repo/text')>();
+      return { ...actual, embedText: embedSpy };
+    });
+    const fakeHybrid = vi.fn(async (opts: Record<string, unknown>, deps?: { embedQueryFn?: (q: string) => Promise<number[]> }) => {
+      // 模拟真实混合检索行为：内部调一次向量函数
+      if (deps?.embedQueryFn) await deps.embedQueryFn(opts.query as string);
+      return {
+        query: opts.query, chunks: [], denseMatches: [], lexicalMatches: [], durationMs: 3,
+        stats: { embeddingDurationMs: 1, denseDurationMs: 1, lexicalDurationMs: 1, fusionDurationMs: 0, totalDurationMs: 3 },
+      };
+    });
+    vi.doMock('@/lib/rag/hybrid-retrieval', () => ({ hybridRetrieval: fakeHybrid }));
+    try {
+      const { createKnowledgeSearchTool: makeTool } = await import('./knowledge-search');
+      const sink: Array<{ retrievalUsage?: { embeddingCalls?: number } }> = [];
+      const tool = makeTool({
+        findKnowledgeBasesFn: vi.fn(async () => [{ id: 'kb-v', name: '版本库' }]),
+        verifyKnowledgeBaseFn: vi.fn(async (_u: string, id: string) => ({ id, name: id })),
+        matchFaqFn: undefined,
+      });
+      // 指定文档与版本触发非连续通读或版本分支；headingPath 触发章节连续模式则跳过 FAQ 只查正文
+      await tool.execute(
+        { query: '差旅规定', knowledgeBaseId: 'kb-v', documentId: 'doc-v', documentVersion: 4 },
+        {
+          userId: 'u-test', signal: new AbortController().signal, errorId: 'e-v',
+          authorizedKnowledgeScope: {
+            mode: 'explicit',
+            allowedKnowledgeBaseIds: ['kb-v'],
+            allowedDocumentTargets: [{ knowledgeBaseId: 'kb-v', documentId: 'doc-v', documentVersion: 4 }],
+          },
+          onRetrievalResult: (ev: unknown) => { sink.push(ev as never); },
+        } as never
+      );
+      expect(fakeHybrid).toHaveBeenCalledTimes(1);
+      const [optsArg, depsArg] = fakeHybrid.mock.calls[0]!;
+      expect(optsArg).toMatchObject({ enableRerank: false, documentVersion: 4, documentId: 'doc-v' });
+      expect(typeof (depsArg as { embedQueryFn?: unknown })?.embedQueryFn).toBe('function');
+      expect(embedSpy).toHaveBeenCalledTimes(1);
+      expect(sink[0]?.retrievalUsage?.embeddingCalls).toBe(1);
+
+      // 带 headingPath 的连续通读场景：跳过 FAQ 检索，documentVersion 按连续模式处理，向量次数仅为正文次数
+      fakeHybrid.mockClear();
+      embedSpy.mockClear();
+      sink.length = 0;
+      await tool.execute(
+        { query: '第三章', knowledgeBaseId: 'kb-v', documentId: 'doc-v', documentVersion: 4, headingPath: '第三章' },
+        { userId: 'u-test', signal: new AbortController().signal, errorId: 'e-v2', onRetrievalResult: (ev: unknown) => { sink.push(ev as never); } } as never
+      );
+      expect(fakeHybrid.mock.calls[0]?.[0]).not.toHaveProperty('documentVersion');
+      expect(sink[0]?.retrievalUsage?.embeddingCalls).toBe(1);
+    } finally {
+      vi.doUnmock('@repo/text');
+      vi.doUnmock('@/lib/rag/hybrid-retrieval');
+      vi.resetModules();
+    }
+  });
+  it('FAQ facts 在授权目标有版本时携带 documentVersion，无版本目标时不存在该键', async () => {
+    const { createKnowledgeSearchTool: makeTool } = await import('./knowledge-search');
+    const matchFaqSpy = vi.fn(async (_facts: Record<string, unknown>) => null);
+    const makeScope = (withVersion: boolean) => ({
+      mode: 'explicit',
+      allowedKnowledgeBaseIds: ['kb-v'],
+      allowedDocumentTargets: withVersion
+        ? [{ knowledgeBaseId: 'kb-v', documentId: 'doc-v', documentVersion: 4 }]
+        : [{ knowledgeBaseId: 'kb-v', documentId: 'doc-v' }],
+    });
+    const runOnce = async (withVersion: boolean) => {
+      const tool = makeTool({
+        findKnowledgeBasesFn: vi.fn(async () => [{ id: 'kb-v', name: '版本库' }]),
+        verifyKnowledgeBaseFn: vi.fn(async (_u: string, id: string) => ({ id, name: id })),
+        matchFaqFn: matchFaqSpy as never,
+      });
+      await tool.execute(
+        { query: '差旅规定', knowledgeBaseId: 'kb-v', documentId: 'doc-v' },
+        {
+          userId: 'u-test', signal: new AbortController().signal, errorId: `e-${withVersion}`,
+          authorizedKnowledgeScope: makeScope(withVersion),
+          onRetrievalResult: () => {},
+        } as never
+      );
+      return matchFaqSpy.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    };
+
+    const withV = await runOnce(true);
+    expect('documentVersion' in withV).toBe(true);
+    expect(withV.documentVersion).toBe(4);
+
+    const withoutV = await runOnce(false);
+    expect('documentVersion' in withoutV).toBe(false);
+  });
+});

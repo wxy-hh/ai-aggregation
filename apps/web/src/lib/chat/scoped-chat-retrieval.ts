@@ -671,7 +671,9 @@ export async function runOrdinaryChatScopedRetrieval(
   const skippedMap = new Map<string, SkippedFaqCandidate>();
   let rerankCalls = 0;
 
+  let embeddingCallsTotal = 0;
   for (const out of rawOutputs) {
+    embeddingCallsTotal += out.embeddingCalls;
     for (const fact of out.perKnowledgeBase) {
       const list = factsByKb.get(fact.knowledgeBaseId) ?? [];
       list.push(fact);
@@ -770,7 +772,7 @@ export async function runOrdinaryChatScopedRetrieval(
       ...(failedLines.length > 0 ? ['', ...failedLines] : []),
     ].join('\n');
     const retrievalUsage: ChatStreamRetrievalUsage = {
-      embeddingCalls: tasks.length,
+      embeddingCalls: embeddingCallsTotal,
       rerankCalls,
       queriedKnowledgeBaseCount: mergedKbFacts.length,
       durationMs,
@@ -839,7 +841,7 @@ export async function runOrdinaryChatScopedRetrieval(
       ? `💡 **官方标准口径答复**\n\n${topFaq.answer}`
       : `💡 **官方标准口径答复**\n\n${topFaq.answer}\n\n（来源：标准问答；本轮未找到文档正文佐证）`;
     const retrievalUsage: ChatStreamRetrievalUsage = {
-      embeddingCalls: tasks.length,
+      embeddingCalls: embeddingCallsTotal,
       rerankCalls,
       queriedKnowledgeBaseCount: mergedKbFacts.length,
       durationMs,
@@ -902,7 +904,7 @@ export async function runOrdinaryChatScopedRetrieval(
     const reason = chunkFailureSummary ?? '文档正文检索通道失败，无法完成一致性核验';
     const directText = `💡 **官方标准口径答复（核验未完成）**\n\n${topFaq.answer}\n\n（来源：标准问答；核验未完成：${reason}）`;
     const retrievalUsage: ChatStreamRetrievalUsage = {
-      embeddingCalls: tasks.length,
+      embeddingCalls: embeddingCallsTotal,
       rerankCalls,
       queriedKnowledgeBaseCount: mergedKbFacts.length,
       durationMs,
@@ -1053,7 +1055,7 @@ export async function runOrdinaryChatScopedRetrieval(
 
   const adoptedIds = new Set<string>();
   const retrievalUsage: ChatStreamRetrievalUsage = {
-    embeddingCalls: tasks.length,
+    embeddingCalls: embeddingCallsTotal,
     rerankCalls,
     queriedKnowledgeBaseCount: mergedKbFacts.length,
     durationMs,

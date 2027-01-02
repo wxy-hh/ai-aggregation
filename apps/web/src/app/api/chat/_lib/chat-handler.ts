@@ -138,7 +138,12 @@ export interface ChatHandlerConfig {
    * 测试可注入以替身依赖构造的政策实例，使路由集成测试跑真实政策逻辑
    * 而不触发真实向量化与数据库查询。
    */
-  faqMatchPolicy?: { match: (facts: FaqMatchFacts) => Promise<KnowledgeFaqMatchDecision> };
+  faqMatchPolicy?: {
+    match: (
+      facts: FaqMatchFacts,
+      options?: { hooks?: { onEmbedQuery?: () => void } }
+    ) => Promise<KnowledgeFaqMatchDecision>;
+  };
   /**
    * 会话知识范围前置核验依赖注入点（工单 15 / ADR-0105）。
    * 测试注入替身以隔离真实数据库查询。
@@ -741,8 +746,15 @@ export function createChatHandler(config: ChatHandlerConfig) {
         };
         // 路由侧防御：政策模块自身保证选库/向量化/候选查询异常降级为未命中；
         // 此处再兜住契约违例等模块级异常，确保 FAQ 故障不阻断主聊天。
+        let faqEmbedCalls = 0;
         try {
-          faqDecision = await faqPolicy.match(faqFacts);
+          faqDecision = await faqPolicy.match(faqFacts, {
+            hooks: {
+              onEmbedQuery: () => {
+                faqEmbedCalls += 1;
+              },
+            },
+          });
         } catch (faqError) {
           console.warn('[chat] FAQ 前置短路异常，按无 FAQ 降级', { errorId, error: faqError });
         }
@@ -820,7 +832,7 @@ export function createChatHandler(config: ChatHandlerConfig) {
               ? { conflictSummary: faqDecision.conflictSummary }
               : {}),
             retrievalUsage: {
-              embeddingCalls: 1,
+              embeddingCalls: faqEmbedCalls === 0 ? 0 : faqEmbedCalls,
               rerankCalls: 0,
               queriedKnowledgeBaseCount: actualKbs.length,
               durationMs: faqDurationMs,

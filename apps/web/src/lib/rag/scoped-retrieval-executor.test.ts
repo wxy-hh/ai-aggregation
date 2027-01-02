@@ -456,3 +456,59 @@ describe('executeScopedKnowledgeRetrieval 分库执行与故障隔离', () => {
     expect(faqFailFact?.rankingPath).toContain('纯稠密向量降级');
   });
 });
+
+describe('executeScopedKnowledgeRetrieval 向量化实际调用计数', () => {
+  const mkDeps = (embedImpl: (q: string) => Promise<number[]>) => ({
+    findKnowledgeBase: async (id: string) => ({ id, userId: 'user-1', name: id, status: 'active' }),
+    // 模拟真实 hybridRetrieval：调用第二参数 deps.embedQueryFn 生成正文向量，失败时内部降级为纯词法返回空结果
+    hybridRetrievalFn: (async (opts: { query: string }, deps?: { embedQueryFn?: (q: string) => Promise<number[]> }) => {
+      try {
+        await deps?.embedQueryFn?.(opts.query);
+      } catch {
+        // 模拟真实降级：向量化失败转为纯词法，不抛出
+      }
+      return { query: opts.query, chunks: [], denseMatches: [], lexicalMatches: [], durationMs: 5 } as never;
+    }) as never,
+    searchFaqsFn: (async () => []) as never,
+    embedQueryFn: embedImpl,
+  });
+
+  it('1 库开启 FAQ 时向量化 2 次（FAQ 1 + 正文 1），3 库时 4 次（FAQ 1 + 正文 3），且排除空库 id', async () => {
+    const embed = vi.fn(async () => [0.1]);
+    const deps = mkDeps(embed);
+
+    const r1 = await executeScopedKnowledgeRetrieval(
+      { userId: 'user-1', knowledgeBaseIds: ['kb1'], query: '报销', includeFaqs: true },
+      deps
+    );
+    expect(embed).toHaveBeenCalledTimes(2);
+    expect(r1.embeddingCalls).toBe(2);
+
+    embed.mockClear();
+    const r3 = await executeScopedKnowledgeRetrieval(
+      { userId: 'user-1', knowledgeBaseIds: ['kb1', 'kb2', 'kb3', ' '], query: '报销', includeFaqs: true },
+      deps
+    );
+    expect(embed).toHaveBeenCalledTimes(4);
+    expect(r3.embeddingCalls).toBe(4);
+  });
+
+  it('includeFaqs=false 时只计正文向量调用；正文向量抛错降级仍计入尝试次数', async () => {
+    const embed = vi.fn(async (q: string) => {
+      if (q.includes('崩')) throw new Error('向量服务超时');
+      return [0.2];
+    });
+    const r = await executeScopedKnowledgeRetrieval(
+      { userId: 'user-1', knowledgeBaseIds: ['kb1', 'kb2'], query: '崩了', includeFaqs: false },
+      mkDeps(embed)
+    );
+    expect(r.embeddingCalls).toBe(2);
+    expect(embed).toHaveBeenCalledTimes(2);
+
+    const empty = await executeScopedKnowledgeRetrieval(
+      { userId: 'user-1', knowledgeBaseIds: [], query: '报销' },
+      mkDeps(embed)
+    );
+    expect(empty.embeddingCalls).toBe(0);
+  });
+});

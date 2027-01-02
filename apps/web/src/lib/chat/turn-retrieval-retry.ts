@@ -73,6 +73,11 @@ export interface TurnRetrievalRetryInput {
   documentTargets?: KnowledgeDocumentTarget[];
   explicitConditions?: ScopedConditionItem[];
   inferredConditions?: ScopedConditionItem[];
+  /** 原轮实际生效的筛选条件快照：传入时直接采用，不再从 query 文本重新推断年份等条件 */
+  appliedFilters?: {
+    explicitFilter?: Record<string, unknown>;
+    inferredFilter?: Record<string, unknown>;
+  };
   priorCitations?: PriorCitationLocator[];
   topK?: number;
 }
@@ -377,11 +382,35 @@ export async function executeTurnRetrievalRetry(
     findDoc
   );
 
-  const conditionResult = resolveTurnConditions({
-    query: trimmedQuery,
-    explicitConditions: input.explicitConditions,
-    inferredConditions: input.inferredConditions,
-  });
+  const conditionResult = input.appliedFilters
+    ? (() => {
+        const cleanMap = (raw?: Record<string, unknown>) => {
+          const out: Record<string, unknown> = {};
+          if (raw) {
+            for (const [k, v] of Object.entries(raw)) {
+              if (typeof v === 'undefined') continue;
+              if (v === null) continue;
+              if (typeof v === 'string' && v.trim().length === 0) continue;
+              out[k] = v;
+            }
+          }
+          return Object.keys(out).length ? out : undefined;
+        };
+        const explicit = cleanMap(input.appliedFilters.explicitFilter);
+        const inferred = cleanMap(input.appliedFilters.inferredFilter);
+        return {
+          cannotComply: false as const,
+          cannotComplyNotice: undefined,
+          ...(explicit ? { explicitFilter: explicit as MetadataFilter } : {}),
+          ...(inferred ? { inferredFilter: inferred as MetadataFilter } : {}),
+          relaxationNotices: [] as string[],
+        };
+      })()
+    : resolveTurnConditions({
+        query: trimmedQuery,
+        explicitConditions: input.explicitConditions,
+        inferredConditions: input.inferredConditions,
+      });
 
   if (conditionResult.cannotComply) {
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
@@ -473,6 +502,7 @@ export async function executeTurnRetrievalRetry(
   }
 
   const rawOutputs = await Promise.all(tasks.map((run) => run()));
+  const embeddingCallsTotal = rawOutputs.reduce((sum, out) => sum + out.embeddingCalls, 0);
 
   // 按库合并补查事实，仅装入本次新补查命中的切片
   const factsByKb = new Map<string, PerKnowledgeBaseExecutionFact[]>();
@@ -546,7 +576,7 @@ export async function executeTurnRetrievalRetry(
 
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const retrievalUsage: ChatStreamRetrievalUsage = {
-    embeddingCalls: tasks.length,
+    embeddingCalls: embeddingCallsTotal,
     rerankCalls,
     queriedKnowledgeBaseCount: mergedKbFacts.length,
     durationMs,

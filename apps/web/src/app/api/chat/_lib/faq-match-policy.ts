@@ -210,7 +210,10 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
     return null;
   }
 
-  async function match(input: FaqMatchFacts): Promise<KnowledgeFaqMatchDecision> {
+  async function match(
+    input: FaqMatchFacts,
+    options?: { hooks?: { onEmbedQuery?: () => void } }
+  ): Promise<KnowledgeFaqMatchDecision> {
     // 直出形态先裁决资格：不合格时不发起任何 embedding 与候选查询
     if (input.form === 'direct-answer') {
       const ineligible = directAnswerIneligible(input);
@@ -245,6 +248,7 @@ export function createKnowledgeFaqMatchPolicy(deps: KnowledgeFaqPolicyDeps) {
 
       if (knowledgeBaseIds.length === 0) return noMatch('no-scope');
 
+      options?.hooks?.onEmbedQuery?.();
       const queryVector = await deps.embedQuery(trimmed);
       const allowedBases = new Set(knowledgeBaseIds);
       const rawCandidates = await deps.findCandidates({
